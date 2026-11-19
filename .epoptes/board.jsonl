@@ -41,3 +41,6 @@
 {"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-25","title":"M15-plan split M15 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M15"}
 {"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M16","epic":"job-1","title":"Ship Phase 0","target_s":null}
 {"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-26","title":"M16-plan split M16 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M16"}
+{"ts":"2026-11-19T21:49:43.858Z","op":"set","id":"C-1","by":"orchestrator","cycle":1,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-19T21:51:02.962Z","op":"set","id":"C-1","by":"orchestrator","cycle":1,"column":"done"}
+{"ts":"2026-11-19T21:51:02.962Z","op":"comment","id":"C-1","text":"workspace + 6 stub crates, toolchain pin, minimal check.sh; check.sh exit 0","by":"orchestrator","cycle":1}

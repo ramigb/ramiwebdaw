@@ -1,0 +1,6 @@
+[package]
+name = "rdaw-core"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Loro document schema, typed project model, Command/Query dispatch"

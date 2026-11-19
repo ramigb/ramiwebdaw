@@ -1,0 +1,6 @@
+[package]
+name = "rdaw-ml"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Local ML: ONNX runtime, model download/verify, CLAP, Demucs, Basic Pitch"

@@ -13,3 +13,10 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 - cpal (audio device I/O) behind a cargo feature enabled only by src-tauri; Linux tests use the offline/null device · WSL has no ALSA dev headers and tests must not need audio hardware
 - Approval list: money/paid APIs/real-LLM evals, non-AGPL-compatible deps, docs/product.md changes, sending anything out (Telegram + package/model downloads pre-approved) · Rami's choice
 - Milestone ids M0..M16 match docs/milestones.md; scripts/milestones-check.sh takes an optional milestone id and is the progress gate (D2)
+
+## 2026-11-19 · cycle 1
+- 2026-11-19 · Crate names fixed: rdaw-core, rdaw-engine, rdaw-analysis, rdaw-ml, rdaw-net, rdaw-headless; src-tauri package = rdaw-app (not a workspace member in WSL) · later cards and check.sh rely on them
+- 2026-11-19 · A minimal scripts/check.sh (fmt, clippy -D warnings, cargo test) ships with C-1; C-10 extends it · CLAUDE.md requires check.sh before every commit, C-10 is nine cards away
+- 2026-11-19 · C-1 runs alone (no parallel M0-7): M0-7 needs npm installs, gen types (C-5) and the WS wire format (C-6). Split C-7 later: (a) scaffold + theme + docked placeholders + Transport interface with a fake + vitest, after C-1; (b) WsTransport + tempo field + undo/redo, after C-5/C-6 · avoids building against an invented protocol
+- 2026-11-19 · Workers adding crates (loro, rmcp, schemars...) must take versions from `cargo add`/`cargo search`, not memory · architecture.md pins "current stable" at M0
+- 2026-11-19 · rust-toolchain.toml pins 1.93.0 (the installed stable) with rustfmt + clippy

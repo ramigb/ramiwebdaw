@@ -1,0 +1,6 @@
+[package]
+name = "rdaw-headless"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Headless RamiWebDAW binary for tests, UI dev, agent evals and multiplayer"

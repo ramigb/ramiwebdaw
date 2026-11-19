@@ -1,0 +1,6 @@
+[package]
+name = "rdaw-engine"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Audio engine: DSP, instruments, effects, mixer, transport, offline render"

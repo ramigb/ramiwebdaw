@@ -1,0 +1,6 @@
+[package]
+name = "rdaw-net"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "P2P sync: iroh endpoint, Loro doc sync, blob sync, invites, presence"
