@@ -74,3 +74,10 @@
 {"ts":"2026-11-19T22:45:01.688Z","op":"comment","id":"C-8","text":"src-tauri Tauri v2 shell: dispatch/query IPC over headless Dispatcher, project_changed event, root package.json (tauri cli), workspace exclude; uncompiled in WSL","by":"orchestrator","cycle":3}
 {"ts":"2026-11-19T22:45:01.998Z","op":"set","id":"C-27","by":"orchestrator","cycle":3,"column":"done"}
 {"ts":"2026-11-19T22:45:01.998Z","op":"comment","id":"C-27","text":"WsTransport + TauriTransport + pickTransport, get_context mirror store, tempo field (commit on Enter/blur), undo/redo buttons + Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y, 20 vitest pass","by":"orchestrator","cycle":3}
+{"ts":"2026-11-19T22:45:45.276Z","op":"set","id":"C-9","by":"orchestrator","cycle":3,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-19T22:45:45.721Z","op":"set","id":"C-10","by":"orchestrator","cycle":3,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-19T22:47:24.763Z","op":"set","id":"C-10","by":"orchestrator","cycle":3,"column":"review"}
+{"ts":"2026-11-19T23:02:05.086Z","op":"set","id":"C-9","by":"orchestrator","cycle":3,"column":"done"}
+{"ts":"2026-11-19T23:02:05.087Z","op":"comment","id":"C-9","text":"Playwright story tempo 120→120→Ctrl+Z→90 vs Vite + rdaw-headless --ws (ports 8766/5174); webServer waits on 'listening ws://' stdout","by":"orchestrator","cycle":3}
+{"ts":"2026-11-19T23:02:05.460Z","op":"set","id":"C-10","by":"orchestrator","cycle":3,"column":"done"}
+{"ts":"2026-11-19T23:02:05.461Z","op":"comment","id":"C-10","text":"check.sh runs Playwright; scripts/milestones-check.sh [M-id] with M0 filled (3 done-when tests), M1–M16 not built yet","by":"orchestrator","cycle":3}

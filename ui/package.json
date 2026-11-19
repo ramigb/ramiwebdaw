@@ -8,13 +8,15 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "gen:types": "node scripts/gen-types.mjs src/gen",
-    "test": "vitest run --reporter=verbose"
+    "test": "vitest run --reporter=verbose",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",
     "solid-js": "^1.9.20"
   },
   "devDependencies": {
+    "@playwright/test": "^1.62.1",
     "@solidjs/testing-library": "^0.8.10",
     "jsdom": "^31.0.1",
     "json-schema-to-typescript": "^16.0.0",

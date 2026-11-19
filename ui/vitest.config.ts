@@ -1,4 +1,4 @@
-import { defineConfig, mergeConfig } from "vitest/config";
+import { configDefaults, defineConfig, mergeConfig } from "vitest/config";
 import viteConfig from "./vite.config";
 
 // vitest reads this file instead of vite.config.ts. The extra resolve
@@ -10,6 +10,7 @@ export default mergeConfig(
   defineConfig({
     test: {
       environment: "jsdom",
+      exclude: [...configDefaults.exclude, "e2e/**"],
     },
     resolve: {
       conditions: ["development", "browser"],

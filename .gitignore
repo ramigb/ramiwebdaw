@@ -5,3 +5,5 @@ dist/
 .epoptes/cycles/
 .epoptes/snapshots.git/
 *.log
+ui/test-results/
+ui/playwright-report/
