@@ -97,7 +97,7 @@ impl Default for Core {
 }
 
 impl Core {
-    /// A fresh `Core` holding a new default project (Untitled, 120 BPM).
+    /// A fresh `Core` holding a new default project (Untitled, 90 BPM).
     pub fn new() -> Self {
         Self::wrap(ProjectDoc::new(), None)
     }

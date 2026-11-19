@@ -83,7 +83,7 @@ pub enum Command {
     /// Example: `{"cmd":"end_tx","args":{}}`
     EndTx {},
 
-    /// Discard the current project and start a fresh one (Untitled, 120 BPM).
+    /// Discard the current project and start a fresh one (Untitled, 90 BPM).
     ///
     /// NOT undoable. Clears the saved project path and the undo history.
     /// Cannot run while a transaction is open.

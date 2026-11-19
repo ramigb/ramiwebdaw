@@ -15,7 +15,7 @@ pub const TEMPO_MIN: f64 = 40.0;
 /// Maximum project tempo in BPM (inclusive).
 pub const TEMPO_MAX: f64 = 300.0;
 /// Default project tempo in BPM.
-pub const DEFAULT_TEMPO: f64 = 120.0;
+pub const DEFAULT_TEMPO: f64 = 90.0;
 /// Default project name.
 pub const DEFAULT_NAME: &str = "Untitled";
 /// Maximum project name length in characters (validity invariant: materialize

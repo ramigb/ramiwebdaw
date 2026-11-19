@@ -134,7 +134,7 @@
         "type": "object"
       },
       {
-        "description": "Discard the current project and start a fresh one (Untitled, 120 BPM).\n\nNOT undoable. Clears the saved project path and the undo history.\nCannot run while a transaction is open.\n\nExample: `{\"cmd\":\"new_project\",\"args\":{}}`",
+        "description": "Discard the current project and start a fresh one (Untitled, 90 BPM).\n\nNOT undoable. Clears the saved project path and the undo history.\nCannot run while a transaction is open.\n\nExample: `{\"cmd\":\"new_project\",\"args\":{}}`",
         "properties": {
           "args": {
             "type": "object"
