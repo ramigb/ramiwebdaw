@@ -1,3 +1,4 @@
 {"ts":"2026-11-19T21:47:33.069Z","run":null,"cycle":null,"src":"user","type":"control","action":"start"}
 {"ts":"2026-11-19T21:47:34.877Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":false,"job":null}
 {"ts":"2026-11-19T21:47:34.880Z","run":"r1","cycle":1,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-19T21:51:37.451Z","run":"r1","cycle":1,"src":"orchestrator","type":"round","n":2}

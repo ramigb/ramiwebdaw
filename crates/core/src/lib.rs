@@ -1,7 +1,11 @@
 //! RamiWebDAW core: Loro document schema, typed project model,
 //! Command/Query dispatch, undo, branches, history.
-//!
-//! Stub crate — real implementation lands in later milestone cards.
+
+pub mod doc;
+pub mod model;
+
+pub use doc::{DocError, HistoryEntry, Materialized, Origin, OriginParseError, ProjectDoc};
+pub use model::{Project, DEFAULT_NAME, DEFAULT_TEMPO, PPQ, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN};
 
 /// Returns this crate's package name.
 pub fn crate_name() -> &'static str {

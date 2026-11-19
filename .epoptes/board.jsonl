@@ -44,3 +44,8 @@
 {"ts":"2026-11-19T21:49:43.858Z","op":"set","id":"C-1","by":"orchestrator","cycle":1,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-19T21:51:02.962Z","op":"set","id":"C-1","by":"orchestrator","cycle":1,"column":"done"}
 {"ts":"2026-11-19T21:51:02.962Z","op":"comment","id":"C-1","text":"workspace + 6 stub crates, toolchain pin, minimal check.sh; check.sh exit 0","by":"orchestrator","cycle":1}
+{"ts":"2026-11-19T21:51:37.082Z","op":"set","id":"C-2","by":"orchestrator","cycle":1,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-19T21:51:41.738Z","op":"comment","id":"C-7","text":"Split (orchestrator): this card = scaffold, theme tokens, docked placeholders, Transport interface + fake, vitest. WsTransport/TauriTransport + tempo field + undo/redo moved to M0-7b (after C-5/C-6).","by":"orchestrator","cycle":1}
+{"ts":"2026-11-19T21:51:42.059Z","op":"add","id":"C-27","title":"M0-7b UI: WsTransport + TauriTransport, tempo field, undo/redo buttons + Ctrl+Z, wired to gen types (after C-5, C-6)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0","assignee":"frontend","cycle":1}
+{"ts":"2026-11-19T21:55:47.367Z","op":"set","id":"C-2","by":"orchestrator","cycle":1,"column":"done"}
+{"ts":"2026-11-19T21:55:47.368Z","op":"comment","id":"C-2","text":"ProjectDoc on Loro 1.18: commit(origin,msg), history with persisted origin envelope, materialize clamps/defaults garbage; 4 tests","by":"orchestrator","cycle":1}

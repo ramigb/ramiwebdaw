@@ -8,3 +8,6 @@ date when adding dependencies or pinned model downloads.
 
 | Name | Version | License | Used by |
 |------|---------|---------|---------|
+| loro | 1.18 | MIT | crates/core (project document CRDT) |
+| serde | 1.0 | MIT OR Apache-2.0 | crates/core (typed model) |
+| serde_json | 1.0 | MIT OR Apache-2.0 | crates/core (commit message envelopes) |
