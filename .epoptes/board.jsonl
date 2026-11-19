@@ -63,3 +63,7 @@
 {"ts":"2026-11-19T22:28:06.371Z","op":"set","id":"C-5","by":"orchestrator","cycle":2,"column":"review"}
 {"ts":"2026-11-19T22:28:16.812Z","op":"set","id":"C-5","by":"orchestrator","cycle":2,"column":"done"}
 {"ts":"2026-11-19T22:28:16.812Z","op":"comment","id":"C-5","text":"schemars on Command/Query; rdaw-headless --dump-schema → ui/src/gen (tools.json, schema.json, types.ts); check-schema.sh staleness + parity test; check.sh runs schema/typecheck/vitest","by":"orchestrator","cycle":2}
+{"ts":"2026-11-19T22:28:57.167Z","op":"set","id":"C-6","by":"orchestrator","cycle":2,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-19T22:37:32.922Z","op":"set","id":"C-6","by":"orchestrator","cycle":2,"column":"review"}
+{"ts":"2026-11-19T22:37:43.763Z","op":"set","id":"C-6","by":"orchestrator","cycle":2,"column":"done"}
+{"ts":"2026-11-19T22:37:43.763Z","op":"comment","id":"C-6","text":"rdaw-headless --ws (JSON frames + project_changed push), --mcp-stdio (rmcp, tools from tools_json), --project; 3 transport tests incl. mcp_stdio_smoke","by":"orchestrator","cycle":2}

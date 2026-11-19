@@ -1,0 +1,350 @@
+//! One tool surface shared by the websocket server and the MCP server.
+//!
+//! [`tool_list`] is built from [`schema::tools_json`](crate::schema::tools_json)
+//! — the same function that writes `ui/src/gen/tools.json` — so both
+//! transports always expose exactly the tools the UI's agent sees, and a new
+//! `Command`/`Query` variant shows up everywhere at once.
+//!
+//! [`Dispatcher`] turns a tool call (`name` + args object) back into the
+//! `{"cmd"|"query": name, "args": args}` wire value, deserializes it into
+//! `Command`/`Query`, and calls [`Core`]. Every failure is a [`CoreError`]
+//! whose message names the tool, the bad or missing field (from serde), and
+//! the tool's `Example:` line, so an LLM can fix the call without guessing.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use rdaw_core::{Command, Core, CoreError, DispatchOk, Origin, Query};
+use serde_json::{json, Value};
+
+use crate::schema::tools_json;
+
+/// Whether a tool mutates state (a `Command`) or only reads (a `Query`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    /// A `{"cmd": name, ...}` dispatch.
+    Command,
+    /// A `{"query": name, ...}` read.
+    Query,
+}
+
+impl ToolKind {
+    /// The wire tag this kind expects.
+    fn tag(self) -> &'static str {
+        match self {
+            ToolKind::Command => "cmd",
+            ToolKind::Query => "query",
+        }
+    }
+}
+
+/// One entry of the shared tool surface.
+#[derive(Debug, Clone)]
+pub struct ToolDef {
+    /// Snake-case wire name, e.g. `"set_tempo"`.
+    pub name: String,
+    /// Command or query.
+    pub kind: ToolKind,
+    /// The full doc-comment text shown to agents (LLM-facing).
+    pub description: String,
+    /// JSON Schema of the tool's `args` object (for MCP `input_schema`).
+    pub input_schema: Value,
+    /// The wire message quoted from `description`'s `Example:` line,
+    /// backticks stripped. Echoed back in error messages.
+    pub example: String,
+}
+
+/// The shared tool list: every `Command` then every `Query`, in declaration
+/// order — identical to `ui/src/gen/tools.json`.
+pub fn tool_list() -> Vec<ToolDef> {
+    let value = tools_json();
+    let tools = value["tools"]
+        .as_array()
+        .expect("tools_json has a tools array");
+    tools
+        .iter()
+        .map(|t| {
+            let name = t["name"]
+                .as_str()
+                .expect("every tool has a name")
+                .to_owned();
+            let kind = match t["kind"].as_str() {
+                Some("command") => ToolKind::Command,
+                Some("query") => ToolKind::Query,
+                other => panic!("tool '{name}' has unknown kind {other:?}"),
+            };
+            let description = t["description"].as_str().unwrap_or_default().to_owned();
+            let example = description
+                .split_once("Example:")
+                .map(|(_, e)| e.trim().trim_matches('`').trim().to_owned())
+                .unwrap_or_default();
+            ToolDef {
+                name,
+                kind,
+                description,
+                input_schema: t["input_schema"].clone(),
+                example,
+            }
+        })
+        .collect()
+}
+
+/// Which [`Origin`] a transport tags its ops with (`user:<peer>` or
+/// `agent:<peer>`; the payload is always the core's own peer id).
+#[derive(Debug, Clone, Copy)]
+pub enum OriginKind {
+    /// The websocket/UI transport acts as the human user.
+    User,
+    /// The MCP transport acts as an agent.
+    Agent,
+}
+
+impl OriginKind {
+    fn origin(self, peer: u64) -> Origin {
+        let peer = peer.to_string();
+        match self {
+            OriginKind::User => Origin::User(peer),
+            OriginKind::Agent => Origin::Agent(peer),
+        }
+    }
+}
+
+/// A [`Core`] plus the shared tool list, behind a transport. One
+/// `Dispatcher` serves a whole transport; concurrent clients share it under
+/// a mutex.
+pub struct Dispatcher {
+    core: Core,
+    tools: Vec<ToolDef>,
+    by_name: HashMap<String, usize>,
+    /// Fallback `path` for `save_project {}` while the project has no saved
+    /// directory yet: the `--project <dir>` argument.
+    save_dir: Option<PathBuf>,
+    origin: OriginKind,
+}
+
+impl Dispatcher {
+    /// Wraps `core`. `save_dir` is the `--project <dir>` fallback (or the
+    /// opened dir, which `core` also remembers); `origin` picks the
+    /// `user:`/`agent:` tag for commits.
+    pub fn new(core: Core, save_dir: Option<PathBuf>, origin: OriginKind) -> Self {
+        let tools = tool_list();
+        let by_name = tools
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.name.clone(), i))
+            .collect();
+        Dispatcher {
+            core,
+            tools,
+            by_name,
+            save_dir,
+            origin,
+        }
+    }
+
+    /// The ordered tool list (`tools/list`, error messages).
+    pub fn tools(&self) -> &[ToolDef] {
+        &self.tools
+    }
+
+    /// Dispatch a tool call by name (the MCP `tools/call` path): `args` is
+    /// the tool's arguments object — `{}` for tools without parameters.
+    pub fn call(&mut self, name: &str, args: Value) -> Result<DispatchOk, CoreError> {
+        let i = self.lookup(name)?;
+        self.run(i, args)
+    }
+
+    /// Dispatch a websocket request where the client already declared the
+    /// wire tag (`"cmd"` or `"query"`). A name dispatched under the wrong tag
+    /// gets an error naming the correct frame shape.
+    pub fn call_tagged(
+        &mut self,
+        tag: &str,
+        name: &str,
+        args: Value,
+    ) -> Result<DispatchOk, CoreError> {
+        let i = self.lookup(name)?;
+        let want = self.tools[i].kind.tag();
+        if tag != want {
+            let kind = match self.tools[i].kind {
+                ToolKind::Command => "command",
+                ToolKind::Query => "query",
+            };
+            return Err(CoreError::new(
+                "bad_tag",
+                format!("'{name}' is a {kind}: send {{\"{want}\":\"{name}\",\"args\":{{...}}}}"),
+            ));
+        }
+        self.run(i, args)
+    }
+
+    fn lookup(&self, name: &str) -> Result<usize, CoreError> {
+        self.by_name.get(name).copied().ok_or_else(|| {
+            let valid = self
+                .tools
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            CoreError::new(
+                "unknown_tool",
+                format!("unknown tool '{name}'. Valid tools: {valid}"),
+            )
+        })
+    }
+
+    fn run(&mut self, i: usize, args: Value) -> Result<DispatchOk, CoreError> {
+        let tool = &self.tools[i];
+        match tool.kind {
+            ToolKind::Command => {
+                let wire = json!({"cmd": tool.name, "args": args});
+                let mut cmd: Command =
+                    serde_json::from_value(wire).map_err(|e| self.bad_args(&self.tools[i], e))?;
+                // `save_project {}` with a --project dir and no saved path
+                // yet writes into that dir.
+                if let Command::SaveProject { path: path @ None } = &mut cmd {
+                    if self.core.project_dir().is_none() {
+                        if let Some(dir) = &self.save_dir {
+                            *path = Some(dir.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+                let origin = self.origin.origin(self.core.peer_id());
+                self.core.dispatch(cmd, origin)
+            }
+            ToolKind::Query => {
+                let wire = json!({"query": tool.name, "args": args});
+                let q: Query =
+                    serde_json::from_value(wire).map_err(|e| self.bad_args(&self.tools[i], e))?;
+                let value = self.core.query(q)?;
+                Ok(DispatchOk {
+                    value,
+                    changed: false,
+                })
+            }
+        }
+    }
+
+    /// `invalid_args` naming the tool and the bad/missing field (serde's
+    /// message), quoting the tool's Example line.
+    fn bad_args(&self, tool: &ToolDef, e: serde_json::Error) -> CoreError {
+        let mut message = format!("invalid args for '{}': {e}", tool.name);
+        if !tool.example.is_empty() {
+            message.push_str(&format!(". Example: {}", tool.example));
+        }
+        CoreError::new("invalid_args", message)
+    }
+}
+
+/// Builds the `Core` for `--project <dir>`: opens `<dir>/project.loro` when
+/// it exists, otherwise returns a fresh project. Nothing is created on disk
+/// here — the dir is only used as `save_project {}`'s fallback target until
+/// the first save.
+pub fn project_core(dir: &Path) -> Result<Core, CoreError> {
+    let mut core = Core::new();
+    if dir.join("project.loro").is_file() {
+        core.dispatch(
+            Command::OpenProject {
+                path: dir.to_string_lossy().into_owned(),
+            },
+            // open_project writes no ops; the origin is unused.
+            Origin::User("cli".to_string()),
+        )?;
+    }
+    Ok(core)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn dispatcher() -> Dispatcher {
+        Dispatcher::new(Core::new(), None, OriginKind::Agent)
+    }
+
+    #[test]
+    fn tool_list_matches_every_variant() {
+        let tools = tool_list();
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "set_tempo",
+                "rename_project",
+                "undo",
+                "redo",
+                "begin_tx",
+                "end_tx",
+                "new_project",
+                "save_project",
+                "open_project",
+                "list_history",
+                "get_context",
+            ]
+        );
+        assert_eq!(tools[0].kind, ToolKind::Command);
+        assert_eq!(tools.last().unwrap().kind, ToolKind::Query);
+        assert!(tools.iter().all(|t| t.example.contains("\"args\"")));
+    }
+
+    #[test]
+    fn call_dispatches_and_reports_changes() {
+        let mut d = dispatcher();
+        let ok = d.call("set_tempo", json!({"bpm": 150})).unwrap();
+        assert!(ok.changed);
+        let ctx = d.call("get_context", json!({})).unwrap();
+        assert!(!ctx.changed);
+        assert_eq!(ctx.value["project"]["tempo_bpm"], json!(150.0));
+        let undo = d.call("undo", json!({})).unwrap();
+        assert_eq!(undo.value["undone"], json!(true));
+        let ctx = d.call("get_context", json!({})).unwrap();
+        assert_eq!(
+            ctx.value["project"]["tempo_bpm"],
+            json!(rdaw_core::DEFAULT_TEMPO)
+        );
+    }
+
+    #[test]
+    fn errors_teach_the_fix() {
+        let mut d = dispatcher();
+        let e = d.call("bogus_tool", json!({})).unwrap_err();
+        assert_eq!(e.code, "unknown_tool");
+        assert!(e.message.contains("set_tempo"), "{}", e.message);
+
+        let e = d.call("set_tempo", json!({})).unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("set_tempo"), "{}", e.message);
+        assert!(e.message.contains("bpm"), "{}", e.message);
+        assert!(e.message.contains("Example:"), "{}", e.message);
+
+        let e = d.call_tagged("cmd", "get_context", json!({})).unwrap_err();
+        assert_eq!(e.code, "bad_tag");
+        assert!(e.message.contains("\"query\""), "{}", e.message);
+    }
+
+    #[test]
+    fn project_dir_opens_saved_snapshot() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // Fresh core + fallback: save_project {} writes into <dir>.
+        let mut d = Dispatcher::new(
+            project_core(dir.path()).unwrap(),
+            Some(dir.path().to_path_buf()),
+            OriginKind::Agent,
+        );
+        d.call("set_tempo", json!({"bpm": 150})).unwrap();
+        assert!(!dir.path().join("project.loro").exists());
+        d.call("save_project", json!({})).unwrap();
+        assert!(dir.path().join("project.loro").exists());
+
+        // Second run: --project reopens it.
+        let mut d2 = Dispatcher::new(
+            project_core(dir.path()).unwrap(),
+            Some(dir.path().to_path_buf()),
+            OriginKind::Agent,
+        );
+        let ctx = d2.call("get_context", json!({})).unwrap();
+        assert_eq!(ctx.value["project"]["tempo_bpm"], json!(150.0));
+    }
+}

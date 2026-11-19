@@ -1,9 +1,15 @@
 //! RamiWebDAW headless runner: same core + engine + analysis + ml, driven
 //! over a websocket, MCP stdio, or as a P2P peer.
 //!
-//! Stub crate — real implementation lands in later milestone cards.
+//! - [`schema`] generates `ui/src/gen/` (`--dump-schema`).
+//! - [`dispatch`] is the shared tool surface both transports serve.
+//! - [`ws`] is `--ws`, the UI/Playwright transport.
+//! - [`mcp`] is `--mcp-stdio`, the agent transport.
 
+pub mod dispatch;
+pub mod mcp;
 pub mod schema;
+pub mod ws;
 
 /// Returns this crate's package name.
 pub fn crate_name() -> &'static str {

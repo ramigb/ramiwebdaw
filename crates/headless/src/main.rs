@@ -1,13 +1,35 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+
+use rdaw_core::Core;
+use rdaw_headless::dispatch::{project_core, Dispatcher, OriginKind};
+use tokio::sync::Mutex;
+
+const DEFAULT_WS_ADDR: &str = "127.0.0.1:8765";
 
 fn usage() -> &'static str {
-    "Usage: rdaw-headless [--dump-schema [--out <dir>]]\n\n\
+    "Usage: rdaw-headless [--dump-schema [--out <dir>]]\n\
+     \x20      rdaw-headless [--project <dir>] (--ws [addr] | --mcp-stdio)\n\n\
      --dump-schema        write tools.json, schema.json and README.md\n\
-     --out <dir>          output directory (default: <repo>/ui/src/gen)"
+     --out <dir>          output directory (default: <repo>/ui/src/gen)\n\
+     --ws [addr]          serve the core over WebSocket+JSON for the UI and\n\
+     \x20                   tests (default 127.0.0.1:8765; port 0 picks one)\n\
+     --mcp-stdio         serve the core as an MCP stdio server for agents\n\
+     --project <dir>     open <dir>/project.loro when it exists, else start\n\
+     \x20                   a new project that save_project writes into <dir>\n\
+     \x20                   (nothing is created on disk until save)"
 }
 
-fn main() -> ExitCode {
+enum Mode {
+    /// No server: print the crate name like the stub did.
+    Print,
+    Ws(String),
+    McpStdio,
+}
+
+#[tokio::main(flavor = "multi_thread")]
+async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         println!("{}", rdaw_headless::crate_name());
@@ -16,6 +38,9 @@ fn main() -> ExitCode {
 
     let mut dump_schema = false;
     let mut out: Option<PathBuf> = None;
+    let mut ws: Option<String> = None;
+    let mut mcp_stdio = false;
+    let mut project: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -27,6 +52,31 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 };
                 out = Some(PathBuf::from(dir));
+            }
+            "--ws" => {
+                // Optional address: consume the next arg unless it is a flag.
+                let take = args.get(i + 1).is_some_and(|a| !a.starts_with('-'));
+                let addr = if take {
+                    args[i + 1].clone()
+                } else {
+                    DEFAULT_WS_ADDR.to_owned()
+                };
+                if take {
+                    i += 1;
+                }
+                ws = Some(addr);
+            }
+            "--mcp-stdio" => mcp_stdio = true,
+            "--project" => {
+                i += 1;
+                let Some(dir) = args.get(i) else {
+                    eprintln!(
+                        "error: --project requires a directory argument\n{}",
+                        usage()
+                    );
+                    return ExitCode::from(2);
+                };
+                project = Some(PathBuf::from(dir));
             }
             "-h" | "--help" => {
                 println!("{}", usage());
@@ -41,6 +91,13 @@ fn main() -> ExitCode {
     }
 
     if dump_schema {
+        if ws.is_some() || mcp_stdio || project.is_some() {
+            eprintln!(
+                "error: --dump-schema cannot be combined with --ws/--mcp-stdio/--project\n{}",
+                usage()
+            );
+            return ExitCode::from(2);
+        }
         let dir = out.unwrap_or_else(rdaw_headless::schema::default_out_dir);
         if let Err(e) = rdaw_headless::schema::write_schema_dir(&dir) {
             eprintln!("error: failed to write schema to {}: {e}", dir.display());
@@ -54,6 +111,75 @@ fn main() -> ExitCode {
         eprintln!("error: --out is only valid with --dump-schema\n{}", usage());
         return ExitCode::from(2);
     }
-    println!("{}", rdaw_headless::crate_name());
-    ExitCode::SUCCESS
+    if ws.is_some() && mcp_stdio {
+        eprintln!(
+            "error: --ws and --mcp-stdio are mutually exclusive\n{}",
+            usage()
+        );
+        return ExitCode::from(2);
+    }
+
+    let mode = match (ws, mcp_stdio) {
+        (Some(addr), false) => Mode::Ws(addr),
+        (None, true) => Mode::McpStdio,
+        (None, false) => {
+            if project.is_some() {
+                eprintln!("error: --project requires --ws or --mcp-stdio\n{}", usage());
+                return ExitCode::from(2);
+            }
+            Mode::Print
+        }
+        (Some(_), true) => unreachable!("mutual exclusion checked above"),
+    };
+
+    if let Mode::Print = mode {
+        println!("{}", rdaw_headless::crate_name());
+        return ExitCode::SUCCESS;
+    }
+
+    // --project: open <dir>/project.loro when present; otherwise the dir is
+    // only the fallback target for `save_project {}` (never created early).
+    let (core, save_dir) = match &project {
+        Some(dir) => match project_core(dir) {
+            Ok(core) => (core, Some(dir.clone())),
+            Err(e) => {
+                eprintln!("error: cannot open --project \"{}\": {e}", dir.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => (Core::new(), None),
+    };
+
+    match mode {
+        Mode::Ws(addr) => {
+            let dispatcher = Arc::new(Mutex::new(Dispatcher::new(
+                core,
+                save_dir,
+                OriginKind::User,
+            )));
+            match rdaw_headless::ws::serve(dispatcher, &addr).await {
+                // The accept loop never returns Ok.
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("error: --ws {addr} failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Mode::McpStdio => {
+            let dispatcher = Arc::new(Mutex::new(Dispatcher::new(
+                core,
+                save_dir,
+                OriginKind::Agent,
+            )));
+            match rdaw_headless::mcp::serve(dispatcher).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("error: --mcp-stdio failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Mode::Print => unreachable!("handled above"),
+    }
 }

@@ -12,8 +12,12 @@ date when adding dependencies or pinned model downloads.
 | serde | 1.0 | MIT OR Apache-2.0 | crates/core (typed model) |
 | serde_json | 1.0 | MIT OR Apache-2.0 | crates/core (commit message envelopes), crates/headless (schema dump) |
 | schemars | 1.2 | MIT OR Apache-2.0 | crates/core, crates/headless (Command/Query → JSON Schema for tools.json) |
-| tempfile | 3.27 | MIT OR Apache-2.0 | crates/core (dev-only: save/open tests) |
+| tempfile | 3.27 | MIT OR Apache-2.0 | crates/core (dev-only: save/open tests), crates/headless (dev-only: --project tests) |
 | proptest | 1.12 | MIT OR Apache-2.0 | crates/core (dev-only: property tests) |
+| tokio | 1.54 | MIT | crates/headless (async runtime for --ws / --mcp-stdio) |
+| tokio-tungstenite | 0.30 | MIT | crates/headless (WebSocket server for --ws, dev-only client for tests) |
+| futures-util | 0.3 | MIT OR Apache-2.0 | crates/headless (WebSocket stream/sink) |
+| rmcp | 3.11 | Apache-2.0 | crates/headless (MCP stdio server for --mcp-stdio) |
 
 ## UI (npm)
 
