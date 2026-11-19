@@ -1,14 +1,12 @@
-# Handoff (end of cycle 1)
-Milestone M0: C-1, C-2, C-3 done. Done-when items passing: 0/3 (property tests = C-4, Playwright = C-9, MCP smoke = C-6).
-Built: crates/core has ProjectDoc (doc.rs), Command/Query (command.rs, wire `{"cmd":..,"args":{}}` / `{"query":..,"args":{}}`), Core dispatch (core.rs) with Loro UndoManager, begin_tx/end_tx, dir-based save/open (`<dir>/project.loro`).
+# Handoff (end of cycle 2)
+Milestone M0: C-1..C-7 done (7/11 incl. plan). Done-when items passing: 2/3 — property tests (C-4: crates/core/tests/properties.rs) and MCP stdio smoke (C-6: crates/headless/tests/transports.rs). Playwright story (C-9) left.
+Built this cycle: sync surface on Core (version/export_updates/import_remote/fork); ui/ SolidJS scaffold (docked shell, theme.css, Transport + FakeTransport); schema export (rdaw-headless --dump-schema → ui/src/gen, scripts/gen-schema.sh, scripts/check-schema.sh, parity test); rdaw-headless --ws / --mcp-stdio / --project. check.sh now runs fmt, clippy, cargo test, schema freshness, ui typecheck, vitest (~3 min).
 Next cards, in order:
-1. C-4 property tests (proptest). Test through Core/ProjectDoc, not raw_doc(): add a real sync surface (export_updates(from vv), import_updates, fork) to ProjectDoc/Core for the two-peer + fork/merge tests (M15 reuses it). Also assert N commands → N list_history entries, incl. the same command twice in a row (Loro may merge back-to-back changes).
-2. C-7 (a) UI scaffold: SolidJS + Vite + TS, theme tokens, docked placeholders, Transport interface + fake, vitest. NOT WsTransport/tempo/undo (moved to C-27). Must come before C-5 (types.ts needs ui/ + npm json-schema-to-typescript).
-3. C-5 schema export (schemars on Command/Query, rdaw-headless --dump-schema → ui/src/gen/tools.json + types.ts, staleness check, parity test).
-Then C-6 (ws + mcp-stdio), C-27, C-8, C-9, C-10.
+1. C-27 (frontend): WsTransport (protocol: send {id,cmd|query,args}; reply {id,ok,value,changed} or {id,ok:false,error}; push {"event":"project_changed"}; default ws://127.0.0.1:8765, `rdaw-headless --ws` prints `listening ws://<addr>`), TauriTransport (invoke "dispatch"/"query" + listen "project_changed"; needs @tauri-apps/api npm dep), tempo field, undo/redo buttons + Ctrl+Z / Ctrl+Shift+Z, types from ui/src/gen/types.ts. Store = read-only mirror re-queried on project_changed. ALSO set FakeTransport default tempo 120 → 90 (ui/src/transport/fake.ts:34) to match core.
+   C-8 (src-tauri code only) can run in the same round: it writes src-tauri/ only, no cargo build in WSL (not a workspace member). Its IPC command names must match C-27's TauriTransport ("dispatch", "query", event "project_changed").
+2. C-9 Playwright (installs @playwright/test + chromium): start `rdaw-headless --ws` + vite, story tempo 120 → shows 120 → Ctrl+Z → 90 (new project default is now 90). Add a Playwright step to check.sh.
+3. C-10 milestones-check.sh (M0 section filled, M1–M16 "not built yet"). Then critic review of M0, then milestone event + wait-for-human (M0 only).
 Gotchas:
-- Devin's gate refuses `bash scripts/check.sh`; workers run its 3 steps instead. I verify by running check.sh myself (≈2-3 min now): cheaper than a qa dispatch.
-- Rule followed: parallel tasks may not install deps, so cargo-dep cards and npm-install cards run in sequence.
-- Core::dispatch returns DispatchOk{value, changed}; WS layer should push a project-changed event when changed=true.
-- Undo is session/peer-scoped: after open_project, older edits are not undoable (expected).
-- For the M0 review note to Rami: Devin's gate refuses `bash scripts/check.sh` (all of scripts/), which will hurt as check.sh and milestones-check.sh grow. Only he can change .epoptes/devin.json.
+- Devin's gate refuses `bash scripts/*.sh` and redirects outside its cwd; workers run steps plain. I verify by running check.sh myself.
+- Sequence cards that install deps (cargo or npm); vitest-only tasks can run beside one cargo task.
+- vitest warns about `import "./vite.config"` without extension (harmless).

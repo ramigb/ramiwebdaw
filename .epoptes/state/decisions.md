@@ -24,3 +24,8 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 - 2026-11-19 · A project on disk is a directory holding project.loro (later branches/, audio/) · architecture §3.2 stores branches as branches/<id>.loro next to it
 - 2026-11-19 · list_history stays a Command (non-undoable, read-only) as milestones.md lists it · follows the spec's wording
 - 2026-11-19 · Verified C-1..C-3 by running scripts/check.sh myself instead of a qa dispatch · Devin's gate refuses `bash scripts/check.sh` (qa would hit it too) and the full check takes ~3 min; checked test names + exit codes in target/check-c1-*.log
+- 2026-11-19 · C-4: one command = one history entry, even when repeated with the same value (delete+insert forces an op; envelope carries a counter so peers don't merge changes) · history must match across peers for convergence
+- 2026-11-19 · tools.json = {version, tools:[{name, kind, description, input_schema}]} generated from Command/Query doc comments; MCP + agent read the same list · single source for parity
+- 2026-11-19 · WS protocol: `{id,cmd|query,args}` → `{id,ok,value,changed}` / `{id,ok:false,error{code,message}}`; push `{"event":"project_changed"}` to all clients · matches ui Transport DispatchResult
+- 2026-11-19 · Default new-project tempo changed 120 → 90 BPM (orchestrator one-line fix) · product.md line 39 + the M0 story "120 → Ctrl+Z → 90" starts at 90
+- 2026-11-19 · Ran C-7 and C-4's check.sh concurrently (npm ci + vitest beside cargo) · C-4 had finished installing deps; vitest is light
