@@ -1,0 +1,43 @@
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M0","epic":"job-1","title":"Foundation on Loro: one command UI→core→UI with undo, save/load, history, MCP","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-1","title":"M0-1 Cargo workspace: crates core, engine, analysis, ml, net, headless (stubs with one test each), rust-toolchain.toml, .cargo/config.toml (build jobs = 4), THIRD_PARTY.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-2","title":"M0-2 Loro document schema + materialize into typed Project (name, tempo) with origins and commit messages; materialize never panics on garbage ops","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-3","title":"M0-3 Commands + dispatch: set_tempo, rename_project, undo, redo, begin_tx/end_tx, new/save/open_project, list_history, get_context; errors written for an LLM","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-4","title":"M0-4 Property tests: undo round-trip, save/load round-trip, two peers converge, fork+edit+merge valid, garbage ops survive","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-5","title":"M0-5 Schema export: rdaw-headless --dump-schema → ui/src/gen/tools.json + types.ts, staleness check, parity test (every Command/Query has a tool)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-6","title":"M0-6 rdaw-headless --ws (JSON over WebSocket) and --mcp-stdio (rmcp) + MCP smoke test (list tools, set_tempo, get_context)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-7","title":"M0-7 ui/ SolidJS + Vite + TS: docked shell with placeholders, theme tokens, WsTransport + TauriTransport, tempo field, undo/redo buttons, vitest","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-8","title":"M0-8 src-tauri shell (code only, not built in WSL): dispatch/query IPC to core, cpal feature enabled here only","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-9","title":"M0-9 Playwright story: tempo 120 → shows 120 → Ctrl+Z → 90, against Vite + rdaw-headless --ws","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-10","title":"M0-check scripts/check.sh (fmt, clippy, cargo test excluding the tauri crate, schema freshness, typecheck, vitest, Playwright) + scripts/milestones-check.sh [M-id] with the M0 section filled and M1–M16 sections failing as \"not built yet\"","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M1","epic":"job-1","title":"Sound out","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-11","title":"M1-plan split M1 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M1"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M2","epic":"job-1","title":"Beat in 60 seconds","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-12","title":"M2-plan split M2 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M3","epic":"job-1","title":"Agent v1","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-13","title":"M3-plan split M3 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M3"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M4","epic":"job-1","title":"Piano roll + Synth + 808","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-14","title":"M4-plan split M4 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M4"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M5","epic":"job-1","title":"Arrangement + sections","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-15","title":"M5-plan split M5 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M6","epic":"job-1","title":"Explore: stacks, dice, history, branches (north star)","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-16","title":"M6-plan split M6 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M6"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M7","epic":"job-1","title":"Recording + audio editing + analysis","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-17","title":"M7-plan split M7 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M7"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M8","epic":"job-1","title":"Slicer","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-18","title":"M8-plan split M8 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M8"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M9","epic":"job-1","title":"Mixer + effects + automation","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-19","title":"M9-plan split M9 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M9"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M10","epic":"job-1","title":"Agent senses + energy curve","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-20","title":"M10-plan split M10 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M10"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M11","epic":"job-1","title":"Local AI runtime + vibe search","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-21","title":"M11-plan split M11 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M11"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M12","epic":"job-1","title":"Stem splitting","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-22","title":"M12-plan split M12 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M12"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M13","epic":"job-1","title":"Hum + beatbox","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-23","title":"M13-plan split M13 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M13"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M14","epic":"job-1","title":"Taste memory","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-24","title":"M14-plan split M14 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M14"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M15","epic":"job-1","title":"Multiplayer","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-25","title":"M15-plan split M15 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M15"}
+{"ts":"2026-11-19T21:46:06.618Z","op":"milestone","id":"M16","epic":"job-1","title":"Ship Phase 0","target_s":null}
+{"ts":"2026-11-19T21:46:06.618Z","op":"add","id":"C-26","title":"M16-plan split M16 into cards from docs/milestones.md","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M16"}
