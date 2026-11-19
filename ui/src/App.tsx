@@ -103,7 +103,11 @@ export default function App(props: { transport?: Transport }) {
               setCommandError(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") commitTempo();
+              // Blur commits (focusout) and hands Ctrl+Z back to the app-level undo.
+              if (e.key === "Enter") {
+                commitTempo();
+                e.currentTarget.blur();
+              }
             }}
             onFocusOut={commitTempo}
           />
