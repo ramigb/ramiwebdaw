@@ -1,0 +1,22 @@
+# RamiWebDAW: rules for build sessions
+
+Read before working: `docs/product.md` (what), `docs/architecture.md` (how), `docs/milestones.md` (order + done-when). `docs/idea.md` is the original brain-dump. `product.md` wins over it.
+
+## Non-negotiables
+- **Parity:** every user action is a `Command` in `crates/core`. The UI never changes project state any other way. A new feature = a new command (with an LLM-friendly doc comment) → it automatically becomes an agent and MCP tool. No UI-only features.
+- **State lives in the Loro doc in Rust core.** The UI holds a read-only mirror + gesture previews only. Commit continuous gestures once, on release.
+- **Explore, don't edit:** rewrites add an alternative to the stack. History is append-only (restore = new ops).
+- **Remote ops and blobs are untrusted:** validate at materialize, never panic.
+- Exported taste profiles must never contain paths, file names, or peer IDs.
+- **Audio thread:** no allocation, locks, I/O, or logging.
+- **Non-destructive audio:** never modify source audio files.
+- **No floating windows.** Docked panels only. Dark, flat, calm.
+- Tool errors must tell an LLM how to fix the call (list valid IDs/ranges).
+
+## Workflow
+- Work on the current milestone in `docs/milestones.md`, in order.
+- `scripts/check.sh` must pass before every commit. Add tests with every feature (offline render for sound, Playwright for UI stories).
+- Regenerate `ui/src/gen/` after changing commands (`rdaw-headless --dump-schema`). Never hand-edit it.
+- Changing the architecture? Log it under "Deviations" in `docs/architecture.md`.
+- **Real-LLM evals (`evals/`) cost quota/money: never run them without Rami's explicit OK** (state calls × model first).
+- WSL can't build `src-tauri`. Rami checks Windows per milestone.

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "id": "ramiwebdaw-phase0",
+  "name": "RamiWebDAW Phase 0",
+  "kind": "code",
+  "objective": "Build RamiWebDAW Phase 0 (docs/milestones.md M0 to M16): an open source, agent-native, explore-don't-edit DAW for hip hop and electronic music (Rust core on Loro + native engine + SolidJS UI + agent + MCP + local AI + P2P multiplayer), for Rami and anyone who wants to make music. Every milestone's 'Done when' list is a real automated test that passes, and parity holds: every user action is a command and every command is an agent tool.",
+  "done": [
+    { "id": "D1", "check": "scripts/check.sh passes (fmt, clippy, all Rust tests, schema freshness, parity test, typecheck, vitest, Playwright)", "verify": { "type": "command", "run": "bash scripts/check.sh" } },
+    { "id": "D2", "check": "scripts/milestones-check.sh passes: every milestone's done-when tests, M0 to M16", "verify": { "type": "command", "run": "bash scripts/milestones-check.sh" } },
+    { "id": "D3", "check": "critic: every done-when item in docs/milestones.md maps to a real test (no stubs, skips or weakened assertions) and the UI follows docs/product.md principles", "verify": { "type": "agent" } },
+    { "id": "D4", "check": "Rami's Windows checks per milestone and the real-LLM hero evals (only run with his approval)", "verify": { "type": "manual" } }
+  ],
+  "non_goals": [
+    "changing docs/product.md scope or decisions without approval",
+    "building src-tauri in WSL (Rami builds Windows)",
+    "Phase 1 features (VST/CLAP, AI mastering, MIDI keyboard, Mac)",
+    "paid APIs or real-LLM eval runs without approval",
+    "touching anything outside ~/code/ramiwebdaw"
+  ],
+  "approval_required": [
+    "spending money, paid services or APIs, and running real-LLM evals (evals/); Devin worker usage is pre-approved",
+    "adding a dependency whose license is not clearly AGPL-3.0 compatible (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, LGPL, GPL-3.0 are fine)",
+    "changing docs/product.md (architecture swaps are allowed and logged under Deviations in docs/architecture.md)",
+    "sending anything outside this machine (git push, posting, publishing, uploads); Telegram notifications via .epoptes/bin/notify.sh and downloading packages or pinned models are pre-approved"
+  ],
+  "output": ".",
+  "timebox": { "total_min": null, "pause_on_rate_limit": true },
+  "checkpoints": "git",
+  "adapter": { "type": "claude-code", "model": "opus", "effort": "high", "permission_mode": "auto" },
+  "cycle": { "timeout_min": 120, "pause_between_s": 15, "max_budget_usd": null },
+  "failures": { "cooldown_after": 3, "cooldown_min": 10, "give_up_after": 6 },
+  "rate_limit": { "backoff_s": 300, "backoff_max_s": 1800 },
+  "state_caps": { "handoff.md": 25, "lessons.md": 30, "progress.md": 400 },
+  "notify": ["milestone", "blocked", "done"]
+}
