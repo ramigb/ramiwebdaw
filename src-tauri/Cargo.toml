@@ -1,0 +1,24 @@
+[package]
+name = "ramiwebdaw"
+version = "0.1.0"
+description = "RamiWebDAW desktop shell: Tauri v2 host for the Rust core"
+license = "AGPL-3.0-only"
+edition = "2021"
+
+[lib]
+name = "ramiwebdaw_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "ramiwebdaw"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde_json = "1.0.154"
+rdaw-core = { version = "0.1.0", path = "../crates/core" }
+rdaw-headless = { version = "0.1.0", path = "../crates/headless" }
+# M1: enable rdaw-engine's cpal feature here only.

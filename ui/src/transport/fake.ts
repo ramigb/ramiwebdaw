@@ -31,7 +31,7 @@ function ok(value: unknown, changed: boolean): DispatchResult {
 export class FakeTransport implements Transport {
   private project: Snapshot = {
     name: "Untitled",
-    tempo_bpm: 120,
+    tempo_bpm: 90,
   };
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
@@ -60,7 +60,9 @@ export class FakeTransport implements Transport {
       });
     }
     return Promise.reject(
-      new Error(`unknown query ${JSON.stringify(name)}. Valid queries: ${QUERIES}`),
+      new Error(
+        `unknown query ${JSON.stringify(name)}. Valid queries: ${QUERIES}`,
+      ),
     );
   }
 
@@ -81,7 +83,12 @@ export class FakeTransport implements Transport {
     switch (cmd.cmd) {
       case "set_tempo": {
         const bpm = args.bpm;
-        if (typeof bpm !== "number" || !Number.isFinite(bpm) || bpm < TEMPO_MIN || bpm > TEMPO_MAX) {
+        if (
+          typeof bpm !== "number" ||
+          !Number.isFinite(bpm) ||
+          bpm < TEMPO_MIN ||
+          bpm > TEMPO_MAX
+        ) {
           return err(
             "invalid_args",
             `bpm must be between ${TEMPO_MIN} and ${TEMPO_MAX} (got ${JSON.stringify(bpm)}). Example: {"bpm":120}`,

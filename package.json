@@ -1,0 +1,11 @@
+{
+  "name": "ramiwebdaw",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "postinstall": "npm --prefix ui install"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

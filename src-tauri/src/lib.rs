@@ -1,0 +1,111 @@
+//! Tauri host for the Rust core: the UI talks to the shared
+//! [`Dispatcher`] through two IPC commands, `dispatch` and `query`.
+//!
+//! Wire contract (mirrors `rdaw-headless`'s websocket transport):
+//!
+//! ```text
+//! dispatch {"cmd":"set_tempo","args":{"bpm":120}}
+//!   → {"ok":true,"value":…,"changed":true|false}
+//!   | {"ok":false,"error":{"code":"…","message":"…"}}
+//! query {"query":"get_context","args":{}}
+//!   → {"ok":true,"value":…}
+//!   | {"ok":false,"error":{"code":"…","message":"…"}}
+//! ```
+//!
+//! After a dispatch with `changed:true` the app emits `"project_changed"`.
+//! Requests are untrusted: malformed shapes get an `ok:false` reply that
+//! shows the correct shape, and core errors are never returned as `Err`.
+
+use std::sync::Mutex;
+
+use rdaw_core::Core;
+use rdaw_headless::dispatch::{Dispatcher, OriginKind};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, State};
+
+struct AppState {
+    dispatcher: Mutex<Dispatcher>,
+}
+
+#[tauri::command]
+fn dispatch(state: State<'_, AppState>, app: AppHandle, request: Value) -> Value {
+    let (name, args) = match extract(&request, "cmd") {
+        Ok(ok) => ok,
+        Err(reply) => return reply,
+    };
+    let reply = {
+        let mut dispatcher = lock(&state);
+        match dispatcher.call_tagged("cmd", name, args) {
+            Ok(ok) => json!({"ok": true, "value": ok.value, "changed": ok.changed}),
+            Err(e) => return err(&e.code, e.message),
+        }
+    };
+    if reply["changed"].as_bool() == Some(true) {
+        let _ = app.emit("project_changed", ());
+    }
+    reply
+}
+
+#[tauri::command]
+fn query(state: State<'_, AppState>, request: Value) -> Value {
+    let (name, args) = match extract(&request, "query") {
+        Ok(ok) => ok,
+        Err(reply) => return reply,
+    };
+    let mut dispatcher = lock(&state);
+    match dispatcher.call_tagged("query", name, args) {
+        Ok(ok) => json!({"ok": true, "value": ok.value}),
+        Err(e) => err(&e.code, e.message),
+    }
+}
+
+/// Pulls `("<tag>": name, "args": args)` out of a request, or returns the
+/// `ok:false` reply describing the expected shape.
+fn extract<'a>(request: &'a Value, tag: &str) -> Result<(&'a str, Value), Value> {
+    let hint = format!("{{\"{tag}\":\"undo\",\"args\":{{}}}}");
+    let Some(obj) = request.as_object() else {
+        return Err(err(
+            "bad_request",
+            format!("request must be a JSON object like {hint}"),
+        ));
+    };
+    match obj.get(tag) {
+        Some(Value::String(name)) => {
+            let args = obj.get("args").cloned().unwrap_or_else(|| json!({}));
+            Ok((name.as_str(), args))
+        }
+        Some(_) => Err(err(
+            "bad_request",
+            format!("\"{tag}\" must be a string tool name, e.g. {hint}"),
+        )),
+        None => Err(err(
+            "bad_request",
+            format!("request needs a \"{tag}\" name: e.g. {hint}"),
+        )),
+    }
+}
+
+fn err(code: &str, message: String) -> Value {
+    json!({"ok": false, "error": {"code": code, "message": message}})
+}
+
+/// Poisoned mutexes still yield the dispatcher: a panicking IPC call must
+/// not wedge the whole UI.
+fn lock(state: &State<'_, AppState>) -> std::sync::MutexGuard<'_, Dispatcher> {
+    state
+        .dispatcher
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let state = AppState {
+        dispatcher: Mutex::new(Dispatcher::new(Core::new(), None, OriginKind::User)),
+    };
+    tauri::Builder::default()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![dispatch, query])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

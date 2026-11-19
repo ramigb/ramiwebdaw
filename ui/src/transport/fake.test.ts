@@ -38,7 +38,7 @@ describe("FakeTransport", () => {
       expect(r.error.message).toContain("300");
     }
     expect(fired).toBe(0);
-    expect((await getContext(t)).project.tempo_bpm).toBe(120);
+    expect((await getContext(t)).project.tempo_bpm).toBe(90);
   });
 
   it("undoes and redoes a tempo change", async () => {
@@ -67,11 +67,17 @@ describe("FakeTransport", () => {
 
   it("renames the project", async () => {
     const t = new FakeTransport();
-    const r = await t.dispatch({ cmd: "rename_project", args: { name: "  Boom bap  " } });
+    const r = await t.dispatch({
+      cmd: "rename_project",
+      args: { name: "  Boom bap  " },
+    });
     expect(r).toEqual({ ok: true, value: { name: "Boom bap" }, changed: true });
     expect((await getContext(t)).project.name).toBe("Boom bap");
 
-    const bad = await t.dispatch({ cmd: "rename_project", args: { name: "   " } });
+    const bad = await t.dispatch({
+      cmd: "rename_project",
+      args: { name: "   " },
+    });
     expect(bad.ok).toBe(false);
   });
 });

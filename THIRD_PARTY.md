@@ -18,6 +18,8 @@ date when adding dependencies or pinned model downloads.
 | tokio-tungstenite | 0.30 | MIT | crates/headless (WebSocket server for --ws, dev-only client for tests) |
 | futures-util | 0.3 | MIT OR Apache-2.0 | crates/headless (WebSocket stream/sink) |
 | rmcp | 3.11 | Apache-2.0 | crates/headless (MCP stdio server for --mcp-stdio) |
+| tauri | 2 | MIT OR Apache-2.0 | src-tauri (desktop shell, IPC) |
+| tauri-build | 2 | MIT OR Apache-2.0 | src-tauri (build script) |
 
 ## UI (npm)
 
@@ -31,3 +33,5 @@ date when adding dependencies or pinned model downloads.
 | @solidjs/testing-library | 0.8.10 | MIT | ui (dev-only: component tests) |
 | jsdom | 31.0.1 | MIT | ui (dev-only: DOM for component tests) |
 | json-schema-to-typescript | 16.0.0 | MIT | ui (dev-only: generates ui/src/gen/types.ts from schema.json) |
+| @tauri-apps/api | 2.12.5 | MIT OR Apache-2.0 | ui (TauriTransport: invoke + listen) |
+| @tauri-apps/cli | 2 | MIT OR Apache-2.0 | repo root (dev-only: `npm run tauri dev/build`) |

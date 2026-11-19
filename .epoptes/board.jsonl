@@ -67,3 +67,10 @@
 {"ts":"2026-11-19T22:37:32.922Z","op":"set","id":"C-6","by":"orchestrator","cycle":2,"column":"review"}
 {"ts":"2026-11-19T22:37:43.763Z","op":"set","id":"C-6","by":"orchestrator","cycle":2,"column":"done"}
 {"ts":"2026-11-19T22:37:43.763Z","op":"comment","id":"C-6","text":"rdaw-headless --ws (JSON frames + project_changed push), --mcp-stdio (rmcp, tools from tools_json), --project; 3 transport tests incl. mcp_stdio_smoke","by":"orchestrator","cycle":2}
+{"ts":"2026-11-19T22:40:08.533Z","op":"set","id":"C-27","by":"orchestrator","cycle":3,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-19T22:40:09.041Z","op":"set","id":"C-8","by":"orchestrator","cycle":3,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-19T22:42:01.941Z","op":"set","id":"C-8","by":"orchestrator","cycle":3,"column":"review"}
+{"ts":"2026-11-19T22:45:01.687Z","op":"set","id":"C-8","by":"orchestrator","cycle":3,"column":"done"}
+{"ts":"2026-11-19T22:45:01.688Z","op":"comment","id":"C-8","text":"src-tauri Tauri v2 shell: dispatch/query IPC over headless Dispatcher, project_changed event, root package.json (tauri cli), workspace exclude; uncompiled in WSL","by":"orchestrator","cycle":3}
+{"ts":"2026-11-19T22:45:01.998Z","op":"set","id":"C-27","by":"orchestrator","cycle":3,"column":"done"}
+{"ts":"2026-11-19T22:45:01.998Z","op":"comment","id":"C-27","text":"WsTransport + TauriTransport + pickTransport, get_context mirror store, tempo field (commit on Enter/blur), undo/redo buttons + Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y, 20 vitest pass","by":"orchestrator","cycle":3}
