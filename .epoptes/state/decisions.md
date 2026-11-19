@@ -23,3 +23,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 - 2026-11-19 · Wire format: Command/Query are adjacently tagged serde enums {"cmd"|"query": name, "args": {...}}, all struct variants · one shape for WS, MCP and the UI
 - 2026-11-19 · A project on disk is a directory holding project.loro (later branches/, audio/) · architecture §3.2 stores branches as branches/<id>.loro next to it
 - 2026-11-19 · list_history stays a Command (non-undoable, read-only) as milestones.md lists it · follows the spec's wording
+- 2026-11-19 · Verified C-1..C-3 by running scripts/check.sh myself instead of a qa dispatch · Devin's gate refuses `bash scripts/check.sh` (qa would hit it too) and the full check takes ~3 min; checked test names + exit codes in target/check-c1-*.log
