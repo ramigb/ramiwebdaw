@@ -1,0 +1,60 @@
+/*
+ * RamiWebDAW theme tokens. The single source of truth for look and feel:
+ * dark only, flat (no gradients, no shadows), one accent color, 8 px grid,
+ * text never below 12 px. Components must use these custom properties only.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Background layers, deepest first. */
+  --bg-0: #101114; /* app background */
+  --bg-1: #17191e; /* docked panels */
+  --bg-2: #20242b; /* raised surfaces: inputs, hovered rows */
+
+  /* Text. */
+  --text-primary: #e7e9ee;
+  --text-secondary: #a9aeba;
+  --text-muted: #6d7280;
+
+  /* The one accent color (selection, focus, active controls). */
+  --accent: #4f8cff;
+
+  /* Borders between docked regions and inside panels. */
+  --border: #2a2e36;
+
+  /* Spacing on the 8 px grid. */
+  --space-1: 8px;
+  --space-2: 16px;
+  --space-3: 24px;
+  --space-4: 32px;
+  --space-5: 40px;
+  --space-6: 48px;
+
+  /* Type. Minimum size is 12 px (--text-xs). */
+  --font-sans:
+    system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+
+  /* Radii: flat UI, so small and sparing. */
+  --radius-1: 3px;
+  --radius-2: 6px;
+
+  /* The 12 track colors. */
+  --track-1: #e5484d;
+  --track-2: #f76b15;
+  --track-3: #ffc53d;
+  --track-4: #a9c72c;
+  --track-5: #46a758;
+  --track-6: #12a594;
+  --track-7: #00a2c7;
+  --track-8: #5b9bd5;
+  --track-9: #6e56cf;
+  --track-10: #a365e0;
+  --track-11: #d6409f;
+  --track-12: #e93d82;
+}

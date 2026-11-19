@@ -12,3 +12,16 @@ date when adding dependencies or pinned model downloads.
 | serde | 1.0 | MIT OR Apache-2.0 | crates/core (typed model) |
 | serde_json | 1.0 | MIT OR Apache-2.0 | crates/core (commit message envelopes) |
 | tempfile | 3.27 | MIT OR Apache-2.0 | crates/core (dev-only: save/open tests) |
+| proptest | 1.12 | MIT OR Apache-2.0 | crates/core (dev-only: property tests) |
+
+## UI (npm)
+
+| Name | Version | License | Used by |
+|------|---------|---------|---------|
+| solid-js | 1.9.20 | MIT | ui (UI framework) |
+| vite | 8.3.8 | MIT | ui (dev server + build) |
+| vite-plugin-solid | 2.11.17 | MIT | ui (Solid transform for Vite) |
+| typescript | 7.0.2 | Apache-2.0 | ui (`tsc --noEmit` typecheck) |
+| vitest | 5.1.1 | MIT | ui (dev-only: unit tests) |
+| @solidjs/testing-library | 0.8.10 | MIT | ui (dev-only: component tests) |
+| jsdom | 31.0.1 | MIT | ui (dev-only: DOM for component tests) |

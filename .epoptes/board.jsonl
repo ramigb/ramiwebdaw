@@ -52,3 +52,10 @@
 {"ts":"2026-11-19T21:56:39.426Z","op":"set","id":"C-3","by":"orchestrator","cycle":1,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-19T22:03:48.641Z","op":"set","id":"C-3","by":"orchestrator","cycle":1,"column":"done"}
 {"ts":"2026-11-19T22:03:48.642Z","op":"comment","id":"C-3","text":"Command/Query enums (cmd/args wire format), Core dispatch with UndoManager, tx grouping, dir-based save/open, list_history, get_context; 10 tests","by":"orchestrator","cycle":1}
+{"ts":"2026-11-19T22:06:19.990Z","op":"set","id":"C-4","by":"orchestrator","cycle":2,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-19T22:19:47.232Z","op":"set","id":"C-4","by":"orchestrator","cycle":2,"column":"review"}
+{"ts":"2026-11-19T22:19:47.576Z","op":"set","id":"C-7","by":"orchestrator","cycle":2,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-19T22:23:20.981Z","op":"set","id":"C-4","by":"orchestrator","cycle":2,"column":"done"}
+{"ts":"2026-11-19T22:23:20.981Z","op":"comment","id":"C-4","text":"sync surface (version/export_updates/import_remote/fork) + 6 proptest property tests; materialize hardened for names; one command = one history entry","by":"orchestrator","cycle":2}
+{"ts":"2026-11-19T22:23:21.332Z","op":"set","id":"C-7","by":"orchestrator","cycle":2,"column":"done"}
+{"ts":"2026-11-19T22:23:21.333Z","op":"comment","id":"C-7","text":"ui/ SolidJS+Vite+TS scaffold: docked shell, theme.css tokens, Transport interface + FakeTransport, 7 vitest tests","by":"orchestrator","cycle":2}

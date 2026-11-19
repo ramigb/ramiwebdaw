@@ -1,0 +1,128 @@
+/* Global styles. Colors, spacing, and type come only from theme.css. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-0);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: 1.4;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  padding: var(--space-1);
+  cursor: pointer;
+}
+
+button[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/*
+ * Fixed docked layout — no floating windows.
+ *   top:    transport bar
+ *   left:   browser
+ *   center: main view
+ *   bottom: detail strip above the history scrubber
+ *   right:  agent panel (collapsed by default)
+ */
+.app {
+  height: 100%;
+  display: grid;
+  grid-template-areas:
+    "transport transport transport"
+    "browser   main      agent"
+    "detail    detail    agent"
+    "history   history   agent";
+  grid-template-rows: auto 1fr auto auto;
+  grid-template-columns: 240px 1fr auto;
+  gap: 1px;
+  background: var(--border); /* shows through the gaps as hairline dividers */
+}
+
+.region {
+  background: var(--bg-1);
+  padding: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.region-label {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin: 0;
+}
+
+.transport-bar {
+  grid-area: transport;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.transport-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  margin: 0;
+}
+
+.transport-spacer {
+  flex: 1;
+}
+
+.browser-panel {
+  grid-area: browser;
+}
+
+.main-view {
+  grid-area: main;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.main-view .region-label {
+  font-size: var(--text-sm);
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.detail-strip {
+  grid-area: detail;
+  min-height: 72px;
+}
+
+.history-scrubber {
+  grid-area: history;
+  min-height: 48px;
+}
+
+.agent-panel {
+  grid-area: agent;
+  width: 320px;
+}
+
+.agent-panel[data-collapsed] {
+  display: none;
+}
