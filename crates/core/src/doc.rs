@@ -36,8 +36,8 @@ use std::ops::ControlFlow;
 use std::str::FromStr;
 
 use loro::{
-    ChangeMeta, CommitOptions, Container, ExportMode, LoroDoc, LoroError, LoroMap, LoroResult,
-    LoroValue, ValueOrContainer,
+    ChangeMeta, CommitOptions, Container, ExportMode, LoroDoc, LoroEncodeError, LoroError, LoroMap,
+    LoroResult, LoroValue, ValueOrContainer,
 };
 use serde::Deserialize;
 
@@ -98,12 +98,15 @@ impl FromStr for Origin {
 pub enum DocError {
     /// A Loro operation or import failed.
     Loro(LoroError),
+    /// A snapshot export failed.
+    Encode(LoroEncodeError),
 }
 
 impl fmt::Display for DocError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DocError::Loro(e) => write!(f, "loro error: {e}"),
+            DocError::Encode(e) => write!(f, "loro encode error: {e}"),
         }
     }
 }
@@ -112,6 +115,7 @@ impl std::error::Error for DocError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             DocError::Loro(e) => Some(e),
+            DocError::Encode(e) => Some(e),
         }
     }
 }
@@ -119,6 +123,12 @@ impl std::error::Error for DocError {
 impl From<LoroError> for DocError {
     fn from(e: LoroError) -> Self {
         DocError::Loro(e)
+    }
+}
+
+impl From<LoroEncodeError> for DocError {
+    fn from(e: LoroEncodeError) -> Self {
+        DocError::Encode(e)
     }
 }
 
@@ -198,9 +208,10 @@ impl ProjectDoc {
 
     /// Exports the full document (history included) as snapshot bytes.
     ///
-    /// Returns an empty vec if the export fails; `from_snapshot` rejects it.
-    pub fn snapshot(&self) -> Vec<u8> {
-        self.doc.export(ExportMode::snapshot()).unwrap_or_default()
+    /// Returns `Err` when the Loro export fails, so callers never write an
+    /// empty or truncated snapshot to disk.
+    pub fn snapshot(&self) -> Result<Vec<u8>, DocError> {
+        Ok(self.doc.export(ExportMode::snapshot())?)
     }
 
     /// This document's Loro peer ID.
@@ -286,6 +297,18 @@ impl ProjectDoc {
         }
 
         Materialized { project, warnings }
+    }
+
+    /// Commit options carrying `origin` plus the persisted message envelope.
+    ///
+    /// For writes that cannot go through [`ProjectDoc::commit`] because the
+    /// ops are generated elsewhere (undo/redo), stage these on the doc with
+    /// `raw_doc().set_next_commit_options(...)` before the change lands so the
+    /// history entry keeps its origin and label.
+    pub(crate) fn commit_options(origin: &Origin, message: &str) -> CommitOptions {
+        CommitOptions::new()
+            .origin(&origin.to_string())
+            .commit_msg(&commit_envelope(origin, message))
     }
 
     /// Escape hatch to the underlying [`LoroDoc`].
@@ -452,7 +475,7 @@ mod tests {
         )
         .expect("commit");
 
-        let doc = ProjectDoc::from_snapshot(&doc.snapshot()).expect("round-trip");
+        let doc = ProjectDoc::from_snapshot(&doc.snapshot().expect("export")).expect("round-trip");
         let history = doc.history();
 
         assert_eq!(history.len(), 2, "history: {history:?}");

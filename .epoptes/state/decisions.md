@@ -20,3 +20,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 - 2026-11-19 · C-1 runs alone (no parallel M0-7): M0-7 needs npm installs, gen types (C-5) and the WS wire format (C-6). Split C-7 later: (a) scaffold + theme + docked placeholders + Transport interface with a fake + vitest, after C-1; (b) WsTransport + tempo field + undo/redo, after C-5/C-6 · avoids building against an invented protocol
 - 2026-11-19 · Workers adding crates (loro, rmcp, schemars...) must take versions from `cargo add`/`cargo search`, not memory · architecture.md pins "current stable" at M0
 - 2026-11-19 · rust-toolchain.toml pins 1.93.0 (the installed stable) with rustfmt + clippy
+- 2026-11-19 · Wire format: Command/Query are adjacently tagged serde enums {"cmd"|"query": name, "args": {...}}, all struct variants · one shape for WS, MCP and the UI
+- 2026-11-19 · A project on disk is a directory holding project.loro (later branches/, audio/) · architecture §3.2 stores branches as branches/<id>.loro next to it
+- 2026-11-19 · list_history stays a Command (non-undoable, read-only) as milestones.md lists it · follows the spec's wording

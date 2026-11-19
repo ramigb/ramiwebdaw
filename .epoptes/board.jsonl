@@ -49,3 +49,6 @@
 {"ts":"2026-11-19T21:51:42.059Z","op":"add","id":"C-27","title":"M0-7b UI: WsTransport + TauriTransport, tempo field, undo/redo buttons + Ctrl+Z, wired to gen types (after C-5, C-6)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M0","assignee":"frontend","cycle":1}
 {"ts":"2026-11-19T21:55:47.367Z","op":"set","id":"C-2","by":"orchestrator","cycle":1,"column":"done"}
 {"ts":"2026-11-19T21:55:47.368Z","op":"comment","id":"C-2","text":"ProjectDoc on Loro 1.18: commit(origin,msg), history with persisted origin envelope, materialize clamps/defaults garbage; 4 tests","by":"orchestrator","cycle":1}
+{"ts":"2026-11-19T21:56:39.426Z","op":"set","id":"C-3","by":"orchestrator","cycle":1,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-19T22:03:48.641Z","op":"set","id":"C-3","by":"orchestrator","cycle":1,"column":"done"}
+{"ts":"2026-11-19T22:03:48.642Z","op":"comment","id":"C-3","text":"Command/Query enums (cmd/args wire format), Core dispatch with UndoManager, tx grouping, dir-based save/open, list_history, get_context; 10 tests","by":"orchestrator","cycle":1}

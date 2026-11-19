@@ -1,9 +1,13 @@
 //! RamiWebDAW core: Loro document schema, typed project model,
 //! Command/Query dispatch, undo, branches, history.
 
+pub mod command;
+pub mod core;
 pub mod doc;
 pub mod model;
 
+pub use crate::core::{Core, CoreError, DispatchOk};
+pub use command::{Command, Query};
 pub use doc::{DocError, HistoryEntry, Materialized, Origin, OriginParseError, ProjectDoc};
 pub use model::{Project, DEFAULT_NAME, DEFAULT_TEMPO, PPQ, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN};
 
