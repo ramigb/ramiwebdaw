@@ -3,6 +3,8 @@
 //!
 //! Stub crate — real implementation lands in later milestone cards.
 
+pub mod schema;
+
 /// Returns this crate's package name.
 pub fn crate_name() -> &'static str {
     "rdaw-headless"

@@ -10,6 +10,7 @@
 //! descriptions: state what the command does, units, valid ranges, and give
 //! a JSON example. `ui/src/gen/tools.json` is generated from these.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// A mutation of project state, dispatched via
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// Wire format: `{"cmd":"<snake_case name>","args":{...}}`. `args` may be
 /// `{}` when the command has no parameters. Optional fields default when
 /// omitted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "cmd", content = "args", rename_all = "snake_case")]
 pub enum Command {
     /// Set the project tempo.
@@ -163,7 +164,7 @@ impl Command {
 ///
 /// Queries never mutate the document and are never undoable.
 /// Wire format: `{"query":"<snake_case name>","args":{...}}`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "query", content = "args", rename_all = "snake_case")]
 pub enum Query {
     /// Compact snapshot of the current state, auto-included in every agent

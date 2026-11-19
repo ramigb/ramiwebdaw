@@ -59,3 +59,7 @@
 {"ts":"2026-11-19T22:23:20.981Z","op":"comment","id":"C-4","text":"sync surface (version/export_updates/import_remote/fork) + 6 proptest property tests; materialize hardened for names; one command = one history entry","by":"orchestrator","cycle":2}
 {"ts":"2026-11-19T22:23:21.332Z","op":"set","id":"C-7","by":"orchestrator","cycle":2,"column":"done"}
 {"ts":"2026-11-19T22:23:21.333Z","op":"comment","id":"C-7","text":"ui/ SolidJS+Vite+TS scaffold: docked shell, theme.css tokens, Transport interface + FakeTransport, 7 vitest tests","by":"orchestrator","cycle":2}
+{"ts":"2026-11-19T22:23:59.724Z","op":"set","id":"C-5","by":"orchestrator","cycle":2,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-19T22:28:06.371Z","op":"set","id":"C-5","by":"orchestrator","cycle":2,"column":"review"}
+{"ts":"2026-11-19T22:28:16.812Z","op":"set","id":"C-5","by":"orchestrator","cycle":2,"column":"done"}
+{"ts":"2026-11-19T22:28:16.812Z","op":"comment","id":"C-5","text":"schemars on Command/Query; rdaw-headless --dump-schema → ui/src/gen (tools.json, schema.json, types.ts); check-schema.sh staleness + parity test; check.sh runs schema/typecheck/vitest","by":"orchestrator","cycle":2}

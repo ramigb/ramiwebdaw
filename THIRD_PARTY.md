@@ -10,7 +10,8 @@ date when adding dependencies or pinned model downloads.
 |------|---------|---------|---------|
 | loro | 1.18 | MIT | crates/core (project document CRDT) |
 | serde | 1.0 | MIT OR Apache-2.0 | crates/core (typed model) |
-| serde_json | 1.0 | MIT OR Apache-2.0 | crates/core (commit message envelopes) |
+| serde_json | 1.0 | MIT OR Apache-2.0 | crates/core (commit message envelopes), crates/headless (schema dump) |
+| schemars | 1.2 | MIT OR Apache-2.0 | crates/core, crates/headless (Command/Query → JSON Schema for tools.json) |
 | tempfile | 3.27 | MIT OR Apache-2.0 | crates/core (dev-only: save/open tests) |
 | proptest | 1.12 | MIT OR Apache-2.0 | crates/core (dev-only: property tests) |
 
@@ -25,3 +26,4 @@ date when adding dependencies or pinned model downloads.
 | vitest | 5.1.1 | MIT | ui (dev-only: unit tests) |
 | @solidjs/testing-library | 0.8.10 | MIT | ui (dev-only: component tests) |
 | jsdom | 31.0.1 | MIT | ui (dev-only: DOM for component tests) |
+| json-schema-to-typescript | 16.0.0 | MIT | ui (dev-only: generates ui/src/gen/types.ts from schema.json) |

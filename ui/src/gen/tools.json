@@ -1,0 +1,168 @@
+{
+  "tools": [
+    {
+      "description": "Set the project tempo.\n\n`bpm`: beats per minute, a finite number, 40–300 inclusive.\nUndoable. One command = one history entry = one undo step.\n\nExample: `{\"cmd\":\"set_tempo\",\"args\":{\"bpm\":90}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "bpm": {
+            "description": "Beats per minute, 40–300 inclusive.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "bpm"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_tempo"
+    },
+    {
+      "description": "Rename the project.\n\n`name`: display name, 1–100 characters after trimming whitespace.\nUndoable.\n\nExample: `{\"cmd\":\"rename_project\",\"args\":{\"name\":\"Boom bap idea\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "New project name, 1–100 characters after trimming.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "rename_project"
+    },
+    {
+      "description": "Undo the last undoable change made by this peer.\n\nReturns `{\"undone\":true|false}` — `false` means nothing was left to\nundo and is not an error. Undo writes NEW ops; history stays\nappend-only. Only this peer's changes are undone (multiplayer-safe).\nCannot run while a transaction is open (`begin_tx` … `end_tx`).\n\nExample: `{\"cmd\":\"undo\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "undo"
+    },
+    {
+      "description": "Redo the last undone change made by this peer.\n\nReturns `{\"redone\":true|false}` — `false` means nothing was left to\nredo and is not an error. Cannot run while a transaction is open.\n\nExample: `{\"cmd\":\"redo\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "redo"
+    },
+    {
+      "description": "Begin a transaction: every command until `end_tx` is grouped into ONE\nundo step and one logical edit.\n\n`label`: human-readable name for the group shown in history, e.g.\n`\"Agent: make a boom bap beat\"`. Must be non-empty after trimming.\nNested transactions are not allowed — call `end_tx` before starting\nanother.\n\nExample: `{\"cmd\":\"begin_tx\",\"args\":{\"label\":\"Agent: make a beat\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "Label for the grouped undo step, non-empty after trimming.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "begin_tx"
+    },
+    {
+      "description": "End the transaction opened by `begin_tx`.\n\nErrors if no transaction is open — call `begin_tx` first.\n\nExample: `{\"cmd\":\"end_tx\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "end_tx"
+    },
+    {
+      "description": "Discard the current project and start a fresh one (Untitled, 120 BPM).\n\nNOT undoable. Clears the saved project path and the undo history.\nCannot run while a transaction is open.\n\nExample: `{\"cmd\":\"new_project\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "new_project"
+    },
+    {
+      "description": "Save the project to a directory on disk (writes `project.loro`\ninside it; creates the directory if missing).\n\n`path`: project directory. If omitted, the directory of the last\nsave/open is used; if there is none, the call errors and you must\npass `path`. NOT undoable.\n\nExample: `{\"cmd\":\"save_project\",\"args\":{\"path\":\"/home/me/beats/song1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "default": null,
+            "description": "Project directory. Omit to reuse the last saved/opened directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "save_project"
+    },
+    {
+      "description": "Open a project previously saved with `save_project`.\n\n`path`: project directory containing `project.loro`. Errors name the\nexact file path tried. NOT undoable; replaces the current project\nentirely. Cannot run while a transaction is open.\n\nExample: `{\"cmd\":\"open_project\",\"args\":{\"path\":\"/home/me/beats/song1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Project directory containing `project.loro`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "open_project"
+    },
+    {
+      "description": "List the change history, newest first (powers the history scrubber).\n\n`limit`: max entries returned, 1–1000, default 50. Each entry is\n`{id, origin, message, timestamp, peer}`. `origin` is `\"user:<peer>\"`,\n`\"agent:<peer>\"`, or null for foreign changes.\n\nExample: `{\"cmd\":\"list_history\",\"args\":{\"limit\":20}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": null,
+            "description": "Maximum number of entries, 1–1000, default 50.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "list_history"
+    },
+    {
+      "description": "Compact snapshot of the current state, auto-included in every agent\nturn (~small; safe to call often).\n\nReturns `{project:{name,tempo_bpm,schema_version}, can_undo,\ncan_redo, project_path, open_tx_label, warnings}`.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "get_context"
+    }
+  ],
+  "version": 1
+}
