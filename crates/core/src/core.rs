@@ -19,8 +19,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::command::{Command, Query};
-use crate::doc::{DocError, Materialized, Origin, ProjectDoc};
-use crate::model::{Project, TEMPO_MAX, TEMPO_MIN};
+use crate::doc::{insert_forcing_op, DocError, Materialized, Origin, ProjectDoc};
+use crate::model::{Project, NAME_MAX_CHARS, TEMPO_MAX, TEMPO_MIN};
 
 /// File name of the Loro snapshot inside a project directory.
 const PROJECT_FILE: &str = "project.loro";
@@ -29,8 +29,6 @@ const PROJECT_FILE: &str = "project.loro";
 const HISTORY_MAX_LIMIT: u32 = 1000;
 /// Default `list_history` limit.
 const HISTORY_DEFAULT_LIMIT: u32 = 50;
-/// Maximum project name length in characters.
-const NAME_MAX_CHARS: usize = 100;
 
 /// Successful result of [`Core::dispatch`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -127,6 +125,51 @@ impl Core {
         self.project_dir.as_deref()
     }
 
+    /// This document's Loro peer ID (each fork/peer has its own).
+    pub fn peer_id(&self) -> u64 {
+        self.doc.peer_id()
+    }
+
+    /// The oplog version vector as opaque sync bytes — "what this core
+    /// already knows". Peers pass this to [`Core::export_updates`] to fetch
+    /// exactly the ops they are missing.
+    pub fn version(&self) -> Vec<u8> {
+        self.doc.version()
+    }
+
+    /// Exports the ops `since` does not cover. `since` is a peer's encoded
+    /// version vector from [`Core::version`]; an empty slice exports the
+    /// whole history. `Err` tells the caller to pass bytes from
+    /// `version()`, nothing is partially produced.
+    pub fn export_updates(&self, since: &[u8]) -> Result<Vec<u8>, CoreError> {
+        self.doc
+            .export_updates(since)
+            .map_err(|e| CoreError::new("invalid_version", format!("cannot export updates: {e}")))
+    }
+
+    /// Merges remote ops into this project. `bytes` must come from a peer's
+    /// [`Core::export_updates`] (or be a `project.loro` snapshot).
+    ///
+    /// Returns `true` when the document gained new ops. Garbage bytes return
+    /// `Err` and change nothing — Loro validates the whole blob before
+    /// applying and rolls back on failure. The *content* stays untrusted:
+    /// [`Core::project`] always materializes a clamped, valid project and
+    /// `get_context` reports any schema violations as `warnings`.
+    pub fn import_remote(&mut self, bytes: &[u8]) -> Result<bool, CoreError> {
+        let before = self.doc.version();
+        self.doc.import_updates(bytes).map_err(|e| {
+            CoreError::new("invalid_updates", format!("cannot merge remote ops: {e}"))
+        })?;
+        Ok(self.doc.version() != before)
+    }
+
+    /// Branches this project: identical content and history under a NEW Loro
+    /// peer id, a fresh undo stack, and no remembered save path. Merge the
+    /// fork back later with [`Core::export_updates`] + [`Core::import_remote`].
+    pub fn fork(&self) -> Core {
+        Core::wrap(self.doc.fork(), None)
+    }
+
     /// Runs a read-only [`Query`]. Never mutates the document.
     pub fn query(&self, q: Query) -> Result<Value, CoreError> {
         match q {
@@ -161,7 +204,7 @@ impl Core {
         self.doc.commit(
             origin.clone(),
             &format!("Set tempo to {} BPM", fmt_bpm(bpm)),
-            |root| root.insert("tempo_bpm", bpm),
+            |root| insert_forcing_op(root, "tempo_bpm", bpm),
         )?;
         Ok(DispatchOk {
             value: json!({ "tempo_bpm": bpm }),
@@ -185,7 +228,7 @@ impl Core {
         self.doc.commit(
             origin.clone(),
             &format!("Rename project to \"{name}\""),
-            |root| root.insert("name", name),
+            |root| insert_forcing_op(root, "name", name),
         )?;
         Ok(DispatchOk {
             value: json!({ "name": name }),
@@ -200,7 +243,7 @@ impl Core {
         // generated commit so the history scrubber shows who did it.
         self.doc
             .raw_doc()
-            .set_next_commit_options(ProjectDoc::commit_options(origin, kind.label()));
+            .set_next_commit_options(self.doc.commit_options(origin, kind.label()));
         let result = match kind {
             UndoOrRedo::Undo => self.undo.undo(),
             UndoOrRedo::Redo => self.undo.redo(),

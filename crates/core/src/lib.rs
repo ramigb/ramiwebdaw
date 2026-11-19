@@ -9,7 +9,9 @@ pub mod model;
 pub use crate::core::{Core, CoreError, DispatchOk};
 pub use command::{Command, Query};
 pub use doc::{DocError, HistoryEntry, Materialized, Origin, OriginParseError, ProjectDoc};
-pub use model::{Project, DEFAULT_NAME, DEFAULT_TEMPO, PPQ, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN};
+pub use model::{
+    Project, DEFAULT_NAME, DEFAULT_TEMPO, NAME_MAX_CHARS, PPQ, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN,
+};
 
 /// Returns this crate's package name.
 pub fn crate_name() -> &'static str {

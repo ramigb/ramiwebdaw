@@ -19,8 +19,10 @@
 //! Every local mutation goes through [`ProjectDoc::commit`], which writes ops
 //! in ONE Loro transaction and commits it with both a Loro commit origin
 //! (event-only, not persisted) and a persisted commit message. The persisted
-//! message is a JSON envelope `{"origin":"user:<peer>","msg":"<text>"}` so the
-//! origin survives snapshot/export; [`ProjectDoc::history`] unwraps it.
+//! message is a JSON envelope `{"origin":"user:<peer>","msg":"<text>","c":<counter>}`
+//! so the origin survives snapshot/export; [`ProjectDoc::history`] unwraps it.
+//! `c` makes every envelope distinct — without it, contiguous same-label
+//! changes merge into one change when pushed onto another doc's store.
 //! Foreign commit messages that are not this envelope are passed through as
 //! the label with `origin: None`.
 //!
@@ -37,11 +39,13 @@ use std::str::FromStr;
 
 use loro::{
     ChangeMeta, CommitOptions, Container, ExportMode, LoroDoc, LoroEncodeError, LoroError, LoroMap,
-    LoroResult, LoroValue, ValueOrContainer,
+    LoroResult, LoroValue, ValueOrContainer, VersionVector,
 };
 use serde::Deserialize;
 
-use crate::model::{Project, DEFAULT_NAME, DEFAULT_TEMPO, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN};
+use crate::model::{
+    Project, DEFAULT_NAME, DEFAULT_TEMPO, NAME_MAX_CHARS, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN,
+};
 
 /// Name of the root `LoroMap` holding project header fields.
 const ROOT_PROJECT: &str = "project";
@@ -100,6 +104,12 @@ pub enum DocError {
     Loro(LoroError),
     /// A snapshot export failed.
     Encode(LoroEncodeError),
+    /// `since` was not an encoded version vector. Valid input comes only
+    /// from [`ProjectDoc::version`] (or `Core::version`).
+    BadVersion(LoroError),
+    /// The blob was not a decodable update/snapshot. Valid input comes only
+    /// from [`ProjectDoc::export_updates`] or [`ProjectDoc::snapshot`].
+    BadUpdates(LoroError),
 }
 
 impl fmt::Display for DocError {
@@ -107,6 +117,14 @@ impl fmt::Display for DocError {
         match self {
             DocError::Loro(e) => write!(f, "loro error: {e}"),
             DocError::Encode(e) => write!(f, "loro encode error: {e}"),
+            DocError::BadVersion(e) => write!(
+                f,
+                "invalid version vector ({e}); pass bytes returned by version()/Core::version() or an empty slice for \"everything\""
+            ),
+            DocError::BadUpdates(e) => write!(
+                f,
+                "invalid update/snapshot blob ({e}); pass bytes returned by export_updates()/snapshot() or a project.loro file"
+            ),
         }
     }
 }
@@ -116,6 +134,8 @@ impl std::error::Error for DocError {
         match self {
             DocError::Loro(e) => Some(e),
             DocError::Encode(e) => Some(e),
+            DocError::BadVersion(e) => Some(e),
+            DocError::BadUpdates(e) => Some(e),
         }
     }
 }
@@ -181,6 +201,9 @@ impl ProjectDoc {
     pub fn new() -> Self {
         let doc = LoroDoc::new();
         doc.set_record_timestamp(true);
+        // Never merge back-to-back commits: one command must stay one change,
+        // even when the same command runs twice within the same second.
+        doc.set_change_merge_interval(-1);
         let root = doc.get_map(ROOT_PROJECT);
         // These writes target a fresh attached map and cannot fail in practice;
         // if they ever did, the map just stays empty and materialize yields defaults.
@@ -188,10 +211,15 @@ impl ProjectDoc {
         let _ = root.insert("name", DEFAULT_NAME);
         let _ = root.insert("tempo_bpm", DEFAULT_TEMPO);
         let origin = Origin::User(doc.peer_id().to_string());
+        let first_counter = doc
+            .oplog_vv()
+            .get_last(doc.peer_id())
+            .map(|c| c + 1)
+            .unwrap_or(0);
         doc.commit_with(
             CommitOptions::new()
                 .origin(&origin.to_string())
-                .commit_msg(&commit_envelope(&origin, "New project")),
+                .commit_msg(&commit_envelope(&origin, "New project", first_counter)),
         );
         Self { doc }
     }
@@ -203,6 +231,7 @@ impl ProjectDoc {
     pub fn from_snapshot(bytes: &[u8]) -> Result<Self, DocError> {
         let doc = LoroDoc::from_snapshot(bytes)?;
         doc.set_record_timestamp(true);
+        doc.set_change_merge_interval(-1);
         Ok(Self { doc })
     }
 
@@ -217,6 +246,57 @@ impl ProjectDoc {
     /// This document's Loro peer ID.
     pub fn peer_id(&self) -> u64 {
         self.doc.peer_id()
+    }
+
+    /// The oplog version vector, encoded as opaque bytes — "what this doc
+    /// already knows".
+    ///
+    /// This is the sync token peers exchange: pass a peer's `version()` bytes
+    /// to this doc's [`ProjectDoc::export_updates`] to get exactly the ops
+    /// that peer is missing. Persist it, don't parse it.
+    pub fn version(&self) -> Vec<u8> {
+        self.doc.oplog_vv().encode()
+    }
+
+    /// Exports the ops `since` does not cover as a Loro update blob.
+    ///
+    /// `since` is an encoded version vector from a peer's
+    /// [`ProjectDoc::version`]; an empty slice exports the whole history.
+    /// Returns `Err` for `since` bytes that are not a valid version vector —
+    /// nothing is partially written. Pass the blob to a peer's
+    /// [`ProjectDoc::import_updates`].
+    pub fn export_updates(&self, since: &[u8]) -> Result<Vec<u8>, DocError> {
+        let vv = if since.is_empty() {
+            VersionVector::default()
+        } else {
+            VersionVector::decode(since).map_err(DocError::BadVersion)?
+        };
+        Ok(self.doc.export(ExportMode::updates(&vv))?)
+    }
+
+    /// Merges a remote update/snapshot blob (from a peer's
+    /// [`ProjectDoc::export_updates`] or [`ProjectDoc::snapshot`]) into this
+    /// document.
+    ///
+    /// Garbage bytes return `Err` and change nothing: Loro validates the blob
+    /// before applying any op, and a failed import rolls back atomically.
+    /// The *content* stays untrusted — always read state through
+    /// [`ProjectDoc::materialize`], which clamps and warns.
+    pub fn import_updates(&self, bytes: &[u8]) -> Result<(), DocError> {
+        self.doc.import(bytes).map_err(DocError::BadUpdates)?;
+        Ok(())
+    }
+
+    /// Duplicates this document: same content and history, but a NEW random
+    /// Loro peer id, so ops the fork writes never collide with the source
+    /// doc's. This is how branches diverge (see architecture §3.2); merge
+    /// back later with [`ProjectDoc::export_updates`] +
+    /// [`ProjectDoc::import_updates`].
+    pub fn fork(&self) -> ProjectDoc {
+        let doc = self.doc.fork();
+        doc.set_record_timestamp(true);
+        doc.set_change_merge_interval(-1);
+        Self { doc }
     }
 
     /// Runs `write` against the root `"project"` map inside ONE Loro
@@ -235,7 +315,7 @@ impl ProjectDoc {
         self.doc.commit_with(
             CommitOptions::new()
                 .origin(&origin.to_string())
-                .commit_msg(&commit_envelope(&origin, message)),
+                .commit_msg(&commit_envelope(&origin, message, self.next_op_counter())),
         );
         Ok(())
     }
@@ -262,8 +342,11 @@ impl ProjectDoc {
     ///
     /// This is the trust boundary for remote ops and loaded snapshots: it
     /// never panics on doc data. Missing keys become defaults, wrong-typed
-    /// values become defaults + a warning, and tempo is clamped to
-    /// [`TEMPO_MIN`]..=[`TEMPO_MAX`] (NaN → [`DEFAULT_TEMPO`]) with a warning.
+    /// values become defaults + a warning, tempo is clamped to
+    /// [`TEMPO_MIN`]..=[`TEMPO_MAX`] (NaN → [`DEFAULT_TEMPO`]) with a warning,
+    /// and a name that is empty/whitespace or longer than [`NAME_MAX_CHARS`]
+    /// is defaulted/truncated with a warning. The returned [`Project`]
+    /// always satisfies the command-side validity invariants.
     pub fn materialize(&self) -> Materialized {
         let mut warnings = Vec::new();
         let mut project = Project::default();
@@ -305,10 +388,20 @@ impl ProjectDoc {
     /// ops are generated elsewhere (undo/redo), stage these on the doc with
     /// `raw_doc().set_next_commit_options(...)` before the change lands so the
     /// history entry keeps its origin and label.
-    pub(crate) fn commit_options(origin: &Origin, message: &str) -> CommitOptions {
+    pub(crate) fn commit_options(&self, origin: &Origin, message: &str) -> CommitOptions {
         CommitOptions::new()
             .origin(&origin.to_string())
-            .commit_msg(&commit_envelope(origin, message))
+            .commit_msg(&commit_envelope(origin, message, self.next_op_counter()))
+    }
+
+    /// The counter this peer's next op will take — unique per commit, used
+    /// to make every persisted envelope distinct.
+    fn next_op_counter(&self) -> i32 {
+        self.doc
+            .oplog_vv()
+            .get_last(self.doc.peer_id())
+            .map(|c| c + 1)
+            .unwrap_or(0)
     }
 
     /// Escape hatch to the underlying [`LoroDoc`].
@@ -320,9 +413,30 @@ impl ProjectDoc {
     }
 }
 
-/// Builds the persisted commit message envelope `{"origin":"…","msg":"…"}`.
-fn commit_envelope(origin: &Origin, message: &str) -> String {
-    serde_json::json!({ "origin": origin.to_string(), "msg": message }).to_string()
+/// Builds the persisted commit message envelope `{"origin":"…","msg":"…","c":<counter>}`.
+///
+/// `c` is the counter the peer's next op takes, making every commit's
+/// envelope distinct: Loro merges contiguous same-message changes within
+/// its timestamp window when ops are PUSHED onto another doc's store
+/// (merge_interval is 0 there), which would partition history differently
+/// on each peer and break convergence. `history` parses only
+/// `origin`/`msg`, so `c` is invisible in labels.
+fn commit_envelope(origin: &Origin, message: &str, counter: i32) -> String {
+    serde_json::json!({ "origin": origin.to_string(), "msg": message, "c": counter }).to_string()
+}
+
+/// Sets `key = value` guaranteeing the change contains at least one op even
+/// when the value is unchanged: Loro skips an `insert` whose value equals the
+/// current one, and a change with no ops leaves no history entry — one
+/// command must stay one change even when the same command repeats
+/// back-to-back. `delete` always emits an op.
+pub(crate) fn insert_forcing_op(
+    root: &LoroMap,
+    key: &str,
+    value: impl Into<LoroValue>,
+) -> LoroResult<()> {
+    root.delete(key)?;
+    root.insert(key, value)
 }
 
 /// Splits a persisted commit message into `(origin, label)`. Messages that
@@ -388,17 +502,32 @@ fn read_schema_version(root: &LoroMap, warnings: &mut Vec<String>) -> u32 {
 }
 
 fn read_name(root: &LoroMap, warnings: &mut Vec<String>) -> String {
-    match root.get("name") {
-        None => DEFAULT_NAME.to_string(),
+    let raw = match root.get("name") {
+        None => return DEFAULT_NAME.to_string(),
         Some(ValueOrContainer::Value(LoroValue::String(s))) => s.to_string(),
         Some(other) => {
             warnings.push(format!(
                 "project.name is {}, expected a string; using \"{DEFAULT_NAME}\"",
                 describe(&other)
             ));
-            DEFAULT_NAME.to_string()
+            return DEFAULT_NAME.to_string();
         }
+    };
+
+    if raw.trim().is_empty() {
+        warnings.push(format!(
+            "project.name is empty or whitespace; using \"{DEFAULT_NAME}\""
+        ));
+        return DEFAULT_NAME.to_string();
     }
+    let len = raw.chars().count();
+    if len > NAME_MAX_CHARS {
+        warnings.push(format!(
+            "project.name is {len} characters, above {NAME_MAX_CHARS}; truncated"
+        ));
+        return raw.chars().take(NAME_MAX_CHARS).collect();
+    }
+    raw
 }
 
 fn read_tempo(root: &LoroMap, warnings: &mut Vec<String>) -> f64 {

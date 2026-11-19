@@ -18,6 +18,9 @@ pub const TEMPO_MAX: f64 = 300.0;
 pub const DEFAULT_TEMPO: f64 = 120.0;
 /// Default project name.
 pub const DEFAULT_NAME: &str = "Untitled";
+/// Maximum project name length in characters (validity invariant: materialize
+/// truncates anything longer and commands reject anything longer).
+pub const NAME_MAX_CHARS: usize = 100;
 /// Pulses per quarter note. 4/4 only: 1 bar = 3840 ticks, 1 step (16th) = 240.
 pub const PPQ: u32 = 960;
 
