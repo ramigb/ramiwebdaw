@@ -29,3 +29,8 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 - 2026-11-19 · WS protocol: `{id,cmd|query,args}` → `{id,ok,value,changed}` / `{id,ok:false,error{code,message}}`; push `{"event":"project_changed"}` to all clients · matches ui Transport DispatchResult
 - 2026-11-19 · Default new-project tempo changed 120 → 90 BPM (orchestrator one-line fix) · product.md line 39 + the M0 story "120 → Ctrl+Z → 90" starts at 90
 - 2026-11-19 · Ran C-7 and C-4's check.sh concurrently (npm ci + vitest beside cargo) · C-4 had finished installing deps; vitest is light
+- 2026-11-20 · src-tauri is excluded from the workspace (root Cargo.toml `exclude`) and reuses rdaw_headless::dispatch::Dispatcher for IPC · no duplicate command parsing; dep weight logged as card C-28
+- 2026-11-20 · No cpal in M0 src-tauri (engine is a stub until M1); comment marks where M1 enables it · avoid "for later" code
+- 2026-11-20 · Playwright webServer for rdaw-headless waits on its "listening ws://" stdout line, not `port` · the ws server rejects HTTP probes, which cost 4.5 min per run
+- 2026-11-20 · Root package.json holds @tauri-apps/cli; `npm install` at root postinstalls ui · `tauri` CLI must run where src-tauri is found
+- 2026-11-20 · Fixed critic med "Enter keeps focus so Ctrl+Z edits the text" myself (commit + blur on Enter) before Rami's M0 Windows check · 3-line fix, verified by vitest + e2e

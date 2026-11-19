@@ -9,3 +9,6 @@ One row per round, newest at the bottom.
 | c2 | 0h12m | C-4, C-7 | ok | property tests + sync surface; ui scaffold, theme, Transport seam |
 | c2 | 0h22m | C-5 | ok | schema export to ui/src/gen, staleness + parity, check.sh runs UI |
 | c2 | 0h38m | C-6 + fix | ok | --ws + --mcp-stdio + MCP smoke; default tempo 90 BPM |
+| c3 | 0h10m | C-27, C-8 | ok | Ws/Tauri transports, tempo + undo UI; src-tauri shell (unbuilt) |
+| c3 | 0h25m | C-9, C-10 | ok | Playwright story; milestones-check.sh M0 PASS |
+| c3 | 0h31m | M0 review | ok | critic: no high; fixed Enter→Ctrl+Z UX; M0 done |
