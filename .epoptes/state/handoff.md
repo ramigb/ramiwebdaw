@@ -1,12 +1,12 @@
-# Handoff (end of cycle 3)
-M0 DONE: 3/3 done-when pass (`bash scripts/milestones-check.sh M0` → PASS; check.sh exit 0 incl. Playwright). Critic c3: coverage 9, honesty 9, parity 8, arch 7, ux 8, no high.
-Waiting on Rami: M0 review + Windows check (`npm install` at repo root, then `npm run tauri dev`). src-tauri has never been compiled (WSL can't); expect possible small compile fixes from his report.
-Built c3: WsTransport/TauriTransport/pickTransport, get_context mirror (ui/src/store.ts), tempo field (Enter commits + blurs), undo/redo buttons + Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y; src-tauri Tauri v2 shell (dispatch/query IPC, "project_changed" event); Playwright ui/e2e (ports 8766/5174); scripts/milestones-check.sh [M-id].
-Next, after Rami answers:
-1. Act on his M0 comments / Windows report first (src-tauri compile errors → engineer card).
-2. C-11 M1-plan: expand M1 into 5–12 cards (docs/milestones.md:46-55). Fold in C-28 (med: log deviations), C-29, C-30 (low).
-3. M1 last card fills check_M1 in scripts/milestones-check.sh.
+# Handoff (end of cycle 4)
+M0 approved by Rami (C-31: Windows check passed; his 2 fixes committed). Now M1 "Sound out": 0/4 done-when pass yet (engine not built).
+Done in c4: C-32 model (tracks/slots/patterns/notes/clips/pads/loop/metronome) + add_track(starter_kit 12 GM pads)/create_pattern; C-33 add/remove/update_notes, add_pattern_clip, get_track/get_pattern/get_transport/list_audio_devices, play/stop/set_playhead/set_loop/set_metronome/set_audio_device; C-34 rdaw-kit-gen + assets/kit/*.wav; C-38 UI transport bar + docked Settings (vitest only).
+Decisions (decisions.md, c4): engine depends on core and owns `compile`; play/playhead/device = runtime state in Core (not doc); loop/metronome in doc, origin `transport:` excluded from undo; cpal behind rdaw-engine feature `audio-out` (WSL lacks ALSA headers; check.sh never uses --all-features).
+Next 3 cards (in order, one cargo task per round):
+1. C-35 M1-4 engine: compile Project→EngineProject, scheduler, Kit voice (loads assets/kit/<name>.wav for "kit:<name>"), offline render; onset test built via real Commands, onsets detected from AUDIO (0/0.5/1.0/1.5 s ±1 ms @120 BPM, 48 kHz).
+2. C-36 M1-5 loop wrap (test with block size NOT dividing 96000, e.g. 512 or 333), metronome on beats, no-alloc: test calls the same process() the cpal callback calls, and its binary installs assert_no_alloc's allocator.
+3. C-37 M1-6 cpal behind `audio-out`, cpal Stream kept on its own thread (not Send); add `fn assert_send<T: Send>()` test on headless Dispatcher; host fills list_audio_devices; src-tauri enables feature. Then C-39 Playwright transport story (frontend), C-40 M1-check, C-30 (src-tauri Cargo.lock seed, after M1 crates land), C-29 low.
 Gotchas:
-- Devin's gate refuses `bash scripts/*.sh`, `rm`, and redirects outside cwd; workers copy logs. I verify by running scripts myself.
-- Playwright run is ~2 s warm; first run after cargo changes rebuilds rdaw-headless (`cargo run`, up to a few min).
-- One cargo/Playwright task per round; vitest-only or script-writing tasks can run beside it.
+- Devin's gate refuses `bash scripts/*.sh` and `epoptes`; I verify with check.sh myself (~3 min, Playwright 2.3 min of it).
+- play/stop return changed:false; UI refreshes its transport mirror after those dispatches (C-38).
+- Kit freshness test byte-compares WAVs (libm-dependent; fine on Linux).
