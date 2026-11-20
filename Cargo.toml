@@ -8,6 +8,7 @@ members = [
     "crates/ml",
     "crates/net",
     "crates/headless",
+    "assets/kit/generate",
 ]
 
 [workspace.package]

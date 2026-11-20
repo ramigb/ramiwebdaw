@@ -1,0 +1,12 @@
+[package]
+name = "rdaw-kit-gen"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Starter kit WAV generator: 12 synthesized drum one-shots, 48 kHz 24-bit mono"
+
+[dependencies]
+hound = "3.5"
+
+[dev-dependencies]
+tempfile = "3"
