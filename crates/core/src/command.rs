@@ -539,6 +539,38 @@ pub enum Command {
         len: Option<u64>,
     },
 
+    /// Place an audio clip on an audio track's timeline.
+    ///
+    /// `track`: id of an existing AUDIO track (an instrument track
+    /// errors and lists the audio track ids; with none, add one with
+    /// `add_track` `kind:"audio"` first). `audio`: id of an imported
+    /// file — a key of `get_context` → `project.audio`, or
+    /// `import_audio` → `audio_id` (an unknown id errors and lists the
+    /// audio ids). `start`: clip start on the track timeline in ticks
+    /// (≥ 0). `len`: clip length in ticks (> 0); default the file's
+    /// length at the current tempo — a 2 s file at 120 BPM is one bar
+    /// (3840 ticks, PPQ 960, 4/4). The clip gets one take
+    /// `{audio, src_offset_sec: 0}` (active 0), gain 0 dB and no fades.
+    /// Audio clips are not linked to slots — `make_slot_unique` does
+    /// not apply. Move, trim, split, duplicate, delete and mute all
+    /// work on them. Playback arrives in a later milestone: the engine
+    /// skips audio clips for now. Returns `{"clip_id":"<id>"}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"add_audio_clip","args":{"track":"t3f9k1","audio":"a8c2d0","start":3840}}`
+    AddAudioClip {
+        /// Id of the audio track the clip goes on.
+        track: String,
+        /// Id of an imported audio file (a key of `project.audio`).
+        audio: String,
+        /// Clip start on the track timeline, in ticks (≥ 0).
+        start: u64,
+        /// Clip length in ticks (> 0). Default: the file's length in
+        /// ticks at the current tempo.
+        #[serde(default)]
+        len: Option<u64>,
+    },
+
     /// Move clips on their tracks' timelines.
     ///
     /// `clips`: ids of existing clips — clip ids are unique across
@@ -1277,6 +1309,7 @@ impl Command {
             Command::SetRowLength { .. } => "set_row_length",
             Command::ToggleStep { .. } => "toggle_step",
             Command::AddPatternClip { .. } => "add_pattern_clip",
+            Command::AddAudioClip { .. } => "add_audio_clip",
             Command::MoveClips { .. } => "move_clips",
             Command::TrimClip { .. } => "trim_clip",
             Command::SplitClip { .. } => "split_clip",
@@ -1338,6 +1371,7 @@ impl Command {
                 | Command::SetRowLength { .. }
                 | Command::ToggleStep { .. }
                 | Command::AddPatternClip { .. }
+                | Command::AddAudioClip { .. }
                 | Command::MoveClips { .. }
                 | Command::TrimClip { .. }
                 | Command::SplitClip { .. }
@@ -1876,6 +1910,15 @@ mod tests {
                 "add_pattern_clip",
             ),
             (
+                Command::AddAudioClip {
+                    track: String::new(),
+                    audio: String::new(),
+                    start: 0,
+                    len: None,
+                },
+                "add_audio_clip",
+            ),
+            (
                 Command::MoveClips {
                     clips: vec![],
                     delta: 0,
@@ -2086,6 +2129,12 @@ mod tests {
                 track: String::new(),
                 slot: None,
                 pattern: None,
+                start: 0,
+                len: None,
+            },
+            Command::AddAudioClip {
+                track: String::new(),
+                audio: String::new(),
                 start: 0,
                 len: None,
             },

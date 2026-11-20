@@ -185,6 +185,7 @@ mod tests {
                 "set_row_length",
                 "toggle_step",
                 "add_pattern_clip",
+                "add_audio_clip",
                 "move_clips",
                 "trim_clip",
                 "split_clip",

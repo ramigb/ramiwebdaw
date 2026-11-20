@@ -74,7 +74,10 @@ fn assert_default_project(core: &Core) {
         len,
         muted,
         ..
-    } = &track.clips[0];
+    } = &track.clips[0]
+    else {
+        panic!("expected pattern clip")
+    };
     assert_eq!(*start, 0, "the clip starts at tick 0 (bar 1)");
     assert_eq!(*len, BAR_TICKS, "the clip plays the whole pattern");
     assert_eq!(clip_slot, &slot.id);

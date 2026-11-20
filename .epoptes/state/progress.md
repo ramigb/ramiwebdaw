@@ -43,3 +43,6 @@ One row per round, newest at the bottom.
 | c14 | 0h20m | C-90, C-106, C-101 | ok | M4 done (critic 9/9/9/8/8); Playlist view; track commands |
 | c14 | 0h45m | C-102, C-107 | ok | clip commands + PatternClip offset; Playlist track headers |
 | c14 | 0h55m | C-103, C-110 | ok | sections in core; Playlist clip gestures |
+| c15 | 0h17m | C-116 | ok | live Playwright Playlist story: place, move, split, mute |
+| c15 | 0h46m | C-104 | ok | audio files + tracks, import_audio WAV, media dir |
+| c15 | 1h20m | C-118 | ok | AudioClip + add_audio_clip, gestures on audio clips |

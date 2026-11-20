@@ -1050,6 +1050,54 @@
         "type": "object"
       },
       {
+        "description": "Place an audio clip on an audio track's timeline.\n\n`track`: id of an existing AUDIO track (an instrument track\nerrors and lists the audio track ids; with none, add one with\n`add_track` `kind:\"audio\"` first). `audio`: id of an imported\nfile — a key of `get_context` → `project.audio`, or\n`import_audio` → `audio_id` (an unknown id errors and lists the\naudio ids). `start`: clip start on the track timeline in ticks\n(≥ 0). `len`: clip length in ticks (> 0); default the file's\nlength at the current tempo — a 2 s file at 120 BPM is one bar\n(3840 ticks, PPQ 960, 4/4). The clip gets one take\n`{audio, src_offset_sec: 0}` (active 0), gain 0 dB and no fades.\nAudio clips are not linked to slots — `make_slot_unique` does\nnot apply. Move, trim, split, duplicate, delete and mute all\nwork on them. Playback arrives in a later milestone: the engine\nskips audio clips for now. Returns `{\"clip_id\":\"<id>\"}`.\nUndoable.\n\nExample: `{\"cmd\":\"add_audio_clip\",\"args\":{\"track\":\"t3f9k1\",\"audio\":\"a8c2d0\",\"start\":3840}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "audio": {
+                "description": "Id of an imported audio file (a key of `project.audio`).",
+                "type": "string"
+              },
+              "len": {
+                "default": null,
+                "description": "Clip length in ticks (> 0). Default: the file's length in\nticks at the current tempo.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "description": "Clip start on the track timeline, in ticks (≥ 0).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "track": {
+                "description": "Id of the audio track the clip goes on.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "audio",
+              "start"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "add_audio_clip",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Move clips on their tracks' timelines.\n\n`clips`: ids of existing clips — clip ids are unique across\ntracks (`get_track` → `track.clips[].id`); unknown ids error\nand list the valid clip ids grouped by track. `delta`: signed\ndistance in ticks — positive moves later, negative earlier\n(PPQ 960, 4/4: 1 bar = 3840, one step = 240). Every clip shifts\nby the same delta. If any clip would land before tick 0 or past\nthe maximum tick the whole call errors and names the allowed\ndelta bounds. `delta` 0 is a no-op: `changed:false`, no undo\nstep. Returns `{\"moved\":<count>}`. Undoable — one call is one\nundo step.\n\nExample: `{\"cmd\":\"move_clips\",\"args\":{\"clips\":[\"c3f9k1\"],\"delta\":3840}}`",
         "properties": {
           "args": {

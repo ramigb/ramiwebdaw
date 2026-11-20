@@ -88,7 +88,9 @@ fn clip(core: &Core, track: &str, clip: &str) -> (u64, u64, u64, bool, String) {
         .clips
         .iter()
         .find(|c| {
-            let Clip::PatternClip { id, .. } = c;
+            let Clip::PatternClip { id, .. } = c else {
+                return false;
+            };
             id == clip
         })
         .map(|c| {
@@ -99,7 +101,10 @@ fn clip(core: &Core, track: &str, clip: &str) -> (u64, u64, u64, bool, String) {
                 muted,
                 slot,
                 ..
-            } = c.clone();
+            } = c.clone()
+            else {
+                unreachable!("filtered to pattern clips")
+            };
             (start, len, offset, muted, slot)
         })
         .expect("clip")

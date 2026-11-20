@@ -587,8 +587,26 @@ pub struct Note {
     pub detune: f32,
 }
 
-/// A clip placed on a track's timeline. Serde-tagged by `"type"`; audio
-/// clips arrive in a later milestone.
+/// One take of an audio clip: which imported file plays and how far
+/// into it playback starts. A clip keeps every take so re-records and
+/// alternates stay non-destructive; `Clip::AudioClip::active` picks
+/// the one that sounds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    /// Audio id in [`Project::audio`] (an `import_audio` result).
+    pub audio: String,
+    /// Seconds into the source file where the clip begins playing
+    /// (≥ 0, finite). `split_clip`/`trim_clip` advance it so kept
+    /// audio keeps its absolute position.
+    #[serde(default)]
+    pub src_offset_sec: f64,
+}
+
+/// The default fade curve id written by `add_audio_clip` and assumed by
+/// materialize when the doc carries none.
+pub const DEFAULT_FADE_CURVE: &str = "linear";
+
+/// A clip placed on a track's timeline. Serde-tagged by `"type"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Clip {
@@ -613,4 +631,43 @@ pub enum Clip {
         /// Clip muted (skipped by the scheduler).
         muted: bool,
     },
+    /// Plays imported audio files for `len` ticks — audio tracks only
+    /// (materialize drops one on an instrument track). Not linked to a
+    /// slot: `takes` holds every recorded alternative, `active` picks
+    /// the playing one.
+    AudioClip {
+        /// Unique clip id (stable across peers).
+        id: String,
+        /// Alternative takes, never empty (materialize drops the clip
+        /// when no take references a live [`Project::audio`] id).
+        takes: Vec<Take>,
+        /// Index into `takes` of the take that plays; always
+        /// < `takes.len()` (materialize clamps out-of-range to 0).
+        #[serde(default)]
+        active: usize,
+        /// Clip start on the track timeline, in ticks.
+        start: u64,
+        /// Clip length in ticks; always > 0.
+        len: u64,
+        /// Clip gain in dB (0 = unity). Model + default only until the
+        /// M7 gain commands land; materialize clamps negative or
+        /// non-finite values to 0.
+        #[serde(default)]
+        gain_db: f32,
+        /// Fade-in length in ticks from the clip start; 0 = none.
+        #[serde(default)]
+        fade_in: u64,
+        /// Fade-out length in ticks at the clip end; 0 = none.
+        #[serde(default)]
+        fade_out: u64,
+        /// Fade curve id; default [`DEFAULT_FADE_CURVE`].
+        #[serde(default = "default_fade_curve")]
+        fade_curve: String,
+        /// Clip muted (skipped by the engine).
+        muted: bool,
+    },
+}
+
+fn default_fade_curve() -> String {
+    DEFAULT_FADE_CURVE.to_string()
 }

@@ -628,6 +628,8 @@ fn remove_track_removes_its_clips_only() {
     assert_eq!(p.tracks.len(), 1);
     let keep_clips: Vec<&Clip> = p.tracks[0].clips.iter().collect();
     assert_eq!(keep_clips.len(), 1, "keeper clips untouched");
-    let Clip::PatternClip { id, .. } = keep_clips[0];
+    let Clip::PatternClip { id, .. } = keep_clips[0] else {
+        panic!("expected pattern clip")
+    };
     assert_eq!(*id, keep_clip);
 }

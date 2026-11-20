@@ -3,7 +3,7 @@
 //! is never given the source dir again so context/snapshot leak checks
 //! can grep for its string.
 
-use rdaw_core::{Command, Core, CoreError, Origin, ProjectDoc, Query, Track, TrackKind};
+use rdaw_core::{Clip, Command, Core, CoreError, Origin, ProjectDoc, Query, Track, TrackKind};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -458,4 +458,634 @@ fn materialize_drops_garbage_audio_entries() {
     let a = m.project.audio.values().next().unwrap();
     assert_eq!(a.id, "a5");
     assert_eq!(a.name, "passwd", "name stripped to basename");
+}
+
+// ---------- add_audio_clip + clip gestures on audio clips ----------
+
+/// A project at 120 BPM, where one beat is 0.5 s and one bar 3840
+/// ticks (the project's default tempo is 90 BPM).
+fn core_at_120() -> Core {
+    let mut core = Core::new();
+    cmd(&mut core, Command::SetTempo { bpm: 120.0 }).unwrap();
+    core
+}
+
+fn add_audio_track(core: &mut Core) -> String {
+    cmd(
+        core,
+        Command::AddTrack {
+            kind: "audio".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        },
+    )
+    .unwrap()["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn import_wav(core: &mut Core, path: &Path) -> String {
+    cmd(
+        core,
+        Command::ImportAudio {
+            path: path.to_string_lossy().into_owned(),
+        },
+    )
+    .unwrap()["audio_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn add_audio_clip(core: &mut Core, track: &str, audio: &str, start: u64) -> String {
+    cmd(
+        core,
+        Command::AddAudioClip {
+            track: track.to_string(),
+            audio: audio.to_string(),
+            start,
+            len: None,
+        },
+    )
+    .unwrap()["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// `(start, len, active take's src_offset_sec)` of an audio clip.
+fn audio_clip(core: &Core, track_id: &str, clip_id: &str) -> (u64, u64, f64) {
+    let t = track(core, track_id);
+    let c = t
+        .clips
+        .iter()
+        .find(|c| match c {
+            Clip::AudioClip { id, .. } => id == clip_id,
+            _ => false,
+        })
+        .unwrap_or_else(|| panic!("audio clip {clip_id} on {track_id}"));
+    let Clip::AudioClip {
+        takes,
+        active,
+        start,
+        len,
+        ..
+    } = c
+    else {
+        panic!("audio clip {clip_id} on {track_id}")
+    };
+    (*start, *len, takes[*active].src_offset_sec)
+}
+
+#[test]
+fn add_audio_clip_defaults_to_file_length_and_one_take() {
+    let dir = temp_dir("aclen");
+    // 2 s at 48 kHz; at 120 BPM that is one bar = 3840 ticks.
+    let src = write_wav(&dir, "loop", 96_000);
+    let mut core = core_at_120();
+    let audio = import_wav(&mut core, &src);
+    let track_id = add_audio_track(&mut core);
+
+    let clip_id = add_audio_clip(&mut core, &track_id, &audio, 0);
+
+    let t = track(&core, &track_id);
+    assert_eq!(t.clips.len(), 1);
+    let Clip::AudioClip {
+        id,
+        takes,
+        active,
+        start,
+        len,
+        gain_db,
+        fade_in,
+        fade_out,
+        fade_curve,
+        muted,
+    } = &t.clips[0]
+    else {
+        panic!("expected an audio clip, got {:?}", t.clips[0])
+    };
+    assert_eq!(id, &clip_id);
+    assert_eq!(*len, 3840, "2 s at 120 BPM = 1 bar");
+    assert_eq!(*start, 0);
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].audio, audio);
+    assert_eq!(takes[0].src_offset_sec, 0.0);
+    assert_eq!(*active, 0);
+    assert_eq!(*gain_db, 0.0);
+    assert_eq!(*fade_in, 0);
+    assert_eq!(*fade_out, 0);
+    assert_eq!(fade_curve, "linear");
+    assert!(!muted);
+
+    // An explicit len wins over the file-length default; 0 is rejected.
+    let other = cmd(
+        &mut core,
+        Command::AddAudioClip {
+            track: track_id.clone(),
+            audio: audio.clone(),
+            start: 3840,
+            len: Some(240),
+        },
+    )
+    .unwrap()["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(audio_clip(&core, &track_id, &other).1, 240);
+    let e = cmd_err(
+        &mut core,
+        Command::AddAudioClip {
+            track: track_id.clone(),
+            audio,
+            start: 0,
+            len: Some(0),
+        },
+    );
+    assert_eq!(e.code, "invalid_args");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn add_audio_clip_errors_list_valid_ids_and_guidance() {
+    let mut core = Core::new();
+    let inst = cmd(
+        &mut core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: Some("starter_kit".to_string()),
+            name: None,
+            index: None,
+        },
+    )
+    .unwrap()["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Instrument track, and no audio tracks exist yet → say how to add one.
+    let e = cmd_err(
+        &mut core,
+        Command::AddAudioClip {
+            track: inst.clone(),
+            audio: "a".to_string(),
+            start: 0,
+            len: None,
+        },
+    );
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("add_track") && e.message.contains("audio"),
+        "guidance to create an audio track: {}",
+        e.message
+    );
+
+    // With an audio track around, the instrument-track error lists it.
+    let at = add_audio_track(&mut core);
+    let e = cmd_err(
+        &mut core,
+        Command::AddAudioClip {
+            track: inst,
+            audio: "a".to_string(),
+            start: 0,
+            len: None,
+        },
+    );
+    assert!(
+        e.message.contains(&at),
+        "lists audio track ids: {}",
+        e.message
+    );
+
+    // No imported audio → say to call import_audio.
+    let e = cmd_err(
+        &mut core,
+        Command::AddAudioClip {
+            track: at.clone(),
+            audio: "ghost".to_string(),
+            start: 0,
+            len: None,
+        },
+    );
+    assert!(e.message.contains("import_audio"), "{}", e.message);
+
+    // With a file imported, an unknown id lists the valid audio ids.
+    let dir = temp_dir("acerr");
+    let src = write_wav(&dir, "kick", 48_000);
+    let audio = import_wav(&mut core, &src);
+    let e = cmd_err(
+        &mut core,
+        Command::AddAudioClip {
+            track: at.clone(),
+            audio: "ghost".to_string(),
+            start: 0,
+            len: None,
+        },
+    );
+    assert!(e.message.contains(&audio), "lists audio ids: {}", e.message);
+
+    // add_pattern_clip on an audio track points at add_audio_clip.
+    let e = cmd_err(
+        &mut core,
+        Command::AddPatternClip {
+            track: at,
+            slot: None,
+            pattern: None,
+            start: 0,
+            len: None,
+        },
+    );
+    assert!(e.message.contains("add_audio_clip"), "{}", e.message);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_audio_clip_advances_take_offsets() {
+    let dir = temp_dir("acsplit");
+    let src = write_wav(&dir, "loop", 96_000);
+    let mut core = core_at_120();
+    let audio = import_wav(&mut core, &src);
+    let track_id = add_audio_track(&mut core);
+    let clip = add_audio_clip(&mut core, &track_id, &audio, 0);
+
+    // One beat = 960 ticks = 0.5 s at 120 BPM.
+    let v = cmd(&mut core, Command::SplitClip { clip, at: 960 }).unwrap();
+    let tail = v["clip_ids"][1].as_str().unwrap().to_string();
+
+    let t = track(&core, &track_id);
+    assert_eq!(t.clips.len(), 2);
+    let head = v["clip_ids"][0].as_str().unwrap();
+    let (h_start, h_len, h_off) = audio_clip(&core, &track_id, head);
+    assert_eq!((h_start, h_len), (0, 960));
+    assert_eq!(h_off, 0.0);
+    let (t_start, t_len, t_off) = audio_clip(&core, &track_id, &tail);
+    assert_eq!((t_start, t_len), (960, 3840 - 960));
+    assert!(
+        (t_off - 0.5).abs() < 1e-9,
+        "the tail's take advanced one beat = 0.5 s, got {t_off}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trim_audio_clip_left_edge_advances_take_offsets() {
+    let dir = temp_dir("actrim");
+    let src = write_wav(&dir, "loop", 96_000);
+    let mut core = core_at_120();
+    let audio = import_wav(&mut core, &src);
+    let track_id = add_audio_track(&mut core);
+    let clip = add_audio_clip(&mut core, &track_id, &audio, 0);
+
+    // Trim the left edge rightward one beat: the kept audio holds its
+    // absolute position, so the take's source offset moves +0.5 s.
+    cmd(
+        &mut core,
+        Command::TrimClip {
+            clip: clip.clone(),
+            start: Some(960),
+            len: None,
+        },
+    )
+    .unwrap();
+    let (start, len, off) = audio_clip(&core, &track_id, &clip);
+    assert_eq!((start, len), (960, 2880));
+    assert!((off - 0.5).abs() < 1e-9, "offset advanced 0.5 s, got {off}");
+
+    // A right-edge trim (len only) does not touch the source offset.
+    cmd(
+        &mut core,
+        Command::TrimClip {
+            clip: clip.clone(),
+            start: None,
+            len: Some(480),
+        },
+    )
+    .unwrap();
+    let (start, len, off) = audio_clip(&core, &track_id, &clip);
+    assert_eq!((start, len), (960, 480));
+    assert!((off - 0.5).abs() < 1e-9);
+
+    // Extending the left edge back shifts the offset toward the file
+    // start and clamps at 0 — nothing exists before it.
+    cmd(
+        &mut core,
+        Command::TrimClip {
+            clip: clip.clone(),
+            start: Some(0),
+            len: None,
+        },
+    )
+    .unwrap();
+    let (start, len, off) = audio_clip(&core, &track_id, &clip);
+    assert_eq!((start, len), (0, 1440));
+    assert_eq!(off, 0.0, "offset clamps at the file start, got {off}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audio_clip_move_duplicate_delete_and_mute() {
+    let dir = temp_dir("acgest");
+    let src = write_wav(&dir, "loop", 96_000);
+    let mut core = core_at_120();
+    let audio = import_wav(&mut core, &src);
+    let track_id = add_audio_track(&mut core);
+    let clip = add_audio_clip(&mut core, &track_id, &audio, 0);
+
+    // move_clips shifts the timeline start like any clip.
+    cmd(
+        &mut core,
+        Command::MoveClips {
+            clips: vec![clip.clone()],
+            delta: 3840,
+        },
+    )
+    .unwrap();
+    assert_eq!(audio_clip(&core, &track_id, &clip).0, 3840);
+
+    // set_clip_muted toggles the same `muted` field as pattern clips.
+    cmd(
+        &mut core,
+        Command::SetClipMuted {
+            clips: vec![clip.clone()],
+            muted: true,
+        },
+    )
+    .unwrap();
+    let t = track(&core, &track_id);
+    let Clip::AudioClip { muted, .. } = &t.clips[0] else {
+        panic!("audio clip")
+    };
+    assert!(muted);
+    cmd(
+        &mut core,
+        Command::SetClipMuted {
+            clips: vec![clip.clone()],
+            muted: false,
+        },
+    )
+    .unwrap();
+
+    // duplicate_clips copies takes and placement under a fresh id.
+    let v = cmd(
+        &mut core,
+        Command::DuplicateClips {
+            clips: vec![clip.clone()],
+            delta: None,
+        },
+    )
+    .unwrap();
+    let dup = v["clip_ids"][0].as_str().unwrap().to_string();
+    assert_ne!(dup, clip);
+    let t = track(&core, &track_id);
+    assert_eq!(t.clips.len(), 2);
+    let (d_start, d_len, d_off) = audio_clip(&core, &track_id, &dup);
+    assert_eq!((d_start, d_len, d_off), (3840 + 3840, 3840, 0.0));
+    let Clip::AudioClip { takes, .. } = &t.clips[1] else {
+        panic!("audio clip")
+    };
+    assert_eq!(takes[0].audio, audio);
+
+    // delete_clips removes audio clips like pattern clips.
+    cmd(
+        &mut core,
+        Command::DeleteClips {
+            clips: vec![clip, dup],
+        },
+    )
+    .unwrap();
+    assert!(track(&core, &track_id).clips.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn make_slot_unique_on_audio_clip_is_a_clear_error() {
+    let dir = temp_dir("acuniq");
+    let src = write_wav(&dir, "loop", 96_000);
+    let mut core = core_at_120();
+    let audio = import_wav(&mut core, &src);
+    let track_id = add_audio_track(&mut core);
+    let clip = add_audio_clip(&mut core, &track_id, &audio, 0);
+
+    let e = cmd_err(&mut core, Command::MakeSlotUnique { clip });
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("audio clips are not linked"),
+        "{}",
+        e.message
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undo_add_audio_clip_removes_it() {
+    let dir = temp_dir("acundo");
+    let src = write_wav(&dir, "loop", 96_000);
+    let mut core = core_at_120();
+    let audio = import_wav(&mut core, &src);
+    let track_id = add_audio_track(&mut core);
+    add_audio_clip(&mut core, &track_id, &audio, 0);
+    assert_eq!(track(&core, &track_id).clips.len(), 1);
+
+    cmd(&mut core, Command::Undo {}).unwrap();
+    assert!(track(&core, &track_id).clips.is_empty());
+
+    cmd(&mut core, Command::Redo {}).unwrap();
+    assert_eq!(track(&core, &track_id).clips.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audio_clips_appear_in_get_context() {
+    let dir = temp_dir("acctx");
+    let src = write_wav(&dir, "loop", 96_000);
+    let mut core = core_at_120();
+    let audio = import_wav(&mut core, &src);
+    let track_id = add_audio_track(&mut core);
+    let clip = add_audio_clip(&mut core, &track_id, &audio, 3840);
+
+    let ctx = get_context(&core);
+    let clips = ctx["project"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == json!(track_id))
+        .unwrap()["clips"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(clips.len(), 1);
+    let c = &clips[0];
+    assert_eq!(c["id"], json!(clip));
+    assert_eq!(c["type"], json!("audio_clip"));
+    assert_eq!(c["start"], json!(3840));
+    assert_eq!(c["len"], json!(3840));
+    assert_eq!(c["muted"], json!(false));
+    assert_eq!(c["audio"], json!(audio), "active take's audio id");
+    assert_eq!(c["src_offset_sec"], json!(0.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A valid `audio` map entry + audio track in a raw doc for the
+/// materialize garbage test.
+fn raw_audio_track(doc: &ProjectDoc) -> (loro::LoroList,) {
+    let root = doc.raw_doc().get_map("project");
+    let audio = root.ensure_mergeable_map("audio").unwrap();
+    let a = audio.insert_container("a1", loro::LoroMap::new()).unwrap();
+    a.insert("id", "a1").unwrap();
+    a.insert(
+        "hash",
+        "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    )
+    .unwrap();
+    a.insert("name", "loop.wav").unwrap();
+    a.insert("sample_rate", 48_000_i64).unwrap();
+    a.insert("channels", 2_i64).unwrap();
+    a.insert("frames", 96_000_i64).unwrap();
+    let tracks = root.ensure_mergeable_movable_list("tracks").unwrap();
+    let tm = tracks.insert_container(0, loro::LoroMap::new()).unwrap();
+    tm.insert("id", "ta").unwrap();
+    tm.insert("name", "A").unwrap();
+    tm.insert("kind", "audio").unwrap();
+    (tm.insert_container("clips", loro::LoroList::new()).unwrap(),)
+}
+
+/// Push an `audio_clip` map onto `clips` with take ids `take_ids`;
+/// returns the clip map and its takes list for extra fields.
+fn raw_audio_clip(
+    clips: &loro::LoroList,
+    id: &str,
+    len: i64,
+    take_ids: &[&str],
+) -> (loro::LoroMap, Vec<loro::LoroMap>) {
+    let cm = clips.push_container(loro::LoroMap::new()).unwrap();
+    cm.insert("type", "audio_clip").unwrap();
+    cm.insert("id", id).unwrap();
+    cm.insert("start", 0_i64).unwrap();
+    cm.insert("len", len).unwrap();
+    let takes = cm.insert_container("takes", loro::LoroList::new()).unwrap();
+    let take_maps: Vec<loro::LoroMap> = take_ids
+        .iter()
+        .map(|tid| {
+            let t = takes.push_container(loro::LoroMap::new()).unwrap();
+            t.insert("audio", *tid).unwrap();
+            t
+        })
+        .collect();
+    (cm, take_maps)
+}
+
+#[test]
+fn materialize_drops_garbage_audio_clips() {
+    let doc = ProjectDoc::new();
+    let (clips,) = raw_audio_track(&doc);
+
+    // No takes list at all.
+    let c = clips.push_container(loro::LoroMap::new()).unwrap();
+    c.insert("type", "audio_clip").unwrap();
+    c.insert("id", "c-no-takes").unwrap();
+    c.insert("start", 0_i64).unwrap();
+    c.insert("len", 3840_i64).unwrap();
+    // Empty takes list.
+    let c = clips.push_container(loro::LoroMap::new()).unwrap();
+    c.insert("type", "audio_clip").unwrap();
+    c.insert("id", "c-empty-takes").unwrap();
+    c.insert("start", 0_i64).unwrap();
+    c.insert("len", 3840_i64).unwrap();
+    c.insert_container("takes", loro::LoroList::new()).unwrap();
+    // The only take points at an audio id that is not in project.audio.
+    raw_audio_clip(&clips, "c-ghost", 3840, &["ghost"]);
+    // len 0.
+    raw_audio_clip(&clips, "c-zerolen", 0, &["a1"]);
+    // A pattern clip on an audio track.
+    let c = clips.push_container(loro::LoroMap::new()).unwrap();
+    c.insert("type", "pattern_clip").unwrap();
+    c.insert("id", "c-wrongkind").unwrap();
+    c.insert("slot", "s1").unwrap();
+    c.insert("start", 0_i64).unwrap();
+    c.insert("len", 3840_i64).unwrap();
+
+    // Mixed takes: the dangling one drops, the good one keeps the clip.
+    raw_audio_clip(&clips, "c-mixed", 3840, &["ghost", "a1"]);
+    // Everything clampable: active out of range, negative and NaN
+    // src_offset_sec, negative and NaN gain_db, negative fades.
+    let (c, take_maps) = raw_audio_clip(&clips, "c-clamps", 3840, &["a1"]);
+    c.insert("active", 7_i64).unwrap();
+    c.insert("gain_db", -3.0_f64).unwrap();
+    c.insert("fade_in", -10_i64).unwrap();
+    c.insert("fade_out", -10_i64).unwrap();
+    take_maps[0].insert("src_offset_sec", -1.5_f64).unwrap();
+    // A NaN src_offset in another clip's take.
+    let (_, take_maps) = raw_audio_clip(&clips, "c-nan", 3840, &["a1"]);
+    take_maps[0].insert("src_offset_sec", f64::NAN).unwrap();
+
+    // An audio clip on an instrument track → the whole clip drops.
+    let root = doc.raw_doc().get_map("project");
+    let tracks = root.ensure_mergeable_movable_list("tracks").unwrap();
+    let im = tracks.insert_container(1, loro::LoroMap::new()).unwrap();
+    im.insert("id", "ti").unwrap();
+    im.insert("name", "I").unwrap();
+    im.insert("kind", "instrument").unwrap();
+    let inst = im
+        .insert_container("instrument", loro::LoroMap::new())
+        .unwrap();
+    inst.insert("type", "sampler").unwrap();
+    let mode = inst.insert_container("mode", loro::LoroMap::new()).unwrap();
+    mode.insert("type", "kit").unwrap();
+    mode.insert_container("pads", loro::LoroList::new())
+        .unwrap();
+    let iclips = im.insert_container("clips", loro::LoroList::new()).unwrap();
+    raw_audio_clip(&iclips, "c-on-inst", 3840, &["a1"]);
+    doc.raw_doc().commit();
+
+    let m = doc.materialize();
+    let audio_track = &m.project.tracks[0];
+    let ids: Vec<&str> = audio_track
+        .clips
+        .iter()
+        .map(|c| match c {
+            Clip::AudioClip { id, .. } => id.as_str(),
+            Clip::PatternClip { id, .. } => id.as_str(),
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["c-mixed", "c-clamps", "c-nan"],
+        "only usable audio clips survive: {ids:?}"
+    );
+    // c-mixed kept only the take pointing at a real audio id.
+    let Clip::AudioClip { takes, .. } = &audio_track.clips[0] else {
+        panic!("audio clip")
+    };
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].audio, "a1");
+    // c-clamps: every hostile field repaired.
+    let Clip::AudioClip {
+        takes,
+        active,
+        gain_db,
+        fade_in,
+        fade_out,
+        ..
+    } = &audio_track.clips[1]
+    else {
+        panic!("audio clip")
+    };
+    assert_eq!(*active, 0, "active 7 with 1 take clamps to 0");
+    assert_eq!(takes[0].src_offset_sec, 0.0, "negative offset clamps to 0");
+    assert_eq!(*gain_db, 0.0, "negative gain clamps to 0");
+    assert_eq!(*fade_in, 0);
+    assert_eq!(*fade_out, 0);
+    // c-nan: NaN src_offset_sec clamps to 0.
+    let Clip::AudioClip { takes, .. } = &audio_track.clips[2] else {
+        panic!("audio clip")
+    };
+    assert_eq!(takes[0].src_offset_sec, 0.0, "NaN offset clamps to 0");
+    // The instrument track kept no clips.
+    assert!(
+        m.project.tracks[1].clips.is_empty(),
+        "audio clip on instrument track dropped"
+    );
+    assert!(!m.warnings.is_empty(), "warnings: {:?}", m.warnings);
 }

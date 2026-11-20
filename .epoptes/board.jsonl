@@ -438,3 +438,7 @@
 {"ts":"2026-11-20T08:32:44.803Z","op":"set","id":"C-104","by":"orchestrator","cycle":15,"column":"review"}
 {"ts":"2026-11-20T08:36:12.142Z","op":"set","id":"C-104","by":"orchestrator","cycle":15,"column":"done"}
 {"ts":"2026-11-20T08:36:12.143Z","op":"comment","id":"C-104","text":"core: Project.audio + AudioFile, TrackKind::Audio, import_audio (WAV, streamed BLAKE3, copied to media dir, dedup), media dir temp→<dir>/audio on save/open, materialize path-safety; 8 tests","by":"orchestrator","cycle":15}
+{"ts":"2026-11-20T08:36:34.999Z","op":"set","id":"C-118","by":"orchestrator","cycle":15,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T08:48:48.673Z","op":"set","id":"C-118","by":"orchestrator","cycle":15,"column":"review"}
+{"ts":"2026-11-20T08:52:23.943Z","op":"set","id":"C-118","by":"orchestrator","cycle":15,"column":"done"}
+{"ts":"2026-11-20T08:52:23.945Z","op":"comment","id":"C-118","text":"core: Clip::AudioClip + Take, add_audio_clip (default len = file length at tempo), all gestures on audio clips (trim/split advance src_offset_sec), materialize validation, get_context; 9 tests","by":"orchestrator","cycle":15}

@@ -300,7 +300,9 @@ fn assert_valid_project(p: &Project) {
             }
         }
         for c in &t.clips {
-            let Clip::PatternClip { id, slot, len, .. } = c;
+            let Clip::PatternClip { id, slot, len, .. } = c else {
+                panic!("expected pattern clip")
+            };
             assert!(!id.is_empty());
             assert!(*len > 0, "clip {id} len");
             assert!(

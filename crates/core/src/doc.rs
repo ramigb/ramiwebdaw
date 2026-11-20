@@ -68,10 +68,20 @@
 //! `"mode"` string (`one_shot`|`gated`). Every field after `gain_db`
 //! defaults when absent, so pads written before M2 still load.
 //!
-//! Clip map: `"type"` `"pattern_clip"`, `"id"` string, `"slot"` string
-//! (slot id), `"start"` `i64` ticks, `"len"` `i64` ticks (> 0),
-//! `"offset"` `i64` ticks into the pattern loop (absent = 0, wrapped
-//! into the active pattern's length at materialize), `"muted"` bool.
+//! Clip map — one of:
+//! - `{type:"pattern_clip", id, slot, start, len, offset, muted}`:
+//!   `"slot"` string (slot id), `"start"`/`"len"` `i64` ticks (len > 0),
+//!   `"offset"` `i64` ticks into the pattern loop (absent = 0, wrapped
+//!   into the active pattern's length at materialize), `"muted"` bool.
+//!   Instrument tracks only — one on an audio track is dropped.
+//! - `{type:"audio_clip", id, takes, active, start, len, gain_db,
+//!   fade_in, fade_out, fade_curve, muted}`: `"takes"` `LoroList` of
+//!   take maps `{audio: string (audio id), src_offset_sec: f64 ≥ 0}`,
+//!   `"active"` `i64` (< takes.len), `"start"`/`"len"` `i64` ticks
+//!   (len > 0), `"gain_db"` `f64` (≥ 0), `"fade_in"`/`"fade_out"` `i64`
+//!   ticks (≥ 0), `"fade_curve"` string (default `"linear"`),
+//!   `"muted"` bool. Audio tracks only — one on an instrument track is
+//!   dropped; so is one whose takes are all missing or dangling.
 //!
 //! Pattern map: `"id"` string (informational — the map key is canonical),
 //! `"name"` string, `"length_ticks"` `i64`, `"swing"` `f64`, `"origin"`
@@ -130,12 +140,12 @@ use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
     AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion,
     Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project, SamplerMode, Section, Slot,
-    Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
-    DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO,
-    DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
-    PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
+    DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
+    DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
+    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -571,32 +581,39 @@ impl ProjectDoc {
 
         // Tracks first (their clips are cross-checked once slots exist),
         // then patterns, then slots whose cross-references are validated
-        // against both.
-        let mut tracks = read_tracks(&root, &mut warnings);
+        // against both. Audio clips validate their takes against the
+        // audio ids read just above.
+        let audio_ids: HashSet<&str> = project.audio.keys().map(String::as_str).collect();
+        let mut tracks = read_tracks(&root, &mut warnings, &audio_ids);
         project.patterns = read_patterns(&root, &mut warnings);
         let track_ids: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
         let pattern_ids: HashSet<&str> = project.patterns.keys().map(String::as_str).collect();
         project.slots = read_slots(&root, &mut warnings, &track_ids, &pattern_ids);
 
-        // Clips are the last link: drop duplicates and clips pointing at a
-        // slot that did not materialize.
+        // Clips are the last link: drop duplicates and pattern clips
+        // pointing at a slot that did not materialize.
         let slot_ids: HashSet<&str> = project.slots.keys().map(String::as_str).collect();
         let mut clip_ids: HashSet<String> = HashSet::new();
         for track in &mut tracks {
             let tid = track.id.clone();
             track.clips.retain(|c| {
-                let Clip::PatternClip { id, slot, .. } = c;
+                let (id, slot) = match c {
+                    Clip::PatternClip { id, slot, .. } => (id, Some(slot.as_str())),
+                    Clip::AudioClip { id, .. } => (id, None),
+                };
                 if !clip_ids.insert(id.clone()) {
                     warnings.push(format!(
                         "clip \"{id}\" on track \"{tid}\": duplicate clip id; dropped"
                     ));
                     return false;
                 }
-                if !slot_ids.contains(slot.as_str()) {
-                    warnings.push(format!(
-                        "clip \"{id}\" on track \"{tid}\" references missing slot \"{slot}\"; dropped"
-                    ));
-                    return false;
+                if let Some(slot) = slot {
+                    if !slot_ids.contains(slot) {
+                        warnings.push(format!(
+                            "clip \"{id}\" on track \"{tid}\" references missing slot \"{slot}\"; dropped"
+                        ));
+                        return false;
+                    }
                 }
                 true
             });
@@ -607,7 +624,10 @@ impl ProjectDoc {
             for c in &mut track.clips {
                 let Clip::PatternClip {
                     id, slot, offset, ..
-                } = c;
+                } = c
+                else {
+                    continue;
+                };
                 let plen = project
                     .slots
                     .get(slot.as_str())
@@ -1333,7 +1353,11 @@ fn read_chat_chips(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<St
 }
 
 /// `tracks` root key (a `LoroMovableList` of track maps) → ordered `Vec<Track>`.
-fn read_tracks(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<Track> {
+fn read_tracks(
+    root: &LoroMap,
+    warnings: &mut Vec<String>,
+    audio_ids: &HashSet<&str>,
+) -> Vec<Track> {
     let ml = match root.get(K_TRACKS) {
         None | Some(ValueOrContainer::Value(LoroValue::Null)) => return Vec::new(),
         Some(ValueOrContainer::Container(Container::MovableList(ml))) => ml,
@@ -1349,7 +1373,7 @@ fn read_tracks(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<Track> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut pos = 0usize;
     ml.for_each(|el| {
-        if let Some(t) = read_track(&el, pos, warnings) {
+        if let Some(t) = read_track(&el, pos, warnings, audio_ids) {
             if seen.insert(t.id.clone()) {
                 tracks.push(t);
             } else {
@@ -1361,7 +1385,12 @@ fn read_tracks(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<Track> {
     tracks
 }
 
-fn read_track(el: &ValueOrContainer, pos: usize, warnings: &mut Vec<String>) -> Option<Track> {
+fn read_track(
+    el: &ValueOrContainer,
+    pos: usize,
+    warnings: &mut Vec<String>,
+    audio_ids: &HashSet<&str>,
+) -> Option<Track> {
     let pos_ctx = format!("project.{K_TRACKS}[{pos}]");
     let m = element_map(el, &pos_ctx, warnings)?;
     let id = req_id(m, &pos_ctx, warnings)?;
@@ -1426,7 +1455,13 @@ fn read_track(el: &ValueOrContainer, pos: usize, warnings: &mut Vec<String>) -> 
     };
     let mute = opt_bool(m, "mute", &ctx, warnings).unwrap_or(false);
     let solo = opt_bool(m, "solo", &ctx, warnings).unwrap_or(false);
-    let clips = read_clips(m, &ctx, warnings);
+    let clips = read_clips(
+        m,
+        &ctx,
+        warnings,
+        matches!(kind, TrackKind::Audio { .. }),
+        audio_ids,
+    );
     Some(Track {
         id,
         name,
@@ -1742,14 +1777,26 @@ fn pad_f64(
     }
 }
 
-fn read_clips(tm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<Clip> {
+fn read_clips(
+    tm: &LoroMap,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+    is_audio: bool,
+    audio_ids: &HashSet<&str>,
+) -> Vec<Clip> {
     let Some(list) = opt_list(tm, "clips", ctx, warnings) else {
         return Vec::new();
     };
     let mut clips = Vec::new();
     let mut i = 0usize;
     list.for_each(|el| {
-        if let Some(c) = read_clip(&el, &format!("{ctx}.clips[{i}]"), warnings) {
+        if let Some(c) = read_clip(
+            &el,
+            &format!("{ctx}.clips[{i}]"),
+            warnings,
+            is_audio,
+            audio_ids,
+        ) {
             clips.push(c);
         }
         i += 1;
@@ -1757,47 +1804,88 @@ fn read_clips(tm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<Clip> 
     clips
 }
 
-fn read_clip(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Option<Clip> {
+/// One clip element → `Clip`; `None` + warning on any structural
+/// problem or a clip type that does not match the track kind (pattern
+/// clips live on instrument tracks, audio clips on audio tracks —
+/// untrusted ops mixing them are dropped, never panicked on).
+fn read_clip(
+    el: &ValueOrContainer,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+    is_audio: bool,
+    audio_ids: &HashSet<&str>,
+) -> Option<Clip> {
     let m = element_map(el, ctx, warnings)?;
     match opt_str(m, "type", ctx, warnings).as_deref() {
-        Some("pattern_clip") => {}
+        Some("pattern_clip") => {
+            if is_audio {
+                warnings.push(format!(
+                    "{ctx}.type is \"pattern_clip\" on an audio track; dropped"
+                ));
+                return None;
+            }
+            read_pattern_clip(m, ctx, warnings)
+        }
+        Some("audio_clip") => {
+            if !is_audio {
+                warnings.push(format!(
+                    "{ctx}.type is \"audio_clip\" on an instrument track; dropped"
+                ));
+                return None;
+            }
+            read_audio_clip(m, ctx, warnings, audio_ids)
+        }
         Some(other) => {
             warnings.push(format!(
-                "{ctx}.type is \"{other}\", expected \"pattern_clip\"; dropped"
+                "{ctx}.type is \"{other}\", expected \"pattern_clip\" or \"audio_clip\"; dropped"
             ));
-            return None;
+            None
         }
         None => {
             warnings.push(format!(
-                "{ctx}.type is missing, expected \"pattern_clip\"; dropped"
+                "{ctx}.type is missing, expected \"pattern_clip\" or \"audio_clip\"; dropped"
             ));
-            return None;
+            None
         }
     }
-    let id = req_id(m, ctx, warnings)?;
-    let slot = match req_str(m, "slot", ctx, warnings) {
-        Some(s) if !s.is_empty() => s,
-        _ => return None,
-    };
-    let start = match opt_i64(m, "start", ctx, warnings) {
+}
+
+/// `start` shared by both clip kinds: missing → 0, negative → clamped.
+fn clip_start_field(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> u64 {
+    match opt_i64(m, "start", ctx, warnings) {
         Some(v) if v < 0 => {
             warnings.push(format!("{ctx}.start is {v}, below 0; clamped to 0"));
             0
         }
         Some(v) => v as u64,
         None => 0,
-    };
-    let len = match opt_i64(m, "len", ctx, warnings) {
-        Some(v) if v > 0 => v as u64,
+    }
+}
+
+/// `len` shared by both clip kinds: must be present and > 0 — `None`
+/// means the caller drops the clip.
+fn clip_len_field(m: &LoroMap, id: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<u64> {
+    match opt_i64(m, "len", ctx, warnings) {
+        Some(v) if v > 0 => Some(v as u64),
         Some(v) => {
             warnings.push(format!("clip \"{id}\" len is {v}, must be > 0; dropped"));
-            return None;
+            None
         }
         None => {
             warnings.push(format!("clip \"{id}\" len is missing or invalid; dropped"));
-            return None;
+            None
         }
+    }
+}
+
+fn read_pattern_clip(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Option<Clip> {
+    let id = req_id(m, ctx, warnings)?;
+    let slot = match req_str(m, "slot", ctx, warnings) {
+        Some(s) if !s.is_empty() => s,
+        _ => return None,
     };
+    let start = clip_start_field(m, ctx, warnings);
+    let len = clip_len_field(m, &id, ctx, warnings)?;
     let offset = match opt_i64(m, "offset", ctx, warnings) {
         Some(v) if v < 0 => {
             warnings.push(format!(
@@ -1818,6 +1906,128 @@ fn read_clip(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Op
         offset,
         muted,
     })
+}
+
+/// An `audio_clip` map → `Clip::AudioClip`. Takes whose `audio` id is
+/// missing from `audio_ids` (the keys of `Project::audio`, already
+/// materialized) are dropped; a clip left with no usable takes is
+/// dropped. `active` past the takes range clamps to 0, negative or
+/// non-finite `src_offset_sec`/`gain_db` clamp to 0 — untrusted ops
+/// are repaired, never panicked on.
+fn read_audio_clip(
+    m: &LoroMap,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+    audio_ids: &HashSet<&str>,
+) -> Option<Clip> {
+    let id = req_id(m, ctx, warnings)?;
+    let start = clip_start_field(m, ctx, warnings);
+    let len = clip_len_field(m, &id, ctx, warnings)?;
+
+    let mut takes: Vec<Take> = Vec::new();
+    if let Some(list) = opt_list(m, "takes", ctx, warnings) {
+        let mut i = 0usize;
+        list.for_each(|el| {
+            let tctx = format!("{ctx}.takes[{i}]");
+            if let Some(tm) = element_map(&el, &tctx, warnings) {
+                match opt_str(tm, "audio", &tctx, warnings) {
+                    Some(a) if a.is_empty() => {
+                        warnings.push(format!("{tctx}.audio is empty; take dropped"));
+                    }
+                    Some(a) if !audio_ids.contains(a.as_str()) => {
+                        warnings.push(format!(
+                            "{tctx}.audio is \"{a}\", not in project.audio; take dropped"
+                        ));
+                    }
+                    Some(a) => {
+                        let src_offset_sec = match opt_f64(tm, "src_offset_sec", &tctx, warnings) {
+                            Some(v) if !(v.is_finite() && v >= 0.0) => {
+                                warnings.push(format!(
+                                    "{tctx}.src_offset_sec is {v}, must be finite and ≥ 0; clamped to 0"
+                                ));
+                                0.0
+                            }
+                            Some(v) => v,
+                            None => 0.0,
+                        };
+                        takes.push(Take {
+                            audio: a,
+                            src_offset_sec,
+                        });
+                    }
+                    None => {
+                        warnings.push(format!(
+                            "{tctx}.audio is missing or invalid; take dropped"
+                        ));
+                    }
+                }
+            }
+            i += 1;
+        });
+    }
+    if takes.is_empty() {
+        warnings.push(format!("clip \"{id}\" has no usable takes; dropped"));
+        return None;
+    }
+    let active = match opt_i64(m, "active", ctx, warnings) {
+        Some(v) if (0..takes.len() as i64).contains(&v) => v as usize,
+        Some(v) => {
+            warnings.push(format!(
+                "clip \"{id}\" active is {v}, outside 0–{}; using 0",
+                takes.len() - 1
+            ));
+            0
+        }
+        None => 0,
+    };
+    let gain_db = match opt_f64(m, "gain_db", ctx, warnings) {
+        Some(v) if !(v.is_finite() && v >= 0.0) => {
+            warnings.push(format!(
+                "clip \"{id}\" gain_db is {v}, must be finite and ≥ 0; clamped to 0"
+            ));
+            0.0_f32
+        }
+        Some(v) => v as f32,
+        None => 0.0,
+    };
+    let fade_in = clip_fade_field(m, "fade_in", &id, ctx, warnings);
+    let fade_out = clip_fade_field(m, "fade_out", &id, ctx, warnings);
+    let fade_curve = match opt_str(m, "fade_curve", ctx, warnings) {
+        Some(s) if !s.is_empty() => s,
+        Some(_) => {
+            warnings.push(format!(
+                "clip \"{id}\" fade_curve is empty; using \"{DEFAULT_FADE_CURVE}\""
+            ));
+            DEFAULT_FADE_CURVE.to_string()
+        }
+        None => DEFAULT_FADE_CURVE.to_string(),
+    };
+    let muted = opt_bool(m, "muted", ctx, warnings).unwrap_or(false);
+    Some(Clip::AudioClip {
+        id,
+        takes,
+        active,
+        start,
+        len,
+        gain_db,
+        fade_in,
+        fade_out,
+        fade_curve,
+        muted,
+    })
+}
+
+/// `fade_in`/`fade_out` on an audio clip: missing → 0, negative →
+/// clamped to 0 with a warning.
+fn clip_fade_field(m: &LoroMap, key: &str, id: &str, ctx: &str, warnings: &mut Vec<String>) -> u64 {
+    match opt_i64(m, key, ctx, warnings) {
+        Some(v) if v < 0 => {
+            warnings.push(format!("clip \"{id}\" {key} is {v}, below 0; clamped to 0"));
+            0
+        }
+        Some(v) => v as u64,
+        None => 0,
+    }
 }
 
 /// `patterns` root key (a `LoroMap` pattern-id → pattern map).
@@ -2750,8 +2960,12 @@ mod tests {
         let m = doc.materialize();
         let clips = &m.project.tracks[0].clips;
         assert_eq!(clips.len(), 2, "clips: {:?}", m.project.tracks[0].clips);
-        let Clip::PatternClip { offset: o1, .. } = &clips[0];
-        let Clip::PatternClip { offset: o2, .. } = &clips[1];
+        let Clip::PatternClip { offset: o1, .. } = &clips[0] else {
+            panic!("expected pattern clips")
+        };
+        let Clip::PatternClip { offset: o2, .. } = &clips[1] else {
+            panic!("expected pattern clips")
+        };
         assert_eq!(*o1, 5000 % 3840, "offset wraps into the 3840-tick loop");
         assert_eq!(*o2, 0, "negative offset clamps to 0");
         assert_eq!(m.warnings.len(), 2, "warnings: {:?}", m.warnings);

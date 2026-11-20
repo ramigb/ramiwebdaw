@@ -351,7 +351,9 @@ fn materialize_drops_dangling_clip() {
         .clips
         .iter()
         .map(|c| {
-            let Clip::PatternClip { id, .. } = c;
+            let Clip::PatternClip { id, .. } = c else {
+                panic!("expected pattern clip")
+            };
             id.as_str()
         })
         .collect();

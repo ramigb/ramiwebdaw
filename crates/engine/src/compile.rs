@@ -489,6 +489,9 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         };
 
         for clip in &track.clips {
+            // C-105: audio clips produce no sound yet — skipped (a
+            // hand-built Project may place one on an instrument track;
+            // materialize would drop it, but compile never trusts it).
             let Clip::PatternClip {
                 slot,
                 start,
@@ -496,7 +499,10 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                 offset,
                 muted,
                 ..
-            } = clip;
+            } = clip
+            else {
+                continue;
+            };
             if *muted || *len == 0 {
                 continue;
             }
@@ -645,6 +651,9 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         ep.synth_patches.push(synth_patch(params, sample_rate));
 
         for clip in &track.clips {
+            // C-105: audio clips produce no sound yet — skipped (a
+            // hand-built Project may place one on an instrument track;
+            // materialize would drop it, but compile never trusts it).
             let Clip::PatternClip {
                 slot,
                 start,
@@ -652,7 +661,10 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                 offset,
                 muted,
                 ..
-            } = clip;
+            } = clip
+            else {
+                continue;
+            };
             if *muted || *len == 0 {
                 continue;
             }

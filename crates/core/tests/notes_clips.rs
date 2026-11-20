@@ -724,7 +724,9 @@ fn clip_materializes_alongside_track() {
     .unwrap();
     let t = &core.project().tracks[0];
     assert_eq!(t.clips.len(), 1);
-    let Clip::PatternClip { slot: s, len, .. } = &t.clips[0];
+    let Clip::PatternClip { slot: s, len, .. } = &t.clips[0] else {
+        panic!("expected pattern clip")
+    };
     assert_eq!(s, &slot);
     assert_eq!(*len, BAR_TICKS);
 
