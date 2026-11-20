@@ -229,3 +229,17 @@
 {"ts":"2026-11-20T03:23:32.902Z","op":"set","id":"C-63","by":"orchestrator","cycle":9,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-20T03:32:53.577Z","op":"set","id":"C-63","by":"orchestrator","cycle":9,"column":"done"}
 {"ts":"2026-11-20T03:32:53.578Z","op":"comment","id":"C-63","text":"keys→audition_note on first instrument track (repeat ignored, -/= octave), Rec toggle writes add_notes at 16th-quantized playhead only for playable keys, browser click previews; 10 vitest","by":"orchestrator","cycle":9}
+{"ts":"2026-11-20T03:32:53.882Z","op":"set","id":"C-53","by":"orchestrator","cycle":9,"column":"done"}
+{"ts":"2026-11-20T03:32:53.882Z","op":"comment","id":"C-53","text":"Core::new/new_project seed Drums (8 DEFAULT_PADS), 1-bar pattern + clip at 0, committed before UndoManager binds (Ctrl+Z can't remove them); tests new_project_defaults + undo_after_launch_keeps_default_track","by":"orchestrator","cycle":9}
+{"ts":"2026-11-20T03:33:25.923Z","op":"set","id":"C-57","by":"orchestrator","cycle":9,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T03:33:26.221Z","op":"set","id":"C-58","by":"orchestrator","cycle":9,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-20T03:39:05.604Z","op":"set","id":"C-57","by":"orchestrator","cycle":9,"column":"done"}
+{"ts":"2026-11-20T03:39:05.605Z","op":"comment","id":"C-57","text":"ui/e2e/beat.spec.ts: clicks 14 cells on the default project, Space plays, get_pattern {key,start} equals clicked cells; resets via new_project before/after","by":"orchestrator","cycle":9}
+{"ts":"2026-11-20T03:39:05.884Z","op":"set","id":"C-58","by":"orchestrator","cycle":9,"column":"done"}
+{"ts":"2026-11-20T03:39:05.885Z","op":"comment","id":"C-58","text":"check_M2 runs engine+core done-when tests + basic beat Playwright; M2 PASS","by":"orchestrator","cycle":9}
+{"ts":"2026-11-20T03:41:23.336Z","op":"add","id":"C-64","title":"engine: per-step pitch (note.detune) is ignored at compile.rs:378 → rate × 2^(detune/12); render test detune 12 plays 2× fast","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","priority":"med","cycle":9}
+{"ts":"2026-11-20T03:41:23.636Z","op":"add","id":"C-65","title":"ui: docked pad strip in StepSequencer (add_pad/remove_pad row, choke group, one_shot|gated) via commands; vitest","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","priority":"med","cycle":9}
+{"ts":"2026-11-20T03:41:23.925Z","op":"add","id":"C-66","title":"ui tests: contract test replays toggle_step/set_row_length/search_samples through fake.ts and headless, diffs results","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","priority":"med","cycle":9}
+{"ts":"2026-11-20T03:41:24.200Z","op":"add","id":"C-67","title":"ui: Browser Instruments entry acts (add_track with preset) or is marked read-only until list_instruments_and_presets","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","priority":"low","cycle":9}
+{"ts":"2026-11-20T03:41:24.486Z","op":"add","id":"C-68","title":"docs: log M2 deviations in architecture.md (runtime-only library folders, preview voice over control ring, UI-local Rec/octave, defaults seeded before undo binds)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","priority":"low","cycle":9}
+{"ts":"2026-11-20T03:41:24.783Z","op":"add","id":"C-69","title":"host: persist library folders in the app data dir and inject via Core::set_library_folders at launch","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","priority":"low","cycle":9}

@@ -69,3 +69,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c9: preview_sample/audition_note are Commands (changed:false, no doc write); core validates, headless Dispatcher sends the engine a preview voice · parity: every user action is a Command, core owns no audio
 2026-11-20 · c9: split C-57 → C-63 (keys→audition_note, Rec mode, browser preview click; vitest) + C-57 (Playwright beat story) · C-57 needs Playwright (heavy) and the C-53 default project; C-63 can run beside C-53
 2026-11-20 · c9: Rec arm + octave are UI-local state; recorded notes go through add_notes · arming is not project state (like panel focus); parity holds because every written note is a Command
+2026-11-20 · c9: default project seeded as normal commits before the UndoManager binds (not an excluded origin); add_track keeps 12 pads, the default Drums uses DEFAULT_PADS (8) · undo can't remove the defaults; reuses add_track/create_pattern/add_pattern_clip internals
+2026-11-20 · c9: M2 closed with 3 med + 3 low critic fixes as cards (C-64..C-69) · no high fixes; per-step pitch (C-64) is a real gap but not a done-when item

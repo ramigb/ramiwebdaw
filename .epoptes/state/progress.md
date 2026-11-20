@@ -27,3 +27,6 @@ One row per round, newest at the bottom.
 | c8 | 0h12m | C-59, C-61 | ok | pad commands + full pad model; FL key map + F6 |
 | c8 | 0h30m | C-60 | ok | engine pan/pitch/trim/ADSR/gated + per-track choke, choke test |
 | c8 | 0h50m | C-54 | ok | library folders + search_samples; kit kicks rank first |
+| c9 | 0h17m | C-62, C-56 | ok | preview_sample + audition_note; docked Browser panel, kit drag → update_pad |
+| c9 | 0h28m | C-53, C-63 | ok | default Drums project; keys → audition, Rec writes notes, preview click |
+| c9 | 0h37m | C-57, C-58 | ok | basic-beat Playwright story; M2 check PASS; critic: M2 done, no high |

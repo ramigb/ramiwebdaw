@@ -1,15 +1,15 @@
-# Handoff (end of cycle 8)
-M2 "Beat in 60 seconds" current (board header still says M1: only med/low M1 cards remain open).
-Done-when: swing 50% ✓ (engine/tests/swing.rs), polymeter 12/16 ✓ (core/tests/step_seq.rs), choke ✓ (engine/tests/pads.rs choke_works_closed_hat_cuts_open_hat), search_samples("kick") ✓ (core/tests/library.rs). Missing: Playwright beat→play→get_pattern (C-57). check.sh green at 559c683.
-Done in c8: C-59 add/update/remove_pad + full Pad model (hats choke 1), C-60 engine pad fields + choke, C-61 ui/src/keyboard.ts (noteForCode, FL layout) + F6 focus, C-54 library folders + search_samples + list_library_folders.
-C-52 cut (split). New: C-62 preview_sample + audition_note (engine preview voice, no doc change).
-Next (pair one cargo task + one vitest-only frontend task per round):
-1. C-62 preview/audition (engineer, cargo) ‖ C-56 browser panel (frontend, vitest only: search_samples/list_library_folders/add_library_folder types now exist in ui/src/gen; preview click can wait for C-62 types or land in a follow-up).
-2. C-53 default new project (90 BPM, Drums+kit 8 rows, 16-step pattern+clip open).
-3. C-57 rest: PC keys → audition_note (+ record at playhead), Playwright story click beat → play → get_pattern; then C-58 M2-check.
-Med: C-46 (metronome wrap test) is a cargo task, take it when a cargo slot is free.
+# Handoff (end of cycle 9)
+M2 "Beat in 60 seconds" DONE (milestone event + Telegram sent). milestones-check M2 PASS, check.sh green at the c9 state commit.
+Critic M2 scores: coverage 9, honesty 7, parity 8, architecture 8, ux 7. No high fixes. Filed: C-64 (med, per-step pitch/detune ignored by engine compile.rs:378), C-65 (med, pad strip UI for add/remove pad, choke, gated), C-66 (med, fake.ts vs headless contract test), C-67..C-69 (low).
+Board header still says M1: only med/low M1 cards (C-45..C-49, C-29) remain there.
+Current milestone: M3 "Agent v1". It only has its plan card C-13.
+Next:
+1. C-13 M3-plan: read docs/milestones.md "## M3" (line ~71) + only the product/architecture sections it names; add 5-12 cards, last one M3-check.
+2. Take one med card per round beside M3 work: C-64 first (small cargo task, real audible bug).
+3. C-46 (med, metronome wrap test) when a cargo slot is free.
 Gotchas:
-- Folder samples can't go onto pads yet: the doc stores only "kit:<name>" (or later an AudioId). Dropping a folder sample on a pad needs import_audio (M5 command, copy+BLAKE3) pulled forward, or the browser only drags kit samples in M2. Decide when planning C-56 and log it.
-- Library folders are runtime-only (not persisted across restarts): shortcut, later card stores them in the app data dir.
-- Devin workers can't run `bash scripts/*.sh` or `cd ui` forms; they run the steps manually. Orchestrator runs check.sh (~5 min) to verify.
-- Swing/polymeter/pad decisions are in decisions.md.
+- Devin workers' sandbox refuses cargo fmt / clippy --workspace / cargo test --workspace / dump-schema / bash scripts/*.sh / /tmp redirects. Give them per-crate `cargo test -p <crate> --test <t>` to run, then the orchestrator runs: cargo fmt --all; bash scripts/gen-schema.sh; bash scripts/check.sh.
+- Hard-coded command lists in headless tests (schema.rs ~line 190, dispatch.rs ~line 640) must list every new command; tell workers.
+- Playwright specs share one headless server: specs must reset with new_project (beat.spec.ts does, before + after).
+- Core::new() now seeds the default project; unit tests use Core::new_empty(). FakeTransport still starts empty.
+- Browser lists the kit with 5 vowel probes of search_samples (no list-kit query): shortcut, replace if M3 adds list_instruments_and_presets.

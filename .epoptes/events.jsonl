@@ -46,3 +46,5 @@
 {"ts":"2026-11-20T03:04:23.121Z","run":"r1","cycle":8,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-20T03:04:38.134Z","run":"r1","cycle":9,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-20T03:22:29.017Z","run":"r1","cycle":9,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-20T03:32:59.804Z","run":"r1","cycle":9,"src":"orchestrator","type":"round","n":3}
+{"ts":"2026-11-20T03:41:25.058Z","run":"r1","cycle":9,"src":"orchestrator","type":"milestone","active_s":17441,"text":"M2: beat in 60 seconds — default Drums project, step sequencer (swing, polymeter), pads with choke, browser + name search + preview, PC-keyboard piano + Rec; basic-beat Playwright story passes"}
