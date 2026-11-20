@@ -576,11 +576,15 @@ mod tests {
                 "set_loop",
                 "set_metronome",
                 "set_audio_device",
+                "add_library_folder",
+                "remove_library_folder",
                 "get_context",
                 "get_track",
                 "get_pattern",
                 "get_transport",
                 "list_audio_devices",
+                "list_library_folders",
+                "search_samples",
             ]
         );
         assert_eq!(tools[0].kind, ToolKind::Command);

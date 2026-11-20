@@ -514,6 +514,28 @@ export type Command =
       };
       cmd: "set_audio_device";
       [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Existing directory to index; stored canonicalized.
+         */
+        path: string;
+        [k: string]: unknown;
+      };
+      cmd: "add_library_folder";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Folder to remove, as listed by `list_library_folders`.
+         */
+        path: string;
+        [k: string]: unknown;
+      };
+      cmd: "remove_library_folder";
+      [k: string]: unknown;
     };
 /**
  * How a pad plays its sample. Serializes as `"one_shot"` or `"gated"`.
@@ -631,6 +653,38 @@ export type Query =
       };
       query: "list_audio_devices";
       [k: string]: unknown;
+    }
+  | {
+      args: {
+        [k: string]: unknown;
+      };
+      query: "list_library_folders";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Optional drum-kind filter:
+         * kick|snare|clap|hat|cymbal|tom|perc|other.
+         */
+        kind?: string | null;
+        /**
+         * Max results, 1–200; default 50.
+         */
+        limit?: number | null;
+        /**
+         * `"name"` (default) | `"vibe"` | `"both"` — the vibe modes
+         * error until the local CLAP model ships; use `"name"`.
+         */
+        mode?: string | null;
+        /**
+         * Words to match against sample names.
+         */
+        query: string;
+        [k: string]: unknown;
+      };
+      query: "search_samples";
+      [k: string]: unknown;
     };
 
-export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices";
+export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples";

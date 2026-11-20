@@ -186,11 +186,15 @@ mod tests {
                 "set_loop",
                 "set_metronome",
                 "set_audio_device",
+                "add_library_folder",
+                "remove_library_folder",
                 "get_context",
                 "get_track",
                 "get_pattern",
                 "get_transport",
                 "list_audio_devices",
+                "list_library_folders",
+                "search_samples",
             ]
         );
         for t in &tools {
@@ -199,7 +203,12 @@ mod tests {
             assert_eq!(t["input_schema"]["additionalProperties"], json!(false));
         }
         assert_eq!(tools[0]["input_schema"]["required"], json!(["bpm"]));
-        assert!(tools.last().unwrap()["input_schema"]["required"].is_null());
+        // The last tool is search_samples: only `query` is required —
+        // mode/kind/limit are optional.
+        assert_eq!(
+            tools.last().unwrap()["input_schema"]["required"],
+            json!(["query"])
+        );
     }
 
     #[test]

@@ -590,6 +590,37 @@ pub enum Command {
         #[serde(default)]
         id: Option<String>,
     },
+
+    /// Add a folder of audio samples to the local library.
+    ///
+    /// `path`: a directory on this machine; must exist (a missing or
+    /// non-directory path errors and echoes the path back). Stored
+    /// canonicalized, so adding the same folder twice — even through a
+    /// different spelling — is a no-op. `search_samples` then indexes
+    /// audio files under it recursively. Runtime setting only: not
+    /// saved in the project, NOT undoable, never synced to peers.
+    /// Returns `{"folders":[...]}` — every library folder as a
+    /// canonical absolute path.
+    ///
+    /// Example: `{"cmd":"add_library_folder","args":{"path":"/home/ada/samples"}}`
+    AddLibraryFolder {
+        /// Existing directory to index; stored canonicalized.
+        path: String,
+    },
+
+    /// Remove a folder from the local sample library.
+    ///
+    /// `path`: a folder previously added with `add_library_folder`
+    /// (matched by canonical path, so a different spelling of the same
+    /// directory also works). An unknown path errors and lists the
+    /// current folders — pass one of those. Runtime setting only: not
+    /// saved, NOT undoable, never synced. Returns `{"folders":[...]}`.
+    ///
+    /// Example: `{"cmd":"remove_library_folder","args":{"path":"/home/ada/samples"}}`
+    RemoveLibraryFolder {
+        /// Folder to remove, as listed by `list_library_folders`.
+        path: String,
+    },
 }
 
 impl Command {
@@ -625,6 +656,8 @@ impl Command {
             Command::SetLoop { .. } => "set_loop",
             Command::SetMetronome { .. } => "set_metronome",
             Command::SetAudioDevice { .. } => "set_audio_device",
+            Command::AddLibraryFolder { .. } => "add_library_folder",
+            Command::RemoveLibraryFolder { .. } => "remove_library_folder",
         }
     }
 
@@ -764,6 +797,54 @@ pub enum Query {
     ///
     /// Example: `{"query":"list_audio_devices","args":{}}`
     ListAudioDevices {},
+
+    /// List the local sample library folders.
+    ///
+    /// Returns `{"folders":[...]}` — the canonical absolute paths added
+    /// with `add_library_folder`, in insertion order. Runtime data on
+    /// this machine only: never saved in the project, never synced to
+    /// peers.
+    ///
+    /// Example: `{"query":"list_library_folders","args":{}}`
+    ListLibraryFolders {},
+
+    /// Search the starter kit and every library folder for samples.
+    ///
+    /// `query`: one or more words matched against sample name stems
+    /// (`"deep kick"` finds `deep_kick_01.wav`); an empty query errors
+    /// — pass a word. `mode`: `"name"` (default) matches on the file
+    /// name; `"vibe"` and `"both"` need the local CLAP model and error
+    /// until it ships — use `"name"`. `kind`: optional filter, one of
+    /// `kick|snare|clap|hat|cymbal|tom|perc|other`, guessed from the
+    /// name (`kick_808` → kick, `hat_open` → hat, `crash` → cymbal,
+    /// `rim`/`shaker`/`perc_*` → perc); an unknown kind errors and
+    /// lists the valid ones. `limit`: max results, 1–200, default 50.
+    ///
+    /// Sources: the 12 bundled starter-kit samples plus `.wav`, `.aif`,
+    /// `.aiff`, `.flac`, `.mp3` and `.ogg` files (any case) found
+    /// recursively under each library folder. Best name match ranks
+    /// first; ties go kit before folder, then shorter name, then
+    /// alphabetical. Returns `{"results":[{"name","source":"kit"|
+    /// "folder","kind","sample"?: "kit:<name>" (kit hits only),
+    /// "path"?: <absolute path> (folder hits only)}],"total":<matches
+    /// before limiting>}`.
+    ///
+    /// Example: `{"query":"search_samples","args":{"query":"kick","limit":10}}`
+    SearchSamples {
+        /// Words to match against sample names.
+        query: String,
+        /// `"name"` (default) | `"vibe"` | `"both"` — the vibe modes
+        /// error until the local CLAP model ships; use `"name"`.
+        #[serde(default)]
+        mode: Option<String>,
+        /// Optional drum-kind filter:
+        /// kick|snare|clap|hat|cymbal|tom|perc|other.
+        #[serde(default)]
+        kind: Option<String>,
+        /// Max results, 1–200; default 50.
+        #[serde(default)]
+        limit: Option<u64>,
+    },
 }
 
 impl Query {
@@ -775,6 +856,8 @@ impl Query {
             Query::GetPattern { .. } => "get_pattern",
             Query::GetTransport {} => "get_transport",
             Query::ListAudioDevices {} => "list_audio_devices",
+            Query::ListLibraryFolders {} => "list_library_folders",
+            Query::SearchSamples { .. } => "search_samples",
         }
     }
 }
@@ -906,6 +989,18 @@ mod tests {
             ),
             (Command::SetMetronome { enabled: false }, "set_metronome"),
             (Command::SetAudioDevice { id: None }, "set_audio_device"),
+            (
+                Command::AddLibraryFolder {
+                    path: String::new(),
+                },
+                "add_library_folder",
+            ),
+            (
+                Command::RemoveLibraryFolder {
+                    path: String::new(),
+                },
+                "remove_library_folder",
+            ),
         ] {
             assert_eq!(cmd.name(), name);
             assert_eq!(
@@ -980,6 +1075,12 @@ mod tests {
             },
             Command::SetMetronome { enabled: true },
             Command::SetAudioDevice { id: None },
+            Command::AddLibraryFolder {
+                path: String::new(),
+            },
+            Command::RemoveLibraryFolder {
+                path: String::new(),
+            },
         ] {
             assert!(!cmd.undoable(), "{}", cmd.name());
         }

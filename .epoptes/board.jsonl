@@ -214,3 +214,7 @@
 {"ts":"2026-11-20T02:53:02.928Z","op":"set","id":"C-60","by":"orchestrator","cycle":8,"column":"review"}
 {"ts":"2026-11-20T02:55:47.151Z","op":"set","id":"C-60","by":"orchestrator","cycle":8,"column":"done"}
 {"ts":"2026-11-20T02:55:47.152Z","op":"comment","id":"C-60","text":"engine plays pan/pitch/start-end/ADSR/gated; per-track choke with 5ms fade; 8 offline tests incl. choke vs control","by":"orchestrator","cycle":8}
+{"ts":"2026-11-20T02:56:15.461Z","op":"set","id":"C-54","by":"orchestrator","cycle":8,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T03:01:19.620Z","op":"set","id":"C-54","by":"orchestrator","cycle":8,"column":"review"}
+{"ts":"2026-11-20T03:04:00.917Z","op":"set","id":"C-54","by":"orchestrator","cycle":8,"column":"done"}
+{"ts":"2026-11-20T03:04:00.918Z","op":"comment","id":"C-54","text":"add/remove/list_library_folders (runtime, not in doc) + search_samples name mode with kind filter; kit kicks rank first; 7 tests","by":"orchestrator","cycle":8}

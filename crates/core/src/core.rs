@@ -136,6 +136,9 @@ pub struct Core {
     audio_device: Option<String>,
     /// Device list injected by the host via [`Core::set_audio_devices`].
     audio_devices: Vec<AudioDeviceInfo>,
+    /// Local sample library folders (canonical paths); runtime only,
+    /// never in the doc.
+    library_folders: Vec<String>,
 }
 
 impl Default for Core {
@@ -169,6 +172,7 @@ impl Core {
             transport: TransportState::default(),
             audio_device: None,
             audio_devices: Vec::new(),
+            library_folders: Vec::new(),
         }
     }
 
@@ -207,6 +211,21 @@ impl Core {
     /// it once it is non-empty.
     pub fn set_audio_devices(&mut self, devices: Vec<AudioDeviceInfo>) {
         self.audio_devices = devices;
+    }
+
+    /// The local sample library folders (canonical paths) — runtime
+    /// state in this `Core` only, never in the doc, never synced.
+    // shortcut: not persisted across restarts yet; a later card stores
+    // them in the app data dir and the host re-injects them at startup.
+    pub fn library_folders(&self) -> &[String] {
+        &self.library_folders
+    }
+
+    /// Replaces the library folder list. Host-only (the app injects its
+    /// persisted list at startup): writes no ops and never enters the
+    /// doc — like [`Core::set_audio_devices`], not a `Command`.
+    pub fn set_library_folders(&mut self, folders: Vec<String>) {
+        self.library_folders = folders;
     }
 
     /// Syncs the engine's real transport into this core. Called by the
@@ -297,6 +316,15 @@ impl Core {
                 "devices": self.audio_devices,
                 "current": self.audio_device,
             })),
+            Query::ListLibraryFolders {} => Ok(json!({
+                "folders": self.library_folders,
+            })),
+            Query::SearchSamples {
+                query,
+                mode,
+                kind,
+                limit,
+            } => self.search_samples(&query, mode.as_deref(), kind.as_deref(), limit),
         }
     }
 
@@ -465,6 +493,8 @@ impl Core {
             Command::SetLoop { start, end, clear } => self.set_loop(start, end, clear, &origin),
             Command::SetMetronome { enabled } => self.set_metronome(enabled, &origin),
             Command::SetAudioDevice { id } => self.set_audio_device(id.as_deref()),
+            Command::AddLibraryFolder { path } => self.add_library_folder(&path),
+            Command::RemoveLibraryFolder { path } => self.remove_library_folder(&path),
         }
     }
 
@@ -1727,6 +1757,215 @@ impl Core {
         })
     }
 
+    /// `add_library_folder`: the path must be an existing directory and
+    /// is stored canonicalized, so adding the same folder twice is a
+    /// no-op. Runtime state only — writes nothing to the doc.
+    fn add_library_folder(&mut self, path: &str) -> Result<DispatchOk, CoreError> {
+        if path.trim().is_empty() {
+            return Err(invalid_args(
+                "path must be an existing directory, e.g. {\"path\":\"/home/ada/samples\"}",
+            ));
+        }
+        // canonicalize also proves the path exists and resolves ".." /
+        // symlinks, so one folder can't be added under two spellings.
+        let canon = fs::canonicalize(path).map_err(|_| {
+            invalid_args(format!(
+                "library folder \"{path}\" does not exist or is not readable. Pass an existing directory."
+            ))
+        })?;
+        if !canon.is_dir() {
+            return Err(invalid_args(format!(
+                "library folder \"{path}\" is not a directory (resolves to \"{}\"). Pass a directory containing audio files.",
+                canon.display()
+            )));
+        }
+        let canon = canon.to_string_lossy().into_owned();
+        if !self.library_folders.contains(&canon) {
+            self.library_folders.push(canon);
+        }
+        Ok(DispatchOk {
+            value: json!({ "folders": self.library_folders }),
+            changed: false,
+        })
+    }
+
+    /// `remove_library_folder`: matches by canonical path (falling back
+    /// to the literal string so a deleted directory can still be
+    /// removed); an unknown path errors and lists the current folders.
+    /// Runtime state only — writes nothing to the doc.
+    fn remove_library_folder(&mut self, path: &str) -> Result<DispatchOk, CoreError> {
+        let canon = fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.to_string());
+        let before = self.library_folders.len();
+        self.library_folders
+            .retain(|f| *f != canon && f.as_str() != path);
+        if self.library_folders.len() == before {
+            let known = if self.library_folders.is_empty() {
+                "(none)".to_string()
+            } else {
+                self.library_folders.join(", ")
+            };
+            return Err(invalid_args(format!(
+                "unknown library folder \"{path}\". Current folders: {known}. Pass one of those paths."
+            )));
+        }
+        Ok(DispatchOk {
+            value: json!({ "folders": self.library_folders }),
+            changed: false,
+        })
+    }
+
+    /// `search_samples` in `"name"` mode: scores the starter kit plus
+    /// every audio file under the library folders against the query
+    /// tokens and returns the best `limit` hits.
+    fn search_samples(
+        &self,
+        query: &str,
+        mode: Option<&str>,
+        kind: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<Value, CoreError> {
+        let query_tokens = name_tokens(query);
+        if query_tokens.is_empty() {
+            return Err(invalid_args(
+                "query is empty: pass a word to match against sample names, e.g. {\"query\":\"kick\"}",
+            ));
+        }
+        match mode.unwrap_or("name") {
+            "name" => {}
+            "vibe" | "both" => {
+                return Err(invalid_args(
+                    "vibe search needs the local CLAP model, not available yet; use mode \"name\"",
+                ));
+            }
+            other => {
+                return Err(invalid_args(format!(
+                    "unknown mode \"{other}\". Valid modes: \"name\" (default), \"vibe\", \"both\" — vibe/both need the local CLAP model, not available yet; use mode \"name\""
+                )));
+            }
+        }
+        if let Some(k) = kind {
+            if !SAMPLE_KINDS.contains(&k) {
+                return Err(invalid_args(format!(
+                    "unknown kind \"{k}\". Valid kinds: {} — omit kind to search all",
+                    SAMPLE_KINDS.join(", ")
+                )));
+            }
+        }
+        let limit = limit.unwrap_or(SEARCH_DEFAULT_LIMIT);
+        if !(1..=SEARCH_MAX_LIMIT).contains(&limit) {
+            return Err(invalid_args(format!(
+                "limit must be 1–{SEARCH_MAX_LIMIT} (got {limit}); omit it for the default {SEARCH_DEFAULT_LIMIT}"
+            )));
+        }
+
+        let mut hits: Vec<SampleHit> = Vec::new();
+        for (_, name, _) in STARTER_KIT {
+            let Some(score) = name_score(&query_tokens, name) else {
+                continue;
+            };
+            let k = sample_kind(name);
+            if kind.is_some_and(|f| f != k) {
+                continue;
+            }
+            hits.push(SampleHit {
+                value: json!({
+                    "name": name,
+                    "source": "kit",
+                    "kind": k,
+                    "sample": format!("kit:{name}"),
+                }),
+                score,
+                source_rank: 0,
+                name: (*name).to_string(),
+            });
+        }
+        for (stem, path) in self.folder_audio_files() {
+            let Some(score) = name_score(&query_tokens, &stem) else {
+                continue;
+            };
+            let k = sample_kind(&stem);
+            if kind.is_some_and(|f| f != k) {
+                continue;
+            }
+            hits.push(SampleHit {
+                value: json!({
+                    "name": stem,
+                    "source": "folder",
+                    "kind": k,
+                    "path": path,
+                }),
+                score,
+                source_rank: 1,
+                name: stem.clone(),
+            });
+        }
+        hits.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then(a.source_rank.cmp(&b.source_rank))
+                .then(a.name.len().cmp(&b.name.len()))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        let total = hits.len();
+        let results: Vec<Value> = hits
+            .into_iter()
+            .take(limit as usize)
+            .map(|h| h.value)
+            .collect();
+        Ok(json!({ "results": results, "total": total }))
+    }
+
+    /// Every audio file (stem, absolute path) under the library
+    /// folders, deduplicated by path.
+    // shortcut: recursive walk with std::fs only — no walker
+    // dependency. Symlinked dirs are never followed and the walk caps
+    // at depth 8 / 20 000 files per search so a huge or cyclic folder
+    // can't stall a query. Re-walked on every search; fine until
+    // folders are big enough to need an index.
+    fn folder_audio_files(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut stack: Vec<(PathBuf, usize)> = self
+            .library_folders
+            .iter()
+            .map(|f| (PathBuf::from(f), 0))
+            .collect();
+        while let Some((dir, depth)) = stack.pop() {
+            if out.len() >= SEARCH_MAX_FILES {
+                break;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if out.len() >= SEARCH_MAX_FILES {
+                    break;
+                }
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let path = entry.path();
+                if ft.is_dir() {
+                    if depth < SEARCH_MAX_DEPTH {
+                        stack.push((path, depth + 1));
+                    }
+                } else if ft.is_file() && is_audio_file(&path) && seen.insert(path.clone()) {
+                    let stem = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    out.push((stem, path.to_string_lossy().into_owned()));
+                }
+            }
+        }
+        out
+    }
+
     fn context(&self) -> Value {
         let Materialized { project, warnings } = self.doc.materialize();
         json!({
@@ -1804,6 +2043,120 @@ const STARTER_KIT: &[(u8, &str, u8)] = &[
     (61, "perc_2", 0),
     (49, "crash", 0),
 ];
+
+/// One ranked `search_samples` hit: the result JSON plus its sort keys.
+struct SampleHit {
+    /// The `{"name","source","kind",...}` object put in `results`.
+    value: Value,
+    /// Summed per-query-token score; higher ranks first.
+    score: u32,
+    /// Tie-break after score: 0 = starter kit, 1 = library folder.
+    source_rank: u8,
+    /// Display name; shorter then alphabetical wins remaining ties.
+    name: String,
+}
+
+/// Valid `search_samples` `kind` filter values.
+const SAMPLE_KINDS: &[&str] = &[
+    "kick", "snare", "clap", "hat", "cymbal", "tom", "perc", "other",
+];
+
+/// Default `search_samples` result cap.
+const SEARCH_DEFAULT_LIMIT: u64 = 50;
+/// Maximum `search_samples` result cap.
+const SEARCH_MAX_LIMIT: u64 = 200;
+/// Library-folder walk caps: directories deeper than this many levels
+/// below a library folder are not entered, and at most this many audio
+/// files are collected per search.
+const SEARCH_MAX_DEPTH: usize = 8;
+const SEARCH_MAX_FILES: usize = 20_000;
+
+/// Splits a name into lowercase alphanumeric runs:
+/// `"Kick_808!"` → `["kick","808"]`. Used for both query and file stems.
+fn name_tokens(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Total name-match score of a stem against the query: every query
+/// token must hit (exact stem token 3, either-is-a-prefix-of-the-other
+/// 2, substring of the stem 1). `None` when any query token misses —
+/// the item is then excluded from results.
+fn name_score(query_tokens: &[String], stem: &str) -> Option<u32> {
+    let stem_tokens = name_tokens(stem);
+    let stem_lower = stem.to_lowercase();
+    let mut total = 0;
+    for qt in query_tokens {
+        total += if stem_tokens.iter().any(|t| t == qt) {
+            3
+        } else if stem_tokens
+            .iter()
+            .any(|t| t.starts_with(qt.as_str()) || qt.starts_with(t.as_str()))
+        {
+            2
+        } else if stem_lower.contains(qt.as_str()) {
+            1
+        } else {
+            return None;
+        };
+    }
+    Some(total)
+}
+
+/// Drum kind guessed from the name: kick|snare|clap|hat|cymbal|tom|
+/// perc|other (`kick_808` → kick, `hat_open` → hat, `crash` → cymbal,
+/// `rim`/`shaker`/`perc_*` → perc, anything unrecognized → other).
+fn sample_kind(stem: &str) -> &'static str {
+    let tokens = name_tokens(stem);
+    let any = |pred: fn(&str) -> bool| tokens.iter().any(|t| pred(t));
+    if any(|t| t.contains("kick")) {
+        "kick"
+    } else if any(|t| t.contains("snare")) {
+        "snare"
+    } else if any(|t| t.contains("clap")) {
+        "clap"
+    } else if any(|t| t.contains("hat")) {
+        "hat"
+    } else if any(|t| {
+        t.contains("cymbal")
+            || t.contains("crash")
+            || t.contains("ride")
+            || t.contains("splash")
+            || t.contains("china")
+    }) {
+        "cymbal"
+    } else if any(|t| t.starts_with("tom")) {
+        "tom"
+    } else if any(|t| {
+        t.starts_with("perc")
+            || t.starts_with("rim")
+            || t.starts_with("shaker")
+            || t.contains("conga")
+            || t.contains("bongo")
+            || t.contains("tamb")
+            || t.contains("cowbell")
+            || t.contains("clave")
+    }) {
+        "perc"
+    } else {
+        "other"
+    }
+}
+
+/// Whether the path has an audio extension `search_samples` indexes:
+/// `.wav`/`.aif`/`.aiff`/`.flac`/`.mp3`/`.ogg`, case-insensitive.
+fn is_audio_file(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase);
+    matches!(
+        ext.as_deref(),
+        Some("wav" | "aif" | "aiff" | "flac" | "mp3" | "ogg")
+    )
+}
 
 /// The optional pad fields `add_pad`/`update_pad` share: `None` means
 /// "write the default" for `add_pad` and "leave unchanged" for

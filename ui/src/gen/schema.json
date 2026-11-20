@@ -1265,6 +1265,58 @@
           "args"
         ],
         "type": "object"
+      },
+      {
+        "description": "Add a folder of audio samples to the local library.\n\n`path`: a directory on this machine; must exist (a missing or\nnon-directory path errors and echoes the path back). Stored\ncanonicalized, so adding the same folder twice — even through a\ndifferent spelling — is a no-op. `search_samples` then indexes\naudio files under it recursively. Runtime setting only: not\nsaved in the project, NOT undoable, never synced to peers.\nReturns `{\"folders\":[...]}` — every library folder as a\ncanonical absolute path.\n\nExample: `{\"cmd\":\"add_library_folder\",\"args\":{\"path\":\"/home/ada/samples\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "path": {
+                "description": "Existing directory to index; stored canonicalized.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "add_library_folder",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Remove a folder from the local sample library.\n\n`path`: a folder previously added with `add_library_folder`\n(matched by canonical path, so a different spelling of the same\ndirectory also works). An unknown path errors and lists the\ncurrent folders — pass one of those. Runtime setting only: not\nsaved, NOT undoable, never synced. Returns `{\"folders\":[...]}`.\n\nExample: `{\"cmd\":\"remove_library_folder\",\"args\":{\"path\":\"/home/ada/samples\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "path": {
+                "description": "Folder to remove, as listed by `list_library_folders`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "remove_library_folder",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
       }
     ],
     "title": "Command"
@@ -1367,6 +1419,75 @@
           },
           "query": {
             "const": "list_audio_devices",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "List the local sample library folders.\n\nReturns `{\"folders\":[...]}` — the canonical absolute paths added\nwith `add_library_folder`, in insertion order. Runtime data on\nthis machine only: never saved in the project, never synced to\npeers.\n\nExample: `{\"query\":\"list_library_folders\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "query": {
+            "const": "list_library_folders",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Search the starter kit and every library folder for samples.\n\n`query`: one or more words matched against sample name stems\n(`\"deep kick\"` finds `deep_kick_01.wav`); an empty query errors\n— pass a word. `mode`: `\"name\"` (default) matches on the file\nname; `\"vibe\"` and `\"both\"` need the local CLAP model and error\nuntil it ships — use `\"name\"`. `kind`: optional filter, one of\n`kick|snare|clap|hat|cymbal|tom|perc|other`, guessed from the\nname (`kick_808` → kick, `hat_open` → hat, `crash` → cymbal,\n`rim`/`shaker`/`perc_*` → perc); an unknown kind errors and\nlists the valid ones. `limit`: max results, 1–200, default 50.\n\nSources: the 12 bundled starter-kit samples plus `.wav`, `.aif`,\n`.aiff`, `.flac`, `.mp3` and `.ogg` files (any case) found\nrecursively under each library folder. Best name match ranks\nfirst; ties go kit before folder, then shorter name, then\nalphabetical. Returns `{\"results\":[{\"name\",\"source\":\"kit\"|\n\"folder\",\"kind\",\"sample\"?: \"kit:<name>\" (kit hits only),\n\"path\"?: <absolute path> (folder hits only)}],\"total\":<matches\nbefore limiting>}`.\n\nExample: `{\"query\":\"search_samples\",\"args\":{\"query\":\"kick\",\"limit\":10}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "kind": {
+                "default": null,
+                "description": "Optional drum-kind filter:\nkick|snare|clap|hat|cymbal|tom|perc|other.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "limit": {
+                "default": null,
+                "description": "Max results, 1–200; default 50.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "mode": {
+                "default": null,
+                "description": "`\"name\"` (default) | `\"vibe\"` | `\"both\"` — the vibe modes\nerror until the local CLAP model ships; use `\"name\"`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "query": {
+                "description": "Words to match against sample names.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          },
+          "query": {
+            "const": "search_samples",
             "type": "string"
           }
         },
