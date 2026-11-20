@@ -13,18 +13,17 @@
  * estimate and exits 2 unless RDAW_EVAL_OK=1 — these evals cost money and
  * need Rami's explicit OK. API keys come from env only, never argv/files.
  */
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const evalsDir = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(evalsDir, "..");
-const uiDir = path.join(root, "ui");
-const headlessBin = path.join(root, "target", "debug", "rdaw-headless");
-const systemPath = path.join(uiDir, "src", "agent", "system.md");
+import {
+  connectWs,
+  evalsDir,
+  killHeadless,
+  root,
+  startHeadless,
+  startLoader,
+  systemPath,
+} from "./lib.mjs";
 
 const MAX_TOOL_CALLS = 50;
 const KEY_ENV = {
@@ -94,19 +93,6 @@ function parseArgs(argv) {
   return args;
 }
 
-/** Vite dev server (middleware only) whose SSR module runner loads our TS. */
-async function startLoader() {
-  const require = createRequire(path.join(uiDir, "package.json"));
-  const { createServer } = require("vite");
-  const server = await createServer({
-    root,
-    configFile: false,
-    logLevel: "error",
-    server: { middlewareMode: true, fs: { allow: [root] } },
-  });
-  return { server, load: (url) => server.ssrLoadModule(url) };
-}
-
 /** Every .ts module under evals/ that exports an EvalDefinition as default. */
 async function loadEvals(load) {
   const evals = [];
@@ -130,49 +116,13 @@ async function loadEvals(load) {
   return evals.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** Spawn `rdaw-headless --ws` on a free port; resolves {child, url}. */
-function startHeadless() {
-  if (!existsSync(headlessBin)) {
-    die(
-      `${path.relative(root, headlessBin)} not found — build it: ` +
-        "cargo build -p rdaw-headless",
-    );
-  }
-  const child = spawn(headlessBin, ["--ws", "127.0.0.1:0"], {
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  return new Promise((resolve, reject) => {
-    let buf = "";
-    const timer = setTimeout(() => {
-      reject(new Error("timed out waiting for rdaw-headless to listen"));
-    }, 15000);
-    child.stdout.on("data", (chunk) => {
-      buf += String(chunk);
-      const m = buf.match(/listening (ws:\/\/\S+)/);
-      if (m) {
-        clearTimeout(timer);
-        resolve({ child, url: m[1] });
-      }
-    });
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`rdaw-headless exited (${code}) before listening`));
-    });
-  });
-}
-
 const args = parseArgs(process.argv.slice(2));
 const { server, load } = await startLoader();
 let headless = null;
 try {
-  const [{ runTurn }, { createModel }, { WsTransport }] = await Promise.all([
+  const [{ runTurn }, { createModel }] = await Promise.all([
     load("/ui/src/agent/loop.ts"),
     load("/ui/src/agent/providers.ts"),
-    load("/ui/src/transport/ws.ts"),
   ]);
 
   const allEvals = await loadEvals(load);
@@ -215,13 +165,14 @@ try {
 
   let wsUrl = args.ws;
   if (wsUrl === null) {
-    headless = await startHeadless();
+    try {
+      headless = await startHeadless();
+    } catch (e) {
+      die(e instanceof Error ? e.message : String(e));
+    }
     wsUrl = headless.url;
   }
-  const kill = () => {
-    if (headless !== null && !headless.child.killed)
-      headless.child.kill("SIGTERM");
-  };
+  const kill = () => killHeadless(headless);
   process.on("SIGINT", () => {
     kill();
     process.exit(130);
@@ -232,7 +183,7 @@ try {
   });
 
   const system = await readFile(systemPath, "utf8");
-  const transport = new WsTransport(wsUrl);
+  const transport = await connectWs(load, wsUrl);
   let allPass = true;
 
   for (const evalDef of evals) {
@@ -295,8 +246,6 @@ try {
   kill();
   process.exit(allPass ? 0 : 1);
 } finally {
-  if (headless !== null && !headless.child.killed) {
-    headless.child.kill("SIGTERM");
-  }
+  killHeadless(headless);
   await server.close();
 }
