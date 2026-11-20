@@ -4,6 +4,7 @@ import { pickTransport } from "./transport";
 import type { Command, Transport } from "./transport";
 import { formatPosition, TICKS_PER_BAR } from "./position";
 import SettingsPanel from "./SettingsPanel";
+import StepSequencer from "./StepSequencer";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
@@ -280,7 +281,7 @@ export default function App(props: { transport?: Transport }) {
         data-testid="main-view"
         aria-label="Main view"
       >
-        <p class="region-label">Main view — empty project</p>
+        <StepSequencer transport={transport} context={context} />
       </main>
 
       <section

@@ -187,3 +187,11 @@
 {"ts":"2026-11-20T02:11:29.232Z","op":"set","id":"C-50","by":"orchestrator","cycle":7,"column":"review"}
 {"ts":"2026-11-20T02:14:10.302Z","op":"set","id":"C-50","by":"orchestrator","cycle":7,"column":"done"}
 {"ts":"2026-11-20T02:14:10.303Z","op":"comment","id":"C-50","text":"set_swing/set_pattern_length/set_row_length/toggle_step + row_lengths; step_seq.rs tests incl. polymeter 12-over-16; gen regenerated; check.sh green","by":"orchestrator","cycle":7}
+{"ts":"2026-11-20T02:15:00.179Z","op":"set","id":"C-51","by":"orchestrator","cycle":7,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T02:15:00.485Z","op":"set","id":"C-55","by":"orchestrator","cycle":7,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T02:18:17.896Z","op":"set","id":"C-51","by":"orchestrator","cycle":7,"column":"review"}
+{"ts":"2026-11-20T02:22:31.975Z","op":"set","id":"C-55","by":"orchestrator","cycle":7,"column":"review"}
+{"ts":"2026-11-20T02:25:08.043Z","op":"set","id":"C-51","by":"orchestrator","cycle":7,"column":"done"}
+{"ts":"2026-11-20T02:25:08.044Z","op":"comment","id":"C-51","text":"swing warp in compile() (d = swing×80 ticks per 8th), swing.rs: 50% exact ±1 frame, straight, doc untouched, per repeat","by":"orchestrator","cycle":7}
+{"ts":"2026-11-20T02:25:08.340Z","op":"set","id":"C-55","by":"orchestrator","cycle":7,"column":"done"}
+{"ts":"2026-11-20T02:25:08.340Z","op":"comment","id":"C-55","text":"StepSequencer.tsx in main view: toggle_step cells, polymeter rows, vel/pitch strip, swing/length/row-length inputs; FakeTransport parity; 8 vitest","by":"orchestrator","cycle":7}

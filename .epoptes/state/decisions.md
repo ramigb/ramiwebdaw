@@ -60,3 +60,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c7: M1 closed with 2 med + 3 low critic fixes as cards (C-45..C-49) · no high fixes; ASIO flag deferred to C-45 (can't build ASIO in WSL).
 2026-11-20 · c7: polymeter is write-time only · set_row_length changes how toggle_step writes; notes stay the single source of truth, engine just plays notes.
 2026-11-20 · c7: set_pattern_length is non-destructive · notes beyond the end stay in the doc and are skipped by the compiler; growing back restores them.
+2026-11-20 · c7: swing curve · amount 1.0 = triplet feel (the 2nd 16th of each 8th moves from 240 to 320 ticks, delay = amount × 80 ticks), like Ableton; applied as a piecewise-linear warp per 8th note at compile time (doc notes untouched). 50% = 40 ticks.

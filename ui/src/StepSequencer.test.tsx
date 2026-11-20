@@ -1,0 +1,252 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+import { FakeTransport } from "./transport/fake";
+
+afterEach(cleanup);
+
+const KICK = 36; // starter-kit kick pad key
+const SNARE = 38;
+
+const dispatch = async (
+  transport: FakeTransport,
+  cmd: { cmd: string; args: Record<string, unknown> },
+) => {
+  const r = await transport.dispatch(
+    cmd as Parameters<FakeTransport["dispatch"]>[0],
+  );
+  if (!r.ok) throw new Error(`seed dispatch failed: ${r.error.message}`);
+  return r.value as Record<string, unknown>;
+};
+
+const seedKit = async (transport: FakeTransport) => {
+  const { track_id } = await dispatch(transport, {
+    cmd: "add_track",
+    args: { kind: "instrument" },
+  });
+  const { pattern_id } = await dispatch(transport, {
+    cmd: "create_pattern",
+    args: { track: track_id },
+  });
+  return pattern_id as string;
+};
+
+const renderWithKit = async () => {
+  const transport = new FakeTransport();
+  const pattern = await seedKit(transport);
+  const utils = render(() => <App transport={transport} />);
+  await waitFor(() => utils.getByTestId("step-grid"));
+  return { transport, pattern, ...utils };
+};
+
+const getPattern = async (transport: FakeTransport, pattern: string) => {
+  const reply = (await transport.query({
+    query: "get_pattern",
+    args: { pattern },
+  })) as {
+    pattern: {
+      notes: { id: string; key: number; start: number }[];
+      swing: number;
+      row_lengths: Record<string, number>;
+      length_ticks: number;
+    };
+  };
+  return reply.pattern;
+};
+
+describe("step sequencer", () => {
+  it("clicking a cell dispatches toggle_step and lights it from the re-queried pattern", async () => {
+    const { transport, pattern, getByTestId } = await renderWithKit();
+    const spy = vi.spyOn(transport, "dispatch");
+    const cell = () => getByTestId("step-36-0");
+    expect(cell().getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(cell());
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "toggle_step",
+      args: { pattern, key: KICK, step: 0 },
+    });
+    await waitFor(() =>
+      expect(cell().getAttribute("aria-pressed")).toBe("true"),
+    );
+
+    // The grid renders what get_pattern reports, not local state.
+    const notes = (await getPattern(transport, pattern)).notes;
+    expect(notes).toEqual([expect.objectContaining({ key: KICK, start: 0 })]);
+
+    fireEvent.click(cell());
+    await waitFor(() =>
+      expect(cell().getAttribute("aria-pressed")).toBe("false"),
+    );
+  });
+
+  it("a 12-step row shows 12 cells and toggling step 0 writes every position ≡ 0 (mod 12)", async () => {
+    const { transport, pattern, getByTestId, queryAllByTestId } =
+      await renderWithKit();
+    const cells = (key: number) =>
+      queryAllByTestId(new RegExp(`^step-${key}-\\d+$`));
+    expect(cells(KICK)).toHaveLength(16);
+    expect(cells(SNARE)).toHaveLength(16);
+
+    fireEvent.change(getByTestId(`row-length-${KICK}`), {
+      target: { value: "12" },
+    });
+    await waitFor(() => expect(cells(KICK)).toHaveLength(12));
+    // Other rows keep the pattern length.
+    expect(cells(SNARE)).toHaveLength(16);
+    expect(getByTestId(`step-${KICK}-11`)).toBeTruthy();
+    expect(queryAllByTestId(`step-${KICK}-12`)).toHaveLength(0);
+
+    fireEvent.click(getByTestId(`step-${KICK}-0`));
+    await waitFor(() =>
+      expect(getByTestId(`step-${KICK}-0`).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+
+    // Core polymeter semantics: notes at every position ≡ 0 (mod 12)
+    // across the 16-step pattern → ticks 0 and 2880.
+    const starts = (await getPattern(transport, pattern)).notes
+      .filter((n) => n.key === KICK)
+      .map((n) => n.start)
+      .sort((a, b) => a - b);
+    expect(starts).toEqual([0, 2880]);
+  });
+
+  it("commits swing once on change, never per input event", async () => {
+    const { transport, pattern, getByTestId } = await renderWithKit();
+    const spy = vi.spyOn(transport, "dispatch");
+    const swing = getByTestId("swing-input");
+
+    fireEvent.input(swing, { target: { value: "30" } });
+    fireEvent.input(swing, { target: { value: "60" } });
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "set_swing",
+      ),
+    ).toHaveLength(0);
+
+    fireEvent.change(swing, { target: { value: "60" } });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_swing",
+      args: { pattern, amount: 0.6 },
+    });
+    await waitFor(() =>
+      expect((getByTestId("swing-input") as HTMLInputElement).value).toBe("60"),
+    );
+  });
+
+  it("sets the pattern length in steps via set_pattern_length", async () => {
+    const { transport, pattern, getByTestId, queryAllByTestId } =
+      await renderWithKit();
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.change(getByTestId("pattern-length-input"), {
+      target: { value: "8" },
+    });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_pattern_length",
+      args: { pattern, length_ticks: 8 * 240 },
+    });
+    await waitFor(() =>
+      expect(queryAllByTestId(/^step-36-\d+$/)).toHaveLength(8),
+    );
+  });
+
+  it("shows the core's error inline when a command is rejected", async () => {
+    const { getByTestId, queryByTestId } = await renderWithKit();
+    expect(queryByTestId("step-error")).toBeNull();
+
+    // 0 steps → 0 ticks, below the 240-tick minimum.
+    fireEvent.change(getByTestId("pattern-length-input"), {
+      target: { value: "0" },
+    });
+    await waitFor(() =>
+      expect(getByTestId("step-error").textContent).toContain("length_ticks"),
+    );
+  });
+
+  it("selecting an on-cell opens the docked strip and commits vel via update_notes", async () => {
+    const { transport, pattern, getByTestId, queryByTestId } =
+      await renderWithKit();
+    fireEvent.click(getByTestId(`step-${KICK}-0`));
+    await waitFor(() =>
+      expect(getByTestId(`step-${KICK}-0`).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+    expect(queryByTestId("step-detail")).toBeNull();
+
+    fireEvent.contextMenu(getByTestId(`step-${KICK}-0`));
+    await waitFor(() => getByTestId("step-vel-input"));
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.change(getByTestId("step-vel-input"), {
+      target: { value: "0.5" },
+    });
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cmd: "update_notes",
+        args: expect.objectContaining({
+          pattern,
+          updates: [expect.objectContaining({ vel: 0.5 })],
+        }),
+      }),
+    );
+
+    // Pitch commits a detune update the same way.
+    fireEvent.change(getByTestId("step-pitch-input"), {
+      target: { value: "-2" },
+    });
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cmd: "update_notes",
+        args: expect.objectContaining({
+          updates: [expect.objectContaining({ detune: -2 })],
+        }),
+      }),
+    );
+  });
+
+  it("empty project offers a New drum pattern button dispatching add_track then create_pattern", async () => {
+    const transport = new FakeTransport();
+    const utils = render(() => <App transport={transport} />);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const button = await waitFor(() => utils.getByTestId("new-pattern-button"));
+    fireEvent.click(button);
+    await waitFor(() => utils.getByTestId("step-grid"));
+
+    const cmds = spy.mock.calls.map(([c]) => (c as { cmd?: string }).cmd);
+    expect(cmds[0]).toBe("add_track");
+    expect(cmds[1]).toBe("create_pattern");
+    // create_pattern targets the track add_track returned.
+    const trackId = (spy.mock.calls[0][0] as { args: Record<string, unknown> })
+      .args;
+    expect(trackId.kind).toBe("instrument");
+    expect(
+      (spy.mock.calls[1][0] as { args: Record<string, unknown> }).args.track,
+    ).toBeTruthy();
+  });
+
+  it("with a track but no pattern the button dispatches only create_pattern", async () => {
+    const transport = new FakeTransport();
+    const { track_id } = await dispatch(transport, {
+      cmd: "add_track",
+      args: { kind: "instrument" },
+    });
+    const utils = render(() => <App transport={transport} />);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const button = await waitFor(() => utils.getByTestId("new-pattern-button"));
+    fireEvent.click(button);
+    await waitFor(() => utils.getByTestId("step-grid"));
+
+    const cmds = spy.mock.calls.map(([c]) => (c as { cmd?: string }).cmd);
+    expect(cmds).toEqual(["create_pattern"]);
+    expect(
+      (spy.mock.calls[0][0] as { args: Record<string, unknown> }).args.track,
+    ).toBe(track_id);
+  });
+});

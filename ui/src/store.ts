@@ -16,12 +16,57 @@ import {
 } from "solid-js";
 import type { Transport } from "./transport";
 
+/** A note inside a `get_context` pattern (same shape as `get_pattern`). */
+export interface ContextNote {
+  id: string;
+  key: number;
+  start: number;
+  len: number;
+  vel: number;
+  detune: number;
+}
+
+/** A `get_context` pattern entry, keyed by id under `project.patterns`. */
+export interface ContextPattern {
+  id: string;
+  name: string;
+  length_ticks: number;
+  swing: number;
+  row_lengths?: Record<string, number>;
+  notes?: ContextNote[];
+}
+
+/** A `get_context` slot: a stack of pattern alternatives on one track. */
+export interface ContextSlot {
+  id: string;
+  track: string;
+  variants: string[];
+  active: number;
+  keeper: number | null;
+}
+
+/** A `get_context` track; kit pads live at `kind.instrument.mode.pads`. */
+export interface ContextTrack {
+  id: string;
+  name: string;
+  kind?: {
+    type?: string;
+    instrument?: {
+      type?: string;
+      mode?: { type?: string; pads?: unknown[] };
+    };
+  };
+}
+
 /** Shape of the `get_context` reply (crates/core/src/core.rs `context()`). */
 export interface ProjectContext {
   project: {
     name: string;
     tempo_bpm: number;
     schema_version: number;
+    tracks?: ContextTrack[];
+    patterns?: Record<string, ContextPattern>;
+    slots?: Record<string, ContextSlot>;
     loop_region?: { start: number; end: number } | null;
     metronome?: { enabled: boolean };
   };
