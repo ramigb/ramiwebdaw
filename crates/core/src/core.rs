@@ -10,7 +10,7 @@
 //! Error contract: every [`CoreError`] message tells an LLM what was wrong
 //! and the valid options or an example call.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use loro::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::command::{Command, NewNote, NoteUpdate, Query};
+use crate::command::{Command, NewNote, NoteUpdate, Query, TickRange};
 use crate::doc::{
     insert_forcing_op, key_value, DocError, Materialized, Origin, ProjectDoc, CHAT_ORIGIN_PREFIX,
     K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SLOTS, K_TRACKS,
@@ -71,6 +71,16 @@ const CHORD_OCTAVE_DEFAULT: i64 = 3;
 const CHAT_HISTORY_MAX_LIMIT: u32 = 1000;
 /// Default `get_chat` limit.
 const CHAT_HISTORY_DEFAULT_LIMIT: u32 = 200;
+
+/// Serialized-size cap for the default (non-`full`) `get_context` —
+/// small enough to inject every agent turn (~2k tokens).
+const CONTEXT_MAX_CHARS: usize = 8000;
+
+/// The view names `show` accepts; `"playlist"` is the home view a
+/// fresh project opens on.
+const VIEW_NAMES: &[&str] = &["playlist", "steps", "piano", "mixer"];
+/// The focused view of a fresh [`ViewState`].
+const DEFAULT_VIEW: &str = "playlist";
 
 /// Successful result of [`Core::dispatch`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -150,6 +160,37 @@ pub struct TransportState {
     pub playhead_ticks: u64,
 }
 
+/// Runtime view state — which view is focused, the pattern or track it
+/// shows, the visible tick range, and the current selection. Held in
+/// [`Core`] only (like [`TransportState`]): never written to the Loro
+/// doc, so it is not saved, not synced to peers, and not undoable.
+/// `show`/`select` change it; `get_context` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewState {
+    /// Focused view: `"playlist"` (default), `"steps"`, `"piano"` or
+    /// `"mixer"`.
+    pub view: String,
+    /// The pattern or track id the view shows, if any.
+    pub target: Option<String>,
+    /// The visible tick range `{start,end}` (`end` > `start`), if set.
+    pub range: Option<TickRange>,
+    /// The selected entity ids (set by `select`).
+    pub selection: Vec<String>,
+}
+
+impl Default for ViewState {
+    /// A fresh project opens on the playlist home view, nothing
+    /// targeted or selected.
+    fn default() -> Self {
+        Self {
+            view: DEFAULT_VIEW.to_string(),
+            target: None,
+            range: None,
+            selection: Vec::new(),
+        }
+    }
+}
+
 /// An audio output device as reported by the host (cpal/Tauri), injected
 /// via [`Core::set_audio_devices`]. `list_audio_devices` returns exactly
 /// this list; `set_audio_device` validates ids against it.
@@ -192,6 +233,9 @@ pub struct Core {
     id_counter: u64,
     /// Playing flag + playhead; runtime only, never in the doc.
     transport: TransportState,
+    /// Focused view + target/range/selection; runtime only, never in
+    /// the doc — `show`/`select` mutate it without commits.
+    view: ViewState,
     /// Selected audio output device id (`None` = system default);
     /// runtime only, never in the doc.
     audio_device: Option<String>,
@@ -254,6 +298,7 @@ impl Core {
             open_tx: None,
             id_counter: 0,
             transport: TransportState::default(),
+            view: ViewState::default(),
             audio_device: None,
             audio_devices: Vec::new(),
             library_folders: Vec::new(),
@@ -352,6 +397,12 @@ impl Core {
         self.transport
     }
 
+    /// The runtime view state (focused view, target, range, selection)
+    /// — lives in this `Core` only, never in the doc.
+    pub fn view(&self) -> &ViewState {
+        &self.view
+    }
+
     /// Injects the host's audio output device list. Called by the host
     /// (headless/Tauri) after enumerating devices; `list_audio_devices`
     /// returns exactly this list and `set_audio_device` validates against
@@ -426,7 +477,7 @@ impl Core {
     /// Runs a read-only [`Query`]. Never mutates the document.
     pub fn query(&self, q: Query) -> Result<Value, CoreError> {
         match q {
-            Query::GetContext {} => Ok(self.context()),
+            Query::GetContext { full } => Ok(self.context(full.unwrap_or(false))),
             Query::GetTrack { track } => {
                 let project = self.doc.materialize().project;
                 let t = project
@@ -486,6 +537,10 @@ impl Core {
             } => self.chord_notes(chord.as_deref(), degree, seventh, octave),
             Query::UndoHistory { limit } => self.undo_history(limit),
             Query::GetChat { limit } => self.get_chat(limit),
+            Query::ListInstrumentsAndPresets {} => Ok(self.list_instruments_and_presets()),
+            Query::ListParamDescriptors { track, pad } => {
+                self.list_param_descriptors(&track, pad.as_deref())
+            }
         }
     }
 
@@ -670,6 +725,12 @@ impl Core {
             Command::AddChatMessage { role, text, chips } => {
                 self.add_chat_message(&role, &text, chips.as_deref(), &origin)
             }
+            Command::Show {
+                view,
+                target,
+                range,
+            } => self.show(&view, target, range),
+            Command::Select { entities } => self.select(&entities),
         }
     }
 
@@ -1011,7 +1072,9 @@ impl Core {
         })
     }
 
-    /// `add_track`: the command builds the full [`STARTER_KIT`] preset.
+    /// `add_track`: the command builds the preset's kit layout — the
+    /// pad table comes from [`INSTRUMENT_PRESETS`]
+    /// (`list_instruments_and_presets` reports the same table).
     /// [`Core::seed_default_project`] reuses this with [`DEFAULT_PADS`]
     /// for the smaller default-project kit.
     fn add_track(
@@ -1022,7 +1085,14 @@ impl Core {
         index: Option<u32>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
-        self.add_track_with_pads(kind, instrument_preset, name, index, STARTER_KIT, origin)
+        // An unknown preset resolves to STARTER_KIT here but still
+        // errors inside `add_track_with_pads` (the kind check comes
+        // first there, keeping the arg-error order unchanged).
+        let pads = INSTRUMENT_PRESETS
+            .iter()
+            .find(|p| Some(p.id) == instrument_preset)
+            .map_or(STARTER_KIT, |p| p.pads);
+        self.add_track_with_pads(kind, instrument_preset, name, index, pads, origin)
     }
 
     /// Validates args, builds the kit instrument from `pads_def`
@@ -1044,9 +1114,10 @@ impl Core {
             )));
         }
         let preset = instrument_preset.unwrap_or("starter_kit");
-        if preset != "starter_kit" {
+        if !INSTRUMENT_PRESETS.iter().any(|p| p.id == preset) {
             return Err(invalid_args(format!(
-                "unknown instrument_preset \"{preset}\". Valid presets: [\"starter_kit\"]. Example: {{\"kind\":\"instrument\",\"instrument_preset\":\"starter_kit\"}}"
+                "unknown instrument_preset \"{preset}\". Valid presets: {}. Example: {{\"kind\":\"instrument\",\"instrument_preset\":\"starter_kit\"}}",
+                preset_id_list()
             )));
         }
         let project = self.doc.materialize().project;
@@ -2483,16 +2554,164 @@ impl Core {
         out
     }
 
-    fn context(&self) -> Value {
+    /// `get_context`: the project snapshot every agent turn injects.
+    /// Chat is never part of it (`get_chat` serves that); `view` is the
+    /// runtime view state `show`/`select` set. `full: false` caps the
+    /// serialized size via [`cap_context`].
+    fn context(&self, full: bool) -> Value {
         let Materialized { project, warnings } = self.doc.materialize();
-        json!({
+        // Chat can be megabytes — it is served by get_chat, never
+        // injected per turn.
+        let mut project = serde_json::to_value(&project).expect("project serializes");
+        if let Value::Object(map) = &mut project {
+            let _ = map.remove("chat");
+        }
+        let mut value = json!({
             "project": project,
+            "view": self.view,
             "can_undo": self.undo.can_undo(),
             "can_redo": self.undo.can_redo(),
             "project_path": self.project_dir.as_ref().map(|p| p.display().to_string()),
             "open_tx_label": self.open_tx,
             "warnings": warnings,
+        });
+        if !full {
+            cap_context(&mut value);
+        }
+        value
+    }
+
+    /// `show`: sets the focused view (and optionally its target/range)
+    /// on [`Core::view`] — runtime state only: no doc write, so it is
+    /// never undoable, never in history, and safe inside a `begin_tx`
+    /// group. An omitted `target`/`range` keeps the current value; an
+    /// explicit `null` clears it.
+    fn show(
+        &mut self,
+        view: &str,
+        target: Option<Option<String>>,
+        range: Option<Option<TickRange>>,
+    ) -> Result<DispatchOk, CoreError> {
+        if !VIEW_NAMES.contains(&view) {
+            return Err(invalid_args(format!(
+                "unknown view \"{view}\". Valid views: {}. Example: {{\"view\":\"steps\",\"target\":\"<pattern_id>\"}}",
+                VIEW_NAMES.join(", ")
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let target = match target {
+            None => self.view.target.clone(),
+            Some(None) => None,
+            Some(Some(t)) => {
+                if project.patterns.contains_key(&t) || project.tracks.iter().any(|x| x.id == t) {
+                    Some(t)
+                } else {
+                    return Err(unknown_view_target_err(&project, &t));
+                }
+            }
+        };
+        let range = match range {
+            None => self.view.range,
+            Some(None) => None,
+            Some(Some(r)) => {
+                if r.end <= r.start {
+                    return Err(invalid_args(format!(
+                        "range.end must be > range.start (got start {}, end {}). One bar is 3840, one step is 240. Example: {{\"view\":\"{view}\",\"range\":{{\"start\":0,\"end\":3840}}}}",
+                        r.start, r.end
+                    )));
+                }
+                Some(r)
+            }
+        };
+        self.view.view = view.to_string();
+        self.view.target = target;
+        self.view.range = range;
+        Ok(DispatchOk {
+            value: json!({ "view": self.view }),
+            changed: true,
         })
+    }
+
+    /// `select`: replaces the selection on [`Core::view`] — runtime
+    /// state only (same guarantees as `show`). Every entity id must
+    /// exist as a track, pattern, slot or note; the error names the
+    /// unknown ids. `[]` clears.
+    fn select(&mut self, entities: &[String]) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let note_ids: HashSet<&str> = project
+            .patterns
+            .values()
+            .flat_map(|p| p.notes.iter().map(|n| n.id.as_str()))
+            .collect();
+        let unknown: Vec<&str> = entities
+            .iter()
+            .map(String::as_str)
+            .filter(|id| {
+                !project.tracks.iter().any(|t| t.id == *id)
+                    && !project.patterns.contains_key(*id)
+                    && !project.slots.contains_key(*id)
+                    && !note_ids.contains(*id)
+            })
+            .collect();
+        if !unknown.is_empty() {
+            return Err(invalid_args(format!(
+                "unknown entity ids {unknown:?}. Valid ids: track ids (get_context → project.tracks[].id), pattern ids (keys of project.patterns), slot ids (keys of project.slots) and note ids (get_pattern → notes[].id). Pass an empty entities list to clear the selection"
+            )));
+        }
+        self.view.selection = entities.to_vec();
+        Ok(DispatchOk {
+            value: json!({ "view": self.view }),
+            changed: true,
+        })
+    }
+
+    /// `list_instruments_and_presets`: the [`INSTRUMENT_PRESETS`] table
+    /// grouped by kind — `add_track`'s `instrument_preset` takes a
+    /// preset `id` from here. New instrument kinds land as new rows in
+    /// the table; the grouping builds itself.
+    fn list_instruments_and_presets(&self) -> Value {
+        let mut kinds: Vec<&str> = Vec::new();
+        let mut presets: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        for p in INSTRUMENT_PRESETS {
+            if !kinds.contains(&p.kind) {
+                kinds.push(p.kind);
+            }
+            presets.entry(p.kind).or_default().push(json!({
+                "id": p.id,
+                "name": p.name,
+                "pads": p.pads.len(),
+            }));
+        }
+        let instruments: Vec<Value> = kinds
+            .into_iter()
+            .map(|kind| json!({ "kind": kind, "presets": presets[kind] }))
+            .collect();
+        json!({ "instruments": instruments })
+    }
+
+    /// `list_param_descriptors`: one descriptor per `update_pad` field,
+    /// built by [`pad_param_descriptors`] from the same model constants
+    /// `check_pad_args` validates with. An unknown track lists the valid
+    /// track ids; a given but unknown pad lists the kit's pads.
+    fn list_param_descriptors(&self, track: &str, pad: Option<&str>) -> Result<Value, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument { instrument } = &tr.kind;
+        let Instrument::Sampler { mode } = instrument;
+        match mode {
+            SamplerMode::Kit { pads } => {
+                if let Some(pad) = pad {
+                    if !pads.iter().any(|p| p.id == pad) {
+                        return Err(unknown_pad_err(track, pads, pad));
+                    }
+                }
+                Ok(json!({ "params": pad_param_descriptors() }))
+            } // Non-kit modes return an empty list once they exist.
+        }
     }
 
     /// `scale_notes`: validates root/scale (defaulting to the project
@@ -2758,6 +2977,153 @@ const DEFAULT_PADS: &[(u8, &str, u8)] = &[
     (45, "tom", 0),
     (70, "shaker", 0),
 ];
+
+/// One instrument preset `add_track`'s `instrument_preset` accepts —
+/// what `list_instruments_and_presets` reports. `pads` is the kit
+/// layout the preset writes: `(GM key, kit sample name, choke group)`
+/// rows, the same shape `STARTER_KIT` uses.
+struct InstrumentPreset {
+    /// Preset id — the `instrument_preset` arg value.
+    id: &'static str,
+    /// Display name.
+    name: &'static str,
+    /// Instrument kind, e.g. `"kit"` — the grouping key in the query
+    /// result. New kinds (synth, slicer) land as new rows.
+    kind: &'static str,
+    /// The kit layout this preset builds.
+    pads: &'static [(u8, &'static str, u8)],
+}
+
+/// The preset table: today only the bundled starter kit.
+const INSTRUMENT_PRESETS: &[InstrumentPreset] = &[InstrumentPreset {
+    id: "starter_kit",
+    name: "Starter Kit",
+    kind: "kit",
+    pads: STARTER_KIT,
+}];
+
+/// The preset ids `add_track` accepts, joined for error messages.
+fn preset_id_list() -> String {
+    INSTRUMENT_PRESETS
+        .iter()
+        .map(|p| format!("\"{}\"", p.id))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `get_context` size capping: when the serialized context exceeds
+/// [`CONTEXT_MAX_CHARS`], each pattern's `notes` array is replaced by
+/// `note_count` and `truncated`/`hint` are set; when still over, tracks
+/// and slots shrink to ids + names (`get_pattern`/`get_track`/`get_slot`
+/// read the full entities back).
+fn cap_context(value: &mut Value) {
+    if context_len(value) <= CONTEXT_MAX_CHARS {
+        return;
+    }
+    if let Some(patterns) = value
+        .pointer_mut("/project/patterns")
+        .and_then(Value::as_object_mut)
+    {
+        for p in patterns.values_mut() {
+            if let Some(obj) = p.as_object_mut() {
+                let count = obj
+                    .get("notes")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let _ = obj.remove("notes");
+                obj.insert("note_count".to_string(), json!(count));
+            }
+        }
+    }
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("truncated".to_string(), json!(true));
+        obj.insert(
+            "hint".to_string(),
+            json!("pattern notes omitted; read one with get_pattern"),
+        );
+    }
+    if context_len(value) <= CONTEXT_MAX_CHARS {
+        return;
+    }
+    if let Some(tracks) = value
+        .pointer_mut("/project/tracks")
+        .and_then(Value::as_array_mut)
+    {
+        for t in tracks.iter_mut() {
+            *t = json!({ "id": t["id"], "name": t["name"] });
+        }
+    }
+    if let Some(slots) = value
+        .pointer_mut("/project/slots")
+        .and_then(Value::as_object_mut)
+    {
+        for s in slots.values_mut() {
+            *s = json!({ "id": s["id"], "track": s["track"] });
+        }
+    }
+}
+
+/// Serialized size of a context value in characters.
+fn context_len(value: &Value) -> usize {
+    serde_json::to_string(value).map_or(0, |s| s.len())
+}
+
+/// The `update_pad` field descriptors `list_param_descriptors` returns:
+/// name, JSON-value kind, min/max, default and unit/enum values — all
+/// sourced from the same [`crate::model`] constants and [`Pad::default`]
+/// `check_pad_args` validates with (no duplicated literals).
+fn pad_param_descriptors() -> Value {
+    let d = Pad::default();
+    let kit_refs: Vec<Value> = STARTER_KIT
+        .iter()
+        .map(|(_, name, _)| json!(format!("kit:{name}")))
+        .collect();
+    let modes: Vec<Value> = PadMode::ALL.iter().map(|m| json!(m.as_str())).collect();
+    json!([
+        { "name": "key", "kind": "int", "min": 0, "max": 127, "default": d.key },
+        { "name": "sample", "kind": "enum", "values": kit_refs, "default": null },
+        { "name": "gain_db", "kind": "float", "min": PAD_GAIN_MIN_DB, "max": PAD_GAIN_MAX_DB, "default": d.gain_db, "unit": "dB" },
+        { "name": "pan", "kind": "float", "min": PAD_PAN_MIN, "max": PAD_PAN_MAX, "default": d.pan },
+        { "name": "pitch", "kind": "float", "min": PAD_PITCH_MIN, "max": PAD_PITCH_MAX, "default": d.pitch, "unit": "semitones" },
+        { "name": "start", "kind": "float", "min": 0.0, "max": 1.0, "default": d.start, "unit": "fraction" },
+        { "name": "end", "kind": "float", "min": 0.0, "max": 1.0, "default": d.end, "unit": "fraction" },
+        { "name": "attack_ms", "kind": "float", "min": 0.0, "max": PAD_ATTACK_MAX_MS, "default": d.attack_ms, "unit": "ms" },
+        { "name": "decay_ms", "kind": "float", "min": 0.0, "max": PAD_DECAY_MAX_MS, "default": d.decay_ms, "unit": "ms" },
+        { "name": "sustain", "kind": "float", "min": 0.0, "max": 1.0, "default": d.sustain, "unit": "fraction" },
+        { "name": "release_ms", "kind": "float", "min": 0.0, "max": PAD_RELEASE_MAX_MS, "default": d.release_ms, "unit": "ms" },
+        { "name": "choke", "kind": "int", "min": 0, "max": PAD_CHOKE_MAX, "default": d.choke },
+        { "name": "mode", "kind": "enum", "values": modes, "default": d.mode.as_str() },
+    ])
+}
+
+/// `invalid_args` for a `show` target that is neither a pattern nor a
+/// track: lists both kinds of valid ids so the caller can fix it.
+fn unknown_view_target_err(project: &Project, target: &str) -> CoreError {
+    let list = |items: Vec<String>| {
+        if items.is_empty() {
+            "none".to_string()
+        } else {
+            items.join(", ")
+        }
+    };
+    let patterns = list(
+        project
+            .patterns
+            .values()
+            .map(|p| format!("{} (\"{}\")", p.id, p.name))
+            .collect(),
+    );
+    let tracks = list(
+        project
+            .tracks
+            .iter()
+            .map(|t| format!("{} (\"{}\")", t.id, t.name))
+            .collect(),
+    );
+    invalid_args(format!(
+        "unknown view target \"{target}\". Valid targets are pattern ids ({patterns}) and track ids ({tracks}) — both are in get_context"
+    ))
+}
 
 /// One ranked `search_samples` hit: the result JSON plus its sort keys.
 struct SampleHit {
@@ -3801,7 +4167,7 @@ mod tests {
     #[test]
     fn get_context_reflects_state() {
         let mut core = Core::new();
-        let ctx = core.query(Query::GetContext {}).unwrap();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
         assert_eq!(ctx["project"]["name"], json!(DEFAULT_NAME));
         assert_eq!(ctx["project"]["tempo_bpm"], json!(DEFAULT_TEMPO));
         assert_eq!(ctx["project"]["schema_version"], json!(1));
@@ -3819,7 +4185,7 @@ mod tests {
             },
         )
         .unwrap();
-        let ctx = core.query(Query::GetContext {}).unwrap();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
         assert_eq!(ctx["project"]["tempo_bpm"], json!(150.0));
         assert_eq!(ctx["can_undo"], json!(true));
         assert_eq!(ctx["open_tx_label"], json!("Agent: jam"));
@@ -3835,11 +4201,11 @@ mod tests {
             },
         )
         .unwrap();
-        let ctx = core.query(Query::GetContext {}).unwrap();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
         assert_eq!(ctx["project_path"], json!(dir_str(&dir)));
 
         dispatch(&mut core, Command::Undo {}).unwrap();
-        let ctx = core.query(Query::GetContext {}).unwrap();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
         assert_eq!(ctx["can_redo"], json!(true));
         assert_eq!(ctx["project"]["tempo_bpm"], json!(DEFAULT_TEMPO));
     }

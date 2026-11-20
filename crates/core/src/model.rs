@@ -380,6 +380,10 @@ pub enum PadMode {
 }
 
 impl PadMode {
+    /// Every variant — the `values` list `list_param_descriptors`
+    /// reports for `mode`.
+    pub const ALL: &'static [PadMode] = &[PadMode::OneShot, PadMode::Gated];
+
     /// The wire/doc string (`"one_shot"` or `"gated"`).
     pub fn as_str(&self) -> &'static str {
         match self {

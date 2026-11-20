@@ -8,9 +8,9 @@ pub mod model;
 pub mod theory;
 
 pub use crate::core::{
-    AudioDeviceInfo, Core, CoreError, DispatchOk, PreviewSource, TransportState,
+    AudioDeviceInfo, Core, CoreError, DispatchOk, PreviewSource, TransportState, ViewState,
 };
-pub use command::{Command, NewNote, NoteUpdate, Query};
+pub use command::{Command, NewNote, NoteUpdate, Query, TickRange};
 pub use doc::{DocError, HistoryEntry, Materialized, Origin, OriginParseError, ProjectDoc};
 pub use model::{
     ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode,

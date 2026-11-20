@@ -106,7 +106,9 @@ fn undo_after_launch_keeps_default_track() {
     let before = core.project();
 
     // Ctrl+Z right after launch: nothing on the undo stack.
-    let ctx = core.query(Query::GetContext {}).expect("get_context");
+    let ctx = core
+        .query(Query::GetContext { full: None })
+        .expect("get_context");
     assert_eq!(ctx["can_undo"], json!(false));
     let r = core.dispatch(Command::Undo {}, user()).expect("undo");
     assert_eq!(r.value["undone"], json!(false));

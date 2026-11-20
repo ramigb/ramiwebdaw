@@ -37,7 +37,7 @@ fn default_project_is_c_minor() {
     let core = Core::new();
     assert_eq!(core.project().key.root, "C");
     assert_eq!(core.project().key.scale, "minor");
-    let ctx = core.query(Query::GetContext {}).unwrap();
+    let ctx = core.query(Query::GetContext { full: None }).unwrap();
     assert_eq!(ctx["project"]["key"], default_key());
 }
 

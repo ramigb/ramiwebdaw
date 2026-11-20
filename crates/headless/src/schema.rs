@@ -192,6 +192,8 @@ mod tests {
                 "preview_sample",
                 "audition_note",
                 "add_chat_message",
+                "show",
+                "select",
                 "get_context",
                 "get_track",
                 "get_pattern",
@@ -203,6 +205,8 @@ mod tests {
                 "chord_notes",
                 "undo_history",
                 "get_chat",
+                "list_instruments_and_presets",
+                "list_param_descriptors",
             ]
         );
         for t in &tools {

@@ -382,6 +382,28 @@
                 "type": "string"
               }
             ]
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -559,6 +581,28 @@
                 "type": "string"
               }
             ]
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -895,6 +939,28 @@
                 "type": "string"
               }
             ]
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -1153,6 +1219,28 @@
                 "type": "string"
               }
             ]
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -1577,10 +1665,222 @@
       "name": "add_chat_message"
     },
     {
-      "description": "Compact snapshot of the current state, auto-included in every agent\nturn (~small; safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\ntracks,patterns,slots,loop_region,metronome}, can_undo, can_redo,\nproject_path, open_tx_label, warnings}`.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
+      "description": "Focus a UI view — the playlist, step sequencer, piano roll, or\nmixer.\n\n`view`: `\"playlist\"` | `\"steps\"` | `\"piano\"` | `\"mixer\"`; any\nother value errors and lists the four. `target`: the id of the\npattern or track the view shows (an unknown id errors and lists\nthe valid pattern and track ids); omit it to keep the current\ntarget, pass `null` to clear it. `range`: the visible tick\nrange `{start,end}` with `end` > `start` (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240); omit it to keep the current range,\npass `null` to clear it.\n\nRuntime view state only: never written to the document, never\nsynced to peers, NOT undoable and no history entry — safe to\ncall inside `begin_tx`…`end_tx` (it never joins the undo group).\nReturns `{\"view\":{view,target,range,selection}}` — the full\nview state (`selection` is set with `select`).\n\nExample: `{\"cmd\":\"show\",\"args\":{\"view\":\"steps\",\"target\":\"p3f9k1\"}}`",
+      "input_schema": {
+        "$defs": {
+          "NewNote": {
+            "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "len": {
+                "description": "Note length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Start offset in ticks from the pattern start, < the pattern's\n`length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "start",
+              "len"
+            ],
+            "type": "object"
+          },
+          "NoteUpdate": {
+            "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "New pitch offset in semitones.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Id of the note to change (from `add_notes` → `note_ids` or\n`get_pattern` → `notes[].id`).",
+                "type": "string"
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "len": {
+                "default": null,
+                "description": "New length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New start offset in ticks, < the pattern's `length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "vel": {
+                "default": null,
+                "description": "New velocity, 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "PadMode": {
+            "description": "How a pad plays its sample. Serializes as `\"one_shot\"` or `\"gated\"`.",
+            "oneOf": [
+              {
+                "const": "one_shot",
+                "description": "Play the sample to the end regardless of the note length (default).",
+                "type": "string"
+              },
+              {
+                "const": "gated",
+                "description": "Stop the sample at note-off (the release stage still applies).",
+                "type": "string"
+              }
+            ]
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TickRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Visible tick range `{start,end}` (`end` > `start`). Omit to\nkeep the current range; `null` clears it."
+          },
+          "target": {
+            "description": "Pattern or track id the view focuses on. Omit to keep the\ncurrent target; `null` clears it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view": {
+            "description": "Which view to focus: `\"playlist\"`, `\"steps\"`, `\"piano\"` or\n`\"mixer\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "view"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "show"
+    },
+    {
+      "description": "Replace the current selection with a list of entity ids.\n\n`entities`: every id must exist — a track id\n(`get_context` → `project.tracks[].id`), a pattern id (a key of\n`project.patterns`), a slot id (a key of `project.slots`), or a\nnote id (`get_pattern` → `notes[].id`); unknown ids error and\nname the unknown ones plus where valid ids come from. `[]`\nclears the selection.\n\nRuntime view state only, like `show`: not in the document, NOT\nundoable, no history entry, safe inside a transaction. Returns\n`{\"view\":{view,target,range,selection}}`.\n\nExample: `{\"cmd\":\"select\",\"args\":{\"entities\":[\"t3f9k1\",\"p3f9k1\"]}}`",
       "input_schema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "entities": {
+            "description": "Entity ids to select — track, pattern, slot or note ids.\n`[]` clears the selection.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "entities"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "select"
+    },
+    {
+      "description": "Compact snapshot of the current state, auto-included in every\nagent turn (size-capped by default — safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\ntracks,patterns,slots,loop_region,metronome},\nview:{view,target,range,selection}, can_undo, can_redo,\nproject_path, open_tx_label, warnings}`. Chat is never included —\nread it with `get_chat`.\n\n`full`: default false caps the serialized result at ~8000\ncharacters for per-turn injection. When it would exceed that,\neach pattern's `notes` array becomes `note_count` and\n`truncated`/`hint` flag it (read one back with `get_pattern`);\nwhen still over, tracks and slots shrink to ids + names.\n`full: true` returns everything except chat — the UI mirror\npasses it.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "full": {
+            "description": "`true` returns the uncapped context (still without chat);\ndefault false caps the result at ~8000 characters.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "kind": "query",
@@ -1830,6 +2130,41 @@
       },
       "kind": "query",
       "name": "get_chat"
+    },
+    {
+      "description": "List the instruments and presets `add_track` can load.\n\nReturns `{\"instruments\":[{kind,presets:[{id,name,pads}]}]}` —\none entry per instrument kind, each preset carrying its display\nname and pad count. Pass a preset `id` as `add_track`'s\n`instrument_preset` arg. Only the kit sampler's `\"starter_kit\"`\nexists today (12 pads on GM keys).\n\nExample: `{\"query\":\"list_instruments_and_presets\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "list_instruments_and_presets"
+    },
+    {
+      "description": "Describe the pad parameters `update_pad` accepts on a track —\nthe valid field names, value kinds, ranges and defaults, so you\nnever guess.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`pad`: optional id of a pad on that track — pass it when you are\nabout to edit that pad; an unknown pad errors and lists the\nkit's pads. Returns\n`{\"params\":[{name,kind,min?,max?,default,unit?,values?}...]}` —\none entry per `update_pad` field (`key`, `sample`, `gain_db`,\n`pan`, `pitch`, `start`, `end`, `attack_ms`, `decay_ms`,\n`sustain`, `release_ms`, `choke`, `mode`), with the same ranges\n`update_pad` validates. A non-kit track (none exist today)\nreturns an empty list.\n\nExample: `{\"query\":\"list_param_descriptors\",\"args\":{\"track\":\"t3f9k1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "pad": {
+            "description": "Optional pad id on that track's kit; validated when given.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track": {
+            "description": "Id of an existing track.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "list_param_descriptors"
     }
   ],
   "version": 1

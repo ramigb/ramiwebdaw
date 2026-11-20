@@ -615,6 +615,40 @@ export type Command =
       };
       cmd: "add_chat_message";
       [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Visible tick range `{start,end}` (`end` > `start`). Omit to
+         * keep the current range; `null` clears it.
+         */
+        range?: TickRange | null;
+        /**
+         * Pattern or track id the view focuses on. Omit to keep the
+         * current target; `null` clears it.
+         */
+        target?: string | null;
+        /**
+         * Which view to focus: `"playlist"`, `"steps"`, `"piano"` or
+         * `"mixer"`.
+         */
+        view: string;
+        [k: string]: unknown;
+      };
+      cmd: "show";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Entity ids to select — track, pattern, slot or note ids.
+         * `[]` clears the selection.
+         */
+        entities: string[];
+        [k: string]: unknown;
+      };
+      cmd: "select";
+      [k: string]: unknown;
     };
 /**
  * How a pad plays its sample. Serializes as `"one_shot"` or `"gated"`.
@@ -682,6 +716,21 @@ export interface NoteUpdate {
   vel?: number | null;
   [k: string]: unknown;
 }
+/**
+ * A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on
+ * the timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.
+ */
+export interface TickRange {
+  /**
+   * Tick after the last visible one (exclusive), > `start`.
+   */
+  end: number;
+  /**
+   * First visible tick (inclusive), ≥ 0.
+   */
+  start: number;
+  [k: string]: unknown;
+}
 
 /**
  * A read of project state, run via [`Core::query`](crate::Core::query).
@@ -692,6 +741,11 @@ export interface NoteUpdate {
 export type Query =
   | {
       args: {
+        /**
+         * `true` returns the uncapped context (still without chat);
+         * default false caps the result at ~8000 characters.
+         */
+        full?: boolean | null;
         [k: string]: unknown;
       };
       query: "get_context";
@@ -835,6 +889,28 @@ export type Query =
       };
       query: "get_chat";
       [k: string]: unknown;
+    }
+  | {
+      args: {
+        [k: string]: unknown;
+      };
+      query: "list_instruments_and_presets";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Optional pad id on that track's kit; validated when given.
+         */
+        pad?: string | null;
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      query: "list_param_descriptors";
+      [k: string]: unknown;
     };
 
-export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat";
+export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors";

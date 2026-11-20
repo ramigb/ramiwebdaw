@@ -134,14 +134,30 @@ fn arb_undoable_step() -> impl Strategy<Value = Step> {
 /// Applies `steps` to `core`, ignoring `Err` results (invalid commands write
 /// nothing). Returns the exact undo-stack depth afterwards — a command that
 /// succeeds but records no ops (e.g. a same-value set) leaves no undo step,
-/// so the stack, not the dispatch result, is the source of truth.
+/// so the stack, not the dispatch result, is the source of truth. Every
+/// `changed` undoable command must grow the depth by EXACTLY one step — a
+/// two-commit command or a lost recording is a bug this asserts, not
+/// something the returned count should hide.
 fn apply(core: &mut Core, steps: &[Step]) -> usize {
+    let assert_step = |core: &Core, before: usize, ok: &rdaw_core::DispatchOk, cmd: &Command| {
+        if ok.changed && cmd.undoable() {
+            assert_eq!(
+                core.undo_count(),
+                before + 1,
+                "{cmd:?} reported changed but the undo depth did not grow by exactly 1"
+            );
+        }
+    };
     for step in steps {
         match step {
             Step::Cmd(cmd) => {
-                core.dispatch(cmd.as_ref().clone(), user()).ok();
+                let before = core.undo_count();
+                if let Ok(ok) = core.dispatch(cmd.as_ref().clone(), user()) {
+                    assert_step(core, before, &ok, cmd);
+                }
             }
             Step::Tx(inner) => {
+                let before = core.undo_count();
                 if core
                     .dispatch(
                         Command::BeginTx {
@@ -153,10 +169,22 @@ fn apply(core: &mut Core, steps: &[Step]) -> usize {
                 {
                     continue;
                 }
+                let mut recorded = false;
                 for cmd in inner {
-                    core.dispatch(cmd.clone(), user()).ok();
+                    if let Ok(ok) = core.dispatch(cmd.clone(), user()) {
+                        if ok.changed && cmd.undoable() {
+                            recorded = true;
+                        }
+                    }
                 }
                 core.dispatch(Command::EndTx {}, user()).ok();
+                // The whole tx is one grouped undo step — exactly one
+                // when any of its commands recorded, zero otherwise.
+                assert_eq!(
+                    core.undo_count(),
+                    before + usize::from(recorded),
+                    "tx must grow the undo depth by exactly one grouped step"
+                );
             }
             Step::CreatePattern {
                 pick,
@@ -175,7 +203,10 @@ fn apply(core: &mut Core, steps: &[Step]) -> usize {
                     name: name.clone(),
                     length_ticks: *length_ticks,
                 };
-                core.dispatch(cmd, user()).ok();
+                let before = core.undo_count();
+                if let Ok(ok) = core.dispatch(cmd.clone(), user()) {
+                    assert_step(core, before, &ok, &cmd);
+                }
             }
         }
     }
@@ -768,7 +799,7 @@ proptest! {
         assert_valid_project(&p);
 
         if warns(&g) {
-            let ctx = core.query(Query::GetContext {}).expect("get_context");
+            let ctx = core.query(Query::GetContext { full: None }).expect("get_context");
             let w = ctx["warnings"].as_array().expect("warnings array");
             prop_assert!(!w.is_empty(), "garbage {:?} must produce materialize warnings", g);
         }

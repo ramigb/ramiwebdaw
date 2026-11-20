@@ -11,9 +11,22 @@
 //! a JSON example. `ui/src/gen/tools.json` is generated from these.
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::model::PadMode;
+
+/// `deserialize_with` for `Option<Option<T>>` command fields: plain
+/// serde maps a present `null` to `None`, merging it with "field
+/// absent". Wrapping the parse in `Some` keeps the three cases apart —
+/// absent → `None` (keep current), `null` → `Some(None)` (clear),
+/// value → `Some(Some(v))` (set).
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
 
 /// A mutation of project state, dispatched via
 /// [`Core::dispatch`](crate::Core::dispatch).
@@ -744,6 +757,67 @@ pub enum Command {
         #[serde(default)]
         chips: Option<Vec<String>>,
     },
+
+    /// Focus a UI view — the playlist, step sequencer, piano roll, or
+    /// mixer.
+    ///
+    /// `view`: `"playlist"` | `"steps"` | `"piano"` | `"mixer"`; any
+    /// other value errors and lists the four. `target`: the id of the
+    /// pattern or track the view shows (an unknown id errors and lists
+    /// the valid pattern and track ids); omit it to keep the current
+    /// target, pass `null` to clear it. `range`: the visible tick
+    /// range `{start,end}` with `end` > `start` (PPQ 960, 4/4: 1 bar =
+    /// 3840, one 16th step = 240); omit it to keep the current range,
+    /// pass `null` to clear it.
+    ///
+    /// Runtime view state only: never written to the document, never
+    /// synced to peers, NOT undoable and no history entry — safe to
+    /// call inside `begin_tx`…`end_tx` (it never joins the undo group).
+    /// Returns `{"view":{view,target,range,selection}}` — the full
+    /// view state (`selection` is set with `select`).
+    ///
+    /// Example: `{"cmd":"show","args":{"view":"steps","target":"p3f9k1"}}`
+    Show {
+        /// Which view to focus: `"playlist"`, `"steps"`, `"piano"` or
+        /// `"mixer"`.
+        view: String,
+        /// Pattern or track id the view focuses on. Omit to keep the
+        /// current target; `null` clears it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_some"
+        )]
+        target: Option<Option<String>>,
+        /// Visible tick range `{start,end}` (`end` > `start`). Omit to
+        /// keep the current range; `null` clears it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_some"
+        )]
+        range: Option<Option<TickRange>>,
+    },
+
+    /// Replace the current selection with a list of entity ids.
+    ///
+    /// `entities`: every id must exist — a track id
+    /// (`get_context` → `project.tracks[].id`), a pattern id (a key of
+    /// `project.patterns`), a slot id (a key of `project.slots`), or a
+    /// note id (`get_pattern` → `notes[].id`); unknown ids error and
+    /// name the unknown ones plus where valid ids come from. `[]`
+    /// clears the selection.
+    ///
+    /// Runtime view state only, like `show`: not in the document, NOT
+    /// undoable, no history entry, safe inside a transaction. Returns
+    /// `{"view":{view,target,range,selection}}`.
+    ///
+    /// Example: `{"cmd":"select","args":{"entities":["t3f9k1","p3f9k1"]}}`
+    Select {
+        /// Entity ids to select — track, pattern, slot or note ids.
+        /// `[]` clears the selection.
+        entities: Vec<String>,
+    },
 }
 
 impl Command {
@@ -785,6 +859,8 @@ impl Command {
             Command::PreviewSample { .. } => "preview_sample",
             Command::AuditionNote { .. } => "audition_note",
             Command::AddChatMessage { .. } => "add_chat_message",
+            Command::Show { .. } => "show",
+            Command::Select { .. } => "select",
         }
     }
 
@@ -861,6 +937,16 @@ pub struct NoteUpdate {
     pub detune: Option<f32>,
 }
 
+/// A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on
+/// the timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TickRange {
+    /// First visible tick (inclusive), ≥ 0.
+    pub start: u64,
+    /// Tick after the last visible one (exclusive), > `start`.
+    pub end: u64,
+}
+
 /// A read of project state, run via [`Core::query`](crate::Core::query).
 ///
 /// Queries never mutate the document and are never undoable.
@@ -868,15 +954,30 @@ pub struct NoteUpdate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "query", content = "args", rename_all = "snake_case")]
 pub enum Query {
-    /// Compact snapshot of the current state, auto-included in every agent
-    /// turn (~small; safe to call often).
+    /// Compact snapshot of the current state, auto-included in every
+    /// agent turn (size-capped by default — safe to call often).
     ///
     /// Returns `{project:{name,tempo_bpm,key:{root,scale},schema_version,
-    /// tracks,patterns,slots,loop_region,metronome}, can_undo, can_redo,
-    /// project_path, open_tx_label, warnings}`.
+    /// tracks,patterns,slots,loop_region,metronome},
+    /// view:{view,target,range,selection}, can_undo, can_redo,
+    /// project_path, open_tx_label, warnings}`. Chat is never included —
+    /// read it with `get_chat`.
+    ///
+    /// `full`: default false caps the serialized result at ~8000
+    /// characters for per-turn injection. When it would exceed that,
+    /// each pattern's `notes` array becomes `note_count` and
+    /// `truncated`/`hint` flag it (read one back with `get_pattern`);
+    /// when still over, tracks and slots shrink to ids + names.
+    /// `full: true` returns everything except chat — the UI mirror
+    /// passes it.
     ///
     /// Example: `{"query":"get_context","args":{}}`
-    GetContext {},
+    GetContext {
+        /// `true` returns the uncapped context (still without chat);
+        /// default false caps the result at ~8000 characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        full: Option<bool>,
+    },
 
     /// Read one track and the slots it owns.
     ///
@@ -1075,13 +1176,49 @@ pub enum Query {
         #[serde(default)]
         limit: Option<u32>,
     },
+
+    /// List the instruments and presets `add_track` can load.
+    ///
+    /// Returns `{"instruments":[{kind,presets:[{id,name,pads}]}]}` —
+    /// one entry per instrument kind, each preset carrying its display
+    /// name and pad count. Pass a preset `id` as `add_track`'s
+    /// `instrument_preset` arg. Only the kit sampler's `"starter_kit"`
+    /// exists today (12 pads on GM keys).
+    ///
+    /// Example: `{"query":"list_instruments_and_presets","args":{}}`
+    ListInstrumentsAndPresets {},
+
+    /// Describe the pad parameters `update_pad` accepts on a track —
+    /// the valid field names, value kinds, ranges and defaults, so you
+    /// never guess.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// `pad`: optional id of a pad on that track — pass it when you are
+    /// about to edit that pad; an unknown pad errors and lists the
+    /// kit's pads. Returns
+    /// `{"params":[{name,kind,min?,max?,default,unit?,values?}...]}` —
+    /// one entry per `update_pad` field (`key`, `sample`, `gain_db`,
+    /// `pan`, `pitch`, `start`, `end`, `attack_ms`, `decay_ms`,
+    /// `sustain`, `release_ms`, `choke`, `mode`), with the same ranges
+    /// `update_pad` validates. A non-kit track (none exist today)
+    /// returns an empty list.
+    ///
+    /// Example: `{"query":"list_param_descriptors","args":{"track":"t3f9k1"}}`
+    ListParamDescriptors {
+        /// Id of an existing track.
+        track: String,
+        /// Optional pad id on that track's kit; validated when given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pad: Option<String>,
+    },
 }
 
 impl Query {
     /// The query's snake_case wire name (`"query"` tag value).
     pub fn name(&self) -> &'static str {
         match self {
-            Query::GetContext {} => "get_context",
+            Query::GetContext { .. } => "get_context",
             Query::GetTrack { .. } => "get_track",
             Query::GetPattern { .. } => "get_pattern",
             Query::GetTransport {} => "get_transport",
@@ -1092,6 +1229,8 @@ impl Query {
             Query::ChordNotes { .. } => "chord_notes",
             Query::UndoHistory { .. } => "undo_history",
             Query::GetChat { .. } => "get_chat",
+            Query::ListInstrumentsAndPresets {} => "list_instruments_and_presets",
+            Query::ListParamDescriptors { .. } => "list_param_descriptors",
         }
     }
 }
@@ -1129,9 +1268,9 @@ mod tests {
 
         // Queries use the same shape with a "query" tag.
         let q: Query = serde_json::from_str(r#"{"query":"get_context","args":{}}"#).unwrap();
-        assert_eq!(q, Query::GetContext {});
+        assert_eq!(q, Query::GetContext { full: None });
         assert_eq!(
-            serde_json::to_value(&Query::GetContext {}).unwrap(),
+            serde_json::to_value(&Query::GetContext { full: None }).unwrap(),
             json!({"query": "get_context", "args": {}}),
         );
 
@@ -1266,6 +1405,15 @@ mod tests {
                 },
                 "add_chat_message",
             ),
+            (
+                Command::Show {
+                    view: String::new(),
+                    target: None,
+                    range: None,
+                },
+                "show",
+            ),
+            (Command::Select { entities: vec![] }, "select"),
         ] {
             assert_eq!(cmd.name(), name);
             assert_eq!(
@@ -1366,6 +1514,12 @@ mod tests {
                 text: String::new(),
                 chips: None,
             },
+            Command::Show {
+                view: String::new(),
+                target: None,
+                range: None,
+            },
+            Command::Select { entities: vec![] },
         ] {
             assert!(!cmd.undoable(), "{}", cmd.name());
         }
