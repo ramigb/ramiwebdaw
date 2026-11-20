@@ -30,3 +30,6 @@ One row per round, newest at the bottom.
 | c9 | 0h17m | C-62, C-56 | ok | preview_sample + audition_note; docked Browser panel, kit drag → update_pad |
 | c9 | 0h28m | C-53, C-63 | ok | default Drums project; keys → audition, Rec writes notes, preview click |
 | c9 | 0h37m | C-57, C-58 | ok | basic-beat Playwright story; M2 check PASS; critic: M2 done, no high |
+| c10 | 0h05m | C-13 C-70 | ok | M3 split into 12 cards; AI SDK deps installed, licenses recorded |
+| c10 | 0h31m | C-71 C-74 C-75 | ok | set_key/scale/chord/undo_history; agent loop; providers + scripted + key store |
+| c10 | 0h44m | C-73 C-79 | ok | chat in doc + agent origin on wire; evals runner + hero3 checker |
