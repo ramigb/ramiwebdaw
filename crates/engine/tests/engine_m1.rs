@@ -1,12 +1,12 @@
-//! M1-4 acceptance tests: compile `Project` → `EngineProject`, the
-//! allocation-free `Engine::process`, kit sampler voices, and offline
-//! render (docs/milestones.md:46-55).
+//! M1-4/M1-5 acceptance tests: compile `Project` → `EngineProject`, the
+//! allocation-free `Engine::process`, kit sampler voices, loop wrap,
+//! the metronome, and offline render (docs/milestones.md:46-55).
 
 use std::sync::Arc;
 
 use rdaw_core::{
     Clip, Command, Core, Instrument, NewNote, Note, Origin, Pad, Pattern, PatternOrigin, Project,
-    SamplerMode, Slot, Track, TrackKind, TrackRole, BAR_TICKS,
+    SamplerMode, Slot, Track, TrackKind, TrackRole, BAR_TICKS, PPQ,
 };
 use rdaw_engine::{compile, render_offline, Engine};
 
@@ -17,10 +17,11 @@ fn user() -> Origin {
 }
 
 /// Kick (GM 36) on every quarter note of a one-bar pattern at 120 BPM,
-/// one clip starting at tick 0. `clip_len` lets tests make the clip
-/// longer than the pattern so repeats unroll.
-fn kick_project(clip_len: Option<u64>) -> Project {
-    let mut core = Core::new();
+/// one clip starting at tick 0, built through real commands on `core`
+/// (kept by the caller so transport commands like `set_loop` follow).
+/// `clip_len` lets tests make the clip longer than the pattern so
+/// repeats unroll.
+fn build_kick(core: &mut Core, clip_len: Option<u64>) {
     core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
         .expect("set_tempo");
     let r = core
@@ -81,7 +82,27 @@ fn kick_project(clip_len: Option<u64>) -> Project {
         user(),
     )
     .expect("add_pattern_clip");
+}
 
+fn kick_project(clip_len: Option<u64>) -> Project {
+    let mut core = Core::new();
+    build_kick(&mut core, clip_len);
+    core.project()
+}
+
+/// `build_kick` plus a `set_loop` on the same core.
+fn kick_project_looped(clip_len: Option<u64>, start: u64, end: u64) -> Project {
+    let mut core = Core::new();
+    build_kick(&mut core, clip_len);
+    core.dispatch(
+        Command::SetLoop {
+            start: Some(start),
+            end: Some(end),
+            clear: None,
+        },
+        user(),
+    )
+    .expect("set_loop");
     core.project()
 }
 
@@ -364,4 +385,99 @@ fn pattern_repeats_inside_longer_clip() {
         &onsets,
         &[0, 24_000, 48_000, 72_000, 96_000, 120_000, 144_000, 168_000],
     );
+}
+
+/// Peak |x| over `x[start .. start + len]` (clamped to the buffer).
+fn peak_in(x: &[f32], start: usize, len: usize) -> f32 {
+    x[start..(start + len).min(x.len())]
+        .iter()
+        .fold(0.0f32, |a, b| a.max(b.abs()))
+}
+
+#[test]
+fn loop_wraps_sample_accurately() {
+    // One-bar loop over a one-bar kick clip → the four kicks repeat
+    // every 96 000 frames. Block 333 does not divide 96 000, so the
+    // wrap lands mid-block every time.
+    let project = kick_project_looped(None, 0, BAR_TICKS);
+    let ep = compile(&project, SR);
+    let audio = render_offline(&ep, SR, SR as usize * 4, 333);
+    let onsets = detect_onsets(&mono(&audio));
+    assert_onsets(
+        &onsets,
+        &[0, 24_000, 48_000, 72_000, 96_000, 120_000, 144_000, 168_000],
+    );
+}
+
+#[test]
+fn loop_wrap_mid_block_independent_of_block_size() {
+    let project = kick_project_looped(None, 0, BAR_TICKS);
+    let ep = compile(&project, SR);
+    let reference = render_offline(&ep, SR, SR as usize * 4, 333);
+    for block in [1, 4096] {
+        let audio = render_offline(&ep, SR, SR as usize * 4, block);
+        assert_eq!(audio, reference, "block size {block} changed the audio");
+    }
+}
+
+#[test]
+fn metronome_clicks_on_the_beats() {
+    // Empty project (no tracks): only the metronome may sound.
+    let mut core = Core::new();
+    core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
+        .expect("set_tempo");
+    core.dispatch(Command::SetMetronome { enabled: true }, user())
+        .expect("set_metronome");
+    let ep = compile(&core.project(), SR);
+    let audio = render_offline(&ep, SR, SR as usize * 2, 333);
+    let mono_audio = mono(&audio);
+    let onsets = detect_onsets(&mono_audio);
+    assert_onsets(&onsets, &[0, 24_000, 48_000, 72_000]);
+    // The downbeat (tick 0) plays the accent: clearly louder.
+    let accent = peak_in(&mono_audio, 0, 1_500);
+    for &onset in &onsets[1..] {
+        let peak = peak_in(&mono_audio, onset, 1_500);
+        assert!(
+            accent > peak * 1.2,
+            "downbeat peak {accent} should top beat peak {peak}"
+        );
+    }
+}
+
+#[test]
+fn metronome_off_is_silent() {
+    let mut core = Core::new();
+    core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
+        .expect("set_tempo");
+    // Metronome defaults to off.
+    let ep = compile(&core.project(), SR);
+    let audio = render_offline(&ep, SR, SR as usize * 2, 333);
+    assert!(
+        audio.iter().all(|&s| s == 0.0),
+        "disabled metronome must be silent"
+    );
+}
+
+#[test]
+fn metronome_clicks_after_loop_wrap() {
+    // Two-beat loop: beat 2 is the (exclusive) loop end, so the wrap
+    // itself must re-click the loop-start beat at frame 48 000.
+    let mut core = Core::new();
+    core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
+        .expect("set_tempo");
+    core.dispatch(Command::SetMetronome { enabled: true }, user())
+        .expect("set_metronome");
+    core.dispatch(
+        Command::SetLoop {
+            start: Some(0),
+            end: Some(2 * u64::from(PPQ)),
+            clear: None,
+        },
+        user(),
+    )
+    .expect("set_loop");
+    let ep = compile(&core.project(), SR);
+    let audio = render_offline(&ep, SR, SR as usize * 2, 333);
+    let onsets = detect_onsets(&mono(&audio));
+    assert_onsets(&onsets, &[0, 24_000, 48_000, 72_000]);
 }

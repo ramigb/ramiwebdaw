@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rdaw_core::{Clip, Instrument, Project, SamplerMode, TrackKind, PPQ};
 
-use crate::kit;
+use crate::{click, kit};
 
 /// One scheduled note-on: start `samples[sample]` at absolute `frame`.
 #[derive(Debug, Clone)]
@@ -22,6 +22,19 @@ pub struct Event {
     pub sample: u32,
     /// Linear voice gain: pad `gain_db` (dB → lin) × note velocity.
     pub gain: f32,
+}
+
+/// A loop region converted to output frames: `start` inclusive, `end`
+/// exclusive. The playhead reaching `end` jumps back to `start` —
+/// exactly, since both ends derive from absolute ticks via
+/// `round(tick * samples_per_tick)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopFrames {
+    /// First frame of the loop (inclusive).
+    pub start: u64,
+    /// Wrap point (exclusive): the frame at which the playhead returns
+    /// to `start`. Events and metronome beats at or past it never play.
+    pub end: u64,
 }
 
 /// A project frozen for playback: sorted events + shared sample buffers.
@@ -39,6 +52,16 @@ pub struct EngineProject {
     /// Mono sample buffers referenced by `Event::sample`. Kit buffers are
     /// `Arc`s into a process-wide `OnceLock`, so cloning is a refcount bump.
     pub samples: Vec<Arc<[f32]>>,
+    /// Loop region in output frames. `None` when the project has no loop
+    /// or the loop is invalid (`end <= start`) — ignored, never panicked.
+    pub loop_region: Option<LoopFrames>,
+    /// Whether the metronome clicks on the beats while playing.
+    pub metronome_enabled: bool,
+    /// Index into `samples` of the normal-beat click buffer.
+    pub metronome_click: u32,
+    /// Index into `samples` of the accented downbeat click buffer
+    /// (beat ticks that are multiples of `BAR_TICKS`).
+    pub metronome_accent_click: u32,
 }
 
 impl EngineProject {
@@ -80,7 +103,21 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         samples_per_tick,
         events: Vec::new(),
         samples: Vec::new(),
+        loop_region: None,
+        metronome_enabled: project.metronome.enabled,
+        metronome_click: 0,
+        metronome_accent_click: 0,
     };
+    // Ticks → frames with the same rounding every event uses, so the
+    // wrap lands on exactly `round(end * spt)`. A loop with `end <=
+    // start` is invalid: ignore it rather than panic.
+    ep.loop_region = project
+        .loop_region
+        .filter(|l| l.end > l.start)
+        .map(|l| LoopFrames {
+            start: ep.tick_to_frame(l.start),
+            end: ep.tick_to_frame(l.end),
+        });
     let any_solo = project.tracks.iter().any(|t| t.solo);
     // kit sample name → index in ep.samples, so all pads share one buffer.
     let mut kit_indices: HashMap<&str, u32> = HashMap::new();
@@ -173,6 +210,14 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
             }
         }
     }
+
+    // Metronome clicks live in the same buffer table so they trigger
+    // through the voice pool like any one-shot (synthesized once
+    // process-wide in `crate::click` — not kit samples).
+    ep.metronome_click = ep.samples.len() as u32;
+    ep.samples.push(click::buffer(false));
+    ep.metronome_accent_click = ep.samples.len() as u32;
+    ep.samples.push(click::buffer(true));
 
     ep.events.sort_by_key(|e| e.frame);
     ep

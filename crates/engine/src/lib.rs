@@ -7,11 +7,12 @@
 //! audio path; [`render_offline`] drives the same `process` for tests,
 //! export and `render_and_analyze`.
 
+mod click;
 mod compile;
 mod engine;
 mod kit;
 
-pub use compile::{compile, EngineProject, Event};
+pub use compile::{compile, EngineProject, Event, LoopFrames};
 pub use engine::{render_offline, Engine};
 
 /// Returns this crate's package name.

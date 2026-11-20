@@ -125,3 +125,7 @@
 {"ts":"2026-11-20T00:58:56.785Z","op":"set","id":"C-35","by":"orchestrator","cycle":5,"column":"review"}
 {"ts":"2026-11-20T01:01:38.026Z","op":"set","id":"C-35","by":"orchestrator","cycle":5,"column":"done"}
 {"ts":"2026-11-20T01:01:38.026Z","op":"comment","id":"C-35","text":"rdaw-engine: compile Project→EngineProject, alloc-free block process() (stereo), 64-voice kit sampler (embedded WAVs via hound), render_offline; onset test from audio passes ±48 samples at block 333","by":"orchestrator","cycle":5}
+{"ts":"2026-11-20T01:02:09.478Z","op":"set","id":"C-36","by":"orchestrator","cycle":5,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T01:07:24.138Z","op":"set","id":"C-36","by":"orchestrator","cycle":5,"column":"review"}
+{"ts":"2026-11-20T01:10:15.007Z","op":"set","id":"C-36","by":"orchestrator","cycle":5,"column":"done"}
+{"ts":"2026-11-20T01:10:15.008Z","op":"comment","id":"C-36","text":"loop wrap (mid-block, multi-wrap, voices ring across), metronome clicks with downbeat accent incl. after wrap, assert_no_alloc test over process() with stealing/wrap/clicks + live-guard test; THIRD_PARTY rows for hound + assert_no_alloc","by":"orchestrator","cycle":5}

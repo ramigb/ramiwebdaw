@@ -40,3 +40,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 - 2026-11-20 · cpal behind cargo feature `audio-out` on rdaw-engine, off by default; check.sh never uses --all-features. WSL lacks ALSA headers (pkg-config alsa=1) and installing system packages is out of scope · src-tauri enables the feature; live output is verified only in Rami's Windows check
 - 2026-11-20 · Kit voices map GM keys (36 kick, 35 808 kick, 38 snare, 39 clap, 37 rim, 42 closed hat, 46 open hat, 70 shaker, 45 tom, 60/61 percs, 49 crash); kit samples referenced as `kit:<name>` · M2 pads build on it
 - 2026-11-20 · Kit freshness test byte-compares regenerated WAVs; uses platform libm sin/exp, so a Windows `cargo test` could differ in rare LSBs · accepted: Windows check doesn't run cargo test; switch to a tolerance compare if it ever fails there
+2026-11-20 · Kit WAVs are embedded (include_bytes!) and decoded with hound, not symphonia · kit is our own 48k/24-bit WAV; symphonia comes with user-sample import (M7).
+2026-11-20 · Retriggering a kit pad overlaps (new voice), no choke groups yet · simplest; open/closed-hat choke can come with M4 sampler work.

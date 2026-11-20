@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+use rdaw_core::{BAR_TICKS, PPQ};
+
 use crate::compile::EngineProject;
 
 /// Fixed voice pool size. Retriggering a pad always spawns a new voice
@@ -96,7 +98,8 @@ impl Engine {
             self.playhead_frame = project.tick_to_frame(self.playhead_tick);
         }
         self.project = Some(project);
-        self.seek_cursor();
+        let frame = self.playhead_frame;
+        self.seek_cursor(frame);
         self.kill_voices();
     }
 
@@ -118,7 +121,7 @@ impl Engine {
         self.playhead_tick = tick;
         if let Some(project) = &self.project {
             self.playhead_frame = project.tick_to_frame(tick);
-            self.seek_cursor();
+            self.seek_cursor(self.playhead_frame);
         }
         self.kill_voices();
     }
@@ -145,9 +148,20 @@ impl Engine {
     /// `out.len() = frames * 2`). Always fills `out` completely: silence
     /// when stopped or when no project is loaded.
     ///
+    /// With a loop set, the block is split at the wrap point: the
+    /// segment up to `loop.end` is scheduled, the playhead jumps back to
+    /// `loop.start`, the event cursor is repositioned by binary search,
+    /// and filling continues — a block may wrap several times when the
+    /// loop is shorter than the block. Voices already sounding ring out
+    /// across the wrap untouched. DAW convention: a playhead that starts
+    /// at or after `loop.end` never wraps; playback continues past the
+    /// loop.
+    ///
     /// Allocation-free: the event cursor advances monotonically over the
-    /// pre-sorted events, voices are a fixed pool, and buffers are read
-    /// through the project's table — nothing allocates, locks, or logs.
+    /// pre-sorted events (re-seeded by binary search on each wrap),
+    /// metronome beats are computed on the fly, voices are a fixed pool,
+    /// and buffers are read through the project's table — nothing
+    /// allocates, locks, or logs.
     pub fn process(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         if !self.playing {
@@ -161,19 +175,33 @@ impl Engine {
             return;
         }
 
-        let block_start = self.playhead_frame;
-        let block_end = block_start + frames as u64;
-        let events = &project.events[..];
-
-        // Start every event landing inside this block. Events before
-        // block_start cannot remain (the cursor only moves forward), but
-        // the frame check is free so we guard anyway.
-        while self.cursor < events.len() && events[self.cursor].frame < block_end {
-            let event = &events[self.cursor];
-            if event.frame >= block_start {
-                self.trigger(event.sample, event.gain, (event.frame - block_start) as u32);
+        // Schedule everything that starts within this block. `pos` is
+        // the timeline frame of the next unwritten output frame;
+        // `written` counts output frames already scheduled.
+        let mut pos = self.playhead_frame;
+        let mut written = 0u64;
+        while written < frames as u64 {
+            let remaining = frames as u64 - written;
+            // A playhead below the wrap point caps the segment at
+            // `loop.end`; `pos >= end` never caps (the play-on-past
+            // convention above).
+            let seg_end = match project.loop_region {
+                Some(l) if pos < l.end => (pos + remaining).min(l.end),
+                _ => pos + remaining,
+            };
+            self.schedule_events(&project, pos, seg_end, written);
+            if project.metronome_enabled {
+                self.schedule_clicks(&project, pos, seg_end, written);
             }
-            self.cursor += 1;
+            written += seg_end - pos;
+            if let Some(l) = project.loop_region {
+                if seg_end == l.end {
+                    pos = l.start;
+                    self.seek_cursor(l.start);
+                    continue;
+                }
+            }
+            pos = seg_end;
         }
 
         for stereo in out[..frames * 2].chunks_exact_mut(2) {
@@ -200,8 +228,73 @@ impl Engine {
             }
         }
 
-        self.playhead_frame = block_end;
-        self.playhead_tick = project.frame_to_tick(block_end);
+        self.playhead_frame = pos;
+        self.playhead_tick = project.frame_to_tick(pos);
+    }
+
+    /// Trigger every event in `[seg_start, seg_end)` of the timeline.
+    /// `written` output frames precede the segment, so a voice's delay
+    /// is `written + (event.frame - seg_start)`. The cursor only moves
+    /// forward; events before `seg_start` cannot remain but the frame
+    /// check is free so we guard anyway.
+    fn schedule_events(
+        &mut self,
+        project: &EngineProject,
+        seg_start: u64,
+        seg_end: u64,
+        written: u64,
+    ) {
+        let events = &project.events[..];
+        while self.cursor < events.len() && events[self.cursor].frame < seg_end {
+            let event = &events[self.cursor];
+            if event.frame >= seg_start {
+                self.trigger(
+                    event.sample,
+                    event.gain,
+                    (written + (event.frame - seg_start)) as u32,
+                );
+            }
+            self.cursor += 1;
+        }
+    }
+
+    /// Trigger a click on every beat (tick multiple of `PPQ`) whose
+    /// rounded frame lands in `[seg_start, seg_end)`. Beat frames derive
+    /// from the absolute tick — never accumulated — so a beat right
+    /// after a wrap (the loop-start beat) clicks at the wrap output
+    /// frame. Bar downbeats (`tick % BAR_TICKS == 0`) use the accent.
+    fn schedule_clicks(
+        &mut self,
+        project: &EngineProject,
+        seg_start: u64,
+        seg_end: u64,
+        written: u64,
+    ) {
+        // First beat index whose rounded frame is >= seg_start. The
+        // float estimate may be off by one near a rounding boundary, so
+        // correct it exactly in both directions — a few iterations at
+        // most, no allocation.
+        let span = f64::from(PPQ) * project.samples_per_tick;
+        let mut beat = ((seg_start as f64 - 0.5) / span).ceil().max(0.0) as u64;
+        while beat > 0 && project.tick_to_frame((beat - 1) * u64::from(PPQ)) >= seg_start {
+            beat -= 1;
+        }
+        while project.tick_to_frame(beat * u64::from(PPQ)) < seg_start {
+            beat += 1;
+        }
+        loop {
+            let frame = project.tick_to_frame(beat * u64::from(PPQ));
+            if frame >= seg_end {
+                break;
+            }
+            let sample = if (beat * u64::from(PPQ)).is_multiple_of(BAR_TICKS) {
+                project.metronome_accent_click
+            } else {
+                project.metronome_click
+            };
+            self.trigger(sample, 1.0, (written + (frame - seg_start)) as u32);
+            beat += 1;
+        }
     }
 
     /// Fire a one-shot `delay` frames into the current block. Uses a free
@@ -228,13 +321,12 @@ impl Engine {
         self.seq += 1;
     }
 
-    /// Re-seed the event cursor to the first event at or after the
-    /// playhead. Binary search — only called on seek/swap, never per block.
-    fn seek_cursor(&mut self) {
+    /// Re-seed the event cursor to the first event at or after `frame`.
+    /// Binary search — called on seek/swap and once per loop wrap, never
+    /// per output frame.
+    fn seek_cursor(&mut self, frame: u64) {
         self.cursor = match &self.project {
-            Some(project) => project
-                .events
-                .partition_point(|e| e.frame < self.playhead_frame),
+            Some(project) => project.events.partition_point(|e| e.frame < frame),
             None => 0,
         };
     }

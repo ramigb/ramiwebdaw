@@ -15,3 +15,4 @@ One row per round, newest at the bottom.
 | c4 | 0h15m | C-31, C-11, C-28, C-32 | ok | Rami's Windows fixes committed; M1 split; model + add_track/create_pattern |
 | c4 | 0h28m | C-33 | ok | note/clip commands, transport/device commands, queries |
 | c4 | 0h35m | C-34, C-38 | ok | starter kit generator + WAVs; UI transport bar + settings |
+| c5 | 0h40m | C-35 | ok | engine compile+scheduler+kit voice+offline render; onsets ±1 ms pass |

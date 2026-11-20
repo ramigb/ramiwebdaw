@@ -8,3 +8,8 @@ description = "Audio engine: DSP, instruments, effects, mixer, transport, offlin
 [dependencies]
 rdaw-core = { version = "0.1.0", path = "../core" }
 hound = "3.5"
+
+[dev-dependencies]
+# warn_debug: count violations instead of aborting, so tests can assert
+# on violation_count() (the crate's documented check) rather than dying.
+assert_no_alloc = { workspace = true, features = ["warn_debug"] }

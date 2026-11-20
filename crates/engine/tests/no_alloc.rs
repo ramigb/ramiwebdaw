@@ -1,0 +1,152 @@
+//! M1-5: `Engine::process` must never (de)allocate on the audio path
+//! (docs/milestones.md:46-55). This binary installs `AllocDisabler` as
+//! the global allocator, so any heap traffic while `assert_no_alloc`'s
+//! guard is held is caught.
+//!
+//! The crate's `warn_debug` feature is enabled so violations count into
+//! `violation_count()` instead of aborting the whole test binary
+//! (default behaviour is `handle_alloc_error` → abort, which
+//! `#[should_panic]` cannot catch). Both tests are debug-only: without
+//! `warn_release` the disabler intentionally does nothing in release
+//! builds and `violation_count` is not compiled.
+#![cfg(debug_assertions)]
+
+use std::sync::Arc;
+
+use assert_no_alloc::{assert_no_alloc, reset_violation_count, violation_count, AllocDisabler};
+use rdaw_core::{Command, Core, NewNote, Origin, Project, STEP_TICKS};
+use rdaw_engine::{compile, Engine};
+
+#[global_allocator]
+static A: AllocDisabler = AllocDisabler;
+
+const SR: u32 = 48_000;
+
+fn user() -> Origin {
+    Origin::User("test-user".to_string())
+}
+
+/// A project built to stress every `process` path that could want to
+/// allocate: 80 kick notes packed inside a one-step loop (80 triggers
+/// per lap forces voice stealing), a loop far shorter than the block
+/// (several mid-block wraps per `process`), and the metronome on.
+fn busy_project() -> Project {
+    let mut core = Core::new();
+    core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
+        .expect("set_tempo");
+    let r = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "instrument".to_string(),
+                instrument_preset: Some("starter_kit".to_string()),
+                name: None,
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_track");
+    let track = r.value["track_id"].as_str().expect("track_id").to_string();
+
+    let r = core
+        .dispatch(
+            Command::CreatePattern {
+                track: track.clone(),
+                name: None,
+                length_ticks: None,
+            },
+            user(),
+        )
+        .expect("create_pattern");
+    let pattern = r.value["pattern_id"]
+        .as_str()
+        .expect("pattern_id")
+        .to_string();
+    let slot = r.value["slot_id"].as_str().expect("slot_id").to_string();
+
+    core.dispatch(
+        Command::AddNotes {
+            pattern,
+            notes: (0..80)
+                .map(|i| NewNote {
+                    key: 36,
+                    start: i * 3,
+                    len: 240,
+                    vel: None,
+                    detune: None,
+                })
+                .collect(),
+        },
+        user(),
+    )
+    .expect("add_notes");
+
+    core.dispatch(
+        Command::AddPatternClip {
+            track,
+            slot: Some(slot),
+            pattern: None,
+            start: 0,
+            len: None,
+        },
+        user(),
+    )
+    .expect("add_pattern_clip");
+
+    // One step (240 ticks = 6 000 frames at 120 BPM): a 1 s block wraps
+    // eight times mid-block, re-firing all 80 notes each lap.
+    core.dispatch(
+        Command::SetLoop {
+            start: Some(0),
+            end: Some(STEP_TICKS),
+            clear: None,
+        },
+        user(),
+    )
+    .expect("set_loop");
+    core.dispatch(Command::SetMetronome { enabled: true }, user())
+        .expect("set_metronome");
+    core.project()
+}
+
+#[test]
+fn process_never_allocates() {
+    let project = busy_project();
+    let ep = compile(&project, SR);
+    // Everything that may allocate is built BEFORE the guarded section:
+    // the engine, the project `Arc`, and the output buffer.
+    let mut engine = Engine::new(SR);
+    engine.set_project(Arc::new(ep));
+    engine.play();
+    let mut buf = vec![0.0f32; SR as usize * 2];
+
+    reset_violation_count();
+    assert_no_alloc(|| {
+        for _ in 0..8 {
+            engine.process(&mut buf);
+        }
+        // A seek between blocks exercises cursor re-seeding too.
+        engine.set_playhead(0);
+        for _ in 0..8 {
+            engine.process(&mut buf);
+        }
+    });
+    assert_eq!(
+        violation_count(),
+        0,
+        "process() allocated on the audio path"
+    );
+}
+
+/// Guard sanity check: the disabler is live, so an allocation inside
+/// `assert_no_alloc` IS counted.
+#[test]
+fn guard_detects_allocation() {
+    reset_violation_count();
+    assert_no_alloc(|| {
+        let _v = Vec::<u8>::with_capacity(8);
+    });
+    assert!(
+        violation_count() > 0,
+        "the guard failed to flag an allocation inside assert_no_alloc"
+    );
+}
