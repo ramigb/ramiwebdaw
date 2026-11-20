@@ -17,3 +17,4 @@ One row per round, newest at the bottom.
 | c4 | 0h35m | C-34, C-38 | ok | starter kit generator + WAVs; UI transport bar + settings |
 | c5 | 0h40m | C-35 | ok | engine compile+scheduler+kit voice+offline render; onsets ±1 ms pass |
 | c5 | 0h35m | C-36 | ok | loop wrap, metronome, assert_no_alloc test on process() |
+| c5 | 0h58m | C-37 (+fix1) | ok | engine host side, cpal behind feature, glitch-free swaps |

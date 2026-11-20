@@ -42,3 +42,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 - 2026-11-20 · Kit freshness test byte-compares regenerated WAVs; uses platform libm sin/exp, so a Windows `cargo test` could differ in rare LSBs · accepted: Windows check doesn't run cargo test; switch to a tolerance compare if it ever fails there
 2026-11-20 · Kit WAVs are embedded (include_bytes!) and decoded with hound, not symphonia · kit is our own 48k/24-bit WAV; symphonia comes with user-sample import (M7).
 2026-11-20 · Retriggering a kit pad overlaps (new voice), no choke groups yet · simplest; open/closed-hat choke can come with M4 sampler work.
+2026-11-20 · Split C-37: engine host side (C-37) vs headless/src-tauri wiring (C-41) · too big for one ~45 min card.
+2026-11-20 · cpal device id = device name · cpal has no stable cross-session id in 0.18; names are what users see.
+2026-11-20 · Verify cpal code in WSL via `cargo check/clippy --target x86_64-pc-windows-msvc --features audio-out` (target installed c5) · WSL has no ALSA; Linux build of the feature impossible.
+2026-11-20 · Project swaps keep voices sounding (voices hold Arc<[f32]>; kit/click buffers OnceLock-pinned so never freed on audio thread) · arch §4 glitch-free swaps; M7 user samples need off-thread buffer retire.
