@@ -7,6 +7,7 @@
 //! audio path; [`render_offline`] drives the same `process` for tests,
 //! export and `render_and_analyze`.
 
+mod audio_file;
 mod click;
 mod compile;
 mod engine;
@@ -18,7 +19,11 @@ mod synth;
 #[cfg(feature = "audio-out")]
 pub mod cpal_out;
 
-pub use compile::{compile, EngineProject, Event, LoopFrames, SynthEvent, SynthPatch};
+pub use audio_file::decode_mono;
+pub use compile::{
+    compile, compile_with_audio, AudioBuffers, EngineProject, Event, LoopFrames, SynthEvent,
+    SynthPatch,
+};
 pub use engine::{render_offline, Engine};
 pub use host::{channel, AudioRenderer, ControlSendError, EngineHandle, NullOutput};
 pub use preview::{audition, kit_sample, wav_file, Preview};

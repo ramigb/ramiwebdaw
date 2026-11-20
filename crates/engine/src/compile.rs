@@ -71,6 +71,12 @@ pub struct Event {
     /// uses, capped at the loop end when the playhead wraps before
     /// note-off. `None` for one-shot pads.
     pub off_frame: Option<u64>,
+    /// `true` only for audio-clip events (which live in
+    /// [`EngineProject::audio_events`]): a seek, play-from-stopped or
+    /// loop wrap landing inside `[frame, off_frame)` starts the voice
+    /// mid-source (chase). Pattern events are `false` — they never
+    /// chase.
+    pub chase: bool,
 }
 
 /// One scheduled synth note: `frame` is note-on, `off_frame` note-off
@@ -183,6 +189,11 @@ pub struct EngineProject {
     /// Synth note events sorted by `frame` — a separate list because the
     /// synth pool, not the sampler, consumes them.
     pub synth_events: Vec<SynthEvent>,
+    /// Audio-clip events sorted by `frame` — a separate list so the
+    /// chase scan on a seek or loop wrap walks only clips, not every
+    /// note. They trigger sampler voices (a reserved slot range) like
+    /// [`Self::events`], through their own cursor.
+    pub audio_events: Vec<Event>,
     /// Resolved synth patches, one per compiled synth track, referenced
     /// by [`SynthEvent::patch`]. `Copy` values — a voice holds its patch
     /// by value, so a project swap never leaves a dangling reference.
@@ -379,6 +390,17 @@ fn swing_warp(t: u64, d: f64) -> f64 {
     (t - t % 480) as f64 + warped
 }
 
+/// Decoded user audio for [`compile_with_audio`]: `AudioFile::hash` →
+/// mono buffer already resampled to the engine sample rate (see
+/// [`crate::audio_file::decode_mono`]). Clips whose hash is absent
+/// compile silent.
+///
+/// INVARIANT: the caller must keep every buffer's `Arc` alive for as
+/// long as a compiled project — or a voice triggered from it — can
+/// run. The Dispatcher's decode cache holds them forever; an
+/// audio-thread drop then only decrements a refcount, never frees.
+pub type AudioBuffers = HashMap<String, Arc<[f32]>>;
+
 /// Compile `project` into an `EngineProject` for `sample_rate`.
 ///
 /// Never panics: anything unresolved is skipped rather than reported —
@@ -397,6 +419,24 @@ fn swing_warp(t: u64, d: f64) -> f64 {
 /// ticks, the same rounding every event uses). It is per-pattern and
 /// never baked into the document.
 pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
+    compile_with_audio(project, sample_rate, &AudioBuffers::new())
+}
+
+/// [`compile`] plus user audio: `audio` maps `AudioFile::hash` → a
+/// decoded mono buffer at `sample_rate`. Each non-muted `AudioClip`
+/// on a non-muted audio track emits one gated sampler event into
+/// [`EngineProject::audio_events`]: it starts on the clip's tick at
+/// the take's `src_offset_sec` into the buffer, plays at rate 1.0
+/// (Phase 0 — no time-stretch: a tempo change still starts it on its
+/// tick and cuts it at the clip's new end), and gates at the clip
+/// end or the buffer end, whichever comes first. A clip whose take,
+/// `AudioFile` or buffer can't resolve stays silent — an unsynced
+/// blob or a decode failure must never panic.
+pub fn compile_with_audio(
+    project: &Project,
+    sample_rate: u32,
+    audio: &AudioBuffers,
+) -> EngineProject {
     let samples_per_tick =
         sample_rate as f64 * 60.0 / (project.tempo_bpm.max(1.0) * f64::from(PPQ));
     let mut ep = EngineProject {
@@ -405,6 +445,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         samples_per_tick,
         events: Vec::new(),
         synth_events: Vec::new(),
+        audio_events: Vec::new(),
         synth_patches: Vec::new(),
         samples: Vec::new(),
         loop_region: None,
@@ -431,7 +472,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         if track.mute || (any_solo && !track.solo) {
             continue;
         }
-        // C-105: audio tracks produce no sound yet.
+        // Audio tracks emit their events in the audio pass below.
         let TrackKind::Instrument { instrument } = &track.kind else {
             continue;
         };
@@ -489,9 +530,9 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         };
 
         for clip in &track.clips {
-            // C-105: audio clips produce no sound yet — skipped (a
-            // hand-built Project may place one on an instrument track;
-            // materialize would drop it, but compile never trusts it).
+            // Audio clips produce no sound on an instrument track —
+            // materialize drops one placed here; a hand-built Project
+            // is skipped the same way (compile never trusts it).
             let Clip::PatternClip {
                 slot,
                 start,
@@ -596,6 +637,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                                 choke: pad.choke,
                                 group_scope: track_index as u32,
                                 off_frame: if pad.gated { Some(off_frame) } else { None },
+                                chase: false,
                             }
                         }
                         SamplerVoice::Melodic { sample, root, len } => Event {
@@ -623,6 +665,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                             // Melodic notes are always gated: the sample
                             // stops at the note end.
                             off_frame: Some(off_frame),
+                            chase: false,
                         },
                     };
                     ep.events.push(event);
@@ -640,7 +683,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         if track.mute || (any_solo && !track.solo) {
             continue;
         }
-        // C-105: audio tracks produce no sound yet.
+        // Audio tracks emit their events in the audio pass below.
         let TrackKind::Instrument { instrument } = &track.kind else {
             continue;
         };
@@ -651,9 +694,9 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         ep.synth_patches.push(synth_patch(params, sample_rate));
 
         for clip in &track.clips {
-            // C-105: audio clips produce no sound yet — skipped (a
-            // hand-built Project may place one on an instrument track;
-            // materialize would drop it, but compile never trusts it).
+            // Audio clips produce no sound on an instrument track —
+            // materialize drops one placed here; a hand-built Project
+            // is skipped the same way (compile never trusts it).
             let Clip::PatternClip {
                 slot,
                 start,
@@ -731,6 +774,98 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         }
     }
 
+    // Audio tracks: one gated, chasable sampler event per non-muted
+    // AudioClip, into `audio_events`. The event starts on the clip's
+    // tick, begins the buffer at `src_offset_sec`, plays at rate 1.0
+    // to the buffer end, and gates at the clip end — the file end
+    // stops it first when the clip outlasts the audio. Anything that
+    // can't resolve (active take out of range, missing AudioFile,
+    // buffer not in `audio`, an AudioClip a hand-built Project put on
+    // an instrument track — materialize drops those) stays silent,
+    // never a panic. fade_in/fade_out are ignored until their M7
+    // commands land.
+    // AudioFile hash → index in ep.samples, deduped like kit_indices.
+    let mut audio_indices: HashMap<&str, u32> = HashMap::new();
+    for (track_index, track) in project.tracks.iter().enumerate() {
+        if track.mute || (any_solo && !track.solo) {
+            continue;
+        }
+        let TrackKind::Audio { .. } = &track.kind else {
+            continue;
+        };
+        for clip in &track.clips {
+            let Clip::AudioClip {
+                takes,
+                active,
+                start,
+                len,
+                gain_db,
+                muted,
+                ..
+            } = clip
+            else {
+                continue;
+            };
+            if *muted || *len == 0 {
+                continue;
+            }
+            let Some(take) = takes.get(*active) else {
+                continue;
+            };
+            let Some(file) = project.audio.get(&take.audio) else {
+                continue;
+            };
+            let Some(buf) = audio.get(&file.hash) else {
+                continue;
+            };
+            let buf_len = buf.len().min(u32::MAX as usize) as u32;
+            if buf_len == 0 {
+                continue;
+            }
+            // Source start in buffer frames. An offset at or past the
+            // end means the clip was trimmed beyond the file — silent
+            // rather than a one-frame blip.
+            let offset = clamp_finite(take.src_offset_sec, 0.0, f64::MAX, 0.0);
+            let src_start = (offset * f64::from(sample_rate)).round();
+            if src_start >= f64::from(buf_len) {
+                continue;
+            }
+            let index = *audio_indices.entry(file.hash.as_str()).or_insert_with(|| {
+                ep.samples.push(Arc::clone(buf));
+                (ep.samples.len() - 1) as u32
+            });
+            let frame = ep.tick_to_frame(*start);
+            let off = ep.tick_to_frame(start.saturating_add(*len));
+            // The same loop-end capping as pattern events: a clip must
+            // not gate past the wrap point.
+            let off_frame = match ep.loop_region {
+                Some(l) if frame < l.end => off.min(l.end),
+                _ => off,
+            };
+            ep.audio_events.push(Event {
+                tick: *start,
+                frame,
+                sample: index,
+                gain: db_to_lin(clamp_finite(f64::from(*gain_db), 0.0, 60.0, 0.0)),
+                pan_l: 1.0,
+                pan_r: 1.0,
+                rate: 1.0,
+                start: src_start as u32,
+                end: buf_len,
+                attack: 0,
+                decay: 0,
+                sustain: 1.0,
+                // 0 → the engine's fixed 64-frame fade at the clip end,
+                // so a mid-audio cut never clicks.
+                release: 0,
+                choke: 0,
+                group_scope: track_index as u32,
+                off_frame: Some(off_frame),
+                chase: true,
+            });
+        }
+    }
+
     // Metronome clicks live in the same buffer table so they trigger
     // through the voice pool like any one-shot (synthesized once
     // process-wide in `crate::click` — not kit samples).
@@ -741,6 +876,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
 
     ep.events.sort_by_key(|e| e.frame);
     ep.synth_events.sort_by_key(|e| e.frame);
+    ep.audio_events.sort_by_key(|e| e.frame);
     ep
 }
 

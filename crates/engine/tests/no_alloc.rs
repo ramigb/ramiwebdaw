@@ -18,7 +18,9 @@ use rdaw_core::{
     Command, Core, Instrument, NewNote, Origin, PadMode, Project, SamplerMode, TrackKind,
     STEP_TICKS,
 };
-use rdaw_engine::{channel, compile, kit_sample, Engine, Preview};
+use rdaw_engine::{
+    channel, compile_with_audio, decode_mono, kit_sample, AudioBuffers, Engine, Preview,
+};
 
 #[global_allocator]
 static A: AllocDisabler = AllocDisabler;
@@ -55,8 +57,13 @@ fn kit_pad_id(project: &Project, track: &str, key: u64) -> String {
 /// A project built to stress every `process` path that could want to
 /// allocate: 80 kick notes packed inside a one-step loop (80 triggers
 /// per lap forces voice stealing), a loop far shorter than the block
-/// (several mid-block wraps per `process`), and the metronome on.
-fn busy_project() -> Project {
+/// (several mid-block wraps per `process`), the metronome on, and —
+/// C-105 — nine overlapping audio clips so the 8-slot audio range
+/// steals (and retires a user buffer `Arc`) on every lap.
+/// Returns the project plus its decoded [`AudioBuffers`] — the map
+/// must stay alive for the whole render (the AudioBuffers invariant
+/// makes a voice's `Arc` drop a refcount decrement, never a free).
+fn busy_project() -> (Project, AudioBuffers) {
     let mut core = Core::new();
     core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
         .expect("set_tempo");
@@ -364,6 +371,65 @@ fn busy_project() -> Project {
     )
     .expect("add_pattern_clip melodic");
 
+    // C-105: nine overlapping audio clips on one audio track inside
+    // the same one-step loop. The reserved audio range holds 8
+    // voices, so every lap the 9th trigger steals — retiring a
+    // user-buffer `Arc` on the audio thread (a refcount decrement
+    // under the decode-cache invariant). A real WAV goes in through
+    // import_audio and is decoded exactly like the Dispatcher's
+    // cache does.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("clip.wav");
+    {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: SR,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&wav, spec).expect("wav");
+        for _ in 0..24_000 {
+            w.write_sample(16_384i16).expect("sample");
+        }
+        w.finalize().expect("finalize");
+    }
+    let audio_id = core
+        .dispatch(
+            Command::ImportAudio {
+                path: wav.to_string_lossy().into_owned(),
+            },
+            user(),
+        )
+        .expect("import_audio")
+        .value["audio_id"]
+        .as_str()
+        .expect("audio_id")
+        .to_string();
+    let r = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "audio".to_string(),
+                instrument_preset: None,
+                name: None,
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_track audio");
+    let audio_track = r.value["track_id"].as_str().expect("track_id").to_string();
+    for _ in 0..9 {
+        core.dispatch(
+            Command::AddAudioClip {
+                track: audio_track.clone(),
+                audio: audio_id.clone(),
+                start: 0,
+                len: Some(STEP_TICKS),
+            },
+            user(),
+        )
+        .expect("add_audio_clip");
+    }
+
     // One step (240 ticks = 6 000 frames at 120 BPM): a 1 s block wraps
     // eight times mid-block, re-firing all 80 notes each lap.
     core.dispatch(
@@ -377,13 +443,23 @@ fn busy_project() -> Project {
     .expect("set_loop");
     core.dispatch(Command::SetMetronome { enabled: true }, user())
         .expect("set_metronome");
-    core.project()
+
+    let project = core.project();
+    let audio: AudioBuffers = project
+        .audio
+        .iter()
+        .map(|(id, f)| {
+            let buf = decode_mono(&core.audio_path(id).expect("blob on disk"), SR).expect("decode");
+            (f.hash.clone(), Arc::from(buf.as_slice()))
+        })
+        .collect();
+    (project, audio)
 }
 
 #[test]
 fn process_never_allocates() {
-    let project = busy_project();
-    let ep = compile(&project, SR);
+    let (project, audio) = busy_project();
+    let ep = compile_with_audio(&project, SR, &audio);
     // Everything that may allocate is built BEFORE the guarded section:
     // the engine, the project `Arc`, and the output buffer.
     let mut engine = Engine::new(SR);
@@ -414,8 +490,10 @@ fn process_never_allocates() {
             engine.process(&mut buf);
         }
         // A seek between blocks exercises cursor re-seeding too (and
-        // must not silence the previews still ringing).
-        engine.set_playhead(0);
+        // must not silence the previews still ringing). 120 ticks
+        // lands inside the nine audio clips — the chase restarts
+        // them mid-source into the reserved voice range.
+        engine.set_playhead(120);
         for _ in 0..8 {
             engine.process(&mut buf);
         }
@@ -435,14 +513,16 @@ fn process_never_allocates() {
 /// is allowed.
 #[test]
 fn renderer_never_allocates() {
-    let project = busy_project();
+    let (project, audio) = busy_project();
     let (handle, mut renderer) = channel(SR);
     handle
-        .set_project(Arc::new(compile(&project, SR)))
+        .set_project(Arc::new(compile_with_audio(&project, SR, &audio)))
         .expect("set_project");
     // Spare projects: swapping inside the guarded region retires the
     // old `Arc` through the return ring.
-    let spares: Vec<Arc<_>> = (0..2).map(|_| Arc::new(compile(&project, SR))).collect();
+    let spares: Vec<Arc<_>> = (0..2)
+        .map(|_| Arc::new(compile_with_audio(&project, SR, &audio)))
+        .collect();
     // C-62: unpinned preview buffers — six back-to-back previews fill
     // the preview pool and force steals, so `render` exercises the
     // retire-ring handoff for real (the frees happen in the next send,
@@ -470,7 +550,7 @@ fn renderer_never_allocates() {
     for i in 0..60 {
         match i {
             1 => handle.play().expect("play"),
-            10 => handle.set_playhead(0).expect("set_playhead"),
+            10 => handle.set_playhead(120).expect("set_playhead"),
             20 => handle.set_project(Arc::clone(&spares[0])).expect("swap 1"),
             30 => {
                 for p in previews.by_ref() {

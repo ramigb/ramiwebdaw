@@ -4,8 +4,10 @@
 //! Real-time rules for `process`: no allocation, no locks, no I/O, no
 //! logging. All events and sample buffers are precomputed by
 //! [`crate::compile`]; voices hold an `Arc` clone on their buffer
-//! (refcount bump only — no allocation, and for `OnceLock`-pinned kit
-//! buffers an `Arc` drop can never free memory on this thread).
+//! (refcount bump only — no allocation, and a drop can never free
+//! memory on this thread: kit/click buffers are `OnceLock`-pinned and
+//! user audio buffers stay alive through the host's decode-cache
+//! invariant — see [`crate::compile::AudioBuffers`]).
 
 use std::sync::Arc;
 
@@ -19,6 +21,13 @@ use crate::synth::SynthPool;
 /// (one-shots overlap unless they share a choke group); when the pool is
 /// full the oldest voice is stolen.
 const MAX_VOICES: usize = 64;
+
+/// First index of the audio-clip slot range at the tail of `voices`.
+/// A long audio clip must never be stolen by a burst of kit hits:
+/// kit/click voices live in `voices[..KIT_VOICES]` and steal among
+/// themselves; audio-clip voices live in `voices[KIT_VOICES..]` and
+/// steal among themselves.
+const KIT_VOICES: usize = MAX_VOICES - 8;
 
 /// Preview voice pool size — a dedicated pool so previews never fight
 /// transport voices for a slot. Every preview shares one choke
@@ -56,12 +65,12 @@ enum Stage {
 /// `buffer` is an `Arc` clone of `EngineProject::samples[i]` taken at
 /// trigger time — a refcount bump, no allocation — so a voice keeps
 /// sounding across a project swap even when the new project's table
-/// indexes its buffers differently. Kit and click buffers live in
-/// process-wide `OnceLock`s, so a voice dropping its `Arc` can never
-/// free memory on the audio thread (the `OnceLock` always holds a ref).
-/// shortcut: user samples (M7) are not `OnceLock`-pinned — a swapped
-/// voice could hold the last ref and free on the audio thread; retire
-/// voice-held buffers off-thread when audio files land.
+/// indexes its buffers differently. A voice dropping its `Arc` can
+/// never free memory on the audio thread: kit and click buffers live
+/// in process-wide `OnceLock`s, and user audio buffers are held by
+/// the host's decode cache for its whole lifetime (the
+/// [`crate::compile::AudioBuffers`] invariant — an `Arc` per buffer
+/// outlives every voice and project).
 #[derive(Debug, Default, Clone)]
 struct Voice {
     active: bool,
@@ -259,6 +268,8 @@ pub struct Engine {
     cursor: usize,
     /// Same as `cursor`, for `project.synth_events`.
     synth_cursor: usize,
+    /// Same as `cursor`, for `project.audio_events`.
+    audio_cursor: usize,
     voices: [Voice; MAX_VOICES],
     /// The synth voice pool (`Instrument::Synth` tracks): fixed-size,
     /// POD voices — a steal or kill never frees anything.
@@ -286,6 +297,7 @@ impl Engine {
             playhead_tick: 0,
             cursor: 0,
             synth_cursor: 0,
+            audio_cursor: 0,
             voices: std::array::from_fn(|_| Voice::default()),
             synth: SynthPool::new(),
             preview_voices: std::array::from_fn(|_| Voice::default()),
@@ -321,12 +333,24 @@ impl Engine {
         let frame = self.playhead_frame;
         let old = self.project.replace(project);
         self.seek_cursor(frame);
+        // shortcut: an edit that moves a sounding audio clip lets the
+        // old voice finish; re-chase on swap when M7 lands per-clip
+        // voices
         old
     }
 
-    /// Start playback at the current playhead.
+    /// Start playback at the current playhead. A stopped→playing edge
+    /// chases audio clips spanning the playhead (starting stopped
+    /// mid-clip sounds it from the matching source position, not the
+    /// next event).
     pub fn play(&mut self) {
-        self.playing = true;
+        if !self.playing {
+            self.playing = true;
+            if let Some(project) = self.project.as_ref().map(Arc::clone) {
+                let pos = self.playhead_frame;
+                self.chase_audio(&project, pos, 0);
+            }
+        }
     }
 
     /// Stop playback and silence all voices. The playhead stays put;
@@ -337,7 +361,10 @@ impl Engine {
     }
 
     /// Move the playhead to `tick` (PPQ 960). Voices are killed — a locate
-    /// flushes sounding one-shots like a DAW transport seek.
+    /// flushes sounding one-shots like a DAW transport seek. While
+    /// playing, an audio clip the new position lands inside restarts
+    /// mid-source (chase); while stopped nothing is armed — `play`
+    /// chases then.
     pub fn set_playhead(&mut self, tick: u64) {
         self.playhead_tick = tick;
         if let Some(project) = &self.project {
@@ -345,6 +372,12 @@ impl Engine {
             self.seek_cursor(self.playhead_frame);
         }
         self.kill_voices();
+        if self.playing {
+            if let Some(project) = self.project.as_ref().map(Arc::clone) {
+                let pos = self.playhead_frame;
+                self.chase_audio(&project, pos, 0);
+            }
+        }
     }
 
     /// Current playhead position in ticks (PPQ 960).
@@ -408,6 +441,7 @@ impl Engine {
                     };
                     self.schedule_events(&project, pos, seg_end, written);
                     self.schedule_synth_events(&project, pos, seg_end, written);
+                    self.schedule_audio_events(&project, pos, seg_end, written);
                     if project.metronome_enabled {
                         self.schedule_clicks(&project, pos, seg_end, written);
                     }
@@ -416,6 +450,10 @@ impl Engine {
                         if seg_end == l.end {
                             pos = l.start;
                             self.seek_cursor(l.start);
+                            // A clip spanning the wrap keeps playing
+                            // across it — the chase starts it
+                            // mid-source at the loop start.
+                            self.chase_audio(&project, l.start, written as u32);
                             continue;
                         }
                     }
@@ -563,6 +601,92 @@ impl Engine {
         }
     }
 
+    /// Trigger every audio-clip event in `[seg_start, seg_end)` — the
+    /// same sample-accurate block offsets as
+    /// [`Self::schedule_events`], with its own cursor over
+    /// `project.audio_events`. Clip voices go into the reserved tail
+    /// range of the pool (`voices[KIT_VOICES..]`) so kit hits can
+    /// never steal a sounding clip.
+    fn schedule_audio_events(
+        &mut self,
+        project: &EngineProject,
+        seg_start: u64,
+        seg_end: u64,
+        written: u64,
+    ) {
+        let events = &project.audio_events[..];
+        while self.audio_cursor < events.len() && events[self.audio_cursor].frame < seg_end {
+            let event = &events[self.audio_cursor];
+            if event.frame >= seg_start {
+                if let Some(buffer) = project.samples.get(event.sample as usize) {
+                    let spec =
+                        VoiceSpec::event(event, (written + (event.frame - seg_start)) as u32);
+                    self.trigger_audio(Arc::clone(buffer), spec);
+                }
+            }
+            self.audio_cursor += 1;
+        }
+    }
+
+    /// Start voices for audio clips the playhead landed inside — a
+    /// clip plays through a seek, a play-from-stopped, and every loop
+    /// wrap: the voice begins `pos - frame` frames into its source
+    /// (clip events are rate 1.0) and its own gate counts down to
+    /// `off_frame`. `delay` is the in-block output offset of `pos`
+    /// (`written` at a loop wrap, 0 from `set_playhead`/`play`).
+    /// Called only from seek/play/wrap — never `set_project`, where
+    /// sounding voices survive the swap and a chase would double the
+    /// audio. Allocation-free: scans the short `audio_events` list
+    /// into the reserved voice slots.
+    fn chase_audio(&mut self, project: &EngineProject, pos: u64, delay: u32) {
+        for event in &project.audio_events {
+            let Some(off_frame) = event.off_frame else {
+                continue;
+            };
+            if !event.chase || pos <= event.frame || pos >= off_frame {
+                continue;
+            }
+            // The source position `pos - frame` frames in; at or past
+            // the end the file already ran out inside this clip —
+            // stay silent rather than blip one frame.
+            let start = event
+                .start
+                .saturating_add((pos - event.frame).min(u64::from(u32::MAX)) as u32);
+            if start >= event.end {
+                continue;
+            }
+            let Some(buffer) = project.samples.get(event.sample as usize) else {
+                continue;
+            };
+            let spec = VoiceSpec {
+                delay,
+                gain_l: event.gain * event.pan_l,
+                gain_r: event.gain * event.pan_r,
+                rate: event.rate,
+                start,
+                end: event.end,
+                // A mid-sample entry at full level clicks, so the
+                // chase fades in over MIN_FADE (the clip event itself
+                // needs no attack).
+                attack: MIN_FADE,
+                decay: 0,
+                sustain: event.sustain,
+                release: event.release,
+                choke: 0,
+                group_scope: event.group_scope,
+                // `off` counts down per output frame on the same base
+                // as `delay`: it reaches 0 exactly on `off_frame`.
+                off: Some(
+                    off_frame
+                        .saturating_sub(pos)
+                        .saturating_add(u64::from(delay))
+                        .min(u64::from(u32::MAX)) as u32,
+                ),
+            };
+            self.trigger_audio(Arc::clone(buffer), spec);
+        }
+    }
+
     /// Trigger a click on every beat (tick multiple of `PPQ`) whose
     /// rounded frame lands in `[seg_start, seg_end)`. Beat frames derive
     /// from the absolute tick — never accumulated — so a beat right
@@ -615,13 +739,29 @@ impl Engine {
     /// free slot (or steals the oldest). `buffer` is cloned from the
     /// project's table — a refcount bump, not an allocation.
     fn trigger(&mut self, buffer: Arc<[f32]>, spec: VoiceSpec) {
-        // Transport buffers are all `OnceLock`-pinned today (kit +
-        // metronome click): a stolen slot's dropped `Arc` is a refcount
-        // decrement, never a free — it can drop right here. When user
-        // samples land (M7) the returned buffer must go to the retire
-        // ring like `preview` does.
+        // Kit and click buffers are `OnceLock`-pinned, and user audio
+        // buffers stay alive through the host decode cache for the
+        // cache's whole lifetime (the AudioBuffers invariant): a
+        // stolen slot's dropped `Arc` is a refcount decrement either
+        // way, never a free — it can drop right here. Preview buffers
+        // have no such backing, so `preview` retires them through the
+        // ring instead.
         drop(Self::trigger_in(
-            &mut self.voices,
+            &mut self.voices[..KIT_VOICES],
+            buffer,
+            spec,
+            self.choke_frames,
+            &mut self.seq,
+        ));
+    }
+
+    /// [`trigger`](Self::trigger) into the audio-clip slot range
+    /// (`voices[KIT_VOICES..]`): compiled clip events and chases only —
+    /// a burst of kit hits can never steal a sounding clip, and clips
+    /// steal only among themselves. Same retired-buffer drop rule.
+    fn trigger_audio(&mut self, buffer: Arc<[f32]>, spec: VoiceSpec) {
+        drop(Self::trigger_in(
+            &mut self.voices[KIT_VOICES..],
             buffer,
             spec,
             self.choke_frames,
@@ -777,10 +917,12 @@ impl Engine {
             Some(project) => {
                 self.cursor = project.events.partition_point(|e| e.frame < frame);
                 self.synth_cursor = project.synth_events.partition_point(|e| e.frame < frame);
+                self.audio_cursor = project.audio_events.partition_point(|e| e.frame < frame);
             }
             None => {
                 self.cursor = 0;
                 self.synth_cursor = 0;
+                self.audio_cursor = 0;
             }
         }
     }

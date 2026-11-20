@@ -11,7 +11,7 @@
 //! whose message names the tool, the bad or missing field (from serde), and
 //! the tool's `Example:` line, so an LLM can fix the call without guessing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,8 +20,8 @@ use rdaw_core::{
     TransportState, DEFAULT_VELOCITY,
 };
 use rdaw_engine::{
-    audition, channel, compile, kit_sample, wav_file, AudioRenderer, ControlSendError,
-    EngineHandle, NullOutput,
+    audition, channel, compile_with_audio, decode_mono, kit_sample, wav_file, AudioBuffers,
+    AudioRenderer, ControlSendError, EngineHandle, EngineProject, NullOutput,
 };
 use serde_json::{json, Value};
 
@@ -149,6 +149,17 @@ pub struct Dispatcher {
     /// `audio-out`, a cpal device stream). Kept alive here for the
     /// dispatcher's lifetime; replaced by [`Dispatcher::switch_output`].
     output: Option<Output>,
+    /// Decoded audio buffers for the engine, keyed by `(AudioFile::hash,
+    /// sample_rate)` — a rate change just adds entries. INVARIANT:
+    /// entries are never evicted — every `Arc` handed to a compiled
+    /// `EngineProject` (and so to a voice) stays referenced here for
+    /// the dispatcher's lifetime, so a buffer drop on the audio thread
+    /// is only a refcount decrement, never a free.
+    audio_buffers: HashMap<(String, u32), Arc<[f32]>>,
+    /// `AudioFile::hash`es whose decode failed — remembered so a bad
+    /// file is not re-decoded on every dispatch. A blob that is not on
+    /// disk yet is NOT failed: it is retried on the next dispatch.
+    audio_decode_failed: HashSet<String>,
 }
 
 impl Dispatcher {
@@ -170,6 +181,8 @@ impl Dispatcher {
             origin,
             engine: None,
             output: None,
+            audio_buffers: HashMap::new(),
+            audio_decode_failed: HashSet::new(),
         }
     }
 
@@ -181,7 +194,7 @@ impl Dispatcher {
     /// attached engine the dispatcher is document-only and behaves
     /// exactly as before.
     pub fn attach_engine(&mut self, handle: EngineHandle, sample_rate: u32) {
-        let project = compile(&self.core.project(), sample_rate);
+        let project = self.compile_for_engine(sample_rate);
         // A fresh ring is never full; a send that still fails means the
         // renderer never ran, and the next dispatched call reports it as
         // `engine_busy` instead of panicking here.
@@ -196,6 +209,53 @@ impl Dispatcher {
             sample_rate,
             playing: t.playing,
         });
+    }
+
+    /// Compile the current project for the engine at `sample_rate`,
+    /// first decoding any `project.audio` entry not yet in the cache —
+    /// all file I/O and WAV decode happens on THIS (dispatch) thread,
+    /// never the audio thread. `audio_path` returning `None` means the
+    /// blob has not synced to this machine yet: skipped (the clip
+    /// compiles silent) and retried on the next compile — it is NOT
+    /// remembered as failed. A real decode error lands in
+    /// `audio_decode_failed` so a bad file is not re-decoded on every
+    /// dispatch.
+    fn compile_for_engine(&mut self, sample_rate: u32) -> EngineProject {
+        let project = self.core.project();
+        for (id, file) in &project.audio {
+            if self.audio_decode_failed.contains(&file.hash)
+                || self
+                    .audio_buffers
+                    .contains_key(&(file.hash.clone(), sample_rate))
+            {
+                continue;
+            }
+            let Some(path) = self.core.audio_path(id) else {
+                continue;
+            };
+            match decode_mono(&path, sample_rate) {
+                Ok(buf) => {
+                    self.audio_buffers
+                        .insert((file.hash.clone(), sample_rate), Arc::from(buf.as_slice()));
+                }
+                Err(_) => {
+                    self.audio_decode_failed.insert(file.hash.clone());
+                }
+            }
+        }
+        let audio: AudioBuffers = self
+            .audio_buffers
+            .iter()
+            .filter(|((_, sr), _)| *sr == sample_rate)
+            .map(|((hash, _), buf)| (hash.clone(), Arc::clone(buf)))
+            .collect();
+        compile_with_audio(&project, sample_rate, &audio)
+    }
+
+    /// Test-only: how many decoded buffers the engine cache holds.
+    #[cfg(test)]
+    fn cached_audio_buffers(&self) -> usize {
+        self.audio_buffers.len()
     }
 
     /// Injects the host's audio output device list into the core
@@ -483,17 +543,19 @@ impl Dispatcher {
         ok: &DispatchOk,
         before: Option<TransportState>,
     ) -> Result<(), CoreError> {
-        let Some(link) = self.engine.as_mut() else {
+        let Some(sample_rate) = self.engine.as_ref().map(|l| l.sample_rate) else {
             return Ok(());
         };
         let before = before.unwrap_or_default();
         if ok.changed {
-            let project = compile(&self.core.project(), link.sample_rate);
+            let project = self.compile_for_engine(sample_rate);
+            let link = self.engine.as_mut().expect("checked above");
             link.handle
                 .set_project(Arc::new(project))
                 .map_err(engine_busy)?;
             link.handle.collect_garbage();
         }
+        let link = self.engine.as_mut().expect("checked above");
         let now = self.core.transport();
         if now.playhead_ticks != before.playhead_ticks {
             link.handle
@@ -826,6 +888,71 @@ mod tests {
         let t = d.call("get_transport", json!({})).unwrap();
         assert_eq!(t.value["playing"], json!(false));
         assert_eq!(t.value["playhead_ticks"], json!(0));
+    }
+
+    /// A minimal mono i16 PCM WAV (no hound in this crate's deps):
+    /// 44-byte RIFF header + samples.
+    fn write_wav16(path: &Path, sample_rate: u32, samples: &[i16]) {
+        let data_len = (samples.len() * 2) as u32;
+        let mut b = Vec::with_capacity(44 + data_len as usize);
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
+        b.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        b.extend_from_slice(&1u16.to_le_bytes()); // mono
+        b.extend_from_slice(&sample_rate.to_le_bytes());
+        b.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+        b.extend_from_slice(&2u16.to_le_bytes()); // block align
+        b.extend_from_slice(&16u16.to_le_bytes()); // bits
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        for s in samples {
+            b.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    /// C-105: `import_audio` + `add_audio_clip` through the Dispatcher
+    /// must decode the file into the engine's project — the compiled
+    /// `EngineProject` renders the clip through the channel's real
+    /// `AudioRenderer`.
+    #[test]
+    fn audio_clip_reaches_engine_render() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let wav = dir.path().join("tone.wav");
+        write_wav16(&wav, 48_000, &vec![16_384i16; 4_800]); // constant 0.5
+        let (handle, mut renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.attach_engine(handle, 48_000);
+
+        let audio_id = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let track_id = d.call("add_track", json!({"kind": "audio"})).unwrap().value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        d.call(
+            "add_audio_clip",
+            json!({"track": track_id, "audio": audio_id, "start": 0}),
+        )
+        .unwrap();
+        // The dispatch decoded the file into the engine cache.
+        assert!(d.cached_audio_buffers() > 0);
+
+        d.call("play", json!({})).unwrap();
+        let mut buf = vec![0.0f32; 2 * 2_048];
+        renderer.render(&mut buf, 2);
+        assert!(
+            buf.iter().any(|s| s.abs() > 0.4),
+            "the audio clip sounds through the engine: {:?}",
+            &buf[..16]
+        );
     }
 
     /// Regression: `handle.is_playing()` lags a drain behind, so a

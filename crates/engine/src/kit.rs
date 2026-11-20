@@ -3,8 +3,9 @@
 //! from any working directory. `assets/kit/generate` produces the WAVs;
 //! the names match `STARTER_KIT` in `rdaw_core::core` (GM key → `kit:<name>`).
 
-use std::io::Cursor;
 use std::sync::{Arc, OnceLock};
+
+use crate::audio_file::{mixdown_mono, wav_interleaved};
 
 /// `(kit name, embedded WAV)` in STARTER_KIT order.
 const KIT_WAVS: &[(&str, &[u8])] = &[
@@ -59,32 +60,6 @@ pub(crate) fn buffer(name: &str) -> Option<Arc<[f32]>> {
 /// Integer samples are scaled by their native bit depth; multi-channel
 /// content is averaged to mono.
 pub(crate) fn decode_wav(bytes: &[u8]) -> Option<(Arc<[f32]>, u32)> {
-    let mut reader = hound::WavReader::new(Cursor::new(bytes)).ok()?;
-    let spec = reader.spec();
-    let channels = usize::from(spec.channels).max(1);
-    let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
-        hound::SampleFormat::Int => {
-            if spec.bits_per_sample == 0 || spec.bits_per_sample > 32 {
-                return None;
-            }
-            let scale = 1.0f32 / (1u64 << (spec.bits_per_sample - 1)) as f32;
-            reader
-                .samples::<i32>()
-                .filter_map(Result::ok)
-                .map(|s| s as f32 * scale)
-                .collect()
-        }
-    };
-    if raw.is_empty() {
-        return None;
-    }
-    if channels == 1 {
-        return Some((raw.into(), spec.sample_rate));
-    }
-    let mono: Vec<f32> = raw
-        .chunks_exact(channels)
-        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-        .collect();
-    Some((mono.into(), spec.sample_rate))
+    let (interleaved, channels, sample_rate) = wav_interleaved(bytes)?;
+    Some((mixdown_mono(&interleaved, channels).into(), sample_rate))
 }
