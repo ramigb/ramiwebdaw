@@ -20,5 +20,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde_json = "1.0.154"
 rdaw-core = { version = "0.1.0", path = "../crates/core" }
-rdaw-headless = { version = "0.1.0", path = "../crates/headless" }
-# M1: enable rdaw-engine's cpal feature here only.
+# `audio-out`: the desktop app plays through the real sound card (cpal);
+# headless binaries keep it off unless asked.
+rdaw-headless = { version = "0.1.0", path = "../crates/headless", features = ["audio-out"] }

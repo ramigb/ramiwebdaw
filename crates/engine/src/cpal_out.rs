@@ -48,6 +48,16 @@ fn device_name(device: &cpal::Device) -> String {
     device.to_string()
 }
 
+/// The system default output device's name — its public id in
+/// [`list_output_devices`] terms — or `None` when the host has no
+/// default output. Hosts use it to mark `is_default` in the device
+/// list they inject into the core.
+pub fn default_output_device_name() -> Option<String> {
+    cpal::default_host()
+        .default_output_device()
+        .map(|d| device_name(&d))
+}
+
 /// All output device names, for error messages that must tell the
 /// caller what is valid.
 fn valid_names(host: &cpal::Host) -> String {

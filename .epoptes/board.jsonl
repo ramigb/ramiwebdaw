@@ -146,3 +146,9 @@
 {"ts":"2026-11-20T01:36:31.971Z","op":"set","id":"C-41","by":"orchestrator","cycle":6,"column":"review"}
 {"ts":"2026-11-20T01:39:14.564Z","op":"set","id":"C-41","by":"orchestrator","cycle":6,"column":"done"}
 {"ts":"2026-11-20T01:39:14.565Z","op":"comment","id":"C-41","text":"headless Dispatcher drives engine: attach_engine, recompile on change, intent-based play/stop, engine playhead in get_transport, NullOutput in --ws/--mcp-stdio; 5 tests","by":"orchestrator","cycle":6}
+{"ts":"2026-11-20T01:40:02.793Z","op":"set","id":"C-42","by":"orchestrator","cycle":6,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T01:45:09.464Z","op":"set","id":"C-42","by":"orchestrator","cycle":6,"column":"review"}
+{"ts":"2026-11-20T01:45:26.237Z","op":"set","id":"C-42","by":"orchestrator","cycle":6,"column":"doing"}
+{"ts":"2026-11-20T01:46:01.957Z","op":"set","id":"C-42","by":"orchestrator","cycle":6,"column":"review"}
+{"ts":"2026-11-20T01:48:47.133Z","op":"set","id":"C-42","by":"orchestrator","cycle":6,"column":"done"}
+{"ts":"2026-11-20T01:48:47.134Z","op":"comment","id":"C-42","text":"cpal output behind headless audio-out; start_audio shared by headless + src-tauri; live device switch on fresh channel, fallback default→Null with audio_device_unavailable; 2 tests","by":"orchestrator","cycle":6}

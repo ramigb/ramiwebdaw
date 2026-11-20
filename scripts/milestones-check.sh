@@ -108,8 +108,7 @@ check_M1() {
 
     if rustup target list --installed | grep -qx "x86_64-pc-windows-msvc"; then
         echo "== M1 Windows cpal type check =="
-        # rdaw-headless --features audio-out joins this line when card C-42 lands.
-        if cargo clippy -p rdaw-engine --features audio-out --target x86_64-pc-windows-msvc -- -D warnings \
+        if cargo clippy -p rdaw-engine -p rdaw-headless --features rdaw-headless/audio-out --target x86_64-pc-windows-msvc -- -D warnings \
             2>&1 | tee target/ms-M1-windows-clippy.log; then
             :
         else

@@ -15,10 +15,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rdaw_core::{Command, Core, CoreError, DispatchOk, Origin, Query, TransportState};
-use rdaw_engine::{compile, ControlSendError, EngineHandle};
+use rdaw_core::{
+    AudioDeviceInfo, Command, Core, CoreError, DispatchOk, Origin, Query, TransportState,
+};
+use rdaw_engine::{channel, compile, AudioRenderer, ControlSendError, EngineHandle, NullOutput};
 use serde_json::{json, Value};
 
+use crate::audio::{self, Output};
 use crate::schema::tools_json;
 
 /// Whether a tool mutates state (a `Command`) or only reads (a `Query`).
@@ -138,6 +141,10 @@ pub struct Dispatcher {
     /// The live engine, when a host attached one. `None` keeps the
     /// dispatcher document-only (tests, `--dump-schema` paths).
     engine: Option<EngineLink>,
+    /// The running output driving `engine`'s renderer (NullOutput or, under
+    /// `audio-out`, a cpal device stream). Kept alive here for the
+    /// dispatcher's lifetime; replaced by [`Dispatcher::switch_output`].
+    output: Option<Output>,
 }
 
 impl Dispatcher {
@@ -158,6 +165,7 @@ impl Dispatcher {
             save_dir,
             origin,
             engine: None,
+            output: None,
         }
     }
 
@@ -184,6 +192,146 @@ impl Dispatcher {
             sample_rate,
             playing: t.playing,
         });
+    }
+
+    /// Injects the host's audio output device list into the core
+    /// (`list_audio_devices` serves exactly this list and
+    /// `set_audio_device` validates ids against it). Host-only — see
+    /// [`Core::set_audio_devices`].
+    pub fn set_audio_devices(&mut self, devices: Vec<AudioDeviceInfo>) {
+        self.core.set_audio_devices(devices);
+    }
+
+    /// Open an output on a fresh engine channel and attach its handle:
+    /// `open` turns the audio-side [`AudioRenderer`] into a running
+    /// [`Output`] (see [`audio::start_audio`]). The dispatcher keeps the
+    /// output alive for its own lifetime and the new engine is synced to
+    /// the core (project, then playhead, then playing) by
+    /// [`attach_engine`](Self::attach_engine).
+    pub fn start_output(&mut self, open: impl FnOnce(AudioRenderer) -> Output) {
+        let (handle, renderer) = channel(audio::SAMPLE_RATE);
+        let output = open(renderer);
+        self.attach_engine(handle, audio::SAMPLE_RATE);
+        self.output = Some(output);
+    }
+
+    /// Reopen the output on the device id the core's current selection
+    /// names, with `open` doing the actual device open. `open` is a
+    /// parameter so tests can inject a failing opener without hardware;
+    /// production passes [`audio::open_device_output`]. It may be called
+    /// twice: a named id that fails is retried on the system default
+    /// (`None`) before silence.
+    ///
+    /// A fresh channel is always used: `Output::close` may return a
+    /// renderer disconnected from the old handle (`CpalOutput::close`
+    /// can time out on a dead device), so the returned renderer is
+    /// dropped and the new engine is re-seeded with project + playhead +
+    /// playing exactly like [`attach_engine`](Self::attach_engine).
+    ///
+    /// On `open` failure the engine still comes back — on the system
+    /// default when that opens, else on a [`NullOutput`], with
+    /// transport preserved — the core's selection resets to null
+    /// (system default), and the returned `audio_device_unavailable`
+    /// error reports what failed plus the valid device ids.
+    pub fn switch_output(
+        &mut self,
+        open: impl Fn(Option<&str>, AudioRenderer) -> Result<Output, (String, AudioRenderer)>,
+    ) -> Result<(), CoreError> {
+        // Intent + live position, captured before teardown: the fresh
+        // engine resumes exactly here.
+        let (playing, playhead_ticks) = self
+            .engine
+            .as_ref()
+            .map(|l| (l.playing, l.handle.playhead_ticks()))
+            .unwrap_or_default();
+        if let Some(output) = self.output.take() {
+            // The returned renderer may be a fresh, disconnected one —
+            // never reuse it.
+            drop(output.close());
+        }
+        self.engine = None;
+        let (handle, renderer) = channel(audio::SAMPLE_RATE);
+        // attach_engine pushes this transport onto the new engine.
+        self.core.set_transport(TransportState {
+            playing,
+            playhead_ticks,
+        });
+        let id = self.selected_audio_device();
+        let (output, open_err) = match open(id.as_deref(), renderer) {
+            Ok(output) => (output, None),
+            Err((msg, renderer)) if id.is_some() => match open(None, renderer) {
+                // A bad pick falls back to the system default, not to
+                // silence — sound keeps playing.
+                Ok(output) => (
+                    output,
+                    Some(format!("{msg}; now playing on the system default")),
+                ),
+                Err((msg2, renderer)) => (
+                    Output::Null(NullOutput::start(renderer, audio::NULL_BLOCK)),
+                    Some(format!("{msg}; the system default also failed: {msg2}")),
+                ),
+            },
+            Err((msg, renderer)) => (
+                Output::Null(NullOutput::start(renderer, audio::NULL_BLOCK)),
+                Some(msg),
+            ),
+        };
+        self.attach_engine(handle, audio::SAMPLE_RATE);
+        self.output = Some(output);
+        let Some(msg) = open_err else {
+            return Ok(());
+        };
+        // The selection committed but the device could not be opened:
+        // fall back to the system default and report the failure.
+        let _ = self.core.dispatch(
+            Command::SetAudioDevice { id: None },
+            self.origin.origin(self.core.peer_id()),
+        );
+        Err(self.device_unavailable(id.as_deref(), &msg))
+    }
+
+    /// Reopen the output on the core's selection with this build's
+    /// opener (cpal under `audio-out`, [`NullOutput`]-only without).
+    fn reopen_output(&mut self) -> Result<(), CoreError> {
+        self.switch_output(audio::open_device_output)
+    }
+
+    /// The core's device selection (`None` = system default), read
+    /// through the same value `list_audio_devices` reports as `current`.
+    fn selected_audio_device(&self) -> Option<String> {
+        self.core
+            .query(Query::ListAudioDevices {})
+            .ok()
+            .and_then(|v| v["current"].as_str().map(str::to_owned))
+    }
+
+    /// `audio_device_unavailable`: names the selection that failed, the
+    /// underlying open error, the valid device ids, and the
+    /// null-for-default escape hatch — an LLM must be able to fix the
+    /// call from this message alone.
+    fn device_unavailable(&self, id: Option<&str>, msg: &str) -> CoreError {
+        let valid = self
+            .core
+            .query(Query::ListAudioDevices {})
+            .ok()
+            .and_then(|v| {
+                v["devices"].as_array().map(|ds| {
+                    ds.iter()
+                        .filter_map(|d| d["id"].as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "(none)".to_string());
+        let which = id.map_or_else(|| "the system default".to_string(), |i| format!("\"{i}\""));
+        CoreError::new(
+            "audio_device_unavailable",
+            format!(
+                "cannot open audio output {which}: {msg}. Valid device ids: {valid}; \
+                 pass null for the system default"
+            ),
+        )
     }
 
     /// The ordered tool list (`tools/list`, error messages).
@@ -258,8 +406,16 @@ impl Dispatcher {
                     }
                 }
                 let origin = self.origin.origin(self.core.peer_id());
+                let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let ok = self.core.dispatch(cmd, origin)?;
                 self.push_to_engine(&ok, before)?;
+                // A successful device selection reopens the live output
+                // on that device. A failed open still committed (and the
+                // selection reset to null): the error reports the
+                // fallback.
+                if device_switch && self.engine.is_some() {
+                    self.reopen_output()?;
+                }
                 Ok(ok)
             }
             ToolKind::Query => {

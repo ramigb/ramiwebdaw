@@ -150,17 +150,14 @@ async fn main() -> ExitCode {
         None => (Core::new(), None),
     };
 
-    // Both server modes run a live engine: NullOutput drives the
-    // renderer on a wall-clock thread (48 kHz, 256-frame blocks) so
-    // transport and playhead behave exactly like real output. `_out`
-    // stays bound until `serve` returns, then joins the render thread.
-    let (handle, renderer) = rdaw_engine::channel(48_000);
-    let _out = rdaw_engine::NullOutput::start(renderer, 256);
-
+    // Both server modes run a live engine: `start_audio` opens the
+    // default device under `audio-out` (else the wall-clock NullOutput,
+    // 48 kHz/256-frame blocks) and the dispatcher keeps the output alive
+    // until `serve` returns.
     match mode {
         Mode::Ws(addr) => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::User);
-            dispatcher.attach_engine(handle, 48_000);
+            rdaw_headless::audio::start_audio(&mut dispatcher);
             let dispatcher = Arc::new(Mutex::new(dispatcher));
             match rdaw_headless::ws::serve(dispatcher, &addr).await {
                 // The accept loop never returns Ok.
@@ -173,7 +170,7 @@ async fn main() -> ExitCode {
         }
         Mode::McpStdio => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::Agent);
-            dispatcher.attach_engine(handle, 48_000);
+            rdaw_headless::audio::start_audio(&mut dispatcher);
             let dispatcher = Arc::new(Mutex::new(dispatcher));
             match rdaw_headless::mcp::serve(dispatcher).await {
                 Ok(()) => ExitCode::SUCCESS,

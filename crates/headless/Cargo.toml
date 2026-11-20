@@ -23,3 +23,9 @@ tokio-tungstenite = "0.30"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "process", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["connect"] }
+
+[features]
+# Live device output via cpal (rdaw-engine's `audio-out`): --ws,
+# --mcp-stdio and the Tauri app play through the real sound card. Off by
+# default: WSL has no ALSA headers, and tests must not need a device.
+audio-out = ["rdaw-engine/audio-out"]
