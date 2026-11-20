@@ -12,11 +12,14 @@ use crate::{click, kit};
 /// One scheduled note-on: start `samples[sample]` at absolute `frame`.
 #[derive(Debug, Clone)]
 pub struct Event {
-    /// Absolute position in ticks (PPQ 960), kept for debugging/tooling.
+    /// Absolute position in ticks (PPQ 960) the event was scheduled at —
+    /// swing-warped (see [`swing_warp`]) when its pattern swings; kept
+    /// for debugging/tooling.
     pub tick: u64,
     /// Absolute output frame at which the voice starts, computed as
-    /// `round(tick * samples_per_tick)` from the absolute tick — never from
-    /// a running float sum, so block boundaries cannot drift.
+    /// `round(tick * samples_per_tick)` from the absolute (possibly
+    /// swing-warped) tick — never from a running float sum, so block
+    /// boundaries cannot drift.
     pub frame: u64,
     /// Index into [`EngineProject::samples`].
     pub sample: u32,
@@ -83,6 +86,25 @@ fn db_to_lin(db: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
 }
 
+/// Warp a pattern-relative start `t` (ticks) by a pattern's swing:
+/// inside each 8th-note cell of 480 ticks (measured from the pattern
+/// start) the map is piecewise-linear — `[0,240]→[0,240+d]` and
+/// `[240,480]→[240+d,480]` with `d = swing × 80` ticks — so every 2nd
+/// 16th is delayed while even 16ths and the cell end never move (swing
+/// 1.0 = triplet feel: a 16th at 240 lands at 320; 0.5 lands at 280).
+/// Monotonic with fixed cell ends, so a warped start stays inside its
+/// cell and can never cross the clip or pattern end. Note lengths are
+/// unchanged; the document notes are never touched.
+fn swing_warp(t: u64, d: f64) -> f64 {
+    let tp = (t % 480) as f64;
+    let warped = if tp <= 240.0 {
+        tp * (240.0 + d) / 240.0
+    } else {
+        240.0 + d + (tp - 240.0) * (240.0 - d) / 240.0
+    };
+    (t - t % 480) as f64 + warped
+}
+
 /// Compile `project` into an `EngineProject` for `sample_rate`.
 ///
 /// Never panics: anything unresolved is skipped rather than reported —
@@ -94,6 +116,12 @@ fn db_to_lin(db: f64) -> f32 {
 /// Pattern repeats are unrolled inside each clip: a clip `len` longer than
 /// its pattern's `length_ticks` loops the pattern; notes landing at or
 /// past the clip end are cut.
+///
+/// A pattern's `swing` (0–1) is applied at schedule time via
+/// [`swing_warp`]: every 2nd 16th within each 8th-note cell is delayed
+/// by up to `swing × 80` ticks before ticks→frames conversion (f64
+/// ticks, the same rounding every event uses). It is per-pattern and
+/// never baked into the document.
 pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
     let samples_per_tick =
         sample_rate as f64 * 60.0 / (project.tempo_bpm.max(1.0) * f64::from(PPQ));
@@ -181,6 +209,13 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
             if pattern.length_ticks == 0 {
                 continue;
             }
+            // Swing delay in ticks; a hand-built Project may carry a
+            // non-finite or out-of-range swing — clamp, never panic.
+            let swing_d = if pattern.swing.is_finite() {
+                pattern.swing.clamp(0.0, 1.0) * 80.0
+            } else {
+                0.0
+            };
             let clip_end = start.saturating_add(*len);
             // Saturating arithmetic: a hand-built Project may carry values
             // materialize would never emit — skip rather than overflow.
@@ -193,16 +228,19 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                     if note.start >= pattern.length_ticks {
                         continue;
                     }
-                    let tick = base.saturating_add(note.start);
-                    if tick >= clip_end {
+                    // Swing only ever delays (warp ≥ t), so a start at or
+                    // past the clip end stays cut; checking the warped
+                    // tick also covers a warp that lands past the end.
+                    let tick_f = base as f64 + swing_warp(note.start, swing_d);
+                    if tick_f >= clip_end as f64 {
                         continue;
                     }
                     let Some(&(sample, pad_gain)) = pads_by_key.get(&note.key) else {
                         continue;
                     };
                     ep.events.push(Event {
-                        tick,
-                        frame: ep.tick_to_frame(tick),
+                        tick: tick_f.round() as u64,
+                        frame: (tick_f * ep.samples_per_tick).round() as u64,
                         sample,
                         gain: pad_gain * note.vel as f32,
                     });
@@ -321,5 +359,31 @@ mod tests {
             ticks,
             [0, 15 * STEP_TICKS, BAR_TICKS, BAR_TICKS + 15 * STEP_TICKS]
         );
+    }
+
+    /// A hand-built (or synced) Project may carry a `swing` outside
+    /// 0–1 or non-finite: it is clamped — never a panic — and the warp
+    /// stays inside its 8th-note cell.
+    #[test]
+    fn out_of_range_swing_is_clamped() {
+        let pattern = |swing: f64| Pattern {
+            id: "p1".to_string(),
+            name: "P".to_string(),
+            length_ticks: BAR_TICKS,
+            swing,
+            row_lengths: BTreeMap::new(),
+            notes: vec![note("n0", 36, 0), note("n1", 36, STEP_TICKS)],
+            origin: PatternOrigin::Manual,
+        };
+        // Non-finite and negative swing behave as straight.
+        for swing in [f64::NAN, f64::INFINITY, -1.0] {
+            let ep = compile(&project_with(pattern(swing), BAR_TICKS), 48_000);
+            let ticks: Vec<u64> = ep.events.iter().map(|e| e.tick).collect();
+            assert_eq!(ticks, [0, STEP_TICKS], "swing {swing}");
+        }
+        // swing > 1 clamps to 1.0: the 2nd 16th (t' = 240) lands at
+        // 240 + 80 = 320 ticks — never past the cell end at 480.
+        let ep = compile(&project_with(pattern(2.0), BAR_TICKS), 48_000);
+        assert_eq!(ep.events[1].tick, 320);
     }
 }
