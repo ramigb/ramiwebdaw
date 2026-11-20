@@ -96,3 +96,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · M5 audio decoding: hound (WAV) + symphonia (MP3, MPL-2.0, AGPL-compatible) + blake3 (CC0/Apache-2.0) · licences clearly AGPL-compatible, no approval needed
 2026-11-20 · make_slot_unique copies ALL of the slot's variants (same active + keeper), not just the active one · a uniqued clip keeps its alternatives stack, which M6 flips rely on
 2026-11-20 · PatternClip gets an offset field (ticks into the pattern loop) · split_clip/left trim must not change the sound; logged as architecture Deviation in C-102
+2026-11-20 · REVERSED: Playlist is the default view now (C-106 fix round), not in C-108 · core already defaulted to playlist (home view per product); updating 3 e2e stories to press F6 was cheaper than diverging UI from core
