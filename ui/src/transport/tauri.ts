@@ -11,12 +11,20 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Command, DispatchResult, Query, Transport } from "./transport";
+import type {
+  Command,
+  DispatchOptions,
+  DispatchResult,
+  Query,
+  Transport,
+} from "./transport";
 import { TransportError } from "./transport";
 
 export class TauriTransport implements Transport {
-  dispatch(cmd: Command): Promise<DispatchResult> {
-    return invoke<DispatchResult>("dispatch", { request: cmd });
+  dispatch(cmd: Command, opts?: DispatchOptions): Promise<DispatchResult> {
+    const request =
+      opts?.origin === "agent" ? { ...cmd, origin: "agent" } : cmd;
+    return invoke<DispatchResult>("dispatch", { request });
   }
 
   query(q: Query): Promise<unknown> {

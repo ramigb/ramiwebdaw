@@ -261,3 +261,8 @@
 {"ts":"2026-11-20T03:48:03.571Z","op":"set","id":"C-70","by":"orchestrator","cycle":10,"column":"review"}
 {"ts":"2026-11-20T03:48:03.860Z","op":"set","id":"C-70","by":"orchestrator","cycle":10,"column":"done"}
 {"ts":"2026-11-20T03:48:03.861Z","op":"comment","id":"C-70","text":"ai 7 + @ai-sdk/* 4/3 + plugin-http + zod installed, licenses in THIRD_PARTY.md; typecheck+vitest green","by":"orchestrator","cycle":10}
+{"ts":"2026-11-20T03:48:44.565Z","op":"set","id":"C-71","by":"orchestrator","cycle":10,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T03:48:44.839Z","op":"set","id":"C-74","by":"orchestrator","cycle":10,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T03:56:57.380Z","op":"set","id":"C-74","by":"orchestrator","cycle":10,"column":"review"}
+{"ts":"2026-11-20T03:56:57.680Z","op":"set","id":"C-74","by":"orchestrator","cycle":10,"column":"done"}
+{"ts":"2026-11-20T03:56:57.681Z","op":"comment","id":"C-74","text":"runTurn loop, tools adapter (hidden tx/undo tools), chips, system.md, origin on transport wire; 26 new vitest","by":"orchestrator","cycle":10}

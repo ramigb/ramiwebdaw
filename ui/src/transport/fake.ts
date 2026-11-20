@@ -5,7 +5,7 @@
  * It is a test double only: the UI must never treat transport responses —
  * or any local state — as truth. The Loro doc in the Rust core is truth.
  */
-import type { DispatchResult, Transport } from "./transport";
+import type { DispatchOptions, DispatchResult, Transport } from "./transport";
 
 const TEMPO_MIN = 40;
 const TEMPO_MAX = 300;
@@ -380,7 +380,9 @@ export class FakeTransport implements Transport {
       opts.library?.dirs === undefined ? null : new Set(opts.library.dirs);
   }
 
-  dispatch(cmd: unknown): Promise<DispatchResult> {
+  // `opts` (dispatch origin) is accepted and ignored: the fake does not
+  // model per-peer undo or agent attribution.
+  dispatch(cmd: unknown, _opts?: DispatchOptions): Promise<DispatchResult> {
     const result = this.apply(cmd);
     if (result.ok && result.changed) this.emit();
     return Promise.resolve(result);

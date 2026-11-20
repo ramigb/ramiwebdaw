@@ -15,7 +15,13 @@
  * Replies are matched to requests by `id`. Sends made before the socket
  * opens are queued and flushed on `open`.
  */
-import type { Command, DispatchResult, Query, Transport } from "./transport";
+import type {
+  Command,
+  DispatchOptions,
+  DispatchResult,
+  Query,
+  Transport,
+} from "./transport";
 import { TransportError } from "./transport";
 
 const DEFAULT_URL = "ws://127.0.0.1:8765";
@@ -72,8 +78,11 @@ export class WsTransport implements Transport {
     this.factory = factory ?? ((u) => new WebSocket(u) as WebSocketLike);
   }
 
-  dispatch(cmd: Command): Promise<DispatchResult> {
-    return this.request(cmd);
+  dispatch(cmd: Command, opts?: DispatchOptions): Promise<DispatchResult> {
+    return this.request(
+      cmd,
+      opts?.origin === "agent" ? { origin: "agent" } : {},
+    );
   }
 
   query(q: Query): Promise<unknown> {
@@ -96,12 +105,15 @@ export class WsTransport implements Transport {
     return () => this.listeners.delete(cb);
   }
 
-  private request(body: Command | Query): Promise<Reply> {
+  private request(
+    body: Command | Query,
+    extra: Record<string, unknown> = {},
+  ): Promise<Reply> {
     return new Promise<Reply>((resolve, reject) => {
       const id = this.nextId++;
       this.pending.set(id, { resolve, reject });
       try {
-        this.send(JSON.stringify({ id, ...body }));
+        this.send(JSON.stringify({ id, ...body, ...extra }));
       } catch (e) {
         this.pending.delete(id);
         reject(e);

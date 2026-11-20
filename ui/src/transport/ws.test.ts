@@ -151,6 +151,26 @@ describe("WsTransport", () => {
     });
   });
 
+  it("adds top-level origin only for agent dispatches", () => {
+    const t = make();
+    void t.dispatch({ cmd: "set_tempo", args: { bpm: 90 } });
+    void t.dispatch(
+      { cmd: "set_tempo", args: { bpm: 92 } },
+      { origin: "agent" },
+    );
+    void t.dispatch(
+      { cmd: "set_tempo", args: { bpm: 93 } },
+      { origin: "user" },
+    );
+    const ws = FakeWebSocket.last();
+    ws.open();
+    expect(ws.sent.map((f) => JSON.parse(f))).toEqual([
+      { id: 1, cmd: "set_tempo", args: { bpm: 90 } },
+      { id: 2, cmd: "set_tempo", args: { bpm: 92 }, origin: "agent" },
+      { id: 3, cmd: "set_tempo", args: { bpm: 93 } },
+    ]);
+  });
+
   it("rejects in-flight requests when the socket closes", async () => {
     const t = make();
     const p = t.query({ query: "get_context", args: {} });

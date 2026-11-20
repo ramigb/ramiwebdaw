@@ -18,6 +18,13 @@ export type DispatchResult =
   | { ok: true; value: unknown; changed: boolean }
   | { ok: false; error: { code: string; message: string } };
 
+/** Who originated a dispatch. Commands the agent sends carry `"agent"`. */
+export type DispatchOrigin = "user" | "agent";
+
+export interface DispatchOptions {
+  origin?: DispatchOrigin;
+}
+
 /** An error reply from the core, thrown by `query`. */
 export class TransportError extends Error {
   constructor(
@@ -31,7 +38,7 @@ export class TransportError extends Error {
 
 export interface Transport {
   /** Send a command to the core. Never throws for a command the core understood but rejected — that returns `{ ok: false }`. */
-  dispatch(cmd: Command): Promise<DispatchResult>;
+  dispatch(cmd: Command, opts?: DispatchOptions): Promise<DispatchResult>;
   /** Read from the core (e.g. `{"query":"get_context","args":{}}`). Resolves the reply `value`, rejects with `TransportError` on an error reply. */
   query(q: Query): Promise<unknown>;
   /** Subscribe to change notifications. Returns an unsubscribe function. */

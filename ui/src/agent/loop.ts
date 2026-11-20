@@ -1,0 +1,188 @@
+/**
+ * The agent turn loop.
+ *
+ * `runTurn` runs ONE turn: injects the project context into the user
+ * message, opens a `begin_tx … end_tx` transaction so the whole turn is a
+ * single undo step, streams the model with the tools built from
+ * `tools.json`, and — whatever happens, including Stop (abort) — closes
+ * the transaction exactly once, after every in-flight tool dispatch has
+ * settled. No DOM: this file runs under Node as well.
+ */
+import {
+  streamText,
+  type LanguageModel,
+  type ModelMessage,
+  type StepResult,
+  type ToolSet,
+} from "ai";
+import toolsJsonData from "../gen/tools.json" with { type: "json" };
+import type {
+  Command,
+  DispatchResult,
+  Transport,
+} from "../transport/transport";
+import { buildTools, type ToolsJson } from "./tools";
+
+export const DEFAULT_MAX_TOOL_CALLS = 50;
+
+export type AgentEvent =
+  | { type: "text"; delta: string }
+  | { type: "tool"; id: string; name: string; args: unknown; chip: string }
+  | { type: "tool_result"; id: string; ok: boolean; chip: string }
+  | { type: "error"; message: string }
+  | { type: "done"; stopped: boolean };
+
+export interface RunTurnOptions {
+  transport: Transport;
+  model: LanguageModel;
+  /** System prompt text — the UI imports `./system.md?raw`, evals read the file. */
+  system: string;
+  /** Conversation so far; the new user message is appended. */
+  history?: ModelMessage[];
+  prompt: string;
+  /** AbortSignal wired to the Stop button. Aborting is not an error. */
+  signal?: AbortSignal;
+  onEvent?: (event: AgentEvent) => void;
+  /** Max tool calls per turn; call maxToolCalls+1 gets an error result. */
+  maxToolCalls?: number;
+  /** Tool definitions; defaults to the generated `gen/tools.json`. */
+  toolsJson?: ToolsJson;
+}
+
+const errorMessage = (e: unknown): string =>
+  e instanceof Error ? e.message : String(e);
+
+const dispatchAgent = (
+  transport: Transport,
+  cmd: string,
+  args: Record<string, unknown>,
+): Promise<DispatchResult> =>
+  transport.dispatch({ cmd, args } as Command, { origin: "agent" });
+
+/** Total tool calls the model has made across finished steps. */
+const toolCallsSoFar = (steps: ReadonlyArray<StepResult<ToolSet>>): number =>
+  steps.reduce((n, s) => n + s.toolCalls.length, 0);
+
+export async function runTurn(
+  options: RunTurnOptions,
+): Promise<ModelMessage[]> {
+  const {
+    transport,
+    model,
+    system,
+    history = [],
+    prompt,
+    signal,
+    onEvent,
+    maxToolCalls = DEFAULT_MAX_TOOL_CALLS,
+    toolsJson = toolsJsonData as ToolsJson,
+  } = options;
+
+  // 1. Context injection: the project snapshot rides at the top of the
+  //    user message so "make THIS louder" can resolve the selection.
+  let context: unknown = null;
+  try {
+    context = await transport.query({
+      query: "get_context",
+      args: {},
+    } as Parameters<Transport["query"]>[0]);
+  } catch {
+    // No context available yet (e.g. no project): the turn still runs.
+  }
+  const userText =
+    context === null
+      ? prompt
+      : `<context>\n${JSON.stringify(context)}\n</context>\n\n${prompt}`;
+  const messages: ModelMessage[] = [
+    ...history,
+    { role: "user", content: userText },
+  ];
+
+  // 2. One transaction per turn, labeled and sent as the agent. A stale
+  //    open transaction (tx_open) is closed once, then retried.
+  const label = `Agent: ${[...prompt].slice(0, 40).join("")}`;
+  let begin: DispatchResult;
+  try {
+    begin = await dispatchAgent(transport, "begin_tx", { label });
+    if (!begin.ok && begin.error.code === "tx_open") {
+      await dispatchAgent(transport, "end_tx", {});
+      begin = await dispatchAgent(transport, "begin_tx", { label });
+    }
+  } catch (e) {
+    onEvent?.({ type: "error", message: errorMessage(e) });
+    onEvent?.({ type: "done", stopped: signal?.aborted === true });
+    return messages;
+  }
+  if (!begin.ok) {
+    onEvent?.({ type: "error", message: begin.error.message });
+    onEvent?.({ type: "done", stopped: signal?.aborted === true });
+    return messages;
+  }
+
+  // 3. The streamed turn. The wrapper counts executions and refuses calls
+  //    past the cap; stopWhen ends the loop between steps.
+  const pending = new Set<Promise<unknown>>();
+  let toolCalls = 0;
+  const tools = buildTools(toolsJson, transport, {
+    refuse: () =>
+      ++toolCalls > maxToolCalls
+        ? `This turn is limited to ${maxToolCalls} tool calls and the limit was reached. Stop calling tools and summarize what was done.`
+        : null,
+    track: (execution) => {
+      pending.add(execution);
+      void execution.finally(() => pending.delete(execution));
+    },
+    onCall: (c) => onEvent?.({ type: "tool", ...c }),
+    onResult: (r) => onEvent?.({ type: "tool_result", ...r }),
+  });
+
+  let stopped = signal?.aborted === true;
+  const result = streamText({
+    model,
+    system,
+    messages,
+    tools,
+    abortSignal: signal,
+    stopWhen: ({ steps }) => toolCallsSoFar(steps) >= maxToolCalls,
+  });
+  try {
+    for await (const part of result.fullStream) {
+      if (part.type === "text-delta") {
+        onEvent?.({ type: "text", delta: part.text });
+      } else if (part.type === "abort") {
+        stopped = true;
+      } else if (part.type === "error") {
+        onEvent?.({ type: "error", message: errorMessage(part.error) });
+      }
+    }
+  } catch (e) {
+    if (signal?.aborted === true) {
+      stopped = true; // Stop is not an error.
+    } else {
+      onEvent?.({ type: "error", message: errorMessage(e) });
+    }
+  } finally {
+    // Wait for every in-flight tool execution so no dispatch lands after
+    // end_tx, then close the transaction exactly once — even on Stop.
+    while (pending.size > 0) await Promise.allSettled([...pending]);
+    try {
+      await dispatchAgent(transport, "end_tx", {});
+    } catch {
+      // Closing is best-effort; the core reports a missing tx as an error
+      // reply anyway, and there is nothing the UI can do about a dead
+      // transport here.
+    }
+    onEvent?.({ type: "done", stopped });
+  }
+
+  // 4. The updated history: input messages plus what the steps generated.
+  try {
+    const steps = await result.steps;
+    const generated = steps.flatMap(
+      (s) => s.response.messages as ModelMessage[],
+    );
+    return [...messages, ...generated];
+  } catch {
+    return messages;
+  }
+}
