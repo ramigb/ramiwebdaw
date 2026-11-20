@@ -345,3 +345,9 @@
 {"ts":"2026-11-20T05:54:59.048Z","op":"set","id":"C-84","by":"orchestrator","cycle":12,"column":"review"}
 {"ts":"2026-11-20T05:58:01.268Z","op":"set","id":"C-84","by":"orchestrator","cycle":12,"column":"done"}
 {"ts":"2026-11-20T05:58:01.269Z","op":"comment","id":"C-84","text":"engine synth.rs: 32-voice PolyBLEP/SVF/ADSR/pitch env/drive pool, compiled synth_events/patches; synth_a4_is_440_hz (440.0000 Hz), saw 440.0179 Hz, release, polyphony, deterministic; no_alloc covers synth","by":"orchestrator","cycle":12}
+{"ts":"2026-11-20T05:59:17.971Z","op":"set","id":"C-83","by":"orchestrator","cycle":13,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T05:59:18.261Z","op":"set","id":"C-91","by":"orchestrator","cycle":13,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T06:10:15.736Z","op":"add","id":"C-98","title":"core: undo/redo skips net-zero undo items (tx that ends where it began) so every undo visibly acts; proptest undo_round_trip regression [Tx(SetKey C dorian, SetKey C minor)]","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M4","assignee":"engineer","priority":"high","cycle":13}
+{"ts":"2026-11-20T06:10:29.487Z","op":"set","id":"C-98","by":"orchestrator","cycle":13,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T06:10:35.490Z","op":"set","id":"C-83","by":"orchestrator","cycle":13,"column":"review"}
+{"ts":"2026-11-20T06:10:35.775Z","op":"set","id":"C-91","by":"orchestrator","cycle":13,"column":"review"}

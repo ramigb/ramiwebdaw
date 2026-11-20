@@ -181,6 +181,8 @@ mod tests {
                 "add_pad",
                 "update_pad",
                 "remove_pad",
+                "set_instrument",
+                "set_instrument_param",
                 "play",
                 "stop",
                 "set_playhead",

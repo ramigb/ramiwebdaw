@@ -564,6 +564,70 @@ pub enum Command {
         pad: String,
     },
 
+    /// Replace a track's instrument with an instrument preset.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// `preset`: a preset id from `list_instruments_and_presets` —
+    /// `"starter_kit"` (a 12-pad drum kit on GM keys), `"synth_basic"`
+    /// (a saw-wave subtractive synth), `"808"` (a mono gliding sine
+    /// bass synth), or `"sampler_melodic"` (one sample pitched across
+    /// the keyboard); an unknown id errors and lists the valid
+    /// presets. The track keeps its name, role, patterns, slots and
+    /// clips — only the instrument is swapped (a kit swap rebuilds the
+    /// pads with fresh pad ids). Returns
+    /// `{"track_id":"<id>","instrument":{...}}` — the new materialized
+    /// instrument. Undoable, one undo step.
+    ///
+    /// Example: `{"cmd":"set_instrument","args":{"track":"t3f9k1","preset":"808"}}`
+    SetInstrument {
+        /// Id of an existing track.
+        track: String,
+        /// Instrument preset id from `list_instruments_and_presets`:
+        /// `"starter_kit"`, `"synth_basic"`, `"808"` or
+        /// `"sampler_melodic"`.
+        preset: String,
+    },
+
+    /// Change one parameter of a track's synth or melodic-sampler
+    /// instrument.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// `param`: on a synth track, one of the 18 synth param ids —
+    /// `wave`, `gain_db`, `cutoff_hz`, `resonance`, `filter_env_oct`,
+    /// `amp_attack_ms`, `amp_decay_ms`, `amp_sustain`,
+    /// `amp_release_ms`, `filt_attack_ms`, `filt_decay_ms`,
+    /// `filt_sustain`, `filt_release_ms`, `pitch_env_semis`,
+    /// `pitch_env_decay_ms`, `drive`, `mono`, `glide_ms` (an unknown id
+    /// errors and lists them with their ranges); on a melodic-sampler
+    /// track, `root` (the MIDI note 0–127 the sample plays unpitched
+    /// at) or `sample` (a `"kit:<name>"` ref — the same refs `add_pad`
+    /// accepts; an unknown ref errors and lists them). On a kit track
+    /// this errors — kit params are per pad: use `update_pad` on a
+    /// pad. `value`: a number inside the descriptor's `min`–`max` for
+    /// synth params and `root` (`int` params must be whole numbers;
+    /// out-of-range values error naming min/max — never silently
+    /// clamped), or a `"kit:<name>"` string for `sample`.
+    /// `list_param_descriptors` describes every valid param for a
+    /// track. Setting the current value is a no-op: `changed:false`,
+    /// no undo step. Returns
+    /// `{"track_id":"<id>","param":"<id>","value":<new value>}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"set_instrument_param","args":{"track":"t3f9k1","param":"cutoff_hz","value":1200}}`
+    SetInstrumentParam {
+        /// Id of an existing track.
+        track: String,
+        /// Param id — a `list_param_descriptors` name for the track's
+        /// instrument.
+        param: String,
+        /// New value: a number inside the param's range (whole for
+        /// `int` params), or a `"kit:<name>"` string for a melodic
+        /// sampler's `sample`.
+        value: serde_json::Value,
+    },
+
     /// Start playback.
     ///
     /// Runtime state only: not saved, not synced to peers, NOT undoable.
@@ -853,6 +917,8 @@ impl Command {
             Command::AddPad { .. } => "add_pad",
             Command::UpdatePad { .. } => "update_pad",
             Command::RemovePad { .. } => "remove_pad",
+            Command::SetInstrument { .. } => "set_instrument",
+            Command::SetInstrumentParam { .. } => "set_instrument_param",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
             Command::SetPlayhead { .. } => "set_playhead",
@@ -894,6 +960,8 @@ impl Command {
                 | Command::AddPad { .. }
                 | Command::UpdatePad { .. }
                 | Command::RemovePad { .. }
+                | Command::SetInstrument { .. }
+                | Command::SetInstrumentParam { .. }
         )
     }
 }

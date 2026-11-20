@@ -63,3 +63,6 @@
 {"ts":"2026-11-20T05:38:35.684Z","run":"r1","cycle":12,"src":"orchestrator","type":"round","n":2}
 {"ts":"2026-11-20T05:43:34.917Z","run":"r1","cycle":12,"src":"orchestrator","type":"milestone","active_s":24770,"text":"M3: Agent v1 — Ctrl+K docked agent panel, providers + keychain keys, one turn = one undo step, Stop = one step, hero 3 part 1 scripted plan + eval, parity test; milestones-check M3 PASS"}
 {"ts":"2026-11-20T05:45:07.649Z","run":"r1","cycle":12,"src":"orchestrator","type":"round","n":3}
+{"ts":"2026-11-20T05:58:14.078Z","run":"r1","cycle":12,"src":"runner","type":"cycle.end","exit":"ok","duration_s":1835,"cost_usd":4.469423600000001,"turns":79}
+{"ts":"2026-11-20T05:58:14.084Z","run":"r1","cycle":12,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
+{"ts":"2026-11-20T05:58:29.128Z","run":"r1","cycle":13,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}

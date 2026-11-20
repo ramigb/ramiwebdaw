@@ -1408,6 +1408,56 @@
       "name": "remove_pad"
     },
     {
+      "description": "Replace a track's instrument with an instrument preset.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`preset`: a preset id from `list_instruments_and_presets` —\n`\"starter_kit\"` (a 12-pad drum kit on GM keys), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), or `\"sampler_melodic\"` (one sample pitched across\nthe keyboard); an unknown id errors and lists the valid\npresets. The track keeps its name, role, patterns, slots and\nclips — only the instrument is swapped (a kit swap rebuilds the\npads with fresh pad ids). Returns\n`{\"track_id\":\"<id>\",\"instrument\":{...}}` — the new materialized\ninstrument. Undoable, one undo step.\n\nExample: `{\"cmd\":\"set_instrument\",\"args\":{\"track\":\"t3f9k1\",\"preset\":\"808\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "preset": {
+            "description": "Instrument preset id from `list_instruments_and_presets`:\n`\"starter_kit\"`, `\"synth_basic\"`, `\"808\"` or\n`\"sampler_melodic\"`.",
+            "type": "string"
+          },
+          "track": {
+            "description": "Id of an existing track.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "preset"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_instrument"
+    },
+    {
+      "description": "Change one parameter of a track's synth or melodic-sampler\ninstrument.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`param`: on a synth track, one of the 18 synth param ids —\n`wave`, `gain_db`, `cutoff_hz`, `resonance`, `filter_env_oct`,\n`amp_attack_ms`, `amp_decay_ms`, `amp_sustain`,\n`amp_release_ms`, `filt_attack_ms`, `filt_decay_ms`,\n`filt_sustain`, `filt_release_ms`, `pitch_env_semis`,\n`pitch_env_decay_ms`, `drive`, `mono`, `glide_ms` (an unknown id\nerrors and lists them with their ranges); on a melodic-sampler\ntrack, `root` (the MIDI note 0–127 the sample plays unpitched\nat) or `sample` (a `\"kit:<name>\"` ref — the same refs `add_pad`\naccepts; an unknown ref errors and lists them). On a kit track\nthis errors — kit params are per pad: use `update_pad` on a\npad. `value`: a number inside the descriptor's `min`–`max` for\nsynth params and `root` (`int` params must be whole numbers;\nout-of-range values error naming min/max — never silently\nclamped), or a `\"kit:<name>\"` string for `sample`.\n`list_param_descriptors` describes every valid param for a\ntrack. Setting the current value is a no-op: `changed:false`,\nno undo step. Returns\n`{\"track_id\":\"<id>\",\"param\":\"<id>\",\"value\":<new value>}`.\nUndoable.\n\nExample: `{\"cmd\":\"set_instrument_param\",\"args\":{\"track\":\"t3f9k1\",\"param\":\"cutoff_hz\",\"value\":1200}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "param": {
+            "description": "Param id — a `list_param_descriptors` name for the track's\ninstrument.",
+            "type": "string"
+          },
+          "track": {
+            "description": "Id of an existing track.",
+            "type": "string"
+          },
+          "value": {
+            "description": "New value: a number inside the param's range (whole for\n`int` params), or a `\"kit:<name>\"` string for a melodic\nsampler's `sample`."
+          }
+        },
+        "required": [
+          "track",
+          "param",
+          "value"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_instrument_param"
+    },
+    {
       "description": "Start playback.\n\nRuntime state only: not saved, not synced to peers, NOT undoable.\nSets `playing` true (see `get_transport`); the playhead keeps its\nposition — use `set_playhead` to move it.\n\nExample: `{\"cmd\":\"play\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,

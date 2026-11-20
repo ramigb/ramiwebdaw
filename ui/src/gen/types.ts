@@ -470,6 +470,47 @@ export type Command =
     }
   | {
       args: {
+        /**
+         * Instrument preset id from `list_instruments_and_presets`:
+         * `"starter_kit"`, `"synth_basic"`, `"808"` or
+         * `"sampler_melodic"`.
+         */
+        preset: string;
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_instrument";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Param id — a `list_param_descriptors` name for the track's
+         * instrument.
+         */
+        param: string;
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        /**
+         * New value: a number inside the param's range (whole for
+         * `int` params), or a `"kit:<name>"` string for a melodic
+         * sampler's `sample`.
+         */
+        value: {
+          [k: string]: unknown;
+        };
+        [k: string]: unknown;
+      };
+      cmd: "set_instrument_param";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
         [k: string]: unknown;
       };
       cmd: "play";
@@ -915,4 +956,4 @@ export type Query =
       [k: string]: unknown;
     };
 
-export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors";
+export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors";

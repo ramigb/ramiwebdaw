@@ -396,3 +396,365 @@ fn update_pad_on_synth_track_errors_listing_kit_tracks() {
         e.message
     );
 }
+
+// -------------------------------------------------------------------
+// M4-2 tests (C-83): set_instrument + set_instrument_param.
+// -------------------------------------------------------------------
+
+fn create_pattern(core: &mut Core, track: &str) -> String {
+    let r = core
+        .dispatch(
+            Command::CreatePattern {
+                track: track.to_string(),
+                name: None,
+                length_ticks: None,
+            },
+            user(),
+        )
+        .expect("create_pattern");
+    r.value["pattern_id"]
+        .as_str()
+        .expect("pattern_id")
+        .to_string()
+}
+
+#[test]
+fn set_instrument_kit_to_808_keeps_name_and_patterns_one_undo_restores() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "starter_kit");
+    let pat = create_pattern(&mut core, &tid);
+    let undo_before = core.undo_count();
+
+    let r = core
+        .dispatch(
+            Command::SetInstrument {
+                track: tid.clone(),
+                preset: "808".to_string(),
+            },
+            user(),
+        )
+        .expect("set_instrument");
+    assert!(r.changed);
+    assert_eq!(r.value["track_id"], json!(tid));
+    assert_eq!(r.value["instrument"]["type"], json!("synth"));
+
+    let p = core.project();
+    let t = p.tracks.iter().find(|t| t.id == tid).expect("track");
+    assert_eq!(t.name, "Drums", "the track keeps its name");
+    assert!(
+        matches!(track_instrument(&p, &tid), Instrument::Synth { .. }),
+        "the instrument swapped to the 808 synth"
+    );
+    let Instrument::Synth { params } = track_instrument(&p, &tid) else {
+        panic!("the instrument swapped to the 808 synth")
+    };
+    assert_eq!(params["wave"], 0.0, "the 808 preset wrote its params");
+    assert!(
+        p.patterns.contains_key(&pat),
+        "the track's patterns survive the swap"
+    );
+    assert_eq!(core.undo_count(), undo_before + 1, "one undo step");
+
+    core.dispatch(Command::Undo {}, user()).unwrap();
+    let p = core.project();
+    let instr = track_instrument(&p, &tid);
+    let Instrument::Sampler {
+        mode: SamplerMode::Kit { pads },
+    } = instr
+    else {
+        panic!("undo must restore the kit, got {instr:?}")
+    };
+    assert_eq!(pads.len(), 12, "undo restores the starter kit's pads");
+    let t = p.tracks.iter().find(|t| t.id == tid).expect("track");
+    assert_eq!(t.name, "Drums");
+}
+
+#[test]
+fn set_instrument_unknown_preset_lists_presets() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "starter_kit");
+    let e = core
+        .dispatch(
+            Command::SetInstrument {
+                track: tid,
+                preset: "tb303".to_string(),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    for preset in ["starter_kit", "synth_basic", "808", "sampler_melodic"] {
+        assert!(
+            e.message.contains(preset),
+            "the error must list preset {preset}: {}",
+            e.message
+        );
+    }
+}
+
+#[test]
+fn set_instrument_unknown_track_lists_track_ids() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "synth_basic");
+    let e = core
+        .dispatch(
+            Command::SetInstrument {
+                track: "nope".to_string(),
+                preset: "808".to_string(),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains(&tid),
+        "the error must list the valid track id {tid}: {}",
+        e.message
+    );
+}
+
+#[test]
+fn set_instrument_param_synth_persists_and_undoes() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "synth_basic");
+    let r = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: tid.clone(),
+                param: "cutoff_hz".to_string(),
+                value: json!(1200),
+            },
+            user(),
+        )
+        .expect("set_instrument_param");
+    assert!(r.changed);
+    assert_eq!(r.value["param"], json!("cutoff_hz"));
+    assert_eq!(r.value["value"], json!(1200.0));
+
+    let p = core.project();
+    let Instrument::Synth { params } = track_instrument(&p, &tid) else {
+        panic!("synth")
+    };
+    assert_eq!(params["cutoff_hz"], 1200.0, "the param persists");
+    assert_eq!(params.len(), SYNTH_PARAMS.len(), "all params filled");
+
+    core.dispatch(Command::Undo {}, user()).unwrap();
+    let p = core.project();
+    let Instrument::Synth { params } = track_instrument(&p, &tid) else {
+        panic!("synth")
+    };
+    assert_eq!(
+        params["cutoff_hz"], 3_000.0,
+        "undo restores the preset's value"
+    );
+}
+
+#[test]
+fn set_instrument_param_out_of_range_names_min_and_max() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "synth_basic");
+    let undo_before = core.undo_count();
+    let e = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: tid.clone(),
+                param: "cutoff_hz".to_string(),
+                value: json!(99_999),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("20"), "names the min: {}", e.message);
+    assert!(e.message.contains("20000"), "names the max: {}", e.message);
+    // Nothing was written — out of range never clamps at the command layer.
+    let p = core.project();
+    let Instrument::Synth { params } = track_instrument(&p, &tid) else {
+        panic!("synth")
+    };
+    assert_eq!(params["cutoff_hz"], 3_000.0);
+    assert_eq!(core.undo_count(), undo_before, "no undo step on error");
+}
+
+#[test]
+fn set_instrument_param_unknown_param_lists_all_ids_with_ranges() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "synth_basic");
+    let e = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: tid,
+                param: "wobble".to_string(),
+                value: json!(1),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    for d in SYNTH_PARAMS {
+        assert!(
+            e.message.contains(d.id),
+            "the error must list param id {}: {}",
+            d.id,
+            e.message
+        );
+    }
+    assert!(
+        e.message.contains("20000"),
+        "the error carries ranges: {}",
+        e.message
+    );
+}
+
+#[test]
+fn set_instrument_param_int_param_rejects_fraction() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "synth_basic");
+    let e = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: tid,
+                param: "wave".to_string(),
+                value: json!(0.5),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("int") || e.message.contains("whole"),
+        "the error must explain wave is an int param: {}",
+        e.message
+    );
+}
+
+#[test]
+fn set_instrument_param_melodic_root_and_sample() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "sampler_melodic");
+
+    let r = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: tid.clone(),
+                param: "root".to_string(),
+                value: json!(48),
+            },
+            user(),
+        )
+        .expect("set root");
+    assert!(r.changed);
+    let p = core.project();
+    let Instrument::Sampler {
+        mode: SamplerMode::Melodic { root, .. },
+    } = track_instrument(&p, &tid)
+    else {
+        panic!("melodic")
+    };
+    assert_eq!(*root, 48, "root persists");
+
+    let r = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: tid.clone(),
+                param: "sample".to_string(),
+                value: json!("kit:snare"),
+            },
+            user(),
+        )
+        .expect("set sample");
+    assert!(r.changed);
+    let p = core.project();
+    let Instrument::Sampler {
+        mode: SamplerMode::Melodic { sample, .. },
+    } = track_instrument(&p, &tid)
+    else {
+        panic!("melodic")
+    };
+    assert_eq!(sample, "kit:snare", "sample persists");
+
+    // A bad sample ref errors listing the kit refs.
+    let e = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: tid.clone(),
+                param: "sample".to_string(),
+                value: json!("kit:nope"),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("kit:kick"),
+        "the error lists valid kit refs: {}",
+        e.message
+    );
+
+    // Unknown param on a melodic sampler lists root + sample.
+    let e = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: tid.clone(),
+                param: "cutoff_hz".to_string(),
+                value: json!(1),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("root"), "{}", e.message);
+    assert!(e.message.contains("sample"), "{}", e.message);
+}
+
+#[test]
+fn set_instrument_param_kit_track_points_at_update_pad() {
+    let mut core = Core::new_empty();
+    let kit = add_track(&mut core, "starter_kit");
+    let synth = add_track(&mut core, "synth_basic");
+    let e = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: kit,
+                param: "cutoff_hz".to_string(),
+                value: json!(1000),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("update_pad"),
+        "kit params are per pad — the error must point at update_pad: {}",
+        e.message
+    );
+    assert!(
+        e.message.contains(&synth),
+        "the error must list synth/melodic track {synth}: {}",
+        e.message
+    );
+}
+
+#[test]
+fn set_instrument_param_same_value_is_changed_false_no_undo() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "synth_basic");
+    // synth_basic already has cutoff_hz 3000.
+    let undo_before = core.undo_count();
+    let r = core
+        .dispatch(
+            Command::SetInstrumentParam {
+                track: tid,
+                param: "cutoff_hz".to_string(),
+                value: json!(3000),
+            },
+            user(),
+        )
+        .expect("same-value set");
+    assert!(!r.changed, "setting the current value is a no-op");
+    assert_eq!(
+        core.undo_count(),
+        undo_before,
+        "a same-value set pushes no undo entry"
+    );
+}

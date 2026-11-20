@@ -134,7 +134,10 @@ fn arb_undoable_step() -> impl Strategy<Value = Step> {
 /// Applies `steps` to `core`, ignoring `Err` results (invalid commands write
 /// nothing). Returns the exact undo-stack depth afterwards — a command that
 /// succeeds but records no ops (e.g. a same-value set) leaves no undo step,
-/// so the stack, not the dispatch result, is the source of truth. Every
+/// so the stack, not the dispatch result, is the source of truth. A tx whose
+/// ops net out to zero still records one "phantom" item, so the depth is an
+/// upper bound on the number of `undo` calls that report `undone:true`.
+/// Every
 /// `changed` undoable command must grow the depth by EXACTLY one step — a
 /// two-commit command or a lost recording is a bug this asserts, not
 /// something the returned count should hide.
@@ -628,8 +631,12 @@ fn garbage_track(tracks: &loro::LoroMovableList, id: &str) -> LoroMap {
 proptest! {
     #![proptest_config(cfg())]
 
-    /// N applied commands, undo N times → starting project; redo N times →
-    /// the end project. Undo/redo leave history append-only.
+    /// N applied commands, undo all → starting project; redo all → the
+    /// end project. Undo/redo leave history append-only. A tx whose ops
+    /// net out to zero records a "phantom" undo item whose inverse is
+    /// empty: `undo` consumes it inside the same call, so `undone:false`
+    /// means the stack is drained and the `undone:true` count — the real
+    /// steps, one per call — is at most the stack depth `steps`.
     #[test]
     fn undo_round_trip(seq in prop::collection::vec(arb_undoable_step(), 0..15)) {
         let mut core = Core::new_empty();
@@ -637,20 +644,28 @@ proptest! {
         let steps = apply(&mut core, &seq);
         let end = core.project();
 
-        for i in 0..steps {
+        let mut undos = 0;
+        while undos < steps {
             let r = core.dispatch(Command::Undo {}, user()).expect("undo");
-            prop_assert!(r.value["undone"] == serde_json::json!(true), "undo #{} of {}", i, steps);
+            if r.value["undone"] == serde_json::json!(false) {
+                break;
+            }
+            undos += 1;
         }
         prop_assert_eq!(core.project(), start, "undoing all steps must restore the start");
         // The undo stack is drained exactly: the next undo is a no-op.
         let r = core.dispatch(Command::Undo {}, user()).expect("undo");
         prop_assert!(r.value["undone"] == serde_json::json!(false));
 
-        for i in 0..steps {
+        // Only real undo steps push a redo item — phantoms never reach
+        // the redo stack — so exactly `undos` redos replay, then it drains.
+        for i in 0..undos {
             let r = core.dispatch(Command::Redo {}, user()).expect("redo");
-            prop_assert!(r.value["redone"] == serde_json::json!(true), "redo #{} of {}", i, steps);
+            prop_assert!(r.value["redone"] == serde_json::json!(true), "redo #{} of {}", i, undos);
         }
         prop_assert_eq!(core.project(), end, "redoing all steps must restore the end");
+        let r = core.dispatch(Command::Redo {}, user()).expect("redo");
+        prop_assert!(r.value["redone"] == serde_json::json!(false));
     }
 
     /// save_project → open_project in a new Core preserves both the

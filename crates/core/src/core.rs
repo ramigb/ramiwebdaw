@@ -37,7 +37,7 @@ use crate::model::{
     PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
     PATTERN_LEN_STEP, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
-use crate::params::{ParamDesc, SYNTH_PARAMS};
+use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::theory;
 
 /// File name of the Loro snapshot inside a project directory.
@@ -687,6 +687,14 @@ impl Core {
                 &origin,
             ),
             Command::RemovePad { track, pad } => self.remove_pad(&track, &pad, &origin),
+            Command::SetInstrument { track, preset } => {
+                self.set_instrument(&track, &preset, &origin)
+            }
+            Command::SetInstrumentParam {
+                track,
+                param,
+                value,
+            } => self.set_instrument_param(&track, &param, &value, &origin),
             Command::Play {} => {
                 self.transport.playing = true;
                 Ok(DispatchOk {
@@ -848,42 +856,59 @@ impl Core {
     fn undo_step(&mut self, origin: &Origin, kind: UndoOrRedo) -> Result<DispatchOk, CoreError> {
         let cmd = kind.name();
         self.require_no_tx(cmd)?;
-        // Undo/redo write new ops (history stays append-only); label the
-        // generated commit so the history scrubber shows who did it.
-        self.doc
-            .raw_doc()
-            .set_next_commit_options(self.doc.commit_options(origin, kind.label()));
-        // Stack sizes before/after tell exactly what the step consumed:
-        // a pop that generates no ops shrinks one stack without growing
-        // the other, and a failed pop restores the item (sizes stay).
-        let before = (self.undo.undo_count(), self.undo.redo_count());
-        let result = match kind {
-            UndoOrRedo::Undo => self.undo.undo(),
-            UndoOrRedo::Redo => self.undo.redo(),
-        };
-        // If nothing was consumed (empty stack) the staged options would
-        // linger into the next unrelated commit; clear them.
-        self.doc
-            .raw_doc()
-            .set_next_commit_options(CommitOptions::new());
-        let after = (self.undo.undo_count(), self.undo.redo_count());
-        let did = result.map_err(|e| CoreError::new("loro", format!("{cmd} failed: {e}")))?;
-        match kind {
-            UndoOrRedo::Undo if after.0 < before.0 => {
-                if let Some(label) = self.undo_labels.pop() {
-                    if after.1 > before.1 {
-                        self.redo_labels.push(label);
+        let mut did = false;
+        // A transaction whose ops end where they began still records an
+        // undo item whose inverse is empty: popping it consumes the item
+        // but generates no ops. Keep popping so such a "phantom" step
+        // never swallows a Ctrl+Z while a real step remains.
+        loop {
+            // Undo/redo write new ops (history stays append-only); label
+            // the generated commit so the history scrubber shows who did it.
+            self.doc
+                .raw_doc()
+                .set_next_commit_options(self.doc.commit_options(origin, kind.label()));
+            // Stack sizes before/after tell exactly what the step
+            // consumed: a pop that generates no ops shrinks one stack
+            // without growing the other, and a failed pop restores the
+            // item (sizes stay).
+            let before = (self.undo.undo_count(), self.undo.redo_count());
+            let result = match kind {
+                UndoOrRedo::Undo => self.undo.undo(),
+                UndoOrRedo::Redo => self.undo.redo(),
+            };
+            // If nothing was consumed (empty stack) the staged options
+            // would linger into the next unrelated commit; clear them.
+            self.doc
+                .raw_doc()
+                .set_next_commit_options(CommitOptions::new());
+            let after = (self.undo.undo_count(), self.undo.redo_count());
+            did |= result.map_err(|e| CoreError::new("loro", format!("{cmd} failed: {e}")))?;
+            let consumed = match kind {
+                UndoOrRedo::Undo if after.0 < before.0 => {
+                    if let Some(label) = self.undo_labels.pop() {
+                        if after.1 > before.1 {
+                            self.redo_labels.push(label);
+                        }
                     }
+                    true
                 }
-            }
-            UndoOrRedo::Redo if after.1 < before.1 => {
-                if let Some(label) = self.redo_labels.pop() {
-                    if after.0 > before.0 {
-                        self.undo_labels.push(label);
+                UndoOrRedo::Redo if after.1 < before.1 => {
+                    if let Some(label) = self.redo_labels.pop() {
+                        if after.0 > before.0 {
+                            self.undo_labels.push(label);
+                        }
                     }
+                    true
                 }
+                _ => false,
+            };
+            let remaining = match kind {
+                UndoOrRedo::Undo => after.0,
+                UndoOrRedo::Redo => after.1,
+            };
+            if did || !consumed || remaining == 0 {
+                break;
             }
-            _ => {}
         }
         Ok(DispatchOk {
             value: json!({ kind.key(): did }),
@@ -1179,40 +1204,7 @@ impl Core {
                 tm.insert("role", role)?;
                 tm.insert("kind", "instrument")?;
                 let im = tm.insert_container("instrument", LoroMap::new())?;
-                match body {
-                    PresetBody::Kit(_) => {
-                        im.insert("type", "sampler")?;
-                        let mode = im.insert_container("mode", LoroMap::new())?;
-                        mode.insert("type", "kit")?;
-                        let pads_list = mode.insert_container("pads", LoroList::new())?;
-                        for (pad_id, key, sample, choke) in &pads {
-                            let pm = pads_list.push_container(LoroMap::new())?;
-                            pm.insert("id", pad_id.clone())?;
-                            pm.insert("key", i64::from(*key))?;
-                            pm.insert("sample", sample.clone())?;
-                            pm.insert("gain_db", 0.0_f64)?;
-                            // The remaining pad fields default at materialize.
-                            pm.insert("choke", i64::from(*choke))?;
-                        }
-                    }
-                    PresetBody::Synth(params) => {
-                        im.insert("type", "synth")?;
-                        // Only the preset's overrides are stored — every
-                        // other param materializes to its SYNTH_PARAMS
-                        // default.
-                        let pm = im.insert_container("params", LoroMap::new())?;
-                        for (id, v) in params {
-                            pm.insert(id, *v)?;
-                        }
-                    }
-                    PresetBody::Melodic { sample, root } => {
-                        im.insert("type", "sampler")?;
-                        let mode = im.insert_container("mode", LoroMap::new())?;
-                        mode.insert("type", "melodic")?;
-                        mode.insert("sample", sample)?;
-                        mode.insert("root", i64::from(root))?;
-                    }
-                }
+                write_instrument_body(&im, body, &pads)?;
                 tm.insert_container("clips", LoroList::new())?;
                 tm.insert("mute", false)?;
                 tm.insert("solo", false)?;
@@ -2074,6 +2066,186 @@ impl Core {
             value: json!({ "removed": true }),
             changed: true,
         })
+    }
+
+    /// `set_instrument`: validates the track and preset id, then swaps
+    /// the track's whole `instrument` map for the preset's body — the
+    /// same writer `add_track` uses — inside ONE commit (one undo
+    /// step). The track's name, role, patterns, slots and clips are
+    /// untouched; kit bodies get fresh pad ids.
+    fn set_instrument(
+        &mut self,
+        track: &str,
+        preset: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let Some(preset_row) = INSTRUMENT_PRESETS.iter().find(|p| p.id == preset) else {
+            return Err(invalid_args(format!(
+                "unknown preset \"{preset}\". Valid presets: {} (see list_instruments_and_presets). Example: {{\"track\":\"{track}\",\"preset\":\"808\"}}",
+                preset_id_list()
+            )));
+        };
+        let name = tr.name.clone();
+        let preset_name = preset_row.name;
+        let body = preset_row.body;
+        // Pad ids are generated outside the commit, like add_track.
+        let pads: Vec<(String, u8, String, u8)> = match body {
+            PresetBody::Kit(def) => def
+                .iter()
+                .map(|(key, sample, choke)| (self.next_id(), *key, format!("kit:{sample}"), *choke))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let tid = track.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Set instrument on \"{name}\" to {preset_name}"),
+            move |root| {
+                let tm = track_map(root, &tid)?;
+                // Replacing the key with a fresh instrument map keeps
+                // the swap atomic; the old container stays in the
+                // oplog so one undo step restores it.
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                write_instrument_body(&im, body, &pads)
+            },
+        )?;
+        let project = self.doc.materialize().project;
+        let instrument = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .map(|t| {
+                let TrackKind::Instrument { instrument } = &t.kind;
+                serde_json::to_value(instrument).unwrap_or(Value::Null)
+            })
+            .unwrap_or(Value::Null);
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "instrument": instrument }),
+            changed: true,
+        })
+    }
+
+    /// `set_instrument_param`: validates `param`/`value` against the
+    /// track's instrument kind — synths take a [`SYNTH_PARAMS`] id and
+    /// a number inside its descriptor range (`int` params must be
+    /// whole; no clamping at this layer), melodic samplers take `root`
+    /// (0–127 int) or `sample` (the same `"kit:<name>"` rules as
+    /// `update_pad`), kits error pointing at `update_pad` — then writes
+    /// inside ONE commit. A same-value set is a no-op with
+    /// `changed:false`, like `set_tempo`.
+    fn set_instrument_param(
+        &mut self,
+        track: &str,
+        param: &str,
+        value: &Value,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument { instrument } = &tr.kind;
+        let name = tr.name.clone();
+        let tid = track.to_string();
+        match instrument {
+            Instrument::Synth { params } => {
+                let Some(d) = synth_param(param) else {
+                    return Err(invalid_args(format!(
+                        "unknown synth param \"{param}\". Valid params (id min–max): {}",
+                        synth_param_list()
+                    )));
+                };
+                let v = synth_param_number(track, d, value)?;
+                if params.get(d.id) == Some(&v) {
+                    return Ok(DispatchOk {
+                        value: json!({ "track_id": track, "param": param, "value": v }),
+                        changed: false,
+                    });
+                }
+                let id = d.id.to_string();
+                self.commit(
+                    origin.clone(),
+                    &format!("Set {param} on \"{name}\" to {v}"),
+                    move |root| synth_params_map(root, &tid)?.insert(&id, v),
+                )?;
+                Ok(DispatchOk {
+                    value: json!({ "track_id": track, "param": param, "value": v }),
+                    changed: true,
+                })
+            }
+            Instrument::Sampler {
+                mode: SamplerMode::Melodic { sample, root },
+            } => match param {
+                "root" => {
+                    let v = value.as_f64().ok_or_else(|| {
+                        invalid_args(format!(
+                            "param \"root\" expects a MIDI note 0–127 (got {value}). Example: {{\"track\":\"{track}\",\"param\":\"root\",\"value\":60}}"
+                        ))
+                    })?;
+                    if !v.is_finite() || v.fract() != 0.0 || !(0.0..=127.0).contains(&v) {
+                        return Err(invalid_args(format!(
+                            "root must be a whole MIDI note number between 0 and 127 (got {v}). Example: {{\"track\":\"{track}\",\"param\":\"root\",\"value\":60}}"
+                        )));
+                    }
+                    if v as u8 == *root {
+                        return Ok(DispatchOk {
+                            value: json!({ "track_id": track, "param": "root", "value": v }),
+                            changed: false,
+                        });
+                    }
+                    self.commit(
+                        origin.clone(),
+                        &format!("Set root on \"{name}\" to {v}"),
+                        move |root_map| melodic_mode_map(root_map, &tid)?.insert("root", v as i64),
+                    )?;
+                    Ok(DispatchOk {
+                        value: json!({ "track_id": track, "param": "root", "value": v }),
+                        changed: true,
+                    })
+                }
+                "sample" => {
+                    let Some(s) = value.as_str() else {
+                        return Err(invalid_args(format!(
+                            "param \"sample\" expects a \"kit:<name>\" string (got {value}). Example: {{\"track\":\"{track}\",\"param\":\"sample\",\"value\":\"kit:snare\"}}"
+                        )));
+                    };
+                    check_pad_sample(s)?;
+                    if s == sample {
+                        return Ok(DispatchOk {
+                            value: json!({ "track_id": track, "param": "sample", "value": s }),
+                            changed: false,
+                        });
+                    }
+                    let s = s.to_string();
+                    let s2 = s.clone();
+                    self.commit(
+                        origin.clone(),
+                        &format!("Set sample on \"{name}\" to {s}"),
+                        move |root_map| {
+                            melodic_mode_map(root_map, &tid)?.insert("sample", s2)
+                        },
+                    )?;
+                    Ok(DispatchOk {
+                        value: json!({ "track_id": track, "param": "sample", "value": s }),
+                        changed: true,
+                    })
+                }
+                _ => Err(invalid_args(format!(
+                    "unknown param \"{param}\" on a melodic sampler. Valid params: \"root\" (MIDI note 0–127 the sample plays unpitched at), \"sample\" (a \"kit:<name>\" ref). See list_param_descriptors"
+                ))),
+            },
+            Instrument::Sampler {
+                mode: SamplerMode::Kit { .. },
+            } => Err(kit_track_param_err(&project, tr)),
+        }
     }
 
     /// `set_loop`: `{start,end}` writes `loop_region`, `{clear:true}`
@@ -3699,11 +3871,11 @@ fn pad_label(sample: &str) -> &str {
     sample.strip_prefix("kit:").unwrap_or(sample)
 }
 
-/// The kit's `pads` [`LoroList`] inside a commit: navigates to the
-/// track's `instrument.mode.pads`, repairing a missing or wrong-typed
-/// `pads` key with a fresh list. Commands already validated that the
-/// track is a kit sampler; a structurally broken instrument errors.
-fn pads_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
+/// The map of the track with `track_id` inside a commit — the shared
+/// navigation `pads_container`, `synth_params_map`,
+/// `melodic_mode_map` and `set_instrument` build on. A missing track
+/// errors (`ArgErr`): commands already validated the id.
+fn track_map(root: &LoroMap, track_id: &str) -> LoroResult<LoroMap> {
     let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
     for i in 0..tracks.len() {
         let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(i) else {
@@ -3714,27 +3886,196 @@ fn pads_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
             Some(ValueOrContainer::Value(LoroValue::String(id)))
                 if id.as_str() == track_id
         );
-        if !is_track {
-            continue;
+        if is_track {
+            return Ok(tm);
         }
-        let Some(ValueOrContainer::Container(Container::Map(im))) = tm.get("instrument") else {
-            return Err(LoroError::ArgErr(
-                format!("track \"{track_id}\" has no instrument map").into(),
-            ));
-        };
-        let Some(ValueOrContainer::Container(Container::Map(mode))) = im.get("mode") else {
-            return Err(LoroError::ArgErr(
-                format!("track \"{track_id}\" instrument has no mode map").into(),
-            ));
-        };
-        return match mode.get("pads") {
-            Some(ValueOrContainer::Container(Container::List(l))) => Ok(l),
-            _ => mode.insert_container("pads", LoroList::new()),
-        };
     }
     Err(LoroError::ArgErr(
         format!("track \"{track_id}\" is missing").into(),
     ))
+}
+
+/// The track's `instrument` [`LoroMap`] inside a commit; a missing or
+/// non-map instrument errors.
+fn instrument_map(root: &LoroMap, track_id: &str) -> LoroResult<LoroMap> {
+    let tm = track_map(root, track_id)?;
+    match tm.get("instrument") {
+        Some(ValueOrContainer::Container(Container::Map(im))) => Ok(im),
+        _ => Err(LoroError::ArgErr(
+            format!("track \"{track_id}\" has no instrument map").into(),
+        )),
+    }
+}
+
+/// The synth's `params` [`LoroMap`] inside a commit, creating it when
+/// absent or wrong-typed (a synth written by `add_track`/
+/// `set_instrument` always has it; only a broken doc needs the repair).
+fn synth_params_map(root: &LoroMap, track_id: &str) -> LoroResult<LoroMap> {
+    let im = instrument_map(root, track_id)?;
+    match im.get("params") {
+        Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
+        _ => im.insert_container("params", LoroMap::new()),
+    }
+}
+
+/// The sampler's `mode` [`LoroMap`] inside a commit — where
+/// `set_instrument_param` writes `root`/`sample` on a melodic sampler.
+/// `add_track`/`set_instrument` always wrote a mode map; a missing one
+/// is a broken doc and errors.
+fn melodic_mode_map(root: &LoroMap, track_id: &str) -> LoroResult<LoroMap> {
+    let im = instrument_map(root, track_id)?;
+    match im.get("mode") {
+        Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
+        _ => Err(LoroError::ArgErr(
+            format!("track \"{track_id}\" instrument has no mode map").into(),
+        )),
+    }
+}
+
+/// The kit's `pads` [`LoroList`] inside a commit: navigates to the
+/// track's `instrument.mode.pads`, repairing a missing or wrong-typed
+/// `pads` key with a fresh list. Commands already validated that the
+/// track is a kit sampler; a structurally broken instrument errors.
+fn pads_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
+    let im = instrument_map(root, track_id)?;
+    let Some(ValueOrContainer::Container(Container::Map(mode))) = im.get("mode") else {
+        return Err(LoroError::ArgErr(
+            format!("track \"{track_id}\" instrument has no mode map").into(),
+        ));
+    };
+    match mode.get("pads") {
+        Some(ValueOrContainer::Container(Container::List(l))) => Ok(l),
+        _ => mode.insert_container("pads", LoroList::new()),
+    }
+}
+
+/// Writes a [`PresetBody`] into a fresh `instrument` map — the `type`
+/// field plus the `mode`/`params` containers. Shared by
+/// `add_track_with_instrument` (a new track's map) and `set_instrument`
+/// (replacing the instrument on an existing track). `pads` are the
+/// pre-generated `(pad id, key, sample ref, choke)` rows kit bodies
+/// need (empty for other bodies).
+fn write_instrument_body(
+    im: &LoroMap,
+    body: PresetBody<'_>,
+    pads: &[(String, u8, String, u8)],
+) -> LoroResult<()> {
+    match body {
+        PresetBody::Kit(_) => {
+            im.insert("type", "sampler")?;
+            let mode = im.insert_container("mode", LoroMap::new())?;
+            mode.insert("type", "kit")?;
+            let pads_list = mode.insert_container("pads", LoroList::new())?;
+            for (pad_id, key, sample, choke) in pads {
+                let pm = pads_list.push_container(LoroMap::new())?;
+                pm.insert("id", pad_id.clone())?;
+                pm.insert("key", i64::from(*key))?;
+                pm.insert("sample", sample.clone())?;
+                pm.insert("gain_db", 0.0_f64)?;
+                // The remaining pad fields default at materialize.
+                pm.insert("choke", i64::from(*choke))?;
+            }
+        }
+        PresetBody::Synth(params) => {
+            im.insert("type", "synth")?;
+            // Only the preset's overrides are stored — every other
+            // param materializes to its SYNTH_PARAMS default.
+            let pm = im.insert_container("params", LoroMap::new())?;
+            for (id, v) in params {
+                pm.insert(id, *v)?;
+            }
+        }
+        PresetBody::Melodic { sample, root } => {
+            im.insert("type", "sampler")?;
+            let mode = im.insert_container("mode", LoroMap::new())?;
+            mode.insert("type", "melodic")?;
+            mode.insert("sample", sample)?;
+            mode.insert("root", i64::from(root))?;
+        }
+    }
+    Ok(())
+}
+
+/// Every synth param id with its range, joined for
+/// `set_instrument_param` error messages:
+/// `wave 0–2 (int), gain_db -60–12, …`.
+fn synth_param_list() -> String {
+    SYNTH_PARAMS
+        .iter()
+        .map(|d| {
+            let kind = if d.kind == ParamKind::Int {
+                " (int)"
+            } else {
+                ""
+            };
+            format!("{} {}–{}{}", d.id, d.min, d.max, kind)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `value` as a number for synth param `d`: non-numbers, non-finite
+/// and out-of-range values error naming the descriptor's range, and
+/// `int` params must be whole numbers — commands never clamp (clamping
+/// is materialize's job for untrusted remote data only).
+fn synth_param_number(track: &str, d: &ParamDesc, value: &Value) -> Result<f64, CoreError> {
+    let v = value.as_f64().ok_or_else(|| {
+        invalid_args(format!(
+            "param \"{}\" ({}) expects a number {}–{} (got {value}). Example: {{\"track\":\"{track}\",\"param\":\"{}\",\"value\":{}}}",
+            d.id, d.name, d.min, d.max, d.id, d.default
+        ))
+    })?;
+    if !v.is_finite() || !(d.min..=d.max).contains(&v) {
+        return Err(invalid_args(format!(
+            "{} must be between {} and {} (got {v}). Example: {{\"track\":\"{track}\",\"param\":\"{}\",\"value\":{}}}",
+            d.id, d.min, d.max, d.id, d.default
+        )));
+    }
+    if d.kind == ParamKind::Int && v.fract() != 0.0 {
+        return Err(invalid_args(format!(
+            "{} is an int param {}–{} and must be a whole number (got {v})",
+            d.id, d.min, d.max
+        )));
+    }
+    Ok(v)
+}
+
+/// `invalid_args` for `set_instrument_param` on a kit track: kit params
+/// are per pad (`update_pad`) — this command only works on
+/// synth/melodic-sampler tracks, so the error lists those.
+fn kit_track_param_err(project: &Project, tr: &Track) -> CoreError {
+    let workable = project
+        .tracks
+        .iter()
+        .filter(|t| {
+            matches!(
+                &t.kind,
+                TrackKind::Instrument {
+                    instrument: Instrument::Synth { .. }
+                        | Instrument::Sampler {
+                            mode: SamplerMode::Melodic { .. },
+                        },
+                }
+            )
+        })
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let how = format!(
+        "kit params are per pad, changed with update_pad: {{\"track\":\"{}\",\"pad\":\"<pad_id>\",\"<field>\":<value>}} (list_param_descriptors with \"pad\" describes them)",
+        tr.id
+    );
+    invalid_args(if workable.is_empty() {
+        format!(
+            "track \"{}\" (\"{}\") is a kit sampler — {how}. The project has no synth or melodic-sampler tracks; add one with add_track: {{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}",
+            tr.id, tr.name
+        )
+    } else {
+        format!(
+            "track \"{}\" (\"{}\") is a kit sampler — {how}. Synth/melodic tracks: {workable}",
+            tr.id, tr.name
+        )
+    })
 }
 
 /// Index of the pad map with `pad_id` inside a kit's `pads` list.
