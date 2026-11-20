@@ -679,6 +679,70 @@ pub enum Command {
         clip: String,
     },
 
+    /// Add a named section to the ruler (Intro, Verse, Hook…).
+    ///
+    /// `name`: display name, 1–100 characters after trimming
+    /// whitespace. `start`/`end`: the section's range on the timeline
+    /// in ticks, 0 ≤ start < end (PPQ 960, 4/4: 1 bar = 3840, one 16th
+    /// step = 240). Sections may overlap — they are labels on the
+    /// ruler, not regions that own clips. To loop a section pass its
+    /// `start`/`end` to `set_loop`. Returns `{"section_id":"<id>"}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"add_section","args":{"name":"Verse","start":7680,"end":23040}}`
+    AddSection {
+        /// Display name, 1–100 characters after trimming.
+        name: String,
+        /// First tick of the section (inclusive), ≥ 0.
+        start: u64,
+        /// Tick after the last section tick (exclusive), > `start`.
+        end: u64,
+    },
+
+    /// Change a section's name and/or range.
+    ///
+    /// `section`: id of an existing section (`get_context` →
+    /// `project.sections[].id`; an unknown id errors and lists the
+    /// valid ids with their names). Pass at least one of `name`,
+    /// `start`, `end` — a call with none errors and lists the field
+    /// names. `name`: 1–100 characters after trimming. `start`/`end`:
+    /// ticks (PPQ 960, 4/4: 1 bar = 3840); the rule applies to the
+    /// result — the effective end must stay > the effective start, so
+    /// moving only `start` past the current end errors and reports the
+    /// valid range. Fields not passed keep their current value. A call
+    /// that changes nothing is a no-op: `changed:false`, no undo step.
+    /// Returns `{"section_id":"<id>"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"update_section","args":{"section":"s3f9k1","name":"Hook","end":30720}}`
+    UpdateSection {
+        /// Id of an existing section.
+        section: String,
+        /// New display name, 1–100 characters after trimming.
+        #[serde(default)]
+        name: Option<String>,
+        /// New first tick (inclusive), ≥ 0; must stay < the effective
+        /// `end`.
+        #[serde(default)]
+        start: Option<u64>,
+        /// New end tick (exclusive); must stay > the effective `start`.
+        #[serde(default)]
+        end: Option<u64>,
+    },
+
+    /// Remove a section from the ruler.
+    ///
+    /// `section`: id of an existing section (`get_context` →
+    /// `project.sections[].id`; an unknown id errors and lists the
+    /// valid ids with their names). Only the section goes — clips, the
+    /// loop region and every track are untouched. Returns
+    /// `{"removed":true}`. Undoable.
+    ///
+    /// Example: `{"cmd":"remove_section","args":{"section":"s3f9k1"}}`
+    RemoveSection {
+        /// Id of the section to remove.
+        section: String,
+    },
+
     /// Add a pad to a kit-sampler track.
     ///
     /// `track`: id of a track whose instrument is a kit sampler (a
@@ -923,8 +987,10 @@ pub enum Command {
     /// Set or clear the loop region.
     ///
     /// Pass `{start, end}` in ticks with 0 ≤ start < end (PPQ 960, 4/4:
-    /// 1 bar = 3840), or `{clear:true}` to remove the loop. Saved in the
-    /// project doc (`project.loop_region`) and synced, but NOT undoable —
+    /// 1 bar = 3840), or `{clear:true}` to remove the loop. To loop a
+    /// section pass its `start`/`end` from `get_context` →
+    /// `project.sections`. Saved in the project doc
+    /// (`project.loop_region`) and synced, but NOT undoable —
     /// `undo` skips it.
     ///
     /// Example: `{"cmd":"set_loop","args":{"start":0,"end":7680}}`
@@ -1192,6 +1258,9 @@ impl Command {
             Command::DeleteClips { .. } => "delete_clips",
             Command::SetClipMuted { .. } => "set_clip_muted",
             Command::MakeSlotUnique { .. } => "make_slot_unique",
+            Command::AddSection { .. } => "add_section",
+            Command::UpdateSection { .. } => "update_section",
+            Command::RemoveSection { .. } => "remove_section",
             Command::AddPad { .. } => "add_pad",
             Command::UpdatePad { .. } => "update_pad",
             Command::RemovePad { .. } => "remove_pad",
@@ -1249,6 +1318,9 @@ impl Command {
                 | Command::DeleteClips { .. }
                 | Command::SetClipMuted { .. }
                 | Command::MakeSlotUnique { .. }
+                | Command::AddSection { .. }
+                | Command::UpdateSection { .. }
+                | Command::RemoveSection { .. }
                 | Command::AddPad { .. }
                 | Command::UpdatePad { .. }
                 | Command::RemovePad { .. }
@@ -1323,7 +1395,7 @@ pub enum Query {
     /// agent turn (size-capped by default — safe to call often).
     ///
     /// Returns `{project:{name,tempo_bpm,key:{root,scale},schema_version,
-    /// tracks,patterns,slots,loop_region,metronome},
+    /// sections,tracks,patterns,slots,loop_region,metronome},
     /// view:{view,target,range,selection}, can_undo, can_redo,
     /// project_path, open_tx_label, warnings}`. Chat is never included —
     /// read it with `get_chat`.
@@ -1816,6 +1888,29 @@ mod tests {
                 },
                 "make_slot_unique",
             ),
+            (
+                Command::AddSection {
+                    name: String::new(),
+                    start: 0,
+                    end: 0,
+                },
+                "add_section",
+            ),
+            (
+                Command::UpdateSection {
+                    section: String::new(),
+                    name: None,
+                    start: None,
+                    end: None,
+                },
+                "update_section",
+            ),
+            (
+                Command::RemoveSection {
+                    section: String::new(),
+                },
+                "remove_section",
+            ),
             (Command::Play {}, "play"),
             (Command::Stop {}, "stop"),
             (Command::SetPlayhead { ticks: 0 }, "set_playhead"),
@@ -1982,6 +2077,20 @@ mod tests {
             },
             Command::MakeSlotUnique {
                 clip: String::new(),
+            },
+            Command::AddSection {
+                name: String::new(),
+                start: 0,
+                end: 0,
+            },
+            Command::UpdateSection {
+                section: String::new(),
+                name: None,
+                start: None,
+                end: None,
+            },
+            Command::RemoveSection {
+                section: String::new(),
             },
         ] {
             assert!(cmd.undoable(), "{}", cmd.name());

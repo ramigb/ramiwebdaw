@@ -16,6 +16,9 @@
 //! - `"tracks"`: `LoroMovableList` of track maps (arrange order). Created
 //!   via `ensure_mergeable_movable_list` so concurrent first creation on
 //!   two peers merges instead of one side's map winning.
+//! - `"sections"`: `LoroMap` section-id → section map (mergeable root
+//!   child): named ranges on the ruler. Materialize returns them sorted
+//!   by `start`.
 //! - `"patterns"`: `LoroMap` pattern-id → pattern map (mergeable root child).
 //! - `"slots"`: `LoroMap` slot-id → slot map (mergeable root child).
 //! - `"loop_region"`: plain value map `{start: i64, end: i64}` in ticks,
@@ -70,6 +73,11 @@
 //! `"track"` string (track id), `"variants"` `LoroList` of pattern-id
 //! strings, `"active"` `i64`, `"keeper"` `i64` or `null`.
 //!
+//! Section map: `"id"` string (informational — the map key is
+//! canonical), `"name"` string (non-empty, at most
+//! [`NAME_MAX_CHARS`]), `"start"` `i64` ticks ≥ 0, `"end"` `i64` ticks
+//! > `start`.
+//!
 //! Later milestones extend the same doc the same way: entity collections
 //! are nested maps keyed by ID (e.g. `"audio"`), ordered things are
 //! `LoroMovableList` (e.g. FX chains), and notes/points are plain lists
@@ -108,7 +116,7 @@ use serde::Deserialize;
 use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
     ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode,
-    Pattern, PatternOrigin, Project, SamplerMode, Slot, Track, TrackKind, TrackRole,
+    Pattern, PatternOrigin, Project, SamplerMode, Section, Slot, Track, TrackKind, TrackRole,
     CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE,
     DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS,
     PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
@@ -127,6 +135,8 @@ pub(crate) const K_TRACKS: &str = "tracks";
 pub(crate) const K_PATTERNS: &str = "patterns";
 /// Root key of the `LoroMap` slot-id → slot.
 pub(crate) const K_SLOTS: &str = "slots";
+/// Root key of the `LoroMap` section-id → section (named ruler ranges).
+pub(crate) const K_SECTIONS: &str = "sections";
 /// Root key of the loop-region value map.
 pub(crate) const K_LOOP_REGION: &str = "loop_region";
 /// Root key of the metronome value map.
@@ -540,6 +550,7 @@ impl ProjectDoc {
         project.loop_region = read_loop_region(&root, &mut warnings);
         project.metronome = read_metronome(&root, &mut warnings);
         project.chat = read_chat(&root, &mut warnings);
+        project.sections = read_sections(&root, &mut warnings);
 
         // Tracks first (their clips are cross-checked once slots exist),
         // then patterns, then slots whose cross-references are validated
@@ -2035,6 +2046,80 @@ fn read_note(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Op
         vel,
         detune,
     })
+}
+
+/// `sections` root key (a `LoroMap` section-id → section map) →
+/// `Vec<Section>` sorted by `start`. A section with an empty/over-long
+/// name is dropped/repaired (names clamp to [`NAME_MAX_CHARS`]); one
+/// without `0 <= start < end` is dropped — each with a warning. The
+/// map itself is unordered, so sorting happens here, once, at the
+/// trust boundary.
+fn read_sections(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<Section> {
+    let sm = match root.get(K_SECTIONS) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return Vec::new(),
+        Some(ValueOrContainer::Container(Container::Map(sm))) => sm,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_SECTIONS} is {}, expected a map; using []",
+                describe(&other)
+            ));
+            return Vec::new();
+        }
+    };
+    let mut sections = Vec::new();
+    sm.for_each(|key, el| {
+        if let Some(s) = read_section(key, &el, warnings) {
+            sections.push(s);
+        }
+    });
+    // Ties: earlier end first, then id, so the order is total and
+    // deterministic across peers.
+    sections.sort_by(|a, b| (a.start, a.end, &a.id).cmp(&(b.start, b.end, &b.id)));
+    sections
+}
+
+fn read_section(key: &str, el: &ValueOrContainer, warnings: &mut Vec<String>) -> Option<Section> {
+    let ctx = format!("section \"{key}\"");
+    let m = element_map(el, &ctx, warnings)?;
+    let name = match req_str(m, "name", &ctx, warnings) {
+        Some(s) if s.trim().is_empty() => {
+            warnings.push(format!("{ctx}.name is empty; dropped"));
+            return None;
+        }
+        Some(s) if s.chars().count() > NAME_MAX_CHARS => {
+            warnings.push(format!(
+                "{ctx}.name is {} characters, above {NAME_MAX_CHARS}; truncated",
+                s.chars().count()
+            ));
+            s.chars().take(NAME_MAX_CHARS).collect()
+        }
+        Some(s) => s,
+        None => return None,
+    };
+    // `opt_i64` already warned on a wrong-typed field; a missing one
+    // falls into the range check below and is dropped there.
+    let start = opt_i64(m, "start", &ctx, warnings);
+    let end = opt_i64(m, "end", &ctx, warnings);
+    match (start, end) {
+        (Some(s), Some(e)) if s >= 0 && e > s => Some(Section {
+            id: key.to_string(),
+            name,
+            start: s as u64,
+            end: e as u64,
+        }),
+        (Some(s), Some(e)) => {
+            warnings.push(format!(
+                "{ctx} needs 0 <= start < end (got start {s}, end {e}); dropped"
+            ));
+            None
+        }
+        _ => {
+            warnings.push(format!(
+                "{ctx} needs \"start\" and \"end\" integers with 0 <= start < end; dropped"
+            ));
+            None
+        }
+    }
 }
 
 /// `slots` root key (a `LoroMap` slot-id → slot map). Cross-references are

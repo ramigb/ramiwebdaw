@@ -82,8 +82,9 @@ pub const CHAT_CHIP_MAX_CHARS: usize = 160;
 /// (C4), the conventional sample-root mapping.
 pub const MELODIC_ROOT_DEFAULT: u8 = 60;
 
-/// A materialized RamiWebDAW project (M1–M3 subset of §3.1: header
-/// fields, tracks, patterns, slots, loop region, metronome, chat).
+/// A materialized RamiWebDAW project (M1–M5 subset of §3.1: header
+/// fields, sections, tracks, patterns, slots, loop region, metronome,
+/// chat).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     /// Document schema version; see [`SCHEMA_VERSION`].
@@ -95,6 +96,10 @@ pub struct Project {
     /// The project's musical key (set by `set_key`, read by
     /// `scale_notes`/`chord_notes`).
     pub key: KeySignature,
+    /// Named ranges on the ruler (Intro, Verse, Hook…), sorted by
+    /// `start`. Sections may overlap — they are labels, not regions
+    /// that own clips.
+    pub sections: Vec<Section>,
     /// Tracks in arrange order (the doc's `MovableList` order).
     pub tracks: Vec<Track>,
     /// Patterns keyed by pattern id.
@@ -119,6 +124,7 @@ impl Default for Project {
             name: DEFAULT_NAME.to_string(),
             tempo_bpm: DEFAULT_TEMPO,
             key: KeySignature::default(),
+            sections: Vec::new(),
             tracks: Vec::new(),
             patterns: BTreeMap::new(),
             slots: BTreeMap::new(),
@@ -190,6 +196,22 @@ impl Default for KeySignature {
             scale: DEFAULT_KEY_SCALE.to_string(),
         }
     }
+}
+
+/// A named range on the ruler (Intro, Verse, Hook, Bridge, Outro, or a
+/// custom name). `end` is always strictly greater than `start`;
+/// sections may overlap — they are labels for orientation and
+/// loop-selection, not regions that own clips.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Section {
+    /// Unique section id (short random string, stable across peers).
+    pub id: String,
+    /// Display name, always non-empty and at most [`NAME_MAX_CHARS`].
+    pub name: String,
+    /// First tick of the section (inclusive).
+    pub start: u64,
+    /// Tick after the last section tick (exclusive), always > `start`.
+    pub end: u64,
 }
 
 /// A loop region in ticks; `end` is always strictly greater than `start`.

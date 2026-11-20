@@ -1292,6 +1292,126 @@
         "type": "object"
       },
       {
+        "description": "Add a named section to the ruler (Intro, Verse, Hook…).\n\n`name`: display name, 1–100 characters after trimming\nwhitespace. `start`/`end`: the section's range on the timeline\nin ticks, 0 ≤ start < end (PPQ 960, 4/4: 1 bar = 3840, one 16th\nstep = 240). Sections may overlap — they are labels on the\nruler, not regions that own clips. To loop a section pass its\n`start`/`end` to `set_loop`. Returns `{\"section_id\":\"<id>\"}`.\nUndoable.\n\nExample: `{\"cmd\":\"add_section\",\"args\":{\"name\":\"Verse\",\"start\":7680,\"end\":23040}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "end": {
+                "description": "Tick after the last section tick (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Display name, 1–100 characters after trimming.",
+                "type": "string"
+              },
+              "start": {
+                "description": "First tick of the section (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "start",
+              "end"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "add_section",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Change a section's name and/or range.\n\n`section`: id of an existing section (`get_context` →\n`project.sections[].id`; an unknown id errors and lists the\nvalid ids with their names). Pass at least one of `name`,\n`start`, `end` — a call with none errors and lists the field\nnames. `name`: 1–100 characters after trimming. `start`/`end`:\nticks (PPQ 960, 4/4: 1 bar = 3840); the rule applies to the\nresult — the effective end must stay > the effective start, so\nmoving only `start` past the current end errors and reports the\nvalid range. Fields not passed keep their current value. A call\nthat changes nothing is a no-op: `changed:false`, no undo step.\nReturns `{\"section_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"update_section\",\"args\":{\"section\":\"s3f9k1\",\"name\":\"Hook\",\"end\":30720}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "end": {
+                "default": null,
+                "description": "New end tick (exclusive); must stay > the effective `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "default": null,
+                "description": "New display name, 1–100 characters after trimming.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "description": "Id of an existing section.",
+                "type": "string"
+              },
+              "start": {
+                "default": null,
+                "description": "New first tick (inclusive), ≥ 0; must stay < the effective\n`end`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "section"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "update_section",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Remove a section from the ruler.\n\n`section`: id of an existing section (`get_context` →\n`project.sections[].id`; an unknown id errors and lists the\nvalid ids with their names). Only the section goes — clips, the\nloop region and every track are untouched. Returns\n`{\"removed\":true}`. Undoable.\n\nExample: `{\"cmd\":\"remove_section\",\"args\":{\"section\":\"s3f9k1\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "section": {
+                "description": "Id of the section to remove.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "section"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "remove_section",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Add a pad to a kit-sampler track.\n\n`track`: id of a track whose instrument is a kit sampler (a\n`project.tracks[].id` from `get_context`; an unknown id errors and\nlists the kit track ids). `key`: MIDI note 0–127 that triggers the\npad; it must be free on that kit — if it is taken the error lists\nthe used keys (change that pad with `update_pad` instead).\n`sample`: what the pad plays. Accepted values are `\"kit:<name>\"`\nwhere `<name>` is a starter-kit sample — valid refs:\n`\"kit:kick\"`, `\"kit:kick_808\"`, `\"kit:snare\"`, `\"kit:clap\"`,\n`\"kit:rim\"`, `\"kit:hat_closed\"`, `\"kit:hat_open\"`, `\"kit:shaker\"`,\n`\"kit:tom\"`, `\"kit:perc_1\"`, `\"kit:perc_2\"`, `\"kit:crash\"` (an\nunknown ref errors and lists them). Imported-audio refs arrive\nwith `import_audio`; folder paths are never stored in the doc —\npeers must never receive local paths.\n\nOptional fields default like a fresh pad: `gain_db` −60–12 dB\n(0), `pan` −1–1 (0 = center), `pitch` −24–24 semitones (0),\n`start`/`end` 0–1 fractions of the sample with `start < end`\n(0, 1 = the whole sample), `attack_ms`/`decay_ms` 0–5000 (0),\n`sustain` 0–1 (1), `release_ms` 0–10000 (5), `choke` group 0–16\n(0 = none; pads in the same group cut each other), `mode`\n`\"one_shot\"` (play to the end) or `\"gated\"` (stop at note-off;\ndefault `\"one_shot\"`). Returns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_pad\",\"args\":{\"track\":\"t3f9k1\",\"key\":50,\"sample\":\"kit:rim\",\"choke\":2}}`",
         "properties": {
           "args": {
@@ -1744,7 +1864,7 @@
         "type": "object"
       },
       {
-        "description": "Set or clear the loop region.\n\nPass `{start, end}` in ticks with 0 ≤ start < end (PPQ 960, 4/4:\n1 bar = 3840), or `{clear:true}` to remove the loop. Saved in the\nproject doc (`project.loop_region`) and synced, but NOT undoable —\n`undo` skips it.\n\nExample: `{\"cmd\":\"set_loop\",\"args\":{\"start\":0,\"end\":7680}}`",
+        "description": "Set or clear the loop region.\n\nPass `{start, end}` in ticks with 0 ≤ start < end (PPQ 960, 4/4:\n1 bar = 3840), or `{clear:true}` to remove the loop. To loop a\nsection pass its `start`/`end` from `get_context` →\n`project.sections`. Saved in the project doc\n(`project.loop_region`) and synced, but NOT undoable —\n`undo` skips it.\n\nExample: `{\"cmd\":\"set_loop\",\"args\":{\"start\":0,\"end\":7680}}`",
         "properties": {
           "args": {
             "properties": {
@@ -2105,7 +2225,7 @@
     "description": "A read of project state, run via [`Core::query`](crate::Core::query).\n\nQueries never mutate the document and are never undoable.\nWire format: `{\"query\":\"<snake_case name>\",\"args\":{...}}`.",
     "oneOf": [
       {
-        "description": "Compact snapshot of the current state, auto-included in every\nagent turn (size-capped by default — safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\ntracks,patterns,slots,loop_region,metronome},\nview:{view,target,range,selection}, can_undo, can_redo,\nproject_path, open_tx_label, warnings}`. Chat is never included —\nread it with `get_chat`.\n\n`full`: default false caps the serialized result at ~8000\ncharacters for per-turn injection. When it would exceed that,\neach pattern's `notes` array becomes `note_count` and\n`truncated`/`hint` flag it (read one back with `get_pattern`);\nwhen still over, tracks and slots shrink to ids + names.\n`full: true` returns everything except chat — the UI mirror\npasses it.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
+        "description": "Compact snapshot of the current state, auto-included in every\nagent turn (size-capped by default — safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\nsections,tracks,patterns,slots,loop_region,metronome},\nview:{view,target,range,selection}, can_undo, can_redo,\nproject_path, open_tx_label, warnings}`. Chat is never included —\nread it with `get_chat`.\n\n`full`: default false caps the serialized result at ~8000\ncharacters for per-turn injection. When it would exceed that,\neach pattern's `notes` array becomes `note_count` and\n`truncated`/`hint` flag it (read one back with `get_pattern`);\nwhen still over, tracks and slots shrink to ids + names.\n`full: true` returns everything except chat — the UI mirror\npasses it.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
         "properties": {
           "args": {
             "properties": {

@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use crate::command::{Command, NewNote, NoteUpdate, Query, TickRange};
 use crate::doc::{
     insert_forcing_op, key_value, DocError, Materialized, Origin, ProjectDoc, CHAT_ORIGIN_PREFIX,
-    K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SLOTS, K_TRACKS,
+    K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SECTIONS, K_SLOTS, K_TRACKS,
     TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::model::{
@@ -632,6 +632,16 @@ impl Core {
             Command::DeleteClips { clips } => self.delete_clips(&clips, &origin),
             Command::SetClipMuted { clips, muted } => self.set_clip_muted(&clips, muted, &origin),
             Command::MakeSlotUnique { clip } => self.make_slot_unique(&clip, &origin),
+            Command::AddSection { name, start, end } => {
+                self.add_section(&name, start, end, &origin)
+            }
+            Command::UpdateSection {
+                section,
+                name,
+                start,
+                end,
+            } => self.update_section(&section, name.as_deref(), start, end, &origin),
+            Command::RemoveSection { section } => self.remove_section(&section, &origin),
             Command::AddPad {
                 track,
                 key,
@@ -2619,6 +2629,121 @@ impl Core {
         )?;
         Ok(DispatchOk {
             value: json!({ "slot_id": new_slot_id, "pattern_ids": new_pids }),
+            changed: true,
+        })
+    }
+
+    /// `add_section`: validates the name and the `start < end` range
+    /// (sections may overlap — they are ruler labels, not clip-owning
+    /// regions), then writes the section map inside `K_SECTIONS` in ONE
+    /// commit (one undo step).
+    fn add_section(
+        &mut self,
+        name: &str,
+        start: u64,
+        end: u64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let name = check_name(name, "name")?;
+        check_section_range(start, end)?;
+        let section_id = self.next_id();
+        let sid = section_id.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Add section \"{name}\""),
+            move |root| {
+                let sections = root.ensure_mergeable_map(K_SECTIONS)?;
+                let sm = sections.insert_container(&sid, LoroMap::new())?;
+                sm.insert("id", sid.clone())?;
+                sm.insert("name", name)?;
+                sm.insert("start", start as i64)?;
+                sm.insert("end", end as i64)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "section_id": section_id }),
+            changed: true,
+        })
+    }
+
+    /// `update_section`: validates against the *effective* values —
+    /// fields not passed keep the section's current ones, so the range
+    /// rule `end > start` is checked on the result, not the arguments.
+    /// A call changing nothing reports `changed:false` (no undo step).
+    fn update_section(
+        &mut self,
+        section: &str,
+        name: Option<&str>,
+        start: Option<u64>,
+        end: Option<u64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if name.is_none() && start.is_none() && end.is_none() {
+            return Err(invalid_args(
+                "update_section needs at least one of \"name\", \"start\", \"end\". Example: {\"section\":\"<section_id>\",\"name\":\"Hook\"}",
+            ));
+        }
+        let project = self.doc.materialize().project;
+        let cur = project
+            .sections
+            .iter()
+            .find(|s| s.id == section)
+            .ok_or_else(|| unknown_section_err(&project, section))?;
+        let new_name = match name {
+            Some(n) => check_name(n, "name")?,
+            None => cur.name.clone(),
+        };
+        let new_start = start.unwrap_or(cur.start);
+        let new_end = end.unwrap_or(cur.end);
+        if new_end > i64::MAX as u64 || new_end <= new_start {
+            return Err(invalid_args(format!(
+                "end must be > start after the update (got effective start {new_start}, end {new_end}; section \"{section}\" is currently {}–{}). One bar is 3840, one step is 240",
+                cur.start, cur.end
+            )));
+        }
+        if new_name == cur.name && new_start == cur.start && new_end == cur.end {
+            return Ok(DispatchOk {
+                value: json!({ "section_id": section }),
+                changed: false,
+            });
+        }
+        let sid = section.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Update section \"{new_name}\""),
+            move |root| {
+                let sm = section_map(root, &sid)?;
+                sm.insert("name", new_name)?;
+                sm.insert("start", new_start as i64)?;
+                sm.insert("end", new_end as i64)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "section_id": section }),
+            changed: true,
+        })
+    }
+
+    /// `remove_section`: deletes the section's entry from the
+    /// `K_SECTIONS` map — clips, the loop region and tracks are
+    /// untouched.
+    fn remove_section(&mut self, section: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let cur = project
+            .sections
+            .iter()
+            .find(|s| s.id == section)
+            .ok_or_else(|| unknown_section_err(&project, section))?;
+        let label = format!("Remove section \"{}\"", cur.name);
+        let sid = section.to_string();
+        self.commit(origin.clone(), &label, move |root| {
+            let sections = root.ensure_mergeable_map(K_SECTIONS)?;
+            sections.delete(&sid)
+        })?;
+        Ok(DispatchOk {
+            value: json!({ "removed": true }),
             changed: true,
         })
     }
@@ -4929,6 +5054,41 @@ fn unknown_pattern_err(project: &Project, pattern: &str) -> CoreError {
     })
 }
 
+/// `invalid_args` for a section id that is not in the materialized
+/// project: lists every existing section id + name.
+fn unknown_section_err(project: &Project, section: &str) -> CoreError {
+    let known = project
+        .sections
+        .iter()
+        .map(|s| format!("{} (\"{}\")", s.id, s.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if known.is_empty() {
+        format!(
+            "unknown section \"{section}\": the project has no sections yet. Create one first with add_section: {{\"name\":\"Verse\",\"start\":0,\"end\":15360}}"
+        )
+    } else {
+        format!("unknown section \"{section}\". Existing sections: {known}")
+    })
+}
+
+/// The `add_section`/`update_section` range rule: `end` must exceed
+/// `start` and fit the `i64` the doc stores.
+fn check_section_range(start: u64, end: u64) -> Result<(), CoreError> {
+    if end <= start {
+        return Err(invalid_args(format!(
+            "end must be > start with both ≥ 0 (got start {start}, end {end}). One bar is 3840, one step is 240. Example: {{\"start\":0,\"end\":7680}}"
+        )));
+    }
+    if end > i64::MAX as u64 {
+        return Err(invalid_args(format!(
+            "end must be ≤ {} ticks (got {end}). One bar is 3840, one step is 240",
+            i64::MAX
+        )));
+    }
+    Ok(())
+}
+
 /// Validates the provided note fields against the same rules `add_notes`
 /// documents; `ctx` is the per-element prefix (`"notes[2]"` or
 /// `"updates[0]"`) so errors name the bad index.
@@ -4987,6 +5147,20 @@ fn pattern_map(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroMap> {
         Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
         _ => Err(LoroError::ArgErr(
             format!("pattern \"{pattern_id}\" is missing").into(),
+        )),
+    }
+}
+
+/// The section's [`LoroMap`] inside a commit — the write counterpart of
+/// the `K_SECTIONS` reader. Commands validate against the materialized
+/// project before committing; a missing map is a broken doc, not a
+/// caller error.
+fn section_map(root: &LoroMap, section_id: &str) -> LoroResult<LoroMap> {
+    let sections = root.ensure_mergeable_map(K_SECTIONS)?;
+    match sections.get(section_id) {
+        Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
+        _ => Err(LoroError::ArgErr(
+            format!("section \"{section_id}\" is missing").into(),
         )),
     }
 }

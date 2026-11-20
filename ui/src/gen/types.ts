@@ -532,6 +532,60 @@ export type Command =
   | {
       args: {
         /**
+         * Tick after the last section tick (exclusive), > `start`.
+         */
+        end: number;
+        /**
+         * Display name, 1–100 characters after trimming.
+         */
+        name: string;
+        /**
+         * First tick of the section (inclusive), ≥ 0.
+         */
+        start: number;
+        [k: string]: unknown;
+      };
+      cmd: "add_section";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * New end tick (exclusive); must stay > the effective `start`.
+         */
+        end?: number | null;
+        /**
+         * New display name, 1–100 characters after trimming.
+         */
+        name?: string | null;
+        /**
+         * Id of an existing section.
+         */
+        section: string;
+        /**
+         * New first tick (inclusive), ≥ 0; must stay < the effective
+         * `end`.
+         */
+        start?: number | null;
+        [k: string]: unknown;
+      };
+      cmd: "update_section";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of the section to remove.
+         */
+        section: string;
+        [k: string]: unknown;
+      };
+      cmd: "remove_section";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
          * Attack time in ms, 0–5000; default 0.
          */
         attack_ms?: number | null;
@@ -1164,4 +1218,4 @@ export type Query =
       [k: string]: unknown;
     };
 
-export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "remove_track" | "rename_track" | "set_track_color" | "set_track_role" | "move_track" | "set_track_mute" | "set_track_solo" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "move_clips" | "trim_clip" | "split_clip" | "duplicate_clips" | "delete_clips" | "set_clip_muted" | "make_slot_unique" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors";
+export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "remove_track" | "rename_track" | "set_track_color" | "set_track_role" | "move_track" | "set_track_mute" | "set_track_solo" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "move_clips" | "trim_clip" | "split_clip" | "duplicate_clips" | "delete_clips" | "set_clip_muted" | "make_slot_unique" | "add_section" | "update_section" | "remove_section" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors";
