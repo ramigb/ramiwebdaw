@@ -37,8 +37,10 @@ pub struct Event {
     pub pan_l: f32,
     /// See [`Self::pan_l`].
     pub pan_r: f32,
-    /// Playback rate = 2^(pitch/12); 1.0 at pitch 0. A fractional read
-    /// position advances by `rate` per output frame (linear interp).
+    /// Playback rate; a fractional read position advances by `rate`
+    /// per output frame (linear interp). Pads: `2^(pad.pitch/12)`;
+    /// melodic notes: `2^((key − root)/12)`; both then ×
+    /// `2^(note.detune/12)`. 1.0 = native.
     pub rate: f32,
     /// First frame of `samples[sample]` to play: `floor(pad.start × len)`.
     pub start: u32,
@@ -63,10 +65,11 @@ pub struct Event {
     /// Choke scope: an id unique to the track's instrument, so choke
     /// groups are per kit — pads on another track never cut these.
     pub group_scope: u32,
-    /// Gated pads only: absolute output frame of the note-off —
-    /// `round(warp(start + len) × samples_per_tick)` through the same
-    /// swing warp the note-on uses, capped at the loop end when the
-    /// playhead wraps before note-off. `None` for one-shots.
+    /// Gated voices only (gated pads, every melodic note): absolute
+    /// output frame of the note-off — `round(warp(start + len) ×
+    /// samples_per_tick)` through the same swing warp the note-on
+    /// uses, capped at the loop end when the playhead wraps before
+    /// note-off. `None` for one-shot pads.
     pub off_frame: Option<u64>,
 }
 
@@ -285,6 +288,23 @@ fn synth_patch(params: &BTreeMap<String, f64>, sample_rate: u32) -> SynthPatch {
     }
 }
 
+/// How a compiled sampler track turns a note into an [`Event`]: a kit
+/// resolves fixed per-pad params by note key; a melodic sampler pitches
+/// one shared buffer per note (`rate = 2^((key − root)/12)`).
+enum SamplerVoice {
+    /// MIDI key → resolved pad params; first pad wins on shared keys.
+    Kit(HashMap<u8, PadParams>),
+    /// One buffer pitched across the keyboard, always gated.
+    Melodic {
+        /// Index into [`EngineProject::samples`].
+        sample: u32,
+        /// MIDI note 0–127 at which the buffer plays unpitched.
+        root: u8,
+        /// Buffer frame count — every event plays `0..len`.
+        len: u32,
+    },
+}
+
 /// Everything one kit pad contributes to an [`Event`], resolved once at
 /// compile time. `group_scope` is the loop's track index — unique per
 /// track, so choke groups can never cross kits.
@@ -362,10 +382,10 @@ fn swing_warp(t: u64, d: f64) -> f64 {
 /// Compile `project` into an `EngineProject` for `sample_rate`.
 ///
 /// Never panics: anything unresolved is skipped rather than reported —
-/// unknown `kit:<name>` or non-`kit:` pad sample refs, notes whose key has
-/// no pad, `Slot::active` out of range, missing slot/pattern ids, a slot
-/// owned by another track, muted clips, muted tracks, and (when any track
-/// is solo) every non-solo track.
+/// unknown `kit:<name>` or non-`kit:` pad/melodic sample refs, notes whose
+/// key has no pad, `Slot::active` out of range, missing slot/pattern ids,
+/// a slot owned by another track, muted clips, muted tracks, and (when
+/// any track is solo) every non-solo track.
 ///
 /// Pattern repeats are unrolled inside each clip: a clip `len` longer than
 /// its pattern's `length_ticks` loops the pattern; notes landing at or
@@ -403,7 +423,8 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
             end: ep.tick_to_frame(l.end),
         });
     let any_solo = project.tracks.iter().any(|t| t.solo);
-    // kit sample name → index in ep.samples, so all pads share one buffer.
+    // kit sample name → index in ep.samples, so all pads and melodic
+    // tracks referencing the same kit sample share one buffer.
     let mut kit_indices: HashMap<&str, u32> = HashMap::new();
 
     for (track_index, track) in project.tracks.iter().enumerate() {
@@ -411,38 +432,59 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
             continue;
         }
         // Single-variant TrackKind today; plain `let` stays refutable-free.
-        // Melodic-sampler tracks produce no events yet — that voice
-        // lands in C-86; until then they compile to silence.
         let TrackKind::Instrument { instrument } = &track.kind;
-        let Instrument::Sampler {
-            mode: SamplerMode::Kit { pads },
-        } = instrument
-        else {
+        let Instrument::Sampler { mode } = instrument else {
             continue;
         };
 
-        // MIDI key → resolved pad playback params. Pads referencing
-        // unknown kit names or non-kit refs are skipped; first pad wins
-        // when two pads share a key.
-        let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
-        for pad in pads {
-            let Some(name) = pad.sample.strip_prefix("kit:") else {
-                continue;
-            };
-            let Some(buf) = kit::buffer(name) else {
-                continue;
-            };
-            let index = *kit_indices.entry(name).or_insert_with(|| {
-                ep.samples.push(buf.clone());
-                (ep.samples.len() - 1) as u32
-            });
-            pads_by_key
-                .entry(pad.key)
-                .or_insert_with(|| pad_params(pad, index, buf.len(), sample_rate));
-        }
-        if pads_by_key.is_empty() {
-            continue;
-        }
+        // Resolve the track's voice before walking notes. Kit: MIDI
+        // key → resolved pad playback params — pads referencing
+        // unknown kit names or non-kit refs are skipped, first pad
+        // wins when two pads share a key. Melodic: the one shared
+        // buffer — a non-`kit:` ref (AudioId, library path — M7) or
+        // an unknown kit name leaves the whole track silent, never
+        // a panic.
+        let sampler = match mode {
+            SamplerMode::Kit { pads } => {
+                let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
+                for pad in pads {
+                    let Some(name) = pad.sample.strip_prefix("kit:") else {
+                        continue;
+                    };
+                    let Some(buf) = kit::buffer(name) else {
+                        continue;
+                    };
+                    let index = *kit_indices.entry(name).or_insert_with(|| {
+                        ep.samples.push(buf.clone());
+                        (ep.samples.len() - 1) as u32
+                    });
+                    pads_by_key
+                        .entry(pad.key)
+                        .or_insert_with(|| pad_params(pad, index, buf.len(), sample_rate));
+                }
+                if pads_by_key.is_empty() {
+                    continue;
+                }
+                SamplerVoice::Kit(pads_by_key)
+            }
+            SamplerMode::Melodic { sample, root } => {
+                let Some(name) = sample.strip_prefix("kit:") else {
+                    continue;
+                };
+                let Some(buf) = kit::buffer(name) else {
+                    continue;
+                };
+                let index = *kit_indices.entry(name).or_insert_with(|| {
+                    ep.samples.push(buf.clone());
+                    (ep.samples.len() - 1) as u32
+                });
+                SamplerVoice::Melodic {
+                    sample: index,
+                    root: *root,
+                    len: buf.len().min(u32::MAX as usize) as u32,
+                }
+            }
+        };
 
         for clip in &track.clips {
             let Clip::PatternClip {
@@ -496,43 +538,77 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                     if tick_f >= clip_end as f64 {
                         continue;
                     }
-                    let Some(pad) = pads_by_key.get(&note.key) else {
-                        continue;
-                    };
                     let frame = (tick_f * ep.samples_per_tick).round() as u64;
-                    // Gated pads get a note-off frame: `start + len` through
-                    // the same swing warp, converted with the same rounding.
-                    // When a loop wraps before note-off, cap at the wrap
-                    // frame — a note must not gate past the loop end.
-                    let off_frame = if pad.gated {
-                        let off_tick =
-                            base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
-                        let off = (off_tick * ep.samples_per_tick).round().max(frame as f64) as u64;
-                        Some(match ep.loop_region {
-                            Some(l) if frame < l.end => off.min(l.end),
-                            _ => off,
-                        })
-                    } else {
-                        None
+                    // The note-off frame for gated voices: `start + len`
+                    // through the same swing warp, converted with the
+                    // same rounding. When a loop wraps before note-off,
+                    // cap at the wrap frame — a note must not gate past
+                    // the loop end.
+                    let off_tick =
+                        base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
+                    let off = (off_tick * ep.samples_per_tick).round().max(frame as f64) as u64;
+                    let off_frame = match ep.loop_region {
+                        Some(l) if frame < l.end => off.min(l.end),
+                        _ => off,
                     };
-                    ep.events.push(Event {
-                        tick: tick_f.round() as u64,
-                        frame,
-                        sample: pad.sample,
-                        gain: pad.gain * note.vel as f32,
-                        pan_l: pad.pan_l,
-                        pan_r: pad.pan_r,
-                        rate: pad.rate,
-                        start: pad.start,
-                        end: pad.end,
-                        attack: pad.attack,
-                        decay: pad.decay,
-                        sustain: pad.sustain,
-                        release: pad.release,
-                        choke: pad.choke,
-                        group_scope: track_index as u32,
-                        off_frame,
-                    });
+                    // Per-step pitch: `note.detune` (semitones) shifts
+                    // the rate by 2^(detune/12) — kit pads and melodic
+                    // notes alike. Untrusted notes can carry NaN/∞ or
+                    // absurd values: clamp, never panic.
+                    let detune = clamp_finite(f64::from(note.detune), -96.0, 96.0, 0.0);
+                    let tick = tick_f.round() as u64;
+                    let event = match &sampler {
+                        SamplerVoice::Kit(pads_by_key) => {
+                            let Some(pad) = pads_by_key.get(&note.key) else {
+                                continue;
+                            };
+                            Event {
+                                tick,
+                                frame,
+                                sample: pad.sample,
+                                gain: pad.gain * note.vel as f32,
+                                pan_l: pad.pan_l,
+                                pan_r: pad.pan_r,
+                                rate: (f64::from(pad.rate) * 2f64.powf(detune / 12.0)) as f32,
+                                start: pad.start,
+                                end: pad.end,
+                                attack: pad.attack,
+                                decay: pad.decay,
+                                sustain: pad.sustain,
+                                release: pad.release,
+                                choke: pad.choke,
+                                group_scope: track_index as u32,
+                                off_frame: if pad.gated { Some(off_frame) } else { None },
+                            }
+                        }
+                        SamplerVoice::Melodic { sample, root, len } => Event {
+                            tick,
+                            frame,
+                            sample: *sample,
+                            gain: note.vel as f32,
+                            pan_l: 1.0,
+                            pan_r: 1.0,
+                            // `root` plays the buffer unpitched; every
+                            // semitone above multiplies by 2^(1/12).
+                            rate: 2f64
+                                .powf((f64::from(note.key) - f64::from(*root) + detune) / 12.0)
+                                as f32,
+                            start: 0,
+                            end: *len,
+                            attack: 0,
+                            decay: 0,
+                            sustain: 1.0,
+                            // 0 → the engine's fixed 64-frame fade at
+                            // note-off, so the gate never clicks.
+                            release: 0,
+                            choke: 0,
+                            group_scope: track_index as u32,
+                            // Melodic notes are always gated: the sample
+                            // stops at the note end.
+                            off_frame: Some(off_frame),
+                        },
+                    };
+                    ep.events.push(event);
                 }
             }
         }

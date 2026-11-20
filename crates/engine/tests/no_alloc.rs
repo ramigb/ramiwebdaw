@@ -304,6 +304,64 @@ fn busy_project() -> Project {
     )
     .expect("add_pattern_clip 808");
 
+    // C-86: a melodic sampler track — pitched voices sharing one
+    // buffer through the same pool, gated note-offs (one with detune)
+    // inside the one-step loop under the guard.
+    let r = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "instrument".to_string(),
+                instrument_preset: Some("sampler_melodic".to_string()),
+                name: None,
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_track melodic");
+    let mel_track = r.value["track_id"].as_str().expect("track_id").to_string();
+    let r = core
+        .dispatch(
+            Command::CreatePattern {
+                track: mel_track.clone(),
+                name: None,
+                length_ticks: None,
+            },
+            user(),
+        )
+        .expect("create_pattern melodic");
+    let mel_pattern = r.value["pattern_id"]
+        .as_str()
+        .expect("pattern_id")
+        .to_string();
+    let mel_slot = r.value["slot_id"].as_str().expect("slot_id").to_string();
+    core.dispatch(
+        Command::AddNotes {
+            pattern: mel_pattern,
+            notes: (0..24)
+                .map(|i| NewNote {
+                    key: 35 + i % 24,
+                    start: i * 10,
+                    len: 30,
+                    vel: None,
+                    detune: (i % 3 == 0).then_some(7.0),
+                })
+                .collect(),
+        },
+        user(),
+    )
+    .expect("add_notes melodic");
+    core.dispatch(
+        Command::AddPatternClip {
+            track: mel_track,
+            slot: Some(mel_slot),
+            pattern: None,
+            start: 0,
+            len: None,
+        },
+        user(),
+    )
+    .expect("add_pattern_clip melodic");
+
     // One step (240 ticks = 6 000 frames at 120 BPM): a 1 s block wraps
     // eight times mid-block, re-firing all 80 notes each lap.
     core.dispatch(
