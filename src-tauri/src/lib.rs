@@ -4,13 +4,17 @@
 //! Wire contract (mirrors `rdaw-headless`'s websocket transport):
 //!
 //! ```text
-//! dispatch {"cmd":"set_tempo","args":{"bpm":120}}
+//! dispatch {"cmd":"set_tempo","args":{"bpm":120},"origin"?: "user"|"agent"}
 //!   → {"ok":true,"value":…,"changed":true|false}
 //!   | {"ok":false,"error":{"code":"…","message":"…"}}
 //! query {"query":"get_context","args":{}}
 //!   → {"ok":true,"value":…}
 //!   | {"ok":false,"error":{"code":"…","message":"…"}}
 //! ```
+//!
+//! `"origin"` is the optional per-call commit-origin override the in-UI
+//! agent uses (`"user"` or `"agent"`; absent = the transport default
+//! `user`, anything else = `bad_request`).
 //!
 //! After a dispatch with `changed:true` the app emits `"project_changed"`.
 //! Requests are untrusted: malformed shapes get an `ok:false` reply that
@@ -33,9 +37,13 @@ fn dispatch(state: State<'_, AppState>, app: AppHandle, request: Value) -> Value
         Ok(ok) => ok,
         Err(reply) => return reply,
     };
+    let origin = match parse_origin(&request) {
+        Ok(origin) => origin,
+        Err(reply) => return reply,
+    };
     let reply = {
         let mut dispatcher = lock(&state);
-        match dispatcher.call_tagged("cmd", name, args) {
+        match dispatcher.call_tagged_as("cmd", name, args, origin) {
             Ok(ok) => json!({"ok": true, "value": ok.value, "changed": ok.changed}),
             Err(e) => return err(&e.code, e.message),
         }
@@ -52,10 +60,31 @@ fn query(state: State<'_, AppState>, request: Value) -> Value {
         Ok(ok) => ok,
         Err(reply) => return reply,
     };
+    if let Err(reply) = parse_origin(&request) {
+        return reply;
+    }
     let mut dispatcher = lock(&state);
     match dispatcher.call_tagged("query", name, args) {
         Ok(ok) => json!({"ok": true, "value": ok.value}),
         Err(e) => err(&e.code, e.message),
+    }
+}
+
+/// Pulls the optional `"origin":"user"|"agent"` override out of a
+/// request — the per-call commit origin the in-UI agent sends (see
+/// `rdaw-headless`'s websocket transport, same wire shape). Any other
+/// value gets a `bad_request` reply naming the two valid ones; absent
+/// means the transport default (`user`).
+fn parse_origin(request: &Value) -> Result<Option<OriginKind>, Value> {
+    match request.get("origin") {
+        None => Ok(None),
+        Some(Value::String(s)) if s == "user" => Ok(Some(OriginKind::User)),
+        Some(Value::String(s)) if s == "agent" => Ok(Some(OriginKind::Agent)),
+        Some(_) => Err(err(
+            "bad_request",
+            "\"origin\" must be \"user\" or \"agent\" (or omitted — the transport default applies)"
+                .to_string(),
+        )),
     }
 }
 

@@ -595,6 +595,26 @@ export type Command =
       };
       cmd: "audition_note";
       [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Tool-call chip labels: at most 50, each at most 160
+         * characters.
+         */
+        chips?: string[] | null;
+        /**
+         * `"user"` or `"assistant"`.
+         */
+        role: string;
+        /**
+         * Message text, at most 20000 characters.
+         */
+        text: string;
+        [k: string]: unknown;
+      };
+      cmd: "add_chat_message";
+      [k: string]: unknown;
     };
 /**
  * How a pad plays its sample. Serializes as `"one_shot"` or `"gated"`.
@@ -804,6 +824,17 @@ export type Query =
       };
       query: "undo_history";
       [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Max messages, 1–1000; default 200.
+         */
+        limit?: number | null;
+        [k: string]: unknown;
+      };
+      query: "get_chat";
+      [k: string]: unknown;
     };
 
-export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history";
+export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat";

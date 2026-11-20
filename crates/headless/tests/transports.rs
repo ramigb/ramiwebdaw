@@ -420,6 +420,192 @@ async fn ws_round_trip() {
     .expect("ws_round_trip timed out");
 }
 
+/// Spawns `--ws` on a free port and returns the child guard + one
+/// connected client.
+async fn ws_connect() -> (ChildGuard, Ws) {
+    let mut cmd = bin();
+    cmd.args(["--ws", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let mut guard = ChildGuard::spawn(&mut cmd);
+    let mut lines = BufReader::new(guard.0.stdout.take().expect("stdout piped")).lines();
+    let line = timeout(TIMEOUT, lines.next_line())
+        .await
+        .expect("listening line timed out")
+        .expect("stdout readable")
+        .expect("server prints a listening line");
+    let addr = line
+        .strip_prefix("listening ws://")
+        .unwrap_or_else(|| panic!("expected 'listening ws://<addr>', got: {line}"));
+    let url = format!("ws://{addr}");
+    let (ws, _) = connect_async(url.as_str()).await.expect("client connects");
+    (guard, ws)
+}
+
+/// M3-4: a request's optional top-level `"origin"` tags that call's
+/// commits — `"agent"` produces `agent:<peer>` history entries, absent
+/// keeps the transport default `user:<peer>`, and any other value is a
+/// `bad_request` naming the two valid ones.
+#[tokio::test]
+async fn ws_origin_override_tags_commits() {
+    timeout(TIMEOUT * 3, async {
+        let (_guard, mut ws) = ws_connect().await;
+
+        // "origin":"agent" → newest history entry is agent-authored.
+        ws_send(
+            &mut ws,
+            json!({"id": 1, "cmd": "set_tempo", "args": {"bpm": 111}, "origin": "agent"}),
+        )
+        .await;
+        let r = ws_reply(&mut ws, 1).await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        // Drain the project_changed push.
+        let ev = ws_next(&mut ws).await;
+        assert_eq!(ev, json!({"event": "project_changed"}));
+
+        ws_send(&mut ws, json!({"id": 2, "cmd": "list_history", "args": {}})).await;
+        let r = ws_reply(&mut ws, 2).await;
+        let origin = r["value"]["entries"][0]["origin"]
+            .as_str()
+            .unwrap_or_else(|| panic!("newest entry has an origin: {r}"));
+        assert!(origin.starts_with("agent:"), "origin: {origin}");
+
+        // No "origin" → the WS transport default is the user.
+        ws_send(
+            &mut ws,
+            json!({"id": 3, "cmd": "set_tempo", "args": {"bpm": 122}}),
+        )
+        .await;
+        let r = ws_reply(&mut ws, 3).await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        let ev = ws_next(&mut ws).await;
+        assert_eq!(ev, json!({"event": "project_changed"}));
+
+        ws_send(&mut ws, json!({"id": 4, "cmd": "list_history", "args": {}})).await;
+        let r = ws_reply(&mut ws, 4).await;
+        let origin = r["value"]["entries"][0]["origin"]
+            .as_str()
+            .unwrap_or_else(|| panic!("newest entry has an origin: {r}"));
+        assert!(origin.starts_with("user:"), "origin: {origin}");
+
+        // "origin":"robot" → bad_request listing the two valid values.
+        ws_send(
+            &mut ws,
+            json!({"id": 5, "cmd": "set_tempo", "args": {"bpm": 133}, "origin": "robot"}),
+        )
+        .await;
+        let r = ws_reply(&mut ws, 5).await;
+        assert_eq!(r["ok"], json!(false), "{r}");
+        assert_eq!(r["error"]["code"], json!("bad_request"), "{r}");
+        let msg = r["error"]["message"].as_str().expect("error message");
+        assert!(
+            msg.contains("\"user\"") && msg.contains("\"agent\""),
+            "{msg}"
+        );
+        // The rejected frame wrote nothing.
+        ws_send(
+            &mut ws,
+            json!({"id": 6, "query": "get_context", "args": {}}),
+        )
+        .await;
+        let r = ws_reply(&mut ws, 6).await;
+        assert_eq!(
+            r["value"]["project"]["tempo_bpm"].as_f64(),
+            Some(122.0),
+            "{r}"
+        );
+    })
+    .await
+    .expect("ws_origin_override_tags_commits timed out");
+}
+
+/// M3 done-when, end to end over the wire the in-UI agent uses:
+/// `begin_tx` + 5 tool calls + `end_tx` (all `"origin":"agent"`) = one
+/// undo step restoring the pre-turn project.
+#[tokio::test]
+async fn ws_agent_turn_is_one_undo_step() {
+    timeout(TIMEOUT * 3, async {
+        let (_guard, mut ws) = ws_connect().await;
+
+        // The default project's pattern id.
+        ws_send(&mut ws, json!({"id": 0, "query": "get_context", "args": {}})).await;
+        let r = ws_reply(&mut ws, 0).await;
+        let pattern = r["value"]["project"]["patterns"]
+            .as_object()
+            .and_then(|p| p.keys().next().cloned())
+            .expect("default project has a pattern");
+        let notes_before = r["value"]["project"]["patterns"][&pattern]["notes"]
+            .as_array()
+            .expect("notes array")
+            .len();
+
+        // One agent turn: tx framing + 5 tool calls, all tagged agent.
+        let mut id = 1_u64;
+        ws_send(
+            &mut ws,
+            json!({"id": id, "cmd": "begin_tx", "args": {"label": "Agent: beat"}, "origin": "agent"}),
+        )
+        .await;
+        assert_eq!(ws_reply(&mut ws, id).await["ok"], json!(true));
+        for step in [0_u64, 1, 2, 3, 4] {
+            id += 1;
+            ws_send(
+                &mut ws,
+                json!({"id": id, "cmd": "toggle_step", "args": {"pattern": pattern, "key": 36, "step": step}, "origin": "agent"}),
+            )
+            .await;
+            assert_eq!(ws_reply(&mut ws, id).await["ok"], json!(true));
+            // Drain the project_changed push each changed:true sends.
+            let ev = ws_next(&mut ws).await;
+            assert_eq!(ev, json!({"event": "project_changed"}));
+        }
+        id += 1;
+        ws_send(
+            &mut ws,
+            json!({"id": id, "cmd": "end_tx", "args": {}, "origin": "agent"}),
+        )
+        .await;
+        assert_eq!(ws_reply(&mut ws, id).await["ok"], json!(true));
+
+        // The turn wrote 5 agent-authored history entries.
+        id += 1;
+        ws_send(&mut ws, json!({"id": id, "cmd": "list_history", "args": {}})).await;
+        let r = ws_reply(&mut ws, id).await;
+        for e in r["value"]["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .take(5)
+        {
+            let origin = e["origin"].as_str().expect("origin");
+            assert!(origin.starts_with("agent:"), "origin: {origin}");
+        }
+
+        // One undo reverts the whole turn.
+        id += 1;
+        ws_send(&mut ws, json!({"id": id, "cmd": "undo", "args": {}})).await;
+        let r = ws_reply(&mut ws, id).await;
+        assert_eq!(r["value"]["undone"], json!(true), "{r}");
+        let ev = ws_next(&mut ws).await;
+        assert_eq!(ev, json!({"event": "project_changed"}));
+
+        id += 1;
+        ws_send(&mut ws, json!({"id": id, "query": "get_context", "args": {}})).await;
+        let r = ws_reply(&mut ws, id).await;
+        assert_eq!(
+            r["value"]["project"]["patterns"][&pattern]["notes"]
+                .as_array()
+                .expect("notes array")
+                .len(),
+            notes_before,
+            "one undo restored the pre-turn project: {r}"
+        );
+        assert_eq!(r["value"]["can_undo"], json!(false), "{r}");
+    })
+    .await
+    .expect("ws_agent_turn_is_one_undo_step timed out");
+}
+
 /// M1-6b: `--ws` runs a live engine (NullOutput, 48 kHz/256): `play`
 /// really advances the playhead `get_transport` reports, and `stop`
 /// freezes it.

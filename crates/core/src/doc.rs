@@ -22,6 +22,15 @@
 //!   or absent/`null` for "no loop". A value (not a container) because the
 //!   region is always written atomically.
 //! - `"metronome"`: plain value map `{enabled: bool}`.
+//! - `"chat"`: `LoroList` of chat-message maps (oldest first). Created
+//!   via `ensure_mergeable_list` so concurrent first creation on two
+//!   peers merges. Written only by `add_chat_message`, under the
+//!   undo-excluded `chat:` origin prefix.
+//!
+//! Chat-message map: `"id"` string, `"role"` string
+//! (`"user"`|`"assistant"`), `"text"` string, `"chips"` plain value
+//! list of strings (absent = none), `"origin"` string
+//! (`user:<peer>`|`agent:<peer>`), `"timestamp"` `i64` unix seconds.
 //!
 //! Track map: `"id"` string, `"name"` string, `"color"` `i64` palette
 //! index, `"role"` string (`drums|bass|chords|lead|fx|vocal|other`),
@@ -90,13 +99,14 @@ use loro::{
 use serde::Deserialize;
 
 use crate::model::{
-    Clip, Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern,
-    PatternOrigin, Project, SamplerMode, Slot, Track, TrackKind, TrackRole, DEFAULT_KEY_ROOT,
-    DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY,
-    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
-    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode,
+    Pattern, PatternOrigin, Project, SamplerMode, Slot, Track, TrackKind, TrackRole,
+    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE,
+    DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS,
+    PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
+    PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS,
+    PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, SCHEMA_VERSION,
+    STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::theory;
 
@@ -112,6 +122,8 @@ pub(crate) const K_SLOTS: &str = "slots";
 pub(crate) const K_LOOP_REGION: &str = "loop_region";
 /// Root key of the metronome value map.
 pub(crate) const K_METRONOME: &str = "metronome";
+/// Root key of the `LoroList` holding chat messages (oldest first).
+pub(crate) const K_CHAT: &str = "chat";
 /// Root key of the project-key value map (`{root, scale}`).
 pub(crate) const K_KEY: &str = "key";
 
@@ -121,6 +133,14 @@ pub(crate) const K_KEY: &str = "key";
 /// registers it with `UndoManager::add_exclude_origin_prefix`, and
 /// [`ProjectDoc::commit_transport`] writes it.
 pub(crate) const TRANSPORT_ORIGIN_PREFIX: &str = "transport:";
+
+/// Same mechanism as [`TRANSPORT_ORIGIN_PREFIX`] for `add_chat_message`:
+/// chat lives in the synced doc but Ctrl+Z must never remove a message.
+/// `Core` registers it with `UndoManager::add_exclude_origin_prefix`,
+/// [`ProjectDoc::commit_chat`] writes it, and the persisted envelope
+/// carries `"hidden":true` so `list_history` skips chat commits (the
+/// history scrubber is for project moments).
+pub(crate) const CHAT_ORIGIN_PREFIX: &str = "chat:";
 
 /// Who wrote a change: a human (`user:<peer>`) or an agent (`agent:<peer>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,6 +269,9 @@ pub struct HistoryEntry {
     pub timestamp: i64,
     /// Peer ID that authored the change.
     pub peer: u64,
+    /// `true` when the change is not a project-history moment (`chat`
+    /// commits): `history` still returns it but `list_history` skips it.
+    pub hidden: bool,
 }
 
 /// A RamiWebDAW project document backed by a single [`LoroDoc`].
@@ -418,6 +441,37 @@ impl ProjectDoc {
         Ok(())
     }
 
+    /// Like [`ProjectDoc::commit_transport`] but for `add_chat_message`:
+    /// the Loro commit origin is `"{CHAT_ORIGIN_PREFIX}{origin}"`, so an
+    /// `UndoManager` configured with
+    /// `add_exclude_origin_prefix(CHAT_ORIGIN_PREFIX)` never records the
+    /// change — undo/redo never remove chat, not even inside a
+    /// `begin_tx`/`end_tx` group. The persisted envelope keeps the true
+    /// `origin` and is marked hidden so `list_history` skips the commit
+    /// while [`ProjectDoc::history`] still shows it.
+    pub(crate) fn commit_chat<F>(
+        &self,
+        origin: Origin,
+        message: &str,
+        write: F,
+    ) -> Result<(), DocError>
+    where
+        F: FnOnce(&LoroMap) -> LoroResult<()>,
+    {
+        let root = self.doc.get_map(ROOT_PROJECT);
+        write(&root)?;
+        self.doc.commit_with(
+            CommitOptions::new()
+                .origin(&format!("{CHAT_ORIGIN_PREFIX}{origin}"))
+                .commit_msg(&commit_envelope_hidden(
+                    &origin,
+                    message,
+                    self.next_op_counter(),
+                )),
+        );
+        Ok(())
+    }
+
     /// The change history of this document, oldest first, newest last.
     ///
     /// Powers the `list_history` command / history scrubber: each entry has a
@@ -476,6 +530,7 @@ impl ProjectDoc {
         project.key = read_key(&root, &mut warnings);
         project.loop_region = read_loop_region(&root, &mut warnings);
         project.metronome = read_metronome(&root, &mut warnings);
+        project.chat = read_chat(&root, &mut warnings);
 
         // Tracks first (their clips are cross-checked once slots exist),
         // then patterns, then slots whose cross-references are validated
@@ -564,6 +619,15 @@ fn commit_envelope(origin: &Origin, message: &str, counter: i32) -> String {
     serde_json::json!({ "origin": origin.to_string(), "msg": message, "c": counter }).to_string()
 }
 
+/// [`commit_envelope`] plus `"hidden":true` — the change stays in the
+/// doc and in [`ProjectDoc::history`] but `list_history` skips it (chat
+/// is not a project-history moment). Undo exclusion is a separate
+/// mechanism: the Loro commit origin prefix.
+fn commit_envelope_hidden(origin: &Origin, message: &str, counter: i32) -> String {
+    serde_json::json!({ "origin": origin.to_string(), "msg": message, "c": counter, "hidden": true })
+        .to_string()
+}
+
 /// The `"key"` root value: a plain value map `{root, scale}` — a value
 /// (not a container) because `set_key` always writes both fields
 /// atomically, like `loop_region`/`metronome`.
@@ -591,32 +655,36 @@ pub(crate) fn insert_forcing_op(
     root.insert(key, value)
 }
 
-/// Splits a persisted commit message into `(origin, label)`. Messages that
-/// are not RamiWebDAW envelopes pass through with `origin: None`.
-fn parse_commit_envelope(raw: &str) -> (Option<Origin>, String) {
+/// Splits a persisted commit message into `(origin, label, hidden)`.
+/// Messages that are not RamiWebDAW envelopes pass through with
+/// `origin: None`, `hidden: false`.
+fn parse_commit_envelope(raw: &str) -> (Option<Origin>, String, bool) {
     #[derive(Deserialize)]
     struct Envelope {
         origin: Option<String>,
         msg: Option<String>,
+        hidden: Option<bool>,
     }
 
     match serde_json::from_str::<Envelope>(raw) {
         Ok(e) if e.origin.is_some() || e.msg.is_some() => (
             e.origin.and_then(|s| s.parse().ok()),
             e.msg.unwrap_or_default(),
+            e.hidden.unwrap_or(false),
         ),
-        _ => (None, raw.to_string()),
+        _ => (None, raw.to_string(), false),
     }
 }
 
 fn history_entry(meta: &ChangeMeta) -> HistoryEntry {
-    let (origin, message) = parse_commit_envelope(meta.message.as_deref().unwrap_or(""));
+    let (origin, message, hidden) = parse_commit_envelope(meta.message.as_deref().unwrap_or(""));
     HistoryEntry {
         id: meta.id.to_string(),
         origin,
         message,
         timestamp: meta.timestamp,
         peer: meta.id.peer,
+        hidden,
     }
 }
 
@@ -1061,6 +1129,145 @@ fn read_metronome(root: &LoroMap, warnings: &mut Vec<String>) -> Metronome {
             Metronome::default()
         }
     }
+}
+
+/// `chat` root key (a `LoroList` of message maps) → ordered `Vec<ChatMsg>`.
+/// Entries without a non-empty `id`, a valid `role`, or a string `text`
+/// are malformed and dropped with a warning; over-long text and chips are
+/// truncated with a warning. Never panics on remote ops.
+fn read_chat(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<ChatMsg> {
+    let list = match root.get(K_CHAT) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return Vec::new(),
+        Some(ValueOrContainer::Container(Container::List(l))) => l,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_CHAT} is {}, expected a list; using []",
+                describe(&other)
+            ));
+            return Vec::new();
+        }
+    };
+    let mut msgs = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut i = 0usize;
+    list.for_each(|el| {
+        if let Some(m) = read_chat_msg(&el, &format!("project.{K_CHAT}[{i}]"), warnings) {
+            if seen.insert(m.id.clone()) {
+                msgs.push(m);
+            } else {
+                warnings.push(format!(
+                    "project.{K_CHAT}[{i}] has duplicate id \"{}\"; dropped",
+                    m.id
+                ));
+            }
+        }
+        i += 1;
+    });
+    msgs
+}
+
+fn read_chat_msg(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Option<ChatMsg> {
+    let m = element_map(el, ctx, warnings)?;
+    let id = req_id(m, ctx, warnings)?;
+    let role = match req_str(m, "role", ctx, warnings) {
+        Some(r) if r == "user" => ChatRole::User,
+        Some(r) if r == "assistant" => ChatRole::Assistant,
+        Some(r) => {
+            warnings.push(format!(
+                "{ctx}.role is \"{r}\", expected \"user\" or \"assistant\"; dropped"
+            ));
+            return None;
+        }
+        None => return None,
+    };
+    let text = match req_str(m, "text", ctx, warnings) {
+        Some(t) if t.chars().count() > CHAT_TEXT_MAX_CHARS => {
+            warnings.push(format!(
+                "{ctx}.text is {} characters, above {CHAT_TEXT_MAX_CHARS}; truncated",
+                t.chars().count()
+            ));
+            t.chars().take(CHAT_TEXT_MAX_CHARS).collect()
+        }
+        Some(t) => t,
+        None => return None,
+    };
+    let chips = read_chat_chips(m, ctx, warnings);
+    let origin = opt_str(m, "origin", ctx, warnings).unwrap_or_default();
+    let timestamp = opt_i64(m, "timestamp", ctx, warnings).unwrap_or(0);
+    Some(ChatMsg {
+        id,
+        role,
+        text,
+        chips,
+        origin,
+        timestamp,
+    })
+}
+
+/// A message's `chips` (a plain value list of strings, or a `LoroList`
+/// container): absent → `[]` silently; wrong-typed → `[]` + warning.
+/// Non-string elements are skipped, over-long chips truncated, and the
+/// list capped at [`CHAT_MAX_CHIPS`] — each repair warns.
+fn read_chat_chips(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<String> {
+    let raw: Vec<String> = match m.get("chips") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => Vec::new(),
+        Some(ValueOrContainer::Value(LoroValue::List(items))) => {
+            let mut out = Vec::new();
+            for (i, v) in items.iter().enumerate() {
+                match v {
+                    LoroValue::String(s) => out.push(s.to_string()),
+                    other => warnings.push(format!(
+                        "{ctx}.chips[{i}] is {}, expected a string; skipped",
+                        describe_value(other)
+                    )),
+                }
+            }
+            out
+        }
+        Some(ValueOrContainer::Container(Container::List(l))) => {
+            let mut out = Vec::new();
+            let mut i = 0usize;
+            l.for_each(|el| {
+                match el {
+                    ValueOrContainer::Value(LoroValue::String(s)) => out.push(s.to_string()),
+                    other => warnings.push(format!(
+                        "{ctx}.chips[{i}] is {}, expected a string; skipped",
+                        describe(&other)
+                    )),
+                }
+                i += 1;
+            });
+            out
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.chips is {}, expected a list of strings; using []",
+                describe(&other)
+            ));
+            Vec::new()
+        }
+    };
+    let raw_len = raw.len();
+    let mut chips = Vec::new();
+    for mut chip in raw {
+        if chip.chars().count() > CHAT_CHIP_MAX_CHARS {
+            warnings.push(format!(
+                "{ctx}.chips has a {}-character label, above {CHAT_CHIP_MAX_CHARS}; truncated",
+                chip.chars().count()
+            ));
+            chip = chip.chars().take(CHAT_CHIP_MAX_CHARS).collect();
+        }
+        chips.push(chip);
+        if chips.len() == CHAT_MAX_CHIPS {
+            break;
+        }
+    }
+    if raw_len > CHAT_MAX_CHIPS {
+        warnings.push(format!(
+            "{ctx}.chips has {raw_len} labels, above {CHAT_MAX_CHIPS}; truncated"
+        ));
+    }
+    chips
 }
 
 /// `tracks` root key (a `LoroMovableList` of track maps) → ordered `Vec<Track>`.

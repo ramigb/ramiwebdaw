@@ -280,3 +280,6 @@
 {"ts":"2026-11-20T04:22:07.870Z","op":"set","id":"C-79","by":"orchestrator","cycle":10,"column":"review"}
 {"ts":"2026-11-20T04:22:08.159Z","op":"set","id":"C-79","by":"orchestrator","cycle":10,"column":"done"}
 {"ts":"2026-11-20T04:22:08.160Z","op":"comment","id":"C-79","text":"evals/run.mjs (vite ssrLoadModule, spawns headless, refuses real LLM without RDAW_EVAL_OK), hero3-part1 eval + checker, scripted hero3 plan passes vs real headless","by":"orchestrator","cycle":10}
+{"ts":"2026-11-20T04:26:16.324Z","op":"set","id":"C-73","by":"orchestrator","cycle":10,"column":"review"}
+{"ts":"2026-11-20T04:26:16.609Z","op":"set","id":"C-73","by":"orchestrator","cycle":10,"column":"done"}
+{"ts":"2026-11-20T04:26:16.610Z","op":"comment","id":"C-73","text":"add_chat_message (undo-excluded chat: origin, hidden from list_history) + get_chat; optional per-request origin on WS + Tauri (blind); check.sh green","by":"orchestrator","cycle":10}

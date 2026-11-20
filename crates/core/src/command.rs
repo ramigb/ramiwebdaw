@@ -716,6 +716,34 @@ pub enum Command {
         #[serde(default)]
         velocity: Option<f64>,
     },
+
+    /// Append a message to the project's agent chat.
+    ///
+    /// `role`: `"user"` (a human's prompt) or `"assistant"` (the
+    /// agent's reply); any other value errors and lists the two.
+    /// `text`: the message body, at most 20000 characters (a longer
+    /// text errors and states the limit). `chips`: optional tool-call
+    /// chip labels shown under the message — at most 50 chips, each at
+    /// most 160 characters; a violation errors and names the limit and
+    /// the offending index. Returns `{"id":"<id>"}`.
+    ///
+    /// Chat lives in the project document (saved, synced, read back
+    /// with `get_chat`) but is NOT a project-history moment: the commit
+    /// is hidden from `list_history` and `undo` never removes messages.
+    /// It is safe to call inside `begin_tx`…`end_tx` — the message does
+    /// not join that undo group.
+    ///
+    /// Example: `{"cmd":"add_chat_message","args":{"role":"assistant","text":"Added a boom bap kick on steps 1 and 9.","chips":["toggle_step","toggle_step"]}}`
+    AddChatMessage {
+        /// `"user"` or `"assistant"`.
+        role: String,
+        /// Message text, at most 20000 characters.
+        text: String,
+        /// Tool-call chip labels: at most 50, each at most 160
+        /// characters.
+        #[serde(default)]
+        chips: Option<Vec<String>>,
+    },
 }
 
 impl Command {
@@ -756,6 +784,7 @@ impl Command {
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
             Command::PreviewSample { .. } => "preview_sample",
             Command::AuditionNote { .. } => "audition_note",
+            Command::AddChatMessage { .. } => "add_chat_message",
         }
     }
 
@@ -1030,6 +1059,22 @@ pub enum Query {
         #[serde(default)]
         limit: Option<u32>,
     },
+
+    /// Read the project's agent chat, oldest first.
+    ///
+    /// `limit`: max messages returned, 1–1000, default 200 — the most
+    /// recent `limit` messages in chronological order. Returns
+    /// `{"messages":[{"id","role":"user"|"assistant","text","chips",
+    /// "origin","timestamp"}...]}`. `origin` is the commit origin that
+    /// wrote the message (`"user:<peer>"` or `"agent:<peer>"`);
+    /// `timestamp` is unix seconds.
+    ///
+    /// Example: `{"query":"get_chat","args":{"limit":50}}`
+    GetChat {
+        /// Max messages, 1–1000; default 200.
+        #[serde(default)]
+        limit: Option<u32>,
+    },
 }
 
 impl Query {
@@ -1046,6 +1091,7 @@ impl Query {
             Query::ScaleNotes { .. } => "scale_notes",
             Query::ChordNotes { .. } => "chord_notes",
             Query::UndoHistory { .. } => "undo_history",
+            Query::GetChat { .. } => "get_chat",
         }
     }
 }
@@ -1212,6 +1258,14 @@ mod tests {
                 },
                 "audition_note",
             ),
+            (
+                Command::AddChatMessage {
+                    role: String::new(),
+                    text: String::new(),
+                    chips: None,
+                },
+                "add_chat_message",
+            ),
         ] {
             assert_eq!(cmd.name(), name);
             assert_eq!(
@@ -1306,6 +1360,11 @@ mod tests {
                 track: String::new(),
                 key: 0,
                 velocity: None,
+            },
+            Command::AddChatMessage {
+                role: String::new(),
+                text: String::new(),
+                chips: None,
             },
         ] {
             assert!(!cmd.undoable(), "{}", cmd.name());

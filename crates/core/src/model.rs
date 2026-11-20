@@ -71,9 +71,16 @@ pub const DEFAULT_VELOCITY: f64 = 0.8;
 pub const DEFAULT_KEY_ROOT: &str = "C";
 /// Default project key scale.
 pub const DEFAULT_KEY_SCALE: &str = "minor";
+/// Maximum chat message text length in characters (`add_chat_message`
+/// rejects longer; materialize truncates longer with a warning).
+pub const CHAT_TEXT_MAX_CHARS: usize = 20_000;
+/// Maximum tool-call chips on one chat message.
+pub const CHAT_MAX_CHIPS: usize = 50;
+/// Maximum chip label length in characters.
+pub const CHAT_CHIP_MAX_CHARS: usize = 160;
 
-/// A materialized RamiWebDAW project (M1 subset of §3.1: header fields,
-/// tracks, patterns, slots, loop region, metronome).
+/// A materialized RamiWebDAW project (M1–M3 subset of §3.1: header
+/// fields, tracks, patterns, slots, loop region, metronome, chat).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     /// Document schema version; see [`SCHEMA_VERSION`].
@@ -96,6 +103,10 @@ pub struct Project {
     pub loop_region: Option<LoopRegion>,
     /// Metronome settings.
     pub metronome: Metronome,
+    /// Agent-panel chat history, oldest first. Lives in the synced doc
+    /// but outside undo/history (chat commits are undo-excluded and
+    /// hidden from `list_history`).
+    pub chat: Vec<ChatMsg>,
 }
 
 impl Default for Project {
@@ -110,8 +121,51 @@ impl Default for Project {
             slots: BTreeMap::new(),
             loop_region: None,
             metronome: Metronome::default(),
+            chat: Vec::new(),
         }
     }
+}
+
+/// Who wrote a chat message. Serializes as `"user"` or `"assistant"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRole {
+    /// A human's prompt.
+    User,
+    /// The agent's reply.
+    Assistant,
+}
+
+impl ChatRole {
+    /// The wire/doc string (`"user"` or `"assistant"`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ChatRole::User => "user",
+            ChatRole::Assistant => "assistant",
+        }
+    }
+}
+
+/// One agent-panel chat message, stored in the document's `chat` list
+/// (see docs/architecture.md §3.1). Written by `add_chat_message` under
+/// an undo-excluded origin; a `user`-role message pairs the human's
+/// prompt, `assistant`-role the agent's reply with its tool-call chips.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatMsg {
+    /// Unique message id (short random string, stable across peers).
+    pub id: String,
+    /// Who said it.
+    pub role: ChatRole,
+    /// Message text, at most [`CHAT_TEXT_MAX_CHARS`] characters.
+    pub text: String,
+    /// Tool-call chip labels (each at most [`CHAT_CHIP_MAX_CHARS`],
+    /// at most [`CHAT_MAX_CHIPS`] of them).
+    pub chips: Vec<String>,
+    /// Commit origin that wrote the message (`"user:<peer>"` or
+    /// `"agent:<peer>"`), empty when the doc did not carry one.
+    pub origin: String,
+    /// Unix timestamp (seconds) recorded when the message was written.
+    pub timestamp: i64,
 }
 
 /// The project's musical key. `root` is a canonical sharp spelling

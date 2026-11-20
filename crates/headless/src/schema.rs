@@ -191,6 +191,7 @@ mod tests {
                 "remove_library_folder",
                 "preview_sample",
                 "audition_note",
+                "add_chat_message",
                 "get_context",
                 "get_track",
                 "get_pattern",
@@ -201,6 +202,7 @@ mod tests {
                 "scale_notes",
                 "chord_notes",
                 "undo_history",
+                "get_chat",
             ]
         );
         for t in &tools {

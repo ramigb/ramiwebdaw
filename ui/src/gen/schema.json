@@ -1435,6 +1435,48 @@
           "args"
         ],
         "type": "object"
+      },
+      {
+        "description": "Append a message to the project's agent chat.\n\n`role`: `\"user\"` (a human's prompt) or `\"assistant\"` (the\nagent's reply); any other value errors and lists the two.\n`text`: the message body, at most 20000 characters (a longer\ntext errors and states the limit). `chips`: optional tool-call\nchip labels shown under the message — at most 50 chips, each at\nmost 160 characters; a violation errors and names the limit and\nthe offending index. Returns `{\"id\":\"<id>\"}`.\n\nChat lives in the project document (saved, synced, read back\nwith `get_chat`) but is NOT a project-history moment: the commit\nis hidden from `list_history` and `undo` never removes messages.\nIt is safe to call inside `begin_tx`…`end_tx` — the message does\nnot join that undo group.\n\nExample: `{\"cmd\":\"add_chat_message\",\"args\":{\"role\":\"assistant\",\"text\":\"Added a boom bap kick on steps 1 and 9.\",\"chips\":[\"toggle_step\",\"toggle_step\"]}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "chips": {
+                "default": null,
+                "description": "Tool-call chip labels: at most 50, each at most 160\ncharacters.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "role": {
+                "description": "`\"user\"` or `\"assistant\"`.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Message text, at most 20000 characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "role",
+              "text"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "add_chat_message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
       }
     ],
     "title": "Command"
@@ -1744,6 +1786,35 @@
           },
           "query": {
             "const": "undo_history",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Read the project's agent chat, oldest first.\n\n`limit`: max messages returned, 1–1000, default 200 — the most\nrecent `limit` messages in chronological order. Returns\n`{\"messages\":[{\"id\",\"role\":\"user\"|\"assistant\",\"text\",\"chips\",\n\"origin\",\"timestamp\"}...]}`. `origin` is the commit origin that\nwrote the message (`\"user:<peer>\"` or `\"agent:<peer>\"`);\n`timestamp` is unix seconds.\n\nExample: `{\"query\":\"get_chat\",\"args\":{\"limit\":50}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "limit": {
+                "default": null,
+                "description": "Max messages, 1–1000; default 200.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "query": {
+            "const": "get_chat",
             "type": "string"
           }
         },

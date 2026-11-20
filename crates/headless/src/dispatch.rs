@@ -347,7 +347,7 @@ impl Dispatcher {
     /// the tool's arguments object — `{}` for tools without parameters.
     pub fn call(&mut self, name: &str, args: Value) -> Result<DispatchOk, CoreError> {
         let i = self.lookup(name)?;
-        self.run(i, args)
+        self.run(i, args, self.origin)
     }
 
     /// Dispatch a websocket request where the client already declared the
@@ -358,6 +358,21 @@ impl Dispatcher {
         tag: &str,
         name: &str,
         args: Value,
+    ) -> Result<DispatchOk, CoreError> {
+        self.call_tagged_as(tag, name, args, None)
+    }
+
+    /// Like [`Dispatcher::call_tagged`], but `origin` may override the
+    /// transport's default [`OriginKind`] for this one call (`None` keeps
+    /// the default). Transports carrying an optional per-request
+    /// `"origin":"user"|"agent"` field (the in-UI agent shares the user's
+    /// WS/Tauri transport) pass it here.
+    pub fn call_tagged_as(
+        &mut self,
+        tag: &str,
+        name: &str,
+        args: Value,
+        origin: Option<OriginKind>,
     ) -> Result<DispatchOk, CoreError> {
         let i = self.lookup(name)?;
         let want = self.tools[i].kind.tag();
@@ -371,7 +386,7 @@ impl Dispatcher {
                 format!("'{name}' is a {kind}: send {{\"{want}\":\"{name}\",\"args\":{{...}}}}"),
             ));
         }
-        self.run(i, args)
+        self.run(i, args, origin.unwrap_or(self.origin))
     }
 
     fn lookup(&self, name: &str) -> Result<usize, CoreError> {
@@ -389,7 +404,7 @@ impl Dispatcher {
         })
     }
 
-    fn run(&mut self, i: usize, args: Value) -> Result<DispatchOk, CoreError> {
+    fn run(&mut self, i: usize, args: Value, kind: OriginKind) -> Result<DispatchOk, CoreError> {
         // Before every call the engine's live transport goes into the
         // core, so `get_transport` reports the real playhead and the
         // post-command diff measures exactly what this dispatch changed.
@@ -409,7 +424,7 @@ impl Dispatcher {
                         }
                     }
                 }
-                let origin = self.origin.origin(self.core.peer_id());
+                let origin = kind.origin(self.core.peer_id());
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin)?;
                 self.push_to_engine(&ok, before)?;
@@ -644,6 +659,7 @@ mod tests {
                 "remove_library_folder",
                 "preview_sample",
                 "audition_note",
+                "add_chat_message",
                 "get_context",
                 "get_track",
                 "get_pattern",
@@ -654,6 +670,7 @@ mod tests {
                 "scale_notes",
                 "chord_notes",
                 "undo_history",
+                "get_chat",
             ]
         );
         assert_eq!(tools[0].kind, ToolKind::Command);

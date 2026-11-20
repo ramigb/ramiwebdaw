@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use loro::{
     CommitOptions, Container, LoroDoc, LoroError, LoroList, LoroMap, LoroResult, LoroValue,
@@ -24,11 +25,13 @@ use serde_json::{json, Value};
 
 use crate::command::{Command, NewNote, NoteUpdate, Query};
 use crate::doc::{
-    insert_forcing_op, key_value, DocError, Materialized, Origin, ProjectDoc, K_KEY, K_LOOP_REGION,
-    K_METRONOME, K_PATTERNS, K_SLOTS, K_TRACKS, TRANSPORT_ORIGIN_PREFIX,
+    insert_forcing_op, key_value, DocError, Materialized, Origin, ProjectDoc, CHAT_ORIGIN_PREFIX,
+    K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SLOTS, K_TRACKS,
+    TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::model::{
-    Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, TrackKind, DEFAULT_PATTERN_LEN,
+    ChatRole, Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, TrackKind,
+    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, DEFAULT_PATTERN_LEN,
     DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
     PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
     PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
@@ -63,6 +66,11 @@ const CHORD_OCTAVE_MIN: i64 = -1;
 const CHORD_OCTAVE_MAX: i64 = 9;
 /// Default `chord_notes` octave.
 const CHORD_OCTAVE_DEFAULT: i64 = 3;
+
+/// Maximum messages `get_chat` returns in one call.
+const CHAT_HISTORY_MAX_LIMIT: u32 = 1000;
+/// Default `get_chat` limit.
+const CHAT_HISTORY_DEFAULT_LIMIT: u32 = 200;
 
 /// Successful result of [`Core::dispatch`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -257,12 +265,14 @@ impl Core {
 
     /// The [`UndoManager`] every `Core` binds: one command = one undo
     /// step (grouping happens only via `begin_tx`), and transport
-    /// commands (`set_loop`/`set_metronome`) never enter the stack —
-    /// they commit under `TRANSPORT_ORIGIN_PREFIX`.
+    /// commands (`set_loop`/`set_metronome`) plus `add_chat_message`
+    /// never enter the stack — they commit under
+    /// `TRANSPORT_ORIGIN_PREFIX`/`CHAT_ORIGIN_PREFIX`.
     fn undo_manager(doc: &LoroDoc) -> UndoManager {
         let mut undo = UndoManager::new(doc);
         undo.set_merge_interval(0);
         undo.add_exclude_origin_prefix(TRANSPORT_ORIGIN_PREFIX);
+        undo.add_exclude_origin_prefix(CHAT_ORIGIN_PREFIX);
         undo
     }
 
@@ -475,6 +485,7 @@ impl Core {
                 octave,
             } => self.chord_notes(chord.as_deref(), degree, seventh, octave),
             Query::UndoHistory { limit } => self.undo_history(limit),
+            Query::GetChat { limit } => self.get_chat(limit),
         }
     }
 
@@ -656,6 +667,9 @@ impl Core {
                 key,
                 velocity,
             } => self.audition_note(&track, key, velocity),
+            Command::AddChatMessage { role, text, chips } => {
+                self.add_chat_message(&role, &text, chips.as_deref(), &origin)
+            }
         }
     }
 
@@ -967,8 +981,16 @@ impl Core {
                 "limit must be between 1 and {HISTORY_MAX_LIMIT} (got {limit}). Example: {{\"limit\":50}}"
             )));
         }
-        // doc.history() is oldest-first; the command returns newest first.
-        let mut entries = self.doc.history();
+        // doc.history() is oldest-first; the command returns newest
+        // first. Hidden commits (chat) are in the doc and in
+        // doc.history() but are not project-history moments — the
+        // scrubber skips them.
+        let mut entries: Vec<_> = self
+            .doc
+            .history()
+            .into_iter()
+            .filter(|e| !e.hidden)
+            .collect();
         entries.reverse();
         entries.truncate(limit as usize);
         let entries: Vec<Value> = entries
@@ -2006,6 +2028,81 @@ impl Core {
         })
     }
 
+    /// `add_chat_message`: appends `{id, role, text, chips, origin,
+    /// timestamp}` to the doc's `chat` list under the `chat:` origin
+    /// prefix — saved and synced, but undo-excluded and hidden from
+    /// `list_history`. Safe inside a `begin_tx` group: the message is
+    /// not part of that undo step (the excluded origin is never
+    /// recorded), and bypassing `Core::commit` keeps it out of the
+    /// undo-label bookkeeping too.
+    fn add_chat_message(
+        &mut self,
+        role: &str,
+        text: &str,
+        chips: Option<&[String]>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let role = match role {
+            "user" => ChatRole::User,
+            "assistant" => ChatRole::Assistant,
+            other => {
+                return Err(invalid_args(format!(
+                    "role must be \"user\" or \"assistant\" (got \"{other}\"). Example: {{\"role\":\"user\",\"text\":\"make a beat\"}}"
+                )))
+            }
+        };
+        let text_len = text.chars().count();
+        if text_len > CHAT_TEXT_MAX_CHARS {
+            return Err(invalid_args(format!(
+                "text must be at most {CHAT_TEXT_MAX_CHARS} characters (got {text_len})"
+            )));
+        }
+        let chips = chips.unwrap_or(&[]);
+        if chips.len() > CHAT_MAX_CHIPS {
+            return Err(invalid_args(format!(
+                "chips must have at most {CHAT_MAX_CHIPS} labels (got {})",
+                chips.len()
+            )));
+        }
+        for (i, chip) in chips.iter().enumerate() {
+            let len = chip.chars().count();
+            if len > CHAT_CHIP_MAX_CHARS {
+                return Err(invalid_args(format!(
+                    "chips[{i}] must be at most {CHAT_CHIP_MAX_CHARS} characters (got {len})"
+                )));
+            }
+        }
+        let id = self.next_id();
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let msg_id = id.clone();
+        let role_str = role.as_str();
+        let text = text.to_string();
+        let chip_values: Vec<LoroValue> = chips
+            .iter()
+            .map(|c| LoroValue::String(c.clone().into()))
+            .collect();
+        let origin_str = origin.to_string();
+        self.doc
+            .commit_chat(origin.clone(), "Chat message", move |root| {
+                let chat = root.ensure_mergeable_list(K_CHAT)?;
+                let m = chat.insert_container(chat.len(), LoroMap::new())?;
+                m.insert("id", msg_id.as_str())?;
+                m.insert("role", role_str)?;
+                m.insert("text", text.as_str())?;
+                m.insert("chips", LoroValue::List(chip_values.into()))?;
+                m.insert("origin", origin_str.as_str())?;
+                m.insert("timestamp", timestamp)?;
+                Ok(())
+            })?;
+        Ok(DispatchOk {
+            value: json!({ "id": id }),
+            changed: true,
+        })
+    }
+
     /// `set_audio_device`: stores the selected device id (null = system
     /// default) in runtime state. Validated against the injected device
     /// list once the host provides one.
@@ -2565,6 +2662,19 @@ impl Core {
             "undo": labels(&self.undo_labels),
             "redo": labels(&self.redo_labels),
         }))
+    }
+
+    /// `get_chat`: the most recent `limit` chat messages, oldest first.
+    fn get_chat(&self, limit: Option<u32>) -> Result<Value, CoreError> {
+        let limit = limit.unwrap_or(CHAT_HISTORY_DEFAULT_LIMIT);
+        if limit == 0 || limit > CHAT_HISTORY_MAX_LIMIT {
+            return Err(invalid_args(format!(
+                "limit must be between 1 and {CHAT_HISTORY_MAX_LIMIT} (got {limit}). Example: {{\"limit\":200}}"
+            )));
+        }
+        let chat = self.doc.materialize().project.chat;
+        let start = chat.len().saturating_sub(limit as usize);
+        Ok(json!({ "messages": chat[start..] }))
     }
 
     /// Commands that would corrupt or split an open transaction are refused
@@ -3732,5 +3842,268 @@ mod tests {
         let ctx = core.query(Query::GetContext {}).unwrap();
         assert_eq!(ctx["can_redo"], json!(true));
         assert_eq!(ctx["project"]["tempo_bpm"], json!(DEFAULT_TEMPO));
+    }
+
+    fn add_chat(core: &mut Core, role: &str, text: &str, chips: Option<Vec<String>>) -> DispatchOk {
+        dispatch(
+            core,
+            Command::AddChatMessage {
+                role: role.to_string(),
+                text: text.to_string(),
+                chips,
+            },
+        )
+        .unwrap()
+    }
+
+    /// M3: chat commits inside a `begin_tx` group stay out of the undo
+    /// group — one undo reverts the turn's edits, both messages remain.
+    #[test]
+    fn chat_inside_tx_survives_undo() {
+        let mut core = Core::new();
+        let pattern = core.project().patterns.keys().next().unwrap().clone();
+
+        dispatch(
+            &mut core,
+            Command::BeginTx {
+                label: "Agent: beat".to_string(),
+            },
+        )
+        .unwrap();
+        let m1 = add_chat(&mut core, "user", "make a beat", None);
+        assert!(m1.changed);
+        let id1 = m1.value["id"].as_str().unwrap().to_string();
+        for step in [0_u64, 4] {
+            dispatch(
+                &mut core,
+                Command::ToggleStep {
+                    pattern: pattern.clone(),
+                    key: 36,
+                    step,
+                    vel: None,
+                    detune: None,
+                },
+            )
+            .unwrap();
+        }
+        add_chat(
+            &mut core,
+            "assistant",
+            "done",
+            Some(vec!["toggle_step".to_string()]),
+        );
+        dispatch(&mut core, Command::EndTx {}).unwrap();
+
+        let project = core.project();
+        assert_eq!(project.chat.len(), 2);
+        assert_eq!(project.chat[0].id, id1);
+        assert_eq!(project.chat[0].role, crate::model::ChatRole::User);
+        assert_eq!(project.chat[0].text, "make a beat");
+        assert_eq!(project.chat[0].origin, user().to_string());
+        assert!(project.chat[0].timestamp > 0);
+        assert!(project.chat[0].chips.is_empty());
+        assert_eq!(project.chat[1].chips, vec!["toggle_step".to_string()]);
+        // The two toggles landed inside the tx.
+        assert_eq!(project.patterns[&pattern].notes.len(), 2);
+
+        // One undo = the whole tx; chat is untouched and no second
+        // undo step exists (chat commits recorded nothing).
+        let r = dispatch(&mut core, Command::Undo {}).unwrap();
+        assert_eq!(r.value, json!({ "undone": true }));
+        let project = core.project();
+        assert!(project.patterns[&pattern].notes.is_empty());
+        assert_eq!(project.chat.len(), 2);
+        assert!(!core.undo.can_undo());
+        let r = dispatch(&mut core, Command::Undo {}).unwrap();
+        assert_eq!(r.value, json!({ "undone": false }));
+        assert_eq!(core.project().chat.len(), 2);
+    }
+
+    /// Chat is document state: it round-trips save/load, and a fresh
+    /// project starts with an empty chat.
+    #[test]
+    fn chat_round_trips_save_load() {
+        let dir = TempDir::new().unwrap();
+        let mut core = Core::new();
+        add_chat(&mut core, "user", "hi", None);
+        add_chat(
+            &mut core,
+            "assistant",
+            "yo",
+            Some(vec!["a".to_string(), "b".to_string()]),
+        );
+        dispatch(
+            &mut core,
+            Command::SaveProject {
+                path: Some(dir_str(dir.path())),
+            },
+        )
+        .unwrap();
+
+        let r = dispatch(
+            &mut core,
+            Command::OpenProject {
+                path: dir_str(dir.path()),
+            },
+        )
+        .unwrap();
+        assert!(r.changed);
+        let chat = core.project().chat;
+        assert_eq!(chat.len(), 2);
+        assert_eq!(chat[0].text, "hi");
+        assert_eq!(chat[1].chips.len(), 2);
+
+        // new_project starts an empty chat.
+        dispatch(&mut core, Command::NewProject {}).unwrap();
+        assert!(core.project().chat.is_empty());
+    }
+
+    /// Remote ops are untrusted: malformed chat entries drop with a
+    /// warning, over-long text truncates, nothing panics.
+    #[test]
+    fn chat_garbage_materializes_without_panic() {
+        let core = Core::new_empty();
+        let root = core.doc.raw_doc().get_map("project");
+        let chat = root
+            .insert_container("chat", LoroList::new())
+            .expect("chat list");
+        chat.insert(0, "not a map").expect("garbage element");
+        let bad_role = chat.insert_container(1, LoroMap::new()).expect("map");
+        bad_role.insert("id", "bad1").expect("id");
+        bad_role.insert("role", "robot").expect("role");
+        bad_role.insert("text", "hi").expect("text");
+        let bad_text = chat.insert_container(2, LoroMap::new()).expect("map");
+        bad_text.insert("id", "bad2").expect("id");
+        bad_text.insert("role", "user").expect("role");
+        bad_text.insert("text", 42_i64).expect("text");
+        let good = chat.insert_container(3, LoroMap::new()).expect("map");
+        good.insert("id", "ok1").expect("id");
+        good.insert("role", "assistant").expect("role");
+        good.insert("text", "x".repeat(20_500)).expect("text");
+        good.insert("chips", "not a list").expect("chips");
+        good.insert("timestamp", "yesterday").expect("timestamp");
+        // A duplicate id is dropped too.
+        let dup = chat.insert_container(4, LoroMap::new()).expect("map");
+        dup.insert("id", "ok1").expect("id");
+        dup.insert("role", "user").expect("role");
+        dup.insert("text", "dup").expect("text");
+        core.doc.raw_doc().commit();
+
+        let m = core.doc.materialize();
+        assert!(!m.warnings.is_empty());
+        let chat = &m.project.chat;
+        assert_eq!(chat.len(), 1, "chat: {chat:?}");
+        assert_eq!(chat[0].id, "ok1");
+        assert_eq!(
+            chat[0].text.chars().count(),
+            crate::model::CHAT_TEXT_MAX_CHARS
+        );
+        assert_eq!(chat[0].timestamp, 0);
+        assert!(chat[0].chips.is_empty());
+    }
+
+    /// Chat commits are hidden from `list_history` (still in the doc
+    /// and in `doc.history()`).
+    #[test]
+    fn list_history_skips_chat() {
+        let mut core = Core::new();
+        let before = dispatch(&mut core, Command::ListHistory { limit: None }).unwrap();
+        let n0 = before.value["entries"].as_array().unwrap().len();
+
+        add_chat(&mut core, "user", "hi", None);
+        // The chat commit exists in the raw change log, marked hidden.
+        let last = core.doc.history().last().expect("chat change").clone();
+        assert!(last.hidden);
+        assert_eq!(last.origin, Some(user()));
+
+        let after = dispatch(&mut core, Command::ListHistory { limit: None }).unwrap();
+        let entries = after.value["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), n0, "chat must not appear: {entries:?}");
+        assert!(entries
+            .iter()
+            .all(|e| e["message"] != json!("Chat message")));
+    }
+
+    /// add_chat_message/get_chat argument errors state the limits.
+    #[test]
+    fn chat_limits_error_with_fix() {
+        let mut core = Core::new();
+        let e = dispatch(
+            &mut core,
+            Command::AddChatMessage {
+                role: "robot".to_string(),
+                text: "hi".to_string(),
+                chips: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("\"user\""), "{}", e.message);
+        assert!(e.message.contains("\"assistant\""), "{}", e.message);
+
+        let e = dispatch(
+            &mut core,
+            Command::AddChatMessage {
+                role: "user".to_string(),
+                text: "x".repeat(20_001),
+                chips: None,
+            },
+        )
+        .unwrap_err();
+        assert!(e.message.contains("20000"), "{}", e.message);
+
+        let e = dispatch(
+            &mut core,
+            Command::AddChatMessage {
+                role: "user".to_string(),
+                text: "t".to_string(),
+                chips: Some(vec!["c".to_string(); 51]),
+            },
+        )
+        .unwrap_err();
+        assert!(e.message.contains("50"), "{}", e.message);
+
+        let e = dispatch(
+            &mut core,
+            Command::AddChatMessage {
+                role: "user".to_string(),
+                text: "t".to_string(),
+                chips: Some(vec!["c".repeat(161)]),
+            },
+        )
+        .unwrap_err();
+        assert!(e.message.contains("160"), "{}", e.message);
+        assert!(e.message.contains("chips[0]"), "{}", e.message);
+
+        // Failed calls wrote nothing.
+        assert!(core.project().chat.is_empty());
+
+        for bad in [Some(0), Some(1001)] {
+            let e = core.query(Query::GetChat { limit: bad }).unwrap_err();
+            assert_eq!(e.code, "invalid_args");
+            assert!(e.message.contains("1000"), "{}", e.message);
+        }
+    }
+
+    /// `get_chat` returns the most recent `limit` messages, oldest first.
+    #[test]
+    fn get_chat_returns_last_limit_oldest_first() {
+        let mut core = Core::new();
+        for i in 0..5 {
+            add_chat(&mut core, "user", &format!("m{i}"), None);
+        }
+        let v = core.query(Query::GetChat { limit: Some(2) }).unwrap();
+        let msgs = v["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["text"], json!("m3"));
+        assert_eq!(msgs[1]["text"], json!("m4"));
+        assert_eq!(msgs[0]["role"], json!("user"));
+        assert!(msgs[0]["id"].is_string());
+        assert!(msgs[0]["origin"].is_string());
+        assert!(msgs[0]["timestamp"].is_number());
+
+        // Default limit (200) returns everything.
+        let v = core.query(Query::GetChat { limit: None }).unwrap();
+        assert_eq!(v["messages"].as_array().unwrap().len(), 5);
     }
 }

@@ -6,6 +6,9 @@
 //! ```text
 //! client → {"id":<n>,"cmd":"set_tempo","args":{"bpm":120}}
 //!        | {"id":<n>,"query":"get_context","args":{}}
+//!        | any request may add "origin":"user"|"agent" — the per-call
+//!          commit-origin override the in-UI agent uses; absent = the
+//!          transport default (`user`), anything else = `bad_request`
 //! server → {"id":<n>,"ok":true,"value":<json>,"changed":<bool>}
 //!        | {"id":<n>,"ok":false,"error":{"code":"…","message":"…"}}
 //! push   → {"event":"project_changed"}   (to every client after a
@@ -14,7 +17,7 @@
 //!
 //! Malformed frames get an error reply (`id:null` when unreadable) and never
 //! close the connection or stop the server. Commands dispatch with
-//! `Origin::User(<peer>)`.
+//! `Origin::User(<peer>)` unless the frame overrides it.
 
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -28,7 +31,7 @@ use tokio::sync::Mutex;
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::dispatch::Dispatcher;
+use crate::dispatch::{Dispatcher, OriginKind};
 
 /// The push event every client receives after a `changed:true` dispatch.
 const CHANGED_EVENT: &str = r#"{"event":"project_changed"}"#;
@@ -186,8 +189,27 @@ async fn dispatch_frame(dispatcher: &Arc<Mutex<Dispatcher>>, text: &str) -> (Val
             );
         }
     };
+    let origin = match obj.get("origin") {
+        None => None,
+        Some(Value::String(s)) if s == "user" => Some(OriginKind::User),
+        Some(Value::String(s)) if s == "agent" => Some(OriginKind::Agent),
+        Some(_) => {
+            return (
+                err_reply(
+                    id,
+                    "bad_request",
+                    "\"origin\" must be \"user\" or \"agent\" (or omitted — the transport default applies)",
+                ),
+                false,
+            );
+        }
+    };
     let args = obj.get("args").cloned().unwrap_or_else(|| json!({}));
-    match dispatcher.lock().await.call_tagged(tag, &name, args) {
+    match dispatcher
+        .lock()
+        .await
+        .call_tagged_as(tag, &name, args, origin)
+    {
         Ok(ok) => {
             let changed = ok.changed;
             (
