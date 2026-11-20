@@ -336,3 +336,9 @@
 {"ts":"2026-11-20T05:45:12.080Z","op":"set","id":"C-88","by":"orchestrator","cycle":12,"column":"review"}
 {"ts":"2026-11-20T05:45:37.431Z","op":"set","id":"C-88","by":"orchestrator","cycle":12,"column":"done"}
 {"ts":"2026-11-20T05:45:37.432Z","op":"comment","id":"C-88","text":"piano velocity lane (one update_notes per drag, multi-select delta), ghost notes from other patterns on the track (not editable, toggle), scale highlight via scale_notes; fake.ts set_key/scale_notes; 4 vitest","by":"orchestrator","cycle":12}
+{"ts":"2026-11-20T05:45:56.506Z","op":"set","id":"C-95","by":"orchestrator","cycle":12,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-20T05:45:56.816Z","op":"set","id":"C-68","by":"orchestrator","cycle":12,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-20T05:46:49.401Z","op":"set","id":"C-95","by":"orchestrator","cycle":12,"column":"done"}
+{"ts":"2026-11-20T05:46:49.402Z","op":"comment","id":"C-95","text":"7 M2/M3 deviation bullets in architecture.md","by":"orchestrator","cycle":12}
+{"ts":"2026-11-20T05:46:49.702Z","op":"set","id":"C-68","by":"orchestrator","cycle":12,"column":"done"}
+{"ts":"2026-11-20T05:46:49.703Z","op":"comment","id":"C-68","text":"covered by C-95 (4 M2 deviation bullets)","by":"orchestrator","cycle":12}

@@ -217,3 +217,10 @@ _(Build sessions: log any change from this doc here: date, what, why.)_
 - 2026-11-20 · The EngineProject compiler lives in rdaw-engine, which depends on core, rather than in core as §4 says; this keeps DSP/audio types out of core.
 - 2026-11-20 · Transport runtime state (playing, playhead, audio device) is not in the Loro doc; loop region + metronome are in the doc but committed with origin prefix `transport:` excluded from undo.
 - 2026-11-20 · cpal live output is behind the rdaw-engine cargo feature `audio-out`, off in check.sh because WSL has no ALSA headers; src-tauri enables it.
+- 2026-11-20 · Library folders are canonicalized runtime-only Core state, not persisted in the project · filesystem paths are local to each machine.
+- 2026-11-20 · Sample previews travel over the engine control ring rather than as EngineProject events · transient preview playback stays separate from compiled project events.
+- 2026-11-20 · PC-keyboard Rec arming and piano octave are UI-local signals, not Commands · they are interaction state; recorded notes still use `add_notes`.
+- 2026-11-20 · New-project defaults are seeded before the undo manager binds · defaults form the initial state, not an undo step.
+- 2026-11-20 · The agent hides begin_tx/end_tx/undo/redo/new_project/open_project/add_chat_message tools · the turn loop owns transactions and chat, and lifecycle actions remain UI/MCP tools.
+- 2026-11-20 · Provider/model choice is stored in localStorage as a UI preference, not a Command · it is not project state.
+- 2026-11-20 · API-key get/save/remove use Tauri host commands backed by the OS keychain, not Commands or agent/MCP tools · credentials remain outside the project and agent tool surface.
