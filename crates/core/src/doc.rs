@@ -54,7 +54,8 @@
 //!
 //! Clip map: `"type"` `"pattern_clip"`, `"id"` string, `"slot"` string
 //! (slot id), `"start"` `i64` ticks, `"len"` `i64` ticks (> 0),
-//! `"muted"` bool.
+//! `"offset"` `i64` ticks into the pattern loop (absent = 0, wrapped
+//! into the active pattern's length at materialize), `"muted"` bool.
 //!
 //! Pattern map: `"id"` string (informational — the map key is canonical),
 //! `"name"` string, `"length_ticks"` `i64`, `"swing"` `f64`, `"origin"`
@@ -571,6 +572,31 @@ impl ProjectDoc {
                 }
                 true
             });
+            // The pattern offset is only meaningful inside the loop:
+            // wrap it into the active pattern's length. The pattern
+            // loops, so wrapping (not clamping to len-1) keeps the
+            // intended audio. Nothing is dropped here — the clip stays.
+            for c in &mut track.clips {
+                let Clip::PatternClip {
+                    id, slot, offset, ..
+                } = c;
+                let plen = project
+                    .slots
+                    .get(slot.as_str())
+                    .and_then(|s| s.variants.get(s.active))
+                    .and_then(|pid| project.patterns.get(pid))
+                    .map(|p| p.length_ticks);
+                if let Some(plen) = plen {
+                    if *offset >= plen {
+                        let wrapped = *offset % plen;
+                        warnings.push(format!(
+                            "clip \"{id}\" on track \"{tid}\" offset is {offset}, outside 0–{}; wrapped to {wrapped}",
+                            plen - 1
+                        ));
+                        *offset = wrapped;
+                    }
+                }
+            }
         }
         project.tracks = tracks;
 
@@ -1738,12 +1764,24 @@ fn read_clip(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Op
             return None;
         }
     };
+    let offset = match opt_i64(m, "offset", ctx, warnings) {
+        Some(v) if v < 0 => {
+            warnings.push(format!(
+                "clip \"{id}\" offset is {v}, below 0; clamped to 0"
+            ));
+            0
+        }
+        Some(v) => v as u64,
+        // Clips written before the field existed default to 0 silently.
+        None => 0,
+    };
     let muted = opt_bool(m, "muted", ctx, warnings).unwrap_or(false);
     Some(Clip::PatternClip {
         id,
         slot,
         start,
         len,
+        offset,
         muted,
     })
 }
@@ -2299,5 +2337,71 @@ mod tests {
         let last = doc.history().last().expect("entry").clone();
         assert_eq!(last.origin, None);
         assert_eq!(last.message, "plain label");
+    }
+
+    /// A clip's pattern `offset` is only meaningful inside the loop:
+    /// materialize wraps out-of-range values into the active pattern's
+    /// length, clamps negatives to 0, and drops nothing.
+    #[test]
+    fn clip_offset_wraps_into_the_pattern_loop() {
+        let doc = ProjectDoc::new();
+        let raw = doc.raw_doc();
+        let root = raw.get_map(ROOT_PROJECT);
+        let tracks = root
+            .ensure_mergeable_movable_list(K_TRACKS)
+            .expect("tracks");
+        let tm = tracks.push_container(LoroMap::new()).expect("track");
+        tm.insert("id", "t1").expect("id");
+        tm.insert("name", "Drums").expect("name");
+        tm.insert("kind", "instrument").expect("kind");
+        let im = tm
+            .insert_container("instrument", LoroMap::new())
+            .expect("instrument");
+        im.insert("type", "sampler").expect("type");
+        let mode = im.insert_container("mode", LoroMap::new()).expect("mode");
+        mode.insert("type", "kit").expect("mode type");
+        mode.insert_container("pads", LoroList::new())
+            .expect("pads");
+        let clips = tm
+            .insert_container("clips", LoroList::new())
+            .expect("clips");
+        for (id, offset) in [("c1", 5000_i64), ("c2", -3_i64)] {
+            let cm = clips.push_container(LoroMap::new()).expect("clip");
+            cm.insert("type", "pattern_clip").expect("type");
+            cm.insert("id", id).expect("id");
+            cm.insert("slot", "s1").expect("slot");
+            cm.insert("start", 0_i64).expect("start");
+            cm.insert("len", 7680_i64).expect("len");
+            cm.insert("offset", offset).expect("offset");
+            cm.insert("muted", false).expect("muted");
+        }
+        let pats = root.ensure_mergeable_map(K_PATTERNS).expect("patterns");
+        let pm = pats
+            .insert_container("p1", LoroMap::new())
+            .expect("pattern");
+        pm.insert("id", "p1").expect("id");
+        pm.insert("name", "Beat").expect("name");
+        pm.insert("length_ticks", 3840_i64).expect("len");
+        pm.insert("swing", 0.0_f64).expect("swing");
+        pm.insert("origin", "manual").expect("origin");
+        let slots = root.ensure_mergeable_map(K_SLOTS).expect("slots");
+        let sm = slots.insert_container("s1", LoroMap::new()).expect("slot");
+        sm.insert("id", "s1").expect("id");
+        sm.insert("track", "t1").expect("track");
+        let vs = sm
+            .insert_container("variants", LoroList::new())
+            .expect("variants");
+        vs.push("p1").expect("variant");
+        sm.insert("active", 0_i64).expect("active");
+        raw.commit();
+
+        let m = doc.materialize();
+        let clips = &m.project.tracks[0].clips;
+        assert_eq!(clips.len(), 2, "clips: {:?}", m.project.tracks[0].clips);
+        let Clip::PatternClip { offset: o1, .. } = &clips[0];
+        let Clip::PatternClip { offset: o2, .. } = &clips[1];
+        assert_eq!(*o1, 5000 % 3840, "offset wraps into the 3840-tick loop");
+        assert_eq!(*o2, 0, "negative offset clamps to 0");
+        assert_eq!(m.warnings.len(), 2, "warnings: {:?}", m.warnings);
     }
 }

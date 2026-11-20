@@ -491,6 +491,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                 slot,
                 start,
                 len,
+                offset,
                 muted,
                 ..
             } = clip;
@@ -519,34 +520,42 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
             } else {
                 0.0
             };
-            let clip_end = start.saturating_add(*len);
+            // The clip plays loop positions [offset, offset + len) of
+            // the unrolled pattern; rep r covers [r*plen, (r+1)*plen).
+            // Wrap the offset first — a hand-built Project may carry a
+            // value materialize never emits — then one extra rep
+            // covers a mid-loop start.
+            let offset = offset % pattern.length_ticks;
+            let span_end = offset.saturating_add(*len);
             // Saturating arithmetic: a hand-built Project may carry values
             // materialize would never emit — skip rather than overflow.
-            for rep in 0..len.div_ceil(pattern.length_ticks) {
-                let base = start.saturating_add(rep.saturating_mul(pattern.length_ticks));
-                if base >= clip_end {
-                    break;
-                }
+            for rep in 0..span_end.div_ceil(pattern.length_ticks) {
+                let rep_base = rep.saturating_mul(pattern.length_ticks);
                 for note in &pattern.notes {
                     if note.start >= pattern.length_ticks {
                         continue;
                     }
-                    // Swing only ever delays (warp ≥ t), so a start at or
-                    // past the clip end stays cut; checking the warped
-                    // tick also covers a warp that lands past the end.
-                    let tick_f = base as f64 + swing_warp(note.start, swing_d);
-                    if tick_f >= clip_end as f64 {
+                    // The onset's position inside the unrolled loop,
+                    // swing-warped like every event (swing only ever
+                    // delays, so a pos at or past the span end stays
+                    // cut; positions before the offset belong to the
+                    // previous loop pass).
+                    let pos = rep_base as f64 + swing_warp(note.start, swing_d);
+                    if pos < offset as f64 || pos >= span_end as f64 {
                         continue;
                     }
+                    let tick_f = *start as f64 + pos - offset as f64;
                     let frame = (tick_f * ep.samples_per_tick).round() as u64;
                     // The note-off frame for gated voices: `start + len`
                     // through the same swing warp, converted with the
                     // same rounding. When a loop wraps before note-off,
                     // cap at the wrap frame — a note must not gate past
                     // the loop end.
-                    let off_tick =
-                        base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
-                    let off = (off_tick * ep.samples_per_tick).round().max(frame as f64) as u64;
+                    let off_pos =
+                        rep_base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
+                    let off = ((*start as f64 + off_pos - offset as f64) * ep.samples_per_tick)
+                        .round()
+                        .max(frame as f64) as u64;
                     let off_frame = match ep.loop_region {
                         Some(l) if frame < l.end => off.min(l.end),
                         _ => off,
@@ -635,6 +644,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                 slot,
                 start,
                 len,
+                offset,
                 muted,
                 ..
             } = clip;
@@ -661,28 +671,31 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
             } else {
                 0.0
             };
-            let clip_end = start.saturating_add(*len);
+            // The clip plays loop positions [offset, offset + len) —
+            // same math as the sampler events above.
+            let offset = offset % pattern.length_ticks;
+            let span_end = offset.saturating_add(*len);
             // Saturating arithmetic: a hand-built Project may carry values
             // materialize would never emit — skip rather than overflow.
-            for rep in 0..len.div_ceil(pattern.length_ticks) {
-                let base = start.saturating_add(rep.saturating_mul(pattern.length_ticks));
-                if base >= clip_end {
-                    break;
-                }
+            for rep in 0..span_end.div_ceil(pattern.length_ticks) {
+                let rep_base = rep.saturating_mul(pattern.length_ticks);
                 for note in &pattern.notes {
                     if note.start >= pattern.length_ticks {
                         continue;
                     }
-                    let tick_f = base as f64 + swing_warp(note.start, swing_d);
-                    if tick_f >= clip_end as f64 {
+                    let pos = rep_base as f64 + swing_warp(note.start, swing_d);
+                    if pos < offset as f64 || pos >= span_end as f64 {
                         continue;
                     }
+                    let tick_f = *start as f64 + pos - offset as f64;
                     let frame = (tick_f * ep.samples_per_tick).round() as u64;
                     // Synth notes are always gated: `start + len` through
                     // the same swing warp, capped at the loop end.
-                    let off_tick =
-                        base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
-                    let off = (off_tick * ep.samples_per_tick).round().max(frame as f64) as u64;
+                    let off_pos =
+                        rep_base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
+                    let off = ((*start as f64 + off_pos - offset as f64) * ep.samples_per_tick)
+                        .round()
+                        .max(frame as f64) as u64;
                     let off_frame = match ep.loop_region {
                         Some(l) if frame < l.end => off.min(l.end),
                         _ => off,
@@ -754,6 +767,7 @@ mod tests {
                 slot: "s1".to_string(),
                 start: 0,
                 len: clip_len,
+                offset: 0,
                 muted: false,
             }],
             mute: false,

@@ -536,6 +536,149 @@ pub enum Command {
         len: Option<u64>,
     },
 
+    /// Move clips on their tracks' timelines.
+    ///
+    /// `clips`: ids of existing clips — clip ids are unique across
+    /// tracks (`get_track` → `track.clips[].id`); unknown ids error
+    /// and list the valid clip ids grouped by track. `delta`: signed
+    /// distance in ticks — positive moves later, negative earlier
+    /// (PPQ 960, 4/4: 1 bar = 3840, one step = 240). Every clip shifts
+    /// by the same delta. If any clip would land before tick 0 or past
+    /// the maximum tick the whole call errors and names the allowed
+    /// delta bounds. `delta` 0 is a no-op: `changed:false`, no undo
+    /// step. Returns `{"moved":<count>}`. Undoable — one call is one
+    /// undo step.
+    ///
+    /// Example: `{"cmd":"move_clips","args":{"clips":["c3f9k1"],"delta":3840}}`
+    MoveClips {
+        /// Ids of the clips to move; at least one required.
+        clips: Vec<String>,
+        /// Signed tick distance applied to every clip's start.
+        delta: i64,
+    },
+
+    /// Trim a pattern clip's edges (non-destructive).
+    ///
+    /// `clip`: id of an existing clip. `start`: new timeline start in
+    /// ticks — moving it right drops the head and advances the clip's
+    /// pattern offset, so every remaining note keeps its absolute
+    /// timing; moving it left extends the clip, revealing earlier
+    /// passes of the pattern loop. `len`: new length in ticks (≥ 1) —
+    /// the right edge, freely extendable since the pattern loops.
+    /// With only `start`, the clip end is kept (start must stay before
+    /// it); with only `len`, the start is kept. One of the two is
+    /// required. Returns
+    /// `{"clip_id":"<id>","start":<ticks>,"len":<ticks>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"trim_clip","args":{"clip":"c3f9k1","start":480,"len":3360}}`
+    TrimClip {
+        /// Id of the clip to trim.
+        clip: String,
+        /// New timeline start in ticks (≥ 0). The end is kept when
+        /// `len` is omitted.
+        #[serde(default)]
+        start: Option<u64>,
+        /// New clip length in ticks (≥ 1). The start is kept when
+        /// `start` is omitted.
+        #[serde(default)]
+        len: Option<u64>,
+    },
+
+    /// Split a clip in two at a timeline tick.
+    ///
+    /// `clip`: id of an existing clip. `at`: absolute timeline tick,
+    /// strictly inside the clip — the error reports the valid open
+    /// range `(clip start, clip end)`. The head keeps the clip's id
+    /// and start; the tail becomes a new linked clip on the same slot
+    /// (same muted state) whose pattern offset keeps every note at its
+    /// absolute position — rendering before and after the split is
+    /// identical. Returns `{"clip_ids":["<head_id>","<tail_id>"]}`.
+    /// Undoable — the whole split is one undo step.
+    ///
+    /// Example: `{"cmd":"split_clip","args":{"clip":"c3f9k1","at":3840}}`
+    SplitClip {
+        /// Id of the clip to split.
+        clip: String,
+        /// Absolute timeline tick to split at, strictly inside the
+        /// clip.
+        at: u64,
+    },
+
+    /// Duplicate clips, linked to the same slots.
+    ///
+    /// `clips`: ids of existing clips (clip ids are unique across
+    /// tracks; unknown ids error and list the valid clip ids grouped
+    /// by track). Copies stay LINKED: they share the original's slot,
+    /// so editing its pattern changes every linked clip — use
+    /// `make_slot_unique` to fork one. `delta`: ticks added to each
+    /// original's start (≥ 0); omitted, the copies land right after
+    /// the selection — `max(clip end) − min(clip start)` over the
+    /// given clips. Copies keep the length, pattern offset and muted
+    /// state. Returns `{"clip_ids":[...]}` — the new ids in input
+    /// order. Undoable.
+    ///
+    /// Example: `{"cmd":"duplicate_clips","args":{"clips":["c3f9k1"],"delta":7680}}`
+    DuplicateClips {
+        /// Ids of the clips to copy; at least one required.
+        clips: Vec<String>,
+        /// Ticks added to each copy's start (≥ 0). Default: the
+        /// selection's length `max(end) − min(start)`, placing copies
+        /// right after it.
+        #[serde(default)]
+        delta: Option<u64>,
+    },
+
+    /// Delete clips from their tracks.
+    ///
+    /// `clips`: ids of existing clips (clip ids are unique across
+    /// tracks; unknown ids error and list the valid clip ids grouped
+    /// by track). Only the clips go — the slots and patterns they
+    /// referenced stay on the track. Returns `{"removed":<count>}`.
+    /// Undoable — one call is one undo step.
+    ///
+    /// Example: `{"cmd":"delete_clips","args":{"clips":["c3f9k1","c9zz00"]}}`
+    DeleteClips {
+        /// Ids of the clips to delete; at least one required.
+        clips: Vec<String>,
+    },
+
+    /// Mute or unmute clips.
+    ///
+    /// `clips`: ids of existing clips (clip ids are unique across
+    /// tracks; unknown ids error and list the valid clip ids grouped
+    /// by track). `muted`: `true` silences the clips at playback and
+    /// render — the engine never schedules their notes; `false`
+    /// restores them. When every listed clip already has that state
+    /// the call is a no-op: `changed:false`, no undo step. Returns
+    /// `{"updated":<count>,"muted":<bool>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_clip_muted","args":{"clips":["c3f9k1"],"muted":true}}`
+    SetClipMuted {
+        /// Ids of the clips to mute or unmute; at least one required.
+        clips: Vec<String>,
+        /// `true` mutes the clips, `false` unmutes them.
+        muted: bool,
+    },
+
+    /// Give one clip its own stack of alternatives (break the link).
+    ///
+    /// `clip`: id of an existing clip. Linked clips share a slot, so
+    /// editing its pattern changes all of them — this command forks
+    /// the slot: a new slot on the same track whose variants are fresh
+    /// copies of the old slot's patterns (same active and keeper
+    /// index), and only this clip is repointed to it. Editing the new
+    /// patterns then changes this clip alone; every other clip keeps
+    /// playing the old slot. Returns
+    /// `{"slot_id":"<id>","pattern_ids":[...]}` — the new slot and its
+    /// pattern copies in variant order. Undoable — slot, patterns and
+    /// the repoint land in one undo step.
+    ///
+    /// Example: `{"cmd":"make_slot_unique","args":{"clip":"c3f9k1"}}`
+    MakeSlotUnique {
+        /// Id of the clip to unlink.
+        clip: String,
+    },
+
     /// Add a pad to a kit-sampler track.
     ///
     /// `track`: id of a track whose instrument is a kit sampler (a
@@ -1042,6 +1185,13 @@ impl Command {
             Command::SetRowLength { .. } => "set_row_length",
             Command::ToggleStep { .. } => "toggle_step",
             Command::AddPatternClip { .. } => "add_pattern_clip",
+            Command::MoveClips { .. } => "move_clips",
+            Command::TrimClip { .. } => "trim_clip",
+            Command::SplitClip { .. } => "split_clip",
+            Command::DuplicateClips { .. } => "duplicate_clips",
+            Command::DeleteClips { .. } => "delete_clips",
+            Command::SetClipMuted { .. } => "set_clip_muted",
+            Command::MakeSlotUnique { .. } => "make_slot_unique",
             Command::AddPad { .. } => "add_pad",
             Command::UpdatePad { .. } => "update_pad",
             Command::RemovePad { .. } => "remove_pad",
@@ -1092,6 +1242,13 @@ impl Command {
                 | Command::SetRowLength { .. }
                 | Command::ToggleStep { .. }
                 | Command::AddPatternClip { .. }
+                | Command::MoveClips { .. }
+                | Command::TrimClip { .. }
+                | Command::SplitClip { .. }
+                | Command::DuplicateClips { .. }
+                | Command::DeleteClips { .. }
+                | Command::SetClipMuted { .. }
+                | Command::MakeSlotUnique { .. }
                 | Command::AddPad { .. }
                 | Command::UpdatePad { .. }
                 | Command::RemovePad { .. }
@@ -1616,6 +1773,49 @@ mod tests {
                 },
                 "add_pattern_clip",
             ),
+            (
+                Command::MoveClips {
+                    clips: vec![],
+                    delta: 0,
+                },
+                "move_clips",
+            ),
+            (
+                Command::TrimClip {
+                    clip: String::new(),
+                    start: None,
+                    len: None,
+                },
+                "trim_clip",
+            ),
+            (
+                Command::SplitClip {
+                    clip: String::new(),
+                    at: 0,
+                },
+                "split_clip",
+            ),
+            (
+                Command::DuplicateClips {
+                    clips: vec![],
+                    delta: None,
+                },
+                "duplicate_clips",
+            ),
+            (Command::DeleteClips { clips: vec![] }, "delete_clips"),
+            (
+                Command::SetClipMuted {
+                    clips: vec![],
+                    muted: false,
+                },
+                "set_clip_muted",
+            ),
+            (
+                Command::MakeSlotUnique {
+                    clip: String::new(),
+                },
+                "make_slot_unique",
+            ),
             (Command::Play {}, "play"),
             (Command::Stop {}, "stop"),
             (Command::SetPlayhead { ticks: 0 }, "set_playhead"),
@@ -1757,6 +1957,31 @@ mod tests {
                 pattern: None,
                 start: 0,
                 len: None,
+            },
+            Command::MoveClips {
+                clips: vec![],
+                delta: 0,
+            },
+            Command::TrimClip {
+                clip: String::new(),
+                start: None,
+                len: None,
+            },
+            Command::SplitClip {
+                clip: String::new(),
+                at: 0,
+            },
+            Command::DuplicateClips {
+                clips: vec![],
+                delta: None,
+            },
+            Command::DeleteClips { clips: vec![] },
+            Command::SetClipMuted {
+                clips: vec![],
+                muted: false,
+            },
+            Command::MakeSlotUnique {
+                clip: String::new(),
             },
         ] {
             assert!(cmd.undoable(), "{}", cmd.name());

@@ -30,12 +30,12 @@ use crate::doc::{
     TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::model::{
-    ChatRole, Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, Track, TrackKind,
-    TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, DEFAULT_PATTERN_LEN,
-    DEFAULT_VELOCITY, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
-    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
-    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
-    PATTERN_LEN_STEP, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    ChatRole, Clip, Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, Track,
+    TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
+    DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
+    PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN,
+    PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX,
+    PATTERN_LEN_MIN, PATTERN_LEN_STEP, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -623,6 +623,15 @@ impl Core {
                 len,
                 &origin,
             ),
+            Command::MoveClips { clips, delta } => self.move_clips(&clips, delta, &origin),
+            Command::TrimClip { clip, start, len } => self.trim_clip(&clip, start, len, &origin),
+            Command::SplitClip { clip, at } => self.split_clip(&clip, at, &origin),
+            Command::DuplicateClips { clips, delta } => {
+                self.duplicate_clips(&clips, delta, &origin)
+            }
+            Command::DeleteClips { clips } => self.delete_clips(&clips, &origin),
+            Command::SetClipMuted { clips, muted } => self.set_clip_muted(&clips, muted, &origin),
+            Command::MakeSlotUnique { clip } => self.make_slot_unique(&clip, &origin),
             Command::AddPad {
                 track,
                 key,
@@ -2169,12 +2178,447 @@ impl Core {
                 cm.insert("slot", slot_id)?;
                 cm.insert("start", start as i64)?;
                 cm.insert("len", len as i64)?;
+                cm.insert("offset", 0_i64)?;
                 cm.insert("muted", false)?;
                 Ok(())
             },
         )?;
         Ok(DispatchOk {
             value: json!({ "clip_id": clip_id }),
+            changed: true,
+        })
+    }
+
+    /// `move_clips`: validates every id against the materialized clips
+    /// and bounds the whole shift — a clip landing before tick 0 or
+    /// past the maximum errors naming the allowed delta — then writes
+    /// each new `start` inside ONE commit (one undo step).
+    fn move_clips(
+        &mut self,
+        clips: &[String],
+        delta: i64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let targets = resolve_clips(&project, clips, "clips")?;
+        if delta == 0 {
+            return Ok(DispatchOk {
+                value: json!({ "moved": targets.len() }),
+                changed: false,
+            });
+        }
+        let min_start = targets
+            .iter()
+            .map(|(_, c)| clip_start(c))
+            .min()
+            .unwrap_or(0);
+        let max_start = targets
+            .iter()
+            .map(|(_, c)| clip_start(c))
+            .max()
+            .unwrap_or(0);
+        if delta < 0 && min_start as i128 + (delta as i128) < 0 {
+            return Err(invalid_args(format!(
+                "delta {delta} would move a clip before tick 0 (earliest clip start is {min_start}); the minimum allowed delta is {}",
+                -(min_start as i64)
+            )));
+        }
+        if delta > 0 && max_start as i128 + delta as i128 > i64::MAX as i128 {
+            return Err(invalid_args(format!(
+                "delta {delta} would move a clip past the maximum tick {} (latest clip start is {max_start}); the maximum allowed delta is {}",
+                i64::MAX,
+                i64::MAX - max_start as i64
+            )));
+        }
+        // New starts computed before the commit — a repeated id writes
+        // the same value twice, it never accumulates the delta.
+        let writes: Vec<(String, i64)> = targets
+            .iter()
+            .map(|(_, c)| {
+                (
+                    clip_id(c).to_string(),
+                    (clip_start(c) as i128 + delta as i128) as i64,
+                )
+            })
+            .collect();
+        let count = writes.len();
+        self.commit(
+            origin.clone(),
+            &format!("Move {count} clip(s) by {delta} ticks"),
+            move |root| {
+                for (cid, start) in &writes {
+                    clip_map(root, cid)?.insert("start", *start)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "moved": count }),
+            changed: true,
+        })
+    }
+
+    /// `trim_clip`: computes the new start/len plus the pattern-offset
+    /// shift that keeps every remaining note at its absolute tick, then
+    /// writes the changed fields inside ONE commit.
+    fn trim_clip(
+        &mut self,
+        clip: &str,
+        start: Option<u64>,
+        len: Option<u64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if start.is_none() && len.is_none() {
+            return Err(invalid_args(
+                "trim_clip needs at least one of \"start\" or \"len\". Example: {\"clip\":\"<clip_id>\",\"start\":480,\"len\":3360}",
+            ));
+        }
+        let project = self.doc.materialize().project;
+        let (_, c) = resolve_clip(&project, clip)?;
+        let Clip::PatternClip {
+            start: cur_start,
+            len: cur_len,
+            offset: cur_offset,
+            ..
+        } = c;
+        let cur_end = cur_start + cur_len;
+        let new_start = start.unwrap_or(*cur_start);
+        let new_len = match len {
+            Some(l) => l,
+            // No len: the end is kept — start must stay before it.
+            None if new_start >= cur_end => {
+                return Err(invalid_args(format!(
+                    "start must be before the clip's end {cur_end} when \"len\" is omitted (got {new_start}); pass an explicit \"len\" to move the clip or extend past the end"
+                )));
+            }
+            None => cur_end - new_start,
+        };
+        if new_len == 0 || new_len > i64::MAX as u64 {
+            return Err(invalid_args(format!(
+                "len must be between 1 and {} ticks (got {new_len}). One bar is 3840, one step is 240",
+                i64::MAX
+            )));
+        }
+        if new_start > i64::MAX as u64 || new_len > i64::MAX as u64 - new_start {
+            return Err(invalid_args(format!(
+                "start + len must fit in {} ticks (got start {new_start}, len {new_len})",
+                i64::MAX
+            )));
+        }
+        if new_start == *cur_start && new_len == *cur_len {
+            return Ok(DispatchOk {
+                value: json!({ "clip_id": clip, "start": new_start, "len": new_len }),
+                changed: false,
+            });
+        }
+        // The loop position at the clip start shifts by the start delta;
+        // rem_euclid wraps it into the pattern — a left extension rolls
+        // the offset back through the loop, revealing earlier passes.
+        let shift = new_start as i128 - *cur_start as i128;
+        let new_offset = clip_pattern_len(&project, c)
+            .map(|plen| ((*cur_offset as i128 + shift).rem_euclid(plen as i128)) as u64);
+        let cid = clip.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Trim clip \"{clip}\""),
+            move |root| {
+                let cm = clip_map(root, &cid)?;
+                if new_start != *cur_start {
+                    cm.insert("start", new_start as i64)?;
+                }
+                if new_len != *cur_len {
+                    cm.insert("len", new_len as i64)?;
+                }
+                if let Some(o) = new_offset {
+                    if o != *cur_offset {
+                        cm.insert("offset", o as i64)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "clip_id": clip, "start": new_start, "len": new_len }),
+            changed: true,
+        })
+    }
+
+    /// `split_clip`: shrinks the original to the head and appends a new
+    /// linked clip for the tail — same slot and muted state, pattern
+    /// offset advanced into the loop — inside ONE commit.
+    fn split_clip(
+        &mut self,
+        clip: &str,
+        at: u64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let (_, c) = resolve_clip(&project, clip)?;
+        let Clip::PatternClip {
+            id,
+            slot,
+            start,
+            len,
+            offset,
+            muted,
+        } = c.clone();
+        let end = start + len;
+        if at <= start || at >= end {
+            return Err(invalid_args(format!(
+                "at must be strictly inside clip \"{clip}\": the valid range is {start} < at < {end} (got {at}). One bar is 3840, one step is 240"
+            )));
+        }
+        let head_len = at - start;
+        let tail_len = end - at;
+        // The tail starts `at - start` ticks deeper into the pattern
+        // loop — wrapped by materialize's convention too.
+        let tail_offset = clip_pattern_len(&project, c)
+            .map(|plen| ((offset as u128 + (at - start) as u128) % plen as u128) as u64)
+            .unwrap_or_else(|| offset.saturating_add(at - start));
+        let tail_id = self.next_id();
+        let (cid, tid) = (id, tail_id.clone());
+        self.commit(
+            origin.clone(),
+            &format!("Split clip \"{clip}\" at {at}"),
+            move |root| {
+                let (clips, i) = clip_position(root, &cid)?.ok_or_else(|| {
+                    LoroError::ArgErr(format!("clip \"{cid}\" is missing").into())
+                })?;
+                let Some(ValueOrContainer::Container(Container::Map(cm))) = clips.get(i) else {
+                    return Err(LoroError::ArgErr(
+                        format!("clip \"{cid}\" is missing").into(),
+                    ));
+                };
+                cm.insert("len", head_len as i64)?;
+                let tm = clips.push_container(LoroMap::new())?;
+                tm.insert("type", "pattern_clip")?;
+                tm.insert("id", tid)?;
+                tm.insert("slot", slot)?;
+                tm.insert("start", at as i64)?;
+                tm.insert("len", tail_len as i64)?;
+                tm.insert("offset", tail_offset as i64)?;
+                tm.insert("muted", muted)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "clip_ids": [clip, tail_id] }),
+            changed: true,
+        })
+    }
+
+    /// `duplicate_clips`: copies keep the originals' slot (linked),
+    /// length, offset and muted state at `start + delta` — inside ONE
+    /// commit.
+    fn duplicate_clips(
+        &mut self,
+        clips: &[String],
+        delta: Option<u64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let targets = resolve_clips(&project, clips, "clips")?;
+        let delta = match delta {
+            Some(d) => d,
+            // Default: the copies land right after the selection.
+            None => {
+                let min_start = targets
+                    .iter()
+                    .map(|(_, c)| clip_start(c))
+                    .min()
+                    .unwrap_or(0);
+                let max_end = targets.iter().map(|(_, c)| clip_end(c)).max().unwrap_or(0);
+                max_end - min_start
+            }
+        };
+        for (_, c) in &targets {
+            let start = clip_start(c);
+            if start > i64::MAX as u64 || delta > i64::MAX as u64 - start {
+                return Err(invalid_args(format!(
+                    "delta {delta} would place clip \"{}\" past the maximum tick {} (its start is {start}); the maximum allowed delta for it is {}",
+                    clip_id(c),
+                    i64::MAX,
+                    i64::MAX as u64 - start
+                )));
+            }
+        }
+        // (track id, original snapshot, new clip id) — copies are made
+        // of the originals, never of other copies.
+        let mut copies: Vec<(String, Clip, String)> = Vec::with_capacity(targets.len());
+        for (t, c) in &targets {
+            copies.push((t.id.clone(), (*c).clone(), self.next_id()));
+        }
+        let new_ids: Vec<String> = copies.iter().map(|(_, _, id)| id.clone()).collect();
+        let count = copies.len();
+        self.commit(
+            origin.clone(),
+            &format!("Duplicate {count} clip(s)"),
+            move |root| {
+                for (tid, c, nid) in &copies {
+                    let Clip::PatternClip {
+                        slot,
+                        start,
+                        len,
+                        offset,
+                        muted,
+                        ..
+                    } = c;
+                    let list = clips_container(root, tid)?;
+                    let cm = list.push_container(LoroMap::new())?;
+                    cm.insert("type", "pattern_clip")?;
+                    cm.insert("id", nid.clone())?;
+                    cm.insert("slot", slot.clone())?;
+                    cm.insert("start", (*start + delta) as i64)?;
+                    cm.insert("len", *len as i64)?;
+                    cm.insert("offset", *offset as i64)?;
+                    cm.insert("muted", *muted)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "clip_ids": new_ids }),
+            changed: true,
+        })
+    }
+
+    /// `delete_clips`: removes each resolved clip element inside ONE
+    /// commit. Slots and patterns are untouched — clips don't own them.
+    fn delete_clips(&mut self, clips: &[String], origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let targets = resolve_clips(&project, clips, "clips")?;
+        // Dedupe: a repeated id is one clip, one delete, one count.
+        let mut seen = HashSet::new();
+        let ids: Vec<String> = targets
+            .iter()
+            .map(|(_, c)| clip_id(c).to_string())
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        let count = ids.len();
+        self.commit(
+            origin.clone(),
+            &format!("Delete {count} clip(s)"),
+            move |root| {
+                for cid in &ids {
+                    if let Some((list, i)) = clip_position(root, cid)? {
+                        list.delete(i, 1)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "removed": count }),
+            changed: true,
+        })
+    }
+
+    /// `set_clip_muted`: writes `muted` on each resolved clip inside
+    /// ONE commit; a call where every clip already has the state is a
+    /// no-op (`changed:false`, no undo step).
+    fn set_clip_muted(
+        &mut self,
+        clips: &[String],
+        muted: bool,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let targets = resolve_clips(&project, clips, "clips")?;
+        let mut seen = HashSet::new();
+        let mut ids = Vec::new();
+        let mut need = 0usize;
+        for (_, c) in &targets {
+            let Clip::PatternClip { id, muted: m, .. } = *c;
+            if seen.insert(id.clone()) {
+                ids.push(id.clone());
+                if *m != muted {
+                    need += 1;
+                }
+            }
+        }
+        if need == 0 {
+            return Ok(DispatchOk {
+                value: json!({ "updated": 0, "muted": muted }),
+                changed: false,
+            });
+        }
+        let label = if muted { "Mute" } else { "Unmute" };
+        self.commit(
+            origin.clone(),
+            &format!("{label} {} clip(s)", ids.len()),
+            move |root| {
+                for cid in &ids {
+                    clip_map(root, cid)?.insert("muted", muted)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "updated": need, "muted": muted }),
+            changed: true,
+        })
+    }
+
+    /// `make_slot_unique`: copies every variant of the clip's slot into
+    /// a new slot on the same track (fresh pattern and note ids, same
+    /// active and keeper index) and repoints only this clip — inside
+    /// ONE commit.
+    fn make_slot_unique(&mut self, clip: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let (track, c) = resolve_clip(&project, clip)?;
+        let Clip::PatternClip { slot, .. } = c;
+        let Some(slot) = project.slots.get(slot.as_str()) else {
+            // Materialize drops clips with missing slots, so this is
+            // unreachable on a sane doc — reported, never panicked.
+            return Err(invalid_args(format!(
+                "clip \"{clip}\" references slot \"{slot}\", which is not in the project"
+            )));
+        };
+        // Fresh copies of every variant: new pattern and note ids.
+        let mut copies: Vec<Pattern> = Vec::with_capacity(slot.variants.len());
+        for v in &slot.variants {
+            let Some(pat) = project.patterns.get(v) else {
+                return Err(unknown_pattern_err(&project, v));
+            };
+            let mut copy = pat.clone();
+            copy.id = self.next_id();
+            for n in &mut copy.notes {
+                n.id = self.next_id();
+            }
+            copies.push(copy);
+        }
+        let new_slot_id = self.next_id();
+        let new_pids: Vec<String> = copies.iter().map(|p| p.id.clone()).collect();
+        let pids_in = new_pids.clone();
+        let (tid, active, keeper) = (track.id.clone(), slot.active as i64, slot.keeper);
+        let (sl, cid) = (new_slot_id.clone(), clip.to_string());
+        self.commit(
+            origin.clone(),
+            &format!("Make clip \"{clip}\" unique"),
+            move |root| {
+                let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+                for pat in &copies {
+                    write_pattern_map(&patterns, pat)?;
+                }
+                let slots = root.ensure_mergeable_map(K_SLOTS)?;
+                let sm = slots.insert_container(&sl, LoroMap::new())?;
+                sm.insert("id", sl.clone())?;
+                sm.insert("track", tid)?;
+                let variants = sm.insert_container("variants", LoroList::new())?;
+                for pid in &pids_in {
+                    variants.push(pid.clone())?;
+                }
+                sm.insert("active", active)?;
+                sm.insert(
+                    "keeper",
+                    keeper.map_or(LoroValue::Null, |k| LoroValue::I64(k as i64)),
+                )?;
+                clip_map(root, &cid)?.insert("slot", sl)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "slot_id": new_slot_id, "pattern_ids": new_pids }),
             changed: true,
         })
     }
@@ -4590,6 +5034,179 @@ fn clips_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
     Err(LoroError::ArgErr(
         format!("track \"{track_id}\" is missing").into(),
     ))
+}
+
+/// `(clips list, index)` of the clip `clip_id` inside a commit — scans
+/// every track's `clips` list. Clip ids are unique across tracks, so
+/// the first match is the only one. Commands validate against the
+/// materialized project before committing; a missing map is a broken
+/// doc, not a caller error.
+fn clip_position(root: &LoroMap, clip_id: &str) -> LoroResult<Option<(LoroList, usize)>> {
+    let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+    for i in 0..tracks.len() {
+        let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(i) else {
+            continue;
+        };
+        let Some(ValueOrContainer::Container(Container::List(clips))) = tm.get("clips") else {
+            continue;
+        };
+        for j in 0..clips.len() {
+            let Some(ValueOrContainer::Container(Container::Map(cm))) = clips.get(j) else {
+                continue;
+            };
+            let is_clip = matches!(
+                cm.get("id"),
+                Some(ValueOrContainer::Value(LoroValue::String(id))) if id.as_str() == clip_id
+            );
+            if is_clip {
+                return Ok(Some((clips, j)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The clip's [`LoroMap`] inside a commit — the write counterpart of
+/// [`resolve_clip`]. A missing clip errors (`ArgErr`), never panics.
+fn clip_map(root: &LoroMap, clip_id: &str) -> LoroResult<LoroMap> {
+    match clip_position(root, clip_id)?.and_then(|(l, i)| l.get(i)) {
+        Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
+        _ => Err(LoroError::ArgErr(
+            format!("clip \"{clip_id}\" is missing").into(),
+        )),
+    }
+}
+
+/// A clip's id — the field the `*_clips` commands match on.
+fn clip_id(c: &Clip) -> &str {
+    let Clip::PatternClip { id, .. } = c;
+    id
+}
+
+/// A clip's timeline start in ticks.
+fn clip_start(c: &Clip) -> u64 {
+    let Clip::PatternClip { start, .. } = c;
+    *start
+}
+
+/// A clip's timeline end in ticks (`start + len`).
+fn clip_end(c: &Clip) -> u64 {
+    let Clip::PatternClip { start, len, .. } = c;
+    start + len
+}
+
+/// The length of the clip's active pattern in ticks — the loop the
+/// clip's `offset` is measured against. `None` only for a broken doc
+/// (a materialized clip always resolves its slot and pattern).
+fn clip_pattern_len(project: &Project, c: &Clip) -> Option<u64> {
+    let Clip::PatternClip { slot, .. } = c;
+    project
+        .slots
+        .get(slot.as_str())
+        .and_then(|s| s.variants.get(s.active))
+        .and_then(|pid| project.patterns.get(pid))
+        .map(|p| p.length_ticks)
+}
+
+/// `(track, clip)` for a clip id — clip ids are unique across tracks.
+fn find_clip<'p>(project: &'p Project, id: &str) -> Option<(&'p Track, &'p Clip)> {
+    project
+        .tracks
+        .iter()
+        .find_map(|t| t.clips.iter().find(|c| clip_id(c) == id).map(|c| (t, c)))
+}
+
+/// `invalid_args` for clip ids that are not in the materialized
+/// project: lists every valid clip id grouped by track.
+fn unknown_clips_err(project: &Project, ids: &[&str]) -> CoreError {
+    invalid_args(format!(
+        "unknown clip ids {ids:?}. {}",
+        clip_groups(project)
+    ))
+}
+
+/// The valid clip ids per track for error messages —
+/// `Clips by track: track "t1" ("Drums"): c1, c2 · track "t2" ("Bass"): c9` —
+/// or guidance to create one when the project has none.
+fn clip_groups(project: &Project) -> String {
+    let groups = project
+        .tracks
+        .iter()
+        .filter(|t| !t.clips.is_empty())
+        .map(|t| {
+            let ids = t.clips.iter().map(clip_id).collect::<Vec<_>>().join(", ");
+            format!("track \"{}\" (\"{}\"): {ids}", t.id, t.name)
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if groups.is_empty() {
+        "the project has no clips; place one with add_pattern_clip: {\"track\":\"<track_id>\",\"slot\":\"<slot_id>\",\"start\":0}".to_string()
+    } else {
+        format!("Clips by track: {groups}")
+    }
+}
+
+/// Resolves every id to `(track, clip)` in input order. An unknown id
+/// rejects the whole call and lists the valid clip ids grouped by
+/// track; a repeated id resolves twice (harmless for writes, deduped
+/// where the count matters).
+fn resolve_clips<'p>(
+    project: &'p Project,
+    ids: &[String],
+    field: &str,
+) -> Result<Vec<(&'p Track, &'p Clip)>, CoreError> {
+    if ids.is_empty() {
+        return Err(invalid_args(format!(
+            "{field} must contain at least one clip id. {}",
+            clip_groups(project)
+        )));
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    let mut missing: Vec<&str> = Vec::new();
+    for id in ids {
+        match find_clip(project, id) {
+            Some(tc) => out.push(tc),
+            None => missing.push(id),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(unknown_clips_err(project, &missing));
+    }
+    Ok(out)
+}
+
+/// Resolves one clip id to `(track, clip)` — the single-clip
+/// commands' resolver.
+fn resolve_clip<'p>(project: &'p Project, id: &str) -> Result<(&'p Track, &'p Clip), CoreError> {
+    find_clip(project, id).ok_or_else(|| unknown_clips_err(project, &[id]))
+}
+
+/// Writes `pat` as a fresh pattern map inside a commit — the same
+/// layout `create_pattern` writes; used by `make_slot_unique` for the
+/// forked variant copies.
+fn write_pattern_map(patterns: &LoroMap, pat: &Pattern) -> LoroResult<()> {
+    let pm = patterns.insert_container(&pat.id, LoroMap::new())?;
+    pm.insert("id", pat.id.clone())?;
+    pm.insert("name", pat.name.clone())?;
+    pm.insert("length_ticks", pat.length_ticks as i64)?;
+    pm.insert("swing", pat.swing)?;
+    // Only PatternOrigin::Manual exists today.
+    pm.insert("origin", "manual")?;
+    let rl = pm.insert_container("row_lengths", LoroMap::new())?;
+    for (k, v) in &pat.row_lengths {
+        rl.insert(&k.to_string(), i64::from(*v))?;
+    }
+    let notes = pm.insert_container("notes", LoroList::new())?;
+    for n in &pat.notes {
+        let nm = notes.push_container(LoroMap::new())?;
+        nm.insert("id", n.id.clone())?;
+        nm.insert("key", i64::from(n.key))?;
+        nm.insert("start", n.start as i64)?;
+        nm.insert("len", n.len as i64)?;
+        nm.insert("vel", n.vel)?;
+        nm.insert("detune", f64::from(n.detune))?;
+    }
+    Ok(())
 }
 
 /// The slots owned by `track`, in map order.

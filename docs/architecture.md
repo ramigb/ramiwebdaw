@@ -224,3 +224,4 @@ _(Build sessions: log any change from this doc here: date, what, why.)_
 - 2026-11-20 · The agent hides begin_tx/end_tx/undo/redo/new_project/open_project/add_chat_message tools · the turn loop owns transactions and chat, and lifecycle actions remain UI/MCP tools.
 - 2026-11-20 · Provider/model choice is stored in localStorage as a UI preference, not a Command · it is not project state.
 - 2026-11-20 · API-key get/save/remove use Tauri host commands backed by the OS keychain, not Commands or agent/MCP tools · credentials remain outside the project and agent tool surface.
+- 2026-11-20 · PatternClip gets an `offset` field (ticks into the pattern loop where the clip begins, default 0, wrapped into the pattern length at materialize) so `split_clip` and left `trim_clip` keep the sound; compile honours it (§3.1).

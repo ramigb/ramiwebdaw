@@ -321,6 +321,7 @@ fn compile_skips_bad_refs_without_panic() {
             slot: "s1".to_string(),
             start: 0,
             len: BAR_TICKS,
+            offset: 0,
             muted: false,
         },
         Clip::PatternClip {
@@ -328,6 +329,7 @@ fn compile_skips_bad_refs_without_panic() {
             slot: "s2".to_string(),
             start: 0,
             len: BAR_TICKS,
+            offset: 0,
             muted: false,
         },
         // Clip pointing at a missing slot.
@@ -336,6 +338,7 @@ fn compile_skips_bad_refs_without_panic() {
             slot: "ghost".to_string(),
             start: 0,
             len: BAR_TICKS,
+            offset: 0,
             muted: false,
         },
         Clip::PatternClip {
@@ -343,6 +346,7 @@ fn compile_skips_bad_refs_without_panic() {
             slot: "s3".to_string(),
             start: 0,
             len: BAR_TICKS,
+            offset: 0,
             muted: false,
         },
         // Valid but muted — must not sound a second kick at 0.5 s.
@@ -351,6 +355,7 @@ fn compile_skips_bad_refs_without_panic() {
             slot: "s1".to_string(),
             start: BAR_TICKS,
             len: BAR_TICKS,
+            offset: 0,
             muted: true,
         },
     ];

@@ -533,6 +533,13 @@ pub enum Clip {
         start: u64,
         /// Clip length in ticks; always > 0.
         len: u64,
+        /// Ticks into the pattern loop where the clip begins playing,
+        /// always < the active pattern's `length_ticks` (materialize
+        /// wraps out-of-range values into the loop). `split_clip` and
+        /// `trim_clip` adjust it so kept notes stay at their absolute
+        /// position; default 0 = the clip starts at the pattern top.
+        #[serde(default)]
+        offset: u64,
         /// Clip muted (skipped by the scheduler).
         muted: bool,
     },

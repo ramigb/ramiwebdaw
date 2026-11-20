@@ -426,6 +426,112 @@ export type Command =
   | {
       args: {
         /**
+         * Ids of the clips to move; at least one required.
+         */
+        clips: string[];
+        /**
+         * Signed tick distance applied to every clip's start.
+         */
+        delta: number;
+        [k: string]: unknown;
+      };
+      cmd: "move_clips";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of the clip to trim.
+         */
+        clip: string;
+        /**
+         * New clip length in ticks (≥ 1). The start is kept when
+         * `start` is omitted.
+         */
+        len?: number | null;
+        /**
+         * New timeline start in ticks (≥ 0). The end is kept when
+         * `len` is omitted.
+         */
+        start?: number | null;
+        [k: string]: unknown;
+      };
+      cmd: "trim_clip";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Absolute timeline tick to split at, strictly inside the
+         * clip.
+         */
+        at: number;
+        /**
+         * Id of the clip to split.
+         */
+        clip: string;
+        [k: string]: unknown;
+      };
+      cmd: "split_clip";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Ids of the clips to copy; at least one required.
+         */
+        clips: string[];
+        /**
+         * Ticks added to each copy's start (≥ 0). Default: the
+         * selection's length `max(end) − min(start)`, placing copies
+         * right after it.
+         */
+        delta?: number | null;
+        [k: string]: unknown;
+      };
+      cmd: "duplicate_clips";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Ids of the clips to delete; at least one required.
+         */
+        clips: string[];
+        [k: string]: unknown;
+      };
+      cmd: "delete_clips";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Ids of the clips to mute or unmute; at least one required.
+         */
+        clips: string[];
+        /**
+         * `true` mutes the clips, `false` unmutes them.
+         */
+        muted: boolean;
+        [k: string]: unknown;
+      };
+      cmd: "set_clip_muted";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of the clip to unlink.
+         */
+        clip: string;
+        [k: string]: unknown;
+      };
+      cmd: "make_slot_unique";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
          * Attack time in ms, 0–5000; default 0.
          */
         attack_ms?: number | null;
@@ -1058,4 +1164,4 @@ export type Query =
       [k: string]: unknown;
     };
 
-export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "remove_track" | "rename_track" | "set_track_color" | "set_track_role" | "move_track" | "set_track_mute" | "set_track_solo" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors";
+export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "remove_track" | "rename_track" | "set_track_color" | "set_track_role" | "move_track" | "set_track_mute" | "set_track_solo" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "move_clips" | "trim_clip" | "split_clip" | "duplicate_clips" | "delete_clips" | "set_clip_muted" | "make_slot_unique" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors";
