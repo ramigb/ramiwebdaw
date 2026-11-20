@@ -35,3 +35,4 @@ One row per round, newest at the bottom.
 | c10 | 0h44m | C-73 C-79 | ok | chat in doc + agent origin on wire; evals runner + hero3 checker |
 | c11 | 0h25m | C-72, C-77 | ok | core view/presets/descriptors queries, capped context; agent panel docked |
 | c11 | 1h05m | C-78, C-76 | ok | agent turns vs headless in check.sh; keychain + plugin-http (blind) |
+| c11 | 1h00m | C-80 | ok | Playwright agent story: scripted hero3 beat, one Ctrl+Z removes it |
