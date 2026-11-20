@@ -12,8 +12,15 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.106",
+    "@ai-sdk/google": "^4.0.122",
+    "@ai-sdk/openai": "^4.0.121",
+    "@ai-sdk/openai-compatible": "^3.0.93",
     "@tauri-apps/api": "^2.12.5",
-    "solid-js": "^1.9.20"
+    "@tauri-apps/plugin-http": "^2.9.0",
+    "ai": "^7.0.177",
+    "solid-js": "^1.9.20",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",

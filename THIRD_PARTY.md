@@ -39,3 +39,10 @@ date when adding dependencies or pinned model downloads.
 | json-schema-to-typescript | 16.0.0 | MIT | ui (dev-only: generates ui/src/gen/types.ts from schema.json) |
 | @tauri-apps/api | 2.12.5 | MIT OR Apache-2.0 | ui (TauriTransport: invoke + listen) |
 | @tauri-apps/cli | 2 | MIT OR Apache-2.0 | repo root (dev-only: `npm run tauri dev/build`) |
+| @ai-sdk/anthropic | 4.0.106 | Apache-2.0 | ui/src/agent (LLM providers / tool loop) |
+| @ai-sdk/google | 4.0.122 | Apache-2.0 | ui/src/agent (LLM providers / tool loop) |
+| @ai-sdk/openai | 4.0.121 | Apache-2.0 | ui/src/agent (LLM providers / tool loop) |
+| @ai-sdk/openai-compatible | 3.0.93 | Apache-2.0 | ui/src/agent (LLM providers / tool loop) |
+| @tauri-apps/plugin-http | 2.9.0 | MIT OR Apache-2.0 | ui (Tauri fetch without CORS) |
+| ai | 7.0.177 | Apache-2.0 | ui/src/agent (LLM providers / tool loop) |
+| zod | 4.6.7 | MIT | ui/src/agent (LLM providers / tool loop) |
