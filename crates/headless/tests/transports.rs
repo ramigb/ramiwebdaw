@@ -418,3 +418,75 @@ async fn ws_round_trip() {
     .await
     .expect("ws_round_trip timed out");
 }
+
+/// M1-6b: `--ws` runs a live engine (NullOutput, 48 kHz/256): `play`
+/// really advances the playhead `get_transport` reports, and `stop`
+/// freezes it.
+#[tokio::test]
+async fn ws_play_moves_playhead() {
+    timeout(TIMEOUT * 3, async {
+        let mut cmd = bin();
+        cmd.args(["--ws", "127.0.0.1:0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut guard = ChildGuard::spawn(&mut cmd);
+        let mut lines = BufReader::new(guard.0.stdout.take().expect("stdout piped")).lines();
+        let line = timeout(TIMEOUT, lines.next_line())
+            .await
+            .expect("listening line timed out")
+            .expect("stdout readable")
+            .expect("server prints a listening line");
+        let addr = line
+            .strip_prefix("listening ws://")
+            .unwrap_or_else(|| panic!("expected 'listening ws://<addr>', got: {line}"));
+        let url = format!("ws://{addr}");
+        let (mut ws, _) = connect_async(url.as_str()).await.expect("client connects");
+
+        // play → the engine starts; NullOutput paces it by wall clock.
+        ws_send(&mut ws, json!({"id": 1, "cmd": "play", "args": {}})).await;
+        let r = ws_reply(&mut ws, 1).await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        ws_send(
+            &mut ws,
+            json!({"id": 2, "query": "get_transport", "args": {}}),
+        )
+        .await;
+        let r = ws_reply(&mut ws, 2).await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        assert_eq!(r["value"]["playing"], json!(true), "{r}");
+        assert!(
+            r["value"]["playhead_ticks"].as_u64().unwrap() > 0,
+            "playhead advances while playing: {r}"
+        );
+
+        // stop → playing:false; give the render thread a few blocks to
+        // drain the stop control, then the playhead must not move.
+        ws_send(&mut ws, json!({"id": 3, "cmd": "stop", "args": {}})).await;
+        let r = ws_reply(&mut ws, 3).await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        ws_send(
+            &mut ws,
+            json!({"id": 4, "query": "get_transport", "args": {}}),
+        )
+        .await;
+        let r = ws_reply(&mut ws, 4).await;
+        assert_eq!(r["value"]["playing"], json!(false), "{r}");
+        let p1 = r["value"]["playhead_ticks"].as_u64().unwrap();
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        ws_send(
+            &mut ws,
+            json!({"id": 5, "query": "get_transport", "args": {}}),
+        )
+        .await;
+        let r = ws_reply(&mut ws, 5).await;
+        let p2 = r["value"]["playhead_ticks"].as_u64().unwrap();
+        assert_eq!(p1, p2, "playhead frozen after stop: {p1} vs {p2}");
+    })
+    .await
+    .expect("ws_play_moves_playhead timed out");
+}

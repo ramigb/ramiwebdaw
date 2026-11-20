@@ -150,13 +150,18 @@ async fn main() -> ExitCode {
         None => (Core::new(), None),
     };
 
+    // Both server modes run a live engine: NullOutput drives the
+    // renderer on a wall-clock thread (48 kHz, 256-frame blocks) so
+    // transport and playhead behave exactly like real output. `_out`
+    // stays bound until `serve` returns, then joins the render thread.
+    let (handle, renderer) = rdaw_engine::channel(48_000);
+    let _out = rdaw_engine::NullOutput::start(renderer, 256);
+
     match mode {
         Mode::Ws(addr) => {
-            let dispatcher = Arc::new(Mutex::new(Dispatcher::new(
-                core,
-                save_dir,
-                OriginKind::User,
-            )));
+            let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::User);
+            dispatcher.attach_engine(handle, 48_000);
+            let dispatcher = Arc::new(Mutex::new(dispatcher));
             match rdaw_headless::ws::serve(dispatcher, &addr).await {
                 // The accept loop never returns Ok.
                 Ok(()) => ExitCode::SUCCESS,
@@ -167,11 +172,9 @@ async fn main() -> ExitCode {
             }
         }
         Mode::McpStdio => {
-            let dispatcher = Arc::new(Mutex::new(Dispatcher::new(
-                core,
-                save_dir,
-                OriginKind::Agent,
-            )));
+            let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::Agent);
+            dispatcher.attach_engine(handle, 48_000);
+            let dispatcher = Arc::new(Mutex::new(dispatcher));
             match rdaw_headless::mcp::serve(dispatcher).await {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {

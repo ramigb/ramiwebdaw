@@ -206,6 +206,14 @@ impl Core {
         self.audio_devices = devices;
     }
 
+    /// Syncs the engine's real transport into this core. Called by the
+    /// host (headless/Tauri) around dispatches so `get_transport` reports
+    /// the live playhead the audio thread publishes. Host-only: not a
+    /// `Command` — it writes no ops and never enters the doc.
+    pub fn set_transport(&mut self, t: TransportState) {
+        self.transport = t;
+    }
+
     /// The oplog version vector as opaque sync bytes — "what this core
     /// already knows". Peers pass this to [`Core::export_updates`] to fetch
     /// exactly the ops they are missing.

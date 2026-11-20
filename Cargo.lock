@@ -1696,6 +1696,7 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "rdaw-core",
+ "rdaw-engine",
  "rmcp",
  "schemars",
  "serde_json",

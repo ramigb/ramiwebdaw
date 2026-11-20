@@ -25,6 +25,21 @@ else
     exit 2
 fi
 
+expect_ok() {
+    local logfile="$1"
+    shift
+
+    local name
+    local status=0
+    for name in "$@"; do
+        if ! grep -Eq "^test (.*::)?${name} \\.\\.\\. ok$" "$logfile"; then
+            echo "MISSING TEST: $name" >&2
+            status=1
+        fi
+    done
+    return "$status"
+}
+
 # M0
 check_M0() {
     if [ ! -d ui/node_modules ]; then
@@ -48,8 +63,63 @@ check_M0() {
 
 # M1
 check_M1() {
-    echo "M1: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M1 engine tests =="
+    if cargo test -p rdaw-engine 2>&1 | tee target/ms-M1-engine.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M1-engine.log \
+        four_on_the_floor_onsets_at_120bpm \
+        onsets_independent_of_block_size \
+        loop_wraps_sample_accurately \
+        loop_wrap_mid_block_independent_of_block_size \
+        metronome_clicks_on_the_beats \
+        metronome_clicks_after_loop_wrap \
+        process_never_allocates \
+        renderer_never_allocates \
+        guard_detects_allocation || status=1
+
+    echo "== M1 host wiring tests =="
+    if cargo test -p rdaw-headless 2>&1 | tee target/ms-M1-headless.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M1-headless.log \
+        ws_play_moves_playhead \
+        dispatcher_is_send || status=1
+
+    # The "transport play" Playwright story is being written by a parallel card.
+    echo "== M1 Playwright transport play story =="
+    if (cd ui && npm run e2e -- --grep "transport play"); then
+        :
+    else
+        status=1
+    fi
+
+    if rustup target list --installed | grep -qx "x86_64-pc-windows-msvc"; then
+        echo "== M1 Windows cpal type check =="
+        # rdaw-headless --features audio-out joins this line when card C-42 lands.
+        if cargo clippy -p rdaw-engine --features audio-out --target x86_64-pc-windows-msvc -- -D warnings \
+            2>&1 | tee target/ms-M1-windows-clippy.log; then
+            :
+        else
+            status=1
+        fi
+    else
+        echo "SKIP windows clippy: target not installed"
+    fi
+
+    return "$status"
 }
 
 # M2

@@ -13,8 +13,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use rdaw_core::{Command, Core, CoreError, DispatchOk, Origin, Query};
+use rdaw_core::{Command, Core, CoreError, DispatchOk, Origin, Query, TransportState};
+use rdaw_engine::{compile, ControlSendError, EngineHandle};
 use serde_json::{json, Value};
 
 use crate::schema::tools_json;
@@ -109,6 +111,19 @@ impl OriginKind {
     }
 }
 
+/// A live engine wired into a [`Dispatcher`] via [`Dispatcher::attach_engine`]:
+/// the [`EngineHandle`] every output backend exposes (NullOutput, cpal)
+/// plus the sample rate [`compile`] must target on each project swap.
+struct EngineLink {
+    handle: EngineHandle,
+    sample_rate: u32,
+    /// The last play/stop intent this dispatcher sent. Authoritative for
+    /// `playing` — the engine never stops by itself, and the published
+    /// `handle.is_playing()` lags one drain behind, so reading it would
+    /// lose a stop sent before an earlier play drained.
+    playing: bool,
+}
+
 /// A [`Core`] plus the shared tool list, behind a transport. One
 /// `Dispatcher` serves a whole transport; concurrent clients share it under
 /// a mutex.
@@ -120,6 +135,9 @@ pub struct Dispatcher {
     /// directory yet: the `--project <dir>` argument.
     save_dir: Option<PathBuf>,
     origin: OriginKind,
+    /// The live engine, when a host attached one. `None` keeps the
+    /// dispatcher document-only (tests, `--dump-schema` paths).
+    engine: Option<EngineLink>,
 }
 
 impl Dispatcher {
@@ -139,7 +157,33 @@ impl Dispatcher {
             by_name,
             save_dir,
             origin,
+            engine: None,
         }
+    }
+
+    /// Attach a live engine (the [`EngineHandle`] half of
+    /// [`rdaw_engine::channel`], driven by any output backend).
+    /// Immediately pushes the compiled project and the core's transport —
+    /// project first, then playhead, then play — so engine and core start
+    /// in sync; every later dispatch keeps them in step. Without an
+    /// attached engine the dispatcher is document-only and behaves
+    /// exactly as before.
+    pub fn attach_engine(&mut self, handle: EngineHandle, sample_rate: u32) {
+        let project = compile(&self.core.project(), sample_rate);
+        // A fresh ring is never full; a send that still fails means the
+        // renderer never ran, and the next dispatched call reports it as
+        // `engine_busy` instead of panicking here.
+        let _ = handle.set_project(Arc::new(project));
+        let t = self.core.transport();
+        let _ = handle.set_playhead(t.playhead_ticks);
+        if t.playing {
+            let _ = handle.play();
+        }
+        self.engine = Some(EngineLink {
+            handle,
+            sample_rate,
+            playing: t.playing,
+        });
     }
 
     /// The ordered tool list (`tools/list`, error messages).
@@ -194,6 +238,10 @@ impl Dispatcher {
     }
 
     fn run(&mut self, i: usize, args: Value) -> Result<DispatchOk, CoreError> {
+        // Before every call the engine's live transport goes into the
+        // core, so `get_transport` reports the real playhead and the
+        // post-command diff measures exactly what this dispatch changed.
+        let before = self.sync_transport_from_engine();
         let tool = &self.tools[i];
         match tool.kind {
             ToolKind::Command => {
@@ -210,7 +258,9 @@ impl Dispatcher {
                     }
                 }
                 let origin = self.origin.origin(self.core.peer_id());
-                self.core.dispatch(cmd, origin)
+                let ok = self.core.dispatch(cmd, origin)?;
+                self.push_to_engine(&ok, before)?;
+                Ok(ok)
             }
             ToolKind::Query => {
                 let wire = json!({"query": tool.name, "args": args});
@@ -225,6 +275,66 @@ impl Dispatcher {
         }
     }
 
+    /// Pull the engine's live transport into the core so `get_transport`
+    /// reports the real playhead. `playing` is the intent this dispatcher
+    /// last sent (authoritative: the engine never stops by itself, and
+    /// the published flag lags a drain behind); the playhead is the
+    /// engine's real published position. Returns the synced-in state —
+    /// the "before" snapshot the post-command diff compares against —
+    /// or `None` when no engine is attached.
+    fn sync_transport_from_engine(&mut self) -> Option<TransportState> {
+        let link = self.engine.as_ref()?;
+        let t = TransportState {
+            playing: link.playing,
+            playhead_ticks: link.handle.playhead_ticks(),
+        };
+        self.core.set_transport(t);
+        Some(t)
+    }
+
+    /// After a successful command, push what changed to the engine: a
+    /// `changed:true` result recompiles and swaps the project (retired
+    /// projects are collected here, on the control thread), then the
+    /// transport diff (synced `before` → now) sends the playhead and
+    /// play/stop. Order is project first, then playhead, then play — so
+    /// `new_project`/`open_project`/undo (changed plus a transport reset
+    /// or an untouched transport) land coherently on a playing engine.
+    fn push_to_engine(
+        &mut self,
+        ok: &DispatchOk,
+        before: Option<TransportState>,
+    ) -> Result<(), CoreError> {
+        let Some(link) = self.engine.as_mut() else {
+            return Ok(());
+        };
+        let before = before.unwrap_or_default();
+        if ok.changed {
+            let project = compile(&self.core.project(), link.sample_rate);
+            link.handle
+                .set_project(Arc::new(project))
+                .map_err(engine_busy)?;
+            link.handle.collect_garbage();
+        }
+        let now = self.core.transport();
+        if now.playhead_ticks != before.playhead_ticks {
+            link.handle
+                .set_playhead(now.playhead_ticks)
+                .map_err(engine_busy)?;
+        }
+        if now.playing != before.playing {
+            let sent = if now.playing {
+                link.handle.play()
+            } else {
+                link.handle.stop()
+            };
+            sent.map_err(engine_busy)?;
+            // Record intent only after the send lands: a failed send keeps
+            // the old intent so a retry diffs and resends.
+            link.playing = now.playing;
+        }
+        Ok(())
+    }
+
     /// `invalid_args` naming the tool and the bad/missing field (serde's
     /// message), quoting the tool's Example line.
     fn bad_args(&self, tool: &ToolDef, e: serde_json::Error) -> CoreError {
@@ -234,6 +344,16 @@ impl Dispatcher {
         }
         CoreError::new("invalid_args", message)
     }
+}
+
+/// A failed control send (full ring → renderer not draining) is
+/// retryable, never a panic: the command already committed on the core,
+/// so the message just tells the caller to run the same call again.
+fn engine_busy(e: ControlSendError) -> CoreError {
+    CoreError::new(
+        "engine_busy",
+        format!("the audio engine did not take the update: {e}. Retry the same call"),
+    )
 }
 
 /// Builds the `Core` for `--project <dir>`: opens `<dir>/project.loro` when
@@ -362,5 +482,97 @@ mod tests {
         );
         let ctx = d2.call("get_context", json!({})).unwrap();
         assert_eq!(ctx.value["project"]["tempo_bpm"], json!(150.0));
+    }
+
+    fn assert_send<T: Send>() {}
+
+    #[test]
+    fn dispatcher_is_send() {
+        // src-tauri keeps the Dispatcher in a Mutex shared across threads.
+        assert_send::<Dispatcher>();
+    }
+
+    /// A dispatcher wired to an engine channel with no output: the
+    /// renderer is drained by hand so the controls land on the engine,
+    /// then `get_transport` reads back what the engine publishes.
+    #[test]
+    fn engine_follows_transport_commands() {
+        let (handle, mut renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.attach_engine(handle, 48_000);
+        let mut buf = vec![0.0f32; 512];
+
+        // play → the engine is playing once it drains the ring, and the
+        // playhead moves off 0.
+        d.call("play", json!({})).unwrap();
+        renderer.render(&mut buf, 2);
+        let t = d.call("get_transport", json!({})).unwrap();
+        assert_eq!(t.value["playing"], json!(true));
+        assert!(
+            t.value["playhead_ticks"].as_u64().unwrap() > 0,
+            "playhead advanced: {t:?}"
+        );
+
+        // set_playhead → the engine re-seeks to the given tick. It is
+        // still playing, so the same rendered block carries it a few
+        // ticks past 960.
+        d.call("set_playhead", json!({"ticks": 960})).unwrap();
+        renderer.render(&mut buf, 2);
+        let t = d.call("get_transport", json!({})).unwrap();
+        let playhead = t.value["playhead_ticks"].as_u64().unwrap();
+        assert!(playhead >= 960, "engine re-seeked to 960: {t:?}");
+
+        // stop → the engine stops publishing a moving playhead.
+        d.call("stop", json!({})).unwrap();
+        renderer.render(&mut buf, 2);
+        let t = d.call("get_transport", json!({})).unwrap();
+        assert_eq!(t.value["playing"], json!(false));
+    }
+
+    #[test]
+    fn new_project_stops_engine() {
+        let (handle, mut renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.attach_engine(handle, 48_000);
+        let mut buf = vec![0.0f32; 512];
+
+        d.call("play", json!({})).unwrap();
+        renderer.render(&mut buf, 2);
+        let t = d.call("get_transport", json!({})).unwrap();
+        assert_eq!(t.value["playing"], json!(true));
+
+        // new_project resets the core's transport; the diff must stop
+        // the engine and re-seek it to 0.
+        d.call("new_project", json!({})).unwrap();
+        renderer.render(&mut buf, 2);
+        let t = d.call("get_transport", json!({})).unwrap();
+        assert_eq!(t.value["playing"], json!(false));
+        assert_eq!(t.value["playhead_ticks"], json!(0));
+    }
+
+    /// Regression: `handle.is_playing()` lags a drain behind, so a
+    /// play→stop pair sent before the renderer drains once must not lose
+    /// the stop. `playing` follows the intent the dispatcher sent, so
+    /// `get_transport` right after `play` already reports it.
+    #[test]
+    fn play_then_stop_without_drain_stops_engine() {
+        let (handle, mut renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.attach_engine(handle, 48_000);
+        let mut buf = vec![0.0f32; 512];
+
+        // No render yet: get_transport reports the sent intent.
+        d.call("play", json!({})).unwrap();
+        let t = d.call("get_transport", json!({})).unwrap();
+        assert_eq!(t.value["playing"], json!(true), "{t:?}");
+
+        // Stop before any drain: the stop must still reach the engine.
+        d.call("stop", json!({})).unwrap();
+        renderer.render(&mut buf, 2);
+        renderer.render(&mut buf, 2);
+        let t = d.call("get_transport", json!({})).unwrap();
+        assert_eq!(t.value["playing"], json!(false));
+        // The engine really stopped: the published playhead never moved.
+        assert_eq!(t.value["playhead_ticks"], json!(0), "{t:?}");
     }
 }

@@ -136,3 +136,13 @@
 {"ts":"2026-11-20T01:27:03.332Z","op":"set","id":"C-37","by":"orchestrator","cycle":5,"column":"review"}
 {"ts":"2026-11-20T01:29:40.144Z","op":"set","id":"C-37","by":"orchestrator","cycle":5,"column":"done"}
 {"ts":"2026-11-20T01:29:40.145Z","op":"comment","id":"C-37","text":"engine host side: channel()→EngineHandle+AudioRenderer over rtrb, off-thread project retire, NullOutput (wall-clock paced), cpal_out behind audio-out (checked+clippy for x86_64-pc-windows-msvc); glitch-free swaps (voices hold Arc buffers, exact playhead remap); renderer no-alloc test","by":"orchestrator","cycle":5}
+{"ts":"2026-11-20T01:32:16.754Z","op":"add","id":"C-42","title":"M1-6c live device: cpal via headless feature audio-out (CpalOutput w/ NullOutput fallback, set_audio_devices from list_output_devices, set_audio_device reopens), src-tauri enables it + attaches audio in setup; Windows-target clippy","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M1","assignee":"engineer","cycle":6}
+{"ts":"2026-11-20T01:32:17.052Z","op":"comment","id":"C-41","text":"c6: split. C-41 now = headless wiring + NullOutput only (no cpal). cpal/devices/src-tauri moved to the new M1-6c card.","by":"orchestrator","cycle":6}
+{"ts":"2026-11-20T01:32:17.333Z","op":"set","id":"C-41","by":"orchestrator","cycle":6,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T01:32:17.623Z","op":"set","id":"C-40","by":"orchestrator","cycle":6,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-20T01:34:20.090Z","op":"set","id":"C-40","by":"orchestrator","cycle":6,"column":"review"}
+{"ts":"2026-11-20T01:35:25.223Z","op":"set","id":"C-41","by":"orchestrator","cycle":6,"column":"review"}
+{"ts":"2026-11-20T01:35:41.134Z","op":"set","id":"C-41","by":"orchestrator","cycle":6,"column":"doing"}
+{"ts":"2026-11-20T01:36:31.971Z","op":"set","id":"C-41","by":"orchestrator","cycle":6,"column":"review"}
+{"ts":"2026-11-20T01:39:14.564Z","op":"set","id":"C-41","by":"orchestrator","cycle":6,"column":"done"}
+{"ts":"2026-11-20T01:39:14.565Z","op":"comment","id":"C-41","text":"headless Dispatcher drives engine: attach_engine, recompile on change, intent-based play/stop, engine playhead in get_transport, NullOutput in --ws/--mcp-stdio; 5 tests","by":"orchestrator","cycle":6}
