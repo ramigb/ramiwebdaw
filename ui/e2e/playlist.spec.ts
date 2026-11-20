@@ -1,0 +1,332 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { TICKS_PER_BAR } from "../src/position";
+
+// The M5 playlist story against the live engine, driven entirely with
+// real mouse/keyboard on the fresh project's Playlist home view:
+// place a pattern clip on each of two tracks (the second track is
+// added through the Browser's Instruments list — the UI's way to get
+// a second pattern), drag clip A one bar right, stretch clip B to two
+// bars and Alt+click-split it at bar 6, mute the first track — then
+// prove it by reading `get_context` and `list_history` from the core
+// over a second ws connection (the UI mirror is not proof alone;
+// one undo-history entry per command is a product rule).
+//
+// Card C-116; C-108 extends this spec with the WAV clip + sections.
+//
+// The headless ws URL must match playwright.config.ts's VITE_RDAW_WS —
+// the app's own transport resolves the same value.
+const WS_URL = "ws://127.0.0.1:8766";
+
+interface EngineFrame {
+  id?: number;
+  ok?: boolean;
+  value?: unknown;
+  error?: { message?: string };
+}
+
+/**
+ * One request → one reply over a fresh WebSocket opened inside the page,
+ * using the same frame shape WsTransport sends ({id, cmd|query, args}).
+ * Lets the story ask the engine for truth without touching prod code.
+ */
+function engine(
+  page: Page,
+  req: { cmd?: string; query?: string; args: Record<string, unknown> },
+): Promise<unknown> {
+  return page.evaluate(
+    ({ url, req }) =>
+      new Promise<unknown>((resolve, reject) => {
+        const ws = new WebSocket(url);
+        const timer = setTimeout(() => {
+          ws.close();
+          reject(new Error("engine reply timeout"));
+        }, 10_000);
+        ws.onopen = () => ws.send(JSON.stringify({ id: 1, ...req }));
+        ws.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error(`websocket to ${url} failed`));
+        };
+        ws.onmessage = (ev) => {
+          let msg: EngineFrame;
+          try {
+            msg = JSON.parse(String(ev.data)) as EngineFrame;
+          } catch {
+            return; // untrusted frame: ignore
+          }
+          if (msg.id !== 1) return; // pushes and other replies: not ours
+          clearTimeout(timer);
+          ws.close();
+          if (msg.ok === true) resolve(msg.value);
+          else reject(new Error(msg.error?.message ?? "engine error"));
+        };
+      }),
+    { url: WS_URL, req },
+  );
+}
+
+// The get_context shapes this story asserts on (untrusted reply —
+// checked field by field).
+interface CtxClip {
+  type: string;
+  id: string;
+  slot: string;
+  start: number;
+  len: number;
+  offset: number;
+  muted: boolean;
+}
+interface CtxTrack {
+  id: string;
+  name: string;
+  mute: boolean;
+  clips: CtxClip[];
+}
+interface Ctx {
+  project: {
+    tracks: CtxTrack[];
+    slots: Record<
+      string,
+      { track?: string; variants?: string[]; active?: number }
+    >;
+    patterns: Record<string, { name?: string; length_ticks?: number }>;
+  };
+}
+
+test("arrangement: place, move, split, mute (live engine)", async ({
+  page,
+}) => {
+  await page.goto("/");
+
+  // All specs share the run's one headless server: close any tx a
+  // crashed turn left open, reset to the default project, and reload
+  // so the mirror re-reads it.
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+  await page.goto("/");
+
+  // A fresh project opens on the Playlist home view — no F6 needed.
+  const playlist = page.getByTestId("playlist");
+  await expect(playlist).toBeVisible();
+  // Timeline scale comes off the playlist root (TICKS_PER_PX in
+  // Playlist.tsx) — x inside a lane's clip area = ticks / ticksPerPx.
+  const ticksPerPx = Number(await playlist.getAttribute("data-ticks-per-px"));
+  expect(ticksPerPx).toBeGreaterThan(0);
+  const px = (ticks: number) => ticks / ticksPerPx;
+
+  const lanes = page.locator("[data-testid^='playlist-lane-']");
+  await expect(lanes).toHaveCount(1);
+  const trackIdOf = async (lane: Locator) =>
+    (await lane.getAttribute("data-testid"))!.slice(
+      "playlist-lane-".length,
+    );
+  // Clip bodies only — the edge/link spans share the testid prefix but
+  // carry no data-start.
+  const clipsIn = (lane: Locator) =>
+    lane.locator(
+      ".pl-lane-clips [data-testid^='playlist-clip-'][data-start]",
+    );
+
+  // Product rule, checked live: every gesture commits exactly ONE
+  // command → one undo-history entry. `list_history` is the doc
+  // history (newest first), counting the app's commands as they land.
+  const histCount = async (): Promise<number> => {
+    const r = (await engine(page, {
+      cmd: "list_history",
+      args: { limit: 200 },
+    })) as { entries: unknown[] };
+    return r.entries.length;
+  };
+  let history = await histCount();
+
+  // Setup gesture: the default project already plants a clip at bar 1
+  // — exactly where clip A goes — so remove it with a real gesture
+  // (click selects, Delete dispatches delete_clips).
+  const drumsLane = lanes.first();
+  const drumsId = await trackIdOf(drumsLane);
+  const drumsArea = drumsLane.locator(".pl-lane-clips");
+  const drumsClips = clipsIn(drumsLane);
+  await expect(drumsClips).toHaveCount(1);
+  await drumsClips.first().click();
+  await page.keyboard.press("Delete");
+  await expect(drumsClips).toHaveCount(0);
+  history += 1; // delete_clips
+  expect(await histCount()).toBe(history);
+
+  // (1) Double-click the now-empty first lane at bar 1 → clip A on the
+  // Drums track's existing pattern (no create_pattern — the track has
+  // one). Mid-bar-1 snaps the start down to the bar line: tick 0.
+  const areaBox = (await drumsArea.boundingBox())!;
+  await page.mouse.dblclick(
+    areaBox.x + px(TICKS_PER_BAR / 2),
+    areaBox.y + 24,
+  );
+  await expect(drumsClips).toHaveCount(1);
+  const clipA = drumsClips.first();
+  await expect(clipA).toHaveAttribute("data-start", "0");
+  await expect(clipA).toHaveAttribute("data-len", String(TICKS_PER_BAR));
+  const clipAId = (await clipA.getAttribute("data-testid"))!.slice(
+    "playlist-clip-".length,
+  );
+  history += 1; // add_pattern_clip
+  expect(await histCount()).toBe(history);
+
+  // (2) The second pattern comes the UI way: the Browser's Instruments
+  // list adds a track (add_track), and a lane double-click creates that
+  // track's first pattern and places it as clip B at bar 5.
+  await expect(
+    page.getByTestId("browser-instrument-synth_basic"),
+  ).toBeVisible();
+  await page.getByTestId("browser-instrument-synth_basic").click();
+  await expect(lanes).toHaveCount(2);
+  history += 1; // add_track
+  expect(await histCount()).toBe(history);
+  const lane2 = lanes.nth(1);
+  const synthId = await trackIdOf(lane2);
+  const lane2Area = lane2.locator(".pl-lane-clips");
+  const lane2Clips = clipsIn(lane2);
+  const area2Box = (await lane2Area.boundingBox())!;
+  await page.mouse.dblclick(
+    area2Box.x + px(4 * TICKS_PER_BAR + TICKS_PER_BAR / 2),
+    area2Box.y + 24,
+  );
+  const clipB = lane2Clips.first();
+  await expect(clipB).toHaveAttribute(
+    "data-start",
+    String(4 * TICKS_PER_BAR),
+  );
+  await expect(clipB).toHaveAttribute("data-len", String(TICKS_PER_BAR));
+  const clipBId = (await clipB.getAttribute("data-testid"))!.slice(
+    "playlist-clip-".length,
+  );
+  history += 2; // this double-click is TWO commands by design:
+  // create_pattern (the new track had none) + add_pattern_clip.
+  expect(await histCount()).toBe(history);
+
+  // Clip B is one bar; the split lands on its middle at bar 6, so it
+  // must reach bar 7 — drag its right edge out one bar first (the
+  // pattern loops past the end). One trim_clip on release.
+  const edgeR = page.getByTestId(`playlist-clip-${clipBId}-edge-r`);
+  const eb = (await edgeR.boundingBox())!;
+  await page.mouse.move(eb.x + eb.width / 2, eb.y + eb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    eb.x + eb.width / 2 + px(TICKS_PER_BAR),
+    eb.y + eb.height / 2,
+    { steps: 8 },
+  );
+  await page.mouse.up();
+  await expect(clipB).toHaveAttribute(
+    "data-len",
+    String(2 * TICKS_PER_BAR),
+  );
+  history += 1; // trim_clip
+  expect(await histCount()).toBe(history);
+
+  // (3) Drag clip A's body one bar right → one move_clips on release.
+  const ab = (await clipA.boundingBox())!;
+  const ax = ab.x + ab.width / 2;
+  const ay = ab.y + ab.height / 2;
+  await page.mouse.move(ax, ay);
+  await page.mouse.down();
+  await page.mouse.move(ax + px(TICKS_PER_BAR), ay, { steps: 8 });
+  await page.mouse.up();
+  await expect(clipA).toHaveAttribute(
+    "data-start",
+    String(TICKS_PER_BAR),
+  );
+  history += 1; // move_clips
+  expect(await histCount()).toBe(history);
+
+  // (4) Alt+click clip B in its middle — bar 6 — → one split_clip.
+  await clipB.click({
+    modifiers: ["Alt"],
+    position: { x: px(TICKS_PER_BAR), y: 20 },
+  });
+  await expect(lane2Clips).toHaveCount(2);
+  history += 1; // split_clip
+  expect(await histCount()).toBe(history);
+
+  // (5) Mute the Drums track via its header's M button → set_track_mute.
+  const mute = page.getByTestId(`track-mute-${drumsId}`);
+  await mute.click();
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  history += 1; // set_track_mute
+  expect(await histCount()).toBe(history);
+
+  // Engine truth over a second ws connection: `full` keeps clips/slots
+  // from being size-capped out of the reply.
+  const ctx = (await engine(page, {
+    query: "get_context",
+    args: { full: true },
+  })) as Ctx;
+  const tracks = ctx.project.tracks;
+  console.log(
+    "get_context tracks:",
+    JSON.stringify(
+      tracks.map((t) => ({
+        id: t.id,
+        name: t.name,
+        mute: t.mute,
+        clips: t.clips,
+      })),
+    ),
+  );
+  expect(tracks).toHaveLength(2);
+  const drums = tracks.find((t) => t.id === drumsId);
+  const synth = tracks.find((t) => t.id === synthId);
+  expect(drums, "Drums track in get_context").toBeTruthy();
+  expect(synth, "Synth track in get_context").toBeTruthy();
+
+  // The track whose M button was clicked reports muted=true.
+  expect(drums!.mute).toBe(true);
+  expect(synth!.mute).toBe(false);
+
+  // Clip A: placed at bar 1, dragged one bar right → start is one bar
+  // in ticks.
+  expect(drums!.clips).toHaveLength(1);
+  const a = drums!.clips[0];
+  expect(a.id).toBe(clipAId);
+  expect(a.type).toBe("pattern_clip");
+  expect(a.start).toBe(TICKS_PER_BAR);
+  expect(a.len).toBe(TICKS_PER_BAR);
+  expect(a.muted).toBe(false);
+
+  // Clip B split at bar 6 into two linked halves that tile the
+  // original: head keeps the id and start, tail starts where head ends.
+  const parts = [...synth!.clips].sort((p, q) => p.start - q.start);
+  expect(parts).toHaveLength(2);
+  expect(parts[0].id).toBe(clipBId);
+  expect(parts[0].start).toBe(4 * TICKS_PER_BAR);
+  expect(parts[0].len).toBe(TICKS_PER_BAR);
+  expect(parts[1].start).toBe(5 * TICKS_PER_BAR);
+  expect(parts[1].len).toBe(TICKS_PER_BAR);
+  expect(parts[0].start + parts[0].len).toBe(parts[1].start);
+  expect(parts[1].slot).toBe(parts[0].slot);
+
+  // Two patterns on the board: each clip's slot resolves to a
+  // different pattern id.
+  const patternOf = (c: CtxClip) => {
+    const slot = ctx.project.slots[c.slot];
+    return slot.variants?.[slot.active ?? 0];
+  };
+  expect(Object.keys(ctx.project.patterns)).toHaveLength(2);
+  const patternA = patternOf(a);
+  const patternB = patternOf(parts[0]);
+  expect(patternA).toBeTruthy();
+  expect(patternB).toBeTruthy();
+  expect(patternA).not.toBe(patternB);
+
+  // The tail's pattern offset keeps every note at its absolute
+  // position: one pattern-pass deep into the loop, wrapped by the
+  // pattern length (3840 % the 1-bar pattern → 0).
+  const plenB = ctx.project.patterns[patternB!].length_ticks!;
+  expect(parts[1].offset).toBe(TICKS_PER_BAR % plenB);
+
+  // Exactly the expected clip count across the arrangement.
+  expect(tracks.flatMap((t) => t.clips)).toHaveLength(3);
+
+  // Leave the shared engine as found — fresh default project — so
+  // later specs see their clean slate.
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+});

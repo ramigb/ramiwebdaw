@@ -685,6 +685,7 @@ export default function Playlist(props: {
       ref={rootEl}
       class="playlist"
       data-testid="playlist"
+      data-ticks-per-px={TICKS_PER_PX}
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >

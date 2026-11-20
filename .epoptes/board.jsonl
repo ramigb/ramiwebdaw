@@ -427,3 +427,8 @@
 {"ts":"2026-11-20T07:43:35.897Z","op":"set","id":"C-110","by":"orchestrator","cycle":14,"column":"done"}
 {"ts":"2026-11-20T07:43:35.898Z","op":"comment","id":"C-110","text":"Playlist clip gestures: select, move/trim on release, Alt-split, Ctrl+D, Del, M, make unique; fake.ts clip cmds; 11 vitest","by":"orchestrator","cycle":14}
 {"ts":"2026-11-20T07:49:39.264Z","op":"add","id":"C-116","title":"M5-6c ui e2e: live Playwright Playlist story (place 2 clips, move, split, mute a track) asserting get_context on real headless; C-108 extends it (done-when 3)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5","assignee":"frontend","priority":"high","cycle":14}
+{"ts":"2026-11-20T07:50:49.731Z","op":"set","id":"C-116","by":"orchestrator","cycle":15,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T08:00:55.216Z","op":"add","id":"C-117","title":"M5-4b core: import_audio accepts MP3 (symphonia decode for header/frames, sandboxed: reject non-audio, 2 GB cap) + audio_peaks{audio, buckets} query for waveforms; tests (done-when 1 / Windows MP3 drop; split from C-104)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5","assignee":"engineer","cycle":15}
+{"ts":"2026-11-20T08:05:54.589Z","op":"set","id":"C-116","by":"orchestrator","cycle":15,"column":"review"}
+{"ts":"2026-11-20T08:06:57.666Z","op":"set","id":"C-116","by":"orchestrator","cycle":15,"column":"done"}
+{"ts":"2026-11-20T08:06:57.667Z","op":"comment","id":"C-116","text":"ui/e2e/playlist.spec.ts: live Playlist story (place 2 clips, move, split, mute) asserts get_context + list_history; Playlist root exposes data-ticks-per-px","by":"orchestrator","cycle":15}
