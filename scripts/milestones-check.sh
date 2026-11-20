@@ -135,8 +135,43 @@ check_M1() {
 
 # M2
 check_M2() {
-    echo "M2: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M2 engine tests =="
+    if cargo test -p rdaw-engine 2>&1 | tee target/ms-M2-engine.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M2-engine.log \
+        swing_50_percent_timing_is_exact \
+        choke_works_closed_hat_cuts_open_hat || status=1
+
+    echo "== M2 core tests =="
+    if cargo test -p rdaw-core 2>&1 | tee target/ms-M2-core.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M2-core.log \
+        polymeter_12_over_16_writes_the_right_ticks \
+        search_kick_ranks_kit_kicks_first \
+        new_project_defaults || status=1
+
+    echo "== M2 Playwright basic beat story =="
+    if (cd ui && npm run e2e -- --grep "basic beat") 2>&1 | tee target/ms-M2-playwright.log; then
+        :
+    else
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M3
