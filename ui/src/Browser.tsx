@@ -6,7 +6,9 @@
  *
  * The panel only reads through `query` and writes through `dispatch`:
  * `list_library_folders`/`add_library_folder` for the folder list,
- * `search_samples` for both the kit listing and live search, and
+ * `search_samples` for both the kit listing and live search,
+ * `list_instruments_and_presets` for the Instruments section (clicking
+ * a preset dispatches `add_track` with `instrument_preset`), and
  * `preview_sample` when a kit or folder hit is clicked. Replies
  * are untrusted and parsed defensively, like the step sequencer.
  *
@@ -68,6 +70,35 @@ function parseFolders(reply: unknown): string[] {
   return folders.filter((f): f is string => typeof f === "string");
 }
 
+/** One `list_instruments_and_presets` preset row. */
+interface PresetRow {
+  id: string;
+  name: string;
+  kind: string;
+}
+
+/** `list_instruments_and_presets` reply → presets grouped by kind
+ * (untrusted: keep only well-formed entries). */
+function parsePresets(reply: unknown): { kind: string; presets: PresetRow[] }[] {
+  const instruments = (reply as { instruments?: unknown })?.instruments;
+  if (!Array.isArray(instruments)) return [];
+  return instruments.flatMap((i) => {
+    const v = i as { kind?: unknown; presets?: unknown } | null;
+    if (v === null || typeof v.kind !== "string") return [];
+    const presets = Array.isArray(v.presets)
+      ? v.presets.flatMap((p) => {
+          const row = p as { id?: unknown; name?: unknown } | null;
+          return row !== null &&
+            typeof row.id === "string" &&
+            typeof row.name === "string"
+            ? [{ id: row.id, name: row.name, kind: v.kind as string }]
+            : [];
+        })
+      : [];
+    return [{ kind: v.kind, presets }];
+  });
+}
+
 /** A draggable kit hit carries `kit:<name>`; a folder hit never does. */
 function kitRef(hit: SampleHit): string | null {
   return hit.source === "kit" &&
@@ -86,6 +117,10 @@ export default function Browser(props: { transport: Transport }) {
   const [hits, setHits] = createSignal<SampleHit[] | null>(null);
   const [searchError, setSearchError] = createSignal<string | null>(null);
   const [previewError, setPreviewError] = createSignal<string | null>(null);
+  const [instruments, setInstruments] = createSignal<
+    { kind: string; presets: PresetRow[] }[]
+  >([]);
+  const [trackError, setTrackError] = createSignal<string | null>(null);
 
   // A broad name search stands in for a list-kit query: one query per
   // vowel reaches every bundled sample name. Results are deduplicated
@@ -130,6 +165,14 @@ export default function Browser(props: { transport: Transport }) {
   onMount(() => {
     loadKit();
     refreshFolders();
+    props.transport
+      .query({ query: "list_instruments_and_presets", args: {} })
+      .then(
+        (v) => setInstruments(parsePresets(v)),
+        () => {
+          // Keep the empty list on transport failure.
+        },
+      );
   });
 
   // Name search, debounced ~150 ms; an empty box ends the search and
@@ -196,6 +239,17 @@ export default function Browser(props: { transport: Transport }) {
     props.transport
       .dispatch({ cmd: "preview_sample", args })
       .then((r) => setPreviewError(r.ok ? null : r.error.message));
+  };
+
+  // Clicking an instrument preset adds a track loading it — the same
+  // `add_track` + `instrument_preset` the agent uses.
+  const addInstrumentTrack = (preset: string) => {
+    props.transport
+      .dispatch({
+        cmd: "add_track",
+        args: { kind: "instrument", instrument_preset: preset },
+      })
+      .then((r) => setTrackError(r.ok ? null : r.error.message));
   };
 
   const kitItem = (hit: SampleHit) => {
@@ -274,16 +328,43 @@ export default function Browser(props: { transport: Transport }) {
         </p>
       </Show>
 
-      <section class="browser-section" aria-label="Instruments">
+      <section
+        class="browser-section"
+        data-testid="browser-instruments"
+        aria-label="Instruments"
+      >
         <h2 class="browser-heading">Instruments</h2>
         <ul class="browser-list">
-          <li
-            class="browser-item browser-instrument"
-            title="Kit sampler instrument: pads each play one sample."
-          >
-            Sampler · starter kit
-          </li>
+          <For each={instruments()}>
+            {(group) => (
+              <For each={group.presets}>
+                {(p) => (
+                  <li
+                    class="browser-item browser-instrument"
+                    data-testid={`browser-instrument-${p.id}`}
+                    title={`${p.name}: click adds a track with this instrument.`}
+                    onClick={() => addInstrumentTrack(p.id)}
+                  >
+                    {p.name}
+                    <span class="browser-tag">{p.kind}</span>
+                  </li>
+                )}
+              </For>
+            )}
+          </For>
         </ul>
+        <Show when={instruments().length === 0}>
+          <p class="browser-note">No instruments found.</p>
+        </Show>
+        <Show when={trackError() !== null}>
+          <p
+            class="field-error"
+            data-testid="browser-track-error"
+            role="alert"
+          >
+            {trackError()}
+          </p>
+        </Show>
       </section>
 
       <Show

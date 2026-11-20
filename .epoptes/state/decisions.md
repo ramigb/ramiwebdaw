@@ -89,3 +89,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c12: piano view switching = core `show {view}` state (F7 piano, F6 steps), selection stays UI-local for M4 · parity: view is already a Command; `select` can carry piano selection later.
 2026-11-20 · c12: C-82 worker choices accepted: melodic track with a missing sample is dropped at materialize (warning), missing root defaults to 60 · invalid remote data must not panic; a melodic sampler without a sample can't play.
 2026-11-20 · c12: synth SVF cutoff clamped at 0.45·sample_rate (not 0.45·Nyquist) · keeps 10.8–20 kHz cutoffs meaningful; TPT prewarp is stable there.
+2026-11-20 · c13: a tx whose ops net to zero leaves a Loro undo item with an empty inverse; undo/redo now loop past such items (C-98) instead of reporting undone:false · every Ctrl+Z must visibly act; the proptest found it.
+2026-11-20 · c13: hero 3 part 2 pass excludes "Another bassline → 2nd alternative" (needs the alternatives stack of a later milestone; TODO in evals/hero3/check.ts) · M4 done-when only says the scripted plan passes.

@@ -37,3 +37,4 @@ One row per round, newest at the bottom.
 | c11 | 1h05m | C-78, C-76 | ok | agent turns vs headless in check.sh; keychain + plugin-http (blind) |
 | c11 | 1h00m | C-80 | ok | Playwright agent story: scripted hero3 beat, one Ctrl+Z removes it |
 | c12 | 0h35m | C-81, C-87, C-82, C-88, C-95, C-68, C-84 | ok | M3 done; M4 synth model, piano view, synth voice 440 Hz |
+| c13 | 0h21m | C-83, C-91, C-98 | ok | set_instrument cmds, hero3 part2 plan passes, undo phantom fix |

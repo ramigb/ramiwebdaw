@@ -45,7 +45,11 @@ export interface ContextSlot {
   keeper: number | null;
 }
 
-/** A `get_context` track; kit pads live at `kind.instrument.mode.pads`. */
+/**
+ * A `get_context` track; kit pads live at `kind.instrument.mode.pads`,
+ * melodic samplers at `mode.sample`/`mode.root`, synth params at
+ * `instrument.params` (materialized — every registered id is present).
+ */
 export interface ContextTrack {
   id: string;
   name: string;
@@ -53,7 +57,13 @@ export interface ContextTrack {
     type?: string;
     instrument?: {
       type?: string;
-      mode?: { type?: string; pads?: unknown[] };
+      params?: Record<string, number>;
+      mode?: {
+        type?: string;
+        pads?: unknown[];
+        sample?: string;
+        root?: number;
+      };
     };
   };
 }
@@ -70,6 +80,13 @@ export interface ProjectContext {
     loop_region?: { start: number; end: number } | null;
     metronome?: { enabled: boolean };
   };
+  /** Runtime view state `show`/`select` set in core (`ViewState`). */
+  view?: {
+    view?: string;
+    target?: string | null;
+    range?: { start: number; end: number } | null;
+    selection?: string[];
+  } | null;
   can_undo: boolean;
   can_redo: boolean;
   project_path: string | null;

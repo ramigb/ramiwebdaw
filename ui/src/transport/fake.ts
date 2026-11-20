@@ -19,9 +19,9 @@ const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat";
+  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -150,6 +150,115 @@ const PAD_FIELDS = [
   "choke",
   "mode",
 ];
+const MELODIC_ROOT_DEFAULT = 60;
+
+/** One synth param descriptor, like `ParamDesc` in crates/core/src/params.rs. */
+interface FakeParamDesc {
+  id: string;
+  name: string;
+  min: number;
+  max: number;
+  default: number;
+  unit?: string;
+  kind: "float" | "int";
+}
+
+/** The synth param registry, mirroring `SYNTH_PARAMS` in params.rs. */
+const SYNTH_PARAMS: FakeParamDesc[] = [
+  { id: "wave", name: "Wave (0 sine, 1 saw, 2 square)", min: 0, max: 2, default: 1, kind: "int" },
+  { id: "gain_db", name: "Gain", min: -60, max: 12, default: 0, unit: "dB", kind: "float" },
+  { id: "cutoff_hz", name: "Filter cutoff", min: 20, max: 20000, default: 8000, unit: "Hz", kind: "float" },
+  { id: "resonance", name: "Filter resonance", min: 0, max: 1, default: 0.1, kind: "float" },
+  { id: "filter_env_oct", name: "Filter env amount", min: 0, max: 8, default: 0, unit: "octaves", kind: "float" },
+  { id: "amp_attack_ms", name: "Amp attack", min: 0, max: 5000, default: 2, unit: "ms", kind: "float" },
+  { id: "amp_decay_ms", name: "Amp decay", min: 0, max: 10000, default: 300, unit: "ms", kind: "float" },
+  { id: "amp_sustain", name: "Amp sustain", min: 0, max: 1, default: 0.8, kind: "float" },
+  { id: "amp_release_ms", name: "Amp release", min: 0, max: 10000, default: 200, unit: "ms", kind: "float" },
+  { id: "filt_attack_ms", name: "Filter env attack", min: 0, max: 5000, default: 2, unit: "ms", kind: "float" },
+  { id: "filt_decay_ms", name: "Filter env decay", min: 0, max: 10000, default: 300, unit: "ms", kind: "float" },
+  { id: "filt_sustain", name: "Filter env sustain", min: 0, max: 1, default: 0.5, kind: "float" },
+  { id: "filt_release_ms", name: "Filter env release", min: 0, max: 10000, default: 200, unit: "ms", kind: "float" },
+  { id: "pitch_env_semis", name: "Pitch env amount", min: -24, max: 24, default: 0, unit: "semitones", kind: "float" },
+  { id: "pitch_env_decay_ms", name: "Pitch env decay", min: 1, max: 2000, default: 50, unit: "ms", kind: "float" },
+  { id: "drive", name: "Drive", min: 0, max: 1, default: 0, kind: "float" },
+  { id: "mono", name: "Mono (0 poly, 1 mono)", min: 0, max: 1, default: 0, kind: "int" },
+  { id: "glide_ms", name: "Glide (portamento)", min: 0, max: 2000, default: 0, unit: "ms", kind: "float" },
+];
+
+/** `synth_basic`'s overrides on the descriptor defaults (core.rs). */
+const SYNTH_BASIC_PARAMS: ReadonlyArray<readonly [string, number]> = [
+  ["wave", 1],
+  ["cutoff_hz", 3000],
+  ["resonance", 0.2],
+  ["filter_env_oct", 2],
+];
+
+/** `808`'s overrides on the descriptor defaults (core.rs). */
+const BASS_808_PARAMS: ReadonlyArray<readonly [string, number]> = [
+  ["wave", 0],
+  ["mono", 1],
+  ["glide_ms", 80],
+  ["pitch_env_semis", 12],
+  ["pitch_env_decay_ms", 40],
+  ["amp_attack_ms", 1],
+  ["amp_decay_ms", 2500],
+  ["amp_sustain", 0.5],
+  ["amp_release_ms", 150],
+  ["drive", 0.3],
+];
+
+/** What a preset builds on a track, like `PresetBody` in core.rs. */
+type FakePresetBody =
+  | { type: "kit"; rows: ReadonlyArray<readonly [number, string, number]> }
+  | { type: "synth"; params: ReadonlyArray<readonly [string, number]> }
+  | { type: "melodic"; sample: string; root: number };
+
+/** One instrument preset, like `InstrumentPreset` in core.rs. */
+interface FakePreset {
+  id: string;
+  name: string;
+  kind: string;
+  trackName: string;
+  role: string;
+  body: FakePresetBody;
+}
+
+/** The preset table `add_track`/`set_instrument` choose from, like
+ * `INSTRUMENT_PRESETS` in core.rs. */
+const INSTRUMENT_PRESETS: FakePreset[] = [
+  {
+    id: "starter_kit",
+    name: "Starter Kit",
+    kind: "kit",
+    trackName: "Drums",
+    role: "drums",
+    body: { type: "kit", rows: STARTER_KIT },
+  },
+  {
+    id: "synth_basic",
+    name: "Basic Synth",
+    kind: "synth",
+    trackName: "Synth",
+    role: "lead",
+    body: { type: "synth", params: SYNTH_BASIC_PARAMS },
+  },
+  {
+    id: "808",
+    name: "808 Bass",
+    kind: "synth",
+    trackName: "808",
+    role: "bass",
+    body: { type: "synth", params: BASS_808_PARAMS },
+  },
+  {
+    id: "sampler_melodic",
+    name: "Melodic Sampler",
+    kind: "sampler_melodic",
+    trackName: "Sampler",
+    role: "other",
+    body: { type: "melodic", sample: "kit:kick_808", root: 35 },
+  },
+];
 
 /** The fake's view of the local sample library (runtime-only in core). */
 export interface FakeLibrary {
@@ -218,17 +327,20 @@ interface FakePattern {
   origin: { type: "manual" };
 }
 
+/** A track's instrument, like `Instrument` in crates/core/src/model.rs. */
+type FakeInstrument =
+  | { type: "sampler"; mode: { type: "kit"; pads: FakePad[] } }
+  | { type: "sampler"; mode: { type: "melodic"; sample: string; root: number } }
+  | { type: "synth"; params: Record<string, number> };
+
 interface FakeTrack {
   id: string;
   name: string;
   color: number;
-  role: "drums";
+  role: string;
   kind: {
     type: "instrument";
-    instrument: {
-      type: "sampler";
-      mode: { type: "kit"; pads: FakePad[] };
-    };
+    instrument: FakeInstrument;
   };
   clips: unknown[];
   mute: boolean;
@@ -446,6 +558,102 @@ const checkName = (value: unknown, field: string): string | DispatchResult => {
 const isErr = (v: string | DispatchResult): v is DispatchResult =>
   typeof v !== "string";
 
+/** The preset ids `add_track`/`set_instrument` accept, joined for errors
+ * — like `preset_id_list` in core.rs. */
+const presetIdList = () =>
+  INSTRUMENT_PRESETS.map((p) => `"${p.id}"`).join(", ");
+
+/** Every synth param id with its range, joined for `set_instrument_param`
+ * errors — like `synth_param_list`: `wave 0–2 (int), gain_db -60–12, …`. */
+const synthParamList = () =>
+  SYNTH_PARAMS.map(
+    (d) => `${d.id} ${d.min}–${d.max}${d.kind === "int" ? " (int)" : ""}`,
+  ).join(", ");
+
+/** Whether the instrument is a kit sampler, like `is_kit_track`. */
+const isKitInstrument = (i: FakeInstrument): boolean =>
+  i.type === "sampler" && i.mode.type === "kit";
+
+/** A short instrument description for error messages, like
+ * `instrument_desc`. */
+const instrumentDesc = (i: FakeInstrument): string =>
+  i.type === "synth"
+    ? "synth"
+    : i.mode.type === "kit"
+      ? "kit sampler"
+      : "melodic sampler";
+
+/** The `"kit:<name>"` refs a pad or melodic sampler may point at. */
+const kitSampleRefs = () => STARTER_KIT.map(([, n]) => `kit:${n}`);
+
+/** `check_pad_sample`: only starter-kit refs are valid today. Returns
+ * the error message or null. */
+const checkPadSample = (sample: string): string | null => {
+  if (
+    sample.startsWith("kit:") &&
+    STARTER_KIT.some(([, n]) => n === sample.slice(4))
+  ) {
+    return null;
+  }
+  return `unknown sample ${JSON.stringify(sample)}. Valid sample refs: ${kitSampleRefs().join(", ")}. Imported audio refs arrive with import_audio; file paths are never stored`;
+};
+
+/** `value` as a number for synth param `d`, like `synth_param_number`:
+ * non-numbers, non-finite and out-of-range values error naming the
+ * descriptor's range; `int` params must be whole (never clamped).
+ * Returns the error message or null. */
+const checkSynthParamNumber = (
+  track: string,
+  d: FakeParamDesc,
+  value: unknown,
+): string | null => {
+  if (typeof value !== "number") {
+    return `param "${d.id}" (${d.name}) expects a number ${d.min}–${d.max} (got ${JSON.stringify(value)}). Example: {"track":"${track}","param":"${d.id}","value":${d.default}}`;
+  }
+  if (!Number.isFinite(value) || value < d.min || value > d.max) {
+    return `${d.id} must be between ${d.min} and ${d.max} (got ${value}). Example: {"track":"${track}","param":"${d.id}","value":${d.default}}`;
+  }
+  if (d.kind === "int" && value % 1 !== 0) {
+    return `${d.id} is an int param ${d.min}–${d.max} and must be a whole number (got ${value})`;
+  }
+  return null;
+};
+
+/** The `update_pad` field descriptors, like `pad_param_descriptors`:
+ * name, kind, min/max, default and unit/enum values. */
+const padParamDescriptors = (): Record<string, unknown>[] => [
+  { name: "key", kind: "int", min: 0, max: 127, default: 0 },
+  { name: "sample", kind: "enum", values: kitSampleRefs(), default: null },
+  { name: "gain_db", kind: "float", min: -60, max: 12, default: 0, unit: "dB" },
+  { name: "pan", kind: "float", min: -1, max: 1, default: 0 },
+  { name: "pitch", kind: "float", min: -24, max: 24, default: 0, unit: "semitones" },
+  { name: "start", kind: "float", min: 0, max: 1, default: 0, unit: "fraction" },
+  { name: "end", kind: "float", min: 0, max: 1, default: 1, unit: "fraction" },
+  { name: "attack_ms", kind: "float", min: 0, max: 5000, default: 0, unit: "ms" },
+  { name: "decay_ms", kind: "float", min: 0, max: 5000, default: 0, unit: "ms" },
+  { name: "sustain", kind: "float", min: 0, max: 1, default: 1, unit: "fraction" },
+  { name: "release_ms", kind: "float", min: 0, max: 10000, default: 5, unit: "ms" },
+  { name: "choke", kind: "int", min: 0, max: 16, default: 0 },
+  { name: "mode", kind: "enum", values: ["one_shot", "gated"], default: "one_shot" },
+];
+
+/** `list_param_descriptors` for a synth track: every SYNTH_PARAMS entry. */
+const synthParamDescriptors = (): Record<string, unknown>[] =>
+  SYNTH_PARAMS.map((d) => ({
+    name: d.id,
+    kind: d.kind,
+    min: d.min,
+    max: d.max,
+    default: d.default,
+    ...(d.unit !== undefined ? { unit: d.unit } : {}),
+  }));
+
+/** `list_param_descriptors` for a melodic-sampler track: `sample` + `root`. */
+const melodicParamDescriptors = (): Record<string, unknown>[] => [
+  { name: "sample", kind: "enum", values: kitSampleRefs(), default: null },
+  { name: "root", kind: "int", min: 0, max: 127, default: MELODIC_ROOT_DEFAULT },
+];
+
 export class FakeTransport implements Transport {
   private project: Snapshot = {
     name: "Untitled",
@@ -584,6 +792,12 @@ export class FakeTransport implements Transport {
         messages: clone(this.chat.slice(-limit)),
       });
     }
+    if (name === "list_instruments_and_presets") {
+      return Promise.resolve().then(() => this.instrumentsAndPresets());
+    }
+    if (name === "list_param_descriptors") {
+      return Promise.resolve().then(() => this.paramDescriptors(args));
+    }
     return Promise.reject(
       new Error(
         `unknown query ${JSON.stringify(name)}. Valid queries: ${QUERIES}`,
@@ -622,6 +836,144 @@ export class FakeTransport implements Transport {
     const pattern =
       typeof id === "string" ? this.project.patterns[id] : undefined;
     return pattern ?? err("invalid_args", this.unknownPatternMessage(id));
+  }
+
+  /** The track's kit pads, or the `non_kit_track_err` the core gives
+   * when a pad command hits a synth/melodic-sampler track. */
+  private kitPads(track: FakeTrack): FakePad[] | DispatchResult {
+    const instrument = track.kind.instrument;
+    if (instrument.type === "sampler" && instrument.mode.type === "kit") {
+      return instrument.mode.pads;
+    }
+    const kits = this.project.tracks
+      .filter((t) => isKitInstrument(t.kind.instrument))
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    const what = instrumentDesc(instrument);
+    return err(
+      "invalid_args",
+      kits === ""
+        ? `track "${track.id}" ("${track.name}") is a ${what}, not a kit sampler — this command only works on kit tracks. The project has no kit tracks; create one with add_track: {"kind":"instrument","instrument_preset":"starter_kit"}`
+        : `track "${track.id}" ("${track.name}") is a ${what}, not a kit sampler — this command only works on kit tracks. Kit tracks: ${kits}`,
+    );
+  }
+
+  /** `kit_track_param_err`: `set_instrument_param` on a kit points at
+   * `update_pad` and lists the tracks that would work. */
+  private kitTrackParamMessage(track: FakeTrack): string {
+    const workable = this.project.tracks
+      .filter((t) => {
+        const i = t.kind.instrument;
+        return (
+          i.type === "synth" ||
+          (i.type === "sampler" && i.mode.type === "melodic")
+        );
+      })
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    const how = `kit params are per pad, changed with update_pad: {"track":"${track.id}","pad":"<pad_id>","<field>":<value>} (list_param_descriptors with "pad" describes them)`;
+    return workable === ""
+      ? `track "${track.id}" ("${track.name}") is a kit sampler — ${how}. The project has no synth or melodic-sampler tracks; add one with add_track: {"kind":"instrument","instrument_preset":"synth_basic"}`
+      : `track "${track.id}" ("${track.name}") is a kit sampler — ${how}. Synth/melodic tracks: ${workable}`;
+  }
+
+  /** Build a track's instrument from a preset body, like
+   * `write_instrument_body`: kit pads get fresh ids, a synth stores the
+   * materialized map (descriptor defaults + the preset's overrides). */
+  private buildInstrument(body: FakePresetBody): FakeInstrument {
+    if (body.type === "kit") {
+      const pads: FakePad[] = body.rows.map(([key, sample, choke]) => ({
+        id: this.nextId(),
+        key,
+        sample: `kit:${sample}`,
+        gain_db: 0,
+        pan: 0,
+        pitch: 0,
+        start: 0,
+        end: 1,
+        attack_ms: 0,
+        decay_ms: 0,
+        sustain: 1,
+        release_ms: 5,
+        choke,
+        mode: "one_shot",
+      }));
+      return { type: "sampler", mode: { type: "kit", pads } };
+    }
+    if (body.type === "synth") {
+      const params: Record<string, number> = {};
+      for (const d of SYNTH_PARAMS) params[d.id] = d.default;
+      for (const [id, v] of body.params) params[id] = v;
+      return { type: "synth", params };
+    }
+    return {
+      type: "sampler",
+      mode: { type: "melodic", sample: body.sample, root: body.root },
+    };
+  }
+
+  /** `list_instruments_and_presets`: the preset table grouped by kind. */
+  private instrumentsAndPresets(): unknown {
+    const kinds: string[] = [];
+    const byKind = new Map<string, Record<string, unknown>[]>();
+    for (const p of INSTRUMENT_PRESETS) {
+      let rows = byKind.get(p.kind);
+      if (rows === undefined) {
+        rows = [];
+        byKind.set(p.kind, rows);
+        kinds.push(p.kind);
+      }
+      const row: Record<string, unknown> = { id: p.id, name: p.name };
+      if (p.body.type === "kit") row.pads = p.body.rows.length;
+      rows.push(row);
+    }
+    return {
+      instruments: kinds.map((kind) => ({
+        kind,
+        presets: byKind.get(kind),
+      })),
+    };
+  }
+
+  /** `list_param_descriptors`: kit → the update_pad fields, synth → the
+   * param registry, melodic sampler → sample + root. Throws on invalid
+   * args (queries reject), like the core. */
+  private paramDescriptors(args: Record<string, unknown>): unknown {
+    const track = this.project.tracks.find((t) => t.id === args.track);
+    if (!track) {
+      throw new Error(this.unknownTrackMessage(args.track));
+    }
+    const instrument = track.kind.instrument;
+    if (instrument.type === "sampler" && instrument.mode.type === "kit") {
+      const pads = instrument.mode.pads;
+      if (
+        typeof args.pad === "string" &&
+        !pads.some((p) => p.id === args.pad)
+      ) {
+        const known = pads
+          .map(
+            (p) => `${p.id} (key ${p.key}, ${JSON.stringify(p.sample)})`,
+          )
+          .join(", ");
+        throw new Error(
+          known === ""
+            ? `unknown pad ${JSON.stringify(args.pad)} on track "${track.id}": the kit has no pads. Add one with add_pad: {"track":"${track.id}","key":60,"sample":"kit:kick"}`
+            : `unknown pad ${JSON.stringify(args.pad)} on track "${track.id}". Pads on this kit: ${known}`,
+        );
+      }
+      return { params: padParamDescriptors() };
+    }
+    if (args.pad !== undefined && args.pad !== null) {
+      throw new Error(
+        `"pad" only applies to kit tracks — track "${track.id}" ("${track.name}") is a ${instrumentDesc(instrument)}; omit "pad"`,
+      );
+    }
+    return {
+      params:
+        instrument.type === "synth"
+          ? synthParamDescriptors()
+          : melodicParamDescriptors(),
+    };
   }
 
   private apply(cmd: unknown, opts?: DispatchOptions): DispatchResult {
@@ -701,11 +1053,23 @@ export class FakeTransport implements Transport {
             `kind must be "instrument" (the only track kind today; audio tracks arrive in a later milestone), got ${JSON.stringify(args.kind)}. Example: {"kind":"instrument"}`,
           );
         }
+        const presetId =
+          args.instrument_preset === undefined ||
+          args.instrument_preset === null
+            ? "starter_kit"
+            : args.instrument_preset;
+        const preset = INSTRUMENT_PRESETS.find((p) => p.id === presetId);
+        if (preset === undefined) {
+          return err(
+            "invalid_args",
+            `unknown instrument_preset ${JSON.stringify(presetId)}. Valid presets: ${presetIdList()}. Example: {"kind":"instrument","instrument_preset":"starter_kit"}`,
+          );
+        }
         let name: string;
         if (args.name === undefined || args.name === null) {
           name = uniqueName(
             new Set(this.project.tracks.map((t) => t.name)),
-            "Drums",
+            preset.trackName,
           );
         } else {
           const checked = checkName(args.name, "name");
@@ -713,33 +1077,14 @@ export class FakeTransport implements Transport {
           name = checked;
         }
         const id = this.nextId();
-        const pads: FakePad[] = STARTER_KIT.map(([key, sample, choke]) => ({
-          id: this.nextId(),
-          key,
-          sample: `kit:${sample}`,
-          gain_db: 0,
-          pan: 0,
-          pitch: 0,
-          start: 0,
-          end: 1,
-          attack_ms: 0,
-          decay_ms: 0,
-          sustain: 1,
-          release_ms: 5,
-          choke,
-          mode: "one_shot",
-        }));
         const track: FakeTrack = {
           id,
           name,
           color: this.project.tracks.length % TRACK_COLOR_COUNT,
-          role: "drums",
+          role: preset.role,
           kind: {
             type: "instrument",
-            instrument: {
-              type: "sampler",
-              mode: { type: "kit", pads },
-            },
+            instrument: this.buildInstrument(preset.body),
           },
           clips: [],
           mute: false,
@@ -1067,7 +1412,9 @@ export class FakeTransport implements Transport {
         if (!track) {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
-        const pads = track.kind.instrument.mode.pads;
+        const padsOrErr = this.kitPads(track);
+        if (!Array.isArray(padsOrErr)) return padsOrErr;
+        const pads = padsOrErr;
         const pad = pads.find((p) => p.id === args.pad);
         if (!pad) {
           const known = pads
@@ -1087,12 +1434,120 @@ export class FakeTransport implements Transport {
             `update_pad needs at least one field to change: ${PAD_FIELDS.join(", ")}. Example: {"track":"<track_id>","pad":"<pad_id>","pitch":-2}`,
           );
         }
-        const bad = this.checkPadArgs(args, track, pad);
+        const bad = this.checkPadArgs(args, pads, pad);
         if (bad !== null) return err("invalid_args", bad);
         this.commit();
         const mutable = pad as unknown as Record<string, unknown>;
         for (const f of provided) mutable[f] = args[f];
         return ok({ pad_id: pad.id }, true);
+      }
+      case "set_instrument": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const preset = INSTRUMENT_PRESETS.find((p) => p.id === args.preset);
+        if (preset === undefined) {
+          return err(
+            "invalid_args",
+            `unknown preset ${JSON.stringify(args.preset)}. Valid presets: ${presetIdList()} (see list_instruments_and_presets). Example: {"track":"${track.id}","preset":"808"}`,
+          );
+        }
+        this.commit();
+        track.kind.instrument = this.buildInstrument(preset.body);
+        return ok(
+          { track_id: track.id, instrument: clone(track.kind.instrument) },
+          true,
+        );
+      }
+      case "set_instrument_param": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const instrument = track.kind.instrument;
+        const param = args.param;
+        if (instrument.type === "synth") {
+          const d = SYNTH_PARAMS.find((p) => p.id === param);
+          if (d === undefined) {
+            return err(
+              "invalid_args",
+              `unknown synth param ${JSON.stringify(param)}. Valid params (id min–max): ${synthParamList()}`,
+            );
+          }
+          const badValue = checkSynthParamNumber(track.id, d, args.value);
+          if (badValue !== null) return err("invalid_args", badValue);
+          const v = args.value as number;
+          if (instrument.params[d.id] === v) {
+            return ok(
+              { track_id: track.id, param: d.id, value: v },
+              false,
+            );
+          }
+          this.commit();
+          instrument.params[d.id] = v;
+          return ok({ track_id: track.id, param: d.id, value: v }, true);
+        }
+        if (instrument.type === "sampler" && instrument.mode.type === "melodic") {
+          const mode = instrument.mode;
+          if (param === "root") {
+            const v = args.value;
+            if (typeof v !== "number") {
+              return err(
+                "invalid_args",
+                `param "root" expects a MIDI note 0–127 (got ${JSON.stringify(v)}). Example: {"track":"${track.id}","param":"root","value":60}`,
+              );
+            }
+            if (!Number.isFinite(v) || v % 1 !== 0 || v < 0 || v > 127) {
+              return err(
+                "invalid_args",
+                `root must be a whole MIDI note number between 0 and 127 (got ${v}). Example: {"track":"${track.id}","param":"root","value":60}`,
+              );
+            }
+            if (v === mode.root) {
+              return ok(
+                { track_id: track.id, param: "root", value: v },
+                false,
+              );
+            }
+            this.commit();
+            mode.root = v;
+            return ok(
+              { track_id: track.id, param: "root", value: v },
+              true,
+            );
+          }
+          if (param === "sample") {
+            const s = args.value;
+            if (typeof s !== "string") {
+              return err(
+                "invalid_args",
+                `param "sample" expects a "kit:<name>" string (got ${JSON.stringify(s)}). Example: {"track":"${track.id}","param":"sample","value":"kit:snare"}`,
+              );
+            }
+            const badSample = checkPadSample(s);
+            if (badSample !== null) {
+              return err("invalid_args", badSample);
+            }
+            if (s === mode.sample) {
+              return ok(
+                { track_id: track.id, param: "sample", value: s },
+                false,
+              );
+            }
+            this.commit();
+            mode.sample = s;
+            return ok(
+              { track_id: track.id, param: "sample", value: s },
+              true,
+            );
+          }
+          return err(
+            "invalid_args",
+            `unknown param ${JSON.stringify(param)} on a melodic sampler. Valid params: "root" (MIDI note 0–127 the sample plays unpitched at), "sample" (a "kit:<name>" ref). See list_param_descriptors`,
+          );
+        }
+        return err("invalid_args", this.kitTrackParamMessage(track));
       }
       case "add_library_folder": {
         const path = args.path;
@@ -1220,7 +1675,9 @@ export class FakeTransport implements Transport {
         if (!track) {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
-        const pads = track.kind.instrument.mode.pads;
+        const padsOrErr = this.kitPads(track);
+        if (!Array.isArray(padsOrErr)) return padsOrErr;
+        const pads = padsOrErr;
         if (!pads.some((p) => p.key === key)) {
           const keys = pads.map((p) => String(p.key)).join(", ");
           return err(
@@ -1661,7 +2118,7 @@ export class FakeTransport implements Transport {
    */
   private checkPadArgs(
     args: Record<string, unknown>,
-    track: FakeTrack,
+    pads: FakePad[],
     pad: FakePad,
   ): string | null {
     const key = args.key;
@@ -1674,7 +2131,6 @@ export class FakeTransport implements Transport {
       ) {
         return `key must be a MIDI note 0–127 (got ${JSON.stringify(key)}). Example: {"key":36}`;
       }
-      const pads = track.kind.instrument.mode.pads;
       const owner = pads.find((p) => p.key === key && p.id !== pad.id);
       if (owner) {
         const used = pads.map((p) => p.key).join(", ");
@@ -1683,14 +2139,11 @@ export class FakeTransport implements Transport {
     }
     const sample = args.sample;
     if (sample !== undefined && sample !== null) {
-      const name =
-        typeof sample === "string" && sample.startsWith("kit:")
-          ? sample.slice(4)
-          : null;
-      if (name === null || !STARTER_KIT.some(([, n]) => n === name)) {
-        const valid = STARTER_KIT.map(([, n]) => `kit:${n}`).join(", ");
-        return `unknown sample ${JSON.stringify(sample)}. Valid sample refs: ${valid}. Imported audio refs arrive with import_audio; file paths are never stored`;
-      }
+      const bad =
+        typeof sample === "string"
+          ? checkPadSample(sample)
+          : `unknown sample ${JSON.stringify(sample)}. Valid sample refs: ${kitSampleRefs().join(", ")}. Imported audio refs arrive with import_audio; file paths are never stored`;
+      if (bad !== null) return bad;
     }
     const ranges: [string, number, number][] = [
       ["gain_db", -60, 12],

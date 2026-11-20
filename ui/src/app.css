@@ -250,6 +250,18 @@ select:focus {
   color: var(--text-primary);
 }
 
+.browser-instrument {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  cursor: pointer;
+}
+
+.browser-instrument:hover {
+  background: var(--bg-2);
+  color: var(--text-primary);
+}
+
 .browser-folder-hit {
   display: flex;
   align-items: center;
@@ -514,6 +526,65 @@ input[type="range"] {
 .detail-strip {
   grid-area: detail;
   min-height: 72px;
+  display: flex;
+}
+
+/* Instrument strip (bottom detail dock): the open pattern's track —
+ * preset picker and one row of param controls, scrolling horizontally. */
+.instrument-panel {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.instrument-panel > .region-label {
+  flex: none;
+}
+
+.instrument-track {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 160px;
+}
+
+.instrument-params {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.iparam {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.iparam input[type="range"] {
+  width: 72px;
+}
+
+.iparam-value {
+  min-width: 6ch;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.iparam-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
 }
 
 .history-scrubber {

@@ -1,0 +1,401 @@
+/**
+ * The docked instrument strip in the bottom detail region (never a
+ * floating window): preset picker + param controls for the track that
+ * owns the pattern open in the main view — the same track Steps/Piano
+ * edit (`openPatternTarget`).
+ *
+ * Parity: picking a preset dispatches one `set_instrument`; a slider
+ * previews locally while it moves and commits ONE
+ * `set_instrument_param` on release (change/pointerup), never per move.
+ * Displayed values come from the `get_context` mirror and
+ * `list_param_descriptors`, replies parsed defensively.
+ */
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+  type Accessor,
+} from "solid-js";
+import type { Transport } from "./transport";
+import type { ContextTrack, ProjectContext } from "./store";
+import { openPatternTarget } from "./openPattern";
+
+/** One `list_instruments_and_presets` preset row. */
+interface PresetOption {
+  id: string;
+  name: string;
+}
+
+/** One `list_param_descriptors` row. */
+interface ParamDesc {
+  name: string;
+  kind: string; // "float" | "int" | "enum"
+  min: number | null;
+  max: number | null;
+  default: unknown;
+  unit: string | null;
+  values: string[];
+}
+
+/** `list_instruments_and_presets` reply → a flat preset list
+ * (untrusted: keep only well-formed entries). */
+function parsePresets(reply: unknown): PresetOption[] {
+  const instruments = (reply as { instruments?: unknown })?.instruments;
+  if (!Array.isArray(instruments)) return [];
+  const out: PresetOption[] = [];
+  for (const i of instruments) {
+    const presets = (i as { presets?: unknown } | null)?.presets;
+    if (!Array.isArray(presets)) continue;
+    for (const p of presets) {
+      const v = p as { id?: unknown; name?: unknown } | null;
+      if (
+        v !== null &&
+        typeof v.id === "string" &&
+        typeof v.name === "string"
+      ) {
+        out.push({ id: v.id, name: v.name });
+      }
+    }
+  }
+  return out;
+}
+
+/** `list_param_descriptors` reply → descriptors (untrusted). */
+function parseDescriptors(reply: unknown): ParamDesc[] {
+  const params = (reply as { params?: unknown })?.params;
+  if (!Array.isArray(params)) return [];
+  return params.flatMap((p) => {
+    const v = p as Record<string, unknown> | null;
+    if (
+      v === null ||
+      typeof v.name !== "string" ||
+      typeof v.kind !== "string"
+    ) {
+      return [];
+    }
+    return [
+      {
+        name: v.name,
+        kind: v.kind,
+        min: typeof v.min === "number" ? v.min : null,
+        max: typeof v.max === "number" ? v.max : null,
+        default: v.default,
+        unit: typeof v.unit === "string" ? v.unit : null,
+        values: Array.isArray(v.values)
+          ? v.values.filter((x): x is string => typeof x === "string")
+          : [],
+      },
+    ];
+  });
+}
+
+type InstrumentKind = "kit" | "synth" | "melodic" | "none";
+
+const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
+  const i = track?.kind?.instrument;
+  if (i?.type === "synth") return "synth";
+  if (i?.type === "sampler" && i.mode?.type === "melodic") return "melodic";
+  if (i?.type === "sampler" && i.mode?.type === "kit") return "kit";
+  return "none";
+};
+
+const KIND_LABELS: Record<InstrumentKind, string> = {
+  kit: "Kit sampler",
+  synth: "Synth",
+  melodic: "Melodic sampler",
+  none: "Instrument",
+};
+
+/** Display rounding for a param value (ints stay whole). */
+const fmt = (v: number, d: ParamDesc): string =>
+  d.kind === "int" ? String(Math.round(v)) : String(Number(v.toFixed(2)));
+
+/** One numeric param: a slider that previews on `input` and dispatches
+ * ONE `set_instrument_param` on release (`change`/`pointerup`). */
+function ParamSlider(props: {
+  transport: Transport;
+  trackId: () => string | undefined;
+  desc: ParamDesc;
+  value: () => number;
+  onError: (message: string | null) => void;
+}) {
+  // `draft` is the gesture preview; `committed` dedupes the
+  // pointerup + change pair that ends one gesture.
+  const [draft, setDraft] = createSignal<number | null>(null);
+  let committed = Number.NaN;
+  const shown = () => draft() ?? props.value();
+
+  const commit = (el: HTMLInputElement) => {
+    const raw = Number(el.value);
+    const v = props.desc.kind === "int" ? Math.round(raw) : raw;
+    setDraft(null);
+    if (!Number.isFinite(v) || v === props.value() || v === committed) {
+      return;
+    }
+    const tid = props.trackId();
+    if (tid === undefined) return;
+    committed = v;
+    props.transport
+      .dispatch({
+        cmd: "set_instrument_param",
+        args: {
+          track: tid,
+          param: props.desc.name,
+          // The generated schema types `value` as an object; on the
+          // wire it is a JSON scalar (number or "kit:<name>" string).
+          value: v as unknown as { [k: string]: unknown },
+        },
+      })
+      .then((r) => props.onError(r.ok ? null : r.error.message));
+  };
+
+  const label = () =>
+    `${props.desc.name}${props.desc.unit !== null ? ` (${props.desc.unit})` : ""}`;
+  return (
+    <label class="iparam">
+      <span class="iparam-name">{label()}</span>
+      <input
+        type="range"
+        data-testid={`param-${props.desc.name}`}
+        min={props.desc.min ?? 0}
+        max={props.desc.max ?? 1}
+        step={props.desc.kind === "int" ? 1 : "any"}
+        value={shown()}
+        title={`${label()}: drag previews the value; releasing commits it to the instrument.`}
+        onInput={(e) => {
+          // First move of a new gesture: re-arm the commit dedupe so a
+          // repeated target value isn't swallowed by the last gesture.
+          if (draft() === null) committed = Number.NaN;
+          setDraft(Number(e.currentTarget.value));
+        }}
+        onChange={(e) => commit(e.currentTarget)}
+        onPointerUp={(e) => commit(e.currentTarget)}
+      />
+      <span class="iparam-value">{fmt(shown(), props.desc)}</span>
+    </label>
+  );
+}
+
+/** One enum param (e.g. a melodic sampler's `sample`): a pick commits
+ * ONE `set_instrument_param` with the string value. */
+function ParamEnum(props: {
+  transport: Transport;
+  trackId: () => string | undefined;
+  desc: ParamDesc;
+  value: () => string;
+  onError: (message: string | null) => void;
+}) {
+  return (
+    <label class="iparam">
+      <span class="iparam-name">{props.desc.name}</span>
+      <select
+        data-testid={`param-${props.desc.name}`}
+        value={props.value()}
+        title={`${props.desc.name}: pick a value to commit it to the instrument.`}
+        onChange={(e) => {
+          const v = e.currentTarget.value;
+          const tid = props.trackId();
+          if (tid === undefined || v === "" || v === props.value()) return;
+          props.transport
+            .dispatch({
+              cmd: "set_instrument_param",
+              args: {
+                track: tid,
+                param: props.desc.name,
+                // Same generated-schema wart: `value` is a JSON scalar.
+                value: v as unknown as { [k: string]: unknown },
+              },
+            })
+            .then((r) => props.onError(r.ok ? null : r.error.message));
+        }}
+      >
+        <For each={props.desc.values}>
+          {(v) => <option value={v}>{v}</option>}
+        </For>
+      </select>
+    </label>
+  );
+}
+
+export default function InstrumentPanel(props: {
+  transport: Transport;
+  context: Accessor<ProjectContext | undefined>;
+}) {
+  const [presets, setPresets] = createSignal<PresetOption[]>([]);
+  const [params, setParams] = createSignal<ParamDesc[]>([]);
+  const [error, setError] = createSignal<string | null>(null);
+
+  const target = createMemo(() => openPatternTarget(props.context()));
+  const trackId = () => target().trackId;
+  const track = createMemo(() =>
+    props.context()?.project.tracks?.find((t) => t.id === trackId()),
+  );
+  const kind = createMemo(() => kindOf(track()));
+
+  const instrumentLabel = () => KIND_LABELS[kind()];
+
+  onMount(() => {
+    props.transport
+      .query({ query: "list_instruments_and_presets", args: {} })
+      .then(
+        (v) => setPresets(parsePresets(v)),
+        () => {
+          // Keep the empty list on transport failure.
+        },
+      );
+  });
+
+  // Param descriptors follow the open track; a stale reply must not
+  // overwrite a newer track's list.
+  let seq = 0;
+  const refreshParams = () => {
+    const mine = ++seq;
+    const tid = trackId();
+    if (tid === undefined || kind() === "kit") {
+      setParams([]);
+      return;
+    }
+    props.transport
+      .query({ query: "list_param_descriptors", args: { track: tid } })
+      .then(
+        (v) => {
+          if (mine === seq) setParams(parseDescriptors(v));
+        },
+        () => {
+          if (mine === seq) setParams([]);
+        },
+      );
+  };
+  createEffect(() => {
+    trackId();
+    kind();
+    refreshParams();
+  });
+  onCleanup(props.transport.onChange(refreshParams));
+
+  const pickPreset = (preset: string) => {
+    const tid = trackId();
+    if (tid === undefined) return;
+    props.transport
+      .dispatch({ cmd: "set_instrument", args: { track: tid, preset } })
+      .then((r) => setError(r.ok ? null : r.error.message));
+  };
+
+  // The picker shows the instrument kind, not the last pick — the doc
+  // stores no preset id, so "which preset is loaded" is unknowable and
+  // the panel never pretends otherwise. After a pick the DOM select
+  // snaps back to the kind label.
+  const onPresetChange = (e: { currentTarget: HTMLSelectElement }) => {
+    const preset = e.currentTarget.value;
+    e.currentTarget.value = "";
+    pickPreset(preset);
+  };
+
+  const numericValue = (d: ParamDesc): number => {
+    const i = track()?.kind?.instrument;
+    if (i?.type === "synth") {
+      const v = i.params?.[d.name];
+      if (typeof v === "number" && Number.isFinite(v)) return v;
+    }
+    if (
+      i?.type === "sampler" &&
+      i.mode?.type === "melodic" &&
+      d.name === "root" &&
+      typeof i.mode.root === "number"
+    ) {
+      return i.mode.root;
+    }
+    return typeof d.default === "number" ? d.default : (d.min ?? 0);
+  };
+
+  const enumValue = (d: ParamDesc): string => {
+    const i = track()?.kind?.instrument;
+    if (
+      i?.type === "sampler" &&
+      i.mode?.type === "melodic" &&
+      d.name === "sample" &&
+      typeof i.mode.sample === "string"
+    ) {
+      return i.mode.sample;
+    }
+    return typeof d.default === "string" ? d.default : "";
+  };
+
+  return (
+    <div
+      class="instrument-panel"
+      data-testid="instrument-panel"
+      aria-label="Instrument"
+    >
+      <span class="region-label">Instrument</span>
+      <Show
+        when={track() !== undefined}
+        fallback={
+          <p class="iparam-hint" data-testid="instrument-empty">
+            No instrument track.
+          </p>
+        }
+      >
+        <span
+          class="instrument-track"
+          data-testid="instrument-track"
+          title="The track that owns the pattern open in the main view."
+        >
+          {track()!.name}
+        </span>
+        <select
+          data-testid="instrument-preset"
+          value=""
+          title="Load an instrument preset on this track (replaces the current instrument; undoable)."
+          onChange={onPresetChange}
+        >
+          <option value="" disabled hidden>
+            {instrumentLabel()}
+          </option>
+          <For each={presets()}>
+            {(p) => <option value={p.id}>{p.name}</option>}
+          </For>
+        </select>
+        <Show when={kind() === "kit"}>
+          <p class="iparam-hint" data-testid="instrument-kit-hint">
+            Kit: edit pads in Steps.
+          </p>
+        </Show>
+        <Show when={kind() === "synth" || kind() === "melodic"}>
+          <div class="instrument-params" data-testid="instrument-params">
+            <For each={params()}>
+              {(d) =>
+                d.kind === "enum" ? (
+                  <ParamEnum
+                    transport={props.transport}
+                    trackId={trackId}
+                    desc={d}
+                    value={() => enumValue(d)}
+                    onError={setError}
+                  />
+                ) : (
+                  <ParamSlider
+                    transport={props.transport}
+                    trackId={trackId}
+                    desc={d}
+                    value={() => numericValue(d)}
+                    onError={setError}
+                  />
+                )
+              }
+            </For>
+          </div>
+        </Show>
+      </Show>
+      <Show when={error() !== null}>
+        <p class="field-error" data-testid="instrument-error" role="alert">
+          {error()}
+        </p>
+      </Show>
+    </div>
+  );
+}

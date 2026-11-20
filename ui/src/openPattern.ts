@@ -11,9 +11,9 @@ import type { ProjectContext } from "./store";
 
 /**
  * `get_context` → `view`: the runtime view state `show`/`select` set in
- * core (crates/core/src/core.rs `ViewState`). Not yet declared on
- * `ProjectContext`, so the field is read through a narrow cast here —
- * the only place that knows the shape.
+ * core (crates/core/src/core.rs `ViewState`). Declared on
+ * `ProjectContext`; the fields are still validated defensively because
+ * every reply is untrusted data.
  */
 export interface ViewState {
   /** Focused view: "playlist" (default), "steps", "piano" or "mixer". */
@@ -29,10 +29,11 @@ export interface ViewState {
 export function viewState(
   context: ProjectContext | undefined,
 ): ViewState | undefined {
-  const v = (context as { view?: unknown } | undefined)?.view;
-  if (v === null || typeof v !== "object") return undefined;
-  const o = v as Record<string, unknown>;
-  const range = o.range as { start?: unknown; end?: unknown } | null;
+  const o = context?.view;
+  if (o === null || o === undefined || typeof o !== "object") {
+    return undefined;
+  }
+  const range = o.range;
   return {
     view: typeof o.view === "string" ? o.view : "playlist",
     target: typeof o.target === "string" ? o.target : null,

@@ -351,3 +351,13 @@
 {"ts":"2026-11-20T06:10:29.487Z","op":"set","id":"C-98","by":"orchestrator","cycle":13,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-20T06:10:35.490Z","op":"set","id":"C-83","by":"orchestrator","cycle":13,"column":"review"}
 {"ts":"2026-11-20T06:10:35.775Z","op":"set","id":"C-91","by":"orchestrator","cycle":13,"column":"review"}
+{"ts":"2026-11-20T06:19:18.026Z","op":"set","id":"C-91","by":"orchestrator","cycle":13,"column":"done"}
+{"ts":"2026-11-20T06:19:18.028Z","op":"comment","id":"C-91","text":"hero3-part2 plan + checker; turns.mjs hero3_part2 PASS on real headless","by":"orchestrator","cycle":13}
+{"ts":"2026-11-20T06:19:18.334Z","op":"set","id":"C-83","by":"orchestrator","cycle":13,"column":"done"}
+{"ts":"2026-11-20T06:19:18.335Z","op":"comment","id":"C-83","text":"set_instrument/set_instrument_param, 10 core tests, schema regen, check.sh green","by":"orchestrator","cycle":13}
+{"ts":"2026-11-20T06:19:18.638Z","op":"set","id":"C-98","by":"orchestrator","cycle":13,"column":"done"}
+{"ts":"2026-11-20T06:19:18.639Z","op":"comment","id":"C-98","text":"undo/redo loop past phantom net-zero items; undo.rs tests; proptest updated","by":"orchestrator","cycle":13}
+{"ts":"2026-11-20T06:20:10.649Z","op":"set","id":"C-85","by":"orchestrator","cycle":13,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T06:20:10.932Z","op":"set","id":"C-89","by":"orchestrator","cycle":13,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T06:36:34.532Z","op":"set","id":"C-85","by":"orchestrator","cycle":13,"column":"review"}
+{"ts":"2026-11-20T06:36:34.835Z","op":"set","id":"C-89","by":"orchestrator","cycle":13,"column":"review"}
