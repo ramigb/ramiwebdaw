@@ -11,14 +11,34 @@ use std::sync::Arc;
 
 use rdaw_core::{BAR_TICKS, PPQ};
 
-use crate::compile::EngineProject;
+use crate::compile::{EngineProject, Event};
 
 /// Fixed voice pool size. Retriggering a pad always spawns a new voice
-/// (one-shots overlap, no choke); when the pool is full the oldest voice
-/// is stolen.
+/// (one-shots overlap unless they share a choke group); when the pool is
+/// full the oldest voice is stolen.
 const MAX_VOICES: usize = 64;
 
-/// One playing (or scheduled-to-start) one-shot.
+/// Fade length used wherever a hard cut would click: a pad release of
+/// 0 ms and a trimmed sample end both fall back to this.
+const MIN_FADE: u32 = 64;
+
+/// Amp envelope stage. `Release` covers every fade-out — a gated
+/// note-off (`release_ms`), a trimmed sample end, and a choke (5 ms) —
+/// differing only in `release_total`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Linear 0→1 over `attack` frames.
+    Attack,
+    /// Linear 1→`sustain` over `decay` frames.
+    Decay,
+    /// Hold `sustain` until note-off or the end index.
+    #[default]
+    Sustain,
+    /// Linear `release_from`→0 over `release_total` frames, then inactive.
+    Release,
+}
+
+/// One playing (or scheduled-to-start) voice.
 ///
 /// `buffer` is an `Arc` clone of `EngineProject::samples[i]` taken at
 /// trigger time — a refcount bump, no allocation — so a voice keeps
@@ -37,11 +57,165 @@ struct Voice {
     delay: u32,
     /// The sample buffer this voice plays (set at trigger).
     buffer: Option<Arc<[f32]>>,
-    /// Read position inside the buffer (integer: kit plays at native rate).
-    pos: u32,
-    gain: f32,
+    /// Fractional read position in the buffer; advances by `rate` per
+    /// output frame (linear interpolation when `rate` ≠ 1).
+    pos: f32,
+    /// Playback rate (2^(pitch/12)); 1.0 = native.
+    rate: f32,
+    /// Playback stops at this buffer frame (exclusive) — always
+    /// `pos` starts below it and `end <= buffer.len()`.
+    end: u32,
+    /// Pre-end fade length in frames, applied over the last `tail`
+    /// frames before `end`; only set when `end` trims a still-sounding
+    /// sample (`end < buffer.len()`), so a natural sample end stays a
+    /// plain stop. 0 = no fade.
+    tail: u32,
+    /// Per-channel gains (scalar gain × equal-power pan).
+    gain_l: f32,
+    gain_r: f32,
+    stage: Stage,
+    /// Frames elapsed inside the current stage.
+    env_pos: u32,
+    /// Last emitted envelope level — the level a release starts from.
+    env_level: f32,
+    /// Attack/decay lengths in frames; `sustain` the held level.
+    attack: u32,
+    decay: u32,
+    sustain: f32,
+    /// Note-off release length in frames (≥ 1 after the MIN_FADE
+    /// fallback); choke fades set `release_total` directly instead.
+    release: u32,
+    /// Envelope level captured when the current Release stage began.
+    release_from: f32,
+    /// Length of the current Release stage in frames.
+    release_total: u32,
+    /// Choke group (0 = none) and the kit scope it applies in.
+    choke: u8,
+    group_scope: u32,
+    /// Gated pads: output frames left until note-off (counts down on
+    /// the same block base as `delay`, so it lands exactly on
+    /// `off_frame`). `None` for one-shots, which ignore note-off.
+    off: Option<u32>,
     /// Monotonically increasing trigger stamp; lowest is stolen first.
     seq: u64,
+}
+
+impl Voice {
+    /// Begin the release stage from the current envelope level, fading
+    /// to 0 over `frames` (`>= 1`) then going inactive.
+    fn begin_release(&mut self, frames: u32) {
+        self.stage = Stage::Release;
+        self.release_from = self.env_level;
+        self.release_total = frames.max(1);
+        self.env_pos = 0;
+    }
+
+    /// Current envelope level; advances the stage machine by one output
+    /// frame. Called once per sounding frame — allocation-free, branchy
+    /// but trivial.
+    fn envelope(&mut self) -> f32 {
+        let level = match self.stage {
+            Stage::Attack => (self.env_pos as f32 + 1.0) / self.attack.max(1) as f32,
+            Stage::Decay => {
+                let t = (self.env_pos as f32 / self.decay.max(1) as f32).min(1.0);
+                1.0 + (self.sustain - 1.0) * t
+            }
+            Stage::Sustain => self.sustain,
+            Stage::Release => {
+                let t = (self.env_pos as f32 / self.release_total.max(1) as f32).min(1.0);
+                self.release_from * (1.0 - t)
+            }
+        };
+        self.env_level = level;
+        self.env_pos += 1;
+        match self.stage {
+            Stage::Attack if self.env_pos >= self.attack => {
+                self.stage = if self.decay > 0 {
+                    Stage::Decay
+                } else {
+                    Stage::Sustain
+                };
+                self.env_pos = 0;
+            }
+            Stage::Decay if self.env_pos >= self.decay => {
+                self.stage = Stage::Sustain;
+                self.env_pos = 0;
+            }
+            Stage::Release if self.env_pos >= self.release_total => {
+                self.active = false;
+            }
+            _ => {}
+        }
+        level
+    }
+}
+
+/// Everything [`Engine::trigger`] needs to start a voice. Built on the
+/// scheduling path — `Event` fields copy straight across — so `trigger`
+/// itself stays a handful of scalar stores.
+#[derive(Debug, Clone)]
+struct VoiceSpec {
+    delay: u32,
+    gain_l: f32,
+    gain_r: f32,
+    rate: f32,
+    start: u32,
+    end: u32,
+    attack: u32,
+    decay: u32,
+    sustain: f32,
+    release: u32,
+    choke: u8,
+    group_scope: u32,
+    off: Option<u32>,
+}
+
+impl VoiceSpec {
+    /// A pad event `delay` frames into the current block.
+    fn event(event: &Event, delay: u32) -> Self {
+        Self {
+            delay,
+            gain_l: event.gain * event.pan_l,
+            gain_r: event.gain * event.pan_r,
+            rate: event.rate,
+            start: event.start,
+            end: event.end,
+            attack: event.attack,
+            decay: event.decay,
+            sustain: event.sustain,
+            release: event.release,
+            choke: event.choke,
+            group_scope: event.group_scope,
+            // `off` counts down from the block start like `delay`, so it
+            // adds the event's in-block offset: it reaches 0 exactly on
+            // `off_frame`'s output frame.
+            off: event.off_frame.map(|o| {
+                o.saturating_sub(event.frame)
+                    .saturating_add(u64::from(delay))
+                    .min(u64::from(u32::MAX)) as u32
+            }),
+        }
+    }
+
+    /// A plain one-shot (metronome click): full buffer, flat envelope,
+    /// center pan, no choke, ignores note-off.
+    fn oneshot(gain: f32, delay: u32, buf_len: u32) -> Self {
+        Self {
+            delay,
+            gain_l: gain,
+            gain_r: gain,
+            rate: 1.0,
+            start: 0,
+            end: buf_len,
+            attack: 0,
+            decay: 0,
+            sustain: 1.0,
+            release: 0,
+            choke: 0,
+            group_scope: 0,
+            off: None,
+        }
+    }
 }
 
 /// Plays one `EngineProject` into interleaved stereo f32, block by block.
@@ -73,6 +247,10 @@ pub struct Engine {
     voices: [Voice; MAX_VOICES],
     /// Next trigger stamp.
     seq: u64,
+    /// Choke fade length in frames (5 ms at the output rate, ≥ 1) —
+    /// long enough to kill a voice without a click, short enough to
+    /// feel like a cut.
+    choke_frames: u32,
 }
 
 impl Engine {
@@ -87,6 +265,7 @@ impl Engine {
             cursor: 0,
             voices: std::array::from_fn(|_| Voice::default()),
             seq: 0,
+            choke_frames: ((u64::from(sample_rate) * 5) / 1000).max(1) as u32,
         }
     }
 
@@ -226,22 +405,56 @@ impl Engine {
                 if !voice.active {
                     continue;
                 }
+                // Gated note-off: `off` counts down on the same base as
+                // `delay`, so it fires exactly on `off_frame`. One-shots
+                // have `off: None` — they ignore note-off entirely.
+                if voice.off == Some(0) {
+                    voice.off = None;
+                    if voice.stage != Stage::Release {
+                        let release = voice.release;
+                        voice.begin_release(release);
+                    }
+                } else if let Some(off) = &mut voice.off {
+                    *off -= 1;
+                }
                 if voice.delay > 0 {
                     voice.delay -= 1;
                     continue;
                 }
+                let i = voice.pos as usize;
+                if i >= voice.end as usize {
+                    voice.active = false;
+                    continue;
+                }
+                let env = voice.envelope();
                 let Some(buffer) = voice.buffer.as_ref() else {
                     voice.active = false;
                     continue;
                 };
-                if voice.pos as usize >= buffer.len() {
-                    voice.active = false;
-                    continue;
-                }
-                let s = buffer[voice.pos as usize] * voice.gain;
-                stereo[0] += s;
-                stereo[1] += s;
-                voice.pos += 1;
+                let frac = voice.pos - i as f32;
+                // Linear interpolation; at rate 1 pos is integral so the
+                // fast path reads the buffer verbatim.
+                let s = if frac == 0.0 {
+                    buffer[i]
+                } else {
+                    let next = if i + 1 < voice.end as usize {
+                        buffer[i + 1]
+                    } else {
+                        0.0
+                    };
+                    buffer[i] + (next - buffer[i]) * frac
+                };
+                // `tail` fades the last frames before a trimmed end so
+                // the stop never clicks; 0 (natural end) → gain 1.
+                let tail = if voice.tail > 0 {
+                    ((voice.end as f32 - voice.pos) / voice.tail as f32).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let s = s * env * tail;
+                stereo[0] += s * voice.gain_l;
+                stereo[1] += s * voice.gain_r;
+                voice.pos += voice.rate;
             }
         }
 
@@ -269,11 +482,9 @@ impl Engine {
                 // hand-built project could hold a bad index — skip,
                 // never panic.
                 if let Some(buffer) = project.samples.get(event.sample as usize) {
-                    self.trigger(
-                        Arc::clone(buffer),
-                        event.gain,
-                        (written + (event.frame - seg_start)) as u32,
-                    );
+                    let spec =
+                        VoiceSpec::event(event, (written + (event.frame - seg_start)) as u32);
+                    self.trigger(Arc::clone(buffer), spec);
                 }
             }
             self.cursor += 1;
@@ -315,20 +526,33 @@ impl Engine {
                 project.metronome_click
             };
             if let Some(buffer) = project.samples.get(sample as usize) {
-                self.trigger(
-                    Arc::clone(buffer),
+                let spec = VoiceSpec::oneshot(
                     1.0,
                     (written + (frame - seg_start)) as u32,
+                    buffer.len() as u32,
                 );
+                self.trigger(Arc::clone(buffer), spec);
             }
             beat += 1;
         }
     }
 
-    /// Fire a one-shot `delay` frames into the current block. Uses a free
-    /// slot, else steals the oldest voice. `buffer` is cloned from the
+    /// Start a voice `spec.delay` frames into the current block. Choke
+    /// comes first — every active voice sharing the spec's `group_scope`
+    /// and choke group enters a fast fade, then the new voice takes a
+    /// free slot (or steals the oldest). `buffer` is cloned from the
     /// project's table — a refcount bump, not an allocation.
-    fn trigger(&mut self, buffer: Arc<[f32]>, gain: f32, delay: u32) {
+    fn trigger(&mut self, buffer: Arc<[f32]>, spec: VoiceSpec) {
+        if spec.choke > 0 {
+            for voice in &mut self.voices {
+                if voice.active
+                    && voice.choke == spec.choke
+                    && voice.group_scope == spec.group_scope
+                {
+                    voice.begin_release(self.choke_frames);
+                }
+            }
+        }
         let index = self.voices.iter().position(|v| !v.active).or_else(|| {
             self.voices
                 .iter()
@@ -339,12 +563,61 @@ impl Engine {
         let Some(index) = index else {
             return;
         };
+        let buf_len = buffer.len() as u32;
+        if buf_len == 0 {
+            return;
+        }
+        // Compile clamps `start`/`end` into the buffer already; clamp
+        // again here — a hand-built EngineProject could carry anything.
+        let start = spec.start.min(buf_len - 1);
+        let end = spec.end.clamp(start + 1, buf_len);
+        // Release of 0 gets a fixed minimum fade so it never clicks.
+        let release = if spec.release == 0 {
+            MIN_FADE
+        } else {
+            spec.release
+        };
+        // A trimmed end (`end < buf_len`) may cut mid-sound: fade the
+        // last `tail` frames before it. A natural end needs no fade.
+        let tail = if end < buf_len {
+            release.min(end - start)
+        } else {
+            0
+        };
+        let (stage, env_level) = if spec.attack > 0 {
+            (Stage::Attack, 0.0)
+        } else if spec.decay > 0 {
+            (Stage::Decay, 1.0)
+        } else {
+            (Stage::Sustain, spec.sustain)
+        };
+        let rate = if spec.rate.is_finite() && spec.rate > 0.0 {
+            spec.rate
+        } else {
+            1.0
+        };
         self.voices[index] = Voice {
             active: true,
-            delay,
+            delay: spec.delay,
             buffer: Some(buffer),
-            pos: 0,
-            gain,
+            pos: start as f32,
+            rate,
+            end,
+            tail,
+            gain_l: spec.gain_l,
+            gain_r: spec.gain_r,
+            stage,
+            env_pos: 0,
+            env_level,
+            attack: spec.attack,
+            decay: spec.decay,
+            sustain: spec.sustain,
+            release,
+            release_from: 0.0,
+            release_total: 1,
+            choke: spec.choke,
+            group_scope: spec.group_scope,
+            off: spec.off,
             seq: self.seq,
         };
         self.seq += 1;

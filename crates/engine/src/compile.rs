@@ -5,11 +5,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rdaw_core::{Clip, Instrument, Project, SamplerMode, TrackKind, PPQ};
+use rdaw_core::{Clip, Instrument, PadMode, Project, SamplerMode, TrackKind, PPQ};
 
 use crate::{click, kit};
 
 /// One scheduled note-on: start `samples[sample]` at absolute `frame`.
+///
+/// Everything a voice needs is precomputed here — the audio thread only
+/// ever reads these fields, so pan law, pitch ratio, trim points and
+/// envelope lengths cost nothing inside `Engine::process`.
 #[derive(Debug, Clone)]
 pub struct Event {
     /// Absolute position in ticks (PPQ 960) the event was scheduled at —
@@ -24,7 +28,46 @@ pub struct Event {
     /// Index into [`EngineProject::samples`].
     pub sample: u32,
     /// Linear voice gain: pad `gain_db` (dB → lin) × note velocity.
+    /// Multiply by [`Self::pan_l`]/[`Self::pan_r`] for the stereo gains.
     pub gain: f32,
+    /// Equal-power stereo multipliers, both 1.0 at pan 0 so a centered
+    /// pad keeps its full amplitude on both channels. `pan` −1..1 maps
+    /// to `theta` 0..π/2; `pan_l = √2·cos(theta)`, `pan_r = √2·sin(theta)`
+    /// — constant power, unity at center.
+    pub pan_l: f32,
+    /// See [`Self::pan_l`].
+    pub pan_r: f32,
+    /// Playback rate = 2^(pitch/12); 1.0 at pitch 0. A fractional read
+    /// position advances by `rate` per output frame (linear interp).
+    pub rate: f32,
+    /// First frame of `samples[sample]` to play: `floor(pad.start × len)`.
+    pub start: u32,
+    /// Frame of `samples[sample]` where playback stops (exclusive):
+    /// `floor(pad.end × len)`, clamped to `(start, len]`.
+    pub end: u32,
+    /// Amp attack length in output frames (`pad.attack_ms` × sr/1000).
+    /// Linear 0→1; 0 = no attack stage.
+    pub attack: u32,
+    /// Amp decay length in output frames: linear 1→[`Self::sustain`];
+    /// 0 = no decay stage.
+    pub decay: u32,
+    /// Sustain level 0..=1 held until note-off (gated) or the end index.
+    pub sustain: f32,
+    /// Amp release length in output frames (`pad.release_ms` × sr/1000):
+    /// linear fade from the level at release time to 0. 0 = the engine
+    /// uses a fixed 64-frame fade instead, so a 0 release never clicks.
+    pub release: u32,
+    /// Choke group 0–16 from the pad (0 = none). Triggering a pad chokes
+    /// every active voice with the same `group_scope` and `choke`.
+    pub choke: u8,
+    /// Choke scope: an id unique to the track's instrument, so choke
+    /// groups are per kit — pads on another track never cut these.
+    pub group_scope: u32,
+    /// Gated pads only: absolute output frame of the note-off —
+    /// `round(warp(start + len) × samples_per_tick)` through the same
+    /// swing warp the note-on uses, capped at the loop end when the
+    /// playhead wraps before note-off. `None` for one-shots.
+    pub off_frame: Option<u64>,
 }
 
 /// A loop region converted to output frames: `start` inclusive, `end`
@@ -84,6 +127,75 @@ impl EngineProject {
 /// dB → linear amplitude.
 fn db_to_lin(db: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
+}
+
+/// Clamp a possibly non-finite pad field into `lo..=hi`; `fallback` when
+/// the value is NaN/∞ (a hand-built `Project` may carry anything —
+/// materialize already clamps, but compile never trusts it).
+fn clamp_finite(v: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        fallback
+    }
+}
+
+/// Pad time in ms → output frames, rounded; non-finite → 0.
+fn ms_to_frames(ms: f64, max_ms: f64, sample_rate: u32) -> u32 {
+    let ms = clamp_finite(ms, 0.0, max_ms, 0.0);
+    (ms * f64::from(sample_rate) / 1000.0)
+        .round()
+        .min(f64::from(u32::MAX)) as u32
+}
+
+/// Everything one kit pad contributes to an [`Event`], resolved once at
+/// compile time. `group_scope` is the loop's track index — unique per
+/// track, so choke groups can never cross kits.
+struct PadParams {
+    sample: u32,
+    gain: f32,
+    pan_l: f32,
+    pan_r: f32,
+    rate: f32,
+    start: u32,
+    end: u32,
+    attack: u32,
+    decay: u32,
+    sustain: f32,
+    release: u32,
+    choke: u8,
+    gated: bool,
+}
+
+/// Resolve a pad's playback fields into [`PadParams`]. Every
+/// untrusted/hand-built value is clamped; `buf_len` is the decoded
+/// buffer's frame count (≥ 1 — decoding rejects empty).
+fn pad_params(pad: &rdaw_core::Pad, sample: u32, buf_len: usize, sample_rate: u32) -> PadParams {
+    let len = buf_len as u64;
+    // Trim indices: floor, then clamp so `start < end <= len` always holds.
+    let start = (clamp_finite(pad.start, 0.0, 1.0, 0.0) * len as f64) as u64;
+    let start = start.min(len.saturating_sub(1));
+    let end = ((clamp_finite(pad.end, 0.0, 1.0, 1.0) * len as f64) as u64).clamp(start + 1, len);
+    // Equal-power pan with unity center: pan −1..1 → theta 0..π/2;
+    // √2·cos/sin keeps a centered pad at full amplitude on both channels.
+    let pan = clamp_finite(pad.pan, -1.0, 1.0, 0.0);
+    let theta = (pan + 1.0) * std::f64::consts::FRAC_PI_4;
+    let semis = clamp_finite(pad.pitch, -24.0, 24.0, 0.0);
+    PadParams {
+        sample,
+        gain: db_to_lin(pad.gain_db),
+        pan_l: (theta.cos() * std::f64::consts::SQRT_2) as f32,
+        pan_r: (theta.sin() * std::f64::consts::SQRT_2) as f32,
+        rate: 2f64.powf(semis / 12.0) as f32,
+        start: start as u32,
+        end: end as u32,
+        attack: ms_to_frames(pad.attack_ms, rdaw_core::PAD_ATTACK_MAX_MS, sample_rate),
+        decay: ms_to_frames(pad.decay_ms, rdaw_core::PAD_DECAY_MAX_MS, sample_rate),
+        sustain: clamp_finite(pad.sustain, 0.0, 1.0, 1.0) as f32,
+        release: ms_to_frames(pad.release_ms, rdaw_core::PAD_RELEASE_MAX_MS, sample_rate),
+        choke: pad.choke,
+        gated: pad.mode == PadMode::Gated,
+    }
 }
 
 /// Warp a pattern-relative start `t` (ticks) by a pattern's swing:
@@ -150,7 +262,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
     // kit sample name → index in ep.samples, so all pads share one buffer.
     let mut kit_indices: HashMap<&str, u32> = HashMap::new();
 
-    for track in &project.tracks {
+    for (track_index, track) in project.tracks.iter().enumerate() {
         if track.mute || (any_solo && !track.solo) {
             continue;
         }
@@ -160,10 +272,10 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         let Instrument::Sampler { mode } = instrument;
         let SamplerMode::Kit { pads } = mode;
 
-        // MIDI key → (sample index, linear pad gain). Pads referencing
+        // MIDI key → resolved pad playback params. Pads referencing
         // unknown kit names or non-kit refs are skipped; first pad wins
         // when two pads share a key.
-        let mut pads_by_key: HashMap<u8, (u32, f32)> = HashMap::new();
+        let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
         for pad in pads {
             let Some(name) = pad.sample.strip_prefix("kit:") else {
                 continue;
@@ -172,12 +284,12 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                 continue;
             };
             let index = *kit_indices.entry(name).or_insert_with(|| {
-                ep.samples.push(buf);
+                ep.samples.push(buf.clone());
                 (ep.samples.len() - 1) as u32
             });
             pads_by_key
                 .entry(pad.key)
-                .or_insert((index, db_to_lin(pad.gain_db)));
+                .or_insert_with(|| pad_params(pad, index, buf.len(), sample_rate));
         }
         if pads_by_key.is_empty() {
             continue;
@@ -235,14 +347,42 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
                     if tick_f >= clip_end as f64 {
                         continue;
                     }
-                    let Some(&(sample, pad_gain)) = pads_by_key.get(&note.key) else {
+                    let Some(pad) = pads_by_key.get(&note.key) else {
                         continue;
+                    };
+                    let frame = (tick_f * ep.samples_per_tick).round() as u64;
+                    // Gated pads get a note-off frame: `start + len` through
+                    // the same swing warp, converted with the same rounding.
+                    // When a loop wraps before note-off, cap at the wrap
+                    // frame — a note must not gate past the loop end.
+                    let off_frame = if pad.gated {
+                        let off_tick =
+                            base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
+                        let off = (off_tick * ep.samples_per_tick).round().max(frame as f64) as u64;
+                        Some(match ep.loop_region {
+                            Some(l) if frame < l.end => off.min(l.end),
+                            _ => off,
+                        })
+                    } else {
+                        None
                     };
                     ep.events.push(Event {
                         tick: tick_f.round() as u64,
-                        frame: (tick_f * ep.samples_per_tick).round() as u64,
-                        sample,
-                        gain: pad_gain * note.vel as f32,
+                        frame,
+                        sample: pad.sample,
+                        gain: pad.gain * note.vel as f32,
+                        pan_l: pad.pan_l,
+                        pan_r: pad.pan_r,
+                        rate: pad.rate,
+                        start: pad.start,
+                        end: pad.end,
+                        attack: pad.attack,
+                        decay: pad.decay,
+                        sustain: pad.sustain,
+                        release: pad.release,
+                        choke: pad.choke,
+                        group_scope: track_index as u32,
+                        off_frame,
                     });
                 }
             }

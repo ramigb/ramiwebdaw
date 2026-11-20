@@ -14,7 +14,10 @@
 use std::sync::Arc;
 
 use assert_no_alloc::{assert_no_alloc, reset_violation_count, violation_count, AllocDisabler};
-use rdaw_core::{Command, Core, NewNote, Origin, Project, STEP_TICKS};
+use rdaw_core::{
+    Command, Core, Instrument, NewNote, Origin, PadMode, Project, SamplerMode, TrackKind,
+    STEP_TICKS,
+};
 use rdaw_engine::{channel, compile, Engine};
 
 #[global_allocator]
@@ -24,6 +27,23 @@ const SR: u32 = 48_000;
 
 fn user() -> Origin {
     Origin::User("test-user".to_string())
+}
+
+/// Id of the pad mapped to `key` on `track`'s kit.
+fn kit_pad_id(project: &Project, track: &str, key: u64) -> String {
+    let track = project
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .expect("track");
+    let TrackKind::Instrument { instrument } = &track.kind;
+    let Instrument::Sampler { mode } = instrument;
+    let SamplerMode::Kit { pads } = mode;
+    pads.iter()
+        .find(|p| u64::from(p.key) == key)
+        .expect("pad")
+        .id
+        .clone()
 }
 
 /// A project built to stress every `process` path that could want to
@@ -65,7 +85,7 @@ fn busy_project() -> Project {
 
     core.dispatch(
         Command::AddNotes {
-            pattern,
+            pattern: pattern.clone(),
             notes: (0..80)
                 .map(|i| NewNote {
                     key: 36,
@@ -79,6 +99,78 @@ fn busy_project() -> Project {
         user(),
     )
     .expect("add_notes");
+
+    // C-60: the guarded render must also walk the new pad paths — a
+    // pitched pad (fractional reads), a gated pad (note-off countdown +
+    // release stage) and alternating open/closed hats re-firing the
+    // choke-group fade every lap.
+    let kick_pad = kit_pad_id(&core.project(), &track, 36);
+    let crash_pad = kit_pad_id(&core.project(), &track, 49);
+    core.dispatch(
+        Command::UpdatePad {
+            track: track.clone(),
+            pad: kick_pad,
+            key: None,
+            sample: None,
+            gain_db: None,
+            pan: None,
+            pitch: Some(12.0),
+            start: None,
+            end: None,
+            attack_ms: None,
+            decay_ms: None,
+            sustain: None,
+            release_ms: None,
+            choke: None,
+            mode: None,
+        },
+        user(),
+    )
+    .expect("update_pad pitch");
+    core.dispatch(
+        Command::UpdatePad {
+            track: track.clone(),
+            pad: crash_pad,
+            key: None,
+            sample: None,
+            gain_db: None,
+            pan: None,
+            pitch: None,
+            start: None,
+            end: None,
+            attack_ms: None,
+            decay_ms: None,
+            sustain: None,
+            release_ms: Some(0.0),
+            choke: None,
+            mode: Some(PadMode::Gated),
+        },
+        user(),
+    )
+    .expect("update_pad gated");
+    core.dispatch(
+        Command::AddNotes {
+            pattern,
+            notes: [
+                (46u64, 0u64, 240u64),
+                (42, 60, 240),
+                (46, 120, 240),
+                (42, 180, 240),
+                (49, 0, 60),
+            ]
+            .into_iter()
+            .map(|(key, start, len)| NewNote {
+                key,
+                start,
+                len,
+                vel: None,
+                detune: None,
+            })
+            .collect(),
+        },
+        user(),
+    )
+    .expect("add_notes pads");
 
     core.dispatch(
         Command::AddPatternClip {

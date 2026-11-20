@@ -210,3 +210,7 @@
 {"ts":"2026-11-20T02:39:37.587Z","op":"set","id":"C-59","by":"orchestrator","cycle":8,"column":"review"}
 {"ts":"2026-11-20T02:42:23.540Z","op":"set","id":"C-59","by":"orchestrator","cycle":8,"column":"done"}
 {"ts":"2026-11-20T02:42:23.541Z","op":"comment","id":"C-59","text":"add_pad/update_pad/remove_pad + full pad model (pan/pitch/start-end/ADSR/choke/mode), hats choke 1, 8 tests; check.sh green","by":"orchestrator","cycle":8}
+{"ts":"2026-11-20T02:43:03.264Z","op":"set","id":"C-60","by":"orchestrator","cycle":8,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T02:53:02.928Z","op":"set","id":"C-60","by":"orchestrator","cycle":8,"column":"review"}
+{"ts":"2026-11-20T02:55:47.151Z","op":"set","id":"C-60","by":"orchestrator","cycle":8,"column":"done"}
+{"ts":"2026-11-20T02:55:47.152Z","op":"comment","id":"C-60","text":"engine plays pan/pitch/start-end/ADSR/gated; per-track choke with 5ms fade; 8 offline tests incl. choke vs control","by":"orchestrator","cycle":8}
