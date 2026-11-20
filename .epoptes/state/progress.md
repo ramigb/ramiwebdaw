@@ -47,3 +47,5 @@ One row per round, newest at the bottom.
 | c15 | 0h46m | C-104 | ok | audio files + tracks, import_audio WAV, media dir |
 | c15 | 1h03m | C-118 | ok | AudioClip + add_audio_clip, gestures on audio clips |
 | c16 | 0h22m | C-105, C-115 | ok | engine plays audio clips; sections lane + audio clips in Playlist |
+| c16 | 0h39m | C-117 | ok | MP3 import via symphonia, audio_peaks, save keeps all blobs |
+| c16 | 0h50m | C-119, C-109 | ok | waveforms in Playlist; check_M5 filled (fails only on C-108) |
