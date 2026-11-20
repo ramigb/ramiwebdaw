@@ -12,6 +12,10 @@ export default mergeConfig(
       environment: "jsdom",
       exclude: [...configDefaults.exclude, "e2e/**"],
     },
+    server: {
+      // Tests import the pure checker modules from ../evals.
+      fs: { allow: [".."] },
+    },
     resolve: {
       conditions: ["development", "browser"],
     },

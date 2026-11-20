@@ -71,3 +71,11 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c9: Rec arm + octave are UI-local state; recorded notes go through add_notes · arming is not project state (like panel focus); parity holds because every written note is a Command
 2026-11-20 · c9: default project seeded as normal commits before the UndoManager binds (not an excluded origin); add_track keeps 12 pads, the default Drums uses DEFAULT_PADS (8) · undo can't remove the defaults; reuses add_track/create_pattern/add_pattern_clip internals
 2026-11-20 · c9: M2 closed with 3 med + 3 low critic fixes as cards (C-64..C-69) · no high fixes; per-step pitch (C-64) is a real gap but not a done-when item
+2026-11-20 · c10 · M3 split into C-70..C-81 (12 cards); show/select + list_instruments/list_param_descriptors merged into C-72 · keep cards ≤45 min, last = M3-check
+2026-11-20 · c10 · Default project key = C minor · set_key needs a default; minor fits the beat-first default project
+2026-11-20 · c10 · Same-value set_key/set_tempo/rename_project are no-ops (changed:false, no commit) · a zero-diff commit left an empty undo item (undo returned false); found by properties undo_round_trip
+2026-11-20 · c10 · Agent origin = optional top-level "origin":"user"|"agent" on WS frames and Tauri dispatch request objects (default per transport) · the in-UI agent shares the user's transport; free strings rejected
+2026-11-20 · c10 · begin_tx/end_tx/undo/redo/new_project/open_project/add_chat_message hidden from the model's tool set (still in tools.json, parity holds) · the loop owns the one-tx-per-turn rule; a model calling them could break it
+2026-11-20 · c10 · API keys = host KeyStore (Tauri keychain cmds get/set/delete_api_key; memory-only in browser dev), not Commands · §9 "keys unreachable by tools"; provider/model choice = host pref in localStorage "rdaw.agent.model", not project state
+2026-11-20 · c10 · Chat = add_chat_message command with an undo-excluded origin prefix, skipped by list_history · "chat stored in the doc" but Ctrl+Z must not remove chat
+2026-11-20 · c10 · Scripted (no-LLM) provider uses MockLanguageModelV4 from ai/test inside the shipped UI · lets the Playwright story + evals runner exercise the real loop with no network; only shown in dev

@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "gen:types": "node scripts/gen-types.mjs src/gen",
     "test": "vitest run --reporter=verbose",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "eval": "node ../evals/run.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.106",

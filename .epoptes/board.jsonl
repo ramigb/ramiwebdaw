@@ -275,3 +275,8 @@
 {"ts":"2026-11-20T04:13:12.296Z","op":"set","id":"C-71","by":"orchestrator","cycle":10,"column":"review"}
 {"ts":"2026-11-20T04:13:12.612Z","op":"set","id":"C-71","by":"orchestrator","cycle":10,"column":"done"}
 {"ts":"2026-11-20T04:13:12.612Z","op":"comment","id":"C-71","text":"set_key (default C minor) + scale_notes/chord_notes/undo_history in core/theory.rs; same-value sets are no-ops; check.sh green","by":"orchestrator","cycle":10}
+{"ts":"2026-11-20T04:14:41.324Z","op":"set","id":"C-73","by":"orchestrator","cycle":10,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T04:14:41.616Z","op":"set","id":"C-79","by":"orchestrator","cycle":10,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T04:22:07.870Z","op":"set","id":"C-79","by":"orchestrator","cycle":10,"column":"review"}
+{"ts":"2026-11-20T04:22:08.159Z","op":"set","id":"C-79","by":"orchestrator","cycle":10,"column":"done"}
+{"ts":"2026-11-20T04:22:08.160Z","op":"comment","id":"C-79","text":"evals/run.mjs (vite ssrLoadModule, spawns headless, refuses real LLM without RDAW_EVAL_OK), hero3-part1 eval + checker, scripted hero3 plan passes vs real headless","by":"orchestrator","cycle":10}

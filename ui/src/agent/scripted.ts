@@ -12,6 +12,7 @@
  */
 import type { LanguageModel } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
+import { hero3Plan } from "./plans/hero3";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart =
@@ -215,6 +216,7 @@ export function scriptedModel(
  * hero plans here (e.g. `SCRIPTED_PLANS["hero3-1"] = [...]`).
  */
 export const SCRIPTED_PLANS: Record<string, ScriptedPlan> = {
+  hero3: hero3Plan,
   demo: [
     { toolCalls: [{ name: "set_tempo", args: { bpm: 100 } }] },
     { text: "Tempo set to 100." },
