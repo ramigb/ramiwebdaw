@@ -225,6 +225,13 @@ pub struct Pattern {
     pub length_ticks: u64,
     /// Swing amount 0..=1 (0 = straight; applied at schedule time).
     pub swing: f64,
+    /// Per-row step counts for the step sequencer: MIDI key (0–127) →
+    /// steps (1..= the pattern's step count `length_ticks /
+    /// [`STEP_TICKS`]). Rows without an entry use the pattern's step
+    /// count; `toggle_step` on a row of length `L` writes/removes at
+    /// every position ≡ `step` (mod `L`) across the pattern.
+    #[serde(default)]
+    pub row_lengths: BTreeMap<u8, u32>,
     /// The notes, unordered at the doc level.
     pub notes: Vec<Note>,
     /// How the pattern was created.

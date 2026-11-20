@@ -541,6 +541,172 @@
         "type": "object"
       },
       {
+        "description": "Set a pattern's swing amount.\n\n`pattern`: id of an existing pattern (a key of\n`get_context` → `project.patterns`; an unknown id errors and lists\nthe valid ones). `amount`: swing 0–1 inclusive — 0 is straight,\n1 is maximum swing. Swing delays every 2nd 16th step at playback;\nit is not baked into the notes. Returns `{\"swing\":<amount>}`.\nUndoable.\n\nExample: `{\"cmd\":\"set_swing\",\"args\":{\"pattern\":\"p3f9k1\",\"amount\":0.5}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "amount": {
+                "description": "Swing amount: a finite number, 0–1 inclusive.",
+                "format": "double",
+                "type": "number"
+              },
+              "pattern": {
+                "description": "Id of an existing pattern.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "pattern",
+              "amount"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_swing",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set a pattern's loop length.\n\n`pattern`: id of an existing pattern (an unknown id errors and\nlists the valid ones). `length_ticks`: new length in ticks — must\nbe a multiple of 240 within 240–245760 (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240). Non-destructive: notes starting at or\npast the new length stay in the document, silent, and play again\nwhen the pattern grows back. Row lengths above the new step count\nread as the step count until then. Returns\n`{\"length_ticks\":<ticks>}`. Undoable.\n\nExample: `{\"cmd\":\"set_pattern_length\",\"args\":{\"pattern\":\"p3f9k1\",\"length_ticks\":7680}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "length_ticks": {
+                "description": "New pattern length in ticks: a multiple of 240 within\n240–245760 (one bar is 3840).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pattern": {
+                "description": "Id of an existing pattern.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "pattern",
+              "length_ticks"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_pattern_length",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set the step count of one step-sequencer row (polymeter), or reset\nit to the pattern length.\n\n`pattern`: id of an existing pattern (an unknown id errors and\nlists the valid ones). `key`: the row's MIDI note, 0–127.\n`steps`: the row's step count, 1 to the pattern's step count\n(`length_ticks` / 240), or `null` (or omitted) to reset the row to\nthe pattern length. Only affects what later `toggle_step` calls\nwrite: a row of length L toggles every position ≡ step (mod L)\nacross the pattern. Existing notes are never rewritten — notes\nare the single source of truth. Returns\n`{\"key\":<key>,\"row_length\":<effective steps>}`. Undoable.\n\nExample: `{\"cmd\":\"set_row_length\",\"args\":{\"pattern\":\"p3f9k1\",\"key\":36,\"steps\":12}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "key": {
+                "description": "The row's MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pattern": {
+                "description": "Id of an existing pattern.",
+                "type": "string"
+              },
+              "steps": {
+                "default": null,
+                "description": "Row step count, 1 to the pattern's step count; `null` resets\nthe row to the pattern length.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "pattern",
+              "key"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_row_length",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Toggle one step-sequencer cell on a pattern row.\n\n`pattern`: id of an existing pattern (an unknown id errors and\nlists the valid ones). `key`: the row's MIDI note, 0–127. `step`:\ncell index, 0 to the row length − 1 (row length is set by\n`set_row_length` and defaults to the pattern's step count).\nPolymeter: the cell covers every position p in the pattern with\np ≡ `step` (mod row length), so toggling writes or removes a note\nat each of those positions. If a note for `key` already starts at\n`step`×240 ticks, every `key` note starting at one of those\npositions is removed; otherwise a note (`len` 240) is added at\neach position that lacks one — `vel` 0–1 default 0.8, `detune`\nsemitones default 0. Returns `{\"on\":<bool>,\"note_ids\":[...]}`:\n`on` is the cell's new state, `note_ids` the added or removed note\nids. Undoable — the whole toggle is one undo step.\n\nExample: `{\"cmd\":\"toggle_step\",\"args\":{\"pattern\":\"p3f9k1\",\"key\":36,\"step\":0}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones for notes this toggle adds; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "The row's MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pattern": {
+                "description": "Id of an existing pattern.",
+                "type": "string"
+              },
+              "step": {
+                "description": "Cell index, 0 to the row length − 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1 for notes this toggle adds; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "pattern",
+              "key",
+              "step"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "toggle_step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Place a pattern clip on a track's timeline.\n\n`track`: id of an existing track. Pass exactly one of `slot` or\n`pattern`: `slot` is the id of a slot belonging to that track;\n`pattern` is a pattern id — the slot holding it is used instead.\nWhen the resolved slot belongs to a different track the call\nerrors and lists this track's slots. `start`: clip start on the\ntrack timeline in ticks (≥ 0). `len`: clip length in ticks (> 0);\ndefaults to the pattern's `length_ticks`. Linked clips share the\nslot, so they always play its active alternative. Returns\n`{\"clip_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_pattern_clip\",\"args\":{\"track\":\"t3f9k1\",\"pattern\":\"p8c2d0\",\"start\":0}}`",
         "properties": {
           "args": {

@@ -240,6 +240,100 @@ pub enum Command {
         updates: Vec<NoteUpdate>,
     },
 
+    /// Set a pattern's swing amount.
+    ///
+    /// `pattern`: id of an existing pattern (a key of
+    /// `get_context` → `project.patterns`; an unknown id errors and lists
+    /// the valid ones). `amount`: swing 0–1 inclusive — 0 is straight,
+    /// 1 is maximum swing. Swing delays every 2nd 16th step at playback;
+    /// it is not baked into the notes. Returns `{"swing":<amount>}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"set_swing","args":{"pattern":"p3f9k1","amount":0.5}}`
+    SetSwing {
+        /// Id of an existing pattern.
+        pattern: String,
+        /// Swing amount: a finite number, 0–1 inclusive.
+        amount: f64,
+    },
+
+    /// Set a pattern's loop length.
+    ///
+    /// `pattern`: id of an existing pattern (an unknown id errors and
+    /// lists the valid ones). `length_ticks`: new length in ticks — must
+    /// be a multiple of 240 within 240–245760 (PPQ 960, 4/4: 1 bar =
+    /// 3840, one 16th step = 240). Non-destructive: notes starting at or
+    /// past the new length stay in the document, silent, and play again
+    /// when the pattern grows back. Row lengths above the new step count
+    /// read as the step count until then. Returns
+    /// `{"length_ticks":<ticks>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_pattern_length","args":{"pattern":"p3f9k1","length_ticks":7680}}`
+    SetPatternLength {
+        /// Id of an existing pattern.
+        pattern: String,
+        /// New pattern length in ticks: a multiple of 240 within
+        /// 240–245760 (one bar is 3840).
+        length_ticks: u64,
+    },
+
+    /// Set the step count of one step-sequencer row (polymeter), or reset
+    /// it to the pattern length.
+    ///
+    /// `pattern`: id of an existing pattern (an unknown id errors and
+    /// lists the valid ones). `key`: the row's MIDI note, 0–127.
+    /// `steps`: the row's step count, 1 to the pattern's step count
+    /// (`length_ticks` / 240), or `null` (or omitted) to reset the row to
+    /// the pattern length. Only affects what later `toggle_step` calls
+    /// write: a row of length L toggles every position ≡ step (mod L)
+    /// across the pattern. Existing notes are never rewritten — notes
+    /// are the single source of truth. Returns
+    /// `{"key":<key>,"row_length":<effective steps>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_row_length","args":{"pattern":"p3f9k1","key":36,"steps":12}}`
+    SetRowLength {
+        /// Id of an existing pattern.
+        pattern: String,
+        /// The row's MIDI note number, 0–127.
+        key: u64,
+        /// Row step count, 1 to the pattern's step count; `null` resets
+        /// the row to the pattern length.
+        #[serde(default)]
+        steps: Option<u64>,
+    },
+
+    /// Toggle one step-sequencer cell on a pattern row.
+    ///
+    /// `pattern`: id of an existing pattern (an unknown id errors and
+    /// lists the valid ones). `key`: the row's MIDI note, 0–127. `step`:
+    /// cell index, 0 to the row length − 1 (row length is set by
+    /// `set_row_length` and defaults to the pattern's step count).
+    /// Polymeter: the cell covers every position p in the pattern with
+    /// p ≡ `step` (mod row length), so toggling writes or removes a note
+    /// at each of those positions. If a note for `key` already starts at
+    /// `step`×240 ticks, every `key` note starting at one of those
+    /// positions is removed; otherwise a note (`len` 240) is added at
+    /// each position that lacks one — `vel` 0–1 default 0.8, `detune`
+    /// semitones default 0. Returns `{"on":<bool>,"note_ids":[...]}`:
+    /// `on` is the cell's new state, `note_ids` the added or removed note
+    /// ids. Undoable — the whole toggle is one undo step.
+    ///
+    /// Example: `{"cmd":"toggle_step","args":{"pattern":"p3f9k1","key":36,"step":0}}`
+    ToggleStep {
+        /// Id of an existing pattern.
+        pattern: String,
+        /// The row's MIDI note number, 0–127.
+        key: u64,
+        /// Cell index, 0 to the row length − 1.
+        step: u64,
+        /// Velocity 0–1 for notes this toggle adds; default 0.8.
+        #[serde(default)]
+        vel: Option<f64>,
+        /// Pitch offset in semitones for notes this toggle adds; default 0.
+        #[serde(default)]
+        detune: Option<f32>,
+    },
+
     /// Place a pattern clip on a track's timeline.
     ///
     /// `track`: id of an existing track. Pass exactly one of `slot` or
@@ -366,6 +460,10 @@ impl Command {
             Command::AddNotes { .. } => "add_notes",
             Command::RemoveNotes { .. } => "remove_notes",
             Command::UpdateNotes { .. } => "update_notes",
+            Command::SetSwing { .. } => "set_swing",
+            Command::SetPatternLength { .. } => "set_pattern_length",
+            Command::SetRowLength { .. } => "set_row_length",
+            Command::ToggleStep { .. } => "toggle_step",
             Command::AddPatternClip { .. } => "add_pattern_clip",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
@@ -392,6 +490,10 @@ impl Command {
                 | Command::AddNotes { .. }
                 | Command::RemoveNotes { .. }
                 | Command::UpdateNotes { .. }
+                | Command::SetSwing { .. }
+                | Command::SetPatternLength { .. }
+                | Command::SetRowLength { .. }
+                | Command::ToggleStep { .. }
                 | Command::AddPatternClip { .. }
         )
     }

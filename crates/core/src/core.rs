@@ -29,7 +29,7 @@ use crate::doc::{
 };
 use crate::model::{
     Pattern, Project, Slot, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, NAME_MAX_CHARS, PATTERN_LEN_MAX,
-    PATTERN_LEN_MIN, PATTERN_LEN_STEP, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    PATTERN_LEN_MIN, PATTERN_LEN_STEP, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 
 /// File name of the Loro snapshot inside a project directory.
@@ -336,6 +336,23 @@ impl Core {
             Command::UpdateNotes { pattern, updates } => {
                 self.update_notes(&pattern, &updates, &origin)
             }
+            Command::SetSwing { pattern, amount } => self.set_swing(&pattern, amount, &origin),
+            Command::SetPatternLength {
+                pattern,
+                length_ticks,
+            } => self.set_pattern_length(&pattern, length_ticks, &origin),
+            Command::SetRowLength {
+                pattern,
+                key,
+                steps,
+            } => self.set_row_length(&pattern, key, steps, &origin),
+            Command::ToggleStep {
+                pattern,
+                key,
+                step,
+                vel,
+                detune,
+            } => self.toggle_step(&pattern, key, step, vel, detune, &origin),
             Command::AddPatternClip {
                 track,
                 slot,
@@ -722,6 +739,7 @@ impl Core {
                 pm.insert("length_ticks", length as i64)?;
                 pm.insert("swing", 0.0_f64)?;
                 pm.insert("origin", "manual")?;
+                pm.insert_container("row_lengths", LoroMap::new())?;
                 pm.insert_container("notes", LoroList::new())?;
                 let slots = root.ensure_mergeable_map(K_SLOTS)?;
                 let sm = slots.insert_container(&sl_id, LoroMap::new())?;
@@ -955,6 +973,273 @@ impl Core {
             value: json!({ "updated": updated }),
             changed: true,
         })
+    }
+
+    /// `set_swing`: validates the pattern id and the 0–1 range, then
+    /// writes `swing` on the pattern map inside ONE commit.
+    fn set_swing(
+        &mut self,
+        pattern: &str,
+        amount: f64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let pat = project
+            .patterns
+            .get(pattern)
+            .ok_or_else(|| unknown_pattern_err(&project, pattern))?;
+        if !amount.is_finite() || !(0.0..=1.0).contains(&amount) {
+            return Err(invalid_args(format!(
+                "amount must be a finite number between 0 and 1 (got {amount}). 0 = straight, 1 = maximum swing. Example: {{\"pattern\":\"{pattern}\",\"amount\":0.5}}"
+            )));
+        }
+        let pat_id = pat.id.clone();
+        let pat_name = pat.name.clone();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Set swing of \"{pat_name}\" to {amount}"),
+            move |root| {
+                pattern_map(root, &pat_id)?.insert("swing", amount)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "swing": amount }),
+            changed: true,
+        })
+    }
+
+    /// `set_pattern_length`: same `length_ticks` rules as
+    /// `create_pattern`, then writes it inside ONE commit. Notes are
+    /// never touched — notes at or past the new length stay in the doc
+    /// (silent: the engine compiler skips `start >= length_ticks`) and
+    /// come back when the pattern grows again.
+    fn set_pattern_length(
+        &mut self,
+        pattern: &str,
+        length_ticks: u64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let pat = project
+            .patterns
+            .get(pattern)
+            .ok_or_else(|| unknown_pattern_err(&project, pattern))?;
+        if !(PATTERN_LEN_MIN..=PATTERN_LEN_MAX).contains(&length_ticks)
+            || !length_ticks.is_multiple_of(PATTERN_LEN_STEP)
+        {
+            return Err(invalid_args(format!(
+                "length_ticks must be a multiple of {PATTERN_LEN_STEP} between {PATTERN_LEN_MIN} and {PATTERN_LEN_MAX} (got {length_ticks}). One bar is 3840, one step is 240. Example: {{\"length_ticks\":7680}}"
+            )));
+        }
+        let pat_id = pat.id.clone();
+        let pat_name = pat.name.clone();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Set length of \"{pat_name}\" to {length_ticks} ticks"),
+            move |root| {
+                pattern_map(root, &pat_id)?.insert("length_ticks", length_ticks as i64)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "length_ticks": length_ticks }),
+            changed: true,
+        })
+    }
+
+    /// `set_row_length`: sets (or with `steps: None`, deletes) the row's
+    /// entry in the pattern's `row_lengths` map inside ONE commit. Only
+    /// future `toggle_step` calls observe it — existing notes are never
+    /// rewritten. Resetting a row that already uses the pattern length is
+    /// a no-op (no empty history entry).
+    fn set_row_length(
+        &mut self,
+        pattern: &str,
+        key: u64,
+        steps: Option<u64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let pat = project
+            .patterns
+            .get(pattern)
+            .ok_or_else(|| unknown_pattern_err(&project, pattern))?;
+        if key > 127 {
+            return Err(invalid_args(format!(
+                "key must be a MIDI note 0–127 (got {key}). Example: {{\"key\":36}}"
+            )));
+        }
+        let pattern_steps = pat.length_ticks / STEP_TICKS;
+        let key = key as u8;
+        let effective = match steps {
+            Some(s) => {
+                if !(1..=pattern_steps).contains(&s) {
+                    return Err(invalid_args(format!(
+                        "steps must be between 1 and {pattern_steps}, the pattern's step count (got {s}). Pass \"steps\":null to reset the row to the pattern length"
+                    )));
+                }
+                s
+            }
+            None => {
+                if !pat.row_lengths.contains_key(&key) {
+                    // Already at the pattern length: nothing to write.
+                    return Ok(DispatchOk {
+                        value: json!({ "key": key, "row_length": pattern_steps }),
+                        changed: false,
+                    });
+                }
+                pattern_steps
+            }
+        };
+        let pat_id = pat.id.clone();
+        let pat_name = pat.name.clone();
+        let message = match steps {
+            Some(s) => format!("Set row length of key {key} in \"{pat_name}\" to {s}"),
+            None => format!("Reset row length of key {key} in \"{pat_name}\""),
+        };
+        self.doc.commit(origin.clone(), &message, move |root| {
+            let rl = row_lengths_container(root, &pat_id)?;
+            match steps {
+                Some(s) => {
+                    rl.insert(&key.to_string(), s as i64)?;
+                }
+                None => rl.delete(&key.to_string())?,
+            }
+            Ok(())
+        })?;
+        Ok(DispatchOk {
+            value: json!({ "key": key, "row_length": effective }),
+            changed: true,
+        })
+    }
+
+    /// `toggle_step`: computes the cell's positions — every pattern step
+    /// `p ≡ step (mod row_length)` — then either removes every `key` note
+    /// starting at a position (when one already starts at `step * 240`)
+    /// or adds a `len:240` note at each position lacking one, inside ONE
+    /// commit (one undo step).
+    fn toggle_step(
+        &mut self,
+        pattern: &str,
+        key: u64,
+        step: u64,
+        vel: Option<f64>,
+        detune: Option<f32>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let pat = project
+            .patterns
+            .get(pattern)
+            .ok_or_else(|| unknown_pattern_err(&project, pattern))?;
+        if key > 127 {
+            return Err(invalid_args(format!(
+                "key must be a MIDI note 0–127 (got {key}). Example: {{\"key\":36}}"
+            )));
+        }
+        check_note_fields(
+            "toggle_step",
+            None,
+            None,
+            None,
+            vel,
+            detune,
+            pat.length_ticks,
+        )?;
+        let key = key as u8;
+        let pattern_steps = pat.length_ticks / STEP_TICKS;
+        let row_len = u64::from(
+            pat.row_lengths
+                .get(&key)
+                .copied()
+                .unwrap_or(pattern_steps as u32),
+        );
+        if step >= row_len {
+            return Err(invalid_args(format!(
+                "step must be between 0 and {} for row key {key} (row length is {row_len} step{}; got {step}). Row lengths are set with set_row_length; the pattern has {pattern_steps} steps",
+                row_len - 1,
+                if row_len == 1 { "" } else { "s" }
+            )));
+        }
+        let positions: Vec<u64> = (0..pattern_steps)
+            .filter(|p| p % row_len == step)
+            .map(|p| p * STEP_TICKS)
+            .collect();
+        let at_position: HashSet<u64> = positions.iter().copied().collect();
+        let on = pat
+            .notes
+            .iter()
+            .any(|n| n.key == key && n.start == step * STEP_TICKS);
+        let pat_id = pat.id.clone();
+        let pat_name = pat.name.clone();
+        let message = format!("Toggle step {step} of key {key} in \"{pat_name}\"");
+        if on {
+            // Cell is on → remove every `key` note starting at any of the
+            // cell's positions (kept in pattern order for a stable result).
+            let removed: Vec<String> = pat
+                .notes
+                .iter()
+                .filter(|n| n.key == key && at_position.contains(&n.start))
+                .map(|n| n.id.clone())
+                .collect();
+            let wanted: HashSet<String> = removed.iter().cloned().collect();
+            self.doc.commit(origin.clone(), &message, move |root| {
+                let list = notes_container(root, &pat_id)?;
+                let mut drop: Vec<usize> = Vec::new();
+                for i in 0..list.len() {
+                    if let Some(ValueOrContainer::Container(Container::Map(m))) = list.get(i) {
+                        if let Some(ValueOrContainer::Value(LoroValue::String(id))) = m.get("id") {
+                            if wanted.contains(id.as_str()) {
+                                drop.push(i);
+                            }
+                        }
+                    }
+                }
+                // Delete back-to-front so earlier indices stay valid.
+                for &i in drop.iter().rev() {
+                    list.delete(i, 1)?;
+                }
+                Ok(())
+            })?;
+            Ok(DispatchOk {
+                value: json!({ "on": false, "note_ids": removed }),
+                changed: true,
+            })
+        } else {
+            // Cell is off → add a note at every position without a `key`
+            // note starting there (existing notes are kept, not duplicated).
+            let taken: HashSet<u64> = pat
+                .notes
+                .iter()
+                .filter(|n| n.key == key)
+                .map(|n| n.start)
+                .collect();
+            let new_notes: Vec<(String, u64)> = positions
+                .iter()
+                .copied()
+                .filter(|p| !taken.contains(p))
+                .map(|start| (self.next_id(), start))
+                .collect();
+            let note_ids: Vec<String> = new_notes.iter().map(|(id, _)| id.clone()).collect();
+            self.doc.commit(origin.clone(), &message, move |root| {
+                let list = notes_container(root, &pat_id)?;
+                for (id, start) in &new_notes {
+                    let nm = list.push_container(LoroMap::new())?;
+                    nm.insert("id", id.clone())?;
+                    nm.insert("key", i64::from(key))?;
+                    nm.insert("start", *start as i64)?;
+                    nm.insert("len", STEP_TICKS as i64)?;
+                    nm.insert("vel", vel.unwrap_or(DEFAULT_VELOCITY))?;
+                    nm.insert("detune", f64::from(detune.unwrap_or(0.0)))?;
+                }
+                Ok(())
+            })?;
+            Ok(DispatchOk {
+                value: json!({ "on": true, "note_ids": note_ids }),
+                changed: true,
+            })
+        }
     }
 
     /// `add_pattern_clip`: resolves exactly one of `slot`/`pattern` to a
@@ -1352,21 +1637,34 @@ fn check_note_fields(
     Ok(())
 }
 
+/// The pattern's [`LoroMap`] inside a commit.
+fn pattern_map(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroMap> {
+    let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+    match patterns.get(pattern_id) {
+        Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
+        _ => Err(LoroError::ArgErr(
+            format!("pattern \"{pattern_id}\" is missing").into(),
+        )),
+    }
+}
+
 /// The pattern's `notes` [`LoroList`] inside a commit, repairing a
 /// missing or wrong-typed `notes` key with a fresh list.
 fn notes_container(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroList> {
-    let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
-    let pm = match patterns.get(pattern_id) {
-        Some(ValueOrContainer::Container(Container::Map(m))) => m,
-        _ => {
-            return Err(LoroError::ArgErr(
-                format!("pattern \"{pattern_id}\" is missing").into(),
-            ));
-        }
-    };
+    let pm = pattern_map(root, pattern_id)?;
     match pm.get("notes") {
         Some(ValueOrContainer::Container(Container::List(l))) => Ok(l),
         _ => pm.insert_container("notes", LoroList::new()),
+    }
+}
+
+/// The pattern's `row_lengths` [`LoroMap`] inside a commit, repairing a
+/// missing or wrong-typed `row_lengths` key with a fresh map.
+fn row_lengths_container(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroMap> {
+    let pm = pattern_map(root, pattern_id)?;
+    match pm.get("row_lengths") {
+        Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
+        _ => pm.insert_container("row_lengths", LoroMap::new()),
     }
 }
 

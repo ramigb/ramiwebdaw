@@ -241,6 +241,7 @@ fn compile_skips_bad_refs_without_panic() {
             name: "P1".to_string(),
             length_ticks: BAR_TICKS,
             swing: 0.0,
+            row_lengths: Default::default(),
             origin: PatternOrigin::Manual,
             notes: vec![
                 Note {

@@ -197,6 +197,84 @@ export type Command =
   | {
       args: {
         /**
+         * Swing amount: a finite number, 0–1 inclusive.
+         */
+        amount: number;
+        /**
+         * Id of an existing pattern.
+         */
+        pattern: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_swing";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * New pattern length in ticks: a multiple of 240 within
+         * 240–245760 (one bar is 3840).
+         */
+        length_ticks: number;
+        /**
+         * Id of an existing pattern.
+         */
+        pattern: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_pattern_length";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * The row's MIDI note number, 0–127.
+         */
+        key: number;
+        /**
+         * Id of an existing pattern.
+         */
+        pattern: string;
+        /**
+         * Row step count, 1 to the pattern's step count; `null` resets
+         * the row to the pattern length.
+         */
+        steps?: number | null;
+        [k: string]: unknown;
+      };
+      cmd: "set_row_length";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Pitch offset in semitones for notes this toggle adds; default 0.
+         */
+        detune?: number | null;
+        /**
+         * The row's MIDI note number, 0–127.
+         */
+        key: number;
+        /**
+         * Id of an existing pattern.
+         */
+        pattern: string;
+        /**
+         * Cell index, 0 to the row length − 1.
+         */
+        step: number;
+        /**
+         * Velocity 0–1 for notes this toggle adds; default 0.8.
+         */
+        vel?: number | null;
+        [k: string]: unknown;
+      };
+      cmd: "toggle_step";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
          * Clip length in ticks (> 0). Default: the pattern's
          * `length_ticks`.
          */
@@ -404,4 +482,4 @@ export type Query =
       [k: string]: unknown;
     };
 
-export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "add_pattern_clip" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices";
+export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices";

@@ -33,7 +33,9 @@
 //!
 //! Pattern map: `"id"` string (informational — the map key is canonical),
 //! `"name"` string, `"length_ticks"` `i64`, `"swing"` `f64`, `"origin"`
-//! string (`"manual"`), `"notes"` `LoroList` of note maps.
+//! string (`"manual"`), `"row_lengths"` `LoroMap` of `"<midi-key>"` →
+//! `i64` row step counts (absent = every row uses the pattern's step
+//! count), `"notes"` `LoroList` of note maps.
 //!
 //! Note map: `"id"` string, `"key"` `i64` (0–127), `"start"` `i64` ticks,
 //! `"len"` `i64` ticks (> 0), `"vel"` `f64` 0–1, `"detune"` `f64` semitones.
@@ -81,8 +83,8 @@ use crate::model::{
     Clip, Instrument, LoopRegion, Metronome, Note, Pad, Pattern, PatternOrigin, Project,
     SamplerMode, Slot, Track, TrackKind, TrackRole, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
     DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
-    PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN,
-    TRACK_COLOR_COUNT,
+    PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX,
+    TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 
 /// Name of the root `LoroMap` holding project header fields.
@@ -1322,15 +1324,80 @@ fn read_pattern(
             PatternOrigin::Manual
         }
     };
+    let row_lengths = read_row_lengths(m, &ctx, length_ticks / STEP_TICKS, warnings);
     let notes = read_notes(m, &ctx, warnings);
     Some(Pattern {
         id: key.to_string(),
         name,
         length_ticks,
         swing,
+        row_lengths,
         notes,
         origin,
     })
+}
+
+/// Reads a pattern's `row_lengths` map (`"<midi-key>"` → `i64` steps).
+/// Absent or `null` means every row uses the pattern's step count — no
+/// warning. Untrusted content is repaired, never panicked on: a
+/// non-map container/value, an unparseable or > 127 key, a non-integer
+/// or non-positive step count are dropped with a warning; a step count
+/// above `pattern_steps` is clamped to it with a warning (the doc keeps
+/// the raw value, so growing the pattern restores the row).
+fn read_row_lengths(
+    pm: &LoroMap,
+    ctx: &str,
+    pattern_steps: u64,
+    warnings: &mut Vec<String>,
+) -> BTreeMap<u8, u32> {
+    let rl = match pm.get("row_lengths") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return BTreeMap::new(),
+        Some(ValueOrContainer::Container(Container::Map(m))) => m,
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.row_lengths is {}, expected a map; using {{}}",
+                describe(&other)
+            ));
+            return BTreeMap::new();
+        }
+    };
+    let mut rows = BTreeMap::new();
+    rl.for_each(|key, el| {
+        let ectx = format!("{ctx}.row_lengths[\"{key}\"]");
+        let key_num = match key.parse::<u8>() {
+            Ok(k) if k <= 127 => k,
+            _ => {
+                warnings.push(format!(
+                    "{ectx}: row key \"{key}\" is not a MIDI note 0–127; dropped"
+                ));
+                return;
+            }
+        };
+        let steps = match el {
+            ValueOrContainer::Value(LoroValue::I64(v)) => v,
+            other => {
+                warnings.push(format!(
+                    "{ectx} is {}, expected an integer step count; dropped",
+                    describe(&other)
+                ));
+                return;
+            }
+        };
+        if steps <= 0 {
+            warnings.push(format!("{ectx} is {steps}, must be ≥ 1; dropped"));
+            return;
+        }
+        let steps = steps as u64;
+        if steps > pattern_steps {
+            warnings.push(format!(
+                "{ectx} is {steps}, above the pattern's {pattern_steps} steps; clamped"
+            ));
+            rows.insert(key_num, pattern_steps as u32);
+        } else {
+            rows.insert(key_num, steps as u32);
+        }
+    });
+    rows
 }
 
 /// Rounds a raw `length_ticks` to a multiple of [`PATTERN_LEN_STEP`] and

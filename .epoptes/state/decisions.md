@@ -56,3 +56,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c6: orchestrator ran check.sh itself instead of a qa worker for C-41/C-42 · check.sh is needed before every commit anyway; Devin can't run it
 2026-11-20 · c6: Windows M1 kick loop = scripts/kick-loop.mjs over ws using only real Commands (C-43) · M1 has no note UI; keeps parity (no UI-only or host-only demo path)
 2026-11-20 · c6: C-30 seeded src-tauri/Cargo.lock by copying the root lock · cargo keeps shared pins, adds tauri deps on Windows
+2026-11-20 · c7: kick-loop.mjs sets tempo 120 itself · default project tempo is 90 (product), the Windows check expects 120.
+2026-11-20 · c7: M1 closed with 2 med + 3 low critic fixes as cards (C-45..C-49) · no high fixes; ASIO flag deferred to C-45 (can't build ASIO in WSL).
+2026-11-20 · c7: polymeter is write-time only · set_row_length changes how toggle_step writes; notes stay the single source of truth, engine just plays notes.
+2026-11-20 · c7: set_pattern_length is non-destructive · notes beyond the end stay in the doc and are skipped by the compiler; growing back restores them.

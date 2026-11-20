@@ -222,3 +222,104 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
     ep.events.sort_by_key(|e| e.frame);
     ep
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use rdaw_core::{
+        Clip, Instrument, Note, Pad, Pattern, PatternOrigin, Project, SamplerMode, Slot, Track,
+        TrackKind, TrackRole, BAR_TICKS, STEP_TICKS,
+    };
+
+    use super::*;
+
+    /// One Drums track with a kick pad on key 36, one clip playing the
+    /// given pattern for `clip_len` ticks.
+    fn project_with(pattern: Pattern, clip_len: u64) -> Project {
+        let mut project = Project {
+            tempo_bpm: 120.0,
+            ..Project::default()
+        };
+        project.tracks.push(Track {
+            id: "t1".to_string(),
+            name: "Drums".to_string(),
+            color: 0,
+            role: TrackRole::Drums,
+            kind: TrackKind::Instrument {
+                instrument: Instrument::Sampler {
+                    mode: SamplerMode::Kit {
+                        pads: vec![Pad {
+                            id: "pad1".to_string(),
+                            key: 36,
+                            sample: "kit:kick".to_string(),
+                            gain_db: 0.0,
+                        }],
+                    },
+                },
+            },
+            clips: vec![Clip::PatternClip {
+                id: "c1".to_string(),
+                slot: "s1".to_string(),
+                start: 0,
+                len: clip_len,
+                muted: false,
+            }],
+            mute: false,
+            solo: false,
+        });
+        project.slots.insert(
+            "s1".to_string(),
+            Slot {
+                id: "s1".to_string(),
+                track: "t1".to_string(),
+                variants: vec![pattern.id.clone()],
+                active: 0,
+                keeper: None,
+            },
+        );
+        project.patterns.insert(pattern.id.clone(), pattern);
+        project
+    }
+
+    fn note(id: &str, key: u8, start: u64) -> Note {
+        Note {
+            id: id.to_string(),
+            key,
+            start,
+            len: STEP_TICKS,
+            vel: 1.0,
+            detune: 0.0,
+        }
+    }
+
+    /// `set_pattern_length` is non-destructive: notes with
+    /// `start >= length_ticks` stay in the document but must never be
+    /// scheduled — including on pattern repetitions inside a longer clip.
+    #[test]
+    fn notes_at_or_past_pattern_length_do_not_play() {
+        let pattern = Pattern {
+            id: "p1".to_string(),
+            name: "P".to_string(),
+            length_ticks: BAR_TICKS, // 16 steps, 3840 ticks
+            swing: 0.0,
+            row_lengths: BTreeMap::new(),
+            notes: vec![
+                note("n0", 36, 0),
+                note("n1", 36, 15 * STEP_TICKS),
+                note("n2", 36, BAR_TICKS),
+                note("n3", 36, BAR_TICKS + STEP_TICKS),
+            ],
+            origin: PatternOrigin::Manual,
+        };
+        // Clip is two pattern lengths: even unrolled, the out-of-range
+        // notes must not appear (the repetition base is a multiple of
+        // length_ticks, so start ≥ length_ticks can never land inside).
+        let ep = compile(&project_with(pattern, 2 * BAR_TICKS), 48_000);
+        let ticks: Vec<u64> = ep.events.iter().map(|e| e.tick).collect();
+        assert_eq!(
+            ticks,
+            [0, 15 * STEP_TICKS, BAR_TICKS, BAR_TICKS + 15 * STEP_TICKS]
+        );
+    }
+}
