@@ -110,6 +110,22 @@ export default function App(props: { transport?: Transport }) {
       t.isContentEditable);
 
   const onKeyDown = (event: KeyboardEvent) => {
+    // F6 scrolls to and focuses the step sequencer — a view-only local
+    // action, so it also fires while an editable control has focus.
+    if (
+      event.key === "F6" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      const seq = document.querySelector<HTMLElement>(
+        '[data-testid="step-sequencer"]',
+      );
+      seq?.focus();
+      seq?.scrollIntoView({ block: "nearest" });
+      return;
+    }
     // Space toggles play/stop unless an editable control (native typing) or
     // a button (native activation) has focus.
     if (

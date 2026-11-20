@@ -328,7 +328,7 @@ export default function StepSequencer(props: {
   });
 
   return (
-    <div class="step-sequencer" data-testid="step-sequencer">
+    <div class="step-sequencer" data-testid="step-sequencer" tabIndex={-1}>
       <Show
         when={view() === "grid"}
         fallback={
