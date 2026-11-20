@@ -225,3 +225,4 @@ _(Build sessions: log any change from this doc here: date, what, why.)_
 - 2026-11-20 · Provider/model choice is stored in localStorage as a UI preference, not a Command · it is not project state.
 - 2026-11-20 · API-key get/save/remove use Tauri host commands backed by the OS keychain, not Commands or agent/MCP tools · credentials remain outside the project and agent tool surface.
 - 2026-11-20 · PatternClip gets an `offset` field (ticks into the pattern loop where the clip begins, default 0, wrapped into the pattern length at materialize) so `split_clip` and left `trim_clip` keep the sound; compile honours it (§3.1).
+- 2026-11-20 · Project media files are stored as `<media_dir>/<blake3hex>` with no extension (decoders sniff content); an unsaved project uses a temp dir `rdaw-media-<id>/` until the first `save_project` copies them to `<dir>/audio/` (§3.1, §6 recording).

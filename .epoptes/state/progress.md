@@ -45,4 +45,4 @@ One row per round, newest at the bottom.
 | c14 | 0h55m | C-103, C-110 | ok | sections in core; Playlist clip gestures |
 | c15 | 0h17m | C-116 | ok | live Playwright Playlist story: place, move, split, mute |
 | c15 | 0h46m | C-104 | ok | audio files + tracks, import_audio WAV, media dir |
-| c15 | 1h20m | C-118 | ok | AudioClip + add_audio_clip, gestures on audio clips |
+| c15 | 1h03m | C-118 | ok | AudioClip + add_audio_clip, gestures on audio clips |
