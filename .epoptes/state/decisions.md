@@ -91,3 +91,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c12: synth SVF cutoff clamped at 0.45·sample_rate (not 0.45·Nyquist) · keeps 10.8–20 kHz cutoffs meaningful; TPT prewarp is stable there.
 2026-11-20 · c13: a tx whose ops net to zero leaves a Loro undo item with an empty inverse; undo/redo now loop past such items (C-98) instead of reporting undone:false · every Ctrl+Z must visibly act; the proptest found it.
 2026-11-20 · c13: hero 3 part 2 pass excludes "Another bassline → 2nd alternative" (needs the alternatives stack of a later milestone; TODO in evals/hero3/check.ts) · M4 done-when only says the scripted plan passes.
+2026-11-20 · c13: melodic sampler resolves only kit: sample refs; other refs compile to silence (import_audio arrives in M5) · no imported-audio path exists yet; never panic on it.

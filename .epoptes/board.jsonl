@@ -373,3 +373,9 @@
 {"ts":"2026-11-20T06:40:12.372Z","op":"set","id":"C-64","by":"orchestrator","cycle":13,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-20T06:41:21.201Z","op":"set","id":"C-92","by":"orchestrator","cycle":13,"column":"review"}
 {"ts":"2026-11-20T06:44:16.470Z","op":"set","id":"C-86","by":"orchestrator","cycle":13,"column":"review"}
+{"ts":"2026-11-20T06:47:24.868Z","op":"set","id":"C-86","by":"orchestrator","cycle":13,"column":"done"}
+{"ts":"2026-11-20T06:47:24.869Z","op":"comment","id":"C-86","text":"melodic voice + 4 render tests (2x rate within 2%); check.sh green","by":"orchestrator","cycle":13}
+{"ts":"2026-11-20T06:47:25.158Z","op":"set","id":"C-64","by":"orchestrator","cycle":13,"column":"done"}
+{"ts":"2026-11-20T06:47:25.159Z","op":"comment","id":"C-64","text":"kit step detune via C-86; kit_step_detune_12_plays_2x_fast","by":"orchestrator","cycle":13}
+{"ts":"2026-11-20T06:47:25.452Z","op":"set","id":"C-92","by":"orchestrator","cycle":13,"column":"done"}
+{"ts":"2026-11-20T06:47:25.453Z","op":"comment","id":"C-92","text":"check_M4 filled; passes all but the Playwright piano story (C-90, not written yet)","by":"orchestrator","cycle":13}

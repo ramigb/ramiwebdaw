@@ -1,18 +1,17 @@
-# Handoff (end of cycle 12)
-M3 DONE (milestone event + notify sent; critic scores line appended; fixes C-93..C-97 filed, no high).
+# Handoff (end of cycle 13)
 Current milestone: M4 "Piano roll + Synth + 808" (board header may still say M1: only med/low M1 cards remain).
-M4 cards: C-82 core synth/melodic model ✔, C-87 piano view ✔, C-88 velocity/ghosts/scale ✔, C-84 synth voice ✔. check.sh green at 7c6f425 (Playwright 4/4).
-M4 done-when: 1/4 passing (synth A4 → 440 Hz: crates/engine/tests/synth.rs synth_a4_is_440_hz). Open: 808 glide (C-85), Playwright piano→steps (C-90), hero 3 part 2 plan (C-91).
+M4 done-when: 3/4 pass (synth 440 Hz, 808 glide no retrigger, hero 3 part 2 scripted). Missing: Playwright "piano draw shows in steps" (C-90).
+`bash scripts/milestones-check.sh M4` is filled (C-92) and fails ONLY on that Playwright story. check.sh green at 1bc0232.
+Done this cycle: C-83 set_instrument(+_param), C-91 hero3 part2 plan, C-98 undo skips net-zero tx items, C-85 808 legato/glide, C-89 InstrumentPanel, C-86 melodic sampler, C-64 kit detune, C-92 M4 gate. C-67 cut (done by C-89).
 Next (in order):
-1. C-83 set_instrument + set_instrument_param (engineer): brief READY at .epoptes/run/briefs/C-83.md. After it: gen-schema + fmt yourself.
-2. C-85 808 mono legato + glide (engineer, crates/engine/src/synth.rs + compile.rs mono fields already compiled). Done-when: overlapping notes glide, no retrigger onset.
-   Parallel (no cargo): C-89 instrument panel UI (needs C-83's command shapes → run after C-83, or with fake.ts per its doc comments).
-3. C-86 Sampler Melodic voice, C-90 Playwright piano story, C-91 hero 3 part 2 plan + eval, C-92 M4-check.
+1. C-90 Playwright piano story (frontend): brief READY at .epoptes/run/briefs/C-90.md. Then run milestones-check.sh M4 yourself.
+2. M4 critic review (all M4 cards done once C-90 is). First M4 commit: 7c6f425's parent range → use `git log --oneline | grep -m1 C-82`.
+   Then milestone event + notify (Windows check: hand-written 808 line, glide sounds right).
+3. Then C-15 M5-plan. Parallel med candidates: C-100 synth audition (med), C-93/C-94 tx owner (med).
 Gotchas:
-- Synth params: one registry rdaw_core::SYNTH_PARAMS (crates/core/src/params.rs); engine reads by id via synth_param. Never re-declare defaults.
-- Engine synth: crates/engine/src/synth.rs (32-voice pool), EngineProject.synth_events/synth_patches. no_alloc.rs covers a synth track.
-- PianoRoll: test hooks data-testid piano-roll / piano-notes (li data-key/start/len/vel) / piano-ghosts; root data-scale-pcs.
-- Main view follows get_context.view (show). store.ts ProjectContext lacks `view` (read via cast in ui/src/openPattern.ts) — fix when touching store.ts.
-- Devin workers often can't run tsc/vitest/redirects: always rerun card checks yourself.
-- get_context `full:true` for comparisons; e2e reset = end_tx (ignore error) then new_project.
-- Hard-coded tool-name lists: crates/headless/src/schema.rs + dispatch.rs.
+- Synth params: one registry rdaw_core::SYNTH_PARAMS (crates/core/src/params.rs). 808 preset = BASS_808_PARAMS in core.rs.
+- InstrumentPanel testids: instrument-panel, instrument-preset, param-<id>, instrument-kit-hint; Browser: browser-instrument-<preset>.
+- set_instrument_param.value is typed as object in ui/src/gen (C-99 low): UI casts.
+- Melodic sampler plays only kit: refs (no import_audio before M5).
+- Devin workers can't redirect output or run bash -n / check.sh: always rerun card checks yourself.
+- Hard-coded tool-name lists: crates/headless/src/schema.rs + dispatch.rs. Regen gen after command changes: bash scripts/gen-schema.sh.

@@ -38,3 +38,5 @@ One row per round, newest at the bottom.
 | c11 | 1h00m | C-80 | ok | Playwright agent story: scripted hero3 beat, one Ctrl+Z removes it |
 | c12 | 0h35m | C-81, C-87, C-82, C-88, C-95, C-68, C-84 | ok | M3 done; M4 synth model, piano view, synth voice 440 Hz |
 | c13 | 0h21m | C-83, C-91, C-98 | ok | set_instrument cmds, hero3 part2 plan passes, undo phantom fix |
+| c13 | 0h41m | C-85, C-89 | ok | 808 glide render-tested; docked instrument panel + preset menu |
+| c13 | 0h49m | C-86, C-64, C-92 | ok | melodic sampler voice + detune; M4 gate filled (needs C-90) |
