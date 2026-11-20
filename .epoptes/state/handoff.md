@@ -10,3 +10,8 @@ Gotchas:
 - Devin's gate refuses `bash scripts/*.sh` and `epoptes`; I verify with check.sh myself (~3 min, Playwright 2.3 min of it).
 - play/stop return changed:false; UI refreshes its transport mirror after those dispatches (C-38).
 - Kit freshness test byte-compares WAVs (libm-dependent; fine on Linux).
+- C-35: don't load kit WAVs by cwd-relative path (tests/headless/Tauri cwd differ): embed them (include_bytes!) or resolve explicitly, else Windows plays silence.
+- C-37: with `audio-out` off, headless needs a null output that calls the real process() on a timer, so the playhead moves in WSL (C-39 asserts it). Keep host glue in headless; src-tauri only enables the feature.
+- C-39: assert real reply shapes of get_transport/list_audio_devices (UI so far only tested vs a fake by the same worker).
+- Windows check needs a kick loop but M1 has no note UI: before the M1 notify, decide how (e.g. a headless/MCP script or a starter project) and name it in a card.
+- IDs = base36(peer)-counter, counter in memory; safe only because each load gets a random Loro peer. If a later card persists peer IDs, persist/seed the counter too.
