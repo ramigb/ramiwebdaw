@@ -361,3 +361,15 @@
 {"ts":"2026-11-20T06:20:10.932Z","op":"set","id":"C-89","by":"orchestrator","cycle":13,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-20T06:36:34.532Z","op":"set","id":"C-85","by":"orchestrator","cycle":13,"column":"review"}
 {"ts":"2026-11-20T06:36:34.835Z","op":"set","id":"C-89","by":"orchestrator","cycle":13,"column":"review"}
+{"ts":"2026-11-20T06:39:31.987Z","op":"set","id":"C-85","by":"orchestrator","cycle":13,"column":"done"}
+{"ts":"2026-11-20T06:39:31.989Z","op":"comment","id":"C-85","text":"mono legato+glide; glide 56.8→107.9 Hz continuous; no onset; check.sh green","by":"orchestrator","cycle":13}
+{"ts":"2026-11-20T06:39:32.290Z","op":"set","id":"C-89","by":"orchestrator","cycle":13,"column":"done"}
+{"ts":"2026-11-20T06:39:32.291Z","op":"comment","id":"C-89","text":"InstrumentPanel + preset menu + synth PC-key record; 5 vitest; check.sh green","by":"orchestrator","cycle":13}
+{"ts":"2026-11-20T06:39:32.580Z","op":"set","id":"C-67","by":"orchestrator","cycle":13,"column":"done","cut":"done by C-89: Browser Instruments entry now dispatches add_track with the preset"}
+{"ts":"2026-11-20T06:39:32.894Z","op":"add","id":"C-99","title":"schema: set_instrument_param.value generates an object type in ui/src/gen (wire takes number|string); fix the Rust type/schemars attr, drop the UI cast","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M4","priority":"low","cycle":13}
+{"ts":"2026-11-20T06:39:33.184Z","op":"add","id":"C-100","title":"core+engine: audition_note on synth/melodic tracks so PC keys sound before recording (today kit-only)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M4","priority":"med","cycle":13}
+{"ts":"2026-11-20T06:40:11.758Z","op":"set","id":"C-86","by":"orchestrator","cycle":13,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T06:40:12.057Z","op":"set","id":"C-92","by":"orchestrator","cycle":13,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-20T06:40:12.372Z","op":"set","id":"C-64","by":"orchestrator","cycle":13,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T06:41:21.201Z","op":"set","id":"C-92","by":"orchestrator","cycle":13,"column":"review"}
+{"ts":"2026-11-20T06:44:16.470Z","op":"set","id":"C-86","by":"orchestrator","cycle":13,"column":"review"}

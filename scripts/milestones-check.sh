@@ -244,8 +244,65 @@ check_M3() {
 
 # M4
 check_M4() {
-    echo "M4: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M4 synth tests =="
+    if cargo test -p rdaw-engine --test synth 2>&1 | tee target/ms-M4-synth.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M4-synth.log \
+        synth_a4_is_440_hz \
+        bass_808_glides_on_overlap \
+        bass_808_overlap_has_no_retrigger_onset || status=1
+
+    echo "== M4 build headless =="
+    if cargo build -q -p rdaw-headless 2>&1 | tee target/ms-M4-build.log; then
+        :
+    else
+        status=1
+    fi
+
+    echo "== M4 agent vs headless =="
+    if (cd ui && node ../evals/turns.mjs) 2>&1 | tee target/ms-M4-turns.log; then
+        :
+    else
+        status=1
+    fi
+    if ! grep -Fqx "PASS hero3_part2" target/ms-M4-turns.log; then
+        echo "MISSING PASS: hero3_part2" >&2
+        status=1
+    fi
+
+    echo "== M4 hero 3 part 2 eval =="
+    if {
+        test -f evals/hero3/part2.ts &&
+            (cd ui && npm run eval -- --eval hero3-part2 --provider scripted --model hero3-part2)
+    } 2>&1 | tee target/ms-M4-eval.log; then
+        :
+    else
+        status=1
+    fi
+
+    echo "== M4 Playwright piano draw story =="
+    if (cd ui && npm run e2e -- --grep "piano draw shows in steps") 2>&1 | tee target/ms-M4-playwright.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -Eiq "No tests found|(^|[^0-9])0 passed" target/ms-M4-playwright.log; then
+        echo "M4 Playwright found no passing piano draw story" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M5
