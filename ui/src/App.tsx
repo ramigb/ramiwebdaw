@@ -1,7 +1,9 @@
 import { createSignal, onCleanup, onMount } from "solid-js";
-import { createMirror } from "./store";
+import { createMirror, createTransportMirror } from "./store";
 import { pickTransport } from "./transport";
-import type { Transport } from "./transport";
+import type { Command, Transport } from "./transport";
+import { formatPosition, TICKS_PER_BAR } from "./position";
+import SettingsPanel from "./SettingsPanel";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
@@ -15,9 +17,59 @@ import type { Transport } from "./transport";
 export default function App(props: { transport?: Transport }) {
   const transport = props.transport ?? pickTransport();
   const context = createMirror(transport);
+  const transportView = createTransportMirror(transport);
 
   const [agentOpen, setAgentOpen] = createSignal(false);
   const toggleAgent = () => setAgentOpen((open) => !open);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const toggleSettings = () => setSettingsOpen((open) => !open);
+
+  // Transport state comes from the get_transport mirror; loop and metronome
+  // are doc fields read from the get_context mirror's `project`.
+  const playing = () => transportView.state()?.playing === true;
+  const playheadTicks = () => transportView.state()?.playhead_ticks ?? 0;
+  const loopRegion = () => context()?.project.loop_region ?? null;
+  const metronomeOn = () => context()?.project.metronome?.enabled === true;
+
+  // `play`/`stop` report changed:false, so refresh the mirror ourselves
+  // once the dispatch lands.
+  const runTransport = (cmd: Command) => {
+    transport.dispatch(cmd).then((r) => {
+      if (!r.ok) setCommandError(r.error.message);
+      transportView.refresh();
+    });
+  };
+
+  const togglePlay = () =>
+    runTransport(
+      playing() ? { cmd: "stop", args: {} } : { cmd: "play", args: {} },
+    );
+
+  const toggleLoop = () =>
+    runTransport(
+      loopRegion() !== null
+        ? { cmd: "set_loop", args: { clear: true } }
+        : {
+            cmd: "set_loop",
+            args: { start: 0, end: TICKS_PER_BAR },
+          },
+    );
+
+  const toggleMetronome = () =>
+    runTransport({
+      cmd: "set_metronome",
+      args: { enabled: !metronomeOn() },
+    });
+
+  // The playhead bar shows the position inside the loop region, or inside
+  // the first bar when no loop is set.
+  const playheadRange = () => loopRegion() ?? { start: 0, end: TICKS_PER_BAR };
+  const playheadPct = () => {
+    const { start, end } = playheadRange();
+    if (end <= start) return 0;
+    const pct = ((playheadTicks() - start) / (end - start)) * 100;
+    return Math.min(100, Math.max(0, pct));
+  };
 
   // Tempo field: `draft` is the gesture preview while the user types; the
   // command is dispatched once on commit, never per keystroke.
@@ -57,6 +109,20 @@ export default function App(props: { transport?: Transport }) {
       t.isContentEditable);
 
   const onKeyDown = (event: KeyboardEvent) => {
+    // Space toggles play/stop unless an editable control (native typing) or
+    // a button (native activation) has focus.
+    if (
+      event.key === " " &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !editableTarget(event.target) &&
+      !(event.target instanceof HTMLButtonElement)
+    ) {
+      event.preventDefault();
+      togglePlay();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       toggleAgent();
@@ -88,6 +154,32 @@ export default function App(props: { transport?: Transport }) {
         aria-label="Transport"
       >
         <h1 class="transport-title">RamiWebDAW</h1>
+        <button
+          type="button"
+          aria-label={playing() ? "Stop" : "Play"}
+          title="Start or stop playback (Space)."
+          onClick={togglePlay}
+        >
+          {playing() ? "Stop" : "Play"}
+        </button>
+        <span
+          class="position-readout"
+          data-testid="position"
+          title="Playhead position as bars.beats.sixteenths."
+        >
+          {formatPosition(playheadTicks())}
+        </span>
+        <div
+          class="playhead-lane"
+          data-testid="playhead-lane"
+          title="Playhead position across the loop region, or the first bar when no loop is set."
+        >
+          <div
+            class="playhead-marker"
+            data-testid="playhead"
+            style={{ left: `${playheadPct()}%` }}
+          />
+        </div>
         <label class="tempo-field">
           Tempo
           <input
@@ -112,12 +204,40 @@ export default function App(props: { transport?: Transport }) {
             onFocusOut={commitTempo}
           />
         </label>
+        <button
+          type="button"
+          aria-label="Loop"
+          aria-pressed={loopRegion() !== null}
+          title="Toggle the loop region; enabling it with no loop sets one bar."
+          onClick={toggleLoop}
+        >
+          Loop
+        </button>
+        <button
+          type="button"
+          aria-label="Metronome"
+          aria-pressed={metronomeOn()}
+          title="Toggle the metronome click during playback."
+          onClick={toggleMetronome}
+        >
+          Met
+        </button>
         {commandError() && (
           <p class="field-error" data-testid="tempo-error" role="alert">
             {commandError()}
           </p>
         )}
         <div class="transport-spacer" />
+        <button
+          type="button"
+          aria-label="Settings"
+          aria-expanded={settingsOpen()}
+          aria-controls="settings-panel"
+          title="Open or close the Settings panel."
+          onClick={toggleSettings}
+        >
+          ⚙
+        </button>
         <button
           type="button"
           data-testid="undo-button"
@@ -188,6 +308,16 @@ export default function App(props: { transport?: Transport }) {
       >
         <p class="region-label">Agent</p>
       </aside>
+
+      <section
+        id="settings-panel"
+        class="region settings-panel"
+        data-testid="settings-panel"
+        data-collapsed={settingsOpen() ? undefined : ""}
+        aria-label="Settings"
+      >
+        <SettingsPanel transport={transport} open={settingsOpen} />
+      </section>
     </div>
   );
 }

@@ -113,3 +113,11 @@
 {"ts":"2026-11-20T00:38:30.608Z","op":"set","id":"C-33","by":"orchestrator","cycle":4,"column":"review"}
 {"ts":"2026-11-20T00:41:03.296Z","op":"set","id":"C-33","by":"orchestrator","cycle":4,"column":"done"}
 {"ts":"2026-11-20T00:41:03.297Z","op":"comment","id":"C-33","text":"note/clip commands, get_track/get_pattern/get_transport/list_audio_devices, transport+settings commands (loop/metronome undo-excluded)","by":"orchestrator","cycle":4}
+{"ts":"2026-11-20T00:41:41.295Z","op":"set","id":"C-34","by":"orchestrator","cycle":4,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T00:41:41.598Z","op":"set","id":"C-38","by":"orchestrator","cycle":4,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T00:45:31.955Z","op":"set","id":"C-38","by":"orchestrator","cycle":4,"column":"review"}
+{"ts":"2026-11-20T00:45:41.964Z","op":"set","id":"C-34","by":"orchestrator","cycle":4,"column":"review"}
+{"ts":"2026-11-20T00:48:10.536Z","op":"set","id":"C-34","by":"orchestrator","cycle":4,"column":"done"}
+{"ts":"2026-11-20T00:48:10.537Z","op":"comment","id":"C-34","text":"rdaw-kit-gen + 12 kit WAVs (48k/24-bit), 4 tests incl. freshness","by":"orchestrator","cycle":4}
+{"ts":"2026-11-20T00:48:11.011Z","op":"set","id":"C-38","by":"orchestrator","cycle":4,"column":"done"}
+{"ts":"2026-11-20T00:48:11.012Z","op":"comment","id":"C-38","text":"transport bar, position/playhead, loop+metronome toggles, docked Settings audio device; 7 vitest","by":"orchestrator","cycle":4}

@@ -7,7 +7,13 @@
  * Must be called under a component so onMount/onCleanup apply: the mirror
  * queries once on mount, then re-queries on every transport `onChange`.
  */
-import { createSignal, onCleanup, onMount, type Accessor } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  onCleanup,
+  onMount,
+  type Accessor,
+} from "solid-js";
 import type { Transport } from "./transport";
 
 /** Shape of the `get_context` reply (crates/core/src/core.rs `context()`). */
@@ -16,6 +22,8 @@ export interface ProjectContext {
     name: string;
     tempo_bpm: number;
     schema_version: number;
+    loop_region?: { start: number; end: number } | null;
+    metronome?: { enabled: boolean };
   };
   can_undo: boolean;
   can_redo: boolean;
@@ -47,4 +55,69 @@ export function createMirror(
   onCleanup(transport.onChange(refresh));
 
   return context;
+}
+
+/** Shape of the `get_transport` reply (crates/core/src/core.rs). */
+export interface TransportView {
+  playing: boolean;
+  playhead_ticks: number;
+  loop_region: { start: number; end: number } | null;
+  metronome: { enabled: boolean };
+  audio_device: string | null;
+}
+
+// jsdom in tests may lack rAF; a ~60 fps timeout keeps the same polling pace.
+const scheduleFrame: (cb: () => void) => number =
+  typeof requestAnimationFrame === "function"
+    ? (cb) => requestAnimationFrame(cb)
+    : (cb) => setTimeout(cb, 16) as unknown as number;
+const cancelFrame: (id: number) => void =
+  typeof cancelAnimationFrame === "function"
+    ? (id) => cancelAnimationFrame(id)
+    : (id) => clearTimeout(id);
+
+/**
+ * Mirror of the runtime transport state (`get_transport`): playing flag,
+ * playhead, loop region, metronome, selected audio device. Playing and the
+ * playhead are runtime-only — they never appear in `get_context` and a
+ * `play`/`stop`/`set_playhead` dispatch returns `changed:false`, so callers
+ * must run `refresh()` after those commands.
+ *
+ * While `playing` is true the mirror re-queries once per animation frame so
+ * the position readout and playhead track the engine.
+ */
+export function createTransportMirror(transport: Transport): {
+  state: Accessor<TransportView | undefined>;
+  refresh: () => void;
+} {
+  const [state, setState] = createSignal<TransportView>();
+  let seq = 0;
+  let disposed = false;
+
+  const refresh = () => {
+    const mine = ++seq;
+    transport.query({ query: "get_transport", args: {} }).then(
+      (value) => {
+        if (!disposed && mine === seq) setState(value as TransportView);
+      },
+      () => {
+        // Keep the last good state on transport failure.
+      },
+    );
+  };
+
+  // shortcut: rAF polling of get_transport; upgrade to an engine position event if it costs CPU
+  createEffect(() => {
+    if (!state()?.playing) return;
+    const id = scheduleFrame(refresh);
+    onCleanup(() => cancelFrame(id));
+  });
+
+  onMount(refresh);
+  onCleanup(transport.onChange(refresh));
+  onCleanup(() => {
+    disposed = true;
+  });
+
+  return { state, refresh };
 }
