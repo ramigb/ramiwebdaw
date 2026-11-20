@@ -177,30 +177,33 @@ pub enum Command {
 
     /// Add a track to the project.
     ///
-    /// `kind`: only `"instrument"` is valid today (audio tracks arrive in a
-    /// later milestone). `instrument_preset`: which instrument the track
-    /// loads — `"starter_kit"` (default; a 12-pad drum kit on GM keys:
-    /// kick, 808 kick, snare, clap, rim, closed/open hat, shaker, tom, two
-    /// percs, crash), `"synth_basic"` (a saw-wave subtractive synth),
-    /// `"808"` (a mono gliding sine bass synth), or `"sampler_melodic"`
-    /// (one sample pitched across the keyboard). `name`: display name,
-    /// 1–100 characters; defaults per preset to `"Drums"`, `"Synth"`,
-    /// `"808"`, or `"Sampler"` (then `" 2"`, …). `index`: insertion
-    /// position in the track list, 0 = first; defaults to appending at
-    /// the end and is clamped to the end if larger.
+    /// `kind`: `"instrument"` or `"audio"`. `instrument_preset`: which
+    /// instrument the track loads — `"starter_kit"` (default; a 12-pad
+    /// drum kit on GM keys: kick, 808 kick, snare, clap, rim,
+    /// closed/open hat, shaker, tom, two percs, crash), `"synth_basic"`
+    /// (a saw-wave subtractive synth), `"808"` (a mono gliding sine
+    /// bass synth), or `"sampler_melodic"` (one sample pitched across
+    /// the keyboard); instrument tracks only — passing it for an audio
+    /// track errors. `name`: display name, 1–100 characters; defaults
+    /// per preset to `"Drums"`, `"Synth"`, `"808"`, `"Sampler"`, or
+    /// `"Audio"` for an audio track (then `" 2"`, …). `index`:
+    /// insertion position in the track list, 0 = first; defaults to
+    /// appending at the end and is clamped to the end if larger.
     /// Returns `{"track_id":"<id>"}`. Undoable.
     ///
     /// Example: `{"cmd":"add_track","args":{"kind":"instrument","instrument_preset":"synth_basic"}}`
     AddTrack {
-        /// Track kind. Only `"instrument"` is valid.
+        /// Track kind: `"instrument"` or `"audio"`.
         kind: String,
         /// Instrument preset id: `"starter_kit"` (default),
-        /// `"synth_basic"`, `"808"`, or `"sampler_melodic"`.
+        /// `"synth_basic"`, `"808"`, or `"sampler_melodic"`. Instrument
+        /// tracks only — omit for `"audio"`.
         #[serde(default)]
         instrument_preset: Option<String>,
         /// Display name, 1–100 characters after trimming. Defaults to
         /// the preset's name (`"Drums"`, `"Synth"`, `"808"`,
-        /// `"Sampler"`), then `" 2"`, `" 3"`, … when taken.
+        /// `"Sampler"`) or `"Audio"` for an audio track, then `" 2"`,
+        /// `" 3"`, … when taken.
         #[serde(default)]
         name: Option<String>,
         /// Insertion index into the track list. Default: end.
@@ -1033,6 +1036,29 @@ pub enum Command {
         id: Option<String>,
     },
 
+    /// Import a WAV file into the project's audio media.
+    ///
+    /// `path`: a `.wav` file on this machine. The source is read
+    /// read-only — its bytes are never modified — validated as a WAV
+    /// (other formats error "only .wav for now; MP3 support is
+    /// coming"), hashed with BLAKE3, and copied into the project media
+    /// dir under the hash as the file name (no extension — decoders
+    /// sniff content). The document stores metadata only — the file
+    /// basename, BLAKE3 hex `hash`, `sample_rate`, `channels` and
+    /// `frames` — never the path. Re-importing the same bytes returns
+    /// the existing audio id (dedup by content hash, no new entry).
+    /// `get_context` → `project.audio` lists imported files; create an
+    /// audio track for them with `add_track` `kind:"audio"`. Returns
+    /// `{"audio_id":"<id>"}`. Undoable — undo removes the metadata
+    /// entry; the copied file stays in the media dir.
+    ///
+    /// Example: `{"cmd":"import_audio","args":{"path":"/home/ada/samples/break.wav"}}`
+    ImportAudio {
+        /// Path to a `.wav` file on this machine; read-only, never
+        /// stored in the document.
+        path: String,
+    },
+
     /// Add a folder of audio samples to the local library.
     ///
     /// `path`: a directory on this machine; must exist (a missing or
@@ -1272,6 +1298,7 @@ impl Command {
             Command::SetLoop { .. } => "set_loop",
             Command::SetMetronome { .. } => "set_metronome",
             Command::SetAudioDevice { .. } => "set_audio_device",
+            Command::ImportAudio { .. } => "import_audio",
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
             Command::PreviewSample { .. } => "preview_sample",
@@ -1326,6 +1353,7 @@ impl Command {
                 | Command::RemovePad { .. }
                 | Command::SetInstrument { .. }
                 | Command::SetInstrumentParam { .. }
+                | Command::ImportAudio { .. }
         )
     }
 }
@@ -1395,10 +1423,12 @@ pub enum Query {
     /// agent turn (size-capped by default — safe to call often).
     ///
     /// Returns `{project:{name,tempo_bpm,key:{root,scale},schema_version,
-    /// sections,tracks,patterns,slots,loop_region,metronome},
+    /// sections,tracks,patterns,slots,loop_region,metronome,audio},
     /// view:{view,target,range,selection}, can_undo, can_redo,
-    /// project_path, open_tx_label, warnings}`. Chat is never included —
-    /// read it with `get_chat`.
+    /// project_path, open_tx_label, warnings}`. `project.audio` lists
+    /// imported files as `{id,name,hash,sample_rate,channels,frames,
+    /// seconds}` — metadata only, never a source path. Chat is never
+    /// included — read it with `get_chat`.
     ///
     /// `full`: default false caps the serialized result at ~8000
     /// characters for per-turn injection. When it would exceed that,
@@ -1925,6 +1955,12 @@ mod tests {
             (Command::SetMetronome { enabled: false }, "set_metronome"),
             (Command::SetAudioDevice { id: None }, "set_audio_device"),
             (
+                Command::ImportAudio {
+                    path: String::new(),
+                },
+                "import_audio",
+            ),
+            (
                 Command::AddLibraryFolder {
                     path: String::new(),
                 },
@@ -2091,6 +2127,9 @@ mod tests {
             },
             Command::RemoveSection {
                 section: String::new(),
+            },
+            Command::ImportAudio {
+                path: String::new(),
             },
         ] {
             assert!(cmd.undoable(), "{}", cmd.name());

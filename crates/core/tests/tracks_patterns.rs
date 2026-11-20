@@ -140,7 +140,7 @@ fn add_track_starter_kit_has_12_gm_pads() {
     let e = core
         .dispatch(
             Command::AddTrack {
-                kind: "audio".to_string(),
+                kind: "midi".to_string(),
                 instrument_preset: None,
                 name: None,
                 index: None,
@@ -150,6 +150,7 @@ fn add_track_starter_kit_has_12_gm_pads() {
         .unwrap_err();
     assert_eq!(e.code, "invalid_args");
     assert!(e.message.contains("instrument"), "{}", e.message);
+    assert!(e.message.contains("audio"), "{}", e.message);
     let e = core
         .dispatch(
             Command::AddTrack {

@@ -14,14 +14,15 @@ pub use crate::core::{
 pub use command::{Command, NewNote, NoteUpdate, Query, TickRange};
 pub use doc::{DocError, HistoryEntry, Materialized, Origin, OriginParseError, ProjectDoc};
 pub use model::{
-    ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode,
-    Pattern, PatternOrigin, Project, SamplerMode, Section, Slot, Track, TrackKind, TrackRole,
-    BAR_TICKS, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, DEFAULT_KEY_ROOT,
-    DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY,
-    MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
-    PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    PPQ, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion,
+    Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project, SamplerMode, Section, Slot,
+    Track, TrackKind, TrackRole, BAR_TICKS, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
+    CHAT_TEXT_MAX_CHARS, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
+    DEFAULT_TEMPO, DEFAULT_VELOCITY, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
+    PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN,
+    PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX,
+    PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN,
+    TRACK_COLOR_COUNT,
 };
 pub use params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 

@@ -35,7 +35,9 @@ fn kit_pads(core: &Core, track: &str) -> Vec<Pad> {
         .iter()
         .find(|t| t.id == track)
         .expect("track exists");
-    let TrackKind::Instrument { instrument } = &t.kind;
+    let TrackKind::Instrument { instrument } = &t.kind else {
+        panic!("expected an instrument track")
+    };
     let Instrument::Sampler {
         mode: SamplerMode::Kit { pads },
     } = instrument
@@ -566,7 +568,9 @@ fn garbage_pad_fields_are_clamped_not_dropped() {
     doc.raw_doc().commit();
 
     let m = doc.materialize();
-    let TrackKind::Instrument { instrument } = &m.project.tracks[0].kind;
+    let TrackKind::Instrument { instrument } = &m.project.tracks[0].kind else {
+        panic!("expected an instrument track")
+    };
     let Instrument::Sampler {
         mode: SamplerMode::Kit { pads },
     } = instrument

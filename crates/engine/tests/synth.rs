@@ -87,7 +87,9 @@ fn synth_project(
 
     let mut project = core.project();
     for track in &mut project.tracks {
-        let TrackKind::Instrument { instrument } = &mut track.kind;
+        let TrackKind::Instrument { instrument } = &mut track.kind else {
+            continue;
+        };
         let Instrument::Synth { params } = instrument else {
             continue;
         };

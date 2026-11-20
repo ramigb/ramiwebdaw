@@ -206,6 +206,7 @@ mod tests {
                 "set_loop",
                 "set_metronome",
                 "set_audio_device",
+                "import_audio",
                 "add_library_folder",
                 "remove_library_folder",
                 "preview_sample",

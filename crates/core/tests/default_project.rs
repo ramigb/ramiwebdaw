@@ -29,7 +29,9 @@ fn assert_default_project(core: &Core) {
     assert_eq!(track.name, "Drums");
     assert_eq!(track.role, TrackRole::Drums);
     assert!(!track.mute && !track.solo);
-    let TrackKind::Instrument { instrument } = &track.kind;
+    let TrackKind::Instrument { instrument } = &track.kind else {
+        panic!("expected an instrument track")
+    };
     let Instrument::Sampler {
         mode: SamplerMode::Kit { pads },
     } = instrument

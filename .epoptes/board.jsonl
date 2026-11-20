@@ -432,3 +432,9 @@
 {"ts":"2026-11-20T08:05:54.589Z","op":"set","id":"C-116","by":"orchestrator","cycle":15,"column":"review"}
 {"ts":"2026-11-20T08:06:57.666Z","op":"set","id":"C-116","by":"orchestrator","cycle":15,"column":"done"}
 {"ts":"2026-11-20T08:06:57.667Z","op":"comment","id":"C-116","text":"ui/e2e/playlist.spec.ts: live Playlist story (place 2 clips, move, split, mute) asserts get_context + list_history; Playlist root exposes data-ticks-per-px","by":"orchestrator","cycle":15}
+{"ts":"2026-11-20T08:08:26.498Z","op":"add","id":"C-118","title":"M5-4c core: Clip::AudioClip{takes,active,start,len,gain_db,fades,muted} + add_audio_clip{track,audio,start,len?} + move/trim/split/duplicate/delete/mute on audio clips + get_context; materialize validation; tests (done-when 1 core half; after C-104)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5","assignee":"engineer","cycle":15}
+{"ts":"2026-11-20T08:08:26.788Z","op":"comment","id":"C-104","text":"Scope cut by orchestrator (c15): WAV-only audio files + audio tracks. MP3 + audio_peaks → C-117; AudioClip + add_audio_clip → C-118.","by":"orchestrator","cycle":15}
+{"ts":"2026-11-20T08:08:27.085Z","op":"set","id":"C-104","by":"orchestrator","cycle":15,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T08:32:44.803Z","op":"set","id":"C-104","by":"orchestrator","cycle":15,"column":"review"}
+{"ts":"2026-11-20T08:36:12.142Z","op":"set","id":"C-104","by":"orchestrator","cycle":15,"column":"done"}
+{"ts":"2026-11-20T08:36:12.143Z","op":"comment","id":"C-104","text":"core: Project.audio + AudioFile, TrackKind::Audio, import_audio (WAV, streamed BLAKE3, copied to media dir, dedup), media dir temp→<dir>/audio on save/open, materialize path-safety; 8 tests","by":"orchestrator","cycle":15}

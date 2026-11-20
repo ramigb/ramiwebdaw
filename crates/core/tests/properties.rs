@@ -278,6 +278,7 @@ fn assert_valid_project(p: &Project) {
             t.color
         );
         match &t.kind {
+            TrackKind::Audio { .. } => {}
             TrackKind::Instrument { instrument } => {
                 if let Instrument::Sampler {
                     mode: SamplerMode::Kit { pads },

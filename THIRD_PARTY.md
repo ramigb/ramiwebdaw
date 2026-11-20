@@ -18,7 +18,8 @@ date when adding dependencies or pinned model downloads.
 | tokio-tungstenite | 0.30 | MIT | crates/headless (WebSocket server for --ws, dev-only client for tests) |
 | futures-util | 0.3 | MIT OR Apache-2.0 | crates/headless (WebSocket stream/sink) |
 | rmcp | 3.11 | Apache-2.0 | crates/headless (MCP stdio server for --mcp-stdio) |
-| hound | 3.5.1 | Apache-2.0 | assets/kit/generate (writes kit WAVs), crates/engine (decodes embedded kit WAVs) |
+| blake3 | 1.8 | CC0-1.0 OR Apache-2.0 | crates/core (content-addressed audio blob names in the media dir) |
+| hound | 3.5.1 | Apache-2.0 | assets/kit/generate (writes kit WAVs), crates/engine (decodes embedded kit WAVs), crates/core (import_audio WAV validation) |
 | rtrb | 0.4.1 | MIT OR Apache-2.0 | crates/engine (lock-free SPSC control + retired-project rings) |
 | cpal | 0.18.2 | Apache-2.0 | crates/engine (optional `audio-out`: live device output; ASIO not enabled) |
 | assert_no_alloc | 1.1.2 | BSD-1-Clause | crates/engine (dev-only: no-alloc test of process()) |

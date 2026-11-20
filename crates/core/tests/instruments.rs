@@ -37,7 +37,9 @@ fn track_instrument<'p>(project: &'p rdaw_core::Project, track: &str) -> &'p Ins
         .iter()
         .find(|t| t.id == track)
         .expect("track exists");
-    let TrackKind::Instrument { instrument } = &t.kind;
+    let TrackKind::Instrument { instrument } = &t.kind else {
+        panic!("expected an instrument track")
+    };
     instrument
 }
 
@@ -282,7 +284,9 @@ fn hostile_synth_params_clamp_and_default_without_panic() {
 
     let m = doc.materialize();
     assert_eq!(m.project.tracks.len(), 1, "the track must not drop");
-    let TrackKind::Instrument { instrument } = &m.project.tracks[0].kind;
+    let TrackKind::Instrument { instrument } = &m.project.tracks[0].kind else {
+        panic!("expected an instrument track")
+    };
     let Instrument::Synth { params } = instrument else {
         panic!("the track must be a synth")
     };
@@ -321,7 +325,9 @@ fn hostile_melodic_root_clamps_and_missing_sample_drops() {
 
     let m = doc.materialize();
     assert_eq!(m.project.tracks.len(), 1);
-    let TrackKind::Instrument { instrument } = &m.project.tracks[0].kind;
+    let TrackKind::Instrument { instrument } = &m.project.tracks[0].kind else {
+        panic!("expected an instrument track")
+    };
     let Instrument::Sampler {
         mode: SamplerMode::Melodic { sample, root },
     } = instrument

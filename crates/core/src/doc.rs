@@ -25,6 +25,9 @@
 //!   or absent/`null` for "no loop". A value (not a container) because the
 //!   region is always written atomically.
 //! - `"metronome"`: plain value map `{enabled: bool}`.
+//! - `"audio"`: `LoroMap` audio-id → audio-file map (mergeable root
+//!   child): imported project media metadata. The blob bytes live
+//!   outside the doc under the media dir named by `hash`.
 //! - `"chat"`: `LoroList` of chat-message maps (oldest first). Created
 //!   via `ensure_mergeable_list` so concurrent first creation on two
 //!   peers merges. Written only by `add_chat_message`, under the
@@ -37,8 +40,18 @@
 //!
 //! Track map: `"id"` string, `"name"` string, `"color"` `i64` palette
 //! index, `"role"` string (`drums|bass|chords|lead|fx|vocal|other`),
-//! `"kind"` string (`"instrument"`), `"instrument"` map (see below),
-//! `"clips"` `LoroList` of clip maps, `"mute"` bool, `"solo"` bool.
+//! `"kind"` string (`"instrument"`|`"audio"`), `"instrument"` map
+//! (instrument tracks only, see below), `"arm"`/`"monitor"` bools
+//! (audio tracks only), `"clips"` `LoroList` of clip maps, `"mute"`
+//! bool, `"solo"` bool.
+//!
+//! Audio-file map (`project.audio.<id>`): `"id"` string (informational
+//! — the map key is canonical), `"hash"` string (exactly 64 lowercase
+//! hex chars — the BLAKE3 of the file's bytes and its name inside the
+//! media dir), `"name"` string (a basename, never a path),
+//! `"sample_rate"`/`"channels"`/`"frames"` `i64` (> 0 for rate and
+//! channels), `"derived_from"` plain value map `{audio, kind}` or
+//! `null`.
 //!
 //! Instrument map — one of:
 //! - `{type:"sampler", mode:{type:"kit", pads:[pad…]}}`
@@ -115,14 +128,14 @@ use serde::Deserialize;
 
 use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
-    ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode,
-    Pattern, PatternOrigin, Project, SamplerMode, Section, Slot, Track, TrackKind, TrackRole,
-    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE,
-    DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS,
-    PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
-    PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS,
-    PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, SCHEMA_VERSION,
-    STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion,
+    Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project, SamplerMode, Section, Slot,
+    Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
+    DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO,
+    DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
+    PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
+    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
+    SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -137,6 +150,9 @@ pub(crate) const K_PATTERNS: &str = "patterns";
 pub(crate) const K_SLOTS: &str = "slots";
 /// Root key of the `LoroMap` section-id → section (named ruler ranges).
 pub(crate) const K_SECTIONS: &str = "sections";
+/// Root key of the `LoroMap` audio-id → audio file (imported media
+/// metadata; the blob bytes live under the media dir named by `hash`).
+pub(crate) const K_AUDIO: &str = "audio";
 /// Root key of the loop-region value map.
 pub(crate) const K_LOOP_REGION: &str = "loop_region";
 /// Root key of the metronome value map.
@@ -551,6 +567,7 @@ impl ProjectDoc {
         project.metronome = read_metronome(&root, &mut warnings);
         project.chat = read_chat(&root, &mut warnings);
         project.sections = read_sections(&root, &mut warnings);
+        project.audio = read_audio(&root, &mut warnings);
 
         // Tracks first (their clips are cross-checked once slots exist),
         // then patterns, then slots whose cross-references are validated
@@ -1380,23 +1397,29 @@ fn read_track(el: &ValueOrContainer, pos: usize, warnings: &mut Vec<String>) -> 
             let instrument = read_instrument(m, &ctx, warnings)?;
             TrackKind::Instrument { instrument }
         }
+        Some(ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == "audio" => {
+            // arm/monitor are optional bools — absent means false.
+            let arm = opt_bool(m, "arm", &ctx, warnings).unwrap_or(false);
+            let monitor = opt_bool(m, "monitor", &ctx, warnings).unwrap_or(false);
+            TrackKind::Audio { arm, monitor }
+        }
         Some(ValueOrContainer::Value(LoroValue::String(s))) => {
             warnings.push(format!(
-                "{ctx}.kind is \"{}\", expected \"instrument\"; dropped",
+                "{ctx}.kind is \"{}\", expected \"instrument\" or \"audio\"; dropped",
                 s.as_str()
             ));
             return None;
         }
         Some(other) => {
             warnings.push(format!(
-                "{ctx}.kind is {}, expected \"instrument\"; dropped",
+                "{ctx}.kind is {}, expected \"instrument\" or \"audio\"; dropped",
                 describe(&other)
             ));
             return None;
         }
         None => {
             warnings.push(format!(
-                "{ctx}.kind is missing, expected \"instrument\"; dropped"
+                "{ctx}.kind is missing, expected \"instrument\" or \"audio\"; dropped"
             ));
             return None;
         }
@@ -2122,6 +2145,190 @@ fn read_section(key: &str, el: &ValueOrContainer, warnings: &mut Vec<String>) ->
     }
 }
 
+/// `audio` root key (a `LoroMap` audio-id → audio-file map): imported
+/// project media metadata. Every entry is validated strictly — the
+/// `hash` becomes a file name inside the media dir, so anything that is
+/// not a canonical BLAKE3 hex must never reach [`Core::audio_path`].
+/// Never panics on remote ops.
+fn read_audio(root: &LoroMap, warnings: &mut Vec<String>) -> BTreeMap<String, AudioFile> {
+    let am = match root.get(K_AUDIO) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return BTreeMap::new(),
+        Some(ValueOrContainer::Container(Container::Map(am))) => am,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_AUDIO} is {}, expected a map; using {{}}",
+                describe(&other)
+            ));
+            return BTreeMap::new();
+        }
+    };
+    let mut audio = BTreeMap::new();
+    am.for_each(|key, el| {
+        if let Some(a) = read_audio_file(key, &el, warnings) {
+            audio.insert(key.to_string(), a);
+        }
+    });
+    audio
+}
+
+fn read_audio_file(
+    key: &str,
+    el: &ValueOrContainer,
+    warnings: &mut Vec<String>,
+) -> Option<AudioFile> {
+    let ctx = format!("audio \"{key}\"");
+    let m = element_map(el, &ctx, warnings)?;
+    let id = key.to_string();
+    // The hash names the blob file inside the media dir — a value that
+    // is not a canonical 64-char lowercase hex could be a path
+    // (`../../x`), so the entry is dropped, never sanitized.
+    let hash = match req_str(m, "hash", &ctx, warnings) {
+        Some(h) if is_blake3_hex(&h) => h,
+        Some(h) => {
+            warnings.push(format!(
+                "{ctx}.hash \"{h}\" is not a 64-char lowercase blake3 hex; dropped"
+            ));
+            return None;
+        }
+        None => return None,
+    };
+    let name = audio_name(m, &ctx, warnings);
+    let sample_rate = match opt_i64(m, "sample_rate", &ctx, warnings) {
+        Some(v) if v > 0 && v <= i64::from(u32::MAX) => v as u32,
+        Some(v) => {
+            warnings.push(format!(
+                "audio \"{id}\".sample_rate is {v}, must be positive; dropped"
+            ));
+            return None;
+        }
+        None => {
+            warnings.push(format!(
+                "audio \"{id}\".sample_rate is missing or invalid; dropped"
+            ));
+            return None;
+        }
+    };
+    let channels = match opt_i64(m, "channels", &ctx, warnings) {
+        Some(v) if v > 0 && v <= i64::from(u16::MAX) => v as u16,
+        Some(v) => {
+            warnings.push(format!(
+                "audio \"{id}\".channels is {v}, must be positive; dropped"
+            ));
+            return None;
+        }
+        None => {
+            warnings.push(format!(
+                "audio \"{id}\".channels is missing or invalid; dropped"
+            ));
+            return None;
+        }
+    };
+    let frames = match opt_i64(m, "frames", &ctx, warnings) {
+        Some(v) if v >= 0 => v as u64,
+        Some(v) => {
+            warnings.push(format!(
+                "audio \"{id}\".frames is {v}, must be >= 0; dropped"
+            ));
+            return None;
+        }
+        None => {
+            warnings.push(format!(
+                "audio \"{id}\".frames is missing or invalid; dropped"
+            ));
+            return None;
+        }
+    };
+    let derived_from = match m.get("derived_from") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => None,
+        Some(ValueOrContainer::Value(LoroValue::Map(mv))) => {
+            let dctx = format!("audio \"{id}\".derived_from");
+            match (
+                vmap_str(&mv, "audio", &dctx, warnings),
+                vmap_str(&mv, "kind", &dctx, warnings),
+            ) {
+                (Some(audio), Some(kind)) if !audio.is_empty() && !kind.is_empty() => {
+                    Some(AudioDerivation { audio, kind })
+                }
+                _ => {
+                    warnings.push(format!(
+                        "{dctx} needs non-empty \"audio\" and \"kind\" strings; ignored"
+                    ));
+                    None
+                }
+            }
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "audio \"{id}\".derived_from is {}, expected a map {{audio,kind}} or null; ignored",
+                describe(&other)
+            ));
+            None
+        }
+    };
+    Some(AudioFile {
+        id,
+        hash,
+        name,
+        sample_rate,
+        channels,
+        frames,
+        derived_from,
+    })
+}
+
+/// Whether `s` is a canonical BLAKE3 hex: exactly 64 lowercase hex
+/// chars. The hash names a file inside the media dir, so the
+/// materialize boundary accepts only this form — never a path.
+fn is_blake3_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The stored display name of an audio file is a basename — a remote
+/// peer must never smuggle a directory (`a/b`, `a\b`) or `..` into it.
+/// Strips to the last path component; `"."`/`".."`/empty leftovers
+/// become `"audio"`.
+fn audio_name(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> String {
+    let raw = match opt_str(m, "name", ctx, warnings) {
+        Some(s) if !s.trim().is_empty() => s,
+        Some(_) => {
+            warnings.push(format!("{ctx}.name is empty; using \"audio\""));
+            return "audio".to_string();
+        }
+        None => return "audio".to_string(),
+    };
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .expect("rsplit yields at least one item")
+        .trim();
+    let base = match base {
+        "" | "." | ".." => {
+            warnings.push(format!(
+                "{ctx}.name \"{raw}\" leaves no basename; using \"audio\""
+            ));
+            "audio".to_string()
+        }
+        b => {
+            if b != raw.trim() {
+                warnings.push(format!(
+                    "{ctx}.name \"{raw}\" is not a basename; stripped to \"{b}\""
+                ));
+            }
+            b.to_string()
+        }
+    };
+    if base.chars().count() > NAME_MAX_CHARS {
+        warnings.push(format!(
+            "{ctx}.name is {} characters, above {NAME_MAX_CHARS}; truncated",
+            base.chars().count()
+        ));
+        return base.chars().take(NAME_MAX_CHARS).collect();
+    }
+    base
+}
+
 /// `slots` root key (a `LoroMap` slot-id → slot map). Cross-references are
 /// checked against the already-materialized tracks and patterns.
 fn read_slots(
@@ -2390,6 +2597,66 @@ mod tests {
             "warnings: {:?}",
             m.warnings
         );
+
+        // audio entries: the hash names a file inside the media dir, so
+        // anything that is not a canonical blake3 hex is dropped —
+        // never sanitized into a path. Path-y names are stripped to a
+        // basename; zero sample_rate/channels drop the entry.
+        let doc = ProjectDoc::new();
+        let root = doc.raw_doc().get_map(ROOT_PROJECT);
+        let audio = root.ensure_mergeable_map(K_AUDIO).expect("audio map");
+        for (key, hash) in [
+            ("a_path", "../../x"),
+            ("a_upper", "ABCDEF"),
+            ("a_upper64", &"F".repeat(64)),
+            ("a_nonhex", &"g".repeat(64)),
+            ("a_short", "abc"),
+        ] {
+            let am = audio.insert_container(key, LoroMap::new()).expect("audio");
+            am.insert("id", key).expect("id");
+            am.insert("hash", hash).expect("hash");
+            am.insert("name", "x.wav").expect("name");
+            am.insert("sample_rate", 48000_i64).expect("sample_rate");
+            am.insert("channels", 2_i64).expect("channels");
+            am.insert("frames", 100_i64).expect("frames");
+        }
+        // Valid hash but sample_rate/channels 0 → dropped.
+        for (key, sr, ch) in [("a_sr0", 0_i64, 2_i64), ("a_ch0", 48000_i64, 0_i64)] {
+            let am = audio.insert_container(key, LoroMap::new()).expect("audio");
+            am.insert("id", key).expect("id");
+            am.insert("hash", "f".repeat(64)).expect("hash");
+            am.insert("name", "x.wav").expect("name");
+            am.insert("sample_rate", sr).expect("sample_rate");
+            am.insert("channels", ch).expect("channels");
+            am.insert("frames", 100_i64).expect("frames");
+        }
+        // A good entry survives; a path-y name strips to a basename.
+        let ok = audio
+            .insert_container("a_ok", LoroMap::new())
+            .expect("audio");
+        ok.insert("id", "a_ok").expect("id");
+        ok.insert("hash", "e".repeat(64)).expect("hash");
+        ok.insert("name", "../evil/dir/loop.wav").expect("name");
+        ok.insert("sample_rate", 44100_i64).expect("sample_rate");
+        ok.insert("channels", 1_i64).expect("channels");
+        ok.insert("frames", 88200_i64).expect("frames");
+        let sneaky = audio
+            .insert_container("a_dotdot", LoroMap::new())
+            .expect("audio");
+        sneaky.insert("id", "a_dotdot").expect("id");
+        sneaky.insert("hash", "d".repeat(64)).expect("hash");
+        sneaky.insert("name", "..").expect("name");
+        sneaky
+            .insert("sample_rate", 44100_i64)
+            .expect("sample_rate");
+        sneaky.insert("channels", 1_i64).expect("channels");
+        sneaky.insert("frames", 1_i64).expect("frames");
+        doc.raw_doc().commit();
+        let m = doc.materialize();
+        assert_eq!(m.project.audio.len(), 2, "audio: {:?}", m.project.audio);
+        assert_eq!(m.project.audio["a_ok"].name, "loop.wav");
+        assert_eq!(m.project.audio["a_ok"].hash, "e".repeat(64));
+        assert_eq!(m.project.audio["a_dotdot"].name, "audio");
 
         // random bytes fail to load without panic
         assert!(ProjectDoc::from_snapshot(&[0xde, 0xad, 0xbe, 0xef]).is_err());

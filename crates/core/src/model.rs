@@ -111,6 +111,10 @@ pub struct Project {
     pub loop_region: Option<LoopRegion>,
     /// Metronome settings.
     pub metronome: Metronome,
+    /// Imported audio media keyed by audio id (`import_audio`). The doc
+    /// holds metadata only — the bytes live under the media dir named
+    /// by [`AudioFile::hash`]; peers fetch them by hash, never by path.
+    pub audio: BTreeMap<String, AudioFile>,
     /// Agent-panel chat history, oldest first. Lives in the synced doc
     /// but outside undo/history (chat commits are undo-excluded and
     /// hidden from `list_history`).
@@ -130,9 +134,46 @@ impl Default for Project {
             slots: BTreeMap::new(),
             loop_region: None,
             metronome: Metronome::default(),
+            audio: BTreeMap::new(),
             chat: Vec::new(),
         }
     }
+}
+
+/// An imported audio file: the bytes were copied into the project's
+/// media dir under `hash` as the file name (no extension — decoders
+/// sniff content) and are never modified. The doc stores metadata
+/// only; a source path must never appear here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioFile {
+    /// Unique audio id (same as its key in [`Project::audio`]).
+    pub id: String,
+    /// BLAKE3 hex of the file's bytes — exactly 64 lowercase hex
+    /// chars. This is the blob's file name inside the media dir and
+    /// its sync address.
+    pub hash: String,
+    /// Display name: the source file's basename (no directories).
+    pub name: String,
+    /// Samples per second (> 0).
+    pub sample_rate: u32,
+    /// Channel count (> 0).
+    pub channels: u16,
+    /// Length in frames (samples per channel).
+    pub frames: u64,
+    /// Provenance when this file was derived from another project
+    /// audio file (stem split, bounce, …); `None` for a plain import.
+    #[serde(default)]
+    pub derived_from: Option<AudioDerivation>,
+}
+
+/// Where a derived [`AudioFile`] came from — e.g. `"stem:drums"` of
+/// another audio id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioDerivation {
+    /// Source audio id in the same project.
+    pub audio: String,
+    /// Derivation kind: `"stem:drums"`, `"stem:bass"`, `"bounce"`, …
+    pub kind: String,
 }
 
 /// Who wrote a chat message. Serializes as `"user"` or `"assistant"`.
@@ -305,8 +346,7 @@ impl TrackRole {
     }
 }
 
-/// What produces or plays sound on a track. Serde-tagged by `"type"`;
-/// `audio` tracks arrive in a later milestone.
+/// What produces or plays sound on a track. Serde-tagged by `"type"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TrackKind {
@@ -314,6 +354,14 @@ pub enum TrackKind {
     Instrument {
         /// The instrument played by this track's patterns.
         instrument: Instrument,
+    },
+    /// An audio track: plays audio clips (a later milestone) and can
+    /// be record-armed.
+    Audio {
+        /// Record-armed: the next recording captures onto this track.
+        arm: bool,
+        /// Input monitoring: pass the armed input through the track.
+        monitor: bool,
     },
 }
 

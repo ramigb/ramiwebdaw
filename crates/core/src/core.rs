@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,7 +27,7 @@ use serde_json::{json, Value};
 use crate::command::{Command, NewNote, NoteUpdate, Query, TickRange};
 use crate::doc::{
     insert_forcing_op, key_value, DocError, Materialized, Origin, ProjectDoc, CHAT_ORIGIN_PREFIX,
-    K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SECTIONS, K_SLOTS, K_TRACKS,
+    K_AUDIO, K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SECTIONS, K_SLOTS, K_TRACKS,
     TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::model::{
@@ -228,6 +229,11 @@ pub struct Core {
     doc: ProjectDoc,
     undo: UndoManager,
     project_dir: Option<PathBuf>,
+    /// Where imported audio blobs live: `<project_dir>/audio` once the
+    /// project is saved; a per-doc temp dir until then. Created lazily
+    /// on the first `import_audio` / `save_project` copy.
+    // shortcut: temp media dirs are never cleaned up; add cleanup on exit if they pile up
+    media_dir: PathBuf,
     open_tx: Option<String>,
     /// Monotone counter feeding [`Core::next_id`]; combined with the doc's
     /// peer id it makes every generated entity id unique across peers.
@@ -292,10 +298,17 @@ impl Core {
     /// part of the doc, so a fresh project always starts stopped at 0.
     fn wrap(doc: ProjectDoc, project_dir: Option<PathBuf>) -> Self {
         let undo = Self::undo_manager(doc.raw_doc());
+        let media_dir = match &project_dir {
+            Some(dir) => dir.join("audio"),
+            // An unsaved project gets a per-doc temp dir, created
+            // lazily on the first `import_audio`.
+            None => std::env::temp_dir().join(format!("rdaw-media-{}", base36(doc.peer_id()))),
+        };
         Core {
             doc,
             undo,
             project_dir,
+            media_dir,
             open_tx: None,
             id_counter: 0,
             transport: TransportState::default(),
@@ -379,6 +392,31 @@ impl Core {
     /// The directory this project was last saved to / opened from.
     pub fn project_dir(&self) -> Option<&Path> {
         self.project_dir.as_deref()
+    }
+
+    /// The project media dir imported audio files are copied into
+    /// (`<project_dir>/audio` once the project is saved; a per-doc temp
+    /// dir until then). Created lazily on the first `import_audio`.
+    pub fn media_dir(&self) -> &Path {
+        &self.media_dir
+    }
+
+    /// The on-disk path of an imported audio file
+    /// (`<media_dir>/<blake3 hex>`, no extension — decoders sniff
+    /// content); for the engine. `None` for an unknown audio id or a
+    /// blob that is not on this machine yet — a synced doc can
+    /// reference audio whose blob sync has not fetched.
+    pub fn audio_path(&self, audio_id: &str) -> Option<PathBuf> {
+        let hash = self
+            .doc
+            .materialize()
+            .project
+            .audio
+            .get(audio_id)?
+            .hash
+            .clone();
+        let path = self.media_dir.join(&hash);
+        path.is_file().then_some(path)
     }
 
     /// This document's Loro peer ID (each fork/peer has its own).
@@ -472,7 +510,12 @@ impl Core {
     /// peer id, a fresh undo stack, and no remembered save path. Merge the
     /// fork back later with [`Core::export_updates`] + [`Core::import_remote`].
     pub fn fork(&self) -> Core {
-        Core::wrap(self.doc.fork(), None)
+        let mut core = Core::wrap(self.doc.fork(), None);
+        // Blobs are content-addressed and never modified: a branch
+        // shares the source's media dir — new imports only add
+        // hash-named files.
+        core.media_dir = self.media_dir.clone();
+        core
     }
 
     /// Runs a read-only [`Query`]. Never mutates the document.
@@ -745,6 +788,7 @@ impl Core {
             Command::SetLoop { start, end, clear } => self.set_loop(start, end, clear, &origin),
             Command::SetMetronome { enabled } => self.set_metronome(enabled, &origin),
             Command::SetAudioDevice { id } => self.set_audio_device(id.as_deref()),
+            Command::ImportAudio { path } => self.import_audio(&path, &origin),
             Command::AddLibraryFolder { path } => self.add_library_folder(&path),
             Command::RemoveLibraryFolder { path } => self.remove_library_folder(&path),
             Command::PreviewSample {
@@ -1042,6 +1086,39 @@ impl Core {
                 ),
             )
         })?;
+        // Copy every referenced audio blob into <dir>/audio/ next to
+        // the snapshot (files already there are skipped), then the
+        // media dir moves with the project.
+        let new_media = dir.join("audio");
+        for a in self.doc.materialize().project.audio.values() {
+            let src = self.media_dir.join(&a.hash);
+            if !src.is_file() {
+                // Referenced blob not on this machine — a synced doc
+                // can name audio whose blob sync has not fetched it.
+                continue;
+            }
+            let dst = new_media.join(&a.hash);
+            if dst.exists() {
+                continue;
+            }
+            fs::create_dir_all(&new_media).map_err(|e| {
+                CoreError::new(
+                    "io",
+                    format!("cannot create \"{}\": {e}", new_media.display()),
+                )
+            })?;
+            fs::copy(&src, &dst).map_err(|e| {
+                CoreError::new(
+                    "io",
+                    format!(
+                        "cannot copy audio \"{}\" into \"{}\": {e}",
+                        src.display(),
+                        new_media.display()
+                    ),
+                )
+            })?;
+        }
+        self.media_dir = new_media;
         self.project_dir = Some(dir.clone());
         Ok(DispatchOk {
             value: json!({ "path": dir.display().to_string(), "bytes": bytes.len() }),
@@ -1124,6 +1201,133 @@ impl Core {
         })
     }
 
+    /// `import_audio`: validates the source is a WAV (hound reads the
+    /// header — sample rate, channels, frames), streams it through a
+    /// BLAKE3 hasher, then copies it into the media dir under `<hash>`
+    /// (no extension — decoders sniff content). The doc keeps metadata
+    /// only: the file basename, never the source path. A hash already
+    /// in `project.audio` dedups to the existing audio id.
+    fn import_audio(&mut self, path: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err(invalid_args(
+                "path must not be empty. Example: {\"path\":\"/home/me/samples/break.wav\"}",
+            ));
+        }
+        let src = PathBuf::from(path);
+        if !src.is_file() {
+            return Err(invalid_args(format!(
+                "cannot import \"{path}\": not an existing file. Pass the path of a .wav on this machine. Example: {{\"path\":\"/home/me/samples/break.wav\"}}"
+            )));
+        }
+        // Header check first: only WAV imports for now (MP3 is C-117).
+        let reader = hound::WavReader::open(&src).map_err(|e| {
+            invalid_args(format!(
+                "cannot import \"{path}\": {e}; only .wav for now; MP3 support is coming"
+            ))
+        })?;
+        let spec = reader.spec();
+        let frames = u64::from(reader.duration());
+        drop(reader);
+        let name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "audio".to_string());
+        // The source is streamed through the hasher — a file is never
+        // read whole into memory.
+        let hash = hash_file(&src)?;
+        let project = self.doc.materialize().project;
+        if let Some(existing) = project.audio.values().find(|a| a.hash == hash) {
+            // The doc knows the content but the blob may be missing on
+            // this machine (a synced doc, or an undone import's file
+            // that was since removed): restore it so `audio_path`
+            // resolves.
+            let dst = self.media_dir.join(&hash);
+            if !dst.is_file() {
+                self.copy_into_media(&src, &dst)?;
+            }
+            return Ok(DispatchOk {
+                value: json!({ "audio_id": existing.id }),
+                changed: false,
+            });
+        }
+        let dst = self.media_dir.join(&hash);
+        if !dst.is_file() {
+            self.copy_into_media(&src, &dst)?;
+        }
+        let audio_id = self.next_id();
+        let aid = audio_id.clone();
+        let sample_rate = i64::from(spec.sample_rate);
+        let channels = i64::from(spec.channels);
+        let frames = i64::try_from(frames).unwrap_or(i64::MAX);
+        self.commit(
+            origin.clone(),
+            &format!("Import audio \"{name}\""),
+            move |root| {
+                let audio = root.ensure_mergeable_map(K_AUDIO)?;
+                let am = audio.insert_container(&aid, LoroMap::new())?;
+                am.insert("id", aid.clone())?;
+                am.insert("hash", hash)?;
+                am.insert("name", name)?;
+                am.insert("sample_rate", sample_rate)?;
+                am.insert("channels", channels)?;
+                am.insert("frames", frames)?;
+                am.insert("derived_from", LoroValue::Null)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "audio_id": audio_id }),
+            changed: true,
+        })
+    }
+
+    /// Copies `src` into the media dir as `dst`, through a temp name +
+    /// rename so a crash never leaves a half-written blob under its
+    /// hash. The media dir is created lazily on first use. `dst` is
+    /// skipped when it already exists (same content — it is named by
+    /// hash).
+    fn copy_into_media(&self, src: &Path, dst: &Path) -> Result<(), CoreError> {
+        fs::create_dir_all(&self.media_dir).map_err(|e| {
+            CoreError::new(
+                "io",
+                format!(
+                    "cannot create media dir \"{}\": {e}",
+                    self.media_dir.display()
+                ),
+            )
+        })?;
+        let tmp = dst.with_extension("part");
+        {
+            let mut input = io::BufReader::new(fs::File::open(src).map_err(|e| {
+                CoreError::new("io", format!("cannot read \"{}\": {e}", src.display()))
+            })?);
+            let mut output = io::BufWriter::new(fs::File::create(&tmp).map_err(|e| {
+                CoreError::new("io", format!("cannot write \"{}\": {e}", tmp.display()))
+            })?);
+            io::copy(&mut input, &mut output).map_err(|e| {
+                CoreError::new(
+                    "io",
+                    format!("cannot copy \"{}\" into the media dir: {e}", src.display()),
+                )
+            })?;
+            output.flush().map_err(|e| {
+                CoreError::new("io", format!("cannot write \"{}\": {e}", tmp.display()))
+            })?;
+        }
+        fs::rename(&tmp, dst).map_err(|e| {
+            CoreError::new(
+                "io",
+                format!(
+                    "cannot rename \"{}\" to \"{}\": {e}",
+                    tmp.display(),
+                    dst.display()
+                ),
+            )
+        })
+    }
+
     /// `add_track`: the command builds the preset's instrument — the
     /// body comes from [`INSTRUMENT_PRESETS`]
     /// (`list_instruments_and_presets` reports the same table).
@@ -1137,6 +1341,9 @@ impl Core {
         index: Option<u32>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
+        if kind == "audio" {
+            return self.add_audio_track(instrument_preset, name, index, origin);
+        }
         // An unknown preset resolves to the starter kit here but still
         // errors inside `add_track_with_instrument` (the kind check comes
         // first there, keeping the arg-error order unchanged).
@@ -1145,6 +1352,63 @@ impl Core {
             .find(|p| Some(p.id) == instrument_preset)
             .map_or(PresetBody::Kit(STARTER_KIT), |p| p.body);
         self.add_track_with_instrument(kind, instrument_preset, name, index, body, origin)
+    }
+
+    /// `add_track` with `kind:"audio"`: an audio track takes no
+    /// `instrument_preset` (an error when given — presets apply to
+    /// instrument tracks only) and defaults to the name "Audio" and
+    /// role "other". Writes the track map (`arm`/`monitor` false, no
+    /// instrument) in ONE commit — one undo step.
+    fn add_audio_track(
+        &mut self,
+        instrument_preset: Option<&str>,
+        name: Option<&str>,
+        index: Option<u32>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if let Some(p) = instrument_preset {
+            return Err(invalid_args(format!(
+                "instrument_preset \"{p}\" does not apply to audio tracks — omit it. Valid presets ({}) are for kind \"instrument\". Example: {{\"kind\":\"audio\"}}",
+                preset_id_list()
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let existing: HashSet<&str> = project.tracks.iter().map(|t| t.name.as_str()).collect();
+        let name = match name {
+            Some(n) => check_name(n, "name")?,
+            None => unique_name(&existing, "Audio"),
+        };
+        let color = i64::from(project.tracks.len() as u8 % TRACK_COLOR_COUNT);
+        let track_id = self.next_id();
+        let pos = index.map_or(project.tracks.len(), |i| i as usize);
+        let tid = track_id.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Add track \"{name}\""),
+            move |root| {
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                // pos was computed from the materialized model; clamp
+                // again in case unmaterializable garbage hides list
+                // elements.
+                let pos = pos.min(tracks.len());
+                let tm = tracks.insert_container(pos, LoroMap::new())?;
+                tm.insert("id", tid)?;
+                tm.insert("name", name)?;
+                tm.insert("color", color)?;
+                tm.insert("role", "other")?;
+                tm.insert("kind", "audio")?;
+                tm.insert("arm", false)?;
+                tm.insert("monitor", false)?;
+                tm.insert_container("clips", LoroList::new())?;
+                tm.insert("mute", false)?;
+                tm.insert("solo", false)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track_id }),
+            changed: true,
+        })
     }
 
     /// [`Core::seed_default_project`]'s entry point: the kit path with
@@ -1185,7 +1449,7 @@ impl Core {
     ) -> Result<DispatchOk, CoreError> {
         if kind != "instrument" {
             return Err(invalid_args(format!(
-                "kind must be \"instrument\" (the only track kind today; audio tracks arrive in a later milestone), got \"{kind}\". Example: {{\"kind\":\"instrument\"}}"
+                "kind must be \"instrument\" or \"audio\", got \"{kind}\". Examples: {{\"kind\":\"instrument\"}}, {{\"kind\":\"audio\"}}"
             )));
         }
         let preset = instrument_preset.unwrap_or("starter_kit");
@@ -1567,8 +1831,13 @@ impl Core {
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
-        if !project.tracks.iter().any(|t| t.id == track) {
-            return Err(unknown_track_err(&project, track));
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        if let TrackKind::Audio { .. } = tr.kind {
+            return Err(not_instrument_track_err(&project, tr));
         }
         let length = length_ticks.unwrap_or(DEFAULT_PATTERN_LEN);
         if !(PATTERN_LEN_MIN..=PATTERN_LEN_MAX).contains(&length)
@@ -2120,6 +2389,9 @@ impl Core {
             .iter()
             .find(|t| t.id == track)
             .ok_or_else(|| unknown_track_err(&project, track))?;
+        if let TrackKind::Audio { .. } = tr.kind {
+            return Err(not_instrument_track_err(&project, tr));
+        }
         if slot.is_some() == pattern.is_some() {
             return Err(invalid_args(
                 "pass exactly one of slot or pattern. Example: {\"track\":\"<track_id>\",\"slot\":\"<slot_id>\",\"start\":0}",
@@ -2975,6 +3247,9 @@ impl Core {
             .iter()
             .find(|t| t.id == track)
             .ok_or_else(|| unknown_track_err(&project, track))?;
+        if let TrackKind::Audio { .. } = tr.kind {
+            return Err(not_instrument_track_err(&project, tr));
+        }
         let Some(preset_row) = INSTRUMENT_PRESETS.iter().find(|p| p.id == preset) else {
             return Err(invalid_args(format!(
                 "unknown preset \"{preset}\". Valid presets: {} (see list_instruments_and_presets). Example: {{\"track\":\"{track}\",\"preset\":\"808\"}}",
@@ -3010,9 +3285,11 @@ impl Core {
             .tracks
             .iter()
             .find(|t| t.id == track)
-            .map(|t| {
-                let TrackKind::Instrument { instrument } = &t.kind;
-                serde_json::to_value(instrument).unwrap_or(Value::Null)
+            .map(|t| match &t.kind {
+                TrackKind::Instrument { instrument } => {
+                    serde_json::to_value(instrument).unwrap_or(Value::Null)
+                }
+                TrackKind::Audio { .. } => Value::Null,
             })
             .unwrap_or(Value::Null);
         Ok(DispatchOk {
@@ -3042,7 +3319,9 @@ impl Core {
             .iter()
             .find(|t| t.id == track)
             .ok_or_else(|| unknown_track_err(&project, track))?;
-        let TrackKind::Instrument { instrument } = &tr.kind;
+        let TrackKind::Instrument { instrument } = &tr.kind else {
+            return Err(not_instrument_track_err(&project, tr));
+        };
         let name = tr.name.clone();
         let tid = track.to_string();
         match instrument {
@@ -3678,6 +3957,17 @@ impl Core {
         let mut project = serde_json::to_value(&project).expect("project serializes");
         if let Value::Object(map) = &mut project {
             let _ = map.remove("chat");
+            // Each audio file reports its duration in seconds too —
+            // derived at read time, not stored in the doc.
+            if let Some(Value::Object(audio)) = map.get_mut("audio") {
+                for a in audio.values_mut() {
+                    if let (Some(f), Some(sr)) = (a["frames"].as_f64(), a["sample_rate"].as_f64()) {
+                        if sr > 0.0 {
+                            a["seconds"] = json!(((f / sr) * 1000.0).round() / 1000.0);
+                        }
+                    }
+                }
+            }
         }
         let mut value = json!({
             "project": project,
@@ -3820,7 +4110,9 @@ impl Core {
             .iter()
             .find(|t| t.id == track)
             .ok_or_else(|| unknown_track_err(&project, track))?;
-        let TrackKind::Instrument { instrument } = &tr.kind;
+        let TrackKind::Instrument { instrument } = &tr.kind else {
+            return Err(not_instrument_track_err(&project, tr));
+        };
         let params = match instrument {
             Instrument::Sampler {
                 mode: SamplerMode::Kit { pads },
@@ -4574,7 +4866,9 @@ fn kit_track_pads<'p>(project: &'p Project, track: &str) -> Result<&'p [Pad], Co
         .iter()
         .find(|t| t.id == track)
         .ok_or_else(|| unknown_kit_track_err(project, track))?;
-    let TrackKind::Instrument { instrument } = &tr.kind;
+    let TrackKind::Instrument { instrument } = &tr.kind else {
+        return Err(not_instrument_track_err(project, tr));
+    };
     match instrument {
         Instrument::Sampler {
             mode: SamplerMode::Kit { pads },
@@ -4985,6 +5279,20 @@ fn pad_index(pads: &LoroList, pad_id: &str) -> Option<usize> {
     None
 }
 
+/// Streams a file through a BLAKE3 hasher — the content-addressed
+/// name every imported blob gets in the media dir (64 lowercase hex
+/// chars). Never reads the whole file into memory.
+fn hash_file(src: &Path) -> Result<String, CoreError> {
+    let mut hasher = blake3::Hasher::new();
+    let mut input =
+        io::BufReader::new(fs::File::open(src).map_err(|e| {
+            CoreError::new("io", format!("cannot read \"{}\": {e}", src.display()))
+        })?);
+    io::copy(&mut input, &mut hasher)
+        .map_err(|e| CoreError::new("io", format!("cannot read \"{}\": {e}", src.display())))?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
 /// base36 (`0-9a-z`) encoding of `v` — used to make short entity ids.
 fn base36(mut v: u64) -> String {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -5016,6 +5324,30 @@ fn check_name(name: &str, field: &str) -> Result<String, CoreError> {
         )));
     }
     Ok(name.to_string())
+}
+
+/// `invalid_args` for a command that only works on instrument tracks
+/// but got an audio track: names the track and lists the instrument
+/// track ids (or how to add one) so the caller can fix the call.
+fn not_instrument_track_err(project: &Project, tr: &Track) -> CoreError {
+    let instruments = project
+        .tracks
+        .iter()
+        .filter(|t| matches!(t.kind, TrackKind::Instrument { .. }))
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if instruments.is_empty() {
+        format!(
+            "track \"{}\" (\"{}\") is an audio track — this command only works on instrument tracks. The project has no instrument tracks; create one with add_track: {{\"kind\":\"instrument\"}}",
+            tr.id, tr.name
+        )
+    } else {
+        format!(
+            "track \"{}\" (\"{}\") is an audio track — this command only works on instrument tracks. Instrument tracks: {instruments}",
+            tr.id, tr.name
+        )
+    })
 }
 
 /// `invalid_args` for a track id that is not in the materialized project:

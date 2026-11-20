@@ -431,8 +431,10 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         if track.mute || (any_solo && !track.solo) {
             continue;
         }
-        // Single-variant TrackKind today; plain `let` stays refutable-free.
-        let TrackKind::Instrument { instrument } = &track.kind;
+        // C-105: audio tracks produce no sound yet.
+        let TrackKind::Instrument { instrument } = &track.kind else {
+            continue;
+        };
         let Instrument::Sampler { mode } = instrument else {
             continue;
         };
@@ -632,7 +634,10 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         if track.mute || (any_solo && !track.solo) {
             continue;
         }
-        let TrackKind::Instrument { instrument } = &track.kind;
+        // C-105: audio tracks produce no sound yet.
+        let TrackKind::Instrument { instrument } = &track.kind else {
+            continue;
+        };
         let Instrument::Synth { params } = instrument else {
             continue;
         };
