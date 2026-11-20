@@ -212,19 +212,19 @@ fn compile_skips_bad_refs_without_panic() {
                             id: "pd1".to_string(),
                             key: 36,
                             sample: "kit:kick".to_string(),
-                            gain_db: 0.0,
+                            ..Pad::default()
                         },
                         Pad {
                             id: "pd2".to_string(),
                             key: 37,
                             sample: "kit:does_not_exist".to_string(),
-                            gain_db: 0.0,
+                            ..Pad::default()
                         },
                         Pad {
                             id: "pd3".to_string(),
                             key: 38,
                             sample: "audio:not-a-kit-ref".to_string(),
-                            gain_db: 0.0,
+                            ..Pad::default()
                         },
                     ],
                 },

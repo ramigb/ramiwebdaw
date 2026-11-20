@@ -61,3 +61,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c7: polymeter is write-time only · set_row_length changes how toggle_step writes; notes stay the single source of truth, engine just plays notes.
 2026-11-20 · c7: set_pattern_length is non-destructive · notes beyond the end stay in the doc and are skipped by the compiler; growing back restores them.
 2026-11-20 · c7: swing curve · amount 1.0 = triplet feel (the 2nd 16th of each 8th moves from 240 to 320 ticks, delay = amount × 80 ticks), like Ableton; applied as a piecewise-linear warp per 8th note at compile time (doc notes untouched). 50% = 40 ticks.
+2026-11-20 · c8: split C-52 → C-59 (core pads) + C-60 (engine choke/gated/ADSR); C-54 keeps library+search, preview/audition → C-62 · cards were >45 min and core+engine at once
+2026-11-20 · pad `sample` in the doc = "kit:<name>" or (later) an AudioId; local folder paths are never written to the doc · peers must never receive local paths (architecture §trust); folder samples reach pads via import_audio (copy+hash)
+2026-11-20 · starter kit hat_closed + hat_open share choke group 1 · standard drum-machine behaviour, makes "choke works" audible by default
+2026-11-20 · PC keyboard uses KeyboardEvent.code (physical keys), FL layout, Z row = base (C3=48), Q row = base+12, Minus/Equal shift octave · layout-independent, matches FL muscle memory

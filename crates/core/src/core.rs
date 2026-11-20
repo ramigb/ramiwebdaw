@@ -28,8 +28,11 @@ use crate::doc::{
     K_PATTERNS, K_SLOTS, K_TRACKS, TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::model::{
-    Pattern, Project, Slot, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, NAME_MAX_CHARS, PATTERN_LEN_MAX,
-    PATTERN_LEN_MIN, PATTERN_LEN_STEP, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, TrackKind, DEFAULT_PATTERN_LEN,
+    DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
+    PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
+    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
+    STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 
 /// File name of the Loro snapshot inside a project directory.
@@ -367,6 +370,77 @@ impl Core {
                 len,
                 &origin,
             ),
+            Command::AddPad {
+                track,
+                key,
+                sample,
+                gain_db,
+                pan,
+                pitch,
+                start,
+                end,
+                attack_ms,
+                decay_ms,
+                sustain,
+                release_ms,
+                choke,
+                mode,
+            } => self.add_pad(
+                &track,
+                PadArgs {
+                    key: Some(key),
+                    sample: Some(sample),
+                    gain_db,
+                    pan,
+                    pitch,
+                    start,
+                    end,
+                    attack_ms,
+                    decay_ms,
+                    sustain,
+                    release_ms,
+                    choke,
+                    mode,
+                },
+                &origin,
+            ),
+            Command::UpdatePad {
+                track,
+                pad,
+                key,
+                sample,
+                gain_db,
+                pan,
+                pitch,
+                start,
+                end,
+                attack_ms,
+                decay_ms,
+                sustain,
+                release_ms,
+                choke,
+                mode,
+            } => self.update_pad(
+                &track,
+                &pad,
+                PadArgs {
+                    key,
+                    sample,
+                    gain_db,
+                    pan,
+                    pitch,
+                    start,
+                    end,
+                    attack_ms,
+                    decay_ms,
+                    sustain,
+                    release_ms,
+                    choke,
+                    mode,
+                },
+                &origin,
+            ),
+            Command::RemovePad { track, pad } => self.remove_pad(&track, &pad, &origin),
             Command::Play {} => {
                 self.transport.playing = true;
                 Ok(DispatchOk {
@@ -653,9 +727,9 @@ impl Core {
         };
         let color = i64::from(project.tracks.len() as u8 % TRACK_COLOR_COUNT);
         let track_id = self.next_id();
-        let pads: Vec<(String, u8, String)> = STARTER_KIT
+        let pads: Vec<(String, u8, String, u8)> = STARTER_KIT
             .iter()
-            .map(|(key, sample)| (self.next_id(), *key, format!("kit:{sample}")))
+            .map(|(key, sample, choke)| (self.next_id(), *key, format!("kit:{sample}"), *choke))
             .collect();
         let pos = index.map_or(project.tracks.len(), |i| i as usize);
         let tid = track_id.clone();
@@ -678,12 +752,14 @@ impl Core {
                 let mode = im.insert_container("mode", LoroMap::new())?;
                 mode.insert("type", "kit")?;
                 let pads_list = mode.insert_container("pads", LoroList::new())?;
-                for (pad_id, key, sample) in &pads {
+                for (pad_id, key, sample, choke) in &pads {
                     let pm = pads_list.push_container(LoroMap::new())?;
                     pm.insert("id", pad_id.clone())?;
                     pm.insert("key", i64::from(*key))?;
                     pm.insert("sample", sample.clone())?;
                     pm.insert("gain_db", 0.0_f64)?;
+                    // The remaining pad fields default at materialize.
+                    pm.insert("choke", i64::from(*choke))?;
                 }
                 tm.insert_container("clips", LoroList::new())?;
                 tm.insert("mute", false)?;
@@ -1338,6 +1414,216 @@ impl Core {
         })
     }
 
+    /// `add_pad`: validates the track is a kit sampler, the key is free,
+    /// the sample is a valid `kit:<name>` ref, and every provided field
+    /// is in range — then pushes the pad map inside ONE commit (one undo
+    /// step).
+    fn add_pad(
+        &mut self,
+        track: &str,
+        args: PadArgs,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let pads = kit_track_pads(&project, track)?;
+        check_pad_args(&args)?;
+        let Some(key) = args.key else {
+            return Err(invalid_args(
+                "add_pad requires \"key\" (the MIDI note 0–127 that triggers the pad). Example: {\"track\":\"<track_id>\",\"key\":50,\"sample\":\"kit:rim\"}",
+            ));
+        };
+        let key = key as u8;
+        if let Some(e) = duplicate_pad_key_err(track, pads, key, None) {
+            return Err(e);
+        }
+        let Some(sample) = args.sample.clone() else {
+            return Err(invalid_args(
+                "add_pad requires \"sample\" (a \"kit:<name>\" ref). Example: {\"track\":\"<track_id>\",\"key\":50,\"sample\":\"kit:rim\"}",
+            ));
+        };
+        let start = args.start.unwrap_or(0.0);
+        let end = args.end.unwrap_or(1.0);
+        if start >= end {
+            return Err(invalid_args(format!(
+                "start must be < end (got start {start}, end {end}). Pass both, e.g. {{\"start\":0.0,\"end\":0.5}}"
+            )));
+        }
+        let pad_id = self.next_id();
+        let pid = pad_id.clone();
+        let tid = track.to_string();
+        let label = pad_label(&sample).to_string();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Add pad \"{label}\" on key {key}"),
+            move |root| {
+                let list = pads_container(root, &tid)?;
+                let pm = list.push_container(LoroMap::new())?;
+                pm.insert("id", pid)?;
+                pm.insert("key", i64::from(key))?;
+                pm.insert("sample", sample)?;
+                pm.insert("gain_db", args.gain_db.unwrap_or(0.0))?;
+                pm.insert("pan", args.pan.unwrap_or(0.0))?;
+                pm.insert("pitch", args.pitch.unwrap_or(0.0))?;
+                pm.insert("start", start)?;
+                pm.insert("end", end)?;
+                pm.insert("attack_ms", args.attack_ms.unwrap_or(0.0))?;
+                pm.insert("decay_ms", args.decay_ms.unwrap_or(0.0))?;
+                pm.insert("sustain", args.sustain.unwrap_or(1.0))?;
+                pm.insert(
+                    "release_ms",
+                    args.release_ms.unwrap_or(PAD_RELEASE_DEFAULT_MS),
+                )?;
+                pm.insert("choke", args.choke.unwrap_or(0) as i64)?;
+                pm.insert("mode", args.mode.unwrap_or_default().as_str())?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "pad_id": pad_id }),
+            changed: true,
+        })
+    }
+
+    /// `update_pad`: requires at least one field, validates it like
+    /// `add_pad` (plus the free-key and `start < end` pair checks
+    /// against the pad's current values), then writes only the provided
+    /// fields on the pad map inside ONE commit.
+    fn update_pad(
+        &mut self,
+        track: &str,
+        pad: &str,
+        args: PadArgs,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if !args.any() {
+            return Err(invalid_args(
+                "update_pad needs at least one field to change: key, sample, gain_db, pan, pitch, start, end, attack_ms, decay_ms, sustain, release_ms, choke, mode. Example: {\"track\":\"<track_id>\",\"pad\":\"<pad_id>\",\"pitch\":-2}",
+            ));
+        }
+        let project = self.doc.materialize().project;
+        let pads = kit_track_pads(&project, track)?;
+        let current = pads
+            .iter()
+            .find(|p| p.id == pad)
+            .ok_or_else(|| unknown_pad_err(track, pads, pad))?;
+        check_pad_args(&args)?;
+        if let Some(key) = args.key {
+            if let Some(e) = duplicate_pad_key_err(track, pads, key as u8, Some(pad)) {
+                return Err(e);
+            }
+        }
+        let eff_start = args.start.unwrap_or(current.start);
+        let eff_end = args.end.unwrap_or(current.end);
+        if eff_start >= eff_end {
+            return Err(invalid_args(format!(
+                "start must be < end (effective start {eff_start}, end {eff_end}); the pad's current values are start {}, end {} — pass both when shrinking the window",
+                current.start, current.end
+            )));
+        }
+        let pid = pad.to_string();
+        let tid = track.to_string();
+        let label = pad_label(args.sample.as_deref().unwrap_or(&current.sample)).to_string();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Update pad \"{label}\""),
+            move |root| {
+                let list = pads_container(root, &tid)?;
+                let Some(i) = pad_index(&list, &pid) else {
+                    return Err(LoroError::ArgErr(
+                        format!("pad \"{pid}\" is missing").into(),
+                    ));
+                };
+                let Some(ValueOrContainer::Container(Container::Map(pm))) = list.get(i) else {
+                    return Err(LoroError::ArgErr(
+                        format!("pad \"{pid}\" is missing").into(),
+                    ));
+                };
+                if let Some(key) = args.key {
+                    pm.insert("key", key as i64)?;
+                }
+                if let Some(sample) = &args.sample {
+                    pm.insert("sample", sample.clone())?;
+                }
+                if let Some(v) = args.gain_db {
+                    pm.insert("gain_db", v)?;
+                }
+                if let Some(v) = args.pan {
+                    pm.insert("pan", v)?;
+                }
+                if let Some(v) = args.pitch {
+                    pm.insert("pitch", v)?;
+                }
+                if let Some(v) = args.start {
+                    pm.insert("start", v)?;
+                }
+                if let Some(v) = args.end {
+                    pm.insert("end", v)?;
+                }
+                if let Some(v) = args.attack_ms {
+                    pm.insert("attack_ms", v)?;
+                }
+                if let Some(v) = args.decay_ms {
+                    pm.insert("decay_ms", v)?;
+                }
+                if let Some(v) = args.sustain {
+                    pm.insert("sustain", v)?;
+                }
+                if let Some(v) = args.release_ms {
+                    pm.insert("release_ms", v)?;
+                }
+                if let Some(c) = args.choke {
+                    pm.insert("choke", c as i64)?;
+                }
+                if let Some(m) = args.mode {
+                    pm.insert("mode", m.as_str())?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "pad_id": pad }),
+            changed: true,
+        })
+    }
+
+    /// `remove_pad`: validates the pad exists on the kit (unknown ids
+    /// list the kit's pads), then deletes its list element inside ONE
+    /// commit.
+    fn remove_pad(
+        &mut self,
+        track: &str,
+        pad: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let pads = kit_track_pads(&project, track)?;
+        let current = pads
+            .iter()
+            .find(|p| p.id == pad)
+            .ok_or_else(|| unknown_pad_err(track, pads, pad))?;
+        let pid = pad.to_string();
+        let tid = track.to_string();
+        let label = pad_label(&current.sample).to_string();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Remove pad \"{label}\""),
+            move |root| {
+                let list = pads_container(root, &tid)?;
+                let Some(i) = pad_index(&list, &pid) else {
+                    return Err(LoroError::ArgErr(
+                        format!("pad \"{pid}\" is missing").into(),
+                    ));
+                };
+                list.delete(i, 1)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "removed": true }),
+            changed: true,
+        })
+    }
+
     /// `set_loop`: `{start,end}` writes `loop_region`, `{clear:true}`
     /// removes it. Committed under the `transport:` origin prefix so undo
     /// skips it.
@@ -1500,22 +1786,266 @@ impl UndoOrRedo {
     }
 }
 
-/// The bundled starter kit: (GM key, kit sample name) pairs in pad order.
-/// Pads get sample `kit:<name>`; `assets/kit/generate` produces the WAVs.
-const STARTER_KIT: &[(u8, &str)] = &[
-    (36, "kick"),
-    (35, "kick_808"),
-    (38, "snare"),
-    (39, "clap"),
-    (37, "rim"),
-    (42, "hat_closed"),
-    (46, "hat_open"),
-    (70, "shaker"),
-    (45, "tom"),
-    (60, "perc_1"),
-    (61, "perc_2"),
-    (49, "crash"),
+/// The bundled starter kit: (GM key, kit sample name, choke group) in
+/// pad order. The closed and open hat share group 1 so they cut each
+/// other; 0 = no choke group. Pads get sample `kit:<name>`;
+/// `assets/kit/generate` produces the WAVs.
+const STARTER_KIT: &[(u8, &str, u8)] = &[
+    (36, "kick", 0),
+    (35, "kick_808", 0),
+    (38, "snare", 0),
+    (39, "clap", 0),
+    (37, "rim", 0),
+    (42, "hat_closed", 1),
+    (46, "hat_open", 1),
+    (70, "shaker", 0),
+    (45, "tom", 0),
+    (60, "perc_1", 0),
+    (61, "perc_2", 0),
+    (49, "crash", 0),
 ];
+
+/// The optional pad fields `add_pad`/`update_pad` share: `None` means
+/// "write the default" for `add_pad` and "leave unchanged" for
+/// `update_pad`.
+#[derive(Debug, Clone, Default)]
+struct PadArgs {
+    key: Option<u64>,
+    sample: Option<String>,
+    gain_db: Option<f64>,
+    pan: Option<f64>,
+    pitch: Option<f64>,
+    start: Option<f64>,
+    end: Option<f64>,
+    attack_ms: Option<f64>,
+    decay_ms: Option<f64>,
+    sustain: Option<f64>,
+    release_ms: Option<f64>,
+    choke: Option<u64>,
+    mode: Option<PadMode>,
+}
+
+impl PadArgs {
+    /// Whether at least one field is set (`update_pad` requires one).
+    fn any(&self) -> bool {
+        self.key.is_some()
+            || self.sample.is_some()
+            || self.gain_db.is_some()
+            || self.pan.is_some()
+            || self.pitch.is_some()
+            || self.start.is_some()
+            || self.end.is_some()
+            || self.attack_ms.is_some()
+            || self.decay_ms.is_some()
+            || self.sustain.is_some()
+            || self.release_ms.is_some()
+            || self.choke.is_some()
+            || self.mode.is_some()
+    }
+}
+
+/// The pads of the kit sampler on track `track` in the materialized
+/// project. Unknown track ids error via `unknown_kit_track_err`. Every
+/// instrument track is a kit today — when `TrackKind`/`SamplerMode`
+/// gain variants, a non-kit track must error here listing the kit
+/// track ids (the irrefutable destructuring forces that fix).
+fn kit_track_pads<'p>(project: &'p Project, track: &str) -> Result<&'p [Pad], CoreError> {
+    let tr = project
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .ok_or_else(|| unknown_kit_track_err(project, track))?;
+    let TrackKind::Instrument { instrument } = &tr.kind;
+    let Instrument::Sampler { mode } = instrument;
+    let SamplerMode::Kit { pads } = mode;
+    Ok(pads)
+}
+
+/// Validates every `Some` field of `args` against the pad ranges.
+/// Out-of-range args are errors (never clamps) naming the field and
+/// its range.
+fn check_pad_args(args: &PadArgs) -> Result<(), CoreError> {
+    if let Some(key) = args.key {
+        if key > 127 {
+            return Err(invalid_args(format!(
+                "key must be a MIDI note 0–127 (got {key}). Example: {{\"key\":36}}"
+            )));
+        }
+    }
+    if let Some(sample) = &args.sample {
+        check_pad_sample(sample)?;
+    }
+    check_pad_range("gain_db", args.gain_db, PAD_GAIN_MIN_DB, PAD_GAIN_MAX_DB)?;
+    check_pad_range("pan", args.pan, PAD_PAN_MIN, PAD_PAN_MAX)?;
+    check_pad_range("pitch", args.pitch, PAD_PITCH_MIN, PAD_PITCH_MAX)?;
+    check_pad_range("start", args.start, 0.0, 1.0)?;
+    check_pad_range("end", args.end, 0.0, 1.0)?;
+    check_pad_range("attack_ms", args.attack_ms, 0.0, PAD_ATTACK_MAX_MS)?;
+    check_pad_range("decay_ms", args.decay_ms, 0.0, PAD_DECAY_MAX_MS)?;
+    check_pad_range("sustain", args.sustain, 0.0, 1.0)?;
+    check_pad_range("release_ms", args.release_ms, 0.0, PAD_RELEASE_MAX_MS)?;
+    if let Some(choke) = args.choke {
+        if choke > PAD_CHOKE_MAX {
+            return Err(invalid_args(format!(
+                "choke must be a choke group 0–{PAD_CHOKE_MAX}, where 0 means none (got {choke}). Example: {{\"choke\":1}}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `invalid_args` when a provided pad field is non-finite or outside
+/// `min`..=`max`, naming the field and its range.
+fn check_pad_range(field: &str, v: Option<f64>, min: f64, max: f64) -> Result<(), CoreError> {
+    if let Some(v) = v {
+        if !v.is_finite() || !(min..=max).contains(&v) {
+            return Err(invalid_args(format!(
+                "{field} must be between {min} and {max} (got {v})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `sample` must be a `"kit:<name>"` starter-kit ref — imported-audio
+/// refs arrive with `import_audio`, and folder paths are never stored
+/// in the doc (peers must never receive local paths).
+fn check_pad_sample(sample: &str) -> Result<(), CoreError> {
+    if let Some(name) = sample.strip_prefix("kit:") {
+        if STARTER_KIT.iter().any(|(_, n, _)| *n == name) {
+            return Ok(());
+        }
+    }
+    let valid = STARTER_KIT
+        .iter()
+        .map(|(_, name, _)| format!("kit:{name}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(invalid_args(format!(
+        "unknown sample \"{sample}\". Valid sample refs: {valid}. Imported audio refs arrive with import_audio; file paths are never stored"
+    )))
+}
+
+/// `Some(error)` when `key` is already used on the kit, listing the
+/// used keys and pointing at `update_pad` (the fix when the caller
+/// meant to change the existing pad). `exclude` skips the pad being
+/// updated so keeping its own key is not a conflict.
+fn duplicate_pad_key_err(
+    track: &str,
+    pads: &[Pad],
+    key: u8,
+    exclude: Option<&str>,
+) -> Option<CoreError> {
+    let owner = pads
+        .iter()
+        .find(|p| p.key == key && Some(p.id.as_str()) != exclude)?;
+    let used = pads
+        .iter()
+        .map(|p| p.key.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(invalid_args(format!(
+        "key {key} is already used by pad \"{owner}\" on track \"{track}\". Used keys: {used}. To change that pad use update_pad: {{\"track\":\"{track}\",\"pad\":\"{owner}\",\"key\":<new key>}}",
+        owner = owner.id
+    )))
+}
+
+/// `invalid_args` for a pad command on an unknown track: lists the
+/// kit-sampler track ids — the only kind `add_pad`/`update_pad`/
+/// `remove_pad` accept (every track is a kit sampler today).
+fn unknown_kit_track_err(project: &Project, track: &str) -> CoreError {
+    let known = project
+        .tracks
+        .iter()
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if known.is_empty() {
+        format!(
+            "unknown kit-sampler track \"{track}\": the project has no tracks yet. Create one first with add_track: {{\"kind\":\"instrument\"}}"
+        )
+    } else {
+        format!("unknown kit-sampler track \"{track}\". Kit tracks: {known}")
+    })
+}
+
+/// `invalid_args` for a pad id not on this kit: lists the kit's pads
+/// with their keys and samples (or how to add the first pad).
+fn unknown_pad_err(track: &str, pads: &[Pad], pad: &str) -> CoreError {
+    let known = pads
+        .iter()
+        .map(|p| format!("{} (key {}, \"{}\")", p.id, p.key, p.sample))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if known.is_empty() {
+        format!(
+            "unknown pad \"{pad}\" on track \"{track}\": the kit has no pads. Add one with add_pad: {{\"track\":\"{track}\",\"key\":60,\"sample\":\"kit:kick\"}}"
+        )
+    } else {
+        format!("unknown pad \"{pad}\" on track \"{track}\". Pads on this kit: {known}")
+    })
+}
+
+/// Short pad label for commit messages: the kit sample name without
+/// its `kit:` prefix (a non-kit ref is used as-is).
+fn pad_label(sample: &str) -> &str {
+    sample.strip_prefix("kit:").unwrap_or(sample)
+}
+
+/// The kit's `pads` [`LoroList`] inside a commit: navigates to the
+/// track's `instrument.mode.pads`, repairing a missing or wrong-typed
+/// `pads` key with a fresh list. Commands already validated that the
+/// track is a kit sampler; a structurally broken instrument errors.
+fn pads_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
+    let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+    for i in 0..tracks.len() {
+        let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(i) else {
+            continue;
+        };
+        let is_track = matches!(
+            tm.get("id"),
+            Some(ValueOrContainer::Value(LoroValue::String(id)))
+                if id.as_str() == track_id
+        );
+        if !is_track {
+            continue;
+        }
+        let Some(ValueOrContainer::Container(Container::Map(im))) = tm.get("instrument") else {
+            return Err(LoroError::ArgErr(
+                format!("track \"{track_id}\" has no instrument map").into(),
+            ));
+        };
+        let Some(ValueOrContainer::Container(Container::Map(mode))) = im.get("mode") else {
+            return Err(LoroError::ArgErr(
+                format!("track \"{track_id}\" instrument has no mode map").into(),
+            ));
+        };
+        return match mode.get("pads") {
+            Some(ValueOrContainer::Container(Container::List(l))) => Ok(l),
+            _ => mode.insert_container("pads", LoroList::new()),
+        };
+    }
+    Err(LoroError::ArgErr(
+        format!("track \"{track_id}\" is missing").into(),
+    ))
+}
+
+/// Index of the pad map with `pad_id` inside a kit's `pads` list.
+fn pad_index(pads: &LoroList, pad_id: &str) -> Option<usize> {
+    for i in 0..pads.len() {
+        if let Some(ValueOrContainer::Container(Container::Map(m))) = pads.get(i) {
+            let is_pad = matches!(
+                m.get("id"),
+                Some(ValueOrContainer::Value(LoroValue::String(id)))
+                    if id.as_str() == pad_id
+            );
+            if is_pad {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
 
 /// base36 (`0-9a-z`) encoding of `v` — used to make short entity ids.
 fn base36(mut v: u64) -> String {

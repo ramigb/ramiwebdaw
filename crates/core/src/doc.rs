@@ -25,7 +25,12 @@
 //! `LoroList` of clip maps, `"mute"` bool, `"solo"` bool.
 //!
 //! Pad map: `"id"` string, `"key"` `i64` (MIDI 0–127), `"sample"` string,
-//! `"gain_db"` `f64`.
+//! `"gain_db"` `f64`, `"pan"` `f64` −1–1, `"pitch"` `f64` semitones
+//! −24–24, `"start"`/`"end"` `f64` 0–1 sample fractions (start < end),
+//! `"attack_ms"`/`"decay_ms"` `f64` 0–5000, `"sustain"` `f64` 0–1,
+//! `"release_ms"` `f64` 0–10000, `"choke"` `i64` 0–16 (0 = none),
+//! `"mode"` string (`one_shot`|`gated`). Every field after `gain_db`
+//! defaults when absent, so pads written before M2 still load.
 //!
 //! Clip map: `"type"` `"pattern_clip"`, `"id"` string, `"slot"` string
 //! (slot id), `"start"` `i64` ticks, `"len"` `i64` ticks (> 0),
@@ -80,11 +85,12 @@ use loro::{
 use serde::Deserialize;
 
 use crate::model::{
-    Clip, Instrument, LoopRegion, Metronome, Note, Pad, Pattern, PatternOrigin, Project,
+    Clip, Instrument, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project,
     SamplerMode, Slot, Track, TrackKind, TrackRole, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
-    DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
-    PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX,
-    TEMPO_MIN, TRACK_COLOR_COUNT,
+    DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
+    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 
 /// Name of the root `LoroMap` holding project header fields.
@@ -1174,27 +1180,104 @@ fn read_pad(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Opt
         }
         None => return None,
     };
-    let gain_db = match opt_f64(m, "gain_db", ctx, warnings) {
-        None => 0.0,
-        Some(v) if !v.is_finite() => {
-            warnings.push(format!("{ctx}.gain_db is {v}; using 0"));
-            0.0
-        }
-        Some(v) if !(PAD_GAIN_MIN_DB..=PAD_GAIN_MAX_DB).contains(&v) => {
-            let clamped = v.clamp(PAD_GAIN_MIN_DB, PAD_GAIN_MAX_DB);
+    let gain_db = pad_f64(
+        m,
+        "gain_db",
+        ctx,
+        PAD_GAIN_MIN_DB,
+        PAD_GAIN_MAX_DB,
+        0.0,
+        warnings,
+    );
+    let pan = pad_f64(m, "pan", ctx, PAD_PAN_MIN, PAD_PAN_MAX, 0.0, warnings);
+    let pitch = pad_f64(m, "pitch", ctx, PAD_PITCH_MIN, PAD_PITCH_MAX, 0.0, warnings);
+    let mut start = pad_f64(m, "start", ctx, 0.0, 1.0, 0.0, warnings);
+    let mut end = pad_f64(m, "end", ctx, 0.0, 1.0, 1.0, warnings);
+    if start >= end {
+        warnings.push(format!(
+            "{ctx}: start {start} must be < end {end}; resetting both to 0–1"
+        ));
+        start = 0.0;
+        end = 1.0;
+    }
+    let attack_ms = pad_f64(m, "attack_ms", ctx, 0.0, PAD_ATTACK_MAX_MS, 0.0, warnings);
+    let decay_ms = pad_f64(m, "decay_ms", ctx, 0.0, PAD_DECAY_MAX_MS, 0.0, warnings);
+    let sustain = pad_f64(m, "sustain", ctx, 0.0, 1.0, 1.0, warnings);
+    let release_ms = pad_f64(
+        m,
+        "release_ms",
+        ctx,
+        0.0,
+        PAD_RELEASE_MAX_MS,
+        PAD_RELEASE_DEFAULT_MS,
+        warnings,
+    );
+    let choke = match opt_i64(m, "choke", ctx, warnings) {
+        None => 0,
+        Some(v) if (0..=PAD_CHOKE_MAX as i64).contains(&v) => v as u8,
+        Some(v) => {
+            let clamped = v.clamp(0, PAD_CHOKE_MAX as i64) as u8;
             warnings.push(format!(
-                "{ctx}.gain_db is {v}, outside {PAD_GAIN_MIN_DB}–{PAD_GAIN_MAX_DB}; clamped to {clamped}"
+                "{ctx}.choke is {v}, outside 0–{PAD_CHOKE_MAX}; clamped to {clamped}"
             ));
             clamped
         }
-        Some(v) => v,
+    };
+    let mode = match opt_str(m, "mode", ctx, warnings).as_deref() {
+        None | Some("one_shot") => PadMode::OneShot,
+        Some("gated") => PadMode::Gated,
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.mode is \"{other}\", expected \"one_shot\" or \"gated\"; using \"one_shot\""
+            ));
+            PadMode::OneShot
+        }
     };
     Some(Pad {
         id,
         key,
         sample,
         gain_db,
+        pan,
+        pitch,
+        start,
+        end,
+        attack_ms,
+        decay_ms,
+        sustain,
+        release_ms,
+        choke,
+        mode,
     })
+}
+
+/// Optional float pad field with a range and a default: missing →
+/// `default` silently; non-finite → `default` + warning; outside
+/// `min`..=`max` → clamped + warning. Never drops the pad.
+fn pad_f64(
+    m: &LoroMap,
+    key: &str,
+    ctx: &str,
+    min: f64,
+    max: f64,
+    default: f64,
+    warnings: &mut Vec<String>,
+) -> f64 {
+    match opt_f64(m, key, ctx, warnings) {
+        None => default,
+        Some(v) if !v.is_finite() => {
+            warnings.push(format!("{ctx}.{key} is {v}; using {default}"));
+            default
+        }
+        Some(v) if !(min..=max).contains(&v) => {
+            let clamped = v.clamp(min, max);
+            warnings.push(format!(
+                "{ctx}.{key} is {v}, outside {min}–{max}; clamped to {clamped}"
+            ));
+            clamped
+        }
+        Some(v) => v,
+    }
 }
 
 fn read_clips(tm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<Clip> {

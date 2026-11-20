@@ -13,6 +13,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::model::PadMode;
+
 /// A mutation of project state, dispatched via
 /// [`Core::dispatch`](crate::Core::dispatch).
 ///
@@ -365,6 +367,155 @@ pub enum Command {
         len: Option<u64>,
     },
 
+    /// Add a pad to a kit-sampler track.
+    ///
+    /// `track`: id of a track whose instrument is a kit sampler (a
+    /// `project.tracks[].id` from `get_context`; an unknown id errors and
+    /// lists the kit track ids). `key`: MIDI note 0–127 that triggers the
+    /// pad; it must be free on that kit — if it is taken the error lists
+    /// the used keys (change that pad with `update_pad` instead).
+    /// `sample`: what the pad plays. Accepted values are `"kit:<name>"`
+    /// where `<name>` is a starter-kit sample — valid refs:
+    /// `"kit:kick"`, `"kit:kick_808"`, `"kit:snare"`, `"kit:clap"`,
+    /// `"kit:rim"`, `"kit:hat_closed"`, `"kit:hat_open"`, `"kit:shaker"`,
+    /// `"kit:tom"`, `"kit:perc_1"`, `"kit:perc_2"`, `"kit:crash"` (an
+    /// unknown ref errors and lists them). Imported-audio refs arrive
+    /// with `import_audio`; folder paths are never stored in the doc —
+    /// peers must never receive local paths.
+    ///
+    /// Optional fields default like a fresh pad: `gain_db` −60–12 dB
+    /// (0), `pan` −1–1 (0 = center), `pitch` −24–24 semitones (0),
+    /// `start`/`end` 0–1 fractions of the sample with `start < end`
+    /// (0, 1 = the whole sample), `attack_ms`/`decay_ms` 0–5000 (0),
+    /// `sustain` 0–1 (1), `release_ms` 0–10000 (5), `choke` group 0–16
+    /// (0 = none; pads in the same group cut each other), `mode`
+    /// `"one_shot"` (play to the end) or `"gated"` (stop at note-off;
+    /// default `"one_shot"`). Returns `{"pad_id":"<id>"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"add_pad","args":{"track":"t3f9k1","key":50,"sample":"kit:rim","choke":2}}`
+    AddPad {
+        /// Id of the kit-sampler track the pad goes on.
+        track: String,
+        /// MIDI note 0–127 that triggers the pad; must be free on the
+        /// kit.
+        key: u64,
+        /// Sample ref: `"kit:<name>"` for a starter-kit sample.
+        sample: String,
+        /// Pad gain in dB, −60–12; default 0.
+        #[serde(default)]
+        gain_db: Option<f64>,
+        /// Stereo pan, −1–1; default 0 (center).
+        #[serde(default)]
+        pan: Option<f64>,
+        /// Pitch offset in semitones, −24–24; default 0.
+        #[serde(default)]
+        pitch: Option<f64>,
+        /// Sample start fraction 0–1, must be < `end`; default 0.
+        #[serde(default)]
+        start: Option<f64>,
+        /// Sample end fraction 0–1, must be > `start`; default 1.
+        #[serde(default)]
+        end: Option<f64>,
+        /// Attack time in ms, 0–5000; default 0.
+        #[serde(default)]
+        attack_ms: Option<f64>,
+        /// Decay time in ms, 0–5000; default 0.
+        #[serde(default)]
+        decay_ms: Option<f64>,
+        /// Sustain level 0–1; default 1.
+        #[serde(default)]
+        sustain: Option<f64>,
+        /// Release time in ms, 0–10000; default 5.
+        #[serde(default)]
+        release_ms: Option<f64>,
+        /// Choke group 0–16, 0 = none; default 0.
+        #[serde(default)]
+        choke: Option<u64>,
+        /// `"one_shot"` (default) plays to the end; `"gated"` stops at
+        /// note-off.
+        #[serde(default)]
+        mode: Option<PadMode>,
+    },
+
+    /// Change fields of an existing pad on a kit-sampler track.
+    ///
+    /// `track`: id of a kit-sampler track. `pad`: id of a pad on that kit
+    /// (`get_track` → `track.kind.instrument.mode.pads[].id`; an unknown
+    /// id errors and lists the kit's pads with their keys and samples).
+    /// Pass at least one of `key`, `sample`, `gain_db`, `pan`, `pitch`,
+    /// `start`, `end`, `attack_ms`, `decay_ms`, `sustain`, `release_ms`,
+    /// `choke`, `mode` — a call with none errors and lists the field
+    /// names. Ranges and defaults are the same as `add_pad`. Moving
+    /// `key` onto a key another pad already uses errors and lists the
+    /// used keys; an unknown `sample` errors and lists the valid
+    /// `"kit:<name>"` refs. `start`/`end` are checked as a pair against
+    /// the pad's other value: the effective start must stay < the
+    /// effective end. Fields not passed keep their current value.
+    /// Returns `{"pad_id":"<id>"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"update_pad","args":{"track":"t3f9k1","pad":"p8c2d0","pitch":-2,"choke":1}}`
+    UpdatePad {
+        /// Id of the kit-sampler track that owns the pad.
+        track: String,
+        /// Id of the pad to change.
+        pad: String,
+        /// New MIDI note 0–127; must be free on the kit.
+        #[serde(default)]
+        key: Option<u64>,
+        /// New sample ref (`"kit:<name>"` for a starter-kit sample).
+        #[serde(default)]
+        sample: Option<String>,
+        /// New gain in dB, −60–12.
+        #[serde(default)]
+        gain_db: Option<f64>,
+        /// New stereo pan, −1–1.
+        #[serde(default)]
+        pan: Option<f64>,
+        /// New pitch offset in semitones, −24–24.
+        #[serde(default)]
+        pitch: Option<f64>,
+        /// New sample start fraction 0–1, < the effective `end`.
+        #[serde(default)]
+        start: Option<f64>,
+        /// New sample end fraction 0–1, > the effective `start`.
+        #[serde(default)]
+        end: Option<f64>,
+        /// New attack time in ms, 0–5000.
+        #[serde(default)]
+        attack_ms: Option<f64>,
+        /// New decay time in ms, 0–5000.
+        #[serde(default)]
+        decay_ms: Option<f64>,
+        /// New sustain level 0–1.
+        #[serde(default)]
+        sustain: Option<f64>,
+        /// New release time in ms, 0–10000.
+        #[serde(default)]
+        release_ms: Option<f64>,
+        /// New choke group 0–16, 0 = none.
+        #[serde(default)]
+        choke: Option<u64>,
+        /// New mode: `"one_shot"` or `"gated"`.
+        #[serde(default)]
+        mode: Option<PadMode>,
+    },
+
+    /// Remove a pad from a kit-sampler track.
+    ///
+    /// `track`: id of a kit-sampler track. `pad`: id of a pad on that kit;
+    /// an unknown id errors and lists the kit's pads with their keys and
+    /// samples. Notes that hit the removed pad's key stay in their
+    /// patterns but no longer sound. Returns `{"removed":true}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"remove_pad","args":{"track":"t3f9k1","pad":"p8c2d0"}}`
+    RemovePad {
+        /// Id of the kit-sampler track that owns the pad.
+        track: String,
+        /// Id of the pad to remove.
+        pad: String,
+    },
+
     /// Start playback.
     ///
     /// Runtime state only: not saved, not synced to peers, NOT undoable.
@@ -465,6 +616,9 @@ impl Command {
             Command::SetRowLength { .. } => "set_row_length",
             Command::ToggleStep { .. } => "toggle_step",
             Command::AddPatternClip { .. } => "add_pattern_clip",
+            Command::AddPad { .. } => "add_pad",
+            Command::UpdatePad { .. } => "update_pad",
+            Command::RemovePad { .. } => "remove_pad",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
             Command::SetPlayhead { .. } => "set_playhead",
@@ -495,6 +649,9 @@ impl Command {
                 | Command::SetRowLength { .. }
                 | Command::ToggleStep { .. }
                 | Command::AddPatternClip { .. }
+                | Command::AddPad { .. }
+                | Command::UpdatePad { .. }
+                | Command::RemovePad { .. }
         )
     }
 }

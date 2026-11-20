@@ -291,7 +291,7 @@ mod tests {
                             id: "pad1".to_string(),
                             key: 36,
                             sample: "kit:kick".to_string(),
-                            gain_db: 0.0,
+                            ..Pad::default()
                         }],
                     },
                 },

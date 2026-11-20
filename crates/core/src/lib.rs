@@ -10,11 +10,12 @@ pub use crate::core::{AudioDeviceInfo, Core, CoreError, DispatchOk, TransportSta
 pub use command::{Command, NewNote, NoteUpdate, Query};
 pub use doc::{DocError, HistoryEntry, Materialized, Origin, OriginParseError, ProjectDoc};
 pub use model::{
-    Clip, Instrument, LoopRegion, Metronome, Note, Pad, Pattern, PatternOrigin, Project,
+    Clip, Instrument, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project,
     SamplerMode, Slot, Track, TrackKind, TrackRole, BAR_TICKS, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
-    DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
-    PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX,
-    TEMPO_MIN, TRACK_COLOR_COUNT,
+    DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
+    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, PPQ, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 
 /// Returns this crate's package name.

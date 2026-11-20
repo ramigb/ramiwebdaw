@@ -108,6 +108,21 @@
           "id"
         ],
         "type": "object"
+      },
+      "PadMode": {
+        "description": "How a pad plays its sample. Serializes as `\"one_shot\"` or `\"gated\"`.",
+        "oneOf": [
+          {
+            "const": "one_shot",
+            "description": "Play the sample to the end regardless of the note length (default).",
+            "type": "string"
+          },
+          {
+            "const": "gated",
+            "description": "Stop the sample at note-off (the release stage still applies).",
+            "type": "string"
+          }
+        ]
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -756,6 +771,330 @@
           },
           "cmd": {
             "const": "add_pattern_clip",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Add a pad to a kit-sampler track.\n\n`track`: id of a track whose instrument is a kit sampler (a\n`project.tracks[].id` from `get_context`; an unknown id errors and\nlists the kit track ids). `key`: MIDI note 0–127 that triggers the\npad; it must be free on that kit — if it is taken the error lists\nthe used keys (change that pad with `update_pad` instead).\n`sample`: what the pad plays. Accepted values are `\"kit:<name>\"`\nwhere `<name>` is a starter-kit sample — valid refs:\n`\"kit:kick\"`, `\"kit:kick_808\"`, `\"kit:snare\"`, `\"kit:clap\"`,\n`\"kit:rim\"`, `\"kit:hat_closed\"`, `\"kit:hat_open\"`, `\"kit:shaker\"`,\n`\"kit:tom\"`, `\"kit:perc_1\"`, `\"kit:perc_2\"`, `\"kit:crash\"` (an\nunknown ref errors and lists them). Imported-audio refs arrive\nwith `import_audio`; folder paths are never stored in the doc —\npeers must never receive local paths.\n\nOptional fields default like a fresh pad: `gain_db` −60–12 dB\n(0), `pan` −1–1 (0 = center), `pitch` −24–24 semitones (0),\n`start`/`end` 0–1 fractions of the sample with `start < end`\n(0, 1 = the whole sample), `attack_ms`/`decay_ms` 0–5000 (0),\n`sustain` 0–1 (1), `release_ms` 0–10000 (5), `choke` group 0–16\n(0 = none; pads in the same group cut each other), `mode`\n`\"one_shot\"` (play to the end) or `\"gated\"` (stop at note-off;\ndefault `\"one_shot\"`). Returns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_pad\",\"args\":{\"track\":\"t3f9k1\",\"key\":50,\"sample\":\"kit:rim\",\"choke\":2}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "attack_ms": {
+                "default": null,
+                "description": "Attack time in ms, 0–5000; default 0.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "choke": {
+                "default": null,
+                "description": "Choke group 0–16, 0 = none; default 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decay_ms": {
+                "default": null,
+                "description": "Decay time in ms, 0–5000; default 0.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "end": {
+                "default": null,
+                "description": "Sample end fraction 0–1, must be > `start`; default 1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "gain_db": {
+                "default": null,
+                "description": "Pad gain in dB, −60–12; default 0.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note 0–127 that triggers the pad; must be free on the\nkit.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mode": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PadMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "`\"one_shot\"` (default) plays to the end; `\"gated\"` stops at\nnote-off."
+              },
+              "pan": {
+                "default": null,
+                "description": "Stereo pan, −1–1; default 0 (center).",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "pitch": {
+                "default": null,
+                "description": "Pitch offset in semitones, −24–24; default 0.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "release_ms": {
+                "default": null,
+                "description": "Release time in ms, 0–10000; default 5.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "sample": {
+                "description": "Sample ref: `\"kit:<name>\"` for a starter-kit sample.",
+                "type": "string"
+              },
+              "start": {
+                "default": null,
+                "description": "Sample start fraction 0–1, must be < `end`; default 0.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "sustain": {
+                "default": null,
+                "description": "Sustain level 0–1; default 1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "track": {
+                "description": "Id of the kit-sampler track the pad goes on.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "key",
+              "sample"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "add_pad",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Change fields of an existing pad on a kit-sampler track.\n\n`track`: id of a kit-sampler track. `pad`: id of a pad on that kit\n(`get_track` → `track.kind.instrument.mode.pads[].id`; an unknown\nid errors and lists the kit's pads with their keys and samples).\nPass at least one of `key`, `sample`, `gain_db`, `pan`, `pitch`,\n`start`, `end`, `attack_ms`, `decay_ms`, `sustain`, `release_ms`,\n`choke`, `mode` — a call with none errors and lists the field\nnames. Ranges and defaults are the same as `add_pad`. Moving\n`key` onto a key another pad already uses errors and lists the\nused keys; an unknown `sample` errors and lists the valid\n`\"kit:<name>\"` refs. `start`/`end` are checked as a pair against\nthe pad's other value: the effective start must stay < the\neffective end. Fields not passed keep their current value.\nReturns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"update_pad\",\"args\":{\"track\":\"t3f9k1\",\"pad\":\"p8c2d0\",\"pitch\":-2,\"choke\":1}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "attack_ms": {
+                "default": null,
+                "description": "New attack time in ms, 0–5000.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "choke": {
+                "default": null,
+                "description": "New choke group 0–16, 0 = none.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "decay_ms": {
+                "default": null,
+                "description": "New decay time in ms, 0–5000.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "end": {
+                "default": null,
+                "description": "New sample end fraction 0–1, > the effective `start`.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "gain_db": {
+                "default": null,
+                "description": "New gain in dB, −60–12.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note 0–127; must be free on the kit.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "mode": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PadMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "New mode: `\"one_shot\"` or `\"gated\"`."
+              },
+              "pad": {
+                "description": "Id of the pad to change.",
+                "type": "string"
+              },
+              "pan": {
+                "default": null,
+                "description": "New stereo pan, −1–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "pitch": {
+                "default": null,
+                "description": "New pitch offset in semitones, −24–24.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "release_ms": {
+                "default": null,
+                "description": "New release time in ms, 0–10000.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "sample": {
+                "default": null,
+                "description": "New sample ref (`\"kit:<name>\"` for a starter-kit sample).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New sample start fraction 0–1, < the effective `end`.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "sustain": {
+                "default": null,
+                "description": "New sustain level 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "track": {
+                "description": "Id of the kit-sampler track that owns the pad.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "pad"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "update_pad",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Remove a pad from a kit-sampler track.\n\n`track`: id of a kit-sampler track. `pad`: id of a pad on that kit;\nan unknown id errors and lists the kit's pads with their keys and\nsamples. Notes that hit the removed pad's key stay in their\npatterns but no longer sound. Returns `{\"removed\":true}`.\nUndoable.\n\nExample: `{\"cmd\":\"remove_pad\",\"args\":{\"track\":\"t3f9k1\",\"pad\":\"p8c2d0\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "pad": {
+                "description": "Id of the pad to remove.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of the kit-sampler track that owns the pad.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "pad"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "remove_pad",
             "type": "string"
           }
         },

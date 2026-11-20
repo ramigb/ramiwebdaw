@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Version of the document schema this build understands.
@@ -46,6 +47,24 @@ pub const TRACK_COLOR_COUNT: u8 = 12;
 pub const PAD_GAIN_MIN_DB: f64 = -60.0;
 /// Maximum sampler pad gain in dB.
 pub const PAD_GAIN_MAX_DB: f64 = 12.0;
+/// Minimum pad pan (-1 = hard left; default 0 = center).
+pub const PAD_PAN_MIN: f64 = -1.0;
+/// Maximum pad pan (1 = hard right).
+pub const PAD_PAN_MAX: f64 = 1.0;
+/// Lowest pad pitch offset in semitones.
+pub const PAD_PITCH_MIN: f64 = -24.0;
+/// Highest pad pitch offset in semitones.
+pub const PAD_PITCH_MAX: f64 = 24.0;
+/// Maximum pad attack time in milliseconds.
+pub const PAD_ATTACK_MAX_MS: f64 = 5000.0;
+/// Maximum pad decay time in milliseconds.
+pub const PAD_DECAY_MAX_MS: f64 = 5000.0;
+/// Maximum pad release time in milliseconds.
+pub const PAD_RELEASE_MAX_MS: f64 = 10_000.0;
+/// Default pad release time in milliseconds.
+pub const PAD_RELEASE_DEFAULT_MS: f64 = 5.0;
+/// Largest choke group index (0 = no choke group).
+pub const PAD_CHOKE_MAX: u64 = 16;
 /// Default note velocity when the doc does not carry one.
 pub const DEFAULT_VELOCITY: f64 = 0.8;
 
@@ -180,7 +199,8 @@ pub enum SamplerMode {
     },
 }
 
-/// One drum pad in a kit sampler.
+/// One drum pad in a kit sampler. Fields after `gain_db` default when a
+/// doc or JSON payload predates them, so old projects still load.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pad {
     /// Unique pad id (short random string, stable across peers).
@@ -192,6 +212,98 @@ pub struct Pad {
     pub sample: String,
     /// Pad gain in dB, within [`PAD_GAIN_MIN_DB`]..=[`PAD_GAIN_MAX_DB`].
     pub gain_db: f64,
+    /// Stereo pan, [`PAD_PAN_MIN`]..=[`PAD_PAN_MAX`]; default 0 (center).
+    #[serde(default)]
+    pub pan: f64,
+    /// Pitch offset in semitones, [`PAD_PITCH_MIN`]..=[`PAD_PITCH_MAX`];
+    /// default 0.
+    #[serde(default)]
+    pub pitch: f64,
+    /// Sample start as a fraction of the sample length, 0..=1; default 0.
+    /// Always < `end`.
+    #[serde(default)]
+    pub start: f64,
+    /// Sample end as a fraction of the sample length, 0..=1; default 1.
+    /// Always > `start`.
+    #[serde(default = "pad_end_default")]
+    pub end: f64,
+    /// Attack time in milliseconds, 0..=[`PAD_ATTACK_MAX_MS`]; default 0.
+    #[serde(default)]
+    pub attack_ms: f64,
+    /// Decay time in milliseconds, 0..=[`PAD_DECAY_MAX_MS`]; default 0.
+    #[serde(default)]
+    pub decay_ms: f64,
+    /// Sustain level 0..=1; default 1.
+    #[serde(default = "pad_sustain_default")]
+    pub sustain: f64,
+    /// Release time in milliseconds, 0..=[`PAD_RELEASE_MAX_MS`];
+    /// default [`PAD_RELEASE_DEFAULT_MS`].
+    #[serde(default = "pad_release_default")]
+    pub release_ms: f64,
+    /// Choke group 0..=[`PAD_CHOKE_MAX`]; 0 = none. Pads sharing a group
+    /// cut each other (the closed hat chokes the open hat).
+    #[serde(default)]
+    pub choke: u8,
+    /// Playback mode; default one-shot.
+    #[serde(default)]
+    pub mode: PadMode,
+}
+
+impl Default for Pad {
+    /// The defaults commands write and materialize assumes: centered,
+    /// unpitched, full sample, no envelope, no choke, one-shot. `id` and
+    /// `sample` are empty — every real pad needs both.
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            key: 0,
+            sample: String::new(),
+            gain_db: 0.0,
+            pan: 0.0,
+            pitch: 0.0,
+            start: 0.0,
+            end: pad_end_default(),
+            attack_ms: 0.0,
+            decay_ms: 0.0,
+            sustain: pad_sustain_default(),
+            release_ms: pad_release_default(),
+            choke: 0,
+            mode: PadMode::default(),
+        }
+    }
+}
+
+const fn pad_end_default() -> f64 {
+    1.0
+}
+
+const fn pad_sustain_default() -> f64 {
+    1.0
+}
+
+const fn pad_release_default() -> f64 {
+    PAD_RELEASE_DEFAULT_MS
+}
+
+/// How a pad plays its sample. Serializes as `"one_shot"` or `"gated"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PadMode {
+    /// Play the sample to the end regardless of the note length (default).
+    #[default]
+    OneShot,
+    /// Stop the sample at note-off (the release stage still applies).
+    Gated,
+}
+
+impl PadMode {
+    /// The wire/doc string (`"one_shot"` or `"gated"`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PadMode::OneShot => "one_shot",
+            PadMode::Gated => "gated",
+        }
+    }
 }
 
 /// A slot: a stack of pattern alternatives attached to one track. Clips

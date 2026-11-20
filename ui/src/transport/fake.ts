@@ -23,20 +23,21 @@ const COMMANDS =
 const QUERIES =
   "get_context, get_track, get_pattern, get_transport, list_audio_devices";
 
-/** The bundled starter kit: (GM key, kit sample name) pairs in pad order. */
-const STARTER_KIT: ReadonlyArray<readonly [number, string]> = [
-  [36, "kick"],
-  [35, "kick_808"],
-  [38, "snare"],
-  [39, "clap"],
-  [37, "rim"],
-  [42, "hat_closed"],
-  [46, "hat_open"],
-  [70, "shaker"],
-  [45, "tom"],
-  [60, "perc_1"],
-  [61, "perc_2"],
-  [49, "crash"],
+/** The bundled starter kit: (GM key, kit sample name, choke group) in pad
+ * order. The closed and open hat share group 1; 0 = no choke group. */
+const STARTER_KIT: ReadonlyArray<readonly [number, string, number]> = [
+  [36, "kick", 0],
+  [35, "kick_808", 0],
+  [38, "snare", 0],
+  [39, "clap", 0],
+  [37, "rim", 0],
+  [42, "hat_closed", 1],
+  [46, "hat_open", 1],
+  [70, "shaker", 0],
+  [45, "tom", 0],
+  [60, "perc_1", 0],
+  [61, "perc_2", 0],
+  [49, "crash", 0],
 ];
 
 /** One entry of `list_audio_devices`, like the host-injected list in core. */
@@ -56,6 +57,16 @@ interface FakePad {
   key: number;
   sample: string;
   gain_db: number;
+  pan: number;
+  pitch: number;
+  start: number;
+  end: number;
+  attack_ms: number;
+  decay_ms: number;
+  sustain: number;
+  release_ms: number;
+  choke: number;
+  mode: "one_shot" | "gated";
 }
 
 interface FakeNote {
@@ -398,11 +409,21 @@ export class FakeTransport implements Transport {
           name = checked;
         }
         const id = this.nextId();
-        const pads: FakePad[] = STARTER_KIT.map(([key, sample]) => ({
+        const pads: FakePad[] = STARTER_KIT.map(([key, sample, choke]) => ({
           id: this.nextId(),
           key,
           sample: `kit:${sample}`,
           gain_db: 0,
+          pan: 0,
+          pitch: 0,
+          start: 0,
+          end: 1,
+          attack_ms: 0,
+          decay_ms: 0,
+          sustain: 1,
+          release_ms: 5,
+          choke,
+          mode: "one_shot",
         }));
         const track: FakeTrack = {
           id,

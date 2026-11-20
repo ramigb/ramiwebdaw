@@ -33,7 +33,8 @@ fn user() -> Origin {
 /// core actually has (plus a deliberate bogus id to hit the error path).
 #[derive(Debug, Clone)]
 enum Step {
-    Cmd(Command),
+    // Boxed: Command's pad variants are large (clippy::large_enum_variant).
+    Cmd(Box<Command>),
     Tx(Vec<Command>),
     CreatePattern {
         pick: usize,
@@ -93,10 +94,10 @@ fn arb_create_pattern_step() -> impl Strategy<Value = Step> {
 /// Full sequence space: mutations, create_pattern, undo, redo, and tx pairs.
 fn arb_step() -> impl Strategy<Value = Step> {
     prop_oneof![
-        5 => arb_mutation().prop_map(Step::Cmd),
+        5 => arb_mutation().prop_map(|c| Step::Cmd(Box::new(c))),
         2 => arb_create_pattern_step(),
-        1 => Just(Step::Cmd(Command::Undo {})),
-        1 => Just(Step::Cmd(Command::Redo {})),
+        1 => Just(Step::Cmd(Box::new(Command::Undo {}))),
+        1 => Just(Step::Cmd(Box::new(Command::Redo {}))),
         2 => prop::collection::vec(arb_mutation(), 0..6).prop_map(Step::Tx),
     ]
 }
@@ -105,7 +106,7 @@ fn arb_step() -> impl Strategy<Value = Step> {
 /// steps applied is exact (needed by `undo_round_trip`).
 fn arb_undoable_step() -> impl Strategy<Value = Step> {
     prop_oneof![
-        4 => arb_mutation().prop_map(Step::Cmd),
+        4 => arb_mutation().prop_map(|c| Step::Cmd(Box::new(c))),
         2 => arb_create_pattern_step(),
         1 => prop::collection::vec(arb_mutation(), 0..4).prop_map(Step::Tx),
     ]
@@ -119,7 +120,7 @@ fn apply(core: &mut Core, steps: &[Step]) -> usize {
     for step in steps {
         match step {
             Step::Cmd(cmd) => {
-                if core.dispatch(cmd.clone(), user()).is_ok() && cmd.undoable() {
+                if core.dispatch(cmd.as_ref().clone(), user()).is_ok() && cmd.undoable() {
                     undo_steps += 1;
                 }
             }

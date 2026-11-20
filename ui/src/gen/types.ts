@@ -303,6 +303,153 @@ export type Command =
     }
   | {
       args: {
+        /**
+         * Attack time in ms, 0–5000; default 0.
+         */
+        attack_ms?: number | null;
+        /**
+         * Choke group 0–16, 0 = none; default 0.
+         */
+        choke?: number | null;
+        /**
+         * Decay time in ms, 0–5000; default 0.
+         */
+        decay_ms?: number | null;
+        /**
+         * Sample end fraction 0–1, must be > `start`; default 1.
+         */
+        end?: number | null;
+        /**
+         * Pad gain in dB, −60–12; default 0.
+         */
+        gain_db?: number | null;
+        /**
+         * MIDI note 0–127 that triggers the pad; must be free on the
+         * kit.
+         */
+        key: number;
+        /**
+         * `"one_shot"` (default) plays to the end; `"gated"` stops at
+         * note-off.
+         */
+        mode?: PadMode | null;
+        /**
+         * Stereo pan, −1–1; default 0 (center).
+         */
+        pan?: number | null;
+        /**
+         * Pitch offset in semitones, −24–24; default 0.
+         */
+        pitch?: number | null;
+        /**
+         * Release time in ms, 0–10000; default 5.
+         */
+        release_ms?: number | null;
+        /**
+         * Sample ref: `"kit:<name>"` for a starter-kit sample.
+         */
+        sample: string;
+        /**
+         * Sample start fraction 0–1, must be < `end`; default 0.
+         */
+        start?: number | null;
+        /**
+         * Sustain level 0–1; default 1.
+         */
+        sustain?: number | null;
+        /**
+         * Id of the kit-sampler track the pad goes on.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "add_pad";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * New attack time in ms, 0–5000.
+         */
+        attack_ms?: number | null;
+        /**
+         * New choke group 0–16, 0 = none.
+         */
+        choke?: number | null;
+        /**
+         * New decay time in ms, 0–5000.
+         */
+        decay_ms?: number | null;
+        /**
+         * New sample end fraction 0–1, > the effective `start`.
+         */
+        end?: number | null;
+        /**
+         * New gain in dB, −60–12.
+         */
+        gain_db?: number | null;
+        /**
+         * New MIDI note 0–127; must be free on the kit.
+         */
+        key?: number | null;
+        /**
+         * New mode: `"one_shot"` or `"gated"`.
+         */
+        mode?: PadMode | null;
+        /**
+         * Id of the pad to change.
+         */
+        pad: string;
+        /**
+         * New stereo pan, −1–1.
+         */
+        pan?: number | null;
+        /**
+         * New pitch offset in semitones, −24–24.
+         */
+        pitch?: number | null;
+        /**
+         * New release time in ms, 0–10000.
+         */
+        release_ms?: number | null;
+        /**
+         * New sample ref (`"kit:<name>"` for a starter-kit sample).
+         */
+        sample?: string | null;
+        /**
+         * New sample start fraction 0–1, < the effective `end`.
+         */
+        start?: number | null;
+        /**
+         * New sustain level 0–1.
+         */
+        sustain?: number | null;
+        /**
+         * Id of the kit-sampler track that owns the pad.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "update_pad";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of the pad to remove.
+         */
+        pad: string;
+        /**
+         * Id of the kit-sampler track that owns the pad.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "remove_pad";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
         [k: string]: unknown;
       };
       cmd: "play";
@@ -368,6 +515,10 @@ export type Command =
       cmd: "set_audio_device";
       [k: string]: unknown;
     };
+/**
+ * How a pad plays its sample. Serializes as `"one_shot"` or `"gated"`.
+ */
+export type PadMode = "one_shot" | "gated";
 
 /**
  * One note for [`Command::AddNotes`] — see that command's description for
@@ -482,4 +633,4 @@ export type Query =
       [k: string]: unknown;
     };
 
-export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices";
+export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices";

@@ -195,3 +195,18 @@
 {"ts":"2026-11-20T02:25:08.044Z","op":"comment","id":"C-51","text":"swing warp in compile() (d = swing×80 ticks per 8th), swing.rs: 50% exact ±1 frame, straight, doc untouched, per repeat","by":"orchestrator","cycle":7}
 {"ts":"2026-11-20T02:25:08.340Z","op":"set","id":"C-55","by":"orchestrator","cycle":7,"column":"done"}
 {"ts":"2026-11-20T02:25:08.340Z","op":"comment","id":"C-55","text":"StepSequencer.tsx in main view: toggle_step cells, polymeter rows, vel/pitch strip, swing/length/row-length inputs; FakeTransport parity; 8 vitest","by":"orchestrator","cycle":7}
+{"ts":"2026-11-20T02:28:12.218Z","op":"add","id":"C-59","title":"M2-3a core: add_pad/update_pad/remove_pad commands (pan, pitch, start/end, ADSR, choke group, one_shot|gated), kit hats share choke 1, materialize clamps; tests","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","assignee":"engineer","cycle":8}
+{"ts":"2026-11-20T02:28:12.491Z","op":"add","id":"C-60","title":"M2-3b engine: pads play pan/pitch/start-end/ADSR, choke groups cut voices, gated stops at note end; offline test choke works (same vs different group control render)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","assignee":"engineer","cycle":8}
+{"ts":"2026-11-20T02:28:12.793Z","op":"add","id":"C-61","title":"M2-8a ui: PC keyboard FL-layout key->MIDI map (pure, octave shift), F6 focuses the step sequencer; vitest","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","assignee":"frontend","cycle":8}
+{"ts":"2026-11-20T02:28:13.081Z","op":"add","id":"C-62","title":"M2-5b core+engine+headless: preview_sample + audition_note (engine preview voice, no doc change); test preview renders the sample","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","assignee":"engineer","cycle":8}
+{"ts":"2026-11-20T02:28:13.373Z","op":"comment","id":"C-52","text":"Split into M2-3a (core) and M2-3b (engine) cards; this card is superseded.","by":"orchestrator","cycle":8}
+{"ts":"2026-11-20T02:28:13.670Z","op":"comment","id":"C-54","text":"preview_sample + audition_note moved to the M2-5b card; C-54 keeps library folders + search_samples.","by":"orchestrator","cycle":8}
+{"ts":"2026-11-20T02:28:16.469Z","op":"set","id":"C-52","by":"orchestrator","cycle":8,"column":"done","cut":"split into C-59 (core) + C-60 (engine)"}
+{"ts":"2026-11-20T02:29:01.072Z","op":"set","id":"C-59","by":"orchestrator","cycle":8,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T02:29:01.373Z","op":"set","id":"C-61","by":"orchestrator","cycle":8,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T02:30:37.997Z","op":"set","id":"C-61","by":"orchestrator","cycle":8,"column":"review"}
+{"ts":"2026-11-20T02:30:49.633Z","op":"set","id":"C-61","by":"orchestrator","cycle":8,"column":"done"}
+{"ts":"2026-11-20T02:30:49.634Z","op":"comment","id":"C-61","text":"ui/src/keyboard.ts FL key->MIDI map (code-based, octave shift) + F6 focuses step sequencer; 12 vitest","by":"orchestrator","cycle":8}
+{"ts":"2026-11-20T02:39:37.587Z","op":"set","id":"C-59","by":"orchestrator","cycle":8,"column":"review"}
+{"ts":"2026-11-20T02:42:23.540Z","op":"set","id":"C-59","by":"orchestrator","cycle":8,"column":"done"}
+{"ts":"2026-11-20T02:42:23.541Z","op":"comment","id":"C-59","text":"add_pad/update_pad/remove_pad + full pad model (pan/pitch/start-end/ADSR/choke/mode), hats choke 1, 8 tests; check.sh green","by":"orchestrator","cycle":8}
