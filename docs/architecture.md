@@ -211,3 +211,9 @@ Fixtures are generated in test code. The only binary assets in the repo are the 
 
 ## Deviations
 _(Build sessions: log any change from this doc here: date, what, why.)_
+- 2026-11-20 · Core rematerializes the whole Project from the doc on every call instead of incrementally from Loro diff events (§3.1); upgrade when projects get big enough to make dispatch slow.
+- 2026-11-20 · src-tauri links rdaw-headless and reuses its Dispatcher + tool table for IPC instead of a separate host layer.
+- 2026-11-20 · src-tauri is kept out of the cargo workspace via `exclude` in the root Cargo.toml because WSL cannot build it.
+- 2026-11-20 · The EngineProject compiler lives in rdaw-engine, which depends on core, rather than in core as §4 says; this keeps DSP/audio types out of core.
+- 2026-11-20 · Transport runtime state (playing, playhead, audio device) is not in the Loro doc; loop region + metronome are in the doc but committed with origin prefix `transport:` excluded from undo.
+- 2026-11-20 · cpal live output is behind the rdaw-engine cargo feature `audio-out`, off in check.sh because WSL has no ALSA headers; src-tauri enables it.
