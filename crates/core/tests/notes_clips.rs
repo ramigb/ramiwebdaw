@@ -62,7 +62,7 @@ fn note(key: u64, start: u64, len: u64) -> NewNote {
 
 #[test]
 fn four_on_the_floor_via_commands() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let (pattern, slot) = create_pattern(&mut core, &track);
 
@@ -135,7 +135,7 @@ fn four_on_the_floor_via_commands() {
 
 #[test]
 fn add_notes_rejects_bad_index_with_range() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let (pattern, _) = create_pattern(&mut core, &track); // length 3840
 
@@ -231,7 +231,7 @@ fn add_notes_rejects_bad_index_with_range() {
 
 #[test]
 fn update_and_remove_notes_round_trip() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let (pattern, _) = create_pattern(&mut core, &track);
 
@@ -369,7 +369,7 @@ fn update_and_remove_notes_round_trip() {
 
 #[test]
 fn add_pattern_clip_wrong_track_lists_slots() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track_a = add_track(&mut core);
     let track_b = add_track(&mut core);
     let (pattern_a, slot_a) = create_pattern(&mut core, &track_a);
@@ -496,7 +496,7 @@ fn add_pattern_clip_wrong_track_lists_slots() {
 
 #[test]
 fn undo_skips_metronome_and_loop() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
         .unwrap();
     core.dispatch(Command::SetMetronome { enabled: true }, user())
@@ -572,7 +572,7 @@ fn undo_skips_metronome_and_loop() {
 
 #[test]
 fn transport_state_not_in_snapshot() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     core.dispatch(Command::Play {}, user()).unwrap();
     core.dispatch(Command::SetPlayhead { ticks: 1920 }, user())
         .unwrap();
@@ -607,7 +607,7 @@ fn transport_state_not_in_snapshot() {
 
     // Runtime state is not saved: a reopened project is stopped at 0,
     // while the doc fields (loop, metronome) persist.
-    let mut core2 = Core::new();
+    let mut core2 = Core::new_empty();
     core2
         .dispatch(
             Command::OpenProject {
@@ -626,7 +626,7 @@ fn transport_state_not_in_snapshot() {
 
 #[test]
 fn audio_device_and_transport_queries() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
 
     // No host injection yet: empty list, null current.
     let r = core.query(Query::ListAudioDevices {}).unwrap();
@@ -708,7 +708,7 @@ fn audio_device_and_transport_queries() {
 fn clip_materializes_alongside_track() {
     // Sanity: the clip written by add_pattern_clip materializes as a
     // PatternClip on the track with a live slot.
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let (_, slot) = create_pattern(&mut core, &track);
     core.dispatch(

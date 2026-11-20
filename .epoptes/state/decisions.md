@@ -67,3 +67,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · PC keyboard uses KeyboardEvent.code (physical keys), FL layout, Z row = base (C3=48), Q row = base+12, Minus/Equal shift octave · layout-independent, matches FL muscle memory
 2026-11-20 · c9: in M2 the browser drags only kit samples onto pads; folder samples are listed + previewable (.wav via hound) but not droppable until import_audio (M5) · doc never stores local paths; preview_sample path must sit under a library folder
 2026-11-20 · c9: preview_sample/audition_note are Commands (changed:false, no doc write); core validates, headless Dispatcher sends the engine a preview voice · parity: every user action is a Command, core owns no audio
+2026-11-20 · c9: split C-57 → C-63 (keys→audition_note, Rec mode, browser preview click; vitest) + C-57 (Playwright beat story) · C-57 needs Playwright (heavy) and the C-53 default project; C-63 can run beside C-53
+2026-11-20 · c9: Rec arm + octave are UI-local state; recorded notes go through add_notes · arming is not project state (like panel focus); parity holds because every written note is a Command

@@ -16,8 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use loro::{
-    CommitOptions, Container, LoroError, LoroList, LoroMap, LoroResult, LoroValue, UndoManager,
-    ValueOrContainer,
+    CommitOptions, Container, LoroDoc, LoroError, LoroList, LoroMap, LoroResult, LoroValue,
+    UndoManager, ValueOrContainer,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -162,8 +162,22 @@ impl Default for Core {
 }
 
 impl Core {
-    /// A fresh `Core` holding a new default project (Untitled, 90 BPM).
+    /// A fresh `Core` holding the product's default project: Untitled at
+    /// 90 BPM, one "Drums" instrument track with the starter kit's 8 core
+    /// pads (8 step-sequencer rows), one empty 16-step (1-bar) pattern
+    /// and a pattern clip at bar 1 — the user can click steps and press
+    /// Space right away.
     pub fn new() -> Self {
+        let mut core = Self::wrap(ProjectDoc::new(), None);
+        core.seed_default_project();
+        core
+    }
+
+    /// A fresh `Core` on a bare project (Untitled, 90 BPM, no tracks,
+    /// patterns or clips). For tests and tools that need an empty
+    /// canvas — the app entry points use [`Core::new`], which builds
+    /// the product's default project.
+    pub fn new_empty() -> Self {
         Self::wrap(ProjectDoc::new(), None)
     }
 
@@ -171,12 +185,7 @@ impl Core {
     /// Runtime state (transport, audio device) resets too: it is never
     /// part of the doc, so a fresh project always starts stopped at 0.
     fn wrap(doc: ProjectDoc, project_dir: Option<PathBuf>) -> Self {
-        let mut undo = UndoManager::new(doc.raw_doc());
-        // One command = one undo step; grouping happens only via begin_tx.
-        undo.set_merge_interval(0);
-        // Transport commands (set_loop/set_metronome) write doc fields but
-        // must not enter the undo stack: they commit under this prefix.
-        undo.add_exclude_origin_prefix(TRANSPORT_ORIGIN_PREFIX);
+        let undo = Self::undo_manager(doc.raw_doc());
         Core {
             doc,
             undo,
@@ -188,6 +197,54 @@ impl Core {
             audio_devices: Vec::new(),
             library_folders: Vec::new(),
         }
+    }
+
+    /// The [`UndoManager`] every `Core` binds: one command = one undo
+    /// step (grouping happens only via `begin_tx`), and transport
+    /// commands (`set_loop`/`set_metronome`) never enter the stack —
+    /// they commit under `TRANSPORT_ORIGIN_PREFIX`.
+    fn undo_manager(doc: &LoroDoc) -> UndoManager {
+        let mut undo = UndoManager::new(doc);
+        undo.set_merge_interval(0);
+        undo.add_exclude_origin_prefix(TRANSPORT_ORIGIN_PREFIX);
+        undo
+    }
+
+    /// Writes the product's default project through the same internal
+    /// fns the commands use (no separate doc-writing path): a "Drums"
+    /// kit track on [`DEFAULT_PADS`], a one-bar pattern with its slot,
+    /// and a pattern clip at tick 0. Then a fresh undo manager binds —
+    /// Loro only records changes a bound manager observes, so the
+    /// defaults are the project's first, non-undoable state and Ctrl+Z
+    /// right after launch is a no-op.
+    fn seed_default_project(&mut self) {
+        let origin = Origin::User(self.doc.peer_id().to_string());
+        // A fresh doc + valid args: these calls cannot fail in practice;
+        // a failure would be a bug in the command internals, not bad input.
+        let track = self
+            .add_track_with_pads(
+                "instrument",
+                Some("starter_kit"),
+                Some("Drums"),
+                None,
+                DEFAULT_PADS,
+                &origin,
+            )
+            .expect("seed add_track")
+            .value["track_id"]
+            .as_str()
+            .expect("add_track returns track_id")
+            .to_string();
+        let slot = self
+            .create_pattern(&track, None, None, &origin)
+            .expect("seed create_pattern")
+            .value["slot_id"]
+            .as_str()
+            .expect("create_pattern returns slot_id")
+            .to_string();
+        self.add_pattern_clip(&track, Some(&slot), None, 0, None, &origin)
+            .expect("seed add_pattern_clip");
+        self.undo = Self::undo_manager(self.doc.raw_doc());
     }
 
     /// A short unique entity id: base36(peer)-base36(counter). Unique
@@ -628,7 +685,7 @@ impl Core {
 
     fn new_project(&mut self) -> Result<DispatchOk, CoreError> {
         self.require_no_tx("new_project")?;
-        *self = Core::wrap(ProjectDoc::new(), None);
+        *self = Core::new();
         Ok(DispatchOk {
             value: json!({ "project": self.project() }),
             changed: true,
@@ -751,15 +808,31 @@ impl Core {
         })
     }
 
-    /// `add_track`: validates args, builds the starter-kit instrument, and
-    /// writes the whole track map (with pads + empty clips list) in ONE
-    /// commit so it is one history entry / one undo step.
+    /// `add_track`: the command builds the full [`STARTER_KIT`] preset.
+    /// [`Core::seed_default_project`] reuses this with [`DEFAULT_PADS`]
+    /// for the smaller default-project kit.
     fn add_track(
         &mut self,
         kind: &str,
         instrument_preset: Option<&str>,
         name: Option<&str>,
         index: Option<u32>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        self.add_track_with_pads(kind, instrument_preset, name, index, STARTER_KIT, origin)
+    }
+
+    /// Validates args, builds the kit instrument from `pads_def`
+    /// (`(key, sample name, choke group)` rows), and writes the whole
+    /// track map (with pads + empty clips list) in ONE commit so it is
+    /// one history entry / one undo step.
+    fn add_track_with_pads(
+        &mut self,
+        kind: &str,
+        instrument_preset: Option<&str>,
+        name: Option<&str>,
+        index: Option<u32>,
+        pads_def: &[(u8, &str, u8)],
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         if kind != "instrument" {
@@ -781,7 +854,7 @@ impl Core {
         };
         let color = i64::from(project.tracks.len() as u8 % TRACK_COLOR_COUNT);
         let track_id = self.next_id();
-        let pads: Vec<(String, u8, String, u8)> = STARTER_KIT
+        let pads: Vec<(String, u8, String, u8)> = pads_def
             .iter()
             .map(|(key, sample, choke)| (self.next_id(), *key, format!("kit:{sample}"), *choke))
             .collect();
@@ -2210,6 +2283,22 @@ const STARTER_KIT: &[(u8, &str, u8)] = &[
     (49, "crash", 0),
 ];
 
+/// The 8 pads the default project's "Drums" track ships with — the
+/// step sequencer's 8 rows, in display order (kick, snare, clap,
+/// closed/open hat, rim, tom, shaker on their GM keys; the hats share
+/// choke group 1). Every entry is a subset of [`STARTER_KIT`], which
+/// `add_track` and `add_pad` still accept in full.
+const DEFAULT_PADS: &[(u8, &str, u8)] = &[
+    (36, "kick", 0),
+    (38, "snare", 0),
+    (39, "clap", 0),
+    (42, "hat_closed", 1),
+    (46, "hat_open", 1),
+    (37, "rim", 0),
+    (45, "tom", 0),
+    (70, "shaker", 0),
+];
+
 /// One ranked `search_samples` hit: the result JSON plus its sort keys.
 struct SampleHit {
     /// The `{"name","source","kind",...}` object put in `results`.
@@ -2893,7 +2982,7 @@ mod tests {
 
     #[test]
     fn set_tempo_validates_range() {
-        let mut core = Core::new();
+        let mut core = Core::new_empty();
         for bad in [
             0.0,
             39.9,
@@ -2948,7 +3037,7 @@ mod tests {
 
     #[test]
     fn rename_project_validates() {
-        let mut core = Core::new();
+        let mut core = Core::new_empty();
         for bad in ["".to_string(), "   ".to_string(), "x".repeat(101)] {
             let e = dispatch(&mut core, Command::RenameProject { name: bad }).unwrap_err();
             assert_eq!(e.code, "invalid_args");
@@ -3173,7 +3262,7 @@ mod tests {
 
     #[test]
     fn list_history_newest_first_with_origin() {
-        let mut core = Core::new();
+        let mut core = Core::new_empty();
         core.dispatch(
             Command::SetTempo { bpm: 90.0 },
             Origin::User("alice".to_string()),

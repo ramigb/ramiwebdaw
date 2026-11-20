@@ -259,7 +259,7 @@
         "type": "object"
       },
       {
-        "description": "Discard the current project and start a fresh one (Untitled, 90 BPM).\n\nNOT undoable. Clears the saved project path and the undo history.\nCannot run while a transaction is open.\n\nExample: `{\"cmd\":\"new_project\",\"args\":{}}`",
+        "description": "Discard the current project and start the default project:\n\"Untitled\" at 90 BPM, one instrument track \"Drums\" with the\nstarter kit's 8 core pads (kick, snare, clap, closed/open hat,\nrim, tom, shaker — the 8 step-sequencer rows), one empty\n16-step (1-bar / 3840-tick) pattern and a pattern clip at bar 1\nready to play.\n\nNOT undoable — the defaults are the new document's ground state.\nClears the saved project path and the undo history. Cannot run\nwhile a transaction is open.\n\nExample: `{\"cmd\":\"new_project\",\"args\":{}}`",
         "properties": {
           "args": {
             "type": "object"

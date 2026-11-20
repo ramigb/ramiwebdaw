@@ -188,10 +188,10 @@ fn history_set(core: &mut Core) -> BTreeMap<String, Value> {
 }
 
 fn fresh_peer(other: &Core) -> Core {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     // Random u64 peer ids; collision is ~impossible, but never rely on it.
     while core.peer_id() == other.peer_id() {
-        core = Core::new();
+        core = Core::new_empty();
     }
     core
 }
@@ -579,7 +579,7 @@ proptest! {
     /// the end project. Undo/redo leave history append-only.
     #[test]
     fn undo_round_trip(seq in prop::collection::vec(arb_undoable_step(), 0..15)) {
-        let mut core = Core::new();
+        let mut core = Core::new_empty();
         let start = core.project();
         let steps = apply(&mut core, &seq);
         let end = core.project();
@@ -604,7 +604,7 @@ proptest! {
     /// materialized project and the full change history.
     #[test]
     fn save_load_round_trip(seq in prop::collection::vec(arb_step(), 0..15)) {
-        let mut core = Core::new();
+        let mut core = Core::new_empty();
         apply(&mut core, &seq);
 
         let tmp = TempDir::new().expect("tempdir");
@@ -618,7 +618,7 @@ proptest! {
         )
         .expect("save_project");
 
-        let mut loaded = Core::new();
+        let mut loaded = Core::new_empty();
         loaded
             .dispatch(Command::OpenProject { path: dir_s }, user())
             .expect("open_project");
@@ -636,7 +636,7 @@ proptest! {
         seq_a in prop::collection::vec(arb_step(), 0..15),
         seq_b in prop::collection::vec(arb_step(), 0..15),
     ) {
-        let mut a = Core::new();
+        let mut a = Core::new_empty();
         let mut b = fresh_peer(&a);
         apply(&mut a, &seq_a);
         apply(&mut b, &seq_b);
@@ -675,7 +675,7 @@ proptest! {
         seq_orig in prop::collection::vec(arb_step(), 0..15),
         seq_fork in prop::collection::vec(arb_step(), 0..15),
     ) {
-        let mut orig = Core::new();
+        let mut orig = Core::new_empty();
         let mut f = orig.fork();
         while f.peer_id() == orig.peer_id() {
             f = orig.fork();
@@ -725,7 +725,7 @@ proptest! {
         bytes in prop::collection::vec(any::<u8>(), 0..512),
         g in arb_garbage(),
     ) {
-        let mut core = Core::new();
+        let mut core = Core::new_empty();
         core.dispatch(Command::SetTempo { bpm: 150.0 }, user()).unwrap();
         core.dispatch(
             Command::RenameProject {
@@ -760,7 +760,7 @@ proptest! {
     fn history_counts_each_command(
         seq in prop::collection::vec(arb_mutation(), 0..20),
     ) {
-        let mut core = Core::new();
+        let mut core = Core::new_empty();
         let mut ok = 0usize;
         for cmd in &seq {
             if core.dispatch(cmd.clone(), user()).is_ok() {

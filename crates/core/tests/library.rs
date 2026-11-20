@@ -53,7 +53,7 @@ fn search_kick_ranks_kit_kicks_first() {
     for f in ["Kick_01.wav", "kick.wav", "my kicker loop.wav", "snare.wav"] {
         fs::write(dir.path().join(f), b"x").unwrap();
     }
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let v = add_folder(&mut core, dir.path());
     assert_eq!(v["folders"].as_array().unwrap().len(), 1);
 
@@ -95,7 +95,7 @@ fn search_kind_filter() {
     for f in ["loop_kick.wav", "loop_snare.wav", "loop_hat.flac"] {
         fs::write(dir.path().join(f), b"x").unwrap();
     }
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     add_folder(&mut core, dir.path());
 
     // "loop" hits every file's exact "loop" token; kind narrows it.
@@ -133,7 +133,7 @@ fn search_kind_filter() {
 
 #[test]
 fn search_vibe_mode_errors_with_fix() {
-    let core = Core::new();
+    let core = Core::new_empty();
     for mode in ["vibe", "both"] {
         let err = search(&core, "kick", Some(mode), None, None).unwrap_err();
         assert!(err.message.contains("CLAP"), "{}", err.message);
@@ -150,7 +150,7 @@ fn search_vibe_mode_errors_with_fix() {
 
 #[test]
 fn add_library_folder_rejects_missing_dir() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
 
     let missing = "/definitely/not/a/real-dir-rdaw-c54";
     let err = core
@@ -195,7 +195,7 @@ fn add_library_folder_rejects_missing_dir() {
 
 #[test]
 fn remove_unknown_folder_lists_folders() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let dir = TempDir::new().unwrap();
     add_folder(&mut core, dir.path());
     let canon = fs::canonicalize(dir.path())
@@ -229,7 +229,7 @@ fn remove_unknown_folder_lists_folders() {
 
 #[test]
 fn library_folders_are_not_in_the_doc() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let dir = TempDir::new().unwrap();
     add_folder(&mut core, dir.path());
     let canon = fs::canonicalize(dir.path())
@@ -274,7 +274,7 @@ fn search_skips_non_audio_files() {
         std::os::unix::fs::symlink(outside.path(), dir.path().join("linked")).unwrap();
     }
 
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     add_folder(&mut core, dir.path());
     let r = search(&core, "kick", None, None, None).unwrap();
     let results = r["results"].as_array().unwrap();

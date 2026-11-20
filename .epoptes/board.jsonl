@@ -222,3 +222,10 @@
 {"ts":"2026-11-20T03:06:15.094Z","op":"set","id":"C-56","by":"orchestrator","cycle":9,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-20T03:22:23.210Z","op":"set","id":"C-56","by":"orchestrator","cycle":9,"column":"done"}
 {"ts":"2026-11-20T03:22:23.211Z","op":"comment","id":"C-56","text":"Browser.tsx docked left: kit via search_samples, folders + add_library_folder, debounced name search; kit samples drag onto StepSequencer rows → update_pad; folder hits preview-only; 5 vitest","by":"orchestrator","cycle":9}
+{"ts":"2026-11-20T03:22:23.523Z","op":"set","id":"C-62","by":"orchestrator","cycle":9,"column":"done"}
+{"ts":"2026-11-20T03:22:23.523Z","op":"comment","id":"C-62","text":"preview_sample (kit ref or .wav under a library folder) + audition_note (pad for key), changed:false; headless sends prebuilt Arc voice to engine; tests in core/engine/headless + no_alloc","by":"orchestrator","cycle":9}
+{"ts":"2026-11-20T03:23:27.201Z","op":"add","id":"C-63","title":"M2-8a ui: PC keys → audition_note (+ Rec mode writes add_notes at quantized playhead), Browser click → preview_sample; vitest","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M2","assignee":"frontend","cycle":9}
+{"ts":"2026-11-20T03:23:32.620Z","op":"set","id":"C-53","by":"orchestrator","cycle":9,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T03:23:32.902Z","op":"set","id":"C-63","by":"orchestrator","cycle":9,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T03:32:53.577Z","op":"set","id":"C-63","by":"orchestrator","cycle":9,"column":"done"}
+{"ts":"2026-11-20T03:32:53.578Z","op":"comment","id":"C-63","text":"keys→audition_note on first instrument track (repeat ignored, -/= octave), Rec toggle writes add_notes at 16th-quantized playhead only for playable keys, browser click previews; 10 vitest","by":"orchestrator","cycle":9}

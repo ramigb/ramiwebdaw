@@ -74,7 +74,7 @@ fn add_folder(core: &mut Core, dir: &TempDir) -> String {
 
 #[test]
 fn preview_needs_exactly_one_target() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let e = preview_sample(&mut core, None, None, None).unwrap_err();
     assert!(e.message.contains("sample"), "{}", e.message);
     assert!(e.message.contains("path"), "{}", e.message);
@@ -85,7 +85,7 @@ fn preview_needs_exactly_one_target() {
 
 #[test]
 fn preview_kit_sample_ok_and_lists_valid_refs() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let ok = preview_sample(&mut core, Some("kit:snare"), None, None).unwrap();
     assert_eq!(ok.value["previewing"], "snare");
     assert!(!ok.changed);
@@ -122,7 +122,7 @@ fn preview_kit_sample_ok_and_lists_valid_refs() {
 
 #[test]
 fn preview_path_outside_library_errors() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let lib = TempDir::new().unwrap();
     let canon = add_folder(&mut core, &lib);
     let outside = TempDir::new().unwrap();
@@ -144,14 +144,14 @@ fn preview_path_outside_library_errors() {
     assert!(e.message.contains(&canon), "{}", e.message);
 
     // No library folders at all: the error says how to add one.
-    let mut bare = Core::new();
+    let mut bare = Core::new_empty();
     let e = preview_sample(&mut bare, None, Some(&wav.to_string_lossy()), None).unwrap_err();
     assert!(e.message.contains("add_library_folder"), "{}", e.message);
 }
 
 #[test]
 fn preview_folder_wav_ok_and_non_wav_errors() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let lib = TempDir::new().unwrap();
     let canon = add_folder(&mut core, &lib);
     let wav = lib.path().join("deep_kick.wav");
@@ -196,7 +196,7 @@ fn preview_folder_wav_ok_and_non_wav_errors() {
 
 #[test]
 fn audition_unknown_key_lists_keys() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     // The starter kit has keys 35,36,37,38,39,42,45,46,49,60,61,70 —
     // 100 is unmapped: the error lists the kit's keys.
@@ -214,7 +214,7 @@ fn audition_unknown_key_lists_keys() {
 
 #[test]
 fn audition_unknown_track_lists_tracks() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let e = audition(&mut core, "bogus-track", 36, None).unwrap_err();
     assert!(e.message.contains(&track), "{}", e.message);
@@ -222,7 +222,7 @@ fn audition_unknown_track_lists_tracks() {
 
 #[test]
 fn audition_key_and_velocity_ranges() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let e = audition(&mut core, &track, 200, None).unwrap_err();
     assert!(e.message.contains("0–127"), "{}", e.message);
@@ -239,7 +239,7 @@ fn audition_key_and_velocity_ranges() {
 
 #[test]
 fn preview_and_audition_write_nothing() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let before = core.export_updates(&[]).unwrap();
 

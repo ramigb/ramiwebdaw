@@ -81,7 +81,7 @@ fn note_starts(core: &Core, pattern: &str, key: u64) -> Vec<u64> {
 
 #[test]
 fn polymeter_12_over_16_writes_the_right_ticks() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let pattern = create_pattern(&mut core, &track); // 16 steps
 
@@ -117,7 +117,7 @@ fn polymeter_12_over_16_writes_the_right_ticks() {
 
 #[test]
 fn toggle_step_round_trips_and_undoes() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let pattern = create_pattern(&mut core, &track); // 16 steps, default rows
 
@@ -163,7 +163,7 @@ fn toggle_step_round_trips_and_undoes() {
 
 #[test]
 fn set_swing_validates_range() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let pattern = create_pattern(&mut core, &track);
 
@@ -218,7 +218,7 @@ fn set_swing_validates_range() {
 
 #[test]
 fn set_pattern_length_keeps_notes_beyond_end() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let pattern = create_pattern(&mut core, &track); // 16 steps
     toggle(&mut core, &pattern, 36, 12); // note at 2880
@@ -271,7 +271,7 @@ fn set_pattern_length_keeps_notes_beyond_end() {
 
 #[test]
 fn set_row_length_rejects_out_of_range_and_lists_range() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let pattern = create_pattern(&mut core, &track); // 16 steps
 

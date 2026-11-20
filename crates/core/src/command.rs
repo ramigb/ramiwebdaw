@@ -85,10 +85,16 @@ pub enum Command {
     /// Example: `{"cmd":"end_tx","args":{}}`
     EndTx {},
 
-    /// Discard the current project and start a fresh one (Untitled, 90 BPM).
+    /// Discard the current project and start the default project:
+    /// "Untitled" at 90 BPM, one instrument track "Drums" with the
+    /// starter kit's 8 core pads (kick, snare, clap, closed/open hat,
+    /// rim, tom, shaker — the 8 step-sequencer rows), one empty
+    /// 16-step (1-bar / 3840-tick) pattern and a pattern clip at bar 1
+    /// ready to play.
     ///
-    /// NOT undoable. Clears the saved project path and the undo history.
-    /// Cannot run while a transaction is open.
+    /// NOT undoable — the defaults are the new document's ground state.
+    /// Clears the saved project path and the undo history. Cannot run
+    /// while a transaction is open.
     ///
     /// Example: `{"cmd":"new_project","args":{}}`
     NewProject {},

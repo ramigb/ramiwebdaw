@@ -61,7 +61,7 @@ fn write_clip(clips: &LoroList, id: &str, slot: &str, len: i64) {
 
 #[test]
 fn add_track_starter_kit_has_12_gm_pads() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track_id = add_track(&mut core);
 
     let p = core.project();
@@ -166,7 +166,7 @@ fn add_track_starter_kit_has_12_gm_pads() {
 
 #[test]
 fn create_pattern_unknown_track_lists_tracks() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
 
     // No tracks at all: the error explains to call add_track first.
     let e = core
@@ -205,7 +205,7 @@ fn create_pattern_unknown_track_lists_tracks() {
 
 #[test]
 fn create_pattern_default_one_bar() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let tid = add_track(&mut core);
 
     let r = core
@@ -271,7 +271,7 @@ fn create_pattern_default_one_bar() {
 
 #[test]
 fn undo_add_track_removes_it() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     add_track(&mut core);
     assert_eq!(core.project().tracks.len(), 1);
 
@@ -293,7 +293,7 @@ fn undo_add_track_removes_it() {
 
 #[test]
 fn undo_create_pattern_removes_pattern_and_slot() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let tid = add_track(&mut core);
     core.dispatch(
         Command::CreatePattern {

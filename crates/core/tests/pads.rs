@@ -121,7 +121,7 @@ fn remove_pad(track: &str, pad: &str) -> Command {
 
 #[test]
 fn add_pad_adds_and_undoes() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let before = kit_pads(&core, &track).len();
 
@@ -198,7 +198,7 @@ fn add_pad_adds_and_undoes() {
 
 #[test]
 fn update_pad_partial_keeps_other_fields() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let r = core
         .dispatch(
@@ -273,7 +273,7 @@ fn update_pad_partial_keeps_other_fields() {
 
 #[test]
 fn update_pad_rejects_out_of_range_and_names_range() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let r = core
         .dispatch(add_pad(&track, 50, "kit:rim"), user())
@@ -390,7 +390,7 @@ fn update_pad_rejects_out_of_range_and_names_range() {
 
 #[test]
 fn add_pad_duplicate_key_lists_used_keys() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
 
     // Key 36 is the starter kit's kick: the error names the used keys
@@ -439,7 +439,7 @@ fn add_pad_duplicate_key_lists_used_keys() {
 
 #[test]
 fn remove_pad_unknown_lists_valid_pads() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
 
     // Unknown pad id: the error lists this kit's pad ids with keys and
@@ -471,7 +471,7 @@ fn remove_pad_unknown_lists_valid_pads() {
 
 #[test]
 fn unknown_sample_lists_kit_refs() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
 
     for bad in [
@@ -510,7 +510,7 @@ fn unknown_sample_lists_kit_refs() {
 
 #[test]
 fn starter_kit_hats_share_choke_group() {
-    let mut core = Core::new();
+    let mut core = Core::new_empty();
     let track = add_track(&mut core);
     let pads = kit_pads(&core, &track);
     assert_eq!(pads.len(), 12);
