@@ -12,3 +12,10 @@
 {"ts":"2026-11-19T22:38:30.248Z","run":"r1","cycle":2,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-19T22:38:45.271Z","run":"r1","cycle":3,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-19T22:45:46.143Z","run":"r1","cycle":3,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-19T23:09:37.232Z","run":"r1","cycle":3,"src":"orchestrator","type":"milestone","active_s":4923,"text":"M0: one command travels UI → core (Loro) → event → UI with undo; save/load, history, MCP stdio, WS + Tauri transports; milestones-check M0 PASS"}
+{"ts":"2026-11-19T23:09:41.034Z","run":"r1","cycle":3,"src":"orchestrator","type":"needs_you","text":"review M0: the Loro foundation, check.sh, the pipe UI→core→UI, MCP smoke test. Windows check: git pull, npm install (repo root; it also installs ui/), npm run tauri dev (docs/milestones.md M0). Note: src-tauri was never compiled in WSL, so paste any compile errors into a card comment."}
+{"ts":"2026-11-19T23:09:48.987Z","run":"r1","cycle":3,"src":"runner","type":"cycle.end","exit":"ok","duration_s":1864,"cost_usd":3.6174244000000013,"turns":41}
+{"ts":"2026-11-19T23:09:48.995Z","run":"r1","cycle":3,"src":"runner","type":"run.end","reason":"needs_you"}
+{"ts":"2026-11-20T00:12:56.368Z","run":"r1","cycle":null,"src":"user","type":"control","action":"resume"}
+{"ts":"2026-11-20T00:12:58.432Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":true,"job":null}
+{"ts":"2026-11-20T00:12:58.441Z","run":"r1","cycle":4,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}

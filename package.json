@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "tauri": "tauri",
-    "postinstall": "npm --prefix ui install"
+    "postinstall": "cd ui && npm install"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

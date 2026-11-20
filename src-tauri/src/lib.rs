@@ -91,7 +91,7 @@ fn err(code: &str, message: String) -> Value {
 
 /// Poisoned mutexes still yield the dispatcher: a panicking IPC call must
 /// not wedge the whole UI.
-fn lock(state: &State<'_, AppState>) -> std::sync::MutexGuard<'_, Dispatcher> {
+fn lock<'a>(state: &'a State<'_, AppState>) -> std::sync::MutexGuard<'a, Dispatcher> {
     state
         .dispatcher
         .lock()
