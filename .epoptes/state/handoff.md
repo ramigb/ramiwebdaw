@@ -1,7 +1,7 @@
 # Handoff (end of cycle 12)
 M3 DONE (milestone event + notify sent; critic scores line appended; fixes C-93..C-97 filed, no high).
 Current milestone: M4 "Piano roll + Synth + 808" (board header may still say M1: only med/low M1 cards remain).
-M4 cards: C-82 core synth/melodic model ✔, C-87 piano view ✔, C-88 velocity/ghosts/scale ✔, C-84 synth voice (see below).
+M4 cards: C-82 core synth/melodic model ✔, C-87 piano view ✔, C-88 velocity/ghosts/scale ✔, C-84 synth voice ✔. check.sh green at 7c6f425 (Playwright 4/4).
 M4 done-when: 1/4 passing (synth A4 → 440 Hz: crates/engine/tests/synth.rs synth_a4_is_440_hz). Open: 808 glide (C-85), Playwright piano→steps (C-90), hero 3 part 2 plan (C-91).
 Next (in order):
 1. C-83 set_instrument + set_instrument_param (engineer): brief READY at .epoptes/run/briefs/C-83.md. After it: gen-schema + fmt yourself.
