@@ -408,3 +408,13 @@
 {"ts":"2026-11-20T07:09:13.825Z","op":"comment","id":"C-101","text":"7 track commands (remove/rename/color/role/move/mute/solo), track_ops.rs + mute_solo.rs render test, gen regen","by":"orchestrator","cycle":14}
 {"ts":"2026-11-20T07:09:14.143Z","op":"set","id":"C-106","by":"orchestrator","cycle":14,"column":"done"}
 {"ts":"2026-11-20T07:09:14.144Z","op":"comment","id":"C-106","text":"Playlist view (F5, home default via core): lanes, clips, loop marks, snap, ruler set_loop, dbl-click add clip; e2e stories press F6","by":"orchestrator","cycle":14}
+{"ts":"2026-11-20T07:09:24.151Z","op":"add","id":"C-115","title":"M5-7b ui: Playlist sections lane on ruler (add/rename/remove via section commands, click = set_loop to section) + audio clip waveforms from audio_peaks (after C-103, C-104); vitest","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5","assignee":"frontend","cycle":14}
+{"ts":"2026-11-20T07:09:24.451Z","op":"comment","id":"C-107","text":"Scope narrowed (orchestrator): C-107 = Playlist track headers only (C-101 commands exist). Sections lane + waveforms moved to the M5-7b card (need C-103/C-104).","by":"orchestrator","cycle":14}
+{"ts":"2026-11-20T07:10:14.424Z","op":"set","id":"C-102","by":"orchestrator","cycle":14,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T07:10:14.706Z","op":"set","id":"C-107","by":"orchestrator","cycle":14,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T07:14:57.908Z","op":"set","id":"C-107","by":"orchestrator","cycle":14,"column":"review"}
+{"ts":"2026-11-20T07:28:20.444Z","op":"set","id":"C-102","by":"orchestrator","cycle":14,"column":"review"}
+{"ts":"2026-11-20T07:31:34.737Z","op":"set","id":"C-102","by":"orchestrator","cycle":14,"column":"done"}
+{"ts":"2026-11-20T07:31:34.738Z","op":"comment","id":"C-102","text":"7 clip commands + PatternClip.offset (Deviation logged); clip_ops.rs + clips_render.rs (linked, unique, loop, split identical)","by":"orchestrator","cycle":14}
+{"ts":"2026-11-20T07:31:35.055Z","op":"set","id":"C-107","by":"orchestrator","cycle":14,"column":"done"}
+{"ts":"2026-11-20T07:31:35.057Z","op":"comment","id":"C-107","text":"Playlist track headers: rename/color/role/mute/solo/move/remove via commands; fake.ts track cmds; 7 vitest","by":"orchestrator","cycle":14}

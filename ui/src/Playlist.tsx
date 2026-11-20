@@ -22,11 +22,23 @@ import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
 const PX_PER_BAR = 96;
 const TICKS_PER_PX = TICKS_PER_BAR / PX_PER_BAR;
 /** Lane header width — the ruler and clip areas start past it. */
-const LANE_HEAD_PX = 128;
+const LANE_HEAD_PX = 192;
 /** Bars always visible ahead of the content. */
 const TRAILING_BARS = 4;
 const MIN_BARS = 8;
 const TRACK_COLOR_COUNT = 12;
+/** `TrackRole::ALL` in the core — the role select's options, in order. */
+const TRACK_ROLES = [
+  "drums",
+  "bass",
+  "chords",
+  "lead",
+  "fx",
+  "vocal",
+  "other",
+];
+/** Palette indexes 0–11 for the inline color row. */
+const PALETTE = Array.from({ length: TRACK_COLOR_COUNT }, (_, i) => i);
 
 type SnapMode = "bar" | "beat" | "step" | "off";
 const SNAP_TICKS: Record<Exclude<SnapMode, "off">, number> = {
@@ -48,7 +60,10 @@ interface TrackView {
   id: string;
   name: string;
   color: number;
+  role: string;
   instrument: boolean;
+  mute: boolean;
+  solo: boolean;
   clips: ClipView[];
 }
 
@@ -94,6 +109,12 @@ export default function Playlist(props: {
   // Local gesture preview while the ruler is being dragged; committed
   // once, on release, via set_loop. Never written into the mirror.
   const [drag, setDrag] = createSignal<{ a: number; b: number } | null>(null);
+  // Track-id of the header being renamed inline (double-click on the
+  // name), the header whose color palette row is open, and the header
+  // whose remove button is armed for its second click.
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+  const [paletteFor, setPaletteFor] = createSignal<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = createSignal<string | null>(null);
 
   const tracks = createMemo<TrackView[]>(() => {
     const list = props.context()?.project.tracks;
@@ -102,18 +123,31 @@ export default function Playlist(props: {
       if (typeof t !== "object" || t === null || typeof t.id !== "string") {
         return [];
       }
-      const raw = t as { name?: unknown; color?: unknown };
+      const raw = t as {
+        name?: unknown;
+        color?: unknown;
+        role?: unknown;
+        mute?: unknown;
+        solo?: unknown;
+      };
       const color =
         typeof raw.color === "number" && Number.isInteger(raw.color)
           ? ((raw.color % TRACK_COLOR_COUNT) + TRACK_COLOR_COUNT) %
             TRACK_COLOR_COUNT
           : 0;
+      const role =
+        typeof raw.role === "string" && TRACK_ROLES.includes(raw.role)
+          ? raw.role
+          : "other";
       return [
         {
           id: t.id,
           name: typeof raw.name === "string" ? raw.name : t.id,
           color,
+          role,
           instrument: t.kind?.type === "instrument",
+          mute: raw.mute === true,
+          solo: raw.solo === true,
           clips: parseClips(t),
         },
       ];
@@ -123,6 +157,8 @@ export default function Playlist(props: {
   const slots = () => props.context()?.project.slots ?? {};
   const patterns = () => props.context()?.project.patterns ?? {};
   const loopRegion = () => props.context()?.project.loop_region ?? null;
+  /** Whether any track is soloed — non-solo lanes then render dimmed. */
+  const anySolo = createMemo(() => tracks().some((t) => t.solo));
 
   /** The slot's active pattern id (what a linked clip plays). */
   const slotPattern = (slotId: string): string | undefined => {
@@ -196,6 +232,35 @@ export default function Playlist(props: {
         setError(e instanceof Error ? e.message : String(e));
       },
     );
+  };
+
+  // Inline rename: Enter/blur commits ONE rename_track (skipped when
+  // the trimmed name is empty or unchanged — the core would no-op or
+  // reject it anyway); Esc cancels with no dispatch. The `renaming`
+  // guard keeps a commit from firing twice when Enter's unmount is
+  // followed by a blur event.
+  const commitRename = (track: TrackView, el: HTMLInputElement) => {
+    if (renaming() !== track.id) return;
+    setRenaming(null);
+    const name = el.value.trim();
+    if (name !== "" && name !== track.name) {
+      run({ cmd: "rename_track", args: { track: track.id, name } });
+    }
+  };
+
+  const cancelRename = (trackId: string) => {
+    if (renaming() === trackId) setRenaming(null);
+  };
+
+  /** Two-click remove: the first click arms the button's confirm
+   * state, the second dispatches ONE remove_track — no modal. */
+  const onRemoveClick = (track: TrackView) => {
+    if (confirmRemove() === track.id) {
+      setConfirmRemove(null);
+      run({ cmd: "remove_track", args: { track: track.id } });
+    } else {
+      setConfirmRemove(track.id);
+    }
   };
 
   // Ruler drag → one set_loop on release. The preview lives in `drag`
@@ -351,19 +416,190 @@ export default function Playlist(props: {
             </Show>
           </div>
           <For each={tracks()}>
-            {(track) => (
-              <div class="pl-lane" data-testid={`playlist-lane-${track.id}`}>
+            {(track, index) => (
+              <div
+                class="pl-lane"
+                classList={{
+                  dimmed: track.mute || (anySolo() && !track.solo),
+                }}
+                data-testid={`playlist-lane-${track.id}`}
+              >
                 <div
                   class="pl-lane-head"
-                  title={`Track ${track.name} — pattern clips shown on the right.`}
+                  data-testid={`track-header-${track.id}`}
                 >
-                  <span
-                    class="pl-swatch"
-                    style={{
-                      background: `var(--track-${track.color + 1})`,
-                    }}
-                  />
-                  <span class="pl-lane-name">{track.name}</span>
+                  <div class="pl-head-row">
+                    <button
+                      type="button"
+                      class="pl-swatch"
+                      data-testid={`track-color-${track.id}`}
+                      data-color={track.color}
+                      style={{
+                        background: `var(--track-${track.color + 1})`,
+                      }}
+                      aria-expanded={paletteFor() === track.id}
+                      title="Track color — click to open the palette row, then pick a color."
+                      onClick={() =>
+                        setPaletteFor(
+                          paletteFor() === track.id ? null : track.id,
+                        )
+                      }
+                    />
+                    <Show
+                      when={renaming() === track.id}
+                      fallback={
+                        <span
+                          class="pl-lane-name"
+                          data-testid={`track-name-${track.id}`}
+                          title={`Track ${track.name} — double-click to rename.`}
+                          onDblClick={() => setRenaming(track.id)}
+                        >
+                          {track.name}
+                        </span>
+                      }
+                    >
+                      <input
+                        type="text"
+                        class="pl-name-input"
+                        data-testid={`track-name-${track.id}`}
+                        value={track.name}
+                        title="Type the new track name — Enter commits it, Esc cancels."
+                        ref={(el) => {
+                          el.focus();
+                          el.select();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            commitRename(track, e.currentTarget);
+                          } else if (e.key === "Escape") {
+                            cancelRename(track.id);
+                          }
+                        }}
+                        onBlur={(e) => commitRename(track, e.currentTarget)}
+                      />
+                    </Show>
+                    <button
+                      type="button"
+                      class="pl-flag"
+                      data-testid={`track-mute-${track.id}`}
+                      aria-pressed={track.mute}
+                      title="Mute this track — it stays silent until unmuted."
+                      onClick={() =>
+                        run({
+                          cmd: "set_track_mute",
+                          args: { track: track.id, mute: !track.mute },
+                        })
+                      }
+                    >
+                      M
+                    </button>
+                    <button
+                      type="button"
+                      class="pl-flag"
+                      data-testid={`track-solo-${track.id}`}
+                      aria-pressed={track.solo}
+                      title="Solo this track — while any track is soloed, only soloed tracks are heard."
+                      onClick={() =>
+                        run({
+                          cmd: "set_track_solo",
+                          args: { track: track.id, solo: !track.solo },
+                        })
+                      }
+                    >
+                      S
+                    </button>
+                  </div>
+                  <div class="pl-head-row">
+                    <select
+                      class="pl-role"
+                      data-testid={`track-role-${track.id}`}
+                      value={track.role}
+                      title="Track role — arrange helpers and taste use it (drums, bass, chords, lead, fx, vocal, other)."
+                      onChange={(e) =>
+                        run({
+                          cmd: "set_track_role",
+                          args: {
+                            track: track.id,
+                            role: e.currentTarget.value,
+                          },
+                        })
+                      }
+                    >
+                      <For each={TRACK_ROLES}>
+                        {(r) => <option value={r}>{r}</option>}
+                      </For>
+                    </select>
+                    <button
+                      type="button"
+                      class="pl-head-btn"
+                      data-testid={`track-up-${track.id}`}
+                      disabled={index() === 0}
+                      title="Move this track up one lane."
+                      onClick={() =>
+                        run({
+                          cmd: "move_track",
+                          args: { track: track.id, index: index() - 1 },
+                        })
+                      }
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      class="pl-head-btn"
+                      data-testid={`track-down-${track.id}`}
+                      disabled={index() === tracks().length - 1}
+                      title="Move this track down one lane."
+                      onClick={() =>
+                        run({
+                          cmd: "move_track",
+                          args: { track: track.id, index: index() + 1 },
+                        })
+                      }
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      class="pl-remove"
+                      classList={{ confirm: confirmRemove() === track.id }}
+                      data-testid={`track-remove-${track.id}`}
+                      title={
+                        confirmRemove() === track.id
+                          ? "Click again to remove this track and its clips (one undo step)."
+                          : "Remove this track — asks for a second click before removing."
+                      }
+                      onClick={() => onRemoveClick(track)}
+                    >
+                      {confirmRemove() === track.id ? "Sure?" : "Remove"}
+                    </button>
+                  </div>
+                  <Show when={paletteFor() === track.id}>
+                    <div
+                      class="pl-palette"
+                      data-testid={`track-palette-${track.id}`}
+                    >
+                      <For each={PALETTE}>
+                        {(c) => (
+                          <button
+                            type="button"
+                            class="pl-swatch"
+                            data-testid={`track-palette-${track.id}-${c}`}
+                            style={{ background: `var(--track-${c + 1})` }}
+                            aria-pressed={track.color === c}
+                            title={`Set the track's color to palette color ${c + 1}.`}
+                            onClick={() => {
+                              setPaletteFor(null);
+                              run({
+                                cmd: "set_track_color",
+                                args: { track: track.id, color: c },
+                              });
+                            }}
+                          />
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                 </div>
                 <div
                   class="pl-lane-clips"

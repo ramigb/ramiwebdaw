@@ -32,6 +32,18 @@ const seedTrack = async (transport: FakeTransport) => {
   return { track: track_id as string, pattern: pattern_id as string };
 };
 
+/** Just a track — no pattern — for header tests. */
+const addTrack = async (
+  transport: FakeTransport,
+  preset = "starter_kit",
+) => {
+  const { track_id } = await dispatch(transport, {
+    cmd: "add_track",
+    args: { kind: "instrument", instrument_preset: preset },
+  });
+  return track_id as string;
+};
+
 /** Render the app and focus the playlist through the `show` command —
  * the same path F5 takes. */
 const renderPlaylist = async (transport: FakeTransport) => {
@@ -265,6 +277,226 @@ describe("playlist view", () => {
           start: 150 * TICKS_PER_PX,
         },
       }),
+    );
+  });
+});
+
+describe("playlist track headers", () => {
+  it("the M button dispatches set_track_mute and aria-pressed follows the mirror", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const mute = getByTestId(`track-mute-${track}`);
+    expect(mute.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(mute);
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_track_mute",
+      args: { track, mute: true },
+    });
+    // The mirror drives the pressed state and dims the lane.
+    await waitFor(() => {
+      expect(
+        getByTestId(`track-mute-${track}`).getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(
+        getByTestId(`playlist-lane-${track}`).classList.contains("dimmed"),
+      ).toBe(true);
+    });
+
+    fireEvent.click(getByTestId(`track-mute-${track}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_track_mute",
+      args: { track, mute: false },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-lane-${track}`).classList.contains("dimmed"),
+      ).toBe(false),
+    );
+  });
+
+  it("soloing a track dims every non-solo lane", async () => {
+    const transport = new FakeTransport();
+    const a = await addTrack(transport, "starter_kit");
+    const b = await addTrack(transport, "synth_basic");
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId(`track-solo-${a}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_track_solo",
+      args: { track: a, solo: true },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-lane-${b}`).classList.contains("dimmed"),
+      ).toBe(true),
+    );
+    // The soloed lane itself stays lit.
+    expect(
+      getByTestId(`playlist-lane-${a}`).classList.contains("dimmed"),
+    ).toBe(false);
+    expect(getByTestId(`track-solo-${a}`).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+
+    // Unsolo lifts the dimming everywhere.
+    fireEvent.click(getByTestId(`track-solo-${a}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_track_solo",
+      args: { track: a, solo: false },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-lane-${b}`).classList.contains("dimmed"),
+      ).toBe(false),
+    );
+  });
+
+  it("rename commits one rename_track on Enter and nothing on Esc", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+    const renames = () =>
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "rename_track",
+      );
+
+    // Double-click swaps the name span for an inline text field.
+    fireEvent.dblClick(getByTestId(`track-name-${track}`));
+    const input = getByTestId(`track-name-${track}`) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "Boom bap" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(renames()).toHaveLength(1);
+    expect(renames()[0][0]).toEqual({
+      cmd: "rename_track",
+      args: { track, name: "Boom bap" },
+    });
+    // The mirror re-renders the new name (nothing set locally).
+    await waitFor(() =>
+      expect(getByTestId(`track-name-${track}`).textContent).toBe("Boom bap"),
+    );
+
+    // Esc cancels: the field closes with no second dispatch.
+    fireEvent.dblClick(getByTestId(`track-name-${track}`));
+    const again = getByTestId(`track-name-${track}`) as HTMLInputElement;
+    fireEvent.input(again, { target: { value: "Nope" } });
+    fireEvent.keyDown(again, { key: "Escape" });
+    expect(renames()).toHaveLength(1);
+    expect(getByTestId(`track-name-${track}`).textContent).toBe("Boom bap");
+  });
+
+  it("the role select dispatches set_track_role", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport); // starter_kit → role "drums"
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const role = getByTestId(`track-role-${track}`) as HTMLSelectElement;
+    expect(role.value).toBe("drums");
+    fireEvent.change(role, { target: { value: "bass" } });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_track_role",
+      args: { track, role: "bass" },
+    });
+    await waitFor(() =>
+      expect(
+        (getByTestId(`track-role-${track}`) as HTMLSelectElement).value,
+      ).toBe("bass"),
+    );
+  });
+
+  it("the down button dispatches move_track and the lanes reorder", async () => {
+    const transport = new FakeTransport();
+    const a = await addTrack(transport, "starter_kit");
+    const b = await addTrack(transport, "synth_basic");
+    const { container, getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const laneOrder = () =>
+      [...container.querySelectorAll("[data-testid^='playlist-lane-']")].map(
+        (el) => el.getAttribute("data-testid"),
+      );
+    expect(laneOrder()).toEqual([
+      `playlist-lane-${a}`,
+      `playlist-lane-${b}`,
+    ]);
+    // Edge buttons disable instead of dispatching a no-op move.
+    expect(
+      (getByTestId(`track-up-${a}`) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (getByTestId(`track-down-${b}`) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    fireEvent.click(getByTestId(`track-down-${a}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "move_track",
+      args: { track: a, index: 1 },
+    });
+    await waitFor(() =>
+      expect(laneOrder()).toEqual([
+        `playlist-lane-${b}`,
+        `playlist-lane-${a}`,
+      ]),
+    );
+  });
+
+  it("remove needs a second click on the armed button before dispatching remove_track", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+    const removes = () =>
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "remove_track",
+      );
+
+    // First click arms the confirm state of the same button — no dispatch.
+    fireEvent.click(getByTestId(`track-remove-${track}`));
+    expect(removes()).toHaveLength(0);
+    const armed = getByTestId(`track-remove-${track}`);
+    expect(armed.classList.contains("confirm")).toBe(true);
+    expect(armed.textContent).toBe("Sure?");
+
+    // Second click dispatches; the mirror drops the lane.
+    fireEvent.click(armed);
+    expect(removes()).toHaveLength(1);
+    expect(removes()[0][0]).toEqual({
+      cmd: "remove_track",
+      args: { track },
+    });
+    await waitFor(() =>
+      expect(queryByTestId(`playlist-lane-${track}`)).toBeNull(),
+    );
+  });
+
+  it("the color swatch opens an inline palette row; a pick dispatches set_track_color", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    expect(queryByTestId(`track-palette-${track}`)).toBeNull();
+    fireEvent.click(getByTestId(`track-color-${track}`));
+    // TRACK_COLOR_COUNT swatches, docked inside the header — no popup.
+    const palette = getByTestId(`track-palette-${track}`);
+    expect(palette.querySelectorAll("button")).toHaveLength(12);
+
+    fireEvent.click(getByTestId(`track-palette-${track}-4`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_track_color",
+      args: { track, color: 4 },
+    });
+    // The row closes and the mirror updates the header swatch.
+    expect(queryByTestId(`track-palette-${track}`)).toBeNull();
+    await waitFor(() =>
+      expect(
+        getByTestId(`track-color-${track}`).getAttribute("data-color"),
+      ).toBe("4"),
     );
   });
 });

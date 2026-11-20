@@ -17,9 +17,19 @@ const PATTERN_LEN_MIN = STEP_TICKS;
 const PATTERN_LEN_MAX = BAR_TICKS * 64;
 const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
+/** `TrackRole::ALL` — the roles `set_track_role` accepts, in order. */
+const TRACK_ROLES = [
+  "drums",
+  "bass",
+  "chords",
+  "lead",
+  "fx",
+  "vocal",
+  "other",
+];
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors";
 
@@ -1317,6 +1327,160 @@ export class FakeTransport implements Transport {
         this.commit();
         this.project.tracks.splice(index, 0, track);
         return ok({ track_id: id }, true);
+      }
+      case "remove_track": {
+        const i = this.project.tracks.findIndex((t) => t.id === args.track);
+        if (i < 0) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const trackId = args.track as string;
+        // Slots this track owns and the pattern ids they hold. A
+        // pattern another track's slot also holds is not removed.
+        const slotIds = Object.values(this.project.slots)
+          .filter((s) => s.track === trackId)
+          .map((s) => s.id);
+        const held = new Set(
+          Object.values(this.project.slots)
+            .filter((s) => s.track === trackId)
+            .flatMap((s) => s.variants),
+        );
+        const kept = new Set(
+          Object.values(this.project.slots)
+            .filter((s) => s.track !== trackId)
+            .flatMap((s) => s.variants),
+        );
+        const dropPatterns = [...held].filter((p) => !kept.has(p));
+        this.commit();
+        this.project.tracks.splice(i, 1);
+        for (const id of slotIds) {
+          delete this.project.slots[id];
+        }
+        for (const id of dropPatterns) {
+          delete this.project.patterns[id];
+        }
+        return ok({ removed: true }, true);
+      }
+      case "rename_track": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const name = checkName(args.name, "name");
+        if (isErr(name)) return name;
+        if (name === track.name) {
+          return ok({ track_id: track.id, name }, false);
+        }
+        this.commit();
+        track.name = name;
+        return ok({ track_id: track.id, name }, true);
+      }
+      case "set_track_color": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const color = args.color;
+        if (
+          typeof color !== "number" ||
+          !Number.isInteger(color) ||
+          color < 0 ||
+          color >= TRACK_COLOR_COUNT
+        ) {
+          return err(
+            "invalid_args",
+            `color must be a palette index 0–${TRACK_COLOR_COUNT - 1} (got ${JSON.stringify(color)}). Example: {"track":"${track.id}","color":3}`,
+          );
+        }
+        if (track.color === color) {
+          return ok({ track_id: track.id, color }, false);
+        }
+        this.commit();
+        track.color = color;
+        return ok({ track_id: track.id, color }, true);
+      }
+      case "set_track_role": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const role = args.role;
+        if (typeof role !== "string" || !TRACK_ROLES.includes(role)) {
+          return err(
+            "invalid_args",
+            `unknown role ${JSON.stringify(role)}. Valid roles: ${TRACK_ROLES.join(", ")}. Example: {"track":"${track.id}","role":"bass"}`,
+          );
+        }
+        if (track.role === role) {
+          return ok({ track_id: track.id, role }, false);
+        }
+        this.commit();
+        track.role = role;
+        return ok({ track_id: track.id, role }, true);
+      }
+      case "move_track": {
+        const from = this.project.tracks.findIndex(
+          (t) => t.id === args.track,
+        );
+        if (from < 0) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const index = args.index;
+        if (
+          typeof index !== "number" ||
+          !Number.isInteger(index) ||
+          index < 0
+        ) {
+          return err(
+            "invalid_args",
+            `index must be an integer ≥ 0 (got ${JSON.stringify(index)}). Values past the end clamp to the last position ${this.project.tracks.length - 1}. Example: {"track":"${args.track as string}","index":0}`,
+          );
+        }
+        const to = Math.min(index, this.project.tracks.length - 1);
+        if (from === to) {
+          return ok({ track_id: args.track, index: to }, false);
+        }
+        this.commit();
+        const [moved] = this.project.tracks.splice(from, 1);
+        this.project.tracks.splice(to, 0, moved);
+        return ok({ track_id: args.track, index: to }, true);
+      }
+      case "set_track_mute": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const mute = args.mute;
+        if (typeof mute !== "boolean") {
+          return err(
+            "invalid_args",
+            `mute must be true or false (got ${JSON.stringify(mute)}). Example: {"track":"${track.id}","mute":true}`,
+          );
+        }
+        if (track.mute === mute) {
+          return ok({ track_id: track.id, mute }, false);
+        }
+        this.commit();
+        track.mute = mute;
+        return ok({ track_id: track.id, mute }, true);
+      }
+      case "set_track_solo": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const solo = args.solo;
+        if (typeof solo !== "boolean") {
+          return err(
+            "invalid_args",
+            `solo must be true or false (got ${JSON.stringify(solo)}). Example: {"track":"${track.id}","solo":true}`,
+          );
+        }
+        if (track.solo === solo) {
+          return ok({ track_id: track.id, solo }, false);
+        }
+        this.commit();
+        track.solo = solo;
+        return ok({ track_id: track.id, solo }, true);
       }
       case "create_pattern": {
         const track =

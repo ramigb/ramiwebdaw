@@ -94,3 +94,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c13: melodic sampler resolves only kit: sample refs; other refs compile to silence (import_audio arrives in M5) · no imported-audio path exists yet; never panic on it.
 2026-11-20 · Playlist becomes the default view only in M5-8 (C-108), not C-106 · existing e2e + vitest expect Steps by default; flip once those stories are updated
 2026-11-20 · M5 audio decoding: hound (WAV) + symphonia (MP3, MPL-2.0, AGPL-compatible) + blake3 (CC0/Apache-2.0) · licences clearly AGPL-compatible, no approval needed
+2026-11-20 · make_slot_unique copies ALL of the slot's variants (same active + keeper), not just the active one · a uniqued clip keeps its alternatives stack, which M6 flips rely on
+2026-11-20 · PatternClip gets an offset field (ticks into the pattern loop) · split_clip/left trim must not change the sound; logged as architecture Deviation in C-102

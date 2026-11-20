@@ -358,7 +358,7 @@ select:focus {
 .pl-ruler {
   position: relative;
   height: 24px;
-  margin-left: 128px;
+  margin-left: 192px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
   border-bottom: 1px solid var(--border);
   cursor: ew-resize;
   user-select: none;
@@ -400,36 +400,96 @@ select:focus {
   border-bottom: 1px solid var(--border);
 }
 
+/* A muted lane — and every non-solo lane while any track is soloed —
+ * renders dimmed, matching what the engine would play. */
+.pl-lane.dimmed {
+  opacity: 0.45;
+}
+
+/* Track header: two docked rows — color + name + M/S on top, role and
+ * order/remove controls below. Grows a third row while its color
+ * palette is open (inline, never a floating popup). */
 .pl-lane-head {
-  width: 128px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
+  width: 192px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
   flex: none;
   display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-1);
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 2px var(--space-1);
   border-right: 1px solid var(--border);
   background: var(--bg-1);
 }
 
+.pl-head-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
 .pl-swatch {
-  width: 8px;
-  height: 8px;
+  width: 12px;
+  height: 12px;
   flex: none;
+  padding: 0;
   border-radius: 2px;
 }
 
 .pl-lane-name {
+  flex: 1;
   overflow: hidden;
   color: var(--text-secondary);
   font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: text;
+}
+
+.pl-name-input {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-xs);
+}
+
+.pl-flag,
+.pl-head-btn {
+  width: 20px;
+  flex: none;
+  padding: 0;
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+.pl-role {
+  flex: 1;
+  min-width: 0;
+  padding: 0 2px;
+  font-size: var(--text-xs);
+}
+
+.pl-remove {
+  flex: none;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.pl-remove.confirm {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.pl-palette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding-top: 2px;
 }
 
 .pl-lane-clips {
   position: relative;
   flex: 1;
-  height: 40px;
+  min-height: 48px;
 }
 
 .pl-clip {
