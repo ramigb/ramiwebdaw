@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest";
+import { createModel, PROVIDERS, providerById } from "./providers";
+
+const asV4 = (m: unknown): { provider: string; modelId: string } =>
+  m as { provider: string; modelId: string };
+
+describe("PROVIDERS", () => {
+  it("lists the five providers with key/baseURL requirements", () => {
+    expect(PROVIDERS.map((p) => p.id)).toEqual([
+      "anthropic",
+      "openai",
+      "google",
+      "openai_compatible",
+      "scripted",
+    ]);
+    expect(providerById("anthropic")).toMatchObject({
+      needsKey: true,
+      needsBaseUrl: false,
+      defaultModel: "claude-sonnet-5-5",
+    });
+    expect(providerById("anthropic")?.suggestedModels).toEqual([
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+    ]);
+    expect(providerById("openai_compatible")).toMatchObject({
+      needsKey: false,
+      needsBaseUrl: true,
+    });
+    expect(providerById("scripted")).toMatchObject({
+      needsKey: false,
+      needsBaseUrl: false,
+    });
+    // The scripted picker's suggestions are the registered plan names.
+    expect(providerById("scripted")?.suggestedModels).toContain("demo");
+  });
+});
+
+describe("createModel", () => {
+  it("builds each real provider with a fake key, no network", () => {
+    const anthropic = asV4(
+      createModel({
+        provider: "anthropic",
+        model: "claude-sonnet-5-5",
+        apiKey: "fake-key",
+      }),
+    );
+    expect(anthropic.provider).toBe("anthropic.messages");
+    expect(anthropic.modelId).toBe("claude-sonnet-5-5");
+
+    const openai = asV4(
+      createModel({ provider: "openai", model: "gpt-x", apiKey: "fake-key" }),
+    );
+    expect(openai.provider).toBe("openai.responses");
+    expect(openai.modelId).toBe("gpt-x");
+
+    const google = asV4(
+      createModel({
+        provider: "google",
+        model: "gemini-x",
+        apiKey: "fake-key",
+      }),
+    );
+    expect(google.provider).toBe("google.generative-ai");
+    expect(google.modelId).toBe("gemini-x");
+
+    const local = asV4(
+      createModel({
+        provider: "openai_compatible",
+        model: "llama-3",
+        baseURL: "http://localhost:1234/v1",
+      }),
+    );
+    expect(local.provider).toBe("openai-compatible.chat");
+    expect(local.modelId).toBe("llama-3");
+
+    const scripted = asV4(createModel({ provider: "scripted", model: "demo" }));
+    expect(scripted.provider).toBe("scripted");
+    expect(scripted.modelId).toBe("demo");
+  });
+
+  it("falls back to the provider's default model", () => {
+    const m = asV4(createModel({ provider: "anthropic", apiKey: "fake" }));
+    expect(m.modelId).toBe("claude-sonnet-5-5");
+  });
+
+  it("names the missing field in its errors", () => {
+    expect(() =>
+      createModel({ provider: "anthropic", model: "claude-sonnet-5-5" }),
+    ).toThrow(/apiKey/);
+    expect(() => createModel({ provider: "openai", apiKey: "fake" })).toThrow(
+      /"model"/,
+    );
+    expect(() =>
+      createModel({ provider: "openai_compatible", model: "llama-3" }),
+    ).toThrow(/baseURL/);
+  });
+
+  it("rejects unknown providers and plans with a list of valid ids", () => {
+    expect(() =>
+      createModel({ provider: "mistral", model: "x", apiKey: "k" }),
+    ).toThrow(/anthropic.*openai.*google/s);
+    expect(() => createModel({ provider: "scripted", model: "nope" })).toThrow(
+      /demo/,
+    );
+  });
+});

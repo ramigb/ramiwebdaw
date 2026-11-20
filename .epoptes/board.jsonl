@@ -266,3 +266,9 @@
 {"ts":"2026-11-20T03:56:57.380Z","op":"set","id":"C-74","by":"orchestrator","cycle":10,"column":"review"}
 {"ts":"2026-11-20T03:56:57.680Z","op":"set","id":"C-74","by":"orchestrator","cycle":10,"column":"done"}
 {"ts":"2026-11-20T03:56:57.681Z","op":"comment","id":"C-74","text":"runTurn loop, tools adapter (hidden tx/undo tools), chips, system.md, origin on transport wire; 26 new vitest","by":"orchestrator","cycle":10}
+{"ts":"2026-11-20T03:57:30.710Z","op":"set","id":"C-75","by":"orchestrator","cycle":10,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T04:03:46.491Z","op":"set","id":"C-71","by":"orchestrator","cycle":10,"column":"review"}
+{"ts":"2026-11-20T04:03:46.789Z","op":"set","id":"C-71","by":"orchestrator","cycle":10,"column":"doing"}
+{"ts":"2026-11-20T04:04:04.145Z","op":"set","id":"C-75","by":"orchestrator","cycle":10,"column":"review"}
+{"ts":"2026-11-20T04:04:04.439Z","op":"set","id":"C-75","by":"orchestrator","cycle":10,"column":"done"}
+{"ts":"2026-11-20T04:04:04.440Z","op":"comment","id":"C-75","text":"providers (anthropic/openai/google/openai_compatible/scripted), scripted plan model, host KeyStore (Tauri/Memory), model pref; 21 new vitest","by":"orchestrator","cycle":10}
