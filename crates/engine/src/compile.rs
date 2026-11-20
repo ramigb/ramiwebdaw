@@ -142,10 +142,13 @@ pub struct SynthPatch {
     pub pitch_env_coeff: f64,
     /// tanh drive 0..1; 0 bypasses the shaper entirely.
     pub drive: f32,
-    /// `mono` != 0. Compiled for C-85 (legato/glide); a mono patch
-    /// currently plays polyphonic like any other.
+    /// `mono` != 0: the track plays a single legato voice — an
+    /// overlapping note-on glides (`glide_frames`) without restarting
+    /// the envelopes; a non-overlapping one retriggers in the same
+    /// slot.
     pub mono: bool,
-    /// `glide_ms` → output frames. Compiled for C-85; unused today.
+    /// `glide_ms` → output frames: legato pitch-slide length
+    /// (exponential — linear in semitones); 0 jumps.
     pub glide_frames: u32,
 }
 

@@ -9,8 +9,14 @@
 //! filter ADSR) → optional tanh drive → amp ADSR → mono sample added to
 //! both channels (center).
 //!
-//! `mono`/`glide` patch fields compile through for C-85 (legato +
-//! glide); until then a mono patch simply plays polyphonic.
+//! `mono` patches play a single voice per track: an overlapping
+//! note-on (the previous gate still held) is a legato handoff — the
+//! envelopes keep running, the oscillator phase is never reset, and
+//! the pitch slides to the new key over `glide_frames` (exponential —
+//! linear in semitones). A note-on after the gate closed retriggers in
+//! the same slot (fresh attack + pitch env), so a mono track still
+//! never occupies more than one voice. Same-block note-ons queue as
+//! [`Pending`]s and take effect on their own output frame.
 //!
 //! Real-time rules hold throughout: fixed pool, scalar state, no
 //! allocation, locks, I/O or logging.
@@ -47,6 +53,58 @@ fn poly_blep(t: f64, dt: f64) -> f64 {
     } else if t > 1.0 - dt {
         let x = (t - 1.0) / dt;
         x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// Queued mono note-ons per voice — a block can hold several events
+/// for one track's mono patch; four is far beyond any real pattern
+/// density. On overflow the earliest is dropped (it was superseded by
+/// the newer note-ons anyway).
+const MAX_PENDING: usize = 4;
+
+/// A mono patch's next note-on parked until its output frame: the
+/// current note keeps rendering until `in_frames` reaches zero, then
+/// `legato` decides — glide to `step` (overlapping handoff: envelopes,
+/// velocity gain and phase untouched) or retrigger in place with the
+/// stored note fields (the gate had closed: fresh attack + pitch env,
+/// same slot — still one voice). Fully POD.
+#[derive(Debug, Default, Clone, Copy)]
+struct Pending {
+    /// Output frames left until this note-on takes effect — counted
+    /// down on the same block base as `delay`/`off`.
+    in_frames: u32,
+    /// This note's note-off on the same block base — the overlap check
+    /// for later same-block note-ons reads the newest entry's value.
+    off: u32,
+    /// Note-off length relative to this note's own frame
+    /// (`off - in_frames`), handed to the voice at activation.
+    off_rel: u32,
+    /// Legato target: phase increment at the new key (sanitized).
+    step: f64,
+    /// `true` = legato handoff, `false` = in-place retrigger.
+    legato: bool,
+    key: u8,
+    vel: f32,
+    detune: f32,
+    seq: u64,
+}
+
+/// Phase increment for `key`+`detune` at `sample_rate`
+/// (`440·2^((key+detune-69)/12) / sr`) — shared by [`SynthVoice::start`]
+/// and the legato target. Untrusted note fields: non-finite → 0,
+/// never panic.
+fn key_step(key: u8, detune: f32, sample_rate: u32) -> f64 {
+    let detune = if detune.is_finite() {
+        f64::from(detune)
+    } else {
+        0.0
+    };
+    let step =
+        440.0 * ((f64::from(key) + detune - 69.0) / 12.0).exp2() / f64::from(sample_rate.max(1));
+    if step.is_finite() {
+        step
     } else {
         0.0
     }
@@ -187,15 +245,31 @@ pub(crate) struct SynthVoice {
     seq: u64,
     /// The patch this voice plays (copied at trigger).
     patch: SynthPatch,
+    /// The voice's `synth_patches` index — the mono discriminator:
+    /// legato handoffs only ever happen between notes of one track's
+    /// patch.
+    patch_id: u32,
+    /// MIDI key currently sounding (the newest held note).
+    key: u8,
     /// Output rate the patch was resolved for — needed per frame for
     /// the SVF coefficient.
     sample_rate: u32,
     /// Oscillator phase 0..1 in f64: the phase increment for A4 is
     /// 440/48000 = 0.00916…, and f32 accumulation would cost cents.
     phase: f64,
-    /// Phase increment per frame at the note's base pitch
-    /// (`440·2^((key+detune-69)/12) / sr`); the pitch env multiplies it.
+    /// Destination phase increment per frame at the newest note's base
+    /// pitch (`440·2^((key+detune-69)/12) / sr`); the pitch env
+    /// multiplies the *current* step.
     base_step: f64,
+    /// Oscillator step in use this frame — equals `base_step` unless a
+    /// legato glide is running, in which case it moves by `glide_mul`
+    /// per frame.
+    cur_step: f64,
+    /// Glide frames left; 0 = hold `cur_step`.
+    glide_left: u32,
+    /// Per-frame multiplier moving `cur_step` to `base_step`
+    /// (exponential — linear in semitones).
+    glide_mul: f64,
     /// Pitch env state: 1.0 at note-on, decaying exponentially by
     /// `patch.pitch_env_coeff` per frame; multiplies `pitch_env_semis`.
     penv: f64,
@@ -204,8 +278,14 @@ pub(crate) struct SynthVoice {
     /// SVF integrator states (TPT / Chamberlin-stable form).
     ic1: f32,
     ic2: f32,
-    /// Linear voice gain: `patch.gain` (dB→lin) × note velocity.
+    /// Linear voice gain: `patch.gain` (dB→lin) × note velocity. A
+    /// legato handoff keeps the first note's level — this is not
+    /// retouched until a real retrigger.
     gain: f32,
+    /// Same-block mono note-ons waiting for their frame (see
+    /// [`Pending`]); `pending_len` entries are live.
+    pending: [Pending; MAX_PENDING],
+    pending_len: u8,
 }
 
 impl SynthVoice {
@@ -215,6 +295,7 @@ impl SynthVoice {
     fn start(
         &mut self,
         patch: SynthPatch,
+        patch_id: u32,
         delay: u32,
         off: u32,
         key: u8,
@@ -225,27 +306,21 @@ impl SynthVoice {
     ) {
         // Untrusted note fields: a hand-built EngineProject may carry
         // non-finite scalars — sanitize, never panic.
-        let detune = if detune.is_finite() {
-            f64::from(detune)
-        } else {
-            0.0
-        };
         let vel = if vel.is_finite() { vel } else { 1.0 }.max(0.0);
-        let base_step = 440.0 * ((f64::from(key) + detune - 69.0) / 12.0).exp2()
-            / f64::from(sample_rate.max(1));
+        let base_step = key_step(key, detune, sample_rate);
         *self = Self {
             active: true,
             delay,
             off: Some(off),
             seq,
             patch,
+            patch_id,
+            key,
             sample_rate,
             phase: 0.0,
-            base_step: if base_step.is_finite() {
-                base_step
-            } else {
-                0.0
-            },
+            base_step,
+            cur_step: base_step,
+            glide_mul: 1.0,
             penv: 1.0,
             gain: patch.gain * vel,
             ..Self::default()
@@ -264,6 +339,130 @@ impl SynthVoice {
         );
     }
 
+    /// A new note-on for this voice's mono patch, `delay` frames into
+    /// the block (`off` on the same base). The gate for the overlap
+    /// check is the *newest scheduled* note's off — a queued note-on
+    /// may already have moved it past `self.off`. Gate still held at
+    /// `delay` → legato: the new note takes over pitch (glided) and
+    /// ownership of `off`, so the old note-off can never cut it.
+    /// Otherwise an in-place retrigger on `delay`'s frame — the old
+    /// note keeps sounding (and releasing) until then.
+    #[allow(clippy::too_many_arguments)]
+    fn mono_note_on(
+        &mut self,
+        delay: u32,
+        off: u32,
+        key: u8,
+        vel: f32,
+        detune: f32,
+        sample_rate: u32,
+        seq: u64,
+    ) {
+        self.seq = seq;
+        let held = if self.pending_len > 0 {
+            Some(self.pending[self.pending_len as usize - 1].off)
+        } else {
+            self.off
+        };
+        let legato = matches!(held, Some(rem) if rem > delay);
+        self.push_pending(Pending {
+            in_frames: delay,
+            off,
+            off_rel: off.saturating_sub(delay),
+            step: key_step(key, detune, sample_rate),
+            legato,
+            key,
+            vel,
+            detune,
+            seq,
+        });
+    }
+
+    /// Queue a mono note-on; a full queue drops the earliest entry.
+    fn push_pending(&mut self, p: Pending) {
+        if usize::from(self.pending_len) == MAX_PENDING {
+            self.pending.copy_within(1..MAX_PENDING, 0);
+            self.pending[MAX_PENDING - 1] = p;
+        } else {
+            self.pending[usize::from(self.pending_len)] = p;
+            self.pending_len += 1;
+        }
+    }
+
+    /// Fire a queued mono note-on on its output frame.
+    fn activate(&mut self, p: Pending) {
+        if p.legato {
+            // Envelopes, phase and gain keep running — only the pitch
+            // target and the held note change.
+            self.key = p.key;
+            self.off = Some(p.off_rel);
+            self.begin_glide(p.step);
+        } else {
+            // Full retrigger in this slot; the rest of the queue
+            // survives the re-init.
+            let (pending, pending_len, patch, patch_id, sample_rate) = (
+                self.pending,
+                self.pending_len,
+                self.patch,
+                self.patch_id,
+                self.sample_rate,
+            );
+            self.start(
+                patch,
+                patch_id,
+                0,
+                p.off_rel,
+                p.key,
+                p.vel,
+                p.detune,
+                sample_rate,
+                p.seq,
+            );
+            self.pending = pending;
+            self.pending_len = pending_len;
+        }
+    }
+
+    /// Begin the glide to `target` over `patch.glide_frames`:
+    /// exponential (linear in semitones) from wherever `cur_step`
+    /// currently is — a glide cut short by a new note bends from
+    /// mid-travel. 0 frames or a degenerate step → jump.
+    fn begin_glide(&mut self, target: f64) {
+        self.base_step = target;
+        if self.patch.glide_frames == 0
+            || !(self.cur_step.is_finite()
+                && self.cur_step > 0.0
+                && target.is_finite()
+                && target > 0.0)
+        {
+            self.cur_step = if target.is_finite() {
+                target.max(0.0)
+            } else {
+                0.0
+            };
+            self.glide_left = 0;
+        } else {
+            self.glide_mul =
+                (target / self.cur_step).powf(1.0 / f64::from(self.patch.glide_frames));
+            self.glide_left = self.patch.glide_frames;
+        }
+    }
+
+    /// This frame's oscillator step, then advance the glide — the last
+    /// glide frame lands on `base_step` exactly.
+    fn osc_step(&mut self) -> f64 {
+        let step = self.cur_step;
+        if self.glide_left > 0 {
+            self.glide_left -= 1;
+            self.cur_step = if self.glide_left == 0 {
+                self.base_step
+            } else {
+                self.cur_step * self.glide_mul
+            };
+        }
+        step
+    }
+
     /// Emit one output frame (mono, pre-pan). Handles the note-off
     /// countdown and the in-block delay before sounding — same ordering
     /// as the sampler voice (off counts down even during the delay, so
@@ -276,19 +475,40 @@ impl SynthVoice {
         } else if let Some(off) = &mut self.off {
             *off -= 1;
         }
+        // Queued mono note-ons fire on their own output frame (the
+        // same block base as `off`/`delay`): activate everything due —
+        // the queue isn't ordered (a post-wrap event can carry a
+        // smaller in-block offset), so scan rather than pop the front —
+        // then count the rest down.
+        let mut i = 0;
+        while i < usize::from(self.pending_len) {
+            if self.pending[i].in_frames == 0 {
+                let p = self.pending[i];
+                self.pending
+                    .copy_within(i + 1..usize::from(self.pending_len), i);
+                self.pending_len -= 1;
+                self.activate(p);
+            } else {
+                i += 1;
+            }
+        }
+        for p in &mut self.pending[..usize::from(self.pending_len)] {
+            p.in_frames -= 1;
+        }
         if self.delay > 0 {
             self.delay -= 1;
             return 0.0;
         }
 
         // Pitch: pitch_env_semis × exponentially decaying penv, in
-        // semitones on top of key+detune. Skip the exp2 when the patch
-        // has no pitch env (the common case and the 440 Hz test path).
+        // semitones on top of key+detune; the glide rides inside
+        // `osc_step`. Skip the exp2 when the patch has no pitch env
+        // (the common case and the 440 Hz test path).
         let step = if self.patch.pitch_env_semis == 0.0 {
-            self.base_step
+            self.osc_step()
         } else {
             let step =
-                self.base_step * (self.penv * f64::from(self.patch.pitch_env_semis) / 12.0).exp2();
+                self.osc_step() * (self.penv * f64::from(self.patch.pitch_env_semis) / 12.0).exp2();
             self.penv *= self.patch.pitch_env_coeff;
             if self.penv < 1e-20 {
                 self.penv = 0.0;
@@ -361,11 +581,15 @@ impl SynthPool {
 
     /// Start a voice `delay` frames into the current block; `off` is
     /// the frame offset (same base as `delay`) at which note-off
-    /// release begins.
+    /// release begins. `patch_id` is the event's `synth_patches` index:
+    /// a mono patch routes every note-on to that patch's one voice —
+    /// legato handoff or in-place retrigger inside
+    /// [`SynthVoice::mono_note_on`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn trigger(
         &mut self,
         patch: SynthPatch,
+        patch_id: u32,
         delay: u32,
         off: u32,
         key: u8,
@@ -373,6 +597,18 @@ impl SynthPool {
         detune: f32,
         sample_rate: u32,
     ) {
+        let seq = self.seq;
+        self.seq += 1;
+        if patch.mono {
+            if let Some(index) = self
+                .voices
+                .iter()
+                .position(|v| v.active && v.patch_id == patch_id)
+            {
+                self.voices[index].mono_note_on(delay, off, key, vel, detune, sample_rate, seq);
+                return;
+            }
+        }
         let index = self
             .voices
             .iter()
@@ -385,9 +621,17 @@ impl SynthPool {
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
-        let seq = self.seq;
-        self.voices[index].start(patch, delay, off, key, vel, detune, sample_rate, seq);
-        self.seq += 1;
+        self.voices[index].start(
+            patch,
+            patch_id,
+            delay,
+            off,
+            key,
+            vel,
+            detune,
+            sample_rate,
+            seq,
+        );
     }
 
     /// Sum every active voice for this output frame (mono — the caller

@@ -549,6 +549,7 @@ impl Engine {
                         .min(u64::from(u32::MAX)) as u32;
                     self.synth.trigger(
                         *patch,
+                        event.patch,
                         delay,
                         off,
                         event.key,
