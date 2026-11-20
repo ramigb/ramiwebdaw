@@ -239,8 +239,8 @@ async function stopMidTurnOneUndoStep(env) {
   return failures;
 }
 
-async function hero3Part1(env) {
-  const { transport, runTurn, createModel, system, evalDef } = env;
+async function heroEval(env, evalDef) {
+  const { transport, runTurn, createModel, system } = env;
   const failures = [];
   try {
     await evalDef.setup(transport);
@@ -278,21 +278,23 @@ async function hero3Part1(env) {
 const CASES = [
   ["five_calls_one_undo_step", fiveCallsOneUndoStep],
   ["stop_mid_turn_one_undo_step", stopMidTurnOneUndoStep],
-  ["hero3_part1", hero3Part1],
+  ["hero3_part1", (env) => heroEval(env, env.evalDefs.part1)],
+  ["hero3_part2", (env) => heroEval(env, env.evalDefs.part2)],
 ];
 
 const { server, load } = await startLoader();
 let headless = null;
 let allPass = true;
 try {
-  const [{ runTurn }, { scriptedModel }, { createModel }, evalMod] =
+  const [{ runTurn }, { scriptedModel }, { createModel }, evalMod1, evalMod2] =
     await Promise.all([
       load("/ui/src/agent/loop.ts"),
       load("/ui/src/agent/scripted.ts"),
       load("/ui/src/agent/providers.ts"),
       load("/evals/hero3/part1.ts"),
+      load("/evals/hero3/part2.ts"),
     ]);
-  const evalDef = evalMod.default;
+  const evalDefs = { part1: evalMod1.default, part2: evalMod2.default };
   headless = await startHeadless();
   const kill = () => killHeadless(headless);
   process.on("SIGINT", () => {
@@ -312,7 +314,7 @@ try {
     scriptedModel,
     createModel,
     system,
-    evalDef,
+    evalDefs,
   };
 
   for (const [name, run] of CASES) {
