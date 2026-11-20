@@ -19,9 +19,84 @@ const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 
 const COMMANDS =
-  "set_tempo, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, get_chat";
+  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat";
+
+const DEFAULT_KEY_ROOT = "C";
+const DEFAULT_KEY_SCALE = "minor";
+const SCALE_NOTES_DEFAULT_LOW = 36;
+const SCALE_NOTES_DEFAULT_HIGH = 84;
+const SCALE_NOTES_MAX_SPAN = 48;
+
+/** Canonical sharp spellings by pitch class, like theory::ROOT_NAMES. */
+const ROOT_NAMES = [
+  "C",
+  "C#",
+  "D",
+  "D#",
+  "E",
+  "F",
+  "F#",
+  "G",
+  "G#",
+  "A",
+  "A#",
+  "B",
+];
+
+/** Scale id → semitone intervals from the root, like theory::SCALES. */
+const SCALES: ReadonlyArray<readonly [string, readonly number[]]> = [
+  ["major", [0, 2, 4, 5, 7, 9, 11]],
+  ["minor", [0, 2, 3, 5, 7, 8, 10]],
+  ["dorian", [0, 2, 3, 5, 7, 9, 10]],
+  ["phrygian", [0, 1, 3, 5, 7, 8, 10]],
+  ["lydian", [0, 2, 4, 6, 7, 9, 11]],
+  ["mixolydian", [0, 2, 4, 5, 7, 9, 10]],
+  ["locrian", [0, 1, 3, 5, 6, 8, 10]],
+  ["harmonic_minor", [0, 2, 3, 5, 7, 8, 11]],
+  ["melodic_minor", [0, 2, 3, 5, 7, 9, 11]],
+  ["major_pentatonic", [0, 2, 4, 7, 9]],
+  ["minor_pentatonic", [0, 3, 5, 7, 10]],
+  ["blues", [0, 3, 5, 6, 7, 10]],
+  ["chromatic", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+];
+
+/** theory::parse_root — returns (pitch class, canonical sharp) or null. */
+const parseRoot = (s: string): [number, string] | null => {
+  const t = s.trim();
+  if (t.length === 0) return null;
+  const base = (
+    { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 } as Record<
+      string,
+      number
+    >
+  )[t[0].toUpperCase()];
+  if (base === undefined) return null;
+  const rest = t.slice(1);
+  const pc =
+    rest === ""
+      ? base
+      : rest === "#"
+        ? base + 1
+        : rest === "b" || rest === "B"
+          ? base + 11
+          : null;
+  if (pc === null) return null;
+  const norm = pc % 12;
+  return [norm, ROOT_NAMES[norm]];
+};
+
+/** theory::parse_scale — returns (canonical id, intervals) or null. */
+const parseScale = (s: string): [string, readonly number[]] | null => {
+  const lower = s.trim().toLowerCase();
+  const hit = SCALES.find(([name]) => name === lower);
+  return hit === undefined ? null : [hit[0], hit[1]];
+};
+
+/** theory::note_name — MIDI key → "C4" style name (60 → "C4"). */
+const noteName = (key: number): string =>
+  `${ROOT_NAMES[key % 12]}${Math.floor(key / 12) - 1}`;
 
 /** The bundled starter kit: (GM key, kit sample name, choke group) in pad
  * order. The closed and open hat share group 1; 0 = no choke group. */
@@ -181,6 +256,7 @@ interface FakeChatMsg {
 interface Snapshot {
   name: string;
   tempo_bpm: number;
+  key: { root: string; scale: string };
   tracks: FakeTrack[];
   patterns: Record<string, FakePattern>;
   slots: Record<string, FakeSlot>;
@@ -374,6 +450,7 @@ export class FakeTransport implements Transport {
   private project: Snapshot = {
     name: "Untitled",
     tempo_bpm: 90,
+    key: { root: DEFAULT_KEY_ROOT, scale: DEFAULT_KEY_SCALE },
     tracks: [],
     patterns: {},
     slots: {},
@@ -429,6 +506,7 @@ export class FakeTransport implements Transport {
         project: {
           name: this.project.name,
           tempo_bpm: this.project.tempo_bpm,
+          key: { ...this.project.key },
           schema_version: SCHEMA_VERSION,
           tracks: clone(this.project.tracks),
           patterns: clone(this.project.patterns),
@@ -484,6 +562,9 @@ export class FakeTransport implements Transport {
     }
     if (name === "search_samples") {
       return Promise.resolve().then(() => this.searchSamples(args));
+    }
+    if (name === "scale_notes") {
+      return Promise.resolve().then(() => this.scaleNotes(args));
     }
     if (name === "get_chat") {
       const limit = args.limit ?? CHAT_HISTORY_DEFAULT_LIMIT;
@@ -569,6 +650,42 @@ export class FakeTransport implements Transport {
         this.commit();
         this.project = { ...this.project, tempo_bpm: bpm };
         return ok({ tempo_bpm: bpm }, true);
+      }
+      case "set_key": {
+        const root =
+          typeof args.root === "string" ? parseRoot(args.root) : null;
+        if (root === null) {
+          return err(
+            "invalid_args",
+            `unknown root ${JSON.stringify(args.root)}. Valid roots: ${ROOT_NAMES.join(", ")} (flats like Db, Eb, Gb, Ab, Bb also accepted — stored as sharps). Example: {"root":"A","scale":"minor"}`,
+          );
+        }
+        const scale =
+          typeof args.scale === "string" ? parseScale(args.scale) : null;
+        if (scale === null) {
+          return err(
+            "invalid_args",
+            `unknown scale ${JSON.stringify(args.scale)}. Valid scales: ${SCALES.map(([n]) => n).join(", ")}. Example: {"root":"A","scale":"minor"}`,
+          );
+        }
+        const canonical_root = root[1];
+        const scale_id = scale[0];
+        // Same-value no-op, like `set_tempo`: no commit, no undo step.
+        if (
+          this.project.key.root === canonical_root &&
+          this.project.key.scale === scale_id
+        ) {
+          return ok(
+            { key: { root: canonical_root, scale: scale_id } },
+            false,
+          );
+        }
+        this.commit();
+        this.project = {
+          ...this.project,
+          key: { root: canonical_root, scale: scale_id },
+        };
+        return ok({ key: { root: canonical_root, scale: scale_id } }, true);
       }
       case "rename_project": {
         const name = checkName(args.name, "name");
@@ -1352,6 +1469,71 @@ export class FakeTransport implements Transport {
           `unknown command ${JSON.stringify(cmd.cmd)}. Valid commands: ${COMMANDS}`,
         );
     }
+  }
+
+  /**
+   * `scale_notes`, mirroring core: root/scale default to the project
+   * key, `low`/`high` to 36/84 with a span ≤ 48; returns every in-scale
+   * MIDI note in range. Throws on invalid args (queries reject).
+   */
+  private scaleNotes(args: Record<string, unknown>): unknown {
+    const parsedRoot =
+      args.root === undefined || args.root === null
+        ? parseRoot(this.project.key.root)
+        : typeof args.root === "string"
+          ? parseRoot(args.root)
+          : null;
+    if (parsedRoot === null) {
+      throw new Error(
+        `unknown root ${JSON.stringify(args.root)}. Valid roots: ${ROOT_NAMES.join(", ")} (flats like Db, Eb, Gb, Ab, Bb also accepted — stored as sharps). Example: {"root":"A","scale":"minor"}`,
+      );
+    }
+    const parsedScale =
+      args.scale === undefined || args.scale === null
+        ? parseScale(this.project.key.scale)
+        : typeof args.scale === "string"
+          ? parseScale(args.scale)
+          : null;
+    if (parsedScale === null) {
+      throw new Error(
+        `unknown scale ${JSON.stringify(args.scale)}. Valid scales: ${SCALES.map(([n]) => n).join(", ")}. Example: {"root":"A","scale":"minor"}`,
+      );
+    }
+    const low = args.low ?? SCALE_NOTES_DEFAULT_LOW;
+    const high = args.high ?? SCALE_NOTES_DEFAULT_HIGH;
+    if (
+      typeof low !== "number" ||
+      !Number.isInteger(low) ||
+      low < 0 ||
+      low > 127 ||
+      typeof high !== "number" ||
+      !Number.isInteger(high) ||
+      high < 0 ||
+      high > 127
+    ) {
+      throw new Error(
+        `low and high must be MIDI notes 0–127 (got low ${JSON.stringify(low)}, high ${JSON.stringify(high)})`,
+      );
+    }
+    if (low > high) {
+      throw new Error(
+        `low must be <= high (got low ${low}, high ${high}). Example: {"low":36,"high":84}`,
+      );
+    }
+    if (high - low > SCALE_NOTES_MAX_SPAN) {
+      throw new Error(
+        `the range high - low must be at most ${SCALE_NOTES_MAX_SPAN} semitones (got ${high - low}). Narrow it, e.g. {"low":36,"high":84}`,
+      );
+    }
+    const [rootPc, rootName] = parsedRoot;
+    const [scaleId, intervals] = parsedScale;
+    const notes: { key: number; name: string }[] = [];
+    for (let k = low; k <= high; k++) {
+      if (intervals.includes((k + 12 - rootPc) % 12)) {
+        notes.push({ key: k, name: noteName(k) });
+      }
+    }
+    return { root: rootName, scale: scaleId, notes };
   }
 
   /**

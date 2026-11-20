@@ -108,6 +108,57 @@ export function openPatternTarget(
   return { trackId: id, patternId: undefined };
 }
 
+/**
+ * `get_context` → `project.key`: the project key `set_key` writes and
+ * `scale_notes` defaults to. Not yet declared on `ProjectContext`, so
+ * the field is read through a narrow cast like `viewState` above.
+ */
+export function projectKey(
+  context: ProjectContext | undefined,
+): { root: string; scale: string } | undefined {
+  const k = (context?.project as { key?: unknown } | undefined)?.key;
+  if (k === null || typeof k !== "object") return undefined;
+  const o = k as Record<string, unknown>;
+  return typeof o.root === "string" && typeof o.scale === "string"
+    ? { root: o.root, scale: o.scale }
+    : undefined;
+}
+
+/**
+ * Pattern ids the pattern editors draw as ghosts: the other variants of
+ * the open slot plus the active variant of every other slot on the same
+ * track. `target` comes from `openPatternTarget`.
+ */
+export function ghostPatternIds(
+  context: ProjectContext | undefined,
+  target: OpenPatternTarget,
+): string[] {
+  const { trackId, patternId } = target;
+  if (trackId === undefined || patternId === undefined) return [];
+  const slots = context?.project.slots;
+  if (slots == null) return [];
+  const ids: string[] = [];
+  for (const slot of Object.values(slots)) {
+    if (
+      slot == null ||
+      slot.track !== trackId ||
+      !Array.isArray(slot.variants)
+    ) {
+      continue;
+    }
+    if (slot.variants.includes(patternId)) {
+      for (const v of slot.variants) {
+        if (typeof v === "string" && v !== patternId) ids.push(v);
+      }
+    } else {
+      const active = typeof slot.active === "number" ? slot.active : 0;
+      const v = slot.variants[active];
+      if (typeof v === "string" && v !== patternId) ids.push(v);
+    }
+  }
+  return [...new Set(ids)];
+}
+
 export interface NoteView {
   id: string;
   key: number;

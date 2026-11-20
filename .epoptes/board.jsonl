@@ -332,3 +332,7 @@
 {"ts":"2026-11-20T05:43:39.185Z","op":"set","id":"C-82","by":"orchestrator","cycle":12,"column":"review"}
 {"ts":"2026-11-20T05:44:29.262Z","op":"set","id":"C-82","by":"orchestrator","cycle":12,"column":"done"}
 {"ts":"2026-11-20T05:44:29.263Z","op":"comment","id":"C-82","text":"Instrument::Synth{params} + SamplerMode::Melodic; params.rs SYNTH_PARAMS (18); presets synth_basic/808/sampler_melodic; doc read/write clamps; non-kit pad errors; 12 tests in core/tests/instruments.rs; schema regen","by":"orchestrator","cycle":12}
+{"ts":"2026-11-20T05:45:07.957Z","op":"set","id":"C-84","by":"orchestrator","cycle":12,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T05:45:12.080Z","op":"set","id":"C-88","by":"orchestrator","cycle":12,"column":"review"}
+{"ts":"2026-11-20T05:45:37.431Z","op":"set","id":"C-88","by":"orchestrator","cycle":12,"column":"done"}
+{"ts":"2026-11-20T05:45:37.432Z","op":"comment","id":"C-88","text":"piano velocity lane (one update_notes per drag, multi-select delta), ghost notes from other patterns on the track (not editable, toggle), scale highlight via scale_notes; fake.ts set_key/scale_notes; 4 vitest","by":"orchestrator","cycle":12}

@@ -24,7 +24,17 @@ const noteLis = (root: HTMLElement) =>
     key: Number(li.getAttribute("data-key")),
     start: Number(li.getAttribute("data-start")),
     len: Number(li.getAttribute("data-len")),
+    vel: Number(li.getAttribute("data-vel")),
   }));
+
+const ghostLis = (root: HTMLElement) =>
+  [...root.querySelectorAll('[data-testid="piano-ghosts"] li')].map(
+    (li) => ({
+      key: Number(li.getAttribute("data-key")),
+      start: Number(li.getAttribute("data-start")),
+      len: Number(li.getAttribute("data-len")),
+    }),
+  );
 
 const calls = (
   spy: { mock: { calls: unknown[][] } },
@@ -330,6 +340,165 @@ describe("Piano view", () => {
     await waitFor(() =>
       expect(noteLis(getByTestId("piano-roll"))).toHaveLength(2),
     );
+  });
+
+  it("dragging a velocity bar commits exactly one update_notes with the new vel", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 36, start: 0, len: 240, vel: 0.8 }],
+      },
+    });
+    const noteId = (ar.ok ? ar.value : {}) as { note_ids: string[] };
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(1),
+    );
+    const spy = vi.spyOn(transport, "dispatch");
+    const velCanvas = getByTestId("piano-vel-canvas");
+
+    // The lane is 72 px tall so dy=+18 lowers vel by 0.25 → 0.55.
+    pointer(velCanvas, "pointerdown", { clientX: 5, clientY: 40 });
+    pointer(velCanvas, "pointermove", { clientX: 5, clientY: 58 });
+    // Local preview already shows the new vel before the commit.
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))[0].vel).toBe(0.55),
+    );
+    pointer(velCanvas, "pointerup", { clientX: 5, clientY: 58 });
+
+    await waitFor(() => expect(calls(spy, "update_notes")).toHaveLength(1));
+    expect(calls(spy, "update_notes")[0].args).toEqual({
+      pattern: patternId,
+      updates: [{ id: noteId.note_ids[0], vel: 0.55 }],
+    });
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))[0].vel).toBe(0.55),
+    );
+  });
+
+  it("dragging one selected velocity bar shifts all selected notes by the same clamped delta in one update_notes", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [
+          { key: 36, start: 0, len: 240, vel: 0.9 },
+          { key: 38, start: 480, len: 240, vel: 0.2 },
+        ],
+      },
+    });
+    const ids = (ar.ok ? ar.value : {}) as { note_ids: string[] };
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(2),
+    );
+    const canvas = getByTestId("piano-canvas");
+    // Click note 1, then shift-click note 2 → both selected.
+    pointer(canvas, "pointerdown", { clientX: 5, clientY: yForKey(36) });
+    pointer(canvas, "pointerup", { clientX: 5, clientY: yForKey(36) });
+    pointer(canvas, "pointerdown", {
+      clientX: 85,
+      clientY: yForKey(38),
+      shiftKey: true,
+    });
+    pointer(canvas, "pointerup", {
+      clientX: 85,
+      clientY: yForKey(38),
+      shiftKey: true,
+    });
+
+    const spy = vi.spyOn(transport, "dispatch");
+    const velCanvas = getByTestId("piano-vel-canvas");
+    // Drag note 2's bar up 36 px → +0.5 for every selected note:
+    // 0.9 clamps to 1, 0.2 becomes 0.7.
+    pointer(velCanvas, "pointerdown", { clientX: 85, clientY: 50 });
+    pointer(velCanvas, "pointermove", { clientX: 85, clientY: 14 });
+    pointer(velCanvas, "pointerup", { clientX: 85, clientY: 14 });
+
+    await waitFor(() => expect(calls(spy, "update_notes")).toHaveLength(1));
+    expect(calls(spy, "update_notes")[0].args).toEqual({
+      pattern: patternId,
+      updates: [
+        { id: ids.note_ids[0], vel: 1 },
+        { id: ids.note_ids[1], vel: 0.7 },
+      ],
+    });
+  });
+
+  it("shows ghost notes from another pattern on the same track and ignores clicks on them", async () => {
+    const { transport, trackId, patternId, getByTestId } =
+      await renderRoll();
+    const pr = await transport.dispatch({
+      cmd: "create_pattern",
+      args: { track: trackId },
+    });
+    const ghostId = pr.ok
+      ? (pr.value as { pattern_id?: string }).pattern_id
+      : undefined;
+    if (ghostId === undefined) throw new Error("create_pattern failed");
+    await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: ghostId,
+        notes: [{ key: 50, start: 960, len: 480, vel: 0.5 }],
+      },
+    });
+
+    const root = getByTestId("piano-roll");
+    await waitFor(() =>
+      expect(ghostLis(root)).toEqual([
+        { key: 50, start: 960, len: 480 },
+      ]),
+    );
+    // The ghost is not part of the editable note list.
+    expect(noteLis(root)).toHaveLength(0);
+
+    const spy = vi.spyOn(transport, "dispatch");
+    const canvas = getByTestId("piano-canvas");
+    // A click on the ghost's grid position dispatches nothing — no
+    // add, no update, no remove.
+    const pos = { clientX: xForTick(960) + 10, clientY: yForKey(50) };
+    pointer(canvas, "pointerdown", pos);
+    pointer(canvas, "pointerup", pos);
+    await waitFor(() => expect(ghostLis(root)).toHaveLength(1));
+    expect(calls(spy, "add_notes")).toHaveLength(0);
+    expect(calls(spy, "update_notes")).toHaveLength(0);
+    expect(calls(spy, "remove_notes")).toHaveLength(0);
+    // The Ghosts toggle hides them (UI-local, no dispatch).
+    fireEvent.click(getByTestId("piano-ghosts-toggle"));
+    await waitFor(() =>
+      expect(
+        root.querySelector('[data-testid="piano-ghosts"]'),
+      ).toBeNull(),
+    );
+    expect(calls(spy, "add_notes")).toHaveLength(0);
+    // The open pattern is still the first slot's, untouched.
+    expect(patternId).not.toBe(ghostId);
+  });
+
+  it("exposes the project key's pitch classes and follows set_key", async () => {
+    const { transport, getByTestId } = await renderRoll();
+    const root = getByTestId("piano-roll");
+
+    // Default key C minor → pitch classes 0,2,3,5,7,8,10, root C (0).
+    await waitFor(() =>
+      expect(root.getAttribute("data-scale-pcs")).toBe(
+        "0,2,3,5,7,8,10",
+      ),
+    );
+    expect(root.getAttribute("data-scale-root")).toBe("0");
+
+    await transport.dispatch({
+      cmd: "set_key",
+      args: { root: "A", scale: "minor" },
+    });
+    await waitFor(() =>
+      expect(root.getAttribute("data-scale-pcs")).toBe(
+        "0,2,4,5,7,9,11",
+      ),
+    );
+    expect(root.getAttribute("data-scale-root")).toBe("9");
   });
 
   it("piano and steps show the same pattern's notes", async () => {

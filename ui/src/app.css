@@ -495,6 +495,22 @@ input[type="range"] {
   cursor: crosshair;
 }
 
+/* Velocity lane: a docked strip under the grid, horizontally
+ * scroll-synced to it (its own overflow stays hidden). */
+.piano-vel {
+  flex: none;
+  height: 72px;
+  overflow: hidden;
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+}
+
+.piano-vel canvas {
+  display: block;
+  cursor: ns-resize;
+}
+
 .detail-strip {
   grid-area: detail;
   min-height: 72px;

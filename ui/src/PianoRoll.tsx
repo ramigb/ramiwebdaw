@@ -21,8 +21,10 @@ import {
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import {
+  ghostPatternIds,
   openPatternTarget,
   parsePattern,
+  projectKey,
   type NoteView,
   type PatternView,
 } from "./openPattern";
@@ -36,6 +38,9 @@ const PX_PER_TICK = PX_PER_STEP / STEP_TICKS;
 const GRID_H = KEY_COUNT * ROW_H;
 const RESIZE_PX = 6;
 const DRAG_PX = 4;
+const VEL_H = 72;
+const VEL_PAD = 4;
+const VEL_BAR_MIN_W = 4;
 
 /** Snap choices in the toolbar; `ticks: 0` means snap off. */
 const SNAPS = [
@@ -57,6 +62,11 @@ const C_NOTE = "#4f8cff";
 const C_NOTE_SEL = "#8fb6ff";
 const C_MARQUEE = "rgba(79, 140, 255, 0.15)";
 const C_MARQUEE_EDGE = "#4f8cff";
+const C_GHOST_FILL = "rgba(79, 140, 255, 0.10)";
+const C_GHOST_EDGE = "rgba(143, 182, 255, 0.4)";
+const C_SCALE_ROW = "rgba(255, 255, 255, 0.05)";
+const C_SCALE_ROOT = "rgba(255, 255, 255, 0.1)";
+const C_VEL_BG = "#14161b";
 
 const BLACK_KEYS = new Set([1, 3, 6, 8, 10]); // C# D# F# G# A# in an octave
 
@@ -77,7 +87,12 @@ type Drag =
       /** Shift-clicked already-selected note: deselect on click-release. */
       pendingDeselect: string | null;
     })
-  | (DragBase & { kind: "resize"; orig: NoteView });
+  | (DragBase & { kind: "resize"; orig: NoteView })
+  | (DragBase & { kind: "vel"; orig: NoteView[] });
+
+/** Velocity 0–1 committed/drawn at millistep precision. */
+const velFor = (v: number) =>
+  Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
 
 export default function PianoRoll(props: {
   transport: Transport;
@@ -90,7 +105,10 @@ export default function PianoRoll(props: {
   // Gesture previews: field overrides applied on top of the mirror while
   // a drag is in flight; committed once, on release.
   const [preview, setPreview] = createSignal<
-    Record<string, { key?: number; start?: number; len?: number }>
+    Record<
+      string,
+      { key?: number; start?: number; len?: number; vel?: number }
+    >
   >({});
   const [marquee, setMarquee] = createSignal<{
     x: number;
@@ -98,8 +116,17 @@ export default function PianoRoll(props: {
     w: number;
     h: number;
   } | null>(null);
+  // Ghost notes: notes of the other patterns on the same track, read
+  // through get_pattern like the open pattern. UI-local toggle.
+  const [ghosts, setGhosts] = createSignal<NoteView[]>([]);
+  const [showGhosts, setShowGhosts] = createSignal(true);
+  // Scale highlight: the project key's pitch classes from scale_notes.
+  const [scalePcs, setScalePcs] = createSignal<number[]>([]);
+  const [scaleRootPc, setScaleRootPc] = createSignal<number | null>(null);
 
   let canvasEl: HTMLCanvasElement | undefined;
+  let velCanvasEl: HTMLCanvasElement | undefined;
+  let velWrapEl: HTMLDivElement | undefined;
   let scrollEl: HTMLDivElement | undefined;
   let rootEl: HTMLDivElement | undefined;
   let drag: Drag | null = null;
@@ -128,6 +155,7 @@ export default function PianoRoll(props: {
           // Notes removed elsewhere drop out of the UI-local selection.
           const live = new Set((next?.notes ?? []).map((n) => n.id));
           setSelected((s) => new Set([...s].filter((id) => live.has(id))));
+          refreshGhosts();
         },
         () => {
           // Keep the last good pattern on transport failure.
@@ -140,6 +168,87 @@ export default function PianoRoll(props: {
     refresh();
   });
   onCleanup(props.transport.onChange(refresh));
+
+  /** Pattern ids whose notes show as ghosts (other slots' active
+   * variants + the open slot's other variants, from the mirror). */
+  const ghostIds = createMemo(() =>
+    ghostPatternIds(props.context(), openTarget()),
+  );
+
+  // Ghost patterns are read with the same refresh discipline as the
+  // open pattern: on every transport change (inside refresh) and
+  // whenever the mirror's slot set changes.
+  let ghostSeq = 0;
+  const refreshGhosts = () => {
+    const mine = ++ghostSeq;
+    const ids = ghostIds();
+    if (ids.length === 0) {
+      setGhosts([]);
+      return;
+    }
+    void Promise.all(
+      ids.map((id) =>
+        props.transport
+          .query({ query: "get_pattern", args: { pattern: id } })
+          .then(parsePattern, () => null),
+      ),
+    ).then((list) => {
+      if (mine !== ghostSeq) return;
+      setGhosts(list.flatMap((p) => p?.notes ?? []));
+    });
+  };
+  createEffect(() => {
+    ghostIds();
+    refreshGhosts();
+  });
+
+  // The project key's pitch classes, from `scale_notes` — re-queried
+  // whenever the mirror's project key changes. One octave is enough:
+  // every scale repeats every 12 semitones.
+  const keySig = createMemo(() => {
+    const k = projectKey(props.context());
+    return k === undefined ? "" : `${k.root}|${k.scale}`;
+  });
+  let scaleSeq = 0;
+  const refreshScale = () => {
+    const mine = ++scaleSeq;
+    props.transport
+      .query({ query: "scale_notes", args: { low: 60, high: 71 } })
+      .then(
+        (v) => {
+          if (mine !== scaleSeq) return;
+          const o = v as { root?: unknown; notes?: unknown };
+          const list = Array.isArray(o.notes) ? o.notes : [];
+          const pcs = new Set<number>();
+          let rootPc: number | null = null;
+          for (const n of list) {
+            const key = (n as { key?: unknown }).key;
+            if (typeof key !== "number" || !Number.isInteger(key)) {
+              continue;
+            }
+            pcs.add(((key % 12) + 12) % 12);
+            // The root row: the scale note whose spelling equals the
+            // reply's root (e.g. "A4" for root "A").
+            const name = (n as { name?: unknown }).name;
+            if (
+              typeof name === "string" &&
+              typeof o.root === "string" &&
+              name.replace(/-?\d+$/, "") === o.root
+            ) {
+              rootPc = ((key % 12) + 12) % 12;
+            }
+          }
+          setScalePcs([...pcs].sort((a, b) => a - b));
+          setScaleRootPc(rootPc);
+        },
+        () => {
+          // Keep the last good key on transport failure.
+        },
+      );
+  };
+  createEffect(() => {
+    if (keySig() !== "") refreshScale();
+  });
 
   const patternLen = () => pattern()?.length_ticks ?? 0;
 
@@ -185,6 +294,17 @@ export default function PianoRoll(props: {
       if (tick >= n.start && tick < n.start + n.len) return n;
     }
     return null;
+  };
+
+  /** A ghost note covers a grid point — ghosts are not editable, so a
+   * click that lands on one must not draw a real note. */
+  const hitGhost = (x: number, y: number): boolean => {
+    if (!showGhosts()) return false;
+    const key = keyAtY(y);
+    const tick = x / PX_PER_TICK;
+    return ghosts().some(
+      (g) => g.key === key && tick >= g.start && tick < g.start + g.len,
+    );
   };
 
   const run = (
@@ -234,7 +354,13 @@ export default function PianoRoll(props: {
   };
 
   const commitUpdates = (
-    updates: { id: string; key?: number; start?: number; len?: number }[],
+    updates: {
+      id: string;
+      key?: number;
+      start?: number;
+      len?: number;
+      vel?: number;
+    }[],
   ) => {
     const pid = patternId();
     if (pid === undefined || updates.length === 0) return;
@@ -400,6 +526,7 @@ export default function PianoRoll(props: {
       return;
     }
     // resize: only the grabbed note's length changes.
+    if (drag.kind !== "resize") return;
     const o = drag.orig;
     const rawLen = o.len + dx / PX_PER_TICK;
     let newLen = snap(rawLen, e.altKey);
@@ -423,7 +550,7 @@ export default function PianoRoll(props: {
       setMarquee(null);
       if (!commit) return;
       if (!hadMarquee) {
-        addNoteAt(pos.x, pos.y, e.altKey);
+        if (!hitGhost(pos.x, pos.y)) addNoteAt(pos.x, pos.y, e.altKey);
       } else if (!shift) {
         // Live marquee already replaced the selection during the drag.
       }
@@ -469,6 +596,96 @@ export default function PianoRoll(props: {
   const onPointerUp = (e: PointerEvent) => finishGesture(e, true);
   const onPointerCancel = (e: PointerEvent) => finishGesture(e, false);
 
+  /** Note whose velocity bar column contains lane-x `x` (last wins). */
+  const hitVelBar = (x: number): NoteView | null => {
+    const list = notes();
+    for (let i = list.length - 1; i >= 0; i--) {
+      const n = list[i];
+      const x0 = n.start * PX_PER_TICK;
+      const x1 = Math.max(
+        x0 + VEL_BAR_MIN_W,
+        (n.start + n.len) * PX_PER_TICK,
+      );
+      if (x >= x0 && x < x1) return n;
+    }
+    return null;
+  };
+
+  const velPos = (e: PointerEvent) => {
+    const rect = velCanvasEl?.getBoundingClientRect();
+    return {
+      x: e.clientX - (rect?.left ?? 0),
+      y: e.clientY - (rect?.top ?? 0),
+    };
+  };
+
+  // Velocity lane: drag a bar vertically; the delta applies to every
+  // selected note (clamped 0–1), previewed locally and committed as one
+  // update_notes on release.
+  const onVelPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0 || pattern() === null) return;
+    e.preventDefault();
+    rootEl?.focus();
+    try {
+      velCanvasEl?.setPointerCapture(e.pointerId);
+    } catch {
+      // no capture support in this environment
+    }
+    const { x, y } = velPos(e);
+    const note = hitVelBar(x);
+    if (note === null) return;
+    if (!selected().has(note.id)) setSelected(new Set([note.id]));
+    const sel = selected();
+    drag = {
+      kind: "vel",
+      orig: notes()
+        .filter((n) => sel.has(n.id))
+        .map((n) => ({ ...n })),
+      startX: x,
+      startY: y,
+      moved: false,
+    };
+  };
+
+  const onVelPointerMove = (e: PointerEvent) => {
+    if (drag === null || drag.kind !== "vel") return;
+    const { y } = velPos(e);
+    const dy = y - drag.startY;
+    if (!drag.moved && Math.abs(dy) < DRAG_PX) return;
+    drag.moved = true;
+    const dVel = -dy / VEL_H;
+    setPreview(
+      Object.fromEntries(
+        drag.orig.map((o) => [o.id, { vel: velFor(o.vel + dVel) }]),
+      ),
+    );
+  };
+
+  const finishVelGesture = (e: PointerEvent, commit: boolean) => {
+    if (drag === null || drag.kind !== "vel") return;
+    const d = drag;
+    drag = null;
+    try {
+      velCanvasEl?.releasePointerCapture(e.pointerId);
+    } catch {
+      // no capture support in this environment
+    }
+    const pv = preview();
+    setPreview({});
+    if (!commit || !d.moved) return;
+    const updates = d.orig.flatMap((o) => {
+      const f = pv[o.id];
+      return f?.vel !== undefined && f.vel !== o.vel
+        ? [{ id: o.id, vel: f.vel }]
+        : [];
+    });
+    commitUpdates(updates);
+  };
+
+  const onVelPointerUp = (e: PointerEvent) => finishVelGesture(e, true);
+  const onVelPointerCancel = (e: PointerEvent) =>
+    finishVelGesture(e, false);
+
   const onKeyDown = (e: KeyboardEvent) => {
     if (
       (e.key === "Delete" || e.key === "Backspace") &&
@@ -504,6 +721,17 @@ export default function PianoRoll(props: {
       g.fillStyle = C_BLACK_ROW;
       g.fillRect(0, yForKey(key), w, ROW_H);
     }
+    // Scale highlight: in-key rows lighter, root rows a bit stronger.
+    const pcs = new Set(scalePcs());
+    const rootPc = scaleRootPc();
+    if (pcs.size > 0) {
+      for (let key = 0; key < KEY_COUNT; key++) {
+        const pc = key % 12;
+        if (!pcs.has(pc)) continue;
+        g.fillStyle = pc === rootPc ? C_SCALE_ROOT : C_SCALE_ROW;
+        g.fillRect(0, yForKey(key), w, ROW_H);
+      }
+    }
     // C row separators (top edge of each C row) + grid lines.
     g.fillStyle = C_C_LINE;
     for (let key = 0; key < KEY_COUNT; key += 12) {
@@ -518,6 +746,19 @@ export default function PianoRoll(props: {
             ? C_BEAT_LINE
             : C_STEP_LINE;
       g.fillRect(x, 0, 1, GRID_H);
+    }
+    // Ghost notes: other patterns on this track, dim and outlined,
+    // behind the real notes and never hit-tested.
+    if (showGhosts()) {
+      for (const n of ghosts()) {
+        const x = n.start * PX_PER_TICK;
+        const y = yForKey(n.key);
+        const nw = Math.max(2, n.len * PX_PER_TICK);
+        g.fillStyle = C_GHOST_FILL;
+        g.fillRect(x, y + 1, nw, ROW_H - 2);
+        g.strokeStyle = C_GHOST_EDGE;
+        g.strokeRect(x + 0.5, y + 1.5, nw - 1, ROW_H - 3);
+      }
     }
     for (const n of notes()) {
       const x = n.start * PX_PER_TICK;
@@ -535,11 +776,48 @@ export default function PianoRoll(props: {
     }
   };
 
+  /** Velocity lane draw: one bar per note at its start tick, bottom
+   * anchored, height = vel. Same test-mode skip as the grid. */
+  const drawVel = () => {
+    if (velCanvasEl === undefined || import.meta.env.MODE === "test") {
+      return;
+    }
+    const g = velCanvasEl.getContext("2d");
+    if (g === null) return;
+    const w = gridW();
+    const len = patternLen();
+    const sel = selected();
+    g.fillStyle = C_VEL_BG;
+    g.fillRect(0, 0, w, VEL_H);
+    for (let t = 0; t <= len; t += STEP_TICKS) {
+      const x = t * PX_PER_TICK;
+      g.fillStyle =
+        t % BAR_TICKS === 0
+          ? C_BAR_LINE
+          : t % 960 === 0
+            ? C_BEAT_LINE
+            : C_STEP_LINE;
+      g.fillRect(x, 0, 1, VEL_H);
+    }
+    for (const n of notes()) {
+      const x = n.start * PX_PER_TICK;
+      const bw = Math.max(VEL_BAR_MIN_W, n.len * PX_PER_TICK);
+      const h = n.vel * (VEL_H - VEL_PAD * 2);
+      g.fillStyle = sel.has(n.id) ? C_NOTE_SEL : C_NOTE;
+      g.fillRect(x, VEL_H - VEL_PAD - h, bw, Math.max(1, h));
+    }
+  };
+
   createEffect(() => {
     notes();
     marquee();
     selected();
+    ghosts();
+    showGhosts();
+    scalePcs();
+    scaleRootPc();
     draw();
+    drawVel();
   });
 
   // Start the key axis scrolled to around C4 (middle of the C3–C5 band).
@@ -560,6 +838,12 @@ export default function PianoRoll(props: {
       ref={rootEl}
       class="piano-roll"
       data-testid="piano-roll"
+      data-scale-pcs={
+        scalePcs().length === 0 ? undefined : scalePcs().join(",")
+      }
+      data-scale-root={
+        scaleRootPc() === null ? undefined : String(scaleRootPc())
+      }
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >
@@ -593,6 +877,18 @@ export default function PianoRoll(props: {
               </For>
             </select>
           </label>
+          <label
+            class="piano-field"
+            title="Show the notes of this track's other patterns dimmed behind the open pattern's notes."
+          >
+            <input
+              type="checkbox"
+              data-testid="piano-ghosts-toggle"
+              checked={showGhosts()}
+              onChange={(e) => setShowGhosts(e.currentTarget.checked)}
+            />
+            Ghosts
+          </label>
           <span class="piano-value" data-testid="piano-count">
             {notes().length} note{notes().length === 1 ? "" : "s"}
           </span>
@@ -602,6 +898,12 @@ export default function PianoRoll(props: {
           class="piano-scroll"
           data-testid="piano-scroll"
           title="Click empty space to draw a note; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
+          onScroll={() => {
+            // The velocity lane tracks the grid's horizontal scroll.
+            if (velWrapEl !== undefined && scrollEl !== undefined) {
+              velWrapEl.scrollLeft = scrollEl.scrollLeft;
+            }
+          }}
         >
           <canvas
             ref={canvasEl}
@@ -614,6 +916,22 @@ export default function PianoRoll(props: {
             onPointerCancel={onPointerCancel}
           />
         </div>
+        <div
+          ref={velWrapEl}
+          class="piano-vel"
+          title="Velocity lane — drag a bar up or down to set its note's velocity; dragging a selected bar moves every selected note by the same amount."
+        >
+          <canvas
+            ref={velCanvasEl}
+            data-testid="piano-vel-canvas"
+            width={gridW()}
+            height={VEL_H}
+            onPointerDown={onVelPointerDown}
+            onPointerMove={onVelPointerMove}
+            onPointerUp={onVelPointerUp}
+            onPointerCancel={onVelPointerCancel}
+          />
+        </div>
         <ul data-testid="piano-notes" hidden>
           <For each={notes()}>
             {(n) => (
@@ -622,10 +940,24 @@ export default function PianoRoll(props: {
                 data-key={n.key}
                 data-start={n.start}
                 data-len={n.len}
+                data-vel={n.vel}
               />
             )}
           </For>
         </ul>
+        <Show when={showGhosts()}>
+          <ul data-testid="piano-ghosts" hidden>
+            <For each={ghosts()}>
+              {(n) => (
+                <li
+                  data-key={n.key}
+                  data-start={n.start}
+                  data-len={n.len}
+                />
+              )}
+            </For>
+          </ul>
+        </Show>
       </Show>
       <Show when={error() !== null}>
         <p class="field-error" data-testid="piano-error" role="alert">
