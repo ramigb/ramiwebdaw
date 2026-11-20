@@ -14,7 +14,7 @@ const renderApp = () => {
 };
 
 describe("F6 step sequencer focus", () => {
-  it("focuses and scrolls to the step sequencer without dispatching", () => {
+  it("focuses and scrolls to the step sequencer via show", () => {
     const { transport, scrollIntoView, getByTestId } = renderApp();
     const spy = vi.spyOn(transport, "dispatch");
 
@@ -24,7 +24,11 @@ describe("F6 step sequencer focus", () => {
     fireEvent.keyDown(window, { key: "F6" });
     expect(document.activeElement).toBe(seq);
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
-    expect(spy).not.toHaveBeenCalled();
+    // F6 focuses Steps through the `show` command (core view state).
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "show",
+      args: { view: "steps" },
+    });
   });
 
   it("still fires while an editable control has focus", () => {
@@ -37,7 +41,10 @@ describe("F6 step sequencer focus", () => {
 
     fireEvent.keyDown(input, { key: "F6" });
     expect(document.activeElement).toBe(seq);
-    expect(spy).not.toHaveBeenCalled();
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "show",
+      args: { view: "steps" },
+    });
   });
 
   it("ignores F6 with modifiers", () => {

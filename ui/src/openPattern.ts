@@ -1,0 +1,183 @@
+/**
+ * Which pattern the pattern editors (Steps, Piano) show — resolved from
+ * the `get_context` mirror only, never from local state.
+ *
+ * `show`'s `view.target` wins when it names a real pattern; otherwise
+ * the first instrument track's active slot variant. The same file holds
+ * `parsePattern`, the `get_pattern` reply → mirror-view parser shared by
+ * both editors.
+ */
+import type { ProjectContext } from "./store";
+
+/**
+ * `get_context` → `view`: the runtime view state `show`/`select` set in
+ * core (crates/core/src/core.rs `ViewState`). Not yet declared on
+ * `ProjectContext`, so the field is read through a narrow cast here —
+ * the only place that knows the shape.
+ */
+export interface ViewState {
+  /** Focused view: "playlist" (default), "steps", "piano" or "mixer". */
+  view: string;
+  /** Pattern or track id the view shows, if any. */
+  target: string | null;
+  /** Visible tick range `{start,end}`, if set. */
+  range: { start: number; end: number } | null;
+  /** Entity ids selected via `select`. */
+  selection: string[];
+}
+
+export function viewState(
+  context: ProjectContext | undefined,
+): ViewState | undefined {
+  const v = (context as { view?: unknown } | undefined)?.view;
+  if (v === null || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  const range = o.range as { start?: unknown; end?: unknown } | null;
+  return {
+    view: typeof o.view === "string" ? o.view : "playlist",
+    target: typeof o.target === "string" ? o.target : null,
+    range:
+      range != null &&
+      typeof range === "object" &&
+      typeof range.start === "number" &&
+      typeof range.end === "number"
+        ? { start: range.start, end: range.end }
+        : null,
+    selection: Array.isArray(o.selection)
+      ? o.selection.filter((s): s is string => typeof s === "string")
+      : [],
+  };
+}
+
+export interface OpenPatternTarget {
+  /**
+   * The track whose instrument rows the open pattern belongs to: the
+   * slot owner of `view.target` when set, else the first instrument
+   * track (used for the kit pads query and pattern creation).
+   */
+  trackId: string | undefined;
+  /** The open pattern's id, or undefined when the project has none. */
+  patternId: string | undefined;
+}
+
+export function openPatternTarget(
+  context: ProjectContext | undefined,
+): OpenPatternTarget {
+  const project = context?.project;
+  const tracks = Array.isArray(project?.tracks) ? project.tracks : [];
+  const firstInstrument = tracks.find(
+    (t) =>
+      typeof t === "object" &&
+      t !== null &&
+      typeof t.id === "string" &&
+      t.kind?.type === "instrument",
+  )?.id;
+  const slots = project?.slots != null ? Object.values(project.slots) : [];
+  const patterns = project?.patterns;
+
+  // `show {target:"<pattern id>"}` focuses a pattern explicitly — even
+  // one on another track (its slot owns the rows then).
+  const target = viewState(context)?.target;
+  if (typeof target === "string" && (patterns == null || target in patterns)) {
+    const owner = slots.find(
+      (s) =>
+        s != null && Array.isArray(s.variants) && s.variants.includes(target),
+    )?.track;
+    return {
+      trackId: typeof owner === "string" ? owner : firstInstrument,
+      patternId: target,
+    };
+  }
+
+  // Otherwise the first instrument track's first slot's active pattern.
+  const id = firstInstrument;
+  if (id === undefined || project?.slots == null) {
+    return { trackId: id, patternId: undefined };
+  }
+  for (const slot of slots) {
+    if (slot == null || slot.track !== id) continue;
+    const active = typeof slot.active === "number" ? slot.active : 0;
+    const pid = Array.isArray(slot.variants)
+      ? slot.variants[active]
+      : undefined;
+    if (typeof pid !== "string") continue;
+    if (patterns == null || pid in patterns) {
+      return { trackId: id, patternId: pid };
+    }
+  }
+  return { trackId: id, patternId: undefined };
+}
+
+export interface NoteView {
+  id: string;
+  key: number;
+  start: number;
+  len: number;
+  vel: number;
+  detune: number;
+}
+
+export interface PatternView {
+  id: string;
+  name: string;
+  length_ticks: number;
+  swing: number;
+  row_lengths: Record<string, number>;
+  notes: NoteView[];
+}
+
+/** `get_pattern` reply → the mirrored pattern, or null when malformed. */
+export function parsePattern(reply: unknown): PatternView | null {
+  const p = (reply as { pattern?: Record<string, unknown> })?.pattern;
+  if (
+    !p ||
+    typeof p.id !== "string" ||
+    typeof p.length_ticks !== "number" ||
+    !Number.isFinite(p.length_ticks)
+  ) {
+    return null;
+  }
+  const notes = Array.isArray(p.notes)
+    ? p.notes.flatMap((n) => {
+        const v = n as Record<string, unknown> | null;
+        if (
+          v === null ||
+          typeof v.id !== "string" ||
+          typeof v.key !== "number" ||
+          typeof v.start !== "number" ||
+          typeof v.len !== "number"
+        ) {
+          return [];
+        }
+        return [
+          {
+            id: v.id,
+            key: v.key,
+            start: v.start,
+            len: v.len,
+            vel: typeof v.vel === "number" ? v.vel : 0.8,
+            detune: typeof v.detune === "number" ? v.detune : 0,
+          },
+        ];
+      })
+    : [];
+  const row_lengths: Record<string, number> = {};
+  if (p.row_lengths !== null && typeof p.row_lengths === "object") {
+    for (const [k, v] of Object.entries(
+      p.row_lengths as Record<string, unknown>,
+    )) {
+      if (typeof v === "number" && Number.isInteger(v) && v > 0) {
+        row_lengths[k] = v;
+      }
+    }
+  }
+  return {
+    id: p.id,
+    name: typeof p.name === "string" ? p.name : "Pattern",
+    length_ticks: p.length_ticks,
+    swing:
+      typeof p.swing === "number" && Number.isFinite(p.swing) ? p.swing : 0,
+    row_lengths,
+    notes,
+  };
+}

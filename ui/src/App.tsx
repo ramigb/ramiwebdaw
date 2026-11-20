@@ -14,7 +14,9 @@ import { formatPosition, TICKS_PER_BAR, TICKS_PER_STEP } from "./position";
 import AgentPanel from "./AgentPanel";
 import SettingsPanel from "./SettingsPanel";
 import StepSequencer from "./StepSequencer";
+import PianoRoll from "./PianoRoll";
 import Browser from "./Browser";
+import { openPatternTarget, viewState } from "./openPattern";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
@@ -117,36 +119,16 @@ export default function App(props: { transport?: Transport }) {
   const [octaveBase, setOctaveBase] = createSignal(DEFAULT_BASE);
   const [recordArmed, setRecordArmed] = createSignal(false);
 
-  // The keys audition — and record into — the same target the step
-  // sequencer shows: the first instrument track and its first slot's
-  // active pattern, discovered from the get_context mirror.
-  const pianoTrackId = () => {
-    const tracks = context()?.project.tracks;
-    if (!Array.isArray(tracks)) return undefined;
-    return tracks.find(
-      (t) =>
-        typeof t === "object" &&
-        t !== null &&
-        typeof t.id === "string" &&
-        t.kind?.type === "instrument",
-    )?.id;
-  };
+  // The keys audition — and record into — the same target the pattern
+  // editors show: `show`'s view.target when it names a pattern, else the
+  // first instrument track's active pattern (openPattern.ts).
+  const pianoTrackId = () => openPatternTarget(context()).trackId;
 
   const openPattern = () => {
-    const tid = pianoTrackId();
-    const project = context()?.project;
-    if (tid === undefined || project?.slots == null) return undefined;
-    for (const slot of Object.values(project.slots)) {
-      if (slot == null || slot.track !== tid) continue;
-      const active = typeof slot.active === "number" ? slot.active : 0;
-      const pid = Array.isArray(slot.variants)
-        ? slot.variants[active]
-        : undefined;
-      if (typeof pid !== "string") continue;
-      const patterns = project.patterns;
-      if (patterns == null || pid in patterns) return patterns?.[pid];
-    }
-    return undefined;
+    const pid = openPatternTarget(context()).patternId;
+    const patterns = context()?.project.patterns;
+    if (pid === undefined || patterns == null) return undefined;
+    return patterns[pid];
   };
 
   // Record mode writes one note per key press at the playhead, on the
@@ -193,9 +175,24 @@ export default function App(props: { transport?: Transport }) {
       t instanceof HTMLSelectElement ||
       t.isContentEditable);
 
+  // The focused main view is core runtime state (`show`), never a local
+  // signal: the get_context mirror's `view.view` decides what renders.
+  const showView = (view: "steps" | "piano") => {
+    transport.dispatch({ cmd: "show", args: { view } }).then((r) => {
+      if (!r.ok) setCommandError(r.error.message);
+    });
+  };
+
+  const focusTestId = (testid: string) => {
+    const el = document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
+    el?.focus();
+    el?.scrollIntoView({ block: "nearest" });
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
-    // F6 scrolls to and focuses the step sequencer — a view-only local
-    // action, so it also fires while an editable control has focus.
+    // F6/F7 focus the pattern editor views through the `show` command —
+    // a view-only action, so it also fires while an editable control has
+    // focus. F6 keeps its scroll-and-focus behaviour once Steps is back.
     if (
       event.key === "F6" &&
       !event.ctrlKey &&
@@ -203,11 +200,21 @@ export default function App(props: { transport?: Transport }) {
       !event.altKey
     ) {
       event.preventDefault();
-      const seq = document.querySelector<HTMLElement>(
-        '[data-testid="step-sequencer"]',
-      );
-      seq?.focus();
-      seq?.scrollIntoView({ block: "nearest" });
+      showView("steps");
+      focusTestId("step-sequencer");
+      // The steps view may still be re-rendering after `show`.
+      setTimeout(() => focusTestId("step-sequencer"), 0);
+      return;
+    }
+    if (
+      event.key === "F7" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      showView("piano");
+      setTimeout(() => focusTestId("piano-roll"), 0);
       return;
     }
     // Space toggles play/stop unless an editable control (native typing) or
@@ -435,7 +442,11 @@ export default function App(props: { transport?: Transport }) {
         data-testid="main-view"
         aria-label="Main view"
       >
-        <StepSequencer transport={transport} context={context} />
+        {viewState(context())?.view === "piano" ? (
+          <PianoRoll transport={transport} context={context} />
+        ) : (
+          <StepSequencer transport={transport} context={context} />
+        )}
       </main>
 
       <section

@@ -22,6 +22,11 @@ import {
 } from "solid-js";
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
+import {
+  openPatternTarget,
+  parsePattern,
+  type PatternView,
+} from "./openPattern";
 import { SAMPLE_DRAG_MIME } from "./Browser";
 
 const STEP_TICKS = 240;
@@ -30,24 +35,6 @@ interface PadView {
   id: string;
   key: number;
   label: string;
-}
-
-interface NoteView {
-  id: string;
-  key: number;
-  start: number;
-  len: number;
-  vel: number;
-  detune: number;
-}
-
-interface PatternView {
-  id: string;
-  name: string;
-  length_ticks: number;
-  swing: number;
-  row_lengths: Record<string, number>;
-  notes: NoteView[];
 }
 
 /** `kit:<name>` sample refs label their pad `<name>`; anything else shows raw. */
@@ -80,62 +67,6 @@ function parsePads(reply: unknown): PadView[] {
   });
 }
 
-/** `get_pattern` reply → the mirrored pattern, or null when malformed. */
-function parsePattern(reply: unknown): PatternView | null {
-  const p = (reply as { pattern?: Record<string, unknown> })?.pattern;
-  if (
-    !p ||
-    typeof p.id !== "string" ||
-    typeof p.length_ticks !== "number" ||
-    !Number.isFinite(p.length_ticks)
-  ) {
-    return null;
-  }
-  const notes = Array.isArray(p.notes)
-    ? p.notes.flatMap((n) => {
-        const v = n as Record<string, unknown> | null;
-        if (
-          v === null ||
-          typeof v.id !== "string" ||
-          typeof v.key !== "number" ||
-          typeof v.start !== "number" ||
-          typeof v.len !== "number"
-        ) {
-          return [];
-        }
-        return [
-          {
-            id: v.id,
-            key: v.key,
-            start: v.start,
-            len: v.len,
-            vel: typeof v.vel === "number" ? v.vel : 0.8,
-            detune: typeof v.detune === "number" ? v.detune : 0,
-          },
-        ];
-      })
-    : [];
-  const row_lengths: Record<string, number> = {};
-  if (p.row_lengths !== null && typeof p.row_lengths === "object") {
-    for (const [k, v] of Object.entries(
-      p.row_lengths as Record<string, unknown>,
-    )) {
-      if (typeof v === "number" && Number.isInteger(v) && v > 0) {
-        row_lengths[k] = v;
-      }
-    }
-  }
-  return {
-    id: p.id,
-    name: typeof p.name === "string" ? p.name : "Pattern",
-    length_ticks: p.length_ticks,
-    swing:
-      typeof p.swing === "number" && Number.isFinite(p.swing) ? p.swing : 0,
-    row_lengths,
-    notes,
-  };
-}
-
 export default function StepSequencer(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
@@ -149,37 +80,12 @@ export default function StepSequencer(props: {
   const [error, setError] = createSignal<string | null>(null);
   const [creating, setCreating] = createSignal(false);
 
-  // The first instrument track and its first slot's active pattern —
-  // discovered from the get_context mirror, never from local state.
-  const trackId = createMemo(() => {
-    const tracks = props.context()?.project.tracks;
-    if (!Array.isArray(tracks)) return undefined;
-    const track = tracks.find(
-      (t) =>
-        typeof t === "object" &&
-        t !== null &&
-        typeof t.id === "string" &&
-        t.kind?.type === "instrument",
-    );
-    return track?.id;
-  });
-
-  const patternId = createMemo(() => {
-    const id = trackId();
-    const project = props.context()?.project;
-    if (id === undefined || project?.slots == null) return undefined;
-    for (const slot of Object.values(project.slots)) {
-      if (slot == null || slot.track !== id) continue;
-      const active = typeof slot.active === "number" ? slot.active : 0;
-      const pid = Array.isArray(slot.variants)
-        ? slot.variants[active]
-        : undefined;
-      if (typeof pid !== "string") continue;
-      const patterns = project.patterns;
-      if (patterns == null || pid in patterns) return pid;
-    }
-    return undefined;
-  });
+  // The open pattern — `show`'s view.target when it names one, else the
+  // first instrument track's active slot variant — discovered from the
+  // get_context mirror, never from local state (openPattern.ts).
+  const openTarget = createMemo(() => openPatternTarget(props.context()));
+  const trackId = () => openTarget().trackId;
+  const patternId = () => openTarget().patternId;
 
   // Detail queries: rows from get_track, notes/swing/lengths from
   // get_pattern. Both re-run on mount, when the ids change, and on every

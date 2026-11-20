@@ -19,7 +19,7 @@ const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 
 const COMMANDS =
-  "set_tempo, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message";
+  "set_tempo, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, get_chat";
 
@@ -52,6 +52,8 @@ const SAMPLE_KINDS = [
 ];
 const SEARCH_DEFAULT_LIMIT = 50;
 const SEARCH_MAX_LIMIT = 200;
+const VIEW_NAMES = ["playlist", "steps", "piano", "mixer"];
+const DEFAULT_VIEW = "playlist";
 const AUDIO_EXTS = new Set(["wav", "aif", "aiff", "flac", "mp3", "ogg"]);
 const CHAT_TEXT_MAX_CHARS = 20000;
 const CHAT_MAX_CHIPS = 50;
@@ -182,6 +184,14 @@ interface Snapshot {
   tracks: FakeTrack[];
   patterns: Record<string, FakePattern>;
   slots: Record<string, FakeSlot>;
+}
+
+/** Runtime view state, like core's `ViewState`: never undoable. */
+interface FakeView {
+  view: string;
+  target: string | null;
+  range: { start: number; end: number } | null;
+  selection: string[];
 }
 
 function err(code: string, message: string): DispatchResult {
@@ -376,6 +386,12 @@ export class FakeTransport implements Transport {
   private loopRegion: { start: number; end: number } | null = null;
   private metronome = { enabled: false };
   private audioDevice: string | null = null;
+  private view: FakeView = {
+    view: DEFAULT_VIEW,
+    target: null,
+    range: null,
+    selection: [],
+  };
   private devices: FakeAudioDevice[];
   private libraryFolders: string[];
   private libraryFiles: string[];
@@ -420,6 +436,7 @@ export class FakeTransport implements Transport {
           loop_region: this.loopRegion && { ...this.loopRegion },
           metronome: { ...this.metronome },
         },
+        view: clone(this.view),
         can_undo: this.undoStack.length > 0,
         can_redo: this.redoStack.length > 0,
         project_path: null,
@@ -1146,6 +1163,64 @@ export class FakeTransport implements Transport {
           "invalid_args",
           'set_loop needs {"start":<ticks>,"end":<ticks>} or {"clear":true} (not both). Example: {"start":0,"end":7680}',
         );
+      }
+      // Runtime view state (core's `show`): validates the target/range,
+      // reports changed:true, never joins the undo history.
+      case "show": {
+        const view = args.view;
+        if (typeof view !== "string" || !VIEW_NAMES.includes(view)) {
+          return err(
+            "invalid_args",
+            `unknown view ${JSON.stringify(view)}. Valid views: ${VIEW_NAMES.join(", ")}. Example: {"view":"steps","target":"<pattern_id>"}`,
+          );
+        }
+        let target = this.view.target;
+        if (args.target !== undefined) {
+          if (args.target === null) {
+            target = null;
+          } else if (
+            typeof args.target === "string" &&
+            (args.target in this.project.patterns ||
+              this.project.tracks.some((t) => t.id === args.target))
+          ) {
+            target = args.target;
+          } else {
+            const known = [
+              ...Object.keys(this.project.patterns),
+              ...this.project.tracks.map((t) => t.id),
+            ].join(", ");
+            return err(
+              "invalid_args",
+              `unknown view target ${JSON.stringify(args.target)}. Valid targets: pattern ids (keys of get_context → project.patterns) and track ids (project.tracks[].id): ${known || "(none yet)"}`,
+            );
+          }
+        }
+        let range = this.view.range;
+        if (args.range !== undefined) {
+          if (args.range === null) {
+            range = null;
+          } else {
+            const r = args.range as { start?: unknown; end?: unknown };
+            if (
+              r !== null &&
+              typeof r === "object" &&
+              typeof r.start === "number" &&
+              Number.isInteger(r.start) &&
+              typeof r.end === "number" &&
+              Number.isInteger(r.end) &&
+              r.end > r.start
+            ) {
+              range = { start: r.start, end: r.end };
+            } else {
+              return err(
+                "invalid_args",
+                `range.end must be > range.start (got ${JSON.stringify(args.range)}). One bar is 3840, one step is 240. Example: {"view":"${view}","range":{"start":0,"end":3840}}`,
+              );
+            }
+          }
+        }
+        this.view = { ...this.view, view, target, range };
+        return ok({ view: clone(this.view) }, true);
       }
       case "set_metronome": {
         const enabled = args.enabled;

@@ -319,3 +319,7 @@
 {"ts":"2026-11-20T05:30:44.176Z","op":"set","id":"C-87","by":"orchestrator","cycle":12,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-20T05:34:51.760Z","op":"set","id":"C-81","by":"orchestrator","cycle":12,"column":"done"}
 {"ts":"2026-11-20T05:34:51.761Z","op":"comment","id":"C-81","text":"check_M3 runs turns.mjs (3 PASS lines), hero3-part1 scripted eval, headless parity + agent_context tests, Playwright agent story; M3 PASS","by":"orchestrator","cycle":12}
+{"ts":"2026-11-20T05:34:55.701Z","op":"set","id":"C-82","by":"orchestrator","cycle":12,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T05:38:01.928Z","op":"set","id":"C-87","by":"orchestrator","cycle":12,"column":"review"}
+{"ts":"2026-11-20T05:38:17.851Z","op":"set","id":"C-87","by":"orchestrator","cycle":12,"column":"done"}
+{"ts":"2026-11-20T05:38:17.852Z","op":"comment","id":"C-87","text":"PianoRoll.tsx canvas (draw/select/move/resize/delete/dup, snap + Alt bypass, one update_notes per gesture), F7/F6 dispatch show, main view follows core view; 10 vitest","by":"orchestrator","cycle":12}
