@@ -1,0 +1,566 @@
+/**
+ * The docked agent panel (right region, never a floating window): provider/
+ * model picker, API-key entry, the chat stored in the project doc, streaming
+ * replies with tool chips, and a Stop button. Opened with Ctrl+K or the
+ * transport-bar "Agent" button; collapsed by default.
+ *
+ * Every send goes through the core: the user's prompt is appended with
+ * `add_chat_message`, `runTurn` streams the reply inside one
+ * `begin_tx`…`end_tx` undo step, and the finished reply is appended the
+ * same way. `get_chat` is the only place the history lives — the panel
+ * keeps no chat state of its own.
+ */
+import type { LanguageModel, ModelMessage } from "ai";
+import {
+  createEffect,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+  type Accessor,
+} from "solid-js";
+import { runTurn, type AgentEvent } from "./agent/loop";
+import {
+  createRealModel,
+  REAL_PROVIDERS,
+  type ProviderInfo,
+} from "./agent/realProviders";
+import systemPrompt from "./agent/system.md?raw";
+import {
+  loadModelChoice,
+  pickKeyStore,
+  saveModelChoice,
+  type KeyStore,
+} from "./keys";
+import type { Transport } from "./transport";
+
+const SCRIPTED_PROVIDER_ID = "scripted";
+const CHAT_MAX_CHIPS = 50;
+const CHAT_CHIP_MAX_CHARS = 160;
+
+/** The scripted module, loaded only in dev so `ai/test` stays out of prod. */
+type ScriptedModule = typeof import("./agent/scripted");
+
+interface ScriptedHandle {
+  info: ProviderInfo;
+  make: (modelId: string) => LanguageModel | null;
+}
+
+/** One message of the `get_chat` reply (doc `ChatMsg`), chips included. */
+interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  chips: string[];
+}
+
+/** A tool chip mid-turn: the call label, then the result label. */
+interface TurnChip {
+  id: string;
+  text: string;
+  ok: boolean;
+}
+
+/** Keep only well-formed chat messages — the reply is untrusted. */
+const parseChat = (value: unknown): ChatMessage[] => {
+  const list = (value as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(list)) return [];
+  const out: ChatMessage[] = [];
+  for (const m of list) {
+    if (typeof m !== "object" || m === null) continue;
+    const msg = m as Record<string, unknown>;
+    if (msg.role !== "user" && msg.role !== "assistant") continue;
+    if (typeof msg.text !== "string") continue;
+    out.push({
+      id: typeof msg.id === "string" ? msg.id : "",
+      role: msg.role,
+      text: msg.text,
+      chips: Array.isArray(msg.chips)
+        ? msg.chips.filter((c): c is string => typeof c === "string")
+        : [],
+    });
+  }
+  return out;
+};
+
+const chatChips = (chips: TurnChip[]): string[] =>
+  chips
+    .slice(0, CHAT_MAX_CHIPS)
+    .map((c) => [...c.text].slice(0, CHAT_CHIP_MAX_CHARS).join(""));
+
+export default function AgentPanel(props: {
+  transport: Transport;
+  open: Accessor<boolean>;
+  keyStore?: KeyStore;
+}) {
+  const keyStore = props.keyStore ?? pickKeyStore();
+  const saved = loadModelChoice();
+
+  const [provider, setProvider] = createSignal(
+    saved?.provider ?? REAL_PROVIDERS[0].id,
+  );
+  const [model, setModel] = createSignal(saved?.model ?? "");
+  const [baseURL, setBaseURL] = createSignal(saved?.baseURL ?? "");
+  const [messages, setMessages] = createSignal<ChatMessage[]>([]);
+  const [prompt, setPrompt] = createSignal("");
+  const [error, setError] = createSignal<string | null>(null);
+  const [running, setRunning] = createSignal(false);
+  const [draftText, setDraftText] = createSignal("");
+  const [draftChips, setDraftChips] = createSignal<TurnChip[]>([]);
+  const [keySaved, setKeySaved] = createSignal(false);
+  const [keyDraft, setKeyDraft] = createSignal("");
+  const [scripted, setScripted] = createSignal<ScriptedHandle>();
+
+  let abort: AbortController | undefined;
+  let promptEl: HTMLTextAreaElement | undefined;
+  let messagesEl: HTMLDivElement | undefined;
+
+  const providers = (): ProviderInfo[] => {
+    const s = scripted();
+    return s === undefined ? REAL_PROVIDERS : [...REAL_PROVIDERS, s.info];
+  };
+  const info = () => providers().find((p) => p.id === provider());
+
+  // The scripted provider is dev-only: the dynamic import inside the
+  // `import.meta.env.DEV` guard is dead-code-eliminated in production
+  // builds, so `ai/test` never reaches the shipped bundle.
+  onMount(() => {
+    // A provider without a saved model starts on its default.
+    if (model() === "") {
+      const d = providers().find((p) => p.id === provider())?.defaultModel;
+      if (d !== undefined) setModel(d);
+    }
+    if (!import.meta.env.DEV) return;
+    void import("./agent/scripted").then((m: ScriptedModule) => {
+      setScripted({
+        info: {
+          id: SCRIPTED_PROVIDER_ID,
+          label: "Scripted (test plans)",
+          needsKey: false,
+          needsBaseUrl: false,
+          suggestedModels: Object.keys(m.SCRIPTED_PLANS),
+          defaultModel: "demo",
+        },
+        make: (modelId) => {
+          const plan = m.SCRIPTED_PLANS[modelId];
+          return plan === undefined ? null : m.scriptedModel(plan, modelId);
+        },
+      });
+      if (provider() === SCRIPTED_PROVIDER_ID && model() === "") {
+        setModel("demo");
+      }
+    });
+  });
+
+  const refreshChat = () => {
+    props.transport.query({ query: "get_chat", args: { limit: 200 } }).then(
+      (v) => setMessages(parseChat(v)),
+      () => {},
+    );
+  };
+
+  // The chat lives in the doc: reload on open and on every core change.
+  createEffect(() => {
+    if (props.open()) refreshChat();
+  });
+  onCleanup(
+    props.transport.onChange(() => {
+      if (props.open()) refreshChat();
+    }),
+  );
+
+  // Opened with Ctrl+K → the prompt is the first thing you type into.
+  createEffect(() => {
+    if (props.open()) promptEl?.focus();
+  });
+
+  const refreshKeyState = () => {
+    const i = info();
+    if (i?.needsKey !== true) {
+      setKeySaved(false);
+      return;
+    }
+    keyStore.get(i.id).then(
+      (k) => setKeySaved(typeof k === "string" && k !== ""),
+      () => setKeySaved(false),
+    );
+  };
+  createEffect(() => {
+    provider();
+    if (props.open()) refreshKeyState();
+  });
+
+  // Keep the newest exchange in view as text and chips stream in.
+  createEffect(() => {
+    messages();
+    draftText();
+    draftChips();
+    if (messagesEl !== undefined) {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+  });
+
+  const persist = () =>
+    saveModelChoice({
+      provider: provider(),
+      model: model(),
+      ...(baseURL() !== "" ? { baseURL: baseURL() } : {}),
+    });
+
+  const pickProvider = (id: string) => {
+    setProvider(id);
+    const i = providers().find((p) => p.id === id);
+    setModel(i?.defaultModel ?? i?.suggestedModels[0] ?? model());
+    persist();
+  };
+
+  const saveKey = () => {
+    const key = keyDraft().trim();
+    if (key === "") return;
+    keyStore.set(provider(), key).then(
+      () => {
+        setKeySaved(true);
+        setKeyDraft("");
+        setError(null);
+      },
+      (e) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  };
+
+  const clearKey = () => {
+    keyStore.delete(provider()).then(
+      () => setKeySaved(false),
+      (e) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  };
+
+  /** The model for the current pick; errors land inline, never as alerts. */
+  const buildModel = async (): Promise<LanguageModel> => {
+    const i = info();
+    if (i === undefined) throw new Error("Pick a provider first.");
+    if (i.id === SCRIPTED_PROVIDER_ID) {
+      const s = scripted();
+      if (s === undefined) {
+        throw new Error(
+          "The scripted provider is still loading — try again in a moment.",
+        );
+      }
+      const made = s.make(model());
+      if (made === null) {
+        throw new Error(
+          `Unknown scripted plan "${model()}". Valid plans: ${s.info.suggestedModels.join(", ")}.`,
+        );
+      }
+      return made;
+    }
+    const apiKey = i.needsKey
+      ? ((await keyStore.get(i.id)) ?? undefined)
+      : undefined;
+    return createRealModel({
+      provider: i.id,
+      model: model() === "" ? undefined : model(),
+      apiKey,
+      baseURL: baseURL() === "" ? undefined : baseURL(),
+    });
+  };
+
+  const send = async () => {
+    const text = prompt().trim();
+    if (text === "" || running()) return;
+    setError(null);
+    try {
+      const lm = await buildModel();
+      // History comes from the doc state BEFORE this prompt — runTurn
+      // appends the new user message itself.
+      const history: ModelMessage[] = messages()
+        .filter((m) => m.text !== "")
+        .map((m) => ({ role: m.role, content: m.text }));
+      const added = await props.transport.dispatch({
+        cmd: "add_chat_message",
+        args: { role: "user", text },
+      });
+      if (!added.ok) {
+        setError(added.error.message);
+        return;
+      }
+      setPrompt("");
+      const ac = new AbortController();
+      abort = ac;
+      setRunning(true);
+      setDraftText("");
+      setDraftChips([]);
+      const onEvent = (e: AgentEvent) => {
+        if (e.type === "text") {
+          setDraftText((t) => t + e.delta);
+        } else if (e.type === "tool") {
+          setDraftChips((cs) => [...cs, { id: e.id, text: e.chip, ok: true }]);
+        } else if (e.type === "tool_result") {
+          setDraftChips((cs) =>
+            cs.map((c) =>
+              c.id === e.id ? { id: e.id, text: e.chip, ok: e.ok } : c,
+            ),
+          );
+        } else if (e.type === "error") {
+          setError(e.message);
+        }
+      };
+      try {
+        await runTurn({
+          transport: props.transport,
+          model: lm,
+          system: systemPrompt,
+          history,
+          prompt: text,
+          signal: ac.signal,
+          onEvent,
+        });
+      } finally {
+        abort = undefined;
+      }
+      // Persist the reply — chips carry the result label (or the call
+      // label if no result arrived) truncated to the doc's limits.
+      const reply = draftText();
+      const chips = chatChips(draftChips());
+      if (reply !== "" || chips.length > 0) {
+        const done = await props.transport.dispatch({
+          cmd: "add_chat_message",
+          args: { role: "assistant", text: reply, chips },
+        });
+        if (!done.ok) setError(done.error.message);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      abort = undefined;
+      setRunning(false);
+      setDraftText("");
+      setDraftChips([]);
+      refreshChat();
+    }
+  };
+
+  const suggested = () => info()?.suggestedModels ?? [];
+  const modelOptions = () => {
+    const opts = suggested();
+    return model() !== "" && !opts.includes(model())
+      ? [...opts, model()]
+      : opts;
+  };
+
+  return (
+    <>
+      <p class="region-label">Agent</p>
+      <div class="agent-head">
+        <label class="agent-field">
+          Provider
+          <select
+            data-testid="agent-provider"
+            title="Which model provider the agent uses. Keys live in the OS keychain, never in the project."
+            value={provider()}
+            onChange={(e) => pickProvider(e.currentTarget.value)}
+          >
+            <For each={providers()}>
+              {(p) => (
+                <option value={p.id} selected={provider() === p.id}>
+                  {p.label}
+                </option>
+              )}
+            </For>
+          </select>
+        </label>
+        <label class="agent-field">
+          Model
+          <Show
+            when={suggested().length > 0}
+            fallback={
+              <input
+                data-testid="agent-model"
+                type="text"
+                title="Model id to call (e.g. gpt-5, gemini-3-pro)."
+                value={model()}
+                onInput={(e) => {
+                  setModel(e.currentTarget.value);
+                  persist();
+                }}
+              />
+            }
+          >
+            <select
+              data-testid="agent-model"
+              title="Model id or scripted plan to run."
+              value={model()}
+              onChange={(e) => {
+                setModel(e.currentTarget.value);
+                persist();
+              }}
+            >
+              <For each={modelOptions()}>
+                {(m) => (
+                  <option value={m} selected={model() === m}>
+                    {m}
+                  </option>
+                )}
+              </For>
+            </select>
+          </Show>
+        </label>
+        <Show when={info()?.needsBaseUrl === true}>
+          <label class="agent-field">
+            Base URL
+            <input
+              data-testid="agent-base-url"
+              type="text"
+              title="The server's OpenAI-compatible URL (e.g. http://localhost:1234/v1)."
+              value={baseURL()}
+              placeholder="http://localhost:1234/v1"
+              onInput={(e) => {
+                setBaseURL(e.currentTarget.value);
+                persist();
+              }}
+            />
+          </label>
+        </Show>
+        <Show when={info()?.needsKey === true}>
+          <div class="agent-key">
+            <input
+              data-testid="agent-key"
+              type="password"
+              title="Paste the provider API key. It is stored in the OS keychain and never shown again."
+              placeholder="API key"
+              value={keyDraft()}
+              onInput={(e) => setKeyDraft(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  saveKey();
+                }
+              }}
+            />
+            <button
+              type="button"
+              data-testid="agent-key-save"
+              title="Save this key to the OS keychain for the selected provider."
+              onClick={saveKey}
+            >
+              Save key
+            </button>
+            <Show when={keySaved()}>
+              <button
+                type="button"
+                data-testid="agent-key-clear"
+                title="Remove the saved key for the selected provider."
+                onClick={clearKey}
+              >
+                Clear
+              </button>
+            </Show>
+          </div>
+          <p class="agent-key-state" data-testid="agent-key-state">
+            {keySaved() ? "Key saved" : "No key saved for this provider."}
+          </p>
+        </Show>
+      </div>
+
+      <div class="agent-messages" data-testid="agent-messages" ref={messagesEl}>
+        <For each={messages()}>
+          {(m) => (
+            <div
+              class="agent-message"
+              data-testid="agent-message"
+              data-role={m.role}
+            >
+              <p class="agent-message-text">{m.text}</p>
+              <Show when={m.chips.length > 0}>
+                <div class="agent-chips">
+                  <For each={m.chips}>
+                    {(c) => (
+                      <span class="agent-chip" data-testid="agent-chip">
+                        {c}
+                      </span>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+          )}
+        </For>
+        <Show when={running() || draftText() !== "" || draftChips().length > 0}>
+          <div
+            class="agent-message"
+            data-testid="agent-message"
+            data-role="assistant"
+            data-live="true"
+          >
+            <p class="agent-message-text">{draftText()}</p>
+            <Show when={draftChips().length > 0}>
+              <div class="agent-chips">
+                <For each={draftChips()}>
+                  {(c) => (
+                    <span
+                      class="agent-chip"
+                      classList={{ error: !c.ok }}
+                      data-testid="agent-chip"
+                    >
+                      {c.text}
+                    </span>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </Show>
+      </div>
+
+      <form
+        class="agent-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send();
+        }}
+      >
+        <textarea
+          ref={promptEl}
+          data-testid="agent-prompt"
+          rows={3}
+          title="Ask the agent to change the project. Enter sends; Shift+Enter adds a line."
+          value={prompt()}
+          onInput={(e) => setPrompt(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <Show
+          when={running()}
+          fallback={
+            <button
+              type="submit"
+              data-testid="agent-send"
+              disabled={prompt().trim() === ""}
+              title="Send the prompt to the agent (Enter)."
+            >
+              Send
+            </button>
+          }
+        >
+          <button
+            type="button"
+            data-testid="agent-stop"
+            title="Stop the current agent turn. Changes it already made stay one undo step."
+            onClick={() => abort?.abort()}
+          >
+            Stop
+          </button>
+        </Show>
+      </form>
+      <Show when={error() !== null}>
+        <p class="field-error" data-testid="agent-error" role="alert">
+          {error()}
+        </p>
+      </Show>
+    </>
+  );
+}

@@ -11,6 +11,7 @@ import {
   shiftOctave,
 } from "./keyboard";
 import { formatPosition, TICKS_PER_BAR, TICKS_PER_STEP } from "./position";
+import AgentPanel from "./AgentPanel";
 import SettingsPanel from "./SettingsPanel";
 import StepSequencer from "./StepSequencer";
 import Browser from "./Browser";
@@ -223,7 +224,16 @@ export default function App(props: { transport?: Transport }) {
       togglePlay();
       return;
     }
+    // Ctrl+K toggles the agent panel — except while typing in another
+    // editable control; inside the panel's own prompt it still closes.
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      const t = event.target;
+      if (
+        editableTarget(t) &&
+        !(t instanceof HTMLElement && t.dataset.testid === "agent-prompt")
+      ) {
+        return;
+      }
       event.preventDefault();
       toggleAgent();
       return;
@@ -451,7 +461,7 @@ export default function App(props: { transport?: Transport }) {
         data-collapsed={agentOpen() ? undefined : ""}
         aria-label="Agent panel"
       >
-        <p class="region-label">Agent</p>
+        <AgentPanel transport={transport} open={agentOpen} />
       </aside>
 
       <section

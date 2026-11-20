@@ -444,10 +444,142 @@ input[type="range"] {
 .agent-panel {
   grid-area: agent;
   width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
 .agent-panel[data-collapsed] {
   display: none;
+}
+
+/* Agent panel (right dock): pickers on top, chat scrolls, composer at the
+ * bottom. Same flat, calm styling as the other docked panels. */
+.agent-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.agent-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.agent-field select,
+.agent-field input {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-key {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.agent-key input {
+  flex: 1;
+  min-width: 0;
+}
+
+input[type="password"] {
+  font: inherit;
+  color: inherit;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  padding: var(--space-1);
+  min-width: 0;
+}
+
+input[type="password"]:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.agent-key-state {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.agent-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.agent-message {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  padding: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.agent-message[data-role="user"] {
+  border-left: 2px solid var(--accent);
+}
+
+.agent-message[data-role="assistant"] {
+  border-left: 2px solid var(--text-muted);
+}
+
+.agent-message-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.agent-chip {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  padding: 0 4px;
+}
+
+.agent-chip.error {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.agent-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.agent-composer textarea {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: inherit;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  padding: var(--space-1);
+  resize: vertical;
+}
+
+.agent-composer textarea:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .settings-panel {

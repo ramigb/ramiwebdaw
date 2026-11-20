@@ -1,0 +1,135 @@
+/**
+ * The production provider catalog and model factory — the half of
+ * `./providers` that never touches a test double.
+ *
+ * This file exists so the agent panel can build real models without
+ * importing `./providers`, which statically pulls `./scripted` and thus
+ * `ai/test` into the app bundle. `providers.ts` composes these exports
+ * with the scripted provider for tests and evals; everything here runs
+ * under Node as well (no DOM).
+ */
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createOpenAI } from "@ai-sdk/openai";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import type { LanguageModel } from "ai";
+
+export interface ProviderInfo {
+  id: string;
+  label: string;
+  /** An API key from the key store is required. */
+  needsKey: boolean;
+  /** A base URL (local server, proxy) is required. */
+  needsBaseUrl: boolean;
+  /** Suggested model ids for the picker; empty means free-text only. */
+  suggestedModels: string[];
+  /** Model id used when the caller does not pick one. */
+  defaultModel?: string;
+}
+
+/** Providers that call real APIs — the full list minus "scripted". */
+export const REAL_PROVIDERS: ProviderInfo[] = [
+  {
+    id: "anthropic",
+    label: "Anthropic",
+    needsKey: true,
+    needsBaseUrl: false,
+    suggestedModels: [
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+    ],
+    defaultModel: "claude-sonnet-5-5",
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    needsKey: true,
+    needsBaseUrl: false,
+    suggestedModels: [],
+  },
+  {
+    id: "google",
+    label: "Google",
+    needsKey: true,
+    needsBaseUrl: false,
+    suggestedModels: [],
+  },
+  {
+    id: "openai_compatible",
+    label: "OpenAI-compatible (LM Studio, Ollama, …)",
+    needsKey: false,
+    needsBaseUrl: true,
+    suggestedModels: [],
+  },
+];
+
+export const realProviderById = (id: string): ProviderInfo | undefined =>
+  REAL_PROVIDERS.find((p) => p.id === id);
+
+export interface CreateModelOptions {
+  provider: string;
+  /** Model id; falls back to the provider's `defaultModel`. */
+  model?: string;
+  apiKey?: string;
+  baseURL?: string;
+  /** Host-injected fetch (Tauri plugin-http); defaults to global fetch. */
+  fetch?: typeof fetch;
+}
+
+/**
+ * `createModel` for the real providers only. Throws an Error naming the
+ * exact missing field (`model`, `apiKey`, `baseURL`) or the unknown
+ * provider, so callers — including LLM tool callers — can fix the call
+ * without guessing. For the "scripted" provider, `./providers` handles
+ * the plan lookup itself.
+ */
+export function createRealModel(options: CreateModelOptions): LanguageModel {
+  const { provider, model, apiKey, baseURL, fetch } = options;
+  const info = realProviderById(provider);
+  if (info === undefined) {
+    throw new Error(
+      `Unknown provider "${provider}". Valid providers: ${REAL_PROVIDERS.map(
+        (p) => p.id,
+      ).join(", ")}.`,
+    );
+  }
+  const modelId = model ?? info.defaultModel;
+  if (modelId == null || modelId === "") {
+    throw new Error(
+      `Missing "model" for provider "${provider}": pass a model id${
+        info.suggestedModels.length > 0
+          ? ` (e.g. ${info.suggestedModels.join(", ")})`
+          : ""
+      }.`,
+    );
+  }
+  if (info.needsKey && (apiKey == null || apiKey === "")) {
+    throw new Error(
+      `Missing "apiKey" for provider "${provider}": set a key in the agent settings.`,
+    );
+  }
+  if (info.needsBaseUrl && (baseURL == null || baseURL === "")) {
+    throw new Error(
+      `Missing "baseURL" for provider "${provider}": pass the server's OpenAI-compatible URL (e.g. http://localhost:1234/v1).`,
+    );
+  }
+
+  switch (provider) {
+    case "anthropic":
+      return createAnthropic({ apiKey, baseURL, fetch })(modelId);
+    case "openai":
+      return createOpenAI({ apiKey, baseURL, fetch })(modelId);
+    case "google":
+      return createGoogleGenerativeAI({ apiKey, baseURL, fetch })(modelId);
+    case "openai_compatible":
+      return createOpenAICompatible({
+        name: "openai-compatible",
+        baseURL: baseURL ?? "",
+        apiKey,
+        fetch,
+      })(modelId);
+    default:
+      throw new Error(`Provider "${provider}" has no factory.`);
+  }
+}

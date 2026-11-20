@@ -81,3 +81,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c10 · Scripted (no-LLM) provider uses MockLanguageModelV4 from ai/test inside the shipped UI · lets the Playwright story + evals runner exercise the real loop with no network; only shown in dev
 2026-11-20 · c10 · Orchestrator verified C-70/71/73/74/75/79 itself (vitest/typecheck/eval runs + full check.sh) instead of qa workers · qa can't run check.sh/gen-schema anyway; full check.sh ran twice, logs target/check-c10*.log
 2026-11-20 · c10 · src-tauri/src/lib.rs origin edit (C-73) is blind (not compiled in WSL) · name it in the M3 Windows-check notice with C-76's keychain/plugin-http edits
+2026-11-20 · c11: get_context gets `full?: bool` (default false = capped at ~8000 chars, pattern notes → note_count + hint; full = everything but chat, used by the UI mirror in store.ts) · the UI mirror needs every note, the agent injection needs ≤ ~2k tokens; one query, two budgets.
+2026-11-20 · c11: `show(view, target?, range?)` ships without `mode` · nothing in product.md defines show modes yet; add when a milestone needs it.
+2026-11-20 · c11: show/select are runtime Core state (not in the Loro doc), changed:true so the mirror re-reads; exposed under get_context.view · architecture lists View as not undoable; peers should not share each other's view.

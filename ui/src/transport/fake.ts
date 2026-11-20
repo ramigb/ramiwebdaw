@@ -19,9 +19,9 @@ const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 
 const COMMANDS =
-  "set_tempo, rename_project, undo, redo, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note";
+  "set_tempo, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples";
+  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, get_chat";
 
 /** The bundled starter kit: (GM key, kit sample name, choke group) in pad
  * order. The closed and open hat share group 1; 0 = no choke group. */
@@ -53,6 +53,11 @@ const SAMPLE_KINDS = [
 const SEARCH_DEFAULT_LIMIT = 50;
 const SEARCH_MAX_LIMIT = 200;
 const AUDIO_EXTS = new Set(["wav", "aif", "aiff", "flac", "mp3", "ogg"]);
+const CHAT_TEXT_MAX_CHARS = 20000;
+const CHAT_MAX_CHIPS = 50;
+const CHAT_CHIP_MAX_CHARS = 160;
+const CHAT_HISTORY_DEFAULT_LIMIT = 200;
+const CHAT_HISTORY_MAX_LIMIT = 1000;
 const PAD_FIELDS = [
   "key",
   "sample",
@@ -159,6 +164,16 @@ interface FakeSlot {
   variants: string[];
   active: number;
   keeper: number | null;
+}
+
+/** One doc chat message, mirroring core's `ChatMsg` serialization. */
+interface FakeChatMsg {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  chips: string[];
+  origin: string;
+  timestamp: number;
 }
 
 interface Snapshot {
@@ -367,6 +382,8 @@ export class FakeTransport implements Transport {
   private libraryDirs: Set<string> | null;
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
+  private chat: FakeChatMsg[] = [];
+  private openTx: string | null = null;
   private listeners = new Set<() => void>();
   private idCounter = 0;
 
@@ -380,10 +397,10 @@ export class FakeTransport implements Transport {
       opts.library?.dirs === undefined ? null : new Set(opts.library.dirs);
   }
 
-  // `opts` (dispatch origin) is accepted and ignored: the fake does not
-  // model per-peer undo or agent attribution.
-  dispatch(cmd: unknown, _opts?: DispatchOptions): Promise<DispatchResult> {
-    const result = this.apply(cmd);
+  // `opts` (dispatch origin) only feeds the chat message's origin label:
+  // the fake does not model per-peer undo or agent attribution.
+  dispatch(cmd: unknown, opts?: DispatchOptions): Promise<DispatchResult> {
+    const result = this.apply(cmd, opts);
     if (result.ok && result.changed) this.emit();
     return Promise.resolve(result);
   }
@@ -406,7 +423,7 @@ export class FakeTransport implements Transport {
         can_undo: this.undoStack.length > 0,
         can_redo: this.redoStack.length > 0,
         project_path: null,
-        open_tx_label: null,
+        open_tx_label: this.openTx,
         warnings: [],
       });
     }
@@ -451,6 +468,24 @@ export class FakeTransport implements Transport {
     if (name === "search_samples") {
       return Promise.resolve().then(() => this.searchSamples(args));
     }
+    if (name === "get_chat") {
+      const limit = args.limit ?? CHAT_HISTORY_DEFAULT_LIMIT;
+      if (
+        typeof limit !== "number" ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > CHAT_HISTORY_MAX_LIMIT
+      ) {
+        return Promise.reject(
+          new Error(
+            `limit must be between 1 and ${CHAT_HISTORY_MAX_LIMIT} (got ${JSON.stringify(args.limit)}). Example: {"limit":200}`,
+          ),
+        );
+      }
+      return Promise.resolve({
+        messages: clone(this.chat.slice(-limit)),
+      });
+    }
     return Promise.reject(
       new Error(
         `unknown query ${JSON.stringify(name)}. Valid queries: ${QUERIES}`,
@@ -491,7 +526,7 @@ export class FakeTransport implements Transport {
     return pattern ?? err("invalid_args", this.unknownPatternMessage(id));
   }
 
-  private apply(cmd: unknown): DispatchResult {
+  private apply(cmd: unknown, opts?: DispatchOptions): DispatchResult {
     if (!isWire(cmd, "cmd")) {
       return err(
         "invalid_args",
@@ -1160,6 +1195,81 @@ export class FakeTransport implements Transport {
         this.undoStack.push(clone(this.project));
         this.project = next;
         return ok({ redone: true }, true);
+      }
+      // Transaction markers group undo steps in core; the fake tracks
+      // only the open flag so runTurn's begin_tx…end_tx sequence works —
+      // undo granularity stays one snapshot per command.
+      case "begin_tx": {
+        if (this.openTx !== null) {
+          return err(
+            "tx_open",
+            `a transaction is already open: "${this.openTx}". Call end_tx first: {"cmd":"end_tx","args":{}}`,
+          );
+        }
+        const label = typeof args.label === "string" ? args.label.trim() : "";
+        if (label === "") {
+          return err(
+            "invalid_args",
+            'label must not be empty. Example: {"label":"Agent: make a beat"}',
+          );
+        }
+        this.openTx = label;
+        return ok({ tx: label }, false);
+      }
+      case "end_tx": {
+        if (this.openTx === null) {
+          return err(
+            "no_tx",
+            'no transaction is open. Call begin_tx first: {"cmd":"begin_tx","args":{"label":"my edit"}}',
+          );
+        }
+        const label = this.openTx;
+        this.openTx = null;
+        return ok({ tx: label }, false);
+      }
+      case "add_chat_message": {
+        const role = args.role;
+        if (role !== "user" && role !== "assistant") {
+          return err(
+            "invalid_args",
+            `role must be "user" or "assistant" (got ${JSON.stringify(role)}). Example: {"role":"user","text":"make a beat"}`,
+          );
+        }
+        const text = typeof args.text === "string" ? args.text : "";
+        const textLen = [...text].length;
+        if (textLen > CHAT_TEXT_MAX_CHARS) {
+          return err(
+            "invalid_args",
+            `text must be at most ${CHAT_TEXT_MAX_CHARS} characters (got ${textLen})`,
+          );
+        }
+        const chips = Array.isArray(args.chips) ? args.chips : [];
+        if (chips.length > CHAT_MAX_CHIPS) {
+          return err(
+            "invalid_args",
+            `chips must have at most ${CHAT_MAX_CHIPS} labels (got ${chips.length})`,
+          );
+        }
+        for (let i = 0; i < chips.length; i++) {
+          const chip = chips[i];
+          const len = typeof chip === "string" ? [...chip].length : 0;
+          if (typeof chip !== "string" || len > CHAT_CHIP_MAX_CHARS) {
+            return err(
+              "invalid_args",
+              `chips[${i}] must be a string of at most ${CHAT_CHIP_MAX_CHARS} characters (got ${JSON.stringify(chip)})`,
+            );
+          }
+        }
+        const msg: FakeChatMsg = {
+          id: this.nextId(),
+          role,
+          text,
+          chips: chips as string[],
+          origin: `${opts?.origin ?? "user"}:fake`,
+          timestamp: Math.floor(Date.now() / 1000),
+        };
+        this.chat.push(msg);
+        return ok({ id: msg.id }, true);
       }
       default:
         return err(

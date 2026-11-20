@@ -86,7 +86,7 @@ export function createMirror(
   let seq = 0;
   const refresh = () => {
     const mine = ++seq;
-    transport.query({ query: "get_context", args: {} }).then(
+    transport.query({ query: "get_context", args: { full: true } }).then(
       (value) => {
         if (mine === seq) setContext(value as ProjectContext);
       },
