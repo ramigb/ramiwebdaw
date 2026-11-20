@@ -31,7 +31,7 @@ use crate::doc::{
 };
 use crate::model::{
     ChatRole, Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, Track, TrackKind,
-    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, DEFAULT_PATTERN_LEN,
+    TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, DEFAULT_PATTERN_LEN,
     DEFAULT_VELOCITY, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
     PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
     PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
@@ -573,6 +573,13 @@ impl Core {
                 index,
                 &origin,
             ),
+            Command::RemoveTrack { track } => self.remove_track(&track, &origin),
+            Command::RenameTrack { track, name } => self.rename_track(&track, &name, &origin),
+            Command::SetTrackColor { track, color } => self.set_track_color(&track, color, &origin),
+            Command::SetTrackRole { track, role } => self.set_track_role(&track, &role, &origin),
+            Command::MoveTrack { track, index } => self.move_track(&track, index, &origin),
+            Command::SetTrackMute { track, mute } => self.set_track_mute(&track, mute, &origin),
+            Command::SetTrackSolo { track, solo } => self.set_track_solo(&track, solo, &origin),
             Command::CreatePattern {
                 track,
                 name,
@@ -1213,6 +1220,320 @@ impl Core {
         )?;
         Ok(DispatchOk {
             value: json!({ "track_id": track_id }),
+            changed: true,
+        })
+    }
+
+    /// `remove_track`: deletes the track's movable-list element plus
+    /// every slot it owns and every pattern only those slots hold, all
+    /// inside ONE commit (one undo step restores the lot). Patterns a
+    /// surviving slot also references stay — other tracks' data is
+    /// never touched.
+    fn remove_track(&mut self, track: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        // Slots this track owns and the pattern ids they hold.
+        let slot_ids: Vec<String> = project
+            .slots
+            .values()
+            .filter(|s| s.track == track)
+            .map(|s| s.id.clone())
+            .collect();
+        let held: HashSet<&str> = project
+            .slots
+            .values()
+            .filter(|s| s.track == track)
+            .flat_map(|s| s.variants.iter().map(String::as_str))
+            .collect();
+        // A pattern another track's slot also holds is not removed.
+        let kept: HashSet<&str> = project
+            .slots
+            .values()
+            .filter(|s| s.track != track)
+            .flat_map(|s| s.variants.iter().map(String::as_str))
+            .collect();
+        let drop_patterns: Vec<String> =
+            held.difference(&kept).map(|id| (*id).to_string()).collect();
+        let name = tr.name.clone();
+        let tid = track.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Remove track \"{name}\""),
+            move |root| {
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                for i in 0..tracks.len() {
+                    let is_track = matches!(
+                        tracks.get(i),
+                        Some(ValueOrContainer::Container(Container::Map(ref tm)))
+                            if matches!(tm.get("id"), Some(ValueOrContainer::Value(LoroValue::String(ref id))) if id.as_str() == tid)
+                    );
+                    if is_track {
+                        tracks.delete(i, 1)?;
+                        break;
+                    }
+                }
+                let slots = root.ensure_mergeable_map(K_SLOTS)?;
+                for id in &slot_ids {
+                    slots.delete(id)?;
+                }
+                let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+                for id in &drop_patterns {
+                    patterns.delete(id)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "removed": true }),
+            changed: true,
+        })
+    }
+
+    /// `rename_track`: validates the id and the 1–100 char name, then
+    /// writes `name` on the track map inside ONE commit. Same-name is
+    /// a no-op (`changed:false`), like `rename_project`.
+    fn rename_track(
+        &mut self,
+        track: &str,
+        name: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let name = check_name(name, "name")?;
+        if name == tr.name {
+            return Ok(DispatchOk {
+                value: json!({ "track_id": track, "name": name }),
+                changed: false,
+            });
+        }
+        let old = tr.name.clone();
+        let tid = track.to_string();
+        let new_name = name.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Rename track \"{old}\" to \"{new_name}\""),
+            move |root| track_map(root, &tid)?.insert("name", new_name),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "name": name }),
+            changed: true,
+        })
+    }
+
+    /// `set_track_color`: validates the id and the 0–11 palette range,
+    /// then writes `color` on the track map inside ONE commit.
+    /// Same-color is a no-op (`changed:false`).
+    fn set_track_color(
+        &mut self,
+        track: &str,
+        color: u64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        if color >= u64::from(TRACK_COLOR_COUNT) {
+            return Err(invalid_args(format!(
+                "color must be a palette index 0–{} (got {color}). Example: {{\"track\":\"{track}\",\"color\":3}}",
+                TRACK_COLOR_COUNT - 1
+            )));
+        }
+        if u64::from(tr.color) == color {
+            return Ok(DispatchOk {
+                value: json!({ "track_id": track, "color": color }),
+                changed: false,
+            });
+        }
+        let name = tr.name.clone();
+        let tid = track.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Set color of \"{name}\" to {color}"),
+            move |root| track_map(root, &tid)?.insert("color", color as i64),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "color": color }),
+            changed: true,
+        })
+    }
+
+    /// `set_track_role`: validates the id and the role string against
+    /// [`TrackRole::ALL`], then writes `role` on the track map inside
+    /// ONE commit. Same-role is a no-op (`changed:false`).
+    fn set_track_role(
+        &mut self,
+        track: &str,
+        role: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let Some(parsed) = TrackRole::parse(role) else {
+            let valid = TrackRole::ALL
+                .iter()
+                .map(TrackRole::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid_args(format!(
+                "unknown role \"{role}\". Valid roles: {valid}. Example: {{\"track\":\"{track}\",\"role\":\"bass\"}}"
+            )));
+        };
+        if tr.role == parsed {
+            return Ok(DispatchOk {
+                value: json!({ "track_id": track, "role": role }),
+                changed: false,
+            });
+        }
+        let name = tr.name.clone();
+        let tid = track.to_string();
+        let role_str = parsed.as_str();
+        self.commit(
+            origin.clone(),
+            &format!("Set role of \"{name}\" to {role_str}"),
+            move |root| track_map(root, &tid)?.insert("role", role_str),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "role": role }),
+            changed: true,
+        })
+    }
+
+    /// `move_track`: moves the track's movable-list element to `index`
+    /// (clamped to the last position) inside ONE commit. The element is
+    /// located by id inside the commit so unmaterializable list garbage
+    /// can't shift the target onto the wrong track.
+    fn move_track(
+        &mut self,
+        track: &str,
+        index: u64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let from = project
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        // `project.tracks` is non-empty — the track was found in it.
+        let to = (index as usize).min(project.tracks.len() - 1);
+        if from == to {
+            return Ok(DispatchOk {
+                value: json!({ "track_id": track, "index": to }),
+                changed: false,
+            });
+        }
+        let name = project.tracks[from].name.clone();
+        let tid = track.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Move track \"{name}\" to position {to}"),
+            move |root| {
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                for i in 0..tracks.len() {
+                    let is_track = matches!(
+                        tracks.get(i),
+                        Some(ValueOrContainer::Container(Container::Map(ref tm)))
+                            if matches!(tm.get("id"), Some(ValueOrContainer::Value(LoroValue::String(ref id))) if id.as_str() == tid)
+                    );
+                    if is_track {
+                        let to = to.min(tracks.len().saturating_sub(1));
+                        if i != to {
+                            tracks.mov(i, to)?;
+                        }
+                        break;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "index": to }),
+            changed: true,
+        })
+    }
+
+    /// `set_track_mute`: validates the id, then writes `mute` on the
+    /// track map inside ONE commit. Same-value is a no-op
+    /// (`changed:false`).
+    fn set_track_mute(
+        &mut self,
+        track: &str,
+        mute: bool,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        if tr.mute == mute {
+            return Ok(DispatchOk {
+                value: json!({ "track_id": track, "mute": mute }),
+                changed: false,
+            });
+        }
+        let name = tr.name.clone();
+        let tid = track.to_string();
+        let label = if mute { "Mute" } else { "Unmute" };
+        self.commit(
+            origin.clone(),
+            &format!("{label} track \"{name}\""),
+            move |root| track_map(root, &tid)?.insert("mute", mute),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "mute": mute }),
+            changed: true,
+        })
+    }
+
+    /// `set_track_solo`: validates the id, then writes `solo` on the
+    /// track map inside ONE commit. Same-value is a no-op
+    /// (`changed:false`).
+    fn set_track_solo(
+        &mut self,
+        track: &str,
+        solo: bool,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        if tr.solo == solo {
+            return Ok(DispatchOk {
+                value: json!({ "track_id": track, "solo": solo }),
+                changed: false,
+            });
+        }
+        let name = tr.name.clone();
+        let tid = track.to_string();
+        let label = if solo { "Solo" } else { "Unsolo" };
+        self.commit(
+            origin.clone(),
+            &format!("{label} track \"{name}\""),
+            move |root| track_map(root, &tid)?.insert("solo", solo),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "solo": solo }),
             changed: true,
         })
     }

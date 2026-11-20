@@ -209,6 +209,127 @@ pub enum Command {
         index: Option<u32>,
     },
 
+    /// Remove a track and everything only it owns.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// Removing a track also removes its clips, its slots, and the
+    /// patterns only those slots hold — no dangling slot or pattern is
+    /// left behind. Other tracks' data is never touched: a pattern a
+    /// surviving slot also references stays. Returns
+    /// `{"removed":true}`. Undoable — the whole removal is one undo
+    /// step and restores track, clips, slots and patterns.
+    ///
+    /// Example: `{"cmd":"remove_track","args":{"track":"t3f9k1"}}`
+    RemoveTrack {
+        /// Id of the track to remove.
+        track: String,
+    },
+
+    /// Rename a track.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// `name`: new display name, 1–100 characters after trimming
+    /// whitespace. Setting the current name is a no-op:
+    /// `changed:false`, no undo step. Returns
+    /// `{"track_id":"<id>","name":"<name>"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"rename_track","args":{"track":"t3f9k1","name":"Bass"}}`
+    RenameTrack {
+        /// Id of an existing track.
+        track: String,
+        /// New display name, 1–100 characters after trimming.
+        name: String,
+    },
+
+    /// Set a track's palette color.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// `color`: palette color index, 0–11 (an out-of-range value errors
+    /// and states the range). Setting the current color is a no-op:
+    /// `changed:false`, no undo step. Returns
+    /// `{"track_id":"<id>","color":<index>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_track_color","args":{"track":"t3f9k1","color":3}}`
+    SetTrackColor {
+        /// Id of an existing track.
+        track: String,
+        /// Palette color index, 0–11.
+        color: u64,
+    },
+
+    /// Set a track's musical role (used by arrange helpers and taste).
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// `role`: one of `drums`, `bass`, `chords`, `lead`, `fx`, `vocal`,
+    /// `other` (an unknown role errors and lists them). Setting the
+    /// current role is a no-op: `changed:false`, no undo step. Returns
+    /// `{"track_id":"<id>","role":"<role>"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_track_role","args":{"track":"t3f9k1","role":"bass"}}`
+    SetTrackRole {
+        /// Id of an existing track.
+        track: String,
+        /// Track role: `drums`, `bass`, `chords`, `lead`, `fx`,
+        /// `vocal` or `other`.
+        role: String,
+    },
+
+    /// Move a track to a new position in the track list.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// `index`: target index, 0 = first; values past the end clamp to
+    /// the last position. Moving to the position the track already
+    /// occupies is a no-op: `changed:false`, no undo step. Returns
+    /// `{"track_id":"<id>","index":<index>}` — the effective index.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"move_track","args":{"track":"t3f9k1","index":0}}`
+    MoveTrack {
+        /// Id of an existing track.
+        track: String,
+        /// Target index, 0 = first; clamped to the last position.
+        index: u64,
+    },
+
+    /// Mute or unmute a track.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// `mute`: `true` silences the track at playback and render —
+    /// the engine never schedules its notes. Setting the current
+    /// value is a no-op: `changed:false`, no undo step. Returns
+    /// `{"track_id":"<id>","mute":<bool>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_track_mute","args":{"track":"t3f9k1","mute":true}}`
+    SetTrackMute {
+        /// Id of an existing track.
+        track: String,
+        /// `true` mutes the track, `false` unmutes it.
+        mute: bool,
+    },
+
+    /// Solo or unsolo a track.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// `solo`: `true` solos the track — while at least one track is
+    /// soloed, every non-solo track is silent at playback and render.
+    /// Setting the current value is a no-op: `changed:false`, no undo
+    /// step. Returns `{"track_id":"<id>","solo":<bool>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_track_solo","args":{"track":"t3f9k1","solo":true}}`
+    SetTrackSolo {
+        /// Id of an existing track.
+        track: String,
+        /// `true` solos the track, `false` unsolos it.
+        solo: bool,
+    },
+
     /// Create a pattern on a track, plus the slot that owns it.
     ///
     /// `track`: id of an existing track (see `get_context` →
@@ -905,6 +1026,13 @@ impl Command {
             Command::OpenProject { .. } => "open_project",
             Command::ListHistory { .. } => "list_history",
             Command::AddTrack { .. } => "add_track",
+            Command::RemoveTrack { .. } => "remove_track",
+            Command::RenameTrack { .. } => "rename_track",
+            Command::SetTrackColor { .. } => "set_track_color",
+            Command::SetTrackRole { .. } => "set_track_role",
+            Command::MoveTrack { .. } => "move_track",
+            Command::SetTrackMute { .. } => "set_track_mute",
+            Command::SetTrackSolo { .. } => "set_track_solo",
             Command::CreatePattern { .. } => "create_pattern",
             Command::AddNotes { .. } => "add_notes",
             Command::RemoveNotes { .. } => "remove_notes",
@@ -948,6 +1076,13 @@ impl Command {
                 | Command::SetKey { .. }
                 | Command::RenameProject { .. }
                 | Command::AddTrack { .. }
+                | Command::RemoveTrack { .. }
+                | Command::RenameTrack { .. }
+                | Command::SetTrackColor { .. }
+                | Command::SetTrackRole { .. }
+                | Command::MoveTrack { .. }
+                | Command::SetTrackMute { .. }
+                | Command::SetTrackSolo { .. }
                 | Command::CreatePattern { .. }
                 | Command::AddNotes { .. }
                 | Command::RemoveNotes { .. }
@@ -1395,6 +1530,54 @@ mod tests {
                 "add_track",
             ),
             (
+                Command::RemoveTrack {
+                    track: String::new(),
+                },
+                "remove_track",
+            ),
+            (
+                Command::RenameTrack {
+                    track: String::new(),
+                    name: String::new(),
+                },
+                "rename_track",
+            ),
+            (
+                Command::SetTrackColor {
+                    track: String::new(),
+                    color: 0,
+                },
+                "set_track_color",
+            ),
+            (
+                Command::SetTrackRole {
+                    track: String::new(),
+                    role: String::new(),
+                },
+                "set_track_role",
+            ),
+            (
+                Command::MoveTrack {
+                    track: String::new(),
+                    index: 0,
+                },
+                "move_track",
+            ),
+            (
+                Command::SetTrackMute {
+                    track: String::new(),
+                    mute: false,
+                },
+                "set_track_mute",
+            ),
+            (
+                Command::SetTrackSolo {
+                    track: String::new(),
+                    solo: false,
+                },
+                "set_track_solo",
+            ),
+            (
                 Command::CreatePattern {
                     track: String::new(),
                     name: None,
@@ -1518,6 +1701,37 @@ mod tests {
             index: None,
         }
         .undoable());
+        for cmd in [
+            Command::RemoveTrack {
+                track: String::new(),
+            },
+            Command::RenameTrack {
+                track: String::new(),
+                name: String::new(),
+            },
+            Command::SetTrackColor {
+                track: String::new(),
+                color: 0,
+            },
+            Command::SetTrackRole {
+                track: String::new(),
+                role: String::new(),
+            },
+            Command::MoveTrack {
+                track: String::new(),
+                index: 0,
+            },
+            Command::SetTrackMute {
+                track: String::new(),
+                mute: false,
+            },
+            Command::SetTrackSolo {
+                track: String::new(),
+                solo: false,
+            },
+        ] {
+            assert!(cmd.undoable(), "{}", cmd.name());
+        }
         assert!(Command::CreatePattern {
             track: String::new(),
             name: None,

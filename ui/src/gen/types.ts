@@ -151,6 +151,108 @@ export type Command =
   | {
       args: {
         /**
+         * Id of the track to remove.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "remove_track";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * New display name, 1–100 characters after trimming.
+         */
+        name: string;
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "rename_track";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Palette color index, 0–11.
+         */
+        color: number;
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_track_color";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Track role: `drums`, `bass`, `chords`, `lead`, `fx`,
+         * `vocal` or `other`.
+         */
+        role: string;
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_track_role";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Target index, 0 = first; clamped to the last position.
+         */
+        index: number;
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "move_track";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * `true` mutes the track, `false` unmutes it.
+         */
+        mute: boolean;
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_track_mute";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * `true` solos the track, `false` unsolos it.
+         */
+        solo: boolean;
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_track_solo";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
          * Pattern length in ticks: multiple of 240 within 240–245760.
          * Default 3840 (one bar).
          */
@@ -956,4 +1058,4 @@ export type Query =
       [k: string]: unknown;
     };
 
-export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors";
+export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "remove_track" | "rename_track" | "set_track_color" | "set_track_role" | "move_track" | "set_track_mute" | "set_track_solo" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors";

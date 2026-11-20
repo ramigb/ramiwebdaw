@@ -463,6 +463,222 @@
         "type": "object"
       },
       {
+        "description": "Remove a track and everything only it owns.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\nRemoving a track also removes its clips, its slots, and the\npatterns only those slots hold — no dangling slot or pattern is\nleft behind. Other tracks' data is never touched: a pattern a\nsurviving slot also references stays. Returns\n`{\"removed\":true}`. Undoable — the whole removal is one undo\nstep and restores track, clips, slots and patterns.\n\nExample: `{\"cmd\":\"remove_track\",\"args\":{\"track\":\"t3f9k1\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "track": {
+                "description": "Id of the track to remove.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "remove_track",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Rename a track.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`name`: new display name, 1–100 characters after trimming\nwhitespace. Setting the current name is a no-op:\n`changed:false`, no undo step. Returns\n`{\"track_id\":\"<id>\",\"name\":\"<name>\"}`. Undoable.\n\nExample: `{\"cmd\":\"rename_track\",\"args\":{\"track\":\"t3f9k1\",\"name\":\"Bass\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "name": {
+                "description": "New display name, 1–100 characters after trimming.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of an existing track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "name"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "rename_track",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set a track's palette color.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`color`: palette color index, 0–11 (an out-of-range value errors\nand states the range). Setting the current color is a no-op:\n`changed:false`, no undo step. Returns\n`{\"track_id\":\"<id>\",\"color\":<index>}`. Undoable.\n\nExample: `{\"cmd\":\"set_track_color\",\"args\":{\"track\":\"t3f9k1\",\"color\":3}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "color": {
+                "description": "Palette color index, 0–11.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "track": {
+                "description": "Id of an existing track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "color"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_track_color",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set a track's musical role (used by arrange helpers and taste).\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`role`: one of `drums`, `bass`, `chords`, `lead`, `fx`, `vocal`,\n`other` (an unknown role errors and lists them). Setting the\ncurrent role is a no-op: `changed:false`, no undo step. Returns\n`{\"track_id\":\"<id>\",\"role\":\"<role>\"}`. Undoable.\n\nExample: `{\"cmd\":\"set_track_role\",\"args\":{\"track\":\"t3f9k1\",\"role\":\"bass\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "role": {
+                "description": "Track role: `drums`, `bass`, `chords`, `lead`, `fx`,\n`vocal` or `other`.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of an existing track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "role"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_track_role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Move a track to a new position in the track list.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`index`: target index, 0 = first; values past the end clamp to\nthe last position. Moving to the position the track already\noccupies is a no-op: `changed:false`, no undo step. Returns\n`{\"track_id\":\"<id>\",\"index\":<index>}` — the effective index.\nUndoable.\n\nExample: `{\"cmd\":\"move_track\",\"args\":{\"track\":\"t3f9k1\",\"index\":0}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "index": {
+                "description": "Target index, 0 = first; clamped to the last position.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "track": {
+                "description": "Id of an existing track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "index"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "move_track",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Mute or unmute a track.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`mute`: `true` silences the track at playback and render —\nthe engine never schedules its notes. Setting the current\nvalue is a no-op: `changed:false`, no undo step. Returns\n`{\"track_id\":\"<id>\",\"mute\":<bool>}`. Undoable.\n\nExample: `{\"cmd\":\"set_track_mute\",\"args\":{\"track\":\"t3f9k1\",\"mute\":true}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "mute": {
+                "description": "`true` mutes the track, `false` unmutes it.",
+                "type": "boolean"
+              },
+              "track": {
+                "description": "Id of an existing track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "mute"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_track_mute",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Solo or unsolo a track.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`solo`: `true` solos the track — while at least one track is\nsoloed, every non-solo track is silent at playback and render.\nSetting the current value is a no-op: `changed:false`, no undo\nstep. Returns `{\"track_id\":\"<id>\",\"solo\":<bool>}`. Undoable.\n\nExample: `{\"cmd\":\"set_track_solo\",\"args\":{\"track\":\"t3f9k1\",\"solo\":true}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "solo": {
+                "description": "`true` solos the track, `false` unsolos it.",
+                "type": "boolean"
+              },
+              "track": {
+                "description": "Id of an existing track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "solo"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_track_solo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Create a pattern on a track, plus the slot that owns it.\n\n`track`: id of an existing track (see `get_context` →\n`project.tracks[].id`; an unknown id errors and lists the valid\nones). `name`: display name, 1–100 characters; defaults to\n`\"Pattern 1\"`, `\"Pattern 2\"`, … `length_ticks`: pattern length in\nticks (PPQ 960, 4/4: 1 bar = 3840, one 16th step = 240). Must be a\nmultiple of 240 within 240–245760 (64 bars); default 3840 (1 bar).\nCreates the pattern (empty, swing 0, origin `manual`) and a slot on\nthe track holding it as the only alternative.\nReturns `{\"pattern_id\":\"<id>\",\"slot_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"create_pattern\",\"args\":{\"track\":\"t3f9k1\",\"length_ticks\":7680}}`",
         "properties": {
           "args": {

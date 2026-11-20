@@ -1380,16 +1380,7 @@ fn read_track(el: &ValueOrContainer, pos: usize, warnings: &mut Vec<String>) -> 
 }
 
 fn parse_role(s: &str) -> Option<TrackRole> {
-    match s {
-        "drums" => Some(TrackRole::Drums),
-        "bass" => Some(TrackRole::Bass),
-        "chords" => Some(TrackRole::Chords),
-        "lead" => Some(TrackRole::Lead),
-        "fx" => Some(TrackRole::Fx),
-        "vocal" => Some(TrackRole::Vocal),
-        "other" => Some(TrackRole::Other),
-        _ => None,
-    }
+    TrackRole::parse(s)
 }
 
 /// `instrument` on a track map → `Instrument`; `None` + warning on any

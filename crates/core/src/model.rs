@@ -250,6 +250,39 @@ pub enum TrackRole {
     Other,
 }
 
+impl TrackRole {
+    /// Every variant — the `values` list `set_track_role` accepts.
+    pub const ALL: &'static [TrackRole] = &[
+        TrackRole::Drums,
+        TrackRole::Bass,
+        TrackRole::Chords,
+        TrackRole::Lead,
+        TrackRole::Fx,
+        TrackRole::Vocal,
+        TrackRole::Other,
+    ];
+
+    /// The wire/doc string (`"drums"`, `"bass"`, …).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TrackRole::Drums => "drums",
+            TrackRole::Bass => "bass",
+            TrackRole::Chords => "chords",
+            TrackRole::Lead => "lead",
+            TrackRole::Fx => "fx",
+            TrackRole::Vocal => "vocal",
+            TrackRole::Other => "other",
+        }
+    }
+
+    /// Parses a wire string (`"drums"`, `"bass"`, …); `None` for
+    /// anything else — commands turn that into an `invalid_args`
+    /// listing [`TrackRole::ALL`].
+    pub fn parse(s: &str) -> Option<TrackRole> {
+        TrackRole::ALL.iter().copied().find(|r| r.as_str() == s)
+    }
+}
+
 /// What produces or plays sound on a track. Serde-tagged by `"type"`;
 /// `audio` tracks arrive in a later milestone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
