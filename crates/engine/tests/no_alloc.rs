@@ -18,7 +18,7 @@ use rdaw_core::{
     Command, Core, Instrument, NewNote, Origin, PadMode, Project, SamplerMode, TrackKind,
     STEP_TICKS,
 };
-use rdaw_engine::{channel, compile, Engine};
+use rdaw_engine::{channel, compile, kit_sample, Engine, Preview};
 
 #[global_allocator]
 static A: AllocDisabler = AllocDisabler;
@@ -210,13 +210,31 @@ fn process_never_allocates() {
     engine.set_project(Arc::new(ep));
     engine.play();
     let mut buf = vec![0.0f32; SR as usize * 2];
+    // C-62: five kit previews — enough to force a preview-slot steal —
+    // built outside the guard (decode allocates).
+    let mut previews = ["snare", "kick", "clap", "rim", "tom"]
+        .iter()
+        .map(|n| kit_sample(n, 0.0).expect("kit sample"))
+        .collect::<Vec<Preview>>()
+        .into_iter();
 
     reset_violation_count();
     assert_no_alloc(|| {
         for _ in 0..8 {
             engine.process(&mut buf);
         }
-        // A seek between blocks exercises cursor re-seeding too.
+        // Installing a preview voice is audio-path work too: choke
+        // fade, slot take/steal — no allocation. The returned old
+        // buffer is OnceLock-pinned, so its drop here is a refcount
+        // bump, never a free.
+        for p in previews.by_ref() {
+            drop(engine.preview(p));
+        }
+        for _ in 0..8 {
+            engine.process(&mut buf);
+        }
+        // A seek between blocks exercises cursor re-seeding too (and
+        // must not silence the previews still ringing).
         engine.set_playhead(0);
         for _ in 0..8 {
             engine.process(&mut buf);
@@ -245,6 +263,26 @@ fn renderer_never_allocates() {
     // Spare projects: swapping inside the guarded region retires the
     // old `Arc` through the return ring.
     let spares: Vec<Arc<_>> = (0..2).map(|_| Arc::new(compile(&project, SR))).collect();
+    // C-62: unpinned preview buffers — six back-to-back previews fill
+    // the preview pool and force steals, so `render` exercises the
+    // retire-ring handoff for real (the frees happen in the next send,
+    // outside the guard).
+    let mut previews = (0..6)
+        .map(|_| Preview {
+            buffer: Arc::from(vec![0.1f32; 512].as_slice()),
+            gain: 1.0,
+            pan_l: 1.0,
+            pan_r: 1.0,
+            rate: 1.0,
+            start: 0,
+            end: 512,
+            attack: 0,
+            decay: 0,
+            sustain: 1.0,
+            release: 0,
+        })
+        .collect::<Vec<Preview>>()
+        .into_iter();
     let mut out = vec![0.0f32; 512 * 6];
     let channel_counts = [1usize, 2, 6];
 
@@ -254,6 +292,11 @@ fn renderer_never_allocates() {
             1 => handle.play().expect("play"),
             10 => handle.set_playhead(0).expect("set_playhead"),
             20 => handle.set_project(Arc::clone(&spares[0])).expect("swap 1"),
+            30 => {
+                for p in previews.by_ref() {
+                    handle.preview(p).expect("preview");
+                }
+            }
             40 => handle.set_project(Arc::clone(&spares[1])).expect("swap 2"),
             50 => handle.stop().expect("stop"),
             _ => {}

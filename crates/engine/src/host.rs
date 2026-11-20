@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::{Engine, EngineProject};
+use crate::{Engine, EngineProject, Preview};
 
 /// Control ring capacity in messages. A host sends at most a handful
 /// per block (project swap + transport), so 64 is generous; a full ring
@@ -49,6 +49,25 @@ enum Control {
     Stop,
     /// Move the playhead to `tick` (PPQ 960).
     SetPlayhead(u64),
+    /// Play `Preview` once through the preview voice — over the
+    /// transport or while stopped.
+    Preview(Preview),
+}
+
+/// Deallocation work the audio thread sends home: a project swapped
+/// out by `set_project`, or a sample buffer a replaced preview voice
+/// still referenced (previewed folder files are not `OnceLock`-pinned
+/// like kit buffers, so the last `Arc` must not drop mid-callback).
+/// Either may hold the last ref; `EngineHandle::collect_garbage` frees
+/// them on the control thread.
+// The payload is never read — it exists only to be dropped on the
+// control thread instead of the audio thread.
+#[allow(dead_code)]
+enum Garbage {
+    /// The retired [`EngineProject`].
+    Project(Arc<EngineProject>),
+    /// A preview buffer a voice slot let go of.
+    Buffer(Arc<[f32]>),
 }
 
 /// Readouts the renderer publishes once per `render` call; the handle
@@ -62,7 +81,7 @@ struct Shared {
 /// mutex so every send also gets a turn at draining the return ring.
 struct ControlSide {
     tx: rtrb::Producer<Control>,
-    retired: rtrb::Consumer<Arc<EngineProject>>,
+    retired: rtrb::Consumer<Garbage>,
 }
 
 /// Why a control send failed.
@@ -146,6 +165,15 @@ impl EngineHandle {
         self.send(Control::SetPlayhead(tick))
     }
 
+    /// Queue a one-shot preview (`preview_sample`/`audition_note`):
+    /// plays immediately through the preview voice, over the transport
+    /// or while stopped, and cuts the preview still sounding. `p` must
+    /// already hold the decoded buffer — build it on this thread with
+    /// `rdaw_engine::{kit_sample, wav_file, audition}`.
+    pub fn preview(&self, p: Preview) -> Result<(), ControlSendError> {
+        self.send(Control::Preview(p))
+    }
+
     /// Latest published playhead position in ticks (PPQ 960). Updated
     /// once per rendered block — reads right after a send can lag one
     /// block behind.
@@ -158,11 +186,12 @@ impl EngineHandle {
         self.shared.playing.load(Ordering::Relaxed)
     }
 
-    /// Free projects retired by `set_project` swaps (their
-    /// deallocation happens here, on the calling thread — never on the
-    /// audio thread). Called automatically inside every control send;
-    /// also call it periodically when the session idles. Returns how
-    /// many projects were dropped.
+    /// Free what the audio thread retired: projects swapped out by
+    /// `set_project` and buffers a replaced preview voice let go of
+    /// (deallocation happens here, on the calling thread — never on
+    /// the audio thread). Called automatically inside every control
+    /// send; also call it periodically when the session idles.
+    /// Returns how many items were dropped.
     pub fn collect_garbage(&self) -> usize {
         let mut side = self.lock();
         let mut n = 0;
@@ -197,7 +226,7 @@ impl EngineHandle {
 pub struct AudioRenderer {
     engine: Engine,
     rx: rtrb::Consumer<Control>,
-    retire: rtrb::Producer<Arc<EngineProject>>,
+    retire: rtrb::Producer<Garbage>,
     shared: Arc<Shared>,
     /// Preallocated interleaved stereo scratch, `SCRATCH_FRAMES` frames.
     scratch: Vec<f32>,
@@ -238,6 +267,7 @@ impl AudioRenderer {
                 Ok(Control::Stop) => self.engine.stop(),
                 Ok(Control::SetPlayhead(tick)) => self.engine.set_playhead(tick),
                 Ok(Control::SetProject(project)) => self.swap_project(project),
+                Ok(Control::Preview(p)) => self.start_preview(p),
                 Err(_) => break,
             }
         }
@@ -251,10 +281,25 @@ impl AudioRenderer {
         let Some(old) = self.engine.set_project(project) else {
             return;
         };
-        match self.retire.push(old) {
+        match self.retire.push(Garbage::Project(old)) {
             Ok(()) => {}
             // Bounded leak beats a deallocation on the audio thread.
             Err(rtrb::PushError::Full(old)) => mem::forget(old),
+        }
+    }
+
+    /// Apply a queued preview. The buffer a replaced preview slot
+    /// still referenced goes home through the retire ring — a previewed
+    /// folder file is not `OnceLock`-pinned, so dropping it here could
+    /// free memory mid-callback.
+    fn start_preview(&mut self, p: Preview) {
+        let Some(retired) = self.engine.preview(p) else {
+            return;
+        };
+        match self.retire.push(Garbage::Buffer(retired)) {
+            Ok(()) => {}
+            // Bounded leak beats a deallocation on the audio thread.
+            Err(rtrb::PushError::Full(retired)) => mem::forget(retired),
         }
     }
 

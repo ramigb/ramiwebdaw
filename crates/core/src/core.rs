@@ -116,6 +116,20 @@ pub struct AudioDeviceInfo {
     pub is_default: bool,
 }
 
+/// What a validated `preview_sample` target resolves to — the audio
+/// the host decodes and queues on the engine's preview voice. Core
+/// proves it is safe to touch: kit names are checked against the
+/// starter kit and file paths must canonicalize to a `.wav` file
+/// under a library folder, so a host never reads an arbitrary path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewSource {
+    /// A bundled starter-kit sample: the name after `kit:`.
+    Kit(String),
+    /// A `.wav` file whose canonical path lives under a library
+    /// folder.
+    Wav(PathBuf),
+}
+
 /// The command/query processor: one [`ProjectDoc`], one [`UndoManager`]
 /// bound to the local peer, the on-disk project directory, the open
 /// transaction label (if any), and runtime state that lives outside the
@@ -495,6 +509,16 @@ impl Core {
             Command::SetAudioDevice { id } => self.set_audio_device(id.as_deref()),
             Command::AddLibraryFolder { path } => self.add_library_folder(&path),
             Command::RemoveLibraryFolder { path } => self.remove_library_folder(&path),
+            Command::PreviewSample {
+                sample,
+                path,
+                gain_db,
+            } => self.preview_sample(sample.as_deref(), path.as_deref(), gain_db),
+            Command::AuditionNote {
+                track,
+                key,
+                velocity,
+            } => self.audition_note(&track, key, velocity),
         }
     }
 
@@ -1816,6 +1840,148 @@ impl Core {
         })
     }
 
+    /// `preview_sample`: validate only — what to play resolves through
+    /// [`Core::preview_source`] and the host decodes and queues it on
+    /// the engine's preview voice. No doc write, never undoable; a
+    /// document-only host (no engine) still returns OK.
+    fn preview_sample(
+        &mut self,
+        sample: Option<&str>,
+        path: Option<&str>,
+        gain_db: Option<f64>,
+    ) -> Result<DispatchOk, CoreError> {
+        check_pad_range("gain_db", gain_db, PAD_GAIN_MIN_DB, PAD_GAIN_MAX_DB)?;
+        let (_, name) = self.resolve_preview(sample, path)?;
+        Ok(DispatchOk {
+            value: json!({ "previewing": name }),
+            changed: false,
+        })
+    }
+
+    /// `audition_note`: validate only — the resolved pad is handed to
+    /// the host via [`Core::audition_pad`] and the engine's preview
+    /// voice plays it. No doc write, never undoable.
+    fn audition_note(
+        &mut self,
+        track: &str,
+        key: u8,
+        velocity: Option<f64>,
+    ) -> Result<DispatchOk, CoreError> {
+        if key > 127 {
+            return Err(invalid_args(format!(
+                "key must be a MIDI note 0–127 (got {key}). Example: {{\"key\":38}}"
+            )));
+        }
+        check_pad_range("velocity", velocity, 0.0, 1.0)?;
+        self.audition_pad(track, key)?;
+        Ok(DispatchOk {
+            value: json!({ "auditioning": key }),
+            changed: false,
+        })
+    }
+
+    /// What a `preview_sample` call's `sample`/`path` resolves to —
+    /// the same validation `dispatch` applies. Hosts call this after a
+    /// successful `preview_sample` dispatch to learn what to decode
+    /// and queue on the engine's preview voice (decoding happens on
+    /// their thread, never in core).
+    pub fn preview_source(
+        &self,
+        sample: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<PreviewSource, CoreError> {
+        self.resolve_preview(sample, path).map(|(s, _)| s)
+    }
+
+    /// The pad `audition_note {track, key}` resolves to: the kit pad
+    /// mapped to `key`, cloned for the host to build the engine's
+    /// preview voice with exactly the params playback would use.
+    /// Errors match `dispatch`'s: an unknown track lists the kit
+    /// track ids, an unmapped key lists the kit's keys.
+    pub fn audition_pad(&self, track: &str, key: u8) -> Result<Pad, CoreError> {
+        let project = self.doc.materialize().project;
+        let pads = kit_track_pads(&project, track)?;
+        pads.iter()
+            .find(|p| p.key == key)
+            .cloned()
+            .ok_or_else(|| unmapped_key_err(track, pads, key))
+    }
+
+    /// Resolve `preview_sample`'s target to a [`PreviewSource`] plus
+    /// the display name `{"previewing":...}` reports. Exactly one of
+    /// `sample`/`path` is required; `sample` must be a starter-kit
+    /// ref, `path` a `.wav` under a library folder.
+    fn resolve_preview(
+        &self,
+        sample: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<(PreviewSource, String), CoreError> {
+        match (sample, path) {
+            (Some(_), Some(_)) => Err(invalid_args(
+                "preview_sample takes exactly one of `sample` or `path`, not both. Use `sample` for a \"kit:<name>\" ref or `path` for a file from a search_samples folder hit",
+            )),
+            (None, None) => Err(invalid_args(
+                "preview_sample needs one of `sample` (a \"kit:<name>\" ref like \"kit:snare\") or `path` (an absolute .wav path from a search_samples folder hit)",
+            )),
+            (Some(sample), None) => {
+                check_pad_sample(sample)?;
+                let name = sample.strip_prefix("kit:").unwrap_or(sample);
+                Ok((PreviewSource::Kit(name.to_string()), name.to_string()))
+            }
+            (None, Some(path)) => {
+                let (canon, name) = self.resolve_preview_path(path)?;
+                Ok((PreviewSource::Wav(canon), name))
+            }
+        }
+    }
+
+    /// Resolve `path` to a canonical `.wav` file under a library
+    /// folder plus its file stem — the only files a preview may read.
+    /// Every failure lists the library folders so the caller can fix
+    /// the call without guessing.
+    fn resolve_preview_path(&self, path: &str) -> Result<(PathBuf, String), CoreError> {
+        let folders = if self.library_folders.is_empty() {
+            "(none — add one with add_library_folder)".to_string()
+        } else {
+            self.library_folders.join(", ")
+        };
+        let canon = fs::canonicalize(path).map_err(|_| {
+            invalid_args(format!(
+                "cannot preview \"{path}\": not an existing path. Preview paths must canonicalize to a file under a library folder: {folders}"
+            ))
+        })?;
+        if !self
+            .library_folders
+            .iter()
+            .any(|f| canon.starts_with(Path::new(f)))
+        {
+            return Err(invalid_args(format!(
+                "cannot preview \"{path}\": \"{}\" is not under a library folder — arbitrary paths are never read. Preview files under: {folders} (use search_samples folder hits for `path`)",
+                canon.display()
+            )));
+        }
+        if !canon.is_file() {
+            return Err(invalid_args(format!(
+                "cannot preview \"{path}\": \"{}\" is not a file. Pass a file path from a search_samples folder hit under: {folders}",
+                canon.display()
+            )));
+        }
+        let is_wav = canon
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        if !is_wav {
+            return Err(invalid_args(format!(
+                "preview supports .wav until the M7 decoder; use a kit sample or a .wav (got \"{path}\")"
+            )));
+        }
+        let name = canon
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok((canon, name))
+    }
+
     /// `search_samples` in `"name"` mode: scores the starter kit plus
     /// every audio file under the library folders against the query
     /// tokens and returns the best `limit` hits.
@@ -2336,6 +2502,23 @@ fn unknown_pad_err(track: &str, pads: &[Pad], pad: &str) -> CoreError {
         )
     } else {
         format!("unknown pad \"{pad}\" on track \"{track}\". Pads on this kit: {known}")
+    })
+}
+
+/// `invalid_args` for `audition_note` when `key` maps to no pad on the
+/// kit: lists the kit's keys (or how to add the first pad).
+fn unmapped_key_err(track: &str, pads: &[Pad], key: u8) -> CoreError {
+    let keys = pads
+        .iter()
+        .map(|p| p.key.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if keys.is_empty() {
+        format!(
+            "key {key} has no pad on track \"{track}\": the kit has no pads. Add one with add_pad: {{\"track\":\"{track}\",\"key\":{key},\"sample\":\"kit:kick\"}}"
+        )
+    } else {
+        format!("key {key} has no pad on track \"{track}\". Keys on this kit: {keys}")
     })
 }
 

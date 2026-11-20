@@ -125,7 +125,7 @@ impl EngineProject {
 }
 
 /// dB → linear amplitude.
-fn db_to_lin(db: f64) -> f32 {
+pub(crate) fn db_to_lin(db: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
 }
 
@@ -151,18 +151,18 @@ fn ms_to_frames(ms: f64, max_ms: f64, sample_rate: u32) -> u32 {
 /// Everything one kit pad contributes to an [`Event`], resolved once at
 /// compile time. `group_scope` is the loop's track index — unique per
 /// track, so choke groups can never cross kits.
-struct PadParams {
+pub(crate) struct PadParams {
     sample: u32,
-    gain: f32,
-    pan_l: f32,
-    pan_r: f32,
-    rate: f32,
-    start: u32,
-    end: u32,
-    attack: u32,
-    decay: u32,
-    sustain: f32,
-    release: u32,
+    pub(crate) gain: f32,
+    pub(crate) pan_l: f32,
+    pub(crate) pan_r: f32,
+    pub(crate) rate: f32,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    pub(crate) attack: u32,
+    pub(crate) decay: u32,
+    pub(crate) sustain: f32,
+    pub(crate) release: u32,
     choke: u8,
     gated: bool,
 }
@@ -170,7 +170,12 @@ struct PadParams {
 /// Resolve a pad's playback fields into [`PadParams`]. Every
 /// untrusted/hand-built value is clamped; `buf_len` is the decoded
 /// buffer's frame count (≥ 1 — decoding rejects empty).
-fn pad_params(pad: &rdaw_core::Pad, sample: u32, buf_len: usize, sample_rate: u32) -> PadParams {
+pub(crate) fn pad_params(
+    pad: &rdaw_core::Pad,
+    sample: u32,
+    buf_len: usize,
+    sample_rate: u32,
+) -> PadParams {
     let len = buf_len as u64;
     // Trim indices: floor, then clamp so `start < end <= len` always holds.
     let start = (clamp_finite(pad.start, 0.0, 1.0, 0.0) * len as f64) as u64;

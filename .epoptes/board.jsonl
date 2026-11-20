@@ -218,3 +218,7 @@
 {"ts":"2026-11-20T03:01:19.620Z","op":"set","id":"C-54","by":"orchestrator","cycle":8,"column":"review"}
 {"ts":"2026-11-20T03:04:00.917Z","op":"set","id":"C-54","by":"orchestrator","cycle":8,"column":"done"}
 {"ts":"2026-11-20T03:04:00.918Z","op":"comment","id":"C-54","text":"add/remove/list_library_folders (runtime, not in doc) + search_samples name mode with kind filter; kit kicks rank first; 7 tests","by":"orchestrator","cycle":8}
+{"ts":"2026-11-20T03:06:14.807Z","op":"set","id":"C-62","by":"orchestrator","cycle":9,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T03:06:15.094Z","op":"set","id":"C-56","by":"orchestrator","cycle":9,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T03:22:23.210Z","op":"set","id":"C-56","by":"orchestrator","cycle":9,"column":"done"}
+{"ts":"2026-11-20T03:22:23.211Z","op":"comment","id":"C-56","text":"Browser.tsx docked left: kit via search_samples, folders + add_library_folder, debounced name search; kit samples drag onto StepSequencer rows → update_pad; folder hits preview-only; 5 vitest","by":"orchestrator","cycle":9}

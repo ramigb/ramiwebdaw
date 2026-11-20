@@ -16,6 +16,7 @@ cpal = { version = "0.18.2", optional = true }
 # warn_debug: count violations instead of aborting, so tests can assert
 # on violation_count() (the crate's documented check) rather than dying.
 assert_no_alloc = { workspace = true, features = ["warn_debug"] }
+tempfile = "3"
 
 [features]
 # Live device output (WASAPI/CoreAudio/ALSA via cpal). Off by default:

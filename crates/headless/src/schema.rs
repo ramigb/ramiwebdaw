@@ -188,6 +188,8 @@ mod tests {
                 "set_audio_device",
                 "add_library_folder",
                 "remove_library_folder",
+                "preview_sample",
+                "audition_note",
                 "get_context",
                 "get_track",
                 "get_pattern",

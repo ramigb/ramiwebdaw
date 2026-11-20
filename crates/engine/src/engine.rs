@@ -12,11 +12,23 @@ use std::sync::Arc;
 use rdaw_core::{BAR_TICKS, PPQ};
 
 use crate::compile::{EngineProject, Event};
+use crate::preview::Preview;
 
 /// Fixed voice pool size. Retriggering a pad always spawns a new voice
 /// (one-shots overlap unless they share a choke group); when the pool is
 /// full the oldest voice is stolen.
 const MAX_VOICES: usize = 64;
+
+/// Preview voice pool size — a dedicated pool so previews never fight
+/// transport voices for a slot. Every preview shares one choke
+/// scope/group, so a new preview fades the sounding ones out over
+/// `choke_frames` ("cuts the previous one" without a click); a few
+/// slots let rapid re-triggers overlap their fades.
+const PREVIEW_VOICES: usize = 4;
+
+/// Choke scope every preview voice shares — distinct from any track
+/// scope (track scopes are `track_index as u32`).
+const PREVIEW_SCOPE: u32 = u32::MAX;
 
 /// Fade length used wherever a hard cut would click: a pad release of
 /// 0 ms and a trimmed sample end both fall back to this.
@@ -245,6 +257,10 @@ pub struct Engine {
     /// `set_playhead`/`set_project`.
     cursor: usize,
     voices: [Voice; MAX_VOICES],
+    /// Preview voices (sample browser, key audition): a dedicated pool
+    /// rendered even while stopped, never touched by transport
+    /// commands — `stop`/`set_playhead` don't cut a sounding preview.
+    preview_voices: [Voice; PREVIEW_VOICES],
     /// Next trigger stamp.
     seq: u64,
     /// Choke fade length in frames (5 ms at the output rate, ≥ 1) —
@@ -264,6 +280,7 @@ impl Engine {
             playhead_tick: 0,
             cursor: 0,
             voices: std::array::from_fn(|_| Voice::default()),
+            preview_voices: std::array::from_fn(|_| Voice::default()),
             seq: 0,
             choke_frames: ((u64::from(sample_rate) * 5) / 1000).max(1) as u32,
         }
@@ -360,48 +377,52 @@ impl Engine {
     /// allocates, locks, or logs.
     pub fn process(&mut self, out: &mut [f32]) {
         out.fill(0.0);
-        if !self.playing {
-            return;
-        }
-        let Some(project) = self.project.as_ref().map(Arc::clone) else {
-            return;
-        };
         let frames = out.len() / 2;
         if frames == 0 {
             return;
         }
-
-        // Schedule everything that starts within this block. `pos` is
-        // the timeline frame of the next unwritten output frame;
-        // `written` counts output frames already scheduled.
-        let mut pos = self.playhead_frame;
-        let mut written = 0u64;
-        while written < frames as u64 {
-            let remaining = frames as u64 - written;
-            // A playhead below the wrap point caps the segment at
-            // `loop.end`; `pos >= end` never caps (the play-on-past
-            // convention above).
-            let seg_end = match project.loop_region {
-                Some(l) if pos < l.end => (pos + remaining).min(l.end),
-                _ => pos + remaining,
-            };
-            self.schedule_events(&project, pos, seg_end, written);
-            if project.metronome_enabled {
-                self.schedule_clicks(&project, pos, seg_end, written);
-            }
-            written += seg_end - pos;
-            if let Some(l) = project.loop_region {
-                if seg_end == l.end {
-                    pos = l.start;
-                    self.seek_cursor(l.start);
-                    continue;
+        if self.playing {
+            if let Some(project) = self.project.as_ref().map(Arc::clone) {
+                // Schedule everything that starts within this block.
+                // `pos` is the timeline frame of the next unwritten
+                // output frame; `written` counts output frames already
+                // scheduled.
+                let mut pos = self.playhead_frame;
+                let mut written = 0u64;
+                while written < frames as u64 {
+                    let remaining = frames as u64 - written;
+                    // A playhead below the wrap point caps the segment
+                    // at `loop.end`; `pos >= end` never caps (the
+                    // play-on-past convention above).
+                    let seg_end = match project.loop_region {
+                        Some(l) if pos < l.end => (pos + remaining).min(l.end),
+                        _ => pos + remaining,
+                    };
+                    self.schedule_events(&project, pos, seg_end, written);
+                    if project.metronome_enabled {
+                        self.schedule_clicks(&project, pos, seg_end, written);
+                    }
+                    written += seg_end - pos;
+                    if let Some(l) = project.loop_region {
+                        if seg_end == l.end {
+                            pos = l.start;
+                            self.seek_cursor(l.start);
+                            continue;
+                        }
+                    }
+                    pos = seg_end;
                 }
+                self.playhead_frame = pos;
+                self.playhead_tick = project.frame_to_tick(pos);
             }
-            pos = seg_end;
         }
 
+        // Mix transport and preview voices. The loop always runs —
+        // preview voices sound while stopped — but a stopped transport
+        // holds only inactive voices, so it costs one `active` check
+        // per voice per frame.
         for stereo in out[..frames * 2].chunks_exact_mut(2) {
-            for voice in &mut self.voices {
+            for voice in self.voices.iter_mut().chain(self.preview_voices.iter_mut()) {
                 if !voice.active {
                     continue;
                 }
@@ -457,9 +478,6 @@ impl Engine {
                 voice.pos += voice.rate;
             }
         }
-
-        self.playhead_frame = pos;
-        self.playhead_tick = project.frame_to_tick(pos);
     }
 
     /// Trigger every event in `[seg_start, seg_end)` of the timeline.
@@ -543,29 +561,53 @@ impl Engine {
     /// free slot (or steals the oldest). `buffer` is cloned from the
     /// project's table — a refcount bump, not an allocation.
     fn trigger(&mut self, buffer: Arc<[f32]>, spec: VoiceSpec) {
+        // Transport buffers are all `OnceLock`-pinned today (kit +
+        // metronome click): a stolen slot's dropped `Arc` is a refcount
+        // decrement, never a free — it can drop right here. When user
+        // samples land (M7) the returned buffer must go to the retire
+        // ring like `preview` does.
+        drop(Self::trigger_in(
+            &mut self.voices,
+            buffer,
+            spec,
+            self.choke_frames,
+            &mut self.seq,
+        ));
+    }
+
+    /// Start a voice inside `pool` following `trigger`'s rules (choke
+    /// same-scope voices first, then a free slot or the oldest steal).
+    /// Returns the buffer the overwritten slot still referenced, so
+    /// the caller decides where it is dropped — an inactive slot may
+    /// still hold its finished voice's `Arc`. The audio path must
+    /// never free an unpinned buffer: `preview` hands it to the
+    /// retire ring.
+    fn trigger_in(
+        pool: &mut [Voice],
+        buffer: Arc<[f32]>,
+        spec: VoiceSpec,
+        choke_frames: u32,
+        seq: &mut u64,
+    ) -> Option<Arc<[f32]>> {
         if spec.choke > 0 {
-            for voice in &mut self.voices {
+            for voice in pool.iter_mut() {
                 if voice.active
                     && voice.choke == spec.choke
                     && voice.group_scope == spec.group_scope
                 {
-                    voice.begin_release(self.choke_frames);
+                    voice.begin_release(choke_frames);
                 }
             }
         }
-        let index = self.voices.iter().position(|v| !v.active).or_else(|| {
-            self.voices
-                .iter()
+        let index = pool.iter().position(|v| !v.active).or_else(|| {
+            pool.iter()
                 .enumerate()
                 .min_by_key(|(_, v)| v.seq)
                 .map(|(i, _)| i)
-        });
-        let Some(index) = index else {
-            return;
-        };
+        })?;
         let buf_len = buffer.len() as u32;
         if buf_len == 0 {
-            return;
+            return None;
         }
         // Compile clamps `start`/`end` into the buffer already; clamp
         // again here — a hand-built EngineProject could carry anything.
@@ -596,7 +638,10 @@ impl Engine {
         } else {
             1.0
         };
-        self.voices[index] = Voice {
+        // `take` the old slot's buffer BEFORE overwriting so its `Arc`
+        // goes home to the caller instead of dropping on this thread.
+        let retired = pool[index].buffer.take();
+        pool[index] = Voice {
             active: true,
             delay: spec.delay,
             buffer: Some(buffer),
@@ -618,9 +663,56 @@ impl Engine {
             choke: spec.choke,
             group_scope: spec.group_scope,
             off: spec.off,
-            seq: self.seq,
+            seq: *seq,
         };
-        self.seq += 1;
+        *seq += 1;
+        retired
+    }
+
+    /// Play `p` once through the preview pool — immediately, mixed
+    /// over whatever is playing (and while stopped:
+    /// [`process`](Self::process) renders preview voices either way).
+    /// Every sounding preview enters the fast choke fade — a new
+    /// preview "cuts" the previous one without a click. Preview voices
+    /// ignore `stop`/`set_playhead` and never steal transport slots.
+    ///
+    /// Returns the buffer a stolen slot still referenced. Previewed
+    /// folder `.wav` buffers are NOT `OnceLock`-pinned like kit
+    /// buffers, so the last `Arc` must not drop on the audio thread —
+    /// the live path hands it to the retire ring (offline callers can
+    /// just drop it).
+    pub fn preview(&mut self, p: Preview) -> Option<Arc<[f32]>> {
+        // A hand-built Preview may carry non-finite scalars — sanitize
+        // everything that isn't already clamped inside `trigger_in`.
+        let fin = |v: f32, fallback: f32| {
+            if v.is_finite() {
+                v
+            } else {
+                fallback
+            }
+        };
+        let spec = VoiceSpec {
+            delay: 0,
+            gain_l: fin(p.gain, 0.0) * fin(p.pan_l, 1.0),
+            gain_r: fin(p.gain, 0.0) * fin(p.pan_r, 1.0),
+            rate: p.rate,
+            start: p.start,
+            end: p.end,
+            attack: p.attack,
+            decay: p.decay,
+            sustain: fin(p.sustain, 1.0),
+            release: p.release,
+            choke: 1,
+            group_scope: PREVIEW_SCOPE,
+            off: None,
+        };
+        Self::trigger_in(
+            &mut self.preview_voices,
+            p.buffer,
+            spec,
+            self.choke_frames,
+            &mut self.seq,
+        )
     }
 
     /// Re-seed the event cursor to the first event at or after `frame`.

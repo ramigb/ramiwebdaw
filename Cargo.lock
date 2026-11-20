@@ -1688,6 +1688,7 @@ dependencies = [
  "hound",
  "rdaw-core",
  "rtrb",
+ "tempfile",
 ]
 
 [[package]]

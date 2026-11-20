@@ -12,6 +12,7 @@ mod compile;
 mod engine;
 mod host;
 mod kit;
+mod preview;
 
 #[cfg(feature = "audio-out")]
 pub mod cpal_out;
@@ -19,6 +20,7 @@ pub mod cpal_out;
 pub use compile::{compile, EngineProject, Event, LoopFrames};
 pub use engine::{render_offline, Engine};
 pub use host::{channel, AudioRenderer, ControlSendError, EngineHandle, NullOutput};
+pub use preview::{audition, kit_sample, wav_file, Preview};
 
 /// Returns this crate's package name.
 pub fn crate_name() -> &'static str {

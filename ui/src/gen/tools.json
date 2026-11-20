@@ -1449,6 +1449,77 @@
       "name": "remove_library_folder"
     },
     {
+      "description": "Hear a sample once through the engine's preview voice — mixed\nover whatever is playing, also while stopped. Runtime only: no\ndocument write, NOT undoable, never synced.\n\nPass exactly one of `sample` or `path`:\n- `sample`: a `\"kit:<name>\"` starter-kit ref — the same refs\n  `add_pad` accepts (an unknown ref errors and lists them).\n- `path`: an absolute file path as returned by a\n  `search_samples` folder hit (`results[].path`). It must\n  canonicalize to a file under a folder in\n  `list_library_folders`; any other path errors and lists the\n  folders — arbitrary paths are never read. Only `.wav` files\n  preview for now: other extensions error \"preview supports\n  .wav until the M7 decoder; use a kit sample or a .wav\".\n\n`gain_db`: preview loudness, −60–12 dB, default 0. A new\npreview cuts the one still sounding. With no audio engine\nattached (document-only host, no output) the call still\nvalidates and returns `{\"previewing\":\"<name>\"}` — there is\nsimply nothing to play through. Returns\n`{\"previewing\":\"<name>\"}` — the kit sample name or the file\nstem.\n\nExample: `{\"cmd\":\"preview_sample\",\"args\":{\"sample\":\"kit:snare\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "gain_db": {
+            "default": null,
+            "description": "Preview gain in dB, −60–12; default 0.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "path": {
+            "default": null,
+            "description": "Absolute `.wav` path under a library folder, from a\n`search_samples` folder hit. Mutually exclusive with\n`sample`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample": {
+            "default": null,
+            "description": "Starter-kit ref `\"kit:<name>\"`. Mutually exclusive with\n`path`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "preview_sample"
+    },
+    {
+      "description": "Audition a key on a track through the engine's preview voice:\nplays, once, exactly what a note with that `key` would sound\nlike on that track right now — the same pad resolution playback\nuses (kit pad for the key, pad gain/pan/pitch/start-end/ADSR).\nPowers \"PC keyboard as piano\". Works while stopped and while\nplaying (it mixes over the transport). Runtime only: no\ndocument write, NOT undoable, never synced.\n\n`track`: id of an existing kit-sampler track (an unknown id\nerrors and lists the track ids). `key`: MIDI note 0–127; a key\nwith no pad on the kit errors and lists the kit's keys.\n`velocity`: 0–1, default 0.8. A new audition cuts the preview\nstill sounding. With no audio engine attached the call still\nvalidates and returns `{\"auditioning\":<key>}` — nothing plays.\n\nExample: `{\"cmd\":\"audition_note\",\"args\":{\"track\":\"t3f9k1\",\"key\":38}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "MIDI note number, 0–127.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "track": {
+            "description": "Id of the kit-sampler track to audition.",
+            "type": "string"
+          },
+          "velocity": {
+            "default": null,
+            "description": "Velocity 0–1; default 0.8.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "track",
+          "key"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "audition_note"
+    },
+    {
       "description": "Compact snapshot of the current state, auto-included in every agent\nturn (~small; safe to call often).\n\nReturns `{project:{name,tempo_bpm,schema_version,tracks,patterns,\nslots,loop_region,metronome}, can_undo, can_redo, project_path,\nopen_tx_label, warnings}`.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,

@@ -621,6 +621,71 @@ pub enum Command {
         /// Folder to remove, as listed by `list_library_folders`.
         path: String,
     },
+
+    /// Hear a sample once through the engine's preview voice — mixed
+    /// over whatever is playing, also while stopped. Runtime only: no
+    /// document write, NOT undoable, never synced.
+    ///
+    /// Pass exactly one of `sample` or `path`:
+    /// - `sample`: a `"kit:<name>"` starter-kit ref — the same refs
+    ///   `add_pad` accepts (an unknown ref errors and lists them).
+    /// - `path`: an absolute file path as returned by a
+    ///   `search_samples` folder hit (`results[].path`). It must
+    ///   canonicalize to a file under a folder in
+    ///   `list_library_folders`; any other path errors and lists the
+    ///   folders — arbitrary paths are never read. Only `.wav` files
+    ///   preview for now: other extensions error "preview supports
+    ///   .wav until the M7 decoder; use a kit sample or a .wav".
+    ///
+    /// `gain_db`: preview loudness, −60–12 dB, default 0. A new
+    /// preview cuts the one still sounding. With no audio engine
+    /// attached (document-only host, no output) the call still
+    /// validates and returns `{"previewing":"<name>"}` — there is
+    /// simply nothing to play through. Returns
+    /// `{"previewing":"<name>"}` — the kit sample name or the file
+    /// stem.
+    ///
+    /// Example: `{"cmd":"preview_sample","args":{"sample":"kit:snare"}}`
+    PreviewSample {
+        /// Starter-kit ref `"kit:<name>"`. Mutually exclusive with
+        /// `path`.
+        #[serde(default)]
+        sample: Option<String>,
+        /// Absolute `.wav` path under a library folder, from a
+        /// `search_samples` folder hit. Mutually exclusive with
+        /// `sample`.
+        #[serde(default)]
+        path: Option<String>,
+        /// Preview gain in dB, −60–12; default 0.
+        #[serde(default)]
+        gain_db: Option<f64>,
+    },
+
+    /// Audition a key on a track through the engine's preview voice:
+    /// plays, once, exactly what a note with that `key` would sound
+    /// like on that track right now — the same pad resolution playback
+    /// uses (kit pad for the key, pad gain/pan/pitch/start-end/ADSR).
+    /// Powers "PC keyboard as piano". Works while stopped and while
+    /// playing (it mixes over the transport). Runtime only: no
+    /// document write, NOT undoable, never synced.
+    ///
+    /// `track`: id of an existing kit-sampler track (an unknown id
+    /// errors and lists the track ids). `key`: MIDI note 0–127; a key
+    /// with no pad on the kit errors and lists the kit's keys.
+    /// `velocity`: 0–1, default 0.8. A new audition cuts the preview
+    /// still sounding. With no audio engine attached the call still
+    /// validates and returns `{"auditioning":<key>}` — nothing plays.
+    ///
+    /// Example: `{"cmd":"audition_note","args":{"track":"t3f9k1","key":38}}`
+    AuditionNote {
+        /// Id of the kit-sampler track to audition.
+        track: String,
+        /// MIDI note number, 0–127.
+        key: u8,
+        /// Velocity 0–1; default 0.8.
+        #[serde(default)]
+        velocity: Option<f64>,
+    },
 }
 
 impl Command {
@@ -658,6 +723,8 @@ impl Command {
             Command::SetAudioDevice { .. } => "set_audio_device",
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
+            Command::PreviewSample { .. } => "preview_sample",
+            Command::AuditionNote { .. } => "audition_note",
         }
     }
 
@@ -1001,6 +1068,22 @@ mod tests {
                 },
                 "remove_library_folder",
             ),
+            (
+                Command::PreviewSample {
+                    sample: None,
+                    path: None,
+                    gain_db: None,
+                },
+                "preview_sample",
+            ),
+            (
+                Command::AuditionNote {
+                    track: String::new(),
+                    key: 0,
+                    velocity: None,
+                },
+                "audition_note",
+            ),
         ] {
             assert_eq!(cmd.name(), name);
             assert_eq!(
@@ -1080,6 +1163,16 @@ mod tests {
             },
             Command::RemoveLibraryFolder {
                 path: String::new(),
+            },
+            Command::PreviewSample {
+                sample: None,
+                path: None,
+                gain_db: None,
+            },
+            Command::AuditionNote {
+                track: String::new(),
+                key: 0,
+                velocity: None,
             },
         ] {
             assert!(!cmd.undoable(), "{}", cmd.name());

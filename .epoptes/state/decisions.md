@@ -65,3 +65,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · pad `sample` in the doc = "kit:<name>" or (later) an AudioId; local folder paths are never written to the doc · peers must never receive local paths (architecture §trust); folder samples reach pads via import_audio (copy+hash)
 2026-11-20 · starter kit hat_closed + hat_open share choke group 1 · standard drum-machine behaviour, makes "choke works" audible by default
 2026-11-20 · PC keyboard uses KeyboardEvent.code (physical keys), FL layout, Z row = base (C3=48), Q row = base+12, Minus/Equal shift octave · layout-independent, matches FL muscle memory
+2026-11-20 · c9: in M2 the browser drags only kit samples onto pads; folder samples are listed + previewable (.wav via hound) but not droppable until import_audio (M5) · doc never stores local paths; preview_sample path must sit under a library folder
+2026-11-20 · c9: preview_sample/audition_note are Commands (changed:false, no doc write); core validates, headless Dispatcher sends the engine a preview voice · parity: every user action is a Command, core owns no audio

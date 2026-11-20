@@ -41,7 +41,7 @@ fn kit() -> &'static [(&'static str, Arc<[f32]>)] {
     KIT.get_or_init(|| {
         KIT_WAVS
             .iter()
-            .filter_map(|(name, bytes)| decode_wav(bytes).map(|buf| (*name, buf)))
+            .filter_map(|(name, bytes)| decode_wav(bytes).map(|(buf, _)| (*name, buf)))
             .collect()
     })
 }
@@ -55,9 +55,10 @@ pub(crate) fn buffer(name: &str) -> Option<Arc<[f32]>> {
         .map(|(_, b)| b.clone())
 }
 
-/// Decode a WAV to mono f32 in [-1, 1]. Integer samples are scaled by
-/// their native bit depth; multi-channel content is averaged to mono.
-fn decode_wav(bytes: &[u8]) -> Option<Arc<[f32]>> {
+/// Decode a WAV to `(mono f32 in [-1, 1], source sample rate)`.
+/// Integer samples are scaled by their native bit depth; multi-channel
+/// content is averaged to mono.
+pub(crate) fn decode_wav(bytes: &[u8]) -> Option<(Arc<[f32]>, u32)> {
     let mut reader = hound::WavReader::new(Cursor::new(bytes)).ok()?;
     let spec = reader.spec();
     let channels = usize::from(spec.channels).max(1);
@@ -79,11 +80,11 @@ fn decode_wav(bytes: &[u8]) -> Option<Arc<[f32]>> {
         return None;
     }
     if channels == 1 {
-        return Some(raw.into());
+        return Some((raw.into(), spec.sample_rate));
     }
     let mono: Vec<f32> = raw
         .chunks_exact(channels)
         .map(|frame| frame.iter().sum::<f32>() / channels as f32)
         .collect();
-    Some(mono.into())
+    Some((mono.into(), spec.sample_rate))
 }

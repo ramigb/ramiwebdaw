@@ -6,7 +6,9 @@ pub mod core;
 pub mod doc;
 pub mod model;
 
-pub use crate::core::{AudioDeviceInfo, Core, CoreError, DispatchOk, TransportState};
+pub use crate::core::{
+    AudioDeviceInfo, Core, CoreError, DispatchOk, PreviewSource, TransportState,
+};
 pub use command::{Command, NewNote, NoteUpdate, Query};
 pub use doc::{DocError, HistoryEntry, Materialized, Origin, OriginParseError, ProjectDoc};
 pub use model::{

@@ -16,9 +16,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rdaw_core::{
-    AudioDeviceInfo, Command, Core, CoreError, DispatchOk, Origin, Query, TransportState,
+    AudioDeviceInfo, Command, Core, CoreError, DispatchOk, Origin, PreviewSource, Query,
+    TransportState, DEFAULT_VELOCITY,
 };
-use rdaw_engine::{channel, compile, AudioRenderer, ControlSendError, EngineHandle, NullOutput};
+use rdaw_engine::{
+    audition, channel, compile, kit_sample, wav_file, AudioRenderer, ControlSendError,
+    EngineHandle, NullOutput,
+};
 use serde_json::{json, Value};
 
 use crate::audio::{self, Output};
@@ -407,8 +411,12 @@ impl Dispatcher {
                 }
                 let origin = self.origin.origin(self.core.peer_id());
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
-                let ok = self.core.dispatch(cmd, origin)?;
+                let ok = self.core.dispatch(cmd.clone(), origin)?;
                 self.push_to_engine(&ok, before)?;
+                // preview_sample/audition_note: feed the engine's
+                // preview voice (a no-op for every other command and
+                // when no engine is attached).
+                self.push_preview(&cmd)?;
                 // A successful device selection reopens the live output
                 // on that device. A failed open still committed (and the
                 // selection reset to null): the error reports the
@@ -487,6 +495,61 @@ impl Dispatcher {
             // Record intent only after the send lands: a failed send keeps
             // the old intent so a retry diffs and resends.
             link.playing = now.playing;
+        }
+        Ok(())
+    }
+
+    /// `preview_sample`/`audition_note` only: after the core validated
+    /// the call, resolve the target and build the preview voice's
+    /// buffer ON THIS (control) THREAD — file I/O, WAV decode and pad
+    /// resolution never touch the audio thread — then queue it through
+    /// the control ring. Any other command, or no attached engine, is
+    /// a no-op: the command still returned OK, there is just nothing
+    /// to play through. Buffers a replaced preview slot still
+    /// referenced travel back through the retire ring; the next send's
+    /// opportunistic `collect_garbage` frees them here.
+    fn push_preview(&mut self, cmd: &Command) -> Result<(), CoreError> {
+        let Some(link) = self.engine.as_mut() else {
+            return Ok(());
+        };
+        let preview = match cmd {
+            Command::PreviewSample {
+                sample,
+                path,
+                gain_db,
+            } => {
+                let gain_db = gain_db.unwrap_or(0.0);
+                match self
+                    .core
+                    .preview_source(sample.as_deref(), path.as_deref())?
+                {
+                    PreviewSource::Kit(name) => kit_sample(&name, gain_db),
+                    PreviewSource::Wav(path) => {
+                        Some(wav_file(&path, gain_db, link.sample_rate).ok_or_else(|| {
+                            CoreError::new(
+                                "io",
+                                format!(
+                                    "cannot preview \"{}\": failed to read or decode the .wav file",
+                                    path.display()
+                                ),
+                            )
+                        })?)
+                    }
+                }
+            }
+            Command::AuditionNote {
+                track,
+                key,
+                velocity,
+            } => {
+                let pad = self.core.audition_pad(track, *key)?;
+                audition(&pad, velocity.unwrap_or(DEFAULT_VELOCITY), link.sample_rate)
+            }
+            _ => None,
+        };
+        if let Some(preview) = preview {
+            link.handle.preview(preview).map_err(engine_busy)?;
+            link.handle.collect_garbage();
         }
         Ok(())
     }
@@ -578,6 +641,8 @@ mod tests {
                 "set_audio_device",
                 "add_library_folder",
                 "remove_library_folder",
+                "preview_sample",
+                "audition_note",
                 "get_context",
                 "get_track",
                 "get_pattern",
