@@ -34,9 +34,15 @@
 //!
 //! Track map: `"id"` string, `"name"` string, `"color"` `i64` palette
 //! index, `"role"` string (`drums|bass|chords|lead|fx|vocal|other`),
-//! `"kind"` string (`"instrument"`), `"instrument"` map
-//! `{type:"sampler", mode:{type:"kit", pads:[pad…]}}`, `"clips"`
-//! `LoroList` of clip maps, `"mute"` bool, `"solo"` bool.
+//! `"kind"` string (`"instrument"`), `"instrument"` map (see below),
+//! `"clips"` `LoroList` of clip maps, `"mute"` bool, `"solo"` bool.
+//!
+//! Instrument map — one of:
+//! - `{type:"sampler", mode:{type:"kit", pads:[pad…]}}`
+//! - `{type:"sampler", mode:{type:"melodic", sample:string, root:i64 0–127}}`
+//! - `{type:"synth", params:{<id>:f64}}` where `<id>` is a
+//!   [`crate::params::SYNTH_PARAMS`] id; ids the map does not store
+//!   materialize to their descriptor defaults.
 //!
 //! Pad map: `"id"` string, `"key"` `i64` (MIDI 0–127), `"sample"` string,
 //! `"gain_db"` `f64`, `"pan"` `f64` −1–1, `"pitch"` `f64` semitones
@@ -98,6 +104,7 @@ use loro::{
 };
 use serde::Deserialize;
 
+use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
     ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode,
     Pattern, PatternOrigin, Project, SamplerMode, Slot, Track, TrackKind, TrackRole,
@@ -108,6 +115,7 @@ use crate::model::{
     PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, SCHEMA_VERSION,
     STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
+use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
 
 /// Name of the root `LoroMap` holding project header fields.
@@ -1390,39 +1398,149 @@ fn read_instrument(tm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Optio
     let im = req_map(tm, "instrument", ctx, warnings)?;
     let ictx = format!("{ctx}.instrument");
     match opt_str(&im, "type", &ictx, warnings).as_deref() {
-        Some("sampler") => {}
+        Some("sampler") => {
+            let mode = read_sampler_mode(&im, &ictx, warnings)?;
+            Some(Instrument::Sampler { mode })
+        }
+        Some("synth") => Some(Instrument::Synth {
+            params: read_synth_params(&im, &ictx, warnings),
+        }),
         Some(other) => {
             warnings.push(format!(
-                "{ictx}.type is \"{other}\", expected \"sampler\"; dropped"
+                "{ictx}.type is \"{other}\", expected \"sampler\" or \"synth\"; dropped"
             ));
-            return None;
+            None
         }
         None => {
             warnings.push(format!(
-                "{ictx}.type is missing, expected \"sampler\"; dropped"
+                "{ictx}.type is missing, expected \"sampler\" or \"synth\"; dropped"
             ));
-            return None;
+            None
         }
     }
-    let mode = req_map(&im, "mode", &ictx, warnings)?;
+}
+
+/// `mode` on a sampler instrument map → `SamplerMode`; `None` + warning
+/// on any structural problem.
+fn read_sampler_mode(im: &LoroMap, ictx: &str, warnings: &mut Vec<String>) -> Option<SamplerMode> {
+    let mode = req_map(im, "mode", ictx, warnings)?;
     let mctx = format!("{ictx}.mode");
     match opt_str(&mode, "type", &mctx, warnings).as_deref() {
-        Some("kit") => {}
+        Some("kit") => Some(SamplerMode::Kit {
+            pads: read_pads(&mode, &mctx, warnings),
+        }),
+        Some("melodic") => {
+            let sample = match req_str(&mode, "sample", &mctx, warnings) {
+                Some(s) if !s.is_empty() => s,
+                Some(_) => {
+                    warnings.push(format!("{mctx}.sample is empty; dropped"));
+                    return None;
+                }
+                None => return None,
+            };
+            let root = match opt_i64(&mode, "root", &mctx, warnings) {
+                Some(v) if (0..=127).contains(&v) => v as u8,
+                Some(v) => {
+                    let clamped = v.clamp(0, 127) as u8;
+                    warnings.push(format!(
+                        "{mctx}.root is {v}, outside 0–127; clamped to {clamped}"
+                    ));
+                    clamped
+                }
+                None => {
+                    warnings.push(format!(
+                        "{mctx}.root is missing; using {MELODIC_ROOT_DEFAULT}"
+                    ));
+                    MELODIC_ROOT_DEFAULT
+                }
+            };
+            Some(SamplerMode::Melodic { sample, root })
+        }
         Some(other) => {
             warnings.push(format!(
-                "{mctx}.type is \"{other}\", expected \"kit\"; dropped"
+                "{mctx}.type is \"{other}\", expected \"kit\" or \"melodic\"; dropped"
             ));
-            return None;
+            None
         }
         None => {
-            warnings.push(format!("{mctx}.type is missing, expected \"kit\"; dropped"));
-            return None;
+            warnings.push(format!(
+                "{mctx}.type is missing, expected \"kit\" or \"melodic\"; dropped"
+            ));
+            None
         }
     }
-    let pads = read_pads(&mode, &mctx, warnings);
-    Some(Instrument::Sampler {
-        mode: SamplerMode::Kit { pads },
-    })
+}
+
+/// `params` on a synth instrument map → the full param map. Every
+/// [`SYNTH_PARAMS`] id starts at its descriptor default; stored entries
+/// then override it — unknown ids are dropped, non-numbers and
+/// non-finite values keep the default, out-of-range values clamp, and
+/// `int`-kind params round — each repair with a warning, never a panic.
+fn read_synth_params(
+    im: &LoroMap,
+    ictx: &str,
+    warnings: &mut Vec<String>,
+) -> BTreeMap<String, f64> {
+    let mut params: BTreeMap<String, f64> = SYNTH_PARAMS
+        .iter()
+        .map(|d| (d.id.to_string(), d.default))
+        .collect();
+    let pctx = format!("{ictx}.params");
+    let pm = match im.get("params") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {
+            warnings.push(format!("{pctx} is missing, expected a map; using defaults"));
+            return params;
+        }
+        Some(ValueOrContainer::Container(Container::Map(m))) => m,
+        Some(other) => {
+            warnings.push(format!(
+                "{pctx} is {}, expected a map; using defaults",
+                describe(&other)
+            ));
+            return params;
+        }
+    };
+    pm.for_each(|key, el| {
+        let Some(d) = synth_param(key) else {
+            warnings.push(format!(
+                "{pctx}.{key} is not a registered synth param; dropped"
+            ));
+            return;
+        };
+        let mut v = match el {
+            ValueOrContainer::Value(LoroValue::I64(v)) => v as f64,
+            ValueOrContainer::Value(LoroValue::Double(v)) => v,
+            other => {
+                warnings.push(format!(
+                    "{pctx}.{key} is {}, expected a number; using {}",
+                    describe(&other),
+                    d.default
+                ));
+                return;
+            }
+        };
+        if !v.is_finite() {
+            warnings.push(format!("{pctx}.{key} is {v}; using {}", d.default));
+            return;
+        }
+        if !(d.min..=d.max).contains(&v) {
+            let clamped = v.clamp(d.min, d.max);
+            warnings.push(format!(
+                "{pctx}.{key} is {v}, outside {}–{}; clamped to {clamped}",
+                d.min, d.max
+            ));
+            v = clamped;
+        }
+        if d.kind == ParamKind::Int && v.fract() != 0.0 {
+            let rounded = v.round();
+            warnings.push(format!(
+                "{pctx}.{key} is {v}, expected an integer; rounded to {rounded}"
+            ));
+            v = rounded;
+        }
+        params.insert(d.id.to_string(), v);
+    });
+    params
 }
 
 fn read_pads(mode: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<Pad> {

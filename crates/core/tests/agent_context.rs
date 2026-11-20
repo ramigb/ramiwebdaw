@@ -32,17 +32,34 @@ fn context(core: &Core, full: Option<bool>) -> Value {
 }
 
 #[test]
-fn list_instruments_and_presets_lists_starter_kit() {
+fn list_instruments_and_presets_lists_every_kind() {
     let core = Core::new();
     let v = core.query(Query::ListInstrumentsAndPresets {}).unwrap();
     let instruments = v["instruments"].as_array().unwrap();
-    assert_eq!(instruments.len(), 1);
-    assert_eq!(instruments[0]["kind"], json!("kit"));
+    let kinds: Vec<&str> = instruments
+        .iter()
+        .map(|i| i["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["kit", "synth", "sampler_melodic"]);
+
     let presets = instruments[0]["presets"].as_array().unwrap();
     assert_eq!(presets.len(), 1);
     assert_eq!(presets[0]["id"], json!("starter_kit"));
     assert!(!presets[0]["name"].as_str().unwrap().is_empty());
     assert_eq!(presets[0]["pads"], json!(12));
+
+    let presets = instruments[1]["presets"].as_array().unwrap();
+    let ids: Vec<&str> = presets.iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["synth_basic", "808"]);
+    for p in presets {
+        assert!(!p["name"].as_str().unwrap().is_empty());
+        assert!(p.get("pads").is_none(), "synth presets report no pads");
+    }
+
+    let presets = instruments[2]["presets"].as_array().unwrap();
+    assert_eq!(presets.len(), 1);
+    assert_eq!(presets[0]["id"], json!("sampler_melodic"));
+    assert!(presets[0].get("pads").is_none());
 }
 
 #[test]
@@ -95,11 +112,13 @@ fn list_param_descriptors_describes_update_pad_fields() {
 
     // A known pad validates; an unknown one lists the kit's pads.
     let pads = match &core.project().tracks[0].kind {
-        rdaw_core::TrackKind::Instrument { instrument } => match instrument {
-            rdaw_core::Instrument::Sampler { mode } => match mode {
-                rdaw_core::SamplerMode::Kit { pads } => pads.clone(),
-            },
-        },
+        rdaw_core::TrackKind::Instrument {
+            instrument:
+                rdaw_core::Instrument::Sampler {
+                    mode: rdaw_core::SamplerMode::Kit { pads },
+                },
+        } => pads.clone(),
+        _ => panic!("the default track must be a kit sampler"),
     };
     let pad_id = pads[0].id.clone();
     let v = core

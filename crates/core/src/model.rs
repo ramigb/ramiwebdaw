@@ -78,6 +78,9 @@ pub const CHAT_TEXT_MAX_CHARS: usize = 20_000;
 pub const CHAT_MAX_CHIPS: usize = 50;
 /// Maximum chip label length in characters.
 pub const CHAT_CHIP_MAX_CHARS: usize = 160;
+/// Default melodic-sampler root when the doc does not carry one: MIDI 60
+/// (C4), the conventional sample-root mapping.
+pub const MELODIC_ROOT_DEFAULT: u8 = 60;
 
 /// A materialized RamiWebDAW project (M1–M3 subset of §3.1: header
 /// fields, tracks, patterns, slots, loop region, metronome, chat).
@@ -259,7 +262,7 @@ pub enum TrackKind {
     },
 }
 
-/// An instrument. Serde-tagged by `"type"`; only the sampler exists today.
+/// An instrument. Serde-tagged by `"type"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Instrument {
@@ -268,10 +271,18 @@ pub enum Instrument {
         /// Which mode the sampler runs in.
         mode: SamplerMode,
     },
+    /// A subtractive synth. `params` maps a param id from
+    /// [`crate::params::SYNTH_PARAMS`] to its value — materialize fills
+    /// every id the doc did not store with the descriptor's default, so
+    /// a materialized map always carries all 18 params.
+    Synth {
+        /// Synth params by id (`"wave"`, `"cutoff_hz"`, …), each inside
+        /// its descriptor's range. See [`crate::params::SYNTH_PARAMS`].
+        params: BTreeMap<String, f64>,
+    },
 }
 
-/// A sampler's playback mode. Serde-tagged by `"type"`; `melodic` mode
-/// arrives in a later milestone.
+/// A sampler's playback mode. Serde-tagged by `"type"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SamplerMode {
@@ -279,6 +290,16 @@ pub enum SamplerMode {
     Kit {
         /// The kit's pads.
         pads: Vec<Pad>,
+    },
+    /// One sample pitched across the keyboard: note key `k` plays at
+    /// `2^((k - root) / 12)` so `root` plays the sample at its original
+    /// pitch.
+    Melodic {
+        /// Sample reference: `"kit:<name>"` for the bundled starter kit,
+        /// an `AudioId` for imported audio, or a library path reference.
+        sample: String,
+        /// MIDI note 0–127 at which the sample plays unpitched.
+        root: u8,
     },
 }
 

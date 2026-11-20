@@ -411,7 +411,7 @@
         "type": "object"
       },
       {
-        "description": "Add a track to the project.\n\n`kind`: only `\"instrument\"` is valid today (audio tracks arrive in a\nlater milestone). `instrument_preset`: which instrument the track\nloads; only `\"starter_kit\"` exists now (a 12-pad drum kit on GM keys:\nkick, 808 kick, snare, clap, rim, closed/open hat, shaker, tom, two\npercs, crash). Defaults to `\"starter_kit\"`. `name`: display name,\n1–100 characters; defaults to `\"Drums\"` (then `\"Drums 2\"`, …).\n`index`: insertion position in the track list, 0 = first; defaults\nto appending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\"}}`",
+        "description": "Add a track to the project.\n\n`kind`: only `\"instrument\"` is valid today (audio tracks arrive in a\nlater milestone). `instrument_preset`: which instrument the track\nloads — `\"starter_kit\"` (default; a 12-pad drum kit on GM keys:\nkick, 808 kick, snare, clap, rim, closed/open hat, shaker, tom, two\npercs, crash), `\"synth_basic\"` (a saw-wave subtractive synth),\n`\"808\"` (a mono gliding sine bass synth), or `\"sampler_melodic\"`\n(one sample pitched across the keyboard). `name`: display name,\n1–100 characters; defaults per preset to `\"Drums\"`, `\"Synth\"`,\n`\"808\"`, or `\"Sampler\"` (then `\" 2\"`, …). `index`: insertion\nposition in the track list, 0 = first; defaults to appending at\nthe end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",
         "properties": {
           "args": {
             "properties": {
@@ -427,7 +427,7 @@
               },
               "instrument_preset": {
                 "default": null,
-                "description": "Instrument preset id. Only `\"starter_kit\"` exists; default.",
+                "description": "Instrument preset id: `\"starter_kit\"` (default),\n`\"synth_basic\"`, `\"808\"`, or `\"sampler_melodic\"`.",
                 "type": [
                   "string",
                   "null"
@@ -439,7 +439,7 @@
               },
               "name": {
                 "default": null,
-                "description": "Display name, 1–100 characters after trimming. Defaults to\n`\"Drums\"`, then `\"Drums 2\"`, `\"Drums 3\"`, … when taken.",
+                "description": "Display name, 1–100 characters after trimming. Defaults to\nthe preset's name (`\"Drums\"`, `\"Synth\"`, `\"808\"`,\n`\"Sampler\"`), then `\" 2\"`, `\" 3\"`, … when taken.",
                 "type": [
                   "string",
                   "null"
@@ -1929,7 +1929,7 @@
         "type": "object"
       },
       {
-        "description": "List the instruments and presets `add_track` can load.\n\nReturns `{\"instruments\":[{kind,presets:[{id,name,pads}]}]}` —\none entry per instrument kind, each preset carrying its display\nname and pad count. Pass a preset `id` as `add_track`'s\n`instrument_preset` arg. Only the kit sampler's `\"starter_kit\"`\nexists today (12 pads on GM keys).\n\nExample: `{\"query\":\"list_instruments_and_presets\",\"args\":{}}`",
+        "description": "List the instruments and presets `add_track` can load.\n\nReturns `{\"instruments\":[{kind,presets:[{id,name,pads?}]}]}` —\none entry per instrument kind, each preset carrying its display\nname (kit presets also report their pad count). Pass a preset\n`id` as `add_track`'s `instrument_preset` arg. Presets today:\n`\"starter_kit\"` (kind `\"kit\"`, 12 pads on GM keys),\n`\"synth_basic\"` and `\"808\"` (kind `\"synth\"`), and\n`\"sampler_melodic\"` (kind `\"sampler_melodic\"`).\n\nExample: `{\"query\":\"list_instruments_and_presets\",\"args\":{}}`",
         "properties": {
           "args": {
             "type": "object"
@@ -1946,7 +1946,7 @@
         "type": "object"
       },
       {
-        "description": "Describe the pad parameters `update_pad` accepts on a track —\nthe valid field names, value kinds, ranges and defaults, so you\nnever guess.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`pad`: optional id of a pad on that track — pass it when you are\nabout to edit that pad; an unknown pad errors and lists the\nkit's pads. Returns\n`{\"params\":[{name,kind,min?,max?,default,unit?,values?}...]}` —\none entry per `update_pad` field (`key`, `sample`, `gain_db`,\n`pan`, `pitch`, `start`, `end`, `attack_ms`, `decay_ms`,\n`sustain`, `release_ms`, `choke`, `mode`), with the same ranges\n`update_pad` validates. A non-kit track (none exist today)\nreturns an empty list.\n\nExample: `{\"query\":\"list_param_descriptors\",\"args\":{\"track\":\"t3f9k1\"}}`",
+        "description": "Describe the parameters a track's instrument exposes — the\nvalid field names, value kinds, ranges and defaults, so you\nnever guess.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`pad`: optional id of a pad on that track — kit tracks only;\npassing it for a synth or melodic-sampler track errors (omit\n`pad`). An unknown pad on a kit errors and lists the kit's pads.\nReturns `{\"params\":[{name,kind,min?,max?,default,unit?,values?}...]}`:\non a kit, one entry per `update_pad` field (`key`, `sample`,\n`gain_db`, `pan`, `pitch`, `start`, `end`, `attack_ms`,\n`decay_ms`, `sustain`, `release_ms`, `choke`, `mode`); on a\nsynth, the 18-param registry (`wave`, `gain_db`, `cutoff_hz`,\n`resonance`, `filter_env_oct`, `amp_*`, `filt_*`,\n`pitch_env_*`, `drive`, `mono`, `glide_ms`); on a melodic\nsampler, `sample` and `root`.\n\nExample: `{\"query\":\"list_param_descriptors\",\"args\":{\"track\":\"t3f9k1\"}}`",
         "properties": {
           "args": {
             "properties": {

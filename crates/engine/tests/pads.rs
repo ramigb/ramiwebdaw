@@ -120,8 +120,12 @@ fn pad_id(project: &Project, track: &str, key: u64) -> String {
         .find(|t| t.id == track)
         .expect("track exists");
     let TrackKind::Instrument { instrument } = &track.kind;
-    let Instrument::Sampler { mode } = instrument;
-    let SamplerMode::Kit { pads } = mode;
+    let Instrument::Sampler {
+        mode: SamplerMode::Kit { pads },
+    } = instrument
+    else {
+        panic!("track {} is not a kit sampler", track.id)
+    };
     pads.iter()
         .find(|p| u64::from(p.key) == key)
         .expect("pad for key")

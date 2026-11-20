@@ -80,6 +80,7 @@ fn add_track_starter_kit_has_12_gm_pads() {
                     mode: SamplerMode::Kit { pads },
                 },
         } => pads,
+        _ => panic!("the track must be a kit sampler"),
     };
     let want: &[(u8, &str)] = &[
         (36, "kit:kick"),
@@ -285,9 +286,13 @@ fn undo_add_track_removes_it() {
     assert_eq!(p.tracks.len(), 1);
     let t = &p.tracks[0];
     let TrackKind::Instrument {
-        instrument: Instrument::Sampler { mode },
-    } = &t.kind;
-    let SamplerMode::Kit { pads } = mode;
+        instrument: Instrument::Sampler {
+            mode: SamplerMode::Kit { pads },
+        },
+    } = &t.kind
+    else {
+        panic!("the track must be a kit sampler")
+    };
     assert_eq!(pads.len(), 12, "redo must restore the pads too");
 }
 

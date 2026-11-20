@@ -129,7 +129,8 @@ export type Command =
          */
         index?: number | null;
         /**
-         * Instrument preset id. Only `"starter_kit"` exists; default.
+         * Instrument preset id: `"starter_kit"` (default),
+         * `"synth_basic"`, `"808"`, or `"sampler_melodic"`.
          */
         instrument_preset?: string | null;
         /**
@@ -138,7 +139,8 @@ export type Command =
         kind: string;
         /**
          * Display name, 1–100 characters after trimming. Defaults to
-         * `"Drums"`, then `"Drums 2"`, `"Drums 3"`, … when taken.
+         * the preset's name (`"Drums"`, `"Synth"`, `"808"`,
+         * `"Sampler"`), then `" 2"`, `" 3"`, … when taken.
          */
         name?: string | null;
         [k: string]: unknown;

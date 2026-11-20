@@ -275,10 +275,11 @@ fn assert_valid_project(p: &Project) {
             t.color
         );
         match &t.kind {
-            TrackKind::Instrument { instrument } => match instrument {
-                Instrument::Sampler {
+            TrackKind::Instrument { instrument } => {
+                if let Instrument::Sampler {
                     mode: SamplerMode::Kit { pads },
-                } => {
+                } = instrument
+                {
                     let keys: HashSet<u8> = pads.iter().map(|p| p.key).collect();
                     assert_eq!(keys.len(), pads.len(), "duplicate pad keys on {}", t.id);
                     for pad in pads {
@@ -292,7 +293,7 @@ fn assert_valid_project(p: &Project) {
                         );
                     }
                 }
-            },
+            }
         }
         for c in &t.clips {
             let Clip::PatternClip { id, slot, len, .. } = c;

@@ -30,13 +30,14 @@ use crate::doc::{
     TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::model::{
-    ChatRole, Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, TrackKind,
+    ChatRole, Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, Track, TrackKind,
     CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, DEFAULT_PATTERN_LEN,
-    DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
-    PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    DEFAULT_VELOCITY, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
+    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
+use crate::params::{ParamDesc, SYNTH_PARAMS};
 use crate::theory;
 
 /// File name of the Loro snapshot inside a project directory.
@@ -1072,8 +1073,8 @@ impl Core {
         })
     }
 
-    /// `add_track`: the command builds the preset's kit layout — the
-    /// pad table comes from [`INSTRUMENT_PRESETS`]
+    /// `add_track`: the command builds the preset's instrument — the
+    /// body comes from [`INSTRUMENT_PRESETS`]
     /// (`list_instruments_and_presets` reports the same table).
     /// [`Core::seed_default_project`] reuses this with [`DEFAULT_PADS`]
     /// for the smaller default-project kit.
@@ -1085,20 +1086,18 @@ impl Core {
         index: Option<u32>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
-        // An unknown preset resolves to STARTER_KIT here but still
-        // errors inside `add_track_with_pads` (the kind check comes
+        // An unknown preset resolves to the starter kit here but still
+        // errors inside `add_track_with_instrument` (the kind check comes
         // first there, keeping the arg-error order unchanged).
-        let pads = INSTRUMENT_PRESETS
+        let body = INSTRUMENT_PRESETS
             .iter()
             .find(|p| Some(p.id) == instrument_preset)
-            .map_or(STARTER_KIT, |p| p.pads);
-        self.add_track_with_pads(kind, instrument_preset, name, index, pads, origin)
+            .map_or(PresetBody::Kit(STARTER_KIT), |p| p.body);
+        self.add_track_with_instrument(kind, instrument_preset, name, index, body, origin)
     }
 
-    /// Validates args, builds the kit instrument from `pads_def`
-    /// (`(key, sample name, choke group)` rows), and writes the whole
-    /// track map (with pads + empty clips list) in ONE commit so it is
-    /// one history entry / one undo step.
+    /// [`Core::seed_default_project`]'s entry point: the kit path with
+    /// an explicit pad table (`DEFAULT_PADS`).
     fn add_track_with_pads(
         &mut self,
         kind: &str,
@@ -1108,32 +1107,63 @@ impl Core {
         pads_def: &[(u8, &str, u8)],
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
+        self.add_track_with_instrument(
+            kind,
+            instrument_preset,
+            name,
+            index,
+            PresetBody::Kit(pads_def),
+            origin,
+        )
+    }
+
+    /// Validates args and writes the whole track map (instrument +
+    /// empty clips list) in ONE commit so it is one history entry / one
+    /// undo step. `body` is what the track's instrument is built from:
+    /// a kit layout (`(key, sample name, choke group)` rows), synth
+    /// param overrides on top of the [`SYNTH_PARAMS`] defaults, or a
+    /// melodic sample + root.
+    fn add_track_with_instrument(
+        &mut self,
+        kind: &str,
+        instrument_preset: Option<&str>,
+        name: Option<&str>,
+        index: Option<u32>,
+        body: PresetBody<'_>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
         if kind != "instrument" {
             return Err(invalid_args(format!(
                 "kind must be \"instrument\" (the only track kind today; audio tracks arrive in a later milestone), got \"{kind}\". Example: {{\"kind\":\"instrument\"}}"
             )));
         }
         let preset = instrument_preset.unwrap_or("starter_kit");
-        if !INSTRUMENT_PRESETS.iter().any(|p| p.id == preset) {
+        let Some(preset_row) = INSTRUMENT_PRESETS.iter().find(|p| p.id == preset) else {
             return Err(invalid_args(format!(
                 "unknown instrument_preset \"{preset}\". Valid presets: {}. Example: {{\"kind\":\"instrument\",\"instrument_preset\":\"starter_kit\"}}",
                 preset_id_list()
             )));
-        }
+        };
         let project = self.doc.materialize().project;
         let existing: HashSet<&str> = project.tracks.iter().map(|t| t.name.as_str()).collect();
         let name = match name {
             Some(n) => check_name(n, "name")?,
-            None => unique_name(&existing, "Drums"),
+            None => unique_name(&existing, preset_row.track_name),
         };
         let color = i64::from(project.tracks.len() as u8 % TRACK_COLOR_COUNT);
         let track_id = self.next_id();
-        let pads: Vec<(String, u8, String, u8)> = pads_def
-            .iter()
-            .map(|(key, sample, choke)| (self.next_id(), *key, format!("kit:{sample}"), *choke))
-            .collect();
+        // Pad ids are generated outside the commit so the closure stays
+        // non-allocating policy-free (same as before — kit bodies only).
+        let pads: Vec<(String, u8, String, u8)> = match body {
+            PresetBody::Kit(def) => def
+                .iter()
+                .map(|(key, sample, choke)| (self.next_id(), *key, format!("kit:{sample}"), *choke))
+                .collect(),
+            _ => Vec::new(),
+        };
         let pos = index.map_or(project.tracks.len(), |i| i as usize);
         let tid = track_id.clone();
+        let role = preset_row.role;
         self.commit(
             origin.clone(),
             &format!("Add track \"{name}\""),
@@ -1146,21 +1176,42 @@ impl Core {
                 tm.insert("id", tid)?;
                 tm.insert("name", name)?;
                 tm.insert("color", color)?;
-                tm.insert("role", "drums")?;
+                tm.insert("role", role)?;
                 tm.insert("kind", "instrument")?;
                 let im = tm.insert_container("instrument", LoroMap::new())?;
-                im.insert("type", "sampler")?;
-                let mode = im.insert_container("mode", LoroMap::new())?;
-                mode.insert("type", "kit")?;
-                let pads_list = mode.insert_container("pads", LoroList::new())?;
-                for (pad_id, key, sample, choke) in &pads {
-                    let pm = pads_list.push_container(LoroMap::new())?;
-                    pm.insert("id", pad_id.clone())?;
-                    pm.insert("key", i64::from(*key))?;
-                    pm.insert("sample", sample.clone())?;
-                    pm.insert("gain_db", 0.0_f64)?;
-                    // The remaining pad fields default at materialize.
-                    pm.insert("choke", i64::from(*choke))?;
+                match body {
+                    PresetBody::Kit(_) => {
+                        im.insert("type", "sampler")?;
+                        let mode = im.insert_container("mode", LoroMap::new())?;
+                        mode.insert("type", "kit")?;
+                        let pads_list = mode.insert_container("pads", LoroList::new())?;
+                        for (pad_id, key, sample, choke) in &pads {
+                            let pm = pads_list.push_container(LoroMap::new())?;
+                            pm.insert("id", pad_id.clone())?;
+                            pm.insert("key", i64::from(*key))?;
+                            pm.insert("sample", sample.clone())?;
+                            pm.insert("gain_db", 0.0_f64)?;
+                            // The remaining pad fields default at materialize.
+                            pm.insert("choke", i64::from(*choke))?;
+                        }
+                    }
+                    PresetBody::Synth(params) => {
+                        im.insert("type", "synth")?;
+                        // Only the preset's overrides are stored — every
+                        // other param materializes to its SYNTH_PARAMS
+                        // default.
+                        let pm = im.insert_container("params", LoroMap::new())?;
+                        for (id, v) in params {
+                            pm.insert(id, *v)?;
+                        }
+                    }
+                    PresetBody::Melodic { sample, root } => {
+                        im.insert("type", "sampler")?;
+                        let mode = im.insert_container("mode", LoroMap::new())?;
+                        mode.insert("type", "melodic")?;
+                        mode.insert("sample", sample)?;
+                        mode.insert("root", i64::from(root))?;
+                    }
                 }
                 tm.insert_container("clips", LoroList::new())?;
                 tm.insert("mute", false)?;
@@ -2676,11 +2727,15 @@ impl Core {
             if !kinds.contains(&p.kind) {
                 kinds.push(p.kind);
             }
-            presets.entry(p.kind).or_default().push(json!({
+            let mut row = json!({
                 "id": p.id,
                 "name": p.name,
-                "pads": p.pads.len(),
-            }));
+            });
+            // Only kit presets have pads.
+            if let PresetBody::Kit(rows) = p.body {
+                row["pads"] = json!(rows.len());
+            }
+            presets.entry(p.kind).or_default().push(row);
         }
         let instruments: Vec<Value> = kinds
             .into_iter()
@@ -2689,10 +2744,13 @@ impl Core {
         json!({ "instruments": instruments })
     }
 
-    /// `list_param_descriptors`: one descriptor per `update_pad` field,
-    /// built by [`pad_param_descriptors`] from the same model constants
-    /// `check_pad_args` validates with. An unknown track lists the valid
-    /// track ids; a given but unknown pad lists the kit's pads.
+    /// `list_param_descriptors`: kit tracks get one descriptor per
+    /// `update_pad` field (built by [`pad_param_descriptors`] from the
+    /// same model constants `check_pad_args` validates with), synth
+    /// tracks the whole [`SYNTH_PARAMS`] registry, melodic-sampler
+    /// tracks `sample` + `root`. An unknown track lists the valid track
+    /// ids; a given but unknown pad lists the kit's pads; `pad` on a
+    /// non-kit track errors — pads only exist on kits.
     fn list_param_descriptors(&self, track: &str, pad: Option<&str>) -> Result<Value, CoreError> {
         let project = self.doc.materialize().project;
         let tr = project
@@ -2701,17 +2759,29 @@ impl Core {
             .find(|t| t.id == track)
             .ok_or_else(|| unknown_track_err(&project, track))?;
         let TrackKind::Instrument { instrument } = &tr.kind;
-        let Instrument::Sampler { mode } = instrument;
-        match mode {
-            SamplerMode::Kit { pads } => {
+        let params = match instrument {
+            Instrument::Sampler {
+                mode: SamplerMode::Kit { pads },
+            } => {
                 if let Some(pad) = pad {
                     if !pads.iter().any(|p| p.id == pad) {
                         return Err(unknown_pad_err(track, pads, pad));
                     }
                 }
-                Ok(json!({ "params": pad_param_descriptors() }))
-            } // Non-kit modes return an empty list once they exist.
-        }
+                pad_param_descriptors()
+            }
+            Instrument::Synth { .. } => {
+                reject_pad_arg(tr, instrument, pad)?;
+                synth_param_descriptors()
+            }
+            Instrument::Sampler {
+                mode: SamplerMode::Melodic { .. },
+            } => {
+                reject_pad_arg(tr, instrument, pad)?;
+                melodic_param_descriptors()
+            }
+        };
+        Ok(json!({ "params": params }))
     }
 
     /// `scale_notes`: validates root/scale (defaulting to the project
@@ -2979,28 +3049,107 @@ const DEFAULT_PADS: &[(u8, &str, u8)] = &[
 ];
 
 /// One instrument preset `add_track`'s `instrument_preset` accepts —
-/// what `list_instruments_and_presets` reports. `pads` is the kit
-/// layout the preset writes: `(GM key, kit sample name, choke group)`
-/// rows, the same shape `STARTER_KIT` uses.
+/// what `list_instruments_and_presets` reports.
 struct InstrumentPreset {
     /// Preset id — the `instrument_preset` arg value.
     id: &'static str,
     /// Display name.
     name: &'static str,
-    /// Instrument kind, e.g. `"kit"` — the grouping key in the query
-    /// result. New kinds (synth, slicer) land as new rows.
+    /// Instrument kind, e.g. `"kit"`, `"synth"`, `"sampler_melodic"` —
+    /// the grouping key in the query result. New kinds (slicer) land as
+    /// new rows.
     kind: &'static str,
-    /// The kit layout this preset builds.
-    pads: &'static [(u8, &'static str, u8)],
+    /// Default track name when `add_track`'s `name` arg is omitted
+    /// (`"Drums"`, `"Synth"`, `"808"`, `"Sampler"` — then `" 2"`, …).
+    track_name: &'static str,
+    /// Track role written on creation (a [`TrackRole`] wire string).
+    role: &'static str,
+    /// What the preset builds on the new track.
+    body: PresetBody<'static>,
 }
 
-/// The preset table: today only the bundled starter kit.
-const INSTRUMENT_PRESETS: &[InstrumentPreset] = &[InstrumentPreset {
-    id: "starter_kit",
-    name: "Starter Kit",
-    kind: "kit",
-    pads: STARTER_KIT,
-}];
+/// What an [`InstrumentPreset`] writes as the track's instrument.
+#[derive(Debug, Clone, Copy)]
+enum PresetBody<'a> {
+    /// A kit layout: `(GM key, kit sample name, choke group)` rows, the
+    /// same shape `STARTER_KIT` uses.
+    Kit(&'a [(u8, &'a str, u8)]),
+    /// Synth param overrides on top of the [`SYNTH_PARAMS`] defaults:
+    /// `(param id, value)` rows — only these are stored in the doc.
+    Synth(&'a [(&'a str, f64)]),
+    /// One sample pitched across the keyboard, rooted at a MIDI note.
+    Melodic {
+        /// Sample ref (`"kit:<name>"`).
+        sample: &'a str,
+        /// MIDI key the sample plays unpitched at.
+        root: u8,
+    },
+}
+
+/// `synth_basic`'s overrides on [`SYNTH_PARAMS`] defaults: a saw through
+/// a slightly-open resonant filter with a little envelope movement.
+const SYNTH_BASIC_PARAMS: &[(&str, f64)] = &[
+    ("wave", 1.0),
+    ("cutoff_hz", 3_000.0),
+    ("resonance", 0.2),
+    ("filter_env_oct", 2.0),
+];
+
+/// `808`'s overrides: a sine with a pitch-envelope thump, mono with an
+/// 80 ms glide, a slow-rolling amp envelope and a touch of drive.
+const BASS_808_PARAMS: &[(&str, f64)] = &[
+    ("wave", 0.0),
+    ("mono", 1.0),
+    ("glide_ms", 80.0),
+    ("pitch_env_semis", 12.0),
+    ("pitch_env_decay_ms", 40.0),
+    ("amp_attack_ms", 1.0),
+    ("amp_decay_ms", 2_500.0),
+    ("amp_sustain", 0.5),
+    ("amp_release_ms", 150.0),
+    ("drive", 0.3),
+];
+
+/// The preset table `add_track`'s `instrument_preset` chooses from and
+/// `list_instruments_and_presets` reports. `"starter_kit"` stays the
+/// default (`add_track` with no `instrument_preset`).
+const INSTRUMENT_PRESETS: &[InstrumentPreset] = &[
+    InstrumentPreset {
+        id: "starter_kit",
+        name: "Starter Kit",
+        kind: "kit",
+        track_name: "Drums",
+        role: "drums",
+        body: PresetBody::Kit(STARTER_KIT),
+    },
+    InstrumentPreset {
+        id: "synth_basic",
+        name: "Basic Synth",
+        kind: "synth",
+        track_name: "Synth",
+        role: "lead",
+        body: PresetBody::Synth(SYNTH_BASIC_PARAMS),
+    },
+    InstrumentPreset {
+        id: "808",
+        name: "808 Bass",
+        kind: "synth",
+        track_name: "808",
+        role: "bass",
+        body: PresetBody::Synth(BASS_808_PARAMS),
+    },
+    InstrumentPreset {
+        id: "sampler_melodic",
+        name: "Melodic Sampler",
+        kind: "sampler_melodic",
+        track_name: "Sampler",
+        role: "other",
+        body: PresetBody::Melodic {
+            sample: "kit:kick_808",
+            root: 35,
+        },
+    },
+];
 
 /// The preset ids `add_track` accepts, joined for error messages.
 fn preset_id_list() -> String {
@@ -3094,6 +3243,81 @@ fn pad_param_descriptors() -> Value {
         { "name": "choke", "kind": "int", "min": 0, "max": PAD_CHOKE_MAX, "default": d.choke },
         { "name": "mode", "kind": "enum", "values": modes, "default": d.mode.as_str() },
     ])
+}
+
+/// One [`ParamDesc`] as a descriptor value — the same `{name, kind,
+/// min, max, default, unit?}` shape `pad_param_descriptors` emits.
+fn param_desc_json(d: &ParamDesc) -> Value {
+    let mut v = json!({
+        "name": d.id,
+        "kind": d.kind.as_str(),
+        "min": d.min,
+        "max": d.max,
+        "default": d.default,
+    });
+    if let Some(unit) = d.unit {
+        v["unit"] = json!(unit);
+    }
+    v
+}
+
+/// `list_param_descriptors` for a synth track: every [`SYNTH_PARAMS`]
+/// entry as a descriptor.
+fn synth_param_descriptors() -> Value {
+    Value::Array(SYNTH_PARAMS.iter().map(param_desc_json).collect())
+}
+
+/// `list_param_descriptors` for a melodic-sampler track: `sample` (the
+/// starter-kit refs it can point at, same as pad samples) and `root`
+/// (the MIDI note the sample plays unpitched at).
+fn melodic_param_descriptors() -> Value {
+    let kit_refs: Vec<Value> = STARTER_KIT
+        .iter()
+        .map(|(_, name, _)| json!(format!("kit:{name}")))
+        .collect();
+    json!([
+        { "name": "sample", "kind": "enum", "values": kit_refs, "default": null },
+        { "name": "root", "kind": "int", "min": 0, "max": 127, "default": MELODIC_ROOT_DEFAULT },
+    ])
+}
+
+/// `invalid_args` when `list_param_descriptors`'s `pad` arg is passed
+/// for a non-kit track — pads only exist on kit samplers.
+fn reject_pad_arg(tr: &Track, instrument: &Instrument, pad: Option<&str>) -> Result<(), CoreError> {
+    if pad.is_some() {
+        return Err(invalid_args(format!(
+            "\"pad\" only applies to kit tracks — track \"{}\" (\"{}\") is a {}; omit \"pad\"",
+            tr.id,
+            tr.name,
+            instrument_desc(instrument)
+        )));
+    }
+    Ok(())
+}
+
+/// A short instrument description for error messages.
+fn instrument_desc(instrument: &Instrument) -> &'static str {
+    match instrument {
+        Instrument::Sampler {
+            mode: SamplerMode::Kit { .. },
+        } => "kit sampler",
+        Instrument::Sampler {
+            mode: SamplerMode::Melodic { .. },
+        } => "melodic sampler",
+        Instrument::Synth { .. } => "synth",
+    }
+}
+
+/// Whether the track's instrument is a kit sampler.
+fn is_kit_track(t: &Track) -> bool {
+    matches!(
+        &t.kind,
+        TrackKind::Instrument {
+            instrument: Instrument::Sampler {
+                mode: SamplerMode::Kit { .. },
+            },
+        }
+    )
 }
 
 /// `invalid_args` for a `show` target that is neither a pattern nor a
@@ -3279,10 +3503,9 @@ impl PadArgs {
 }
 
 /// The pads of the kit sampler on track `track` in the materialized
-/// project. Unknown track ids error via `unknown_kit_track_err`. Every
-/// instrument track is a kit today — when `TrackKind`/`SamplerMode`
-/// gain variants, a non-kit track must error here listing the kit
-/// track ids (the irrefutable destructuring forces that fix).
+/// project. Unknown track ids error via `unknown_kit_track_err`; a
+/// track whose instrument is not a kit sampler errors via
+/// `non_kit_track_err` — pad commands only work on kits.
 fn kit_track_pads<'p>(project: &'p Project, track: &str) -> Result<&'p [Pad], CoreError> {
     let tr = project
         .tracks
@@ -3290,9 +3513,12 @@ fn kit_track_pads<'p>(project: &'p Project, track: &str) -> Result<&'p [Pad], Co
         .find(|t| t.id == track)
         .ok_or_else(|| unknown_kit_track_err(project, track))?;
     let TrackKind::Instrument { instrument } = &tr.kind;
-    let Instrument::Sampler { mode } = instrument;
-    let SamplerMode::Kit { pads } = mode;
-    Ok(pads)
+    match instrument {
+        Instrument::Sampler {
+            mode: SamplerMode::Kit { pads },
+        } => Ok(pads),
+        _ => Err(non_kit_track_err(project, tr, instrument)),
+    }
 }
 
 /// Validates every `Some` field of `args` against the pad ranges.
@@ -3386,20 +3612,50 @@ fn duplicate_pad_key_err(
 
 /// `invalid_args` for a pad command on an unknown track: lists the
 /// kit-sampler track ids — the only kind `add_pad`/`update_pad`/
-/// `remove_pad` accept (every track is a kit sampler today).
+/// `remove_pad`/`audition_note` accept.
 fn unknown_kit_track_err(project: &Project, track: &str) -> CoreError {
-    let known = project
+    let kits = project
         .tracks
         .iter()
+        .filter(|t| is_kit_track(t))
         .map(|t| format!("{} (\"{}\")", t.id, t.name))
         .collect::<Vec<_>>()
         .join(", ");
-    invalid_args(if known.is_empty() {
+    invalid_args(if project.tracks.is_empty() {
         format!(
             "unknown kit-sampler track \"{track}\": the project has no tracks yet. Create one first with add_track: {{\"kind\":\"instrument\"}}"
         )
+    } else if kits.is_empty() {
+        format!(
+            "unknown kit-sampler track \"{track}\": the project has no kit tracks. Create one with add_track: {{\"kind\":\"instrument\",\"instrument_preset\":\"starter_kit\"}}"
+        )
     } else {
-        format!("unknown kit-sampler track \"{track}\". Kit tracks: {known}")
+        format!("unknown kit-sampler track \"{track}\". Kit tracks: {kits}")
+    })
+}
+
+/// `invalid_args` for a pad command on a track whose instrument is not
+/// a kit sampler: names the track's actual instrument and lists the
+/// kit tracks that would work.
+fn non_kit_track_err(project: &Project, tr: &Track, instrument: &Instrument) -> CoreError {
+    let kits = project
+        .tracks
+        .iter()
+        .filter(|t| is_kit_track(t))
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let what = instrument_desc(instrument);
+    invalid_args(if kits.is_empty() {
+        format!(
+            "track \"{}\" (\"{}\") is a {what}, not a kit sampler — this command only works on kit tracks. The project has no kit tracks; create one with add_track: {{\"kind\":\"instrument\",\"instrument_preset\":\"starter_kit\"}}",
+            tr.id, tr.name
+        )
+    } else {
+        format!(
+            "track \"{}\" (\"{}\") is a {what}, not a kit sampler — this command only works on kit tracks. Kit tracks: {kits}",
+            tr.id, tr.name
+        )
     })
 }
 

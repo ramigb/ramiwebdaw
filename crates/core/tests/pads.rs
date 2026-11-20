@@ -36,8 +36,12 @@ fn kit_pads(core: &Core, track: &str) -> Vec<Pad> {
         .find(|t| t.id == track)
         .expect("track exists");
     let TrackKind::Instrument { instrument } = &t.kind;
-    let Instrument::Sampler { mode } = instrument;
-    let SamplerMode::Kit { pads } = mode;
+    let Instrument::Sampler {
+        mode: SamplerMode::Kit { pads },
+    } = instrument
+    else {
+        panic!("track {track} is not a kit sampler")
+    };
     pads.clone()
 }
 
@@ -565,7 +569,10 @@ fn garbage_pad_fields_are_clamped_not_dropped() {
     let TrackKind::Instrument { instrument } = &m.project.tracks[0].kind;
     let Instrument::Sampler {
         mode: SamplerMode::Kit { pads },
-    } = instrument;
+    } = instrument
+    else {
+        panic!("the track must be a kit sampler")
+    };
     assert_eq!(pads.len(), 1, "the pad must not be dropped");
     let p = &pads[0];
     assert_eq!(p.id, "p1");

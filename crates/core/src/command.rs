@@ -179,23 +179,28 @@ pub enum Command {
     ///
     /// `kind`: only `"instrument"` is valid today (audio tracks arrive in a
     /// later milestone). `instrument_preset`: which instrument the track
-    /// loads; only `"starter_kit"` exists now (a 12-pad drum kit on GM keys:
+    /// loads — `"starter_kit"` (default; a 12-pad drum kit on GM keys:
     /// kick, 808 kick, snare, clap, rim, closed/open hat, shaker, tom, two
-    /// percs, crash). Defaults to `"starter_kit"`. `name`: display name,
-    /// 1–100 characters; defaults to `"Drums"` (then `"Drums 2"`, …).
-    /// `index`: insertion position in the track list, 0 = first; defaults
-    /// to appending at the end and is clamped to the end if larger.
+    /// percs, crash), `"synth_basic"` (a saw-wave subtractive synth),
+    /// `"808"` (a mono gliding sine bass synth), or `"sampler_melodic"`
+    /// (one sample pitched across the keyboard). `name`: display name,
+    /// 1–100 characters; defaults per preset to `"Drums"`, `"Synth"`,
+    /// `"808"`, or `"Sampler"` (then `" 2"`, …). `index`: insertion
+    /// position in the track list, 0 = first; defaults to appending at
+    /// the end and is clamped to the end if larger.
     /// Returns `{"track_id":"<id>"}`. Undoable.
     ///
-    /// Example: `{"cmd":"add_track","args":{"kind":"instrument"}}`
+    /// Example: `{"cmd":"add_track","args":{"kind":"instrument","instrument_preset":"synth_basic"}}`
     AddTrack {
         /// Track kind. Only `"instrument"` is valid.
         kind: String,
-        /// Instrument preset id. Only `"starter_kit"` exists; default.
+        /// Instrument preset id: `"starter_kit"` (default),
+        /// `"synth_basic"`, `"808"`, or `"sampler_melodic"`.
         #[serde(default)]
         instrument_preset: Option<String>,
         /// Display name, 1–100 characters after trimming. Defaults to
-        /// `"Drums"`, then `"Drums 2"`, `"Drums 3"`, … when taken.
+        /// the preset's name (`"Drums"`, `"Synth"`, `"808"`,
+        /// `"Sampler"`), then `" 2"`, `" 3"`, … when taken.
         #[serde(default)]
         name: Option<String>,
         /// Insertion index into the track list. Default: end.
@@ -1179,30 +1184,34 @@ pub enum Query {
 
     /// List the instruments and presets `add_track` can load.
     ///
-    /// Returns `{"instruments":[{kind,presets:[{id,name,pads}]}]}` —
+    /// Returns `{"instruments":[{kind,presets:[{id,name,pads?}]}]}` —
     /// one entry per instrument kind, each preset carrying its display
-    /// name and pad count. Pass a preset `id` as `add_track`'s
-    /// `instrument_preset` arg. Only the kit sampler's `"starter_kit"`
-    /// exists today (12 pads on GM keys).
+    /// name (kit presets also report their pad count). Pass a preset
+    /// `id` as `add_track`'s `instrument_preset` arg. Presets today:
+    /// `"starter_kit"` (kind `"kit"`, 12 pads on GM keys),
+    /// `"synth_basic"` and `"808"` (kind `"synth"`), and
+    /// `"sampler_melodic"` (kind `"sampler_melodic"`).
     ///
     /// Example: `{"query":"list_instruments_and_presets","args":{}}`
     ListInstrumentsAndPresets {},
 
-    /// Describe the pad parameters `update_pad` accepts on a track —
-    /// the valid field names, value kinds, ranges and defaults, so you
+    /// Describe the parameters a track's instrument exposes — the
+    /// valid field names, value kinds, ranges and defaults, so you
     /// never guess.
     ///
     /// `track`: id of an existing track (a `project.tracks[].id` from
     /// `get_context`; an unknown id errors and lists the valid ones).
-    /// `pad`: optional id of a pad on that track — pass it when you are
-    /// about to edit that pad; an unknown pad errors and lists the
-    /// kit's pads. Returns
-    /// `{"params":[{name,kind,min?,max?,default,unit?,values?}...]}` —
-    /// one entry per `update_pad` field (`key`, `sample`, `gain_db`,
-    /// `pan`, `pitch`, `start`, `end`, `attack_ms`, `decay_ms`,
-    /// `sustain`, `release_ms`, `choke`, `mode`), with the same ranges
-    /// `update_pad` validates. A non-kit track (none exist today)
-    /// returns an empty list.
+    /// `pad`: optional id of a pad on that track — kit tracks only;
+    /// passing it for a synth or melodic-sampler track errors (omit
+    /// `pad`). An unknown pad on a kit errors and lists the kit's pads.
+    /// Returns `{"params":[{name,kind,min?,max?,default,unit?,values?}...]}`:
+    /// on a kit, one entry per `update_pad` field (`key`, `sample`,
+    /// `gain_db`, `pan`, `pitch`, `start`, `end`, `attack_ms`,
+    /// `decay_ms`, `sustain`, `release_ms`, `choke`, `mode`); on a
+    /// synth, the 18-param registry (`wave`, `gain_db`, `cutoff_hz`,
+    /// `resonance`, `filter_env_oct`, `amp_*`, `filt_*`,
+    /// `pitch_env_*`, `drive`, `mono`, `glide_ms`); on a melodic
+    /// sampler, `sample` and `root`.
     ///
     /// Example: `{"query":"list_param_descriptors","args":{"track":"t3f9k1"}}`
     ListParamDescriptors {

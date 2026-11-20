@@ -271,11 +271,16 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         if track.mute || (any_solo && !track.solo) {
             continue;
         }
-        // Single-variant enums today; plain `let` keeps this refutable-free
-        // and extends to a `match` when more kinds arrive.
+        // Single-variant TrackKind today; plain `let` stays refutable-free.
+        // Synth and melodic-sampler tracks produce no events yet — their
+        // voices land in C-84/C-86; until then they compile to silence.
         let TrackKind::Instrument { instrument } = &track.kind;
-        let Instrument::Sampler { mode } = instrument;
-        let SamplerMode::Kit { pads } = mode;
+        let Instrument::Sampler {
+            mode: SamplerMode::Kit { pads },
+        } = instrument
+        else {
+            continue;
+        };
 
         // MIDI key → resolved pad playback params. Pads referencing
         // unknown kit names or non-kit refs are skipped; first pad wins
