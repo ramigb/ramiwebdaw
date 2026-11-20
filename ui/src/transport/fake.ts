@@ -19,7 +19,7 @@ const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 
 const COMMANDS =
-  "set_tempo, rename_project, undo, redo, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder";
+  "set_tempo, rename_project, undo, redo, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note";
 const QUERIES =
   "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples";
 
@@ -941,6 +941,125 @@ export class FakeTransport implements Transport {
           this.libraryFolders.push(path);
         }
         return ok({ folders: [...this.libraryFolders] }, false);
+      }
+      // Runtime-only preview commands: they validate like the core but
+      // change nothing (changed:false), matching the real preview voice.
+      case "preview_sample": {
+        const gain = args.gain_db;
+        if (
+          gain !== undefined &&
+          gain !== null &&
+          (typeof gain !== "number" ||
+            !Number.isFinite(gain) ||
+            gain < -60 ||
+            gain > 12)
+        ) {
+          return err(
+            "invalid_args",
+            `gain_db must be between -60 and 12 (got ${JSON.stringify(gain)})`,
+          );
+        }
+        const sample =
+          typeof args.sample === "string" && args.sample !== ""
+            ? args.sample
+            : null;
+        const path =
+          typeof args.path === "string" && args.path !== "" ? args.path : null;
+        if (sample !== null && path !== null) {
+          return err(
+            "invalid_args",
+            'preview_sample takes exactly one of `sample` or `path`, not both. Use `sample` for a "kit:<name>" ref or `path` for a file from a search_samples folder hit',
+          );
+        }
+        if (sample === null && path === null) {
+          return err(
+            "invalid_args",
+            'preview_sample needs one of `sample` (a "kit:<name>" ref like "kit:snare") or `path` (an absolute .wav path from a search_samples folder hit)',
+          );
+        }
+        if (sample !== null) {
+          const name = sample.startsWith("kit:") ? sample.slice(4) : null;
+          if (name === null || !STARTER_KIT.some(([, n]) => n === name)) {
+            const valid = STARTER_KIT.map(([, n]) => `kit:${n}`).join(", ");
+            return err(
+              "invalid_args",
+              `unknown sample ${JSON.stringify(sample)}. Valid sample refs: ${valid}. Imported audio refs arrive with import_audio; file paths are never stored`,
+            );
+          }
+          return ok({ previewing: name }, false);
+        }
+        const p = path as string;
+        const folders =
+          this.libraryFolders.length === 0
+            ? "(none — add one with add_library_folder)"
+            : this.libraryFolders.join(", ");
+        if (!this.libraryFiles.includes(p)) {
+          return err(
+            "invalid_args",
+            `cannot preview ${JSON.stringify(p)}: not an existing path. Preview paths must canonicalize to a file under a library folder: ${folders}`,
+          );
+        }
+        const under = this.libraryFolders.some(
+          (f) => p === f || p.startsWith(f.endsWith("/") ? f : `${f}/`),
+        );
+        if (!under) {
+          return err(
+            "invalid_args",
+            `cannot preview ${JSON.stringify(p)}: ${JSON.stringify(p)} is not under a library folder — arbitrary paths are never read. Preview files under: ${folders} (use search_samples folder hits for \`path\`)`,
+          );
+        }
+        if (!p.toLowerCase().endsWith(".wav")) {
+          return err(
+            "invalid_args",
+            `preview supports .wav until the M7 decoder; use a kit sample or a .wav (got ${JSON.stringify(p)})`,
+          );
+        }
+        const base = p.slice(p.lastIndexOf("/") + 1);
+        const dot = base.lastIndexOf(".");
+        return ok({ previewing: dot > 0 ? base.slice(0, dot) : base }, false);
+      }
+      case "audition_note": {
+        const key = args.key;
+        if (
+          typeof key !== "number" ||
+          !Number.isInteger(key) ||
+          key < 0 ||
+          key > 127
+        ) {
+          return err(
+            "invalid_args",
+            `key must be a MIDI note 0–127 (got ${JSON.stringify(key)}). Example: {"key":38}`,
+          );
+        }
+        const velocity = args.velocity;
+        if (
+          velocity !== undefined &&
+          velocity !== null &&
+          (typeof velocity !== "number" ||
+            !Number.isFinite(velocity) ||
+            velocity < 0 ||
+            velocity > 1)
+        ) {
+          return err(
+            "invalid_args",
+            `velocity must be between 0 and 1 (got ${JSON.stringify(velocity)})`,
+          );
+        }
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const pads = track.kind.instrument.mode.pads;
+        if (!pads.some((p) => p.key === key)) {
+          const keys = pads.map((p) => String(p.key)).join(", ");
+          return err(
+            "invalid_args",
+            keys === ""
+              ? `key ${key} has no pad on track "${track.id}": the kit has no pads. Add one with add_pad: {"track":"${track.id}","key":${key},"sample":"kit:kick"}`
+              : `key ${key} has no pad on track "${track.id}". Keys on this kit: ${keys}`,
+          );
+        }
+        return ok({ auditioning: key }, false);
       }
       case "play": {
         this.playing = true;

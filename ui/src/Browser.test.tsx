@@ -97,4 +97,61 @@ describe("browser", () => {
     const kitItem = utils.getByTestId("result-kit-kick");
     expect(kitItem.getAttribute("draggable")).toBe("true");
   });
+
+  it("clicking a kit sample dispatches preview_sample with the kit ref", async () => {
+    const transport = new FakeTransport({ library: LIBRARY });
+    const utils = render(() => <Browser transport={transport} />);
+    await waitFor(() => utils.getByTestId("kit-sample-snare"));
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(utils.getByTestId("kit-sample-snare"));
+
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "preview_sample",
+      args: { sample: "kit:snare" },
+    });
+    await waitFor(() =>
+      expect(utils.queryByTestId("browser-preview-error")).toBeNull(),
+    );
+  });
+
+  it("clicking a folder result dispatches preview_sample with the path", async () => {
+    const transport = new FakeTransport({ library: LIBRARY });
+    const utils = render(() => <Browser transport={transport} />);
+    fireEvent.input(utils.getByTestId("browser-search"), {
+      target: { value: "kick" },
+    });
+    const item = await waitFor(() =>
+      utils.getByTestId("result-folder-deep_kick_01"),
+    );
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(item);
+
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "preview_sample",
+      args: { path: "/samples/drums/deep_kick_01.wav" },
+    });
+  });
+
+  it("shows the core's error inline when a preview is rejected", async () => {
+    const transport = new FakeTransport({
+      library: {
+        folders: ["/samples/drums"],
+        files: ["/samples/drums/bell.mp3"],
+      },
+    });
+    const utils = render(() => <Browser transport={transport} />);
+    fireEvent.input(utils.getByTestId("browser-search"), {
+      target: { value: "bell" },
+    });
+    const item = await waitFor(() => utils.getByTestId("result-folder-bell"));
+
+    fireEvent.click(item);
+    await waitFor(() =>
+      expect(utils.getByTestId("browser-preview-error").textContent).toContain(
+        ".wav",
+      ),
+    );
+  });
 });

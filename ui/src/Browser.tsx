@@ -6,7 +6,8 @@
  *
  * The panel only reads through `query` and writes through `dispatch`:
  * `list_library_folders`/`add_library_folder` for the folder list,
- * `search_samples` for both the kit listing and live search. Replies
+ * `search_samples` for both the kit listing and live search, and
+ * `preview_sample` when a kit or folder hit is clicked. Replies
  * are untrusted and parsed defensively, like the step sequencer.
  *
  * There is no list-kit query, so the Starter kit section is filled by a
@@ -84,6 +85,7 @@ export default function Browser(props: { transport: Transport }) {
   const [folderError, setFolderError] = createSignal<string | null>(null);
   const [hits, setHits] = createSignal<SampleHit[] | null>(null);
   const [searchError, setSearchError] = createSignal<string | null>(null);
+  const [previewError, setPreviewError] = createSignal<string | null>(null);
 
   // A broad name search stands in for a list-kit query: one query per
   // vowel reaches every bundled sample name. Results are deduplicated
@@ -188,6 +190,14 @@ export default function Browser(props: { transport: Transport }) {
     if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
   };
 
+  // Clicking a result plays it once through the engine's preview voice
+  // (a kit ref or a folder path — the core validates which).
+  const preview = (args: { sample?: string; path?: string }) => {
+    props.transport
+      .dispatch({ cmd: "preview_sample", args })
+      .then((r) => setPreviewError(r.ok ? null : r.error.message));
+  };
+
   const kitItem = (hit: SampleHit) => {
     const ref = kitRef(hit);
     if (ref === null) return null;
@@ -197,8 +207,9 @@ export default function Browser(props: { transport: Transport }) {
         data-testid={`kit-sample-${hit.name}`}
         data-source="kit"
         draggable="true"
-        title={`${hit.name}: drag onto a step-sequencer row to use this sample on that pad.`}
+        title={`${hit.name}: click previews it; drag onto a step-sequencer row to use this sample on that pad.`}
         onDragStart={(e) => onDragStart(e, ref)}
+        onClick={() => preview({ sample: ref })}
       >
         {hit.name}
       </li>
@@ -214,8 +225,9 @@ export default function Browser(props: { transport: Transport }) {
           data-testid={`result-kit-${hit.name}`}
           data-source="kit"
           draggable="true"
-          title={`${hit.name}: drag onto a step-sequencer row to use this sample on that pad.`}
+          title={`${hit.name}: click previews it; drag onto a step-sequencer row to use this sample on that pad.`}
           onDragStart={(e) => onDragStart(e, ref)}
+          onClick={() => preview({ sample: ref })}
         >
           {hit.name}
         </li>
@@ -228,9 +240,12 @@ export default function Browser(props: { transport: Transport }) {
         data-source="folder"
         title={
           hit.path !== null
-            ? `${hit.path} — folder samples can be played but not dropped on a pad yet.`
+            ? `${hit.path} — click previews it; folder samples can be played but not dropped on a pad yet.`
             : "Folder samples can be played but not dropped on a pad yet."
         }
+        onClick={() => {
+          if (hit.path !== null) preview({ path: hit.path });
+        }}
       >
         <span class="browser-item-name">{hit.name}</span>
         <span class="browser-tag">preview only</span>
@@ -251,6 +266,11 @@ export default function Browser(props: { transport: Transport }) {
       <Show when={searchError() !== null}>
         <p class="field-error" data-testid="browser-search-error" role="alert">
           {searchError()}
+        </p>
+      </Show>
+      <Show when={previewError() !== null}>
+        <p class="field-error" data-testid="browser-preview-error" role="alert">
+          {previewError()}
         </p>
       </Show>
 

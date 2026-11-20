@@ -2,7 +2,15 @@ import { createSignal, onCleanup, onMount } from "solid-js";
 import { createMirror, createTransportMirror } from "./store";
 import { pickTransport } from "./transport";
 import type { Command, Transport } from "./transport";
-import { formatPosition, TICKS_PER_BAR } from "./position";
+import {
+  DEFAULT_BASE,
+  noteForCode,
+  noteName,
+  OCTAVE_DOWN_CODE,
+  OCTAVE_UP_CODE,
+  shiftOctave,
+} from "./keyboard";
+import { formatPosition, TICKS_PER_BAR, TICKS_PER_STEP } from "./position";
 import SettingsPanel from "./SettingsPanel";
 import StepSequencer from "./StepSequencer";
 import Browser from "./Browser";
@@ -102,6 +110,80 @@ export default function App(props: { transport?: Transport }) {
     });
   };
 
+  // PC keyboard as piano. The octave base and record arming are UI-local
+  // signals (arming is not project state); what record mode writes goes
+  // through `add_notes`, so command parity holds.
+  const [octaveBase, setOctaveBase] = createSignal(DEFAULT_BASE);
+  const [recordArmed, setRecordArmed] = createSignal(false);
+
+  // The keys audition — and record into — the same target the step
+  // sequencer shows: the first instrument track and its first slot's
+  // active pattern, discovered from the get_context mirror.
+  const pianoTrackId = () => {
+    const tracks = context()?.project.tracks;
+    if (!Array.isArray(tracks)) return undefined;
+    return tracks.find(
+      (t) =>
+        typeof t === "object" &&
+        t !== null &&
+        typeof t.id === "string" &&
+        t.kind?.type === "instrument",
+    )?.id;
+  };
+
+  const openPattern = () => {
+    const tid = pianoTrackId();
+    const project = context()?.project;
+    if (tid === undefined || project?.slots == null) return undefined;
+    for (const slot of Object.values(project.slots)) {
+      if (slot == null || slot.track !== tid) continue;
+      const active = typeof slot.active === "number" ? slot.active : 0;
+      const pid = Array.isArray(slot.variants)
+        ? slot.variants[active]
+        : undefined;
+      if (typeof pid !== "string") continue;
+      const patterns = project.patterns;
+      if (patterns == null || pid in patterns) return patterns?.[pid];
+    }
+    return undefined;
+  };
+
+  // Record mode writes one note per key press at the playhead, on the
+  // 16th grid, at the position inside the open pattern's loop.
+  const recordNote = (key: number) => {
+    const pattern = openPattern();
+    const len = pattern?.length_ticks;
+    if (pattern === undefined || typeof len !== "number" || len <= 0) {
+      return;
+    }
+    const pos = playheadTicks() % len;
+    const start = (Math.round(pos / TICKS_PER_STEP) * TICKS_PER_STEP) % len;
+    transport
+      .dispatch({
+        cmd: "add_notes",
+        args: {
+          pattern: pattern.id,
+          notes: [{ key, start, len: TICKS_PER_STEP }],
+        },
+      })
+      .then((r) => {
+        if (!r.ok) setCommandError(r.error.message);
+      });
+  };
+
+  const auditionKey = (key: number) => {
+    const track = pianoTrackId();
+    if (track === undefined) return;
+    transport
+      .dispatch({ cmd: "audition_note", args: { track, key } })
+      .then((r) => {
+        // A key with no pad on the kit is just "nothing to play" — not an
+        // error worth showing — and record mode must not write it either.
+        if (!r.ok) return;
+        if (recordArmed() && playing()) recordNote(key);
+      });
+  };
+
   // Ctrl+Z/Ctrl+Y belong to the browser while an editable control has focus.
   const editableTarget = (t: EventTarget | null) =>
     t instanceof HTMLElement &&
@@ -145,6 +227,34 @@ export default function App(props: { transport?: Transport }) {
       event.preventDefault();
       toggleAgent();
       return;
+    }
+    // PC keyboard as piano (FL layout): plain unmodified presses only,
+    // and never while typing — Ctrl+Z still reaches the undo below even
+    // though Z is a piano key. Auto-repeat is ignored: a held key is one
+    // note.
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.repeat &&
+      !editableTarget(event.target)
+    ) {
+      if (event.code === OCTAVE_DOWN_CODE) {
+        event.preventDefault();
+        setOctaveBase((b) => shiftOctave(b, -1));
+        return;
+      }
+      if (event.code === OCTAVE_UP_CODE) {
+        event.preventDefault();
+        setOctaveBase((b) => shiftOctave(b, 1));
+        return;
+      }
+      const note = noteForCode(event.code, octaveBase());
+      if (note !== null) {
+        event.preventDefault();
+        auditionKey(note);
+        return;
+      }
     }
     if (!(event.ctrlKey || event.metaKey) || editableTarget(event.target))
       return;
@@ -240,6 +350,23 @@ export default function App(props: { transport?: Transport }) {
         >
           Met
         </button>
+        <button
+          type="button"
+          aria-label="Record"
+          aria-pressed={recordArmed()}
+          data-testid="record-toggle"
+          title="Arm recording: while playing, piano keys write a note at the playhead, quantized to the 16th grid."
+          onClick={() => setRecordArmed((on) => !on)}
+        >
+          Rec
+        </button>
+        <span
+          class="octave-readout"
+          data-testid="octave-readout"
+          title="PC-keyboard piano octave: the bottom letter row (Z…) plays from this note; - and = shift it."
+        >
+          {noteName(octaveBase())}
+        </span>
         {commandError() && (
           <p class="field-error" data-testid="tempo-error" role="alert">
             {commandError()}

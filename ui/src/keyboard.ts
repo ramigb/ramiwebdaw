@@ -3,8 +3,8 @@
  * on `KeyboardEvent.code` (physical position), so non-QWERTY layouts
  * like AZERTY still hit the same notes.
  *
- * Pure mapping only — it dispatches nothing. The audition/record card
- * consumes `noteForCode` once the `audition_note` command exists.
+ * Pure mapping only — it dispatches nothing; the App keydown handler
+ * turns notes into `audition_note`/`add_notes` commands.
  */
 
 /** Default octave base: C3 (MIDI 48). */
@@ -79,4 +79,24 @@ export function noteForCode(code: string, base: number): number | null {
 /** Move the base one octave, clamped so base+19 stays inside 0..127. */
 export function shiftOctave(base: number, dir: -1 | 1): number {
   return Math.min(108, Math.max(0, base + dir * 12));
+}
+
+const NOTE_NAMES = [
+  "C",
+  "C#",
+  "D",
+  "D#",
+  "E",
+  "F",
+  "F#",
+  "G",
+  "G#",
+  "A",
+  "A#",
+  "B",
+];
+
+/** MIDI note number → name, middle C (60) = C4. */
+export function noteName(midi: number): string {
+  return `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`;
 }
