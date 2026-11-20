@@ -92,3 +92,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c13: a tx whose ops net to zero leaves a Loro undo item with an empty inverse; undo/redo now loop past such items (C-98) instead of reporting undone:false · every Ctrl+Z must visibly act; the proptest found it.
 2026-11-20 · c13: hero 3 part 2 pass excludes "Another bassline → 2nd alternative" (needs the alternatives stack of a later milestone; TODO in evals/hero3/check.ts) · M4 done-when only says the scripted plan passes.
 2026-11-20 · c13: melodic sampler resolves only kit: sample refs; other refs compile to silence (import_audio arrives in M5) · no imported-audio path exists yet; never panic on it.
+2026-11-20 · Playlist becomes the default view only in M5-8 (C-108), not C-106 · existing e2e + vitest expect Steps by default; flip once those stories are updated
+2026-11-20 · M5 audio decoding: hound (WAV) + symphonia (MP3, MPL-2.0, AGPL-compatible) + blake3 (CC0/Apache-2.0) · licences clearly AGPL-compatible, no approval needed
