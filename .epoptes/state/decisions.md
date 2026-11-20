@@ -107,3 +107,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c16 · Clip voices get a reserved tail of the voice pool; the headless audio cache never evicts (keyed by hash+sample rate) so audio-thread Arc drops are refcount-only · no-alloc rule with non-pinned user buffers.
 2026-11-20 · c16 · C-115 split: (a) sections lane + audio clip blocks (done), (b) C-119 waveforms after C-117's audio_peaks. fake.ts refuses trim/split of audio clips (C-108 covers on real headless) · keep fake from guessing core math.
 2026-11-20 · c16 · symphonia 0.5 (MPL-2.0, AGPL-compatible via MPL §3.3) added to core for MP3, named in architecture §5 codec · not an approval case.
+2026-11-20 · c16 · Verified C-105, C-115, C-117, C-119, C-109 with the orchestrator's own check.sh / milestones-check runs (target/check-c16*.log), not qa · Devin sandboxes refuse redirects and tsc; check.sh covers more.
+2026-11-20 · c16 · The audio decoder lives in crates/core/src/media.rs (core needs it for import_audio + audio_peaks; engine depends on core, so engine's decode_mono calls it) · one decoder, no dependency cycle.

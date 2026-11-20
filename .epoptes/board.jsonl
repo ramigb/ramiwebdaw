@@ -450,3 +450,12 @@
 {"ts":"2026-11-20T09:17:48.015Z","op":"comment","id":"C-115","text":"part a: sections lane (add/rename/remove, click=set_loop) + audio tracks/clips render+move/mute/delete; fake.ts sections+audio; whole-app no-throw vitest. Waveforms split to a new card (after C-117)","by":"orchestrator","cycle":16}
 {"ts":"2026-11-20T09:17:48.368Z","op":"add","id":"C-119","title":"M5-7c ui: audio clip waveforms in Playlist from audio_peaks (after C-117); vitest (split from C-115)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5","assignee":"frontend","cycle":16}
 {"ts":"2026-11-20T09:18:30.530Z","op":"set","id":"C-117","by":"orchestrator","cycle":16,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T09:32:56.018Z","op":"set","id":"C-117","by":"orchestrator","cycle":16,"column":"done"}
+{"ts":"2026-11-20T09:32:56.019Z","op":"comment","id":"C-117","text":"MP3 import (symphonia 0.5.5, content-sniffed, 2 GB cap, catch_unwind), audio_peaks{audio,buckets} with cached 4096-bucket table, save copies all media blobs; mp3_audio_clip_plays; check.sh green","by":"orchestrator","cycle":16}
+{"ts":"2026-11-20T09:33:30.891Z","op":"set","id":"C-119","by":"orchestrator","cycle":16,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T09:33:31.336Z","op":"set","id":"C-109","by":"orchestrator","cycle":16,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-20T09:44:21.095Z","op":"set","id":"C-119","by":"orchestrator","cycle":16,"column":"done"}
+{"ts":"2026-11-20T09:44:21.096Z","op":"comment","id":"C-119","text":"waveform canvas per audio clip from audio_peaks (2048 buckets, cached per id), fake audio_peaks; 4 vitest; check.sh green","by":"orchestrator","cycle":16}
+{"ts":"2026-11-20T09:44:21.408Z","op":"set","id":"C-109","by":"orchestrator","cycle":16,"column":"done"}
+{"ts":"2026-11-20T09:44:21.409Z","op":"comment","id":"C-109","text":"check_M5 filled; all Rust done-when tests pass; fails only on the C-108 Playwright story (not written yet)","by":"orchestrator","cycle":16}
+{"ts":"2026-11-20T09:46:21.836Z","op":"add","id":"C-120","title":"core: MP3 encoder delay: enable symphonia gapless (FormatOptions enable_gapless) in media.rs so MP3 audio starts on the clip tick, not ~25 ms late; test asserts first sound within 1 ms of the clip start frame (M5 Windows check 'plays in time')","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5","assignee":"engineer","priority":"med","cycle":16}
