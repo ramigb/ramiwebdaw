@@ -176,8 +176,70 @@ check_M2() {
 
 # M3
 check_M3() {
-    echo "M3: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M3 build headless =="
+    cargo build -q -p rdaw-headless || status=1
+
+    echo "== M3 agent vs headless =="
+    if (cd ui && node ../evals/turns.mjs) 2>&1 | tee target/ms-M3-turns.log; then
+        :
+    else
+        status=1
+    fi
+    for test_name in \
+        five_calls_one_undo_step \
+        stop_mid_turn_one_undo_step \
+        hero3_part1; do
+        if ! grep -Fqx "PASS $test_name" target/ms-M3-turns.log; then
+            echo "MISSING PASS: $test_name" >&2
+            status=1
+        fi
+    done
+
+    echo "== M3 hero 3 eval exists =="
+    if {
+        test -f evals/hero3/part1.ts &&
+            (cd ui && npm run eval -- --eval hero3-part1 --provider scripted --model hero3)
+    } 2>&1 | tee target/ms-M3-eval.log; then
+        :
+    else
+        status=1
+    fi
+
+    echo "== M3 parity + core tests =="
+    if cargo test -p rdaw-headless 2>&1 | tee target/ms-M3-headless.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M3-headless.log \
+        every_command_and_query_is_a_valid_tool \
+        ws_agent_turn_is_one_undo_step || status=1
+
+    if cargo test -p rdaw-core --test agent_context 2>&1 | tee target/ms-M3-core.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M3-core.log \
+        view_commands_never_join_undo_or_history \
+        get_context_drops_chat_and_stays_capped || status=1
+
+    echo "== M3 Playwright agent story =="
+    if (cd ui && npm run e2e -- --grep "agent boom-bap") 2>&1 | tee target/ms-M3-playwright.log; then
+        :
+    else
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M4
