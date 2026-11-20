@@ -24,3 +24,6 @@ One row per round, newest at the bottom.
 | c7 | 0h08m | C-43, M1 critic | ok | kick-loop script + Windows doc; M1 done, 5 fix cards |
 | c7 | 0h19m | C-12, C-50 | ok | M2 split into 9 cards; step-seq commands + polymeter test |
 | c7 | 0h30m | C-51, C-55 | ok | swing exact at playback; step sequencer UI |
+| c8 | 0h12m | C-59, C-61 | ok | pad commands + full pad model; FL key map + F6 |
+| c8 | 0h30m | C-60 | ok | engine pan/pitch/trim/ADSR/gated + per-track choke, choke test |
+| c8 | 0h50m | C-54 | ok | library folders + search_samples; kit kicks rank first |

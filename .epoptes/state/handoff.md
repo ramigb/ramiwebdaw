@@ -1,15 +1,15 @@
-# Handoff (end of cycle 7)
-M1 DONE (critic: no high; scores line appended; milestone event + Telegram sent with docs/windows-check.md steps).
-M2 "Beat in 60 seconds" current. Done-when status: polymeter 12-over-16 ✓ (crates/core/tests/step_seq.rs), swing 50% exact ✓ (crates/engine/tests/swing.rs); choke ✗ (C-52), Playwright beat→get_pattern ✗ (C-57), search_samples("kick") ✗ (C-54). check.sh green at afa5ff9.
-Done in c7: C-43 kick-loop.mjs (+set_tempo 120), C-50 set_swing/set_pattern_length/set_row_length/toggle_step, C-51 swing warp in compile(), C-55 ui/src/StepSequencer.tsx (testids step-<key>-<step>, swing/length inputs; FakeTransport mirrors core semantics).
-Next 3 (M2 order; pair one engineer + one frontend per round):
-1. C-52 pads (add/update/remove_pad, ADSR, choke, one-shot/gated) + choke offline test — engineer, cargo.
-   In parallel: C-56 browser panel (frontend, vitest only; search_samples types won't exist yet → build against FakeTransport or wait for C-54).
-2. C-53 default new project (90 BPM, Drums + kit on 8 rows, 16-step pattern + clip) — then the step seq opens it with no clicks.
-3. C-54 library + search_samples(name) + preview_sample + audition_note; then C-57 (PC keyboard, Space/F6, Playwright beat story), C-58 M2-check.
-Open fix cards: C-45 ASIO flag (med), C-46 metronome-after-wrap test (med), C-47..C-49 low. At most one med per round.
+# Handoff (end of cycle 8)
+M2 "Beat in 60 seconds" current (board header still says M1: only med/low M1 cards remain open).
+Done-when: swing 50% ✓ (engine/tests/swing.rs), polymeter 12/16 ✓ (core/tests/step_seq.rs), choke ✓ (engine/tests/pads.rs choke_works_closed_hat_cuts_open_hat), search_samples("kick") ✓ (core/tests/library.rs). Missing: Playwright beat→play→get_pattern (C-57). check.sh green at 559c683.
+Done in c8: C-59 add/update/remove_pad + full Pad model (hats choke 1), C-60 engine pad fields + choke, C-61 ui/src/keyboard.ts (noteForCode, FL layout) + F6 focus, C-54 library folders + search_samples + list_library_folders.
+C-52 cut (split). New: C-62 preview_sample + audition_note (engine preview voice, no doc change).
+Next (pair one cargo task + one vitest-only frontend task per round):
+1. C-62 preview/audition (engineer, cargo) ‖ C-56 browser panel (frontend, vitest only: search_samples/list_library_folders/add_library_folder types now exist in ui/src/gen; preview click can wait for C-62 types or land in a follow-up).
+2. C-53 default new project (90 BPM, Drums+kit 8 rows, 16-step pattern+clip open).
+3. C-57 rest: PC keys → audition_note (+ record at playhead), Playwright story click beat → play → get_pattern; then C-58 M2-check.
+Med: C-46 (metronome wrap test) is a cargo task, take it when a cargo slot is free.
 Gotchas:
-- Devin often can't redirect npx/bash scripts → runs unredirected; orchestrator re-runs check.sh (≈5 min) to verify.
-- Swing curve decided (decisions.md): d = swing×80 ticks; Event::tick now stores the warped tick.
-- set_pattern_length is non-destructive; polymeter is write-time only (decisions.md).
-- StepSequencer per-step strip: Shift+click / right-click / Shift+Enter selects a cell.
+- Folder samples can't go onto pads yet: the doc stores only "kit:<name>" (or later an AudioId). Dropping a folder sample on a pad needs import_audio (M5 command, copy+BLAKE3) pulled forward, or the browser only drags kit samples in M2. Decide when planning C-56 and log it.
+- Library folders are runtime-only (not persisted across restarts): shortcut, later card stores them in the app data dir.
+- Devin workers can't run `bash scripts/*.sh` or `cd ui` forms; they run the steps manually. Orchestrator runs check.sh (~5 min) to verify.
+- Swing/polymeter/pad decisions are in decisions.md.
