@@ -8,7 +8,7 @@ use rdaw_core::{
     Clip, Command, Core, Instrument, NewNote, Note, Origin, Pad, Pattern, PatternOrigin, Project,
     SamplerMode, Slot, Track, TrackKind, TrackRole, BAR_TICKS, PPQ,
 };
-use rdaw_engine::{compile, render_offline, Engine};
+use rdaw_engine::{channel, compile, render_offline, AudioRenderer, Engine};
 
 const SR: u32 = 48_000;
 
@@ -22,6 +22,12 @@ fn user() -> Origin {
 /// `clip_len` lets tests make the clip longer than the pattern so
 /// repeats unroll.
 fn build_kick(core: &mut Core, clip_len: Option<u64>) {
+    build_hit(core, 36, clip_len)
+}
+
+/// `build_kick` on any kit pad `key` — e.g. rim (GM 37), a 3 840-sample
+/// hit whose tail can't overlap 250 ms-spaced hits at fast tempos.
+fn build_hit(core: &mut Core, key: u8, clip_len: Option<u64>) {
     core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
         .expect("set_tempo");
     let r = core
@@ -59,7 +65,7 @@ fn build_kick(core: &mut Core, clip_len: Option<u64>) {
             notes: [0, 960, 1920, 2880]
                 .into_iter()
                 .map(|start| NewNote {
-                    key: 36,
+                    key: u64::from(key),
                     start,
                     len: 240,
                     vel: None,
@@ -87,6 +93,15 @@ fn build_kick(core: &mut Core, clip_len: Option<u64>) {
 fn kick_project(clip_len: Option<u64>) -> Project {
     let mut core = Core::new();
     build_kick(&mut core, clip_len);
+    core.project()
+}
+
+/// `build_hit` at a chosen tempo (the default is 120 BPM) and pad `key`.
+fn kick_project_tempo(bpm: f64, key: u8) -> Project {
+    let mut core = Core::new();
+    build_hit(&mut core, key, None);
+    core.dispatch(Command::SetTempo { bpm }, user())
+        .expect("set_tempo");
     core.project()
 }
 
@@ -480,4 +495,98 @@ fn metronome_clicks_after_loop_wrap() {
     let audio = render_offline(&ep, SR, SR as usize * 2, 333);
     let onsets = detect_onsets(&mono(&audio));
     assert_onsets(&onsets, &[0, 24_000, 48_000, 72_000]);
+}
+
+/// Drive `AudioRenderer::render` in stereo for `frames` output frames
+/// in 333-frame blocks — the live-output path (`channel` + control
+/// sends), same block size `render_offline` uses so outputs compare
+/// sample-for-sample. `between_blocks` runs before each block: that is
+/// where control sends (project swaps) go, like a real host.
+fn render_live(
+    renderer: &mut AudioRenderer,
+    frames: usize,
+    mut between_blocks: impl FnMut(usize),
+) -> Vec<f32> {
+    let mut out = vec![0.0f32; frames * 2];
+    let mut done = 0;
+    while done < frames {
+        between_blocks(done);
+        let n = (frames - done).min(333);
+        renderer.render(&mut out[done * 2..(done + n) * 2], 2);
+        done += n;
+    }
+    out
+}
+
+/// C-37 fix: a mid-flight project swap must not cut ringing voices or
+/// shift the playhead — the output stays sample-identical to an
+/// uninterrupted render.
+#[test]
+fn swap_same_project_while_playing_is_seamless() {
+    let project = kick_project(None);
+    let reference = render_offline(&compile(&project, SR), SR, SR as usize, 333);
+
+    let (handle, mut renderer) = channel(SR);
+    handle
+        .set_project(Arc::new(compile(&project, SR)))
+        .expect("set_project");
+    handle.play().expect("play");
+    // Swap right after the block covering frame ~24010: at drain time
+    // the playhead is 24 309, inside the second kick's tail.
+    let swap = Arc::new(compile(&project, SR));
+    let mut swapped = false;
+    let out = render_live(&mut renderer, SR as usize, |done| {
+        if done == 24_309 && !swapped {
+            handle.set_project(Arc::clone(&swap)).expect("swap");
+            swapped = true;
+        }
+    });
+    assert_eq!(out, reference, "a same-project swap must be seamless");
+}
+
+/// C-37 fix: hammering swaps every block must not double-trigger or
+/// skip an event — the four kicks still land exactly on the beats.
+#[test]
+fn swap_never_double_triggers_or_skips() {
+    let project = kick_project(None);
+    let (handle, mut renderer) = channel(SR);
+    handle
+        .set_project(Arc::new(compile(&project, SR)))
+        .expect("set_project");
+    handle.play().expect("play");
+    let swap = Arc::new(compile(&project, SR));
+    let out = render_live(&mut renderer, SR as usize * 2, |_| {
+        handle.set_project(Arc::clone(&swap)).expect("swap");
+    });
+    let onsets = detect_onsets(&mono(&out));
+    assert_onsets(&onsets, &[0, 24_000, 48_000, 72_000]);
+}
+
+/// C-37 fix: a tempo-change swap keeps the exact musical position via
+/// the fractional tick — no doubled onset, and the remaining hits land
+/// at the new tempo's beat frames.
+#[test]
+fn tempo_change_swap_keeps_position() {
+    let (handle, mut renderer) = channel(SR);
+    handle
+        .set_project(Arc::new(compile(&kick_project_tempo(120.0, 37), SR)))
+        .expect("set_project");
+    handle.play().expect("play");
+    let fast = Arc::new(compile(&kick_project_tempo(240.0, 37), SR));
+    let mut swapped = false;
+    let out = render_live(&mut renderer, SR as usize * 2, |done| {
+        if done == 24_309 && !swapped {
+            handle.set_project(Arc::clone(&fast)).expect("swap");
+            swapped = true;
+        }
+    });
+    let onsets = detect_onsets(&mono(&out));
+    // Playhead at swap: frame 24 309 = tick 972.36 (spt 25) → frame
+    // ~12 155 at spt 12.5. Hits at ticks 1 920 / 2 880 (frames 24 000 /
+    // 36 000 under the new tempo) land at output 24 309 + (24 000 −
+    // 12 155) = 36 154 and + 23 845 = 48 154. Tick 960's hit at frame
+    // 12 000 precedes the new playhead: played already, not repeated.
+    // Rim hits: 250 ms spacing would sit inside a kick tail and defeat
+    // the onset detector.
+    assert_onsets(&onsets, &[0, 24_000, 36_154, 48_154]);
 }

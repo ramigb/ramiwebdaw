@@ -129,3 +129,10 @@
 {"ts":"2026-11-20T01:07:24.138Z","op":"set","id":"C-36","by":"orchestrator","cycle":5,"column":"review"}
 {"ts":"2026-11-20T01:10:15.007Z","op":"set","id":"C-36","by":"orchestrator","cycle":5,"column":"done"}
 {"ts":"2026-11-20T01:10:15.008Z","op":"comment","id":"C-36","text":"loop wrap (mid-block, multi-wrap, voices ring across), metronome clicks with downbeat accent incl. after wrap, assert_no_alloc test over process() with stealing/wrap/clicks + live-guard test; THIRD_PARTY rows for hound + assert_no_alloc","by":"orchestrator","cycle":5}
+{"ts":"2026-11-20T01:11:31.063Z","op":"add","id":"C-41","title":"M1-6b wire live output: headless Dispatcher owns EngineHandle (recompile on change, forward play/stop/set_playhead, get_transport reads engine playhead), NullOutput in --ws/--mcp-stdio, cpal + list_audio_devices/set_audio_device behind headless feature audio-out, src-tauri enables it; assert_send<Dispatcher>","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M1","assignee":"engineer","cycle":5}
+{"ts":"2026-11-20T01:11:31.408Z","op":"set","id":"C-37","by":"orchestrator","cycle":5,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T01:21:35.828Z","op":"set","id":"C-37","by":"orchestrator","cycle":5,"column":"review"}
+{"ts":"2026-11-20T01:22:50.107Z","op":"set","id":"C-37","by":"orchestrator","cycle":5,"column":"doing"}
+{"ts":"2026-11-20T01:27:03.332Z","op":"set","id":"C-37","by":"orchestrator","cycle":5,"column":"review"}
+{"ts":"2026-11-20T01:29:40.144Z","op":"set","id":"C-37","by":"orchestrator","cycle":5,"column":"done"}
+{"ts":"2026-11-20T01:29:40.145Z","op":"comment","id":"C-37","text":"engine host side: channel()→EngineHandle+AudioRenderer over rtrb, off-thread project retire, NullOutput (wall-clock paced), cpal_out behind audio-out (checked+clippy for x86_64-pc-windows-msvc); glitch-free swaps (voices hold Arc buffers, exact playhead remap); renderer no-alloc test","by":"orchestrator","cycle":5}

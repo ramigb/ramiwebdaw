@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use assert_no_alloc::{assert_no_alloc, reset_violation_count, violation_count, AllocDisabler};
 use rdaw_core::{Command, Core, NewNote, Origin, Project, STEP_TICKS};
-use rdaw_engine::{compile, Engine};
+use rdaw_engine::{channel, compile, Engine};
 
 #[global_allocator]
 static A: AllocDisabler = AllocDisabler;
@@ -135,6 +135,43 @@ fn process_never_allocates() {
         0,
         "process() allocated on the audio path"
     );
+}
+
+/// C-37: `AudioRenderer::render` is what the live outputs actually call
+/// (NullOutput thread, cpal callback) — it must satisfy the same rule
+/// as `process`: control drains, project swaps with retire-to-ring,
+/// channel mapping and publish, all allocation-free. Control sends stay
+/// outside the guard: they run on the control thread, where allocation
+/// is allowed.
+#[test]
+fn renderer_never_allocates() {
+    let project = busy_project();
+    let (handle, mut renderer) = channel(SR);
+    handle
+        .set_project(Arc::new(compile(&project, SR)))
+        .expect("set_project");
+    // Spare projects: swapping inside the guarded region retires the
+    // old `Arc` through the return ring.
+    let spares: Vec<Arc<_>> = (0..2).map(|_| Arc::new(compile(&project, SR))).collect();
+    let mut out = vec![0.0f32; 512 * 6];
+    let channel_counts = [1usize, 2, 6];
+
+    reset_violation_count();
+    for i in 0..60 {
+        match i {
+            1 => handle.play().expect("play"),
+            10 => handle.set_playhead(0).expect("set_playhead"),
+            20 => handle.set_project(Arc::clone(&spares[0])).expect("swap 1"),
+            40 => handle.set_project(Arc::clone(&spares[1])).expect("swap 2"),
+            50 => handle.stop().expect("stop"),
+            _ => {}
+        }
+        let ch = channel_counts[i % channel_counts.len()];
+        assert_no_alloc(|| {
+            renderer.render(&mut out[..256 * ch], ch);
+        });
+    }
+    assert_eq!(violation_count(), 0, "render() allocated on the audio path");
 }
 
 /// Guard sanity check: the disabler is live, so an allocation inside

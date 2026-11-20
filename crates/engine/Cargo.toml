@@ -8,8 +8,16 @@ description = "Audio engine: DSP, instruments, effects, mixer, transport, offlin
 [dependencies]
 rdaw-core = { version = "0.1.0", path = "../core" }
 hound = "3.5"
+rtrb = "0.4.1"
+# Optional: live audio output via cpal (feature `audio-out`).
+cpal = { version = "0.18.2", optional = true }
 
 [dev-dependencies]
 # warn_debug: count violations instead of aborting, so tests can assert
 # on violation_count() (the crate's documented check) rather than dying.
 assert_no_alloc = { workspace = true, features = ["warn_debug"] }
+
+[features]
+# Live device output (WASAPI/CoreAudio/ALSA via cpal). Off by default:
+# WSL has no ALSA headers, and tests must not need a device.
+audio-out = ["dep:cpal"]

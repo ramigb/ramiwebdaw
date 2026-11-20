@@ -3,8 +3,9 @@
 //!
 //! Real-time rules for `process`: no allocation, no locks, no I/O, no
 //! logging. All events and sample buffers are precomputed by
-//! [`crate::compile`]; voices index into the project's buffer table, so
-//! `process` never clones or drops an `Arc`.
+//! [`crate::compile`]; voices hold an `Arc` clone on their buffer
+//! (refcount bump only — no allocation, and for `OnceLock`-pinned kit
+//! buffers an `Arc` drop can never free memory on this thread).
 
 use std::sync::Arc;
 
@@ -19,18 +20,23 @@ const MAX_VOICES: usize = 64;
 
 /// One playing (or scheduled-to-start) one-shot.
 ///
-/// `buffer` indexes `EngineProject::samples` rather than holding an `Arc`:
-/// the voice table is a plain fixed array and `process` never performs an
-/// `Arc` clone/drop. Safe while voices are killed on `set_project` —
-/// see the shortcut note there for the future lock-free swap.
+/// `buffer` is an `Arc` clone of `EngineProject::samples[i]` taken at
+/// trigger time — a refcount bump, no allocation — so a voice keeps
+/// sounding across a project swap even when the new project's table
+/// indexes its buffers differently. Kit and click buffers live in
+/// process-wide `OnceLock`s, so a voice dropping its `Arc` can never
+/// free memory on the audio thread (the `OnceLock` always holds a ref).
+/// shortcut: user samples (M7) are not `OnceLock`-pinned — a swapped
+/// voice could hold the last ref and free on the audio thread; retire
+/// voice-held buffers off-thread when audio files land.
 #[derive(Debug, Default, Clone)]
 struct Voice {
     active: bool,
     /// Frames of silence left before the sample starts (block-internal
     /// event offset — this is what makes scheduling sample-accurate).
     delay: u32,
-    /// Index into `EngineProject::samples`.
-    buffer: u32,
+    /// The sample buffer this voice plays (set at trigger).
+    buffer: Option<Arc<[f32]>>,
     /// Read position inside the buffer (integer: kit plays at native rate).
     pos: u32,
     gain: f32,
@@ -40,10 +46,11 @@ struct Voice {
 
 /// Plays one `EngineProject` into interleaved stereo f32, block by block.
 ///
-/// Not `Send`-safe by contract yet: `set_project`/`set_playhead` are plain
-/// setters meant to be called on the same thread that runs `process` (or
-/// behind whatever synchronization the host adds). The lock-free atomic
-/// swap lands with the live output card.
+/// Single-threaded by contract: `set_project`/`set_playhead` are plain
+/// setters meant to run on the same thread as `process`. Live output
+/// serializes them onto the audio thread through
+/// [`AudioRenderer`](crate::AudioRenderer)'s lock-free control ring —
+/// hosts never call these from the UI thread.
 pub struct Engine {
     /// Output sample rate — informational today; scheduling uses
     /// `EngineProject::samples_per_tick` and buffers play at native rate.
@@ -83,24 +90,34 @@ impl Engine {
         }
     }
 
-    /// Swap the compiled project. Keeps the current playhead frame if a
-    /// project was already loaded (the timeline is continuous), otherwise
-    /// maps the last requested tick through the new tempo. Voices are
-    /// killed and the event cursor re-seeks.
+    /// Swap the compiled project mid-flight. The playhead keeps its
+    /// exact musical position: an identical tempo map keeps the frame
+    /// verbatim; a tempo change remaps through the fractional tick
+    /// (`frame / old_spt × new_spt`, rounded) — never a rounded `u64`
+    /// tick, whose ±half-tick error could retrigger or skip an event.
+    /// With no project loaded, the last requested tick maps through the
+    /// new tempo. The event cursor re-seeks to the first event at or
+    /// after the new playhead frame; anything earlier was already
+    /// played. Voices keep sounding across the swap.
     ///
-    /// shortcut: plain assignment; call it between `process` blocks.
-    /// The real path (C-36/C-37) must swap the `Arc` atomically and retire
-    /// the old project off the audio thread so deallocation never happens
-    /// inside `process`.
-    pub fn set_project(&mut self, project: Arc<EngineProject>) {
-        let had_project = self.project.is_some();
-        if !had_project {
-            self.playhead_frame = project.tick_to_frame(self.playhead_tick);
-        }
-        self.project = Some(project);
+    /// Returns the retired project (`None` when no project was loaded).
+    /// The caller — not the engine — decides where it is dropped: the
+    /// audio path hands it to a return ring so the control thread frees
+    /// it, keeping deallocation out of `process`.
+    pub fn set_project(&mut self, project: Arc<EngineProject>) -> Option<Arc<EngineProject>> {
+        self.playhead_frame = match &self.project {
+            // Identical tempo map: the frame stays exactly where it is.
+            Some(old) if old.samples_per_tick == project.samples_per_tick => self.playhead_frame,
+            // Tempo change: preserve the fractional tick.
+            Some(old) => ((self.playhead_frame as f64 / old.samples_per_tick)
+                * project.samples_per_tick)
+                .round() as u64,
+            None => project.tick_to_frame(self.playhead_tick),
+        };
         let frame = self.playhead_frame;
+        let old = self.project.replace(project);
         self.seek_cursor(frame);
-        self.kill_voices();
+        old
     }
 
     /// Start playback at the current playhead.
@@ -213,7 +230,7 @@ impl Engine {
                     voice.delay -= 1;
                     continue;
                 }
-                let Some(buffer) = project.samples.get(voice.buffer as usize) else {
+                let Some(buffer) = voice.buffer.as_ref() else {
                     voice.active = false;
                     continue;
                 };
@@ -248,11 +265,16 @@ impl Engine {
         while self.cursor < events.len() && events[self.cursor].frame < seg_end {
             let event = &events[self.cursor];
             if event.frame >= seg_start {
-                self.trigger(
-                    event.sample,
-                    event.gain,
-                    (written + (event.frame - seg_start)) as u32,
-                );
+                // `sample` indexes the project's buffer table; a
+                // hand-built project could hold a bad index — skip,
+                // never panic.
+                if let Some(buffer) = project.samples.get(event.sample as usize) {
+                    self.trigger(
+                        Arc::clone(buffer),
+                        event.gain,
+                        (written + (event.frame - seg_start)) as u32,
+                    );
+                }
             }
             self.cursor += 1;
         }
@@ -292,14 +314,21 @@ impl Engine {
             } else {
                 project.metronome_click
             };
-            self.trigger(sample, 1.0, (written + (frame - seg_start)) as u32);
+            if let Some(buffer) = project.samples.get(sample as usize) {
+                self.trigger(
+                    Arc::clone(buffer),
+                    1.0,
+                    (written + (frame - seg_start)) as u32,
+                );
+            }
             beat += 1;
         }
     }
 
     /// Fire a one-shot `delay` frames into the current block. Uses a free
-    /// slot, else steals the oldest voice.
-    fn trigger(&mut self, buffer: u32, gain: f32, delay: u32) {
+    /// slot, else steals the oldest voice. `buffer` is cloned from the
+    /// project's table — a refcount bump, not an allocation.
+    fn trigger(&mut self, buffer: Arc<[f32]>, gain: f32, delay: u32) {
         let index = self.voices.iter().position(|v| !v.active).or_else(|| {
             self.voices
                 .iter()
@@ -313,7 +342,7 @@ impl Engine {
         self.voices[index] = Voice {
             active: true,
             delay,
-            buffer,
+            buffer: Some(buffer),
             pos: 0,
             gain,
             seq: self.seq,

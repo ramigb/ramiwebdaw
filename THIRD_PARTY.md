@@ -19,6 +19,8 @@ date when adding dependencies or pinned model downloads.
 | futures-util | 0.3 | MIT OR Apache-2.0 | crates/headless (WebSocket stream/sink) |
 | rmcp | 3.11 | Apache-2.0 | crates/headless (MCP stdio server for --mcp-stdio) |
 | hound | 3.5.1 | Apache-2.0 | assets/kit/generate (writes kit WAVs), crates/engine (decodes embedded kit WAVs) |
+| rtrb | 0.4.1 | MIT OR Apache-2.0 | crates/engine (lock-free SPSC control + retired-project rings) |
+| cpal | 0.18.2 | Apache-2.0 | crates/engine (optional `audio-out`: live device output; ASIO not enabled) |
 | assert_no_alloc | 1.1.2 | BSD-1-Clause | crates/engine (dev-only: no-alloc test of process()) |
 | tauri | 2 | MIT OR Apache-2.0 | src-tauri (desktop shell, IPC) |
 | tauri-build | 2 | MIT OR Apache-2.0 | src-tauri (build script) |
