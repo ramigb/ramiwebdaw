@@ -10,6 +10,8 @@ Next:
 3. C-78 (tools test vs real headless: reuse evals/run.mjs scripted path + a Stop-mid-turn test; wire into check.sh), C-80 Playwright story (Ctrl+K → scripted hero3 → beat → one Ctrl+Z), C-81 M3-check.
 Med cards waiting: C-64 (per-step detune ignored, engine), C-46.
 Gotchas:
+- c10 found: get_context returns the full Project incl. chat → fix in C-72 (card comment has details). milestones-check M0/M1/M2 still PASS after c10.
+- M3 Windows-check notice must name the blind src-tauri edits: origin param (C-73) + keychain/plugin-http (C-76). Add `npx vite build` to C-77/C-80 acceptance.
 - Devin workers can't run fmt/clippy --workspace/check.sh; some did run --dump-schema this time. Orchestrator always runs: cargo fmt --all; bash scripts/gen-schema.sh; bash scripts/check.sh.
 - Same-value set_tempo/set_key/rename_project are now no-ops (changed:false). Specs that "set 90" on the default project change nothing.
 - Hard-coded tool-name lists: crates/headless/src/schema.rs + dispatch.rs tests. Every new-command brief must say so.
