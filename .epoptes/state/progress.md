@@ -18,3 +18,6 @@ One row per round, newest at the bottom.
 | c5 | 0h11m | C-35 | ok | engine compile+scheduler+kit voice+offline render; onsets ±1 ms pass |
 | c5 | 0h20m | C-36 | ok | loop wrap, metronome, assert_no_alloc test on process() |
 | c5 | 0h39m | C-37 (+fix1) | ok | engine host side, cpal behind feature, glitch-free swaps |
+| c6 | 0h08m | C-41, C-40 | ok | headless drives live engine (NullOutput); M1 check section with name guards |
+| c6 | 0h17m | C-42 | ok | cpal behind audio-out, device switching w/ fallback, src-tauri wired |
+| c6 | 0h23m | C-39, C-30 | ok | Playwright transport story; milestones-check M1 passes; tauri lock seeded |

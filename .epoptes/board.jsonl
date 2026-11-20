@@ -161,3 +161,4 @@
 {"ts":"2026-11-20T01:54:39.566Z","op":"comment","id":"C-39","text":"ui/e2e/transport.spec.ts: play moves playhead, stop freezes, Space toggles, Settings empty-device state, against live headless engine","by":"orchestrator","cycle":6}
 {"ts":"2026-11-20T01:54:39.858Z","op":"set","id":"C-40","by":"orchestrator","cycle":6,"column":"done"}
 {"ts":"2026-11-20T01:54:39.859Z","op":"comment","id":"C-40","text":"check_M1 runs engine + headless + Playwright + Windows clippy with name guards; passes","by":"orchestrator","cycle":6}
+{"ts":"2026-11-20T01:54:58.523Z","op":"add","id":"C-44","title":"Next cycle: run C-43 (kick-loop script, needed for Rami's M1 Windows check), then the M1 critic review; M1 milestones-check already passes.","src":"orchestrator","epic":"job-1","column":"backlog","cycle":6}
