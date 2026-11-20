@@ -292,3 +292,9 @@
 {"ts":"2026-11-20T05:04:02.552Z","op":"comment","id":"C-72","text":"list_instruments_and_presets, list_param_descriptors, show/select runtime view state, get_context capped (full:true for mirror) without chat; exact undo-depth property asserts","by":"orchestrator","cycle":11}
 {"ts":"2026-11-20T05:04:02.846Z","op":"set","id":"C-77","by":"orchestrator","cycle":11,"column":"done"}
 {"ts":"2026-11-20T05:04:02.847Z","op":"comment","id":"C-77","text":"docked agent panel (Ctrl+K, picker, keys via KeyStore, streaming, chips, Stop, chat from get_chat; scripted provider DEV-only); store passes full:true","by":"orchestrator","cycle":11}
+{"ts":"2026-11-20T05:04:09.717Z","op":"set","id":"C-78","by":"orchestrator","cycle":11,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T05:04:10.002Z","op":"set","id":"C-76","by":"orchestrator","cycle":11,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T05:19:14.219Z","op":"set","id":"C-78","by":"orchestrator","cycle":11,"column":"done"}
+{"ts":"2026-11-20T05:19:14.220Z","op":"comment","id":"C-78","text":"evals/turns.mjs vs real headless: 5 calls = 1 undo step, Stop mid-turn = 1 step, hero3 part1; wired into check.sh","by":"orchestrator","cycle":11}
+{"ts":"2026-11-20T05:19:14.517Z","op":"set","id":"C-76","by":"orchestrator","cycle":11,"column":"done"}
+{"ts":"2026-11-20T05:19:14.518Z","op":"comment","id":"C-76","text":"src-tauri keyring get/set/delete_api_key + tauri-plugin-http (scoped capability); panel uses plugin fetch in Tauri. Blind: Windows check pending","by":"orchestrator","cycle":11}

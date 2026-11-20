@@ -257,11 +257,19 @@ export default function AgentPanel(props: {
     const apiKey = i.needsKey
       ? ((await keyStore.get(i.id)) ?? undefined)
       : undefined;
+    // Inside Tauri, provider calls go through plugin-http's fetch (Rust
+    // backend → no CORS); the dynamic import keeps the plugin out of
+    // browser/vitest loads entirely.
+    const tauriFetch =
+      typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+        ? (await import("@tauri-apps/plugin-http")).fetch
+        : undefined;
     return createRealModel({
       provider: i.id,
       model: model() === "" ? undefined : model(),
       apiKey,
       baseURL: baseURL() === "" ? undefined : baseURL(),
+      fetch: tauriFetch,
     });
   };
 

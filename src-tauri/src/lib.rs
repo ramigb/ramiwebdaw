@@ -1,3 +1,18 @@
+// ---------------------------------------------------------------------------
+// Windows check notes (src-tauri does not build under WSL — verify on Windows):
+//  1. `cargo tauri dev`, open the agent panel (Ctrl+K), pick Anthropic,
+//     paste a Claude key, "Save key" → "Key saved". The credential appears
+//     in Credential Manager → Windows Credentials as service "RamiWebDAW",
+//     user "anthropic". Reload the app → still "Key saved"; "Clear"
+//     removes it → "No key saved".
+//  2. Send the boom-bap prompt → a beat appears live. The provider request
+//     goes through tauri-plugin-http's fetch (scope in
+//     capabilities/default.json); a scope/CORS error means the panel did
+//     not pick up the plugin fetch (see AgentPanel.tsx `buildModel`).
+//  3. Unknown provider ids must be refused with the valid list; no key
+//     material may appear in any error or log.
+// ---------------------------------------------------------------------------
+
 //! Tauri host for the Rust core: the UI talks to the shared
 //! [`Dispatcher`] through two IPC commands, `dispatch` and `query`.
 //!
@@ -118,6 +133,64 @@ fn err(code: &str, message: String) -> Value {
     json!({"ok": false, "error": {"code": code, "message": message}})
 }
 
+// ---------------------------------------------------------------------------
+// Provider API keys (ui/src/keys.ts `TauriKeyStore`): the OS keychain via
+// `keyring`, service "RamiWebDAW", user = provider id. Only providers that
+// need a key (ui/src/agent/realProviders.ts `needsKey`) are accepted; any
+// other id is refused with the valid list. Keys are capped at 4096 chars,
+// never logged, and never appear in error strings.
+
+const KEYCHAIN_SERVICE: &str = "RamiWebDAW";
+const KEY_PROVIDERS: [&str; 3] = ["anthropic", "openai", "google"];
+const MAX_KEY_CHARS: usize = 4096;
+
+fn key_entry(provider: &str) -> Result<keyring::Entry, String> {
+    if !KEY_PROVIDERS.contains(&provider) {
+        return Err(format!(
+            "Unknown provider \"{provider}\". Valid providers: {}.",
+            KEY_PROVIDERS.join(", ")
+        ));
+    }
+    keyring::Entry::new(KEYCHAIN_SERVICE, provider)
+        .map_err(|e| format!("keychain unavailable for provider \"{provider}\": {e}"))
+}
+
+/// Returns the saved API key for `provider`, or null when none is saved.
+/// `provider` must be one of: anthropic, openai, google.
+#[tauri::command]
+fn get_api_key(provider: String) -> Result<Option<String>, String> {
+    match key_entry(&provider)?.get_password() {
+        Ok(key) => Ok(Some(key)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("keychain read failed for provider \"{provider}\": {e}")),
+    }
+}
+
+/// Saves `key` as the API key for `provider` (non-empty, ≤ 4096 chars).
+/// `provider` must be one of: anthropic, openai, google.
+#[tauri::command]
+fn set_api_key(provider: String, key: String) -> Result<(), String> {
+    let entry = key_entry(&provider)?;
+    if key.is_empty() {
+        return Err("\"key\" must be a non-empty API key string.".to_string());
+    }
+    if key.chars().count() > MAX_KEY_CHARS {
+        return Err(format!("\"key\" exceeds the {MAX_KEY_CHARS}-character limit."));
+    }
+    entry
+        .set_password(&key)
+        .map_err(|e| format!("keychain write failed for provider \"{provider}\": {e}"))
+}
+
+/// Removes the saved API key for `provider`; succeeds when none is saved.
+#[tauri::command]
+fn delete_api_key(provider: String) -> Result<(), String> {
+    match key_entry(&provider)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("keychain delete failed for provider \"{provider}\": {e}")),
+    }
+}
+
 /// Poisoned mutexes still yield the dispatcher: a panicking IPC call must
 /// not wedge the whole UI.
 fn lock<'a>(state: &'a State<'_, AppState>) -> std::sync::MutexGuard<'a, Dispatcher> {
@@ -138,8 +211,15 @@ pub fn run() {
         dispatcher: Mutex::new(dispatcher),
     };
     tauri::Builder::default()
+        .plugin(tauri_plugin_http::init())
         .manage(state)
-        .invoke_handler(tauri::generate_handler![dispatch, query])
+        .invoke_handler(tauri::generate_handler![
+            dispatch,
+            query,
+            get_api_key,
+            set_api_key,
+            delete_api_key
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -33,3 +33,4 @@ One row per round, newest at the bottom.
 | c10 | 0h05m | C-13 C-70 | ok | M3 split into 12 cards; AI SDK deps installed, licenses recorded |
 | c10 | 0h31m | C-71 C-74 C-75 | ok | set_key/scale/chord/undo_history; agent loop; providers + scripted + key store |
 | c10 | 0h44m | C-73 C-79 | ok | chat in doc + agent origin on wire; evals runner + hero3 checker |
+| c11 | 0h25m | C-72, C-77 | ok | core view/presets/descriptors queries, capped context; agent panel docked |

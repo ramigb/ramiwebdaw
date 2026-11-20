@@ -24,6 +24,8 @@ date when adding dependencies or pinned model downloads.
 | assert_no_alloc | 1.1.2 | BSD-1-Clause | crates/engine (dev-only: no-alloc test of process()) |
 | tauri | 2 | MIT OR Apache-2.0 | src-tauri (desktop shell, IPC) |
 | tauri-build | 2 | MIT OR Apache-2.0 | src-tauri (build script) |
+| tauri-plugin-http | 2.9 | MIT OR Apache-2.0 | src-tauri (CORS-free fetch for agent providers) |
+| keyring | 3.6 | MIT OR Apache-2.0 | src-tauri (provider API keys in the OS keychain) |
 
 ## UI (npm)
 
