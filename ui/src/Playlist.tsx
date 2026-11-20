@@ -15,14 +15,18 @@
  * `set_loop` on release; double-clicking an empty lane spot places a
  * pattern clip through `add_pattern_clip` (creating a pattern first
  * when the track has none); double-clicking a clip opens its pattern in
- * Steps via `show`. Snap (bar/beat/step/off) is a view-local setting
- * applied to every gesture.
+ * Steps via `show`. Audio clips draw the slice of the file's waveform
+ * they play — peaks come from the `audio_peaks` query, fetched once
+ * per audio id into a module-level view cache. Snap (bar/beat/step/off)
+ * is a view-local setting applied to every gesture.
  */
 import {
   createEffect,
   createMemo,
   createSignal,
   For,
+  onCleanup,
+  onMount,
   Show,
   type Accessor,
 } from "solid-js";
@@ -64,6 +68,9 @@ interface ClipView {
   /** The audio id the active take plays (audio clips only) — the
    * `audio` field `get_context` flattens onto the clip. */
   audio?: string;
+  /** The active take's source offset into the file, in seconds
+   * (audio clips only). */
+  srcOffsetSec?: number;
   start: number;
   len: number;
   /** Ticks into the pattern loop where playback begins (default 0). */
@@ -127,23 +134,128 @@ function parseClips(track: unknown): ClipView[] {
       return [{ ...base, kind: "pattern" as const, slot: o.slot, offset }];
     }
     if (o.type === "audio_clip") {
-      // The active take's audio id — `get_context` flattens it onto
-      // the clip; `takes[active].audio` is the fallback when it
-      // didn't.
+      // The active take's audio id and source offset — `get_context`
+      // flattens them onto the clip; `takes[active]` is the fallback
+      // when it didn't.
+      const takes = Array.isArray(o.takes) ? o.takes : [];
+      const active =
+        typeof o.active === "number" && Number.isInteger(o.active)
+          ? o.active
+          : 0;
+      const take = takes[active] ?? takes[0];
+      const takeFields = take as {
+        audio?: unknown;
+        src_offset_sec?: unknown;
+      } | null;
       let audio = typeof o.audio === "string" ? o.audio : undefined;
-      if (audio === undefined && Array.isArray(o.takes)) {
-        const active =
-          typeof o.active === "number" && Number.isInteger(o.active)
-            ? o.active
-            : 0;
-        const take = o.takes[active] ?? o.takes[0];
-        const a = (take as { audio?: unknown } | null)?.audio;
+      if (audio === undefined) {
+        const a = takeFields?.audio;
         audio = typeof a === "string" ? a : undefined;
       }
-      return [{ ...base, kind: "audio" as const, audio, offset: 0 }];
+      const off = o.src_offset_sec ?? takeFields?.src_offset_sec;
+      const srcOffsetSec =
+        typeof off === "number" && Number.isFinite(off) && off >= 0 ? off : 0;
+      return [
+        {
+          ...base,
+          kind: "audio" as const,
+          audio,
+          srcOffsetSec,
+          offset: 0,
+        },
+      ];
     }
     return [];
   });
+}
+
+/** Buckets the whole-file peak table is sliced into — one fetch
+ * resolution for every clip of the same file. */
+const PEAK_BUCKETS = 2048;
+
+/** Flat color for the waveform — mirrors --text-secondary in
+ * theme.css; canvas can't read CSS vars cheaply. */
+const C_WAVE = "#a9aeba";
+
+/** The validated `audio_peaks` reply: `buckets` `[min, max]` pairs in
+ * −1..=1 covering the file's whole mono-mixdown waveform. */
+interface PeaksView {
+  buckets: number;
+  peaks: [number, number][];
+}
+
+/** `audio_peaks` reply → PeaksView, or null on a malformed reply —
+ * wire data is untrusted and never throws a render. */
+function parsePeaksReply(value: unknown): PeaksView | null {
+  const o = value as { buckets?: unknown; peaks?: unknown } | null;
+  if (o === null || typeof o !== "object") return null;
+  const { buckets, peaks } = o;
+  if (
+    typeof buckets !== "number" ||
+    !Number.isInteger(buckets) ||
+    buckets < 1 ||
+    !Array.isArray(peaks) ||
+    peaks.length !== buckets
+  ) {
+    return null;
+  }
+  const out: [number, number][] = [];
+  for (const p of peaks) {
+    if (
+      !Array.isArray(p) ||
+      typeof p[0] !== "number" ||
+      !Number.isFinite(p[0]) ||
+      typeof p[1] !== "number" ||
+      !Number.isFinite(p[1])
+    ) {
+      return null;
+    }
+    out.push([
+      Math.max(-1, Math.min(1, p[0])),
+      Math.max(-1, Math.min(1, p[1])),
+    ]);
+  }
+  return { buckets, peaks: out };
+}
+
+/**
+ * Module-level view cache of `audio_peaks` replies: one promise per
+ * audio id, per transport (audio ids are only unique within a
+ * project). Peaks are immutable per id — the file never changes — so
+ * a success never refetches. An error reply (e.g. the blob has not
+ * synced) resolves `null` and is evicted once settled, so a later
+ * mount retries instead of refiring on every render in the meantime.
+ * This is a view cache, not project state: safe outside the store.
+ */
+const peaksCache = new WeakMap<
+  Transport,
+  Map<string, Promise<PeaksView | null>>
+>();
+
+function fetchPeaks(
+  transport: Transport,
+  audio: string,
+): Promise<PeaksView | null> {
+  let byAudio = peaksCache.get(transport);
+  if (byAudio === undefined) {
+    byAudio = new Map();
+    peaksCache.set(transport, byAudio);
+  }
+  let p = byAudio.get(audio);
+  if (p === undefined) {
+    p = transport
+      .query({ query: "audio_peaks", args: { audio, buckets: PEAK_BUCKETS } })
+      .then(parsePeaksReply)
+      .catch(() => null);
+    byAudio.set(audio, p);
+    // Failures are not immutable — evict them so the next mount retries
+    // (e.g. once an unsynced blob arrives); successes cache forever.
+    const store = byAudio;
+    void p.then((v) => {
+      if (v === null && store.get(audio) === p) store.delete(audio);
+    });
+  }
+  return p;
 }
 
 export default function Playlist(props: {
@@ -246,13 +358,34 @@ export default function Playlist(props: {
         return [{ id: o.id, name: o.name, start: o.start, end: o.end }];
       })
       .sort(
-        (a, b) => a.start - b.start || a.end - b.end || a.id.localeCompare(b.id),
+        (a, b) =>
+          a.start - b.start || a.end - b.end || a.id.localeCompare(b.id),
       );
   });
 
   const slots = () => props.context()?.project.slots ?? {};
   const patterns = () => props.context()?.project.patterns ?? {};
   const loopRegion = () => props.context()?.project.loop_region ?? null;
+  /** Project tempo for clip-seconds math; a missing or bogus mirror
+   * value falls back to 120. */
+  const tempo = () => {
+    const bpm = props.context()?.project.tempo_bpm;
+    return typeof bpm === "number" && bpm > 0 ? bpm : 120;
+  };
+  /** An imported file's duration in seconds (frames / sample_rate) —
+   * undefined when the entry is missing or malformed. */
+  const audioSeconds = (audio: string | undefined) => {
+    const f =
+      audio !== undefined ? props.context()?.project.audio?.[audio] : undefined;
+    const rate = f?.sample_rate;
+    const frames = f?.frames;
+    return typeof rate === "number" &&
+      rate > 0 &&
+      typeof frames === "number" &&
+      frames > 0
+      ? frames / rate
+      : undefined;
+  };
   /** Whether any track is soloed — non-solo lanes then render dimmed. */
   const anySolo = createMemo(() => tracks().some((t) => t.solo));
 
@@ -1261,6 +1394,21 @@ export default function Playlist(props: {
                           onDblClick={(e) => onClipDblClick(e, clip)}
                         >
                           <span class="pl-clip-name">{clipName(clip)}</span>
+                          <Show
+                            when={
+                              clip.kind === "audio" && clip.audio !== undefined
+                            }
+                          >
+                            <ClipWave
+                              transport={props.transport}
+                              clipId={clip.id}
+                              audio={clip.audio ?? ""}
+                              srcOffsetSec={clip.srcOffsetSec ?? 0}
+                              lenTicks={() => shown().len}
+                              tempoBpm={tempo}
+                              fileSeconds={() => audioSeconds(clip.audio)}
+                            />
+                          </Show>
                           <Show when={isLinked(clip)}>
                             <span
                               class="pl-clip-link"
@@ -1306,5 +1454,129 @@ export default function Playlist(props: {
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The waveform one audio clip draws: the slice of the file's whole-file
+ * peak table the clip plays — the seconds window [src_offset_sec,
+ * src_offset_sec + clip length in seconds at the current tempo],
+ * stretched across the clip's width. The part of the window past the
+ * file end draws flat. Peaks come from `fetchPeaks` (one query per
+ * audio id); an error reply draws no waveform — the clip block itself
+ * still renders. No canvas in jsdom: getContext returns null and the
+ * draw bails, leaving only the data attributes tests assert on.
+ */
+function ClipWave(props: {
+  transport: Transport;
+  clipId: string;
+  audio: string;
+  /** The active take's source offset into the file, in seconds. */
+  srcOffsetSec: number;
+  /** Live accessor for the clip's length in ticks (follows trims). */
+  lenTicks: Accessor<number>;
+  /** Live accessor for the project tempo in bpm. */
+  tempoBpm: Accessor<number>;
+  /** Live accessor for the file's duration in seconds (undefined when
+   * the file entry is missing or malformed). */
+  fileSeconds: Accessor<number | undefined>;
+}) {
+  const [reply, setReply] = createSignal<PeaksView | null>(null);
+  let canvas: HTMLCanvasElement | undefined;
+
+  onMount(() => {
+    let live = true;
+    void fetchPeaks(props.transport, props.audio).then((v) => {
+      if (live) setReply(v);
+    });
+    onCleanup(() => {
+      live = false;
+    });
+  });
+
+  /** The clip's length in file seconds at the current tempo (PPQ 960). */
+  const clipSeconds = () =>
+    (props.lenTicks() / TICKS_PER_BEAT) * (60 / props.tempoBpm());
+
+  /** The whole-file bucket range the clip's source window maps onto,
+   * clamped to the file — the tail past the file end draws flat. */
+  const bucketRange = createMemo(() => {
+    const r = reply();
+    const fileSec = props.fileSeconds();
+    if (r === null || fileSec === undefined || fileSec <= 0) return null;
+    const spb = fileSec / r.buckets;
+    const start = Math.min(
+      r.buckets,
+      Math.max(0, Math.floor(props.srcOffsetSec / spb)),
+    );
+    const end = Math.min(
+      r.buckets,
+      Math.max(0, Math.ceil((props.srcOffsetSec + clipSeconds()) / spb)),
+    );
+    return { start, end: Math.max(start, end) };
+  });
+
+  /** Whole-window draw: one column per canvas pixel, a min..max bar for
+   * the bucket the column's source time lands in, a flat center line
+   * where the window runs outside the file. */
+  const draw = () => {
+    const r = reply();
+    const rng = bucketRange();
+    const fileSec = props.fileSeconds();
+    if (
+      canvas === undefined ||
+      r === null ||
+      rng === null ||
+      fileSec === undefined ||
+      fileSec <= 0 ||
+      import.meta.env.MODE === "test"
+    ) {
+      return;
+    }
+    const g = canvas.getContext("2d");
+    if (g === null) return;
+    const w = Math.max(1, Math.round(props.lenTicks() / TICKS_PER_PX));
+    const h = canvas.clientHeight || 40;
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const mid = h / 2;
+    const amp = h / 2 - 1;
+    const spb = fileSec / r.buckets;
+    const clipSec = clipSeconds();
+    g.fillStyle = C_WAVE;
+    for (let x = 0; x < w; x++) {
+      const b = Math.floor((props.srcOffsetSec + (x / w) * clipSec) / spb);
+      if (b < 0 || b >= r.buckets) {
+        g.fillRect(x, mid, 1, 1);
+        continue;
+      }
+      const [mn, mx] = r.peaks[b];
+      g.fillRect(x, mid - mx * amp, 1, Math.max(1, (mx - mn) * amp));
+    }
+  };
+
+  // Redraw whenever the peaks, the mapped window, the tempo or the
+  // clip width changes (a trim; a future zoom changes TICKS_PER_PX —
+  // the same width expression feeds the canvas buffer then).
+  createEffect(() => {
+    draw();
+  });
+
+  return (
+    <Show when={bucketRange()}>
+      {(rng) => (
+        <canvas
+          ref={(el) => {
+            canvas = el;
+            draw();
+          }}
+          class="pl-clip-wave"
+          data-testid={`playlist-wave-${props.clipId}`}
+          data-bucket-start={rng().start}
+          data-bucket-end={rng().end}
+          data-buckets-drawn={rng().end - rng().start}
+        />
+      )}
+    </Show>
   );
 }

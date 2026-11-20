@@ -350,4 +350,48 @@ describe("FakeTransport sections + audio", () => {
       expect(split.error.message).toMatch(/not implemented/i);
     }
   });
+
+  it("audio_peaks returns deterministic peaks for a seeded file and validates like core", async () => {
+    const t = new FakeTransport();
+    const audio = t.seedAudio({
+      name: "a.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+
+    const reply = (await t.query({
+      query: "audio_peaks",
+      args: { audio, buckets: 8 },
+    })) as { audio: string; buckets: number; peaks: [number, number][] };
+    expect(reply.audio).toBe(audio);
+    expect(reply.buckets).toBe(8);
+    expect(reply.peaks).toHaveLength(8);
+    // Sine envelope: near-silent edges, ~0.8 mid-file, symmetric min.
+    expect(reply.peaks[0][1]).toBeLessThan(0.2);
+    expect(reply.peaks[4][1]).toBeGreaterThan(0.7);
+    for (const [mn, mx] of reply.peaks) {
+      expect(mn).toBeCloseTo(-mx, 10);
+    }
+    // Deterministic: a repeat call returns identical peaks.
+    const again = (await t.query({
+      query: "audio_peaks",
+      args: { audio, buckets: 8 },
+    })) as { peaks: [number, number][] };
+    expect(again.peaks).toEqual(reply.peaks);
+
+    // buckets must be an integer 1–4096; the error names the range.
+    for (const buckets of [0, -1, 4097, 2.5, "8", undefined]) {
+      await expect(
+        t.query({ query: "audio_peaks", args: { audio, buckets } }),
+      ).rejects.toThrow(/1 and 4096/);
+    }
+    // An unknown audio id errors and lists the valid ids.
+    await expect(
+      t.query({
+        query: "audio_peaks",
+        args: { audio: "nope", buckets: 8 },
+      }),
+    ).rejects.toThrow(/nope.*a\.wav/);
+  });
 });

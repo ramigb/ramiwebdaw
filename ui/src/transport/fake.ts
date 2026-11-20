@@ -26,7 +26,7 @@ const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 const COMMANDS =
   "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors";
+  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -1072,6 +1072,9 @@ export class FakeTransport implements Transport {
     }
     if (name === "list_param_descriptors") {
       return Promise.resolve().then(() => this.paramDescriptors(args));
+    }
+    if (name === "audio_peaks") {
+      return Promise.resolve().then(() => this.audioPeaks(args));
     }
     return Promise.reject(
       new Error(
@@ -3280,6 +3283,40 @@ export class FakeTransport implements Transport {
       }
     }
     return { root: rootName, scale: scaleId, notes };
+  }
+
+  /**
+   * `audio_peaks`: deterministic synthetic peaks for a seeded file — a
+   * sine envelope over the file (silent edges, ~0.8 mid-file) tests can
+   * assert. Validation mirrors core: `audio` must be a `project.audio`
+   * key (an unknown id lists the valid ones) and `buckets` an integer
+   * 1–4096. Seeded files are always "synced" — no audio_not_synced here.
+   */
+  private audioPeaks(args: Record<string, unknown>): unknown {
+    const file =
+      typeof args.audio === "string"
+        ? this.project.audio[args.audio]
+        : undefined;
+    if (file === undefined) {
+      throw new Error(this.unknownAudioMessage(args.audio));
+    }
+    const buckets = args.buckets;
+    if (
+      typeof buckets !== "number" ||
+      !Number.isInteger(buckets) ||
+      buckets < 1 ||
+      buckets > 4096
+    ) {
+      throw new Error(
+        `buckets must be an integer between 1 and 4096 (got ${JSON.stringify(args.buckets)}). Example: {"audio":"${file.id}","buckets":512}`,
+      );
+    }
+    const peaks: [number, number][] = [];
+    for (let i = 0; i < buckets; i++) {
+      const env = 0.8 * Math.sin((Math.PI * (i + 0.5)) / buckets);
+      peaks.push([-env, env]);
+    }
+    return { audio: file.id, buckets, peaks };
   }
 
   /**

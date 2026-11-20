@@ -206,7 +206,8 @@ export default function App(props: { transport?: Transport }) {
   const focusTestId = (testid: string) => {
     const el = document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
     el?.focus();
-    el?.scrollIntoView({ block: "nearest" });
+    // jsdom has no scrollIntoView — a no-op there, real in the browser.
+    el?.scrollIntoView?.({ block: "nearest" });
   };
 
   const onKeyDown = (event: KeyboardEvent) => {

@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import Playlist from "./Playlist";
+import type { ProjectContext } from "./store";
 import { FakeTransport } from "./transport/fake";
 
 afterEach(cleanup);
@@ -1050,5 +1052,139 @@ describe("playlist audio clips", () => {
     await waitFor(() =>
       expect(queryByTestId(`playlist-clip-${clip}`)).toBeNull(),
     );
+  });
+});
+
+describe("playlist audio clip waveforms", () => {
+  it("audio clip draws a waveform from audio_peaks — fetched once per audio id", async () => {
+    const transport = new FakeTransport();
+    const { track, audio, clip } = await seedAudioClip(transport);
+    // A second clip of the same file shares the fetch.
+    const clip2 = (
+      await dispatch(transport, {
+        cmd: "add_audio_clip",
+        args: { track, audio, start: 4 * BAR, len: BAR },
+      })
+    ).clip_id as string;
+    const qSpy = vi.spyOn(transport, "query");
+    const { getByTestId } = await renderPlaylist(transport);
+
+    await waitFor(() => {
+      expect(getByTestId(`playlist-wave-${clip}`)).toBeTruthy();
+      expect(getByTestId(`playlist-wave-${clip2}`)).toBeTruthy();
+    });
+    const peakCalls = qSpy.mock.calls.filter(
+      ([q]) => (q as { query?: string }).query === "audio_peaks",
+    );
+    expect(peakCalls).toHaveLength(1);
+    expect(peakCalls[0][0]).toEqual({
+      query: "audio_peaks",
+      args: { audio, buckets: 2048 },
+    });
+  });
+
+  it("waveform window follows src_offset and clip length", async () => {
+    const transport = new FakeTransport();
+    transport.seedAudio({
+      id: "a1",
+      name: "clip.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100, // exactly one second of audio
+    });
+    const audioClip = (id: string, src: number, len: number) => ({
+      type: "audio_clip" as const,
+      id,
+      takes: [{ audio: "a1", src_offset_sec: src }],
+      active: 0,
+      start: 0,
+      len,
+      gain_db: 0,
+      fade_in: 0,
+      fade_out: 0,
+      fade_curve: "linear",
+      muted: false,
+      audio: "a1",
+      src_offset_sec: src,
+    });
+    const ctx: ProjectContext = {
+      project: {
+        name: "t",
+        tempo_bpm: 120,
+        schema_version: 1,
+        tracks: [
+          {
+            id: "t1",
+            name: "Audio",
+            kind: { type: "audio", arm: false, monitor: false },
+            clips: [
+              // 960 ticks = one beat = 0.5 s at 120 bpm → [0.25, 0.75] of 1 s
+              audioClip("c1", 0.25, 960),
+              // 4 bars = 2 s at 120 bpm → [0.5, 2.5], clamps at file end
+              audioClip("c2", 0.5, 4 * BAR),
+            ],
+          },
+        ],
+        audio: {
+          a1: {
+            id: "a1",
+            hash: "h",
+            name: "clip.wav",
+            sample_rate: 44100,
+            channels: 2,
+            frames: 44100,
+          },
+        },
+      },
+      can_undo: false,
+      can_redo: false,
+      project_path: null,
+      open_tx_label: null,
+      warnings: [],
+    };
+    const { getByTestId } = render(() => (
+      <Playlist transport={transport} context={() => ctx} />
+    ));
+
+    // 2048 buckets over the 1 s file → 1/2048 s per bucket.
+    await waitFor(() => {
+      const w1 = getByTestId("playlist-wave-c1");
+      expect(w1.getAttribute("data-bucket-start")).toBe("512");
+      expect(w1.getAttribute("data-bucket-end")).toBe("1536");
+      expect(w1.getAttribute("data-buckets-drawn")).toBe("1024");
+
+      const w2 = getByTestId("playlist-wave-c2");
+      expect(w2.getAttribute("data-bucket-start")).toBe("1024");
+      expect(w2.getAttribute("data-bucket-end")).toBe("2048");
+      expect(w2.getAttribute("data-buckets-drawn")).toBe("1024");
+    });
+  });
+
+  it("audio_peaks error leaves the clip without a waveform", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    // e.g. the blob has not synced to this machine yet.
+    const real = transport.query.bind(transport);
+    const qSpy = vi
+      .spyOn(transport, "query")
+      .mockImplementation((q) =>
+        (q as { query?: string }).query === "audio_peaks"
+          ? Promise.reject(new Error("audio_not_synced"))
+          : real(q),
+      );
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+
+    await waitFor(() => getByTestId(`playlist-clip-${clip}`));
+    await waitFor(() =>
+      expect(
+        qSpy.mock.calls.some(
+          ([q]) => (q as { query?: string }).query === "audio_peaks",
+        ),
+      ).toBe(true),
+    );
+    // Let the rejected fetch settle through the cache promise.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(queryByTestId(`playlist-wave-${clip}`)).toBeNull();
+    expect(getByTestId(`playlist-clip-${clip}`)).toBeTruthy();
   });
 });
