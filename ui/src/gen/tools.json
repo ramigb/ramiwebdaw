@@ -2056,12 +2056,12 @@
       "name": "set_audio_device"
     },
     {
-      "description": "Import a WAV file into the project's audio media.\n\n`path`: a `.wav` file on this machine. The source is read\nread-only — its bytes are never modified — validated as a WAV\n(other formats error \"only .wav for now; MP3 support is\ncoming\"), hashed with BLAKE3, and copied into the project media\ndir under the hash as the file name (no extension — decoders\nsniff content). The document stores metadata only — the file\nbasename, BLAKE3 hex `hash`, `sample_rate`, `channels` and\n`frames` — never the path. Re-importing the same bytes returns\nthe existing audio id (dedup by content hash, no new entry).\n`get_context` → `project.audio` lists imported files; create an\naudio track for them with `add_track` `kind:\"audio\"`. Returns\n`{\"audio_id\":\"<id>\"}`. Undoable — undo removes the metadata\nentry; the copied file stays in the media dir.\n\nExample: `{\"cmd\":\"import_audio\",\"args\":{\"path\":\"/home/ada/samples/break.wav\"}}`",
+      "description": "Import a WAV or MP3 file into the project's audio media.\n\n`path`: a `.wav` or `.mp3` file on this machine. The source is\nread-only — its bytes are never modified — sniffed and\nvalidated as audio (a non-audio file errors\n`unsupported_audio` naming the supported formats: WAV, MP3),\nhashed with BLAKE3, and copied into the project media dir under\nthe hash as the file name (no extension — decoders sniff\ncontent). The document stores metadata only — the file\nbasename, BLAKE3 hex `hash`, `sample_rate`, `channels` and\n`frames` — never the path. Re-importing the same bytes returns\nthe existing audio id (dedup by content hash, no new entry).\n`get_context` → `project.audio` lists imported files; create an\naudio track for them with `add_track` `kind:\"audio\"`, and draw\nthe waveform with `audio_peaks`. Returns `{\"audio_id\":\"<id>\"}`.\nUndoable — undo removes the metadata entry; the copied file\nstays in the media dir.\n\nExample: `{\"cmd\":\"import_audio\",\"args\":{\"path\":\"/home/ada/samples/break.mp3\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
           "path": {
-            "description": "Path to a `.wav` file on this machine; read-only, never\nstored in the document.",
+            "description": "Path to a `.wav` or `.mp3` file on this machine; read-only,\nnever stored in the document.",
             "type": "string"
           }
         },
@@ -2715,6 +2715,31 @@
       },
       "kind": "query",
       "name": "list_param_descriptors"
+    },
+    {
+      "description": "Waveform peaks of an imported audio file — what a waveform view\ndraws.\n\n`audio`: id of an imported file (a key of `get_context` →\n`project.audio`; an unknown id errors and lists the valid ones).\n`buckets`: how many `[min, max]` pairs to return, 1–4096 — the\nfile's whole mono-mixdown waveform is sliced into that many\nequal buckets, values in −1..=1. An audio id whose blob has not\nsynced to this machine yet errors `audio_not_synced` — retry\nonce sync finishes. Repeat calls are cheap: each blob is decoded\nonce into a cached peak table. Returns `{\"audio\", \"buckets\",\n\"peaks\":[[min,max]...]}` with exactly `buckets` entries.\n\nExample: `{\"query\":\"audio_peaks\",\"args\":{\"audio\":\"a3f9k1\",\"buckets\":512}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "description": "Id of an imported audio file (a `project.audio` key).",
+            "type": "string"
+          },
+          "buckets": {
+            "description": "Number of `[min, max]` buckets, 1–4096.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "audio",
+          "buckets"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "audio_peaks"
     }
   ],
   "version": 1

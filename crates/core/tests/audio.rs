@@ -130,7 +130,7 @@ fn import_audio_dedups_by_hash() {
 }
 
 #[test]
-fn import_audio_rejects_non_wav_with_fix_it() {
+fn import_audio_rejects_non_audio_with_fix_it() {
     let dir = temp_dir("notwav");
     let mp3 = dir.join("song.mp3");
     let mut f = std::fs::File::create(&mp3).unwrap();
@@ -145,13 +145,9 @@ fn import_audio_rejects_non_wav_with_fix_it() {
             path: mp3.to_string_lossy().into_owned(),
         },
     );
-    assert_eq!(e.code, "invalid_args");
-    assert!(
-        e.message
-            .contains("only .wav for now; MP3 support is coming"),
-        "{}",
-        e.message
-    );
+    assert_eq!(e.code, "unsupported_audio");
+    assert!(e.message.contains("WAV"), "{}", e.message);
+    assert!(e.message.contains("MP3"), "{}", e.message);
     assert!(core.project().audio.is_empty());
 
     // And a missing file tells the caller what a valid call needs.

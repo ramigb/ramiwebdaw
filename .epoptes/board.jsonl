@@ -442,3 +442,11 @@
 {"ts":"2026-11-20T08:48:48.673Z","op":"set","id":"C-118","by":"orchestrator","cycle":15,"column":"review"}
 {"ts":"2026-11-20T08:52:23.943Z","op":"set","id":"C-118","by":"orchestrator","cycle":15,"column":"done"}
 {"ts":"2026-11-20T08:52:23.945Z","op":"comment","id":"C-118","text":"core: Clip::AudioClip + Take, add_audio_clip (default len = file length at tempo), all gestures on audio clips (trim/split advance src_offset_sec), materialize validation, get_context; 9 tests","by":"orchestrator","cycle":15}
+{"ts":"2026-11-20T08:58:34.248Z","op":"set","id":"C-105","by":"orchestrator","cycle":16,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T08:58:34.736Z","op":"set","id":"C-115","by":"orchestrator","cycle":16,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T09:17:42.194Z","op":"set","id":"C-105","by":"orchestrator","cycle":16,"column":"done"}
+{"ts":"2026-11-20T09:17:42.195Z","op":"comment","id":"C-105","text":"AudioClips sound in engine + offline render: audio_file::decode_mono, compile_with_audio, chase, reserved voices; 10 tests incl. no_alloc; check.sh green","by":"orchestrator","cycle":16}
+{"ts":"2026-11-20T09:17:48.014Z","op":"set","id":"C-115","by":"orchestrator","cycle":16,"column":"done"}
+{"ts":"2026-11-20T09:17:48.015Z","op":"comment","id":"C-115","text":"part a: sections lane (add/rename/remove, click=set_loop) + audio tracks/clips render+move/mute/delete; fake.ts sections+audio; whole-app no-throw vitest. Waveforms split to a new card (after C-117)","by":"orchestrator","cycle":16}
+{"ts":"2026-11-20T09:17:48.368Z","op":"add","id":"C-119","title":"M5-7c ui: audio clip waveforms in Playlist from audio_peaks (after C-117); vitest (split from C-115)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5","assignee":"frontend","cycle":16}
+{"ts":"2026-11-20T09:18:30.530Z","op":"set","id":"C-117","by":"orchestrator","cycle":16,"column":"doing","assignee":"engineer"}

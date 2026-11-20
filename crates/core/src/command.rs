@@ -1068,26 +1068,28 @@ pub enum Command {
         id: Option<String>,
     },
 
-    /// Import a WAV file into the project's audio media.
+    /// Import a WAV or MP3 file into the project's audio media.
     ///
-    /// `path`: a `.wav` file on this machine. The source is read
-    /// read-only — its bytes are never modified — validated as a WAV
-    /// (other formats error "only .wav for now; MP3 support is
-    /// coming"), hashed with BLAKE3, and copied into the project media
-    /// dir under the hash as the file name (no extension — decoders
-    /// sniff content). The document stores metadata only — the file
+    /// `path`: a `.wav` or `.mp3` file on this machine. The source is
+    /// read-only — its bytes are never modified — sniffed and
+    /// validated as audio (a non-audio file errors
+    /// `unsupported_audio` naming the supported formats: WAV, MP3),
+    /// hashed with BLAKE3, and copied into the project media dir under
+    /// the hash as the file name (no extension — decoders sniff
+    /// content). The document stores metadata only — the file
     /// basename, BLAKE3 hex `hash`, `sample_rate`, `channels` and
     /// `frames` — never the path. Re-importing the same bytes returns
     /// the existing audio id (dedup by content hash, no new entry).
     /// `get_context` → `project.audio` lists imported files; create an
-    /// audio track for them with `add_track` `kind:"audio"`. Returns
-    /// `{"audio_id":"<id>"}`. Undoable — undo removes the metadata
-    /// entry; the copied file stays in the media dir.
+    /// audio track for them with `add_track` `kind:"audio"`, and draw
+    /// the waveform with `audio_peaks`. Returns `{"audio_id":"<id>"}`.
+    /// Undoable — undo removes the metadata entry; the copied file
+    /// stays in the media dir.
     ///
-    /// Example: `{"cmd":"import_audio","args":{"path":"/home/ada/samples/break.wav"}}`
+    /// Example: `{"cmd":"import_audio","args":{"path":"/home/ada/samples/break.mp3"}}`
     ImportAudio {
-        /// Path to a `.wav` file on this machine; read-only, never
-        /// stored in the document.
+        /// Path to a `.wav` or `.mp3` file on this machine; read-only,
+        /// never stored in the document.
         path: String,
     },
 
@@ -1717,6 +1719,27 @@ pub enum Query {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pad: Option<String>,
     },
+
+    /// Waveform peaks of an imported audio file — what a waveform view
+    /// draws.
+    ///
+    /// `audio`: id of an imported file (a key of `get_context` →
+    /// `project.audio`; an unknown id errors and lists the valid ones).
+    /// `buckets`: how many `[min, max]` pairs to return, 1–4096 — the
+    /// file's whole mono-mixdown waveform is sliced into that many
+    /// equal buckets, values in −1..=1. An audio id whose blob has not
+    /// synced to this machine yet errors `audio_not_synced` — retry
+    /// once sync finishes. Repeat calls are cheap: each blob is decoded
+    /// once into a cached peak table. Returns `{"audio", "buckets",
+    /// "peaks":[[min,max]...]}` with exactly `buckets` entries.
+    ///
+    /// Example: `{"query":"audio_peaks","args":{"audio":"a3f9k1","buckets":512}}`
+    AudioPeaks {
+        /// Id of an imported audio file (a `project.audio` key).
+        audio: String,
+        /// Number of `[min, max]` buckets, 1–4096.
+        buckets: u32,
+    },
 }
 
 impl Query {
@@ -1736,6 +1759,7 @@ impl Query {
             Query::GetChat { .. } => "get_chat",
             Query::ListInstrumentsAndPresets {} => "list_instruments_and_presets",
             Query::ListParamDescriptors { .. } => "list_param_descriptors",
+            Query::AudioPeaks { .. } => "audio_peaks",
         }
     }
 }

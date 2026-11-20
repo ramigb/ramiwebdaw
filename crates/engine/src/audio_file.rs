@@ -4,62 +4,19 @@
 //! cache, tests) — file I/O, decoding and resampling never touch
 //! `Engine::process`.
 
-use std::io::Cursor;
 use std::path::Path;
 
 /// Decode `path` into mono f32 at `target_sr`. The blob is named by
-/// content hash — no extension — so the container is sniffed, not the
-/// name. Channels are averaged down; a source rate ≠ `target_sr` gets
-/// a linear resample. Any failure — missing/unreadable file,
-/// unsupported container, malformed WAV, empty content — is a
-/// readable `Err`, never a panic.
+/// content hash — no extension — so `rdaw_core::media::decode` sniffs
+/// the container (WAV via hound, MP3 via symphonia). Channels are
+/// averaged down; a source rate ≠ `target_sr` gets a linear resample.
+/// Any failure — missing/unreadable file, unsupported container,
+/// corrupt audio — is a readable `Err`, never a panic.
 pub fn decode_mono(path: &Path, target_sr: u32) -> Result<Vec<f32>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let (mono, src_rate) =
-        decode_container(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (src_rate, channels, interleaved) =
+        rdaw_core::media::decode(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mono = mixdown_mono(&interleaved, usize::from(channels.max(1)));
     Ok(resample_linear(&mono, src_rate, target_sr))
-}
-
-/// Pick a decoder by content sniff and return `(mono, source rate)`.
-/// C-117 adds MP3 (symphonia) here — match `ID3`/0xFFEx sync and
-/// dispatch; `decode_mono`'s resample and error handling stay as-is.
-fn decode_container(bytes: &[u8]) -> Result<(Vec<f32>, u32), String> {
-    let Some((interleaved, channels, src_rate)) = wav_interleaved(bytes) else {
-        return Err(
-            "not a readable WAV (8/16/24/32-bit int or float); other containers arrive in M7"
-                .to_string(),
-        );
-    };
-    // shortcut: mono mixdown, stereo audio clips come with the M7 mixer
-    Ok((mixdown_mono(&interleaved, channels), src_rate))
-}
-
-/// Interleaved f32 samples + channel count + source rate from WAV
-/// bytes (hound): int 8/16/24/32 scaled by bit depth, float read
-/// verbatim. `None` when the bytes are not a readable WAV — callers
-/// turn that into a skip or a readable error, never a panic.
-pub(crate) fn wav_interleaved(bytes: &[u8]) -> Option<(Vec<f32>, usize, u32)> {
-    let mut reader = hound::WavReader::new(Cursor::new(bytes)).ok()?;
-    let spec = reader.spec();
-    let channels = usize::from(spec.channels).max(1);
-    let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
-        hound::SampleFormat::Int => {
-            if spec.bits_per_sample == 0 || spec.bits_per_sample > 32 {
-                return None;
-            }
-            let scale = 1.0f32 / (1u64 << (spec.bits_per_sample - 1)) as f32;
-            reader
-                .samples::<i32>()
-                .filter_map(Result::ok)
-                .map(|s| s as f32 * scale)
-                .collect()
-        }
-    };
-    if raw.is_empty() {
-        return None;
-    }
-    Some((raw, channels, spec.sample_rate))
 }
 
 /// Average interleaved channels to mono (single-channel input is

@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use crate::audio_file::{mixdown_mono, wav_interleaved};
+use crate::audio_file::mixdown_mono;
 
 /// `(kit name, embedded WAV)` in STARTER_KIT order.
 const KIT_WAVS: &[(&str, &[u8])] = &[
@@ -56,10 +56,15 @@ pub(crate) fn buffer(name: &str) -> Option<Arc<[f32]>> {
         .map(|(_, b)| b.clone())
 }
 
-/// Decode a WAV to `(mono f32 in [-1, 1], source sample rate)`.
+/// Decode a WAV to `(mono f32 in [-1, 1], source sample rate)` —
+/// through `rdaw_core::media::decode_bytes`, the same decoder imported
+/// files get, so kit WAVs and blobs agree on what "valid WAV" means.
 /// Integer samples are scaled by their native bit depth; multi-channel
 /// content is averaged to mono.
 pub(crate) fn decode_wav(bytes: &[u8]) -> Option<(Arc<[f32]>, u32)> {
-    let (interleaved, channels, sample_rate) = wav_interleaved(bytes)?;
-    Some((mixdown_mono(&interleaved, channels).into(), sample_rate))
+    let (sample_rate, channels, interleaved) = rdaw_core::media::decode_bytes(bytes).ok()?;
+    Some((
+        mixdown_mono(&interleaved, usize::from(channels.max(1))).into(),
+        sample_rate,
+    ))
 }

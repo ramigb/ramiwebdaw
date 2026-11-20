@@ -10,7 +10,8 @@
 //! Error contract: every [`CoreError`] message tells an LLM what was wrong
 //! and the valid options or an example call.
 
-use std::collections::{BTreeMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
@@ -30,6 +31,7 @@ use crate::doc::{
     K_AUDIO, K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SECTIONS, K_SLOTS, K_TRACKS,
     TRANSPORT_ORIGIN_PREFIX,
 };
+use crate::media;
 use crate::model::{
     ChatRole, Clip, Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, Take, Track,
     TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
@@ -81,6 +83,11 @@ const CONTEXT_MAX_CHARS: usize = 8000;
 /// The view names `show` accepts; `"playlist"` is the home view a
 /// fresh project opens on.
 const VIEW_NAMES: &[&str] = &["playlist", "steps", "piano", "mixer"];
+
+/// Maximum `audio_peaks` buckets — also the size of the cached peak
+/// table every blob gets decoded into once (a smaller `buckets`
+/// request is derived from it by merging adjacent table entries).
+const PEAKS_MAX_BUCKETS: usize = 4096;
 /// The focused view of a fresh [`ViewState`].
 const DEFAULT_VIEW: &str = "playlist";
 
@@ -265,6 +272,11 @@ pub struct Core {
     /// empty/failed tx, 1 normally — more only if a remote import split
     /// the group).
     tx_undo_start: usize,
+    /// `audio_peaks` cache: `AudioFile::hash` → the blob's fixed
+    /// [`PEAKS_MAX_BUCKETS`]-bucket `[min,max]` table, decoded once per
+    /// file. Memory only (decoded waveforms are cheap to rebuild) and
+    /// never in the doc — `RefCell` because `query` takes `&self`.
+    peaks_cache: RefCell<HashMap<String, Vec<(f32, f32)>>>,
 }
 
 impl Default for Core {
@@ -319,6 +331,7 @@ impl Core {
             undo_labels: Vec::new(),
             redo_labels: Vec::new(),
             tx_undo_start: 0,
+            peaks_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -585,6 +598,7 @@ impl Core {
             Query::ListParamDescriptors { track, pad } => {
                 self.list_param_descriptors(&track, pad.as_deref())
             }
+            Query::AudioPeaks { audio, buckets } => self.audio_peaks(&audio, buckets),
         }
     }
 
@@ -1092,37 +1106,67 @@ impl Core {
                 ),
             )
         })?;
-        // Copy every referenced audio blob into <dir>/audio/ next to
-        // the snapshot (files already there are skipped), then the
-        // media dir moves with the project.
+        // Copy EVERY audio blob in the current media dir into
+        // <dir>/audio/ next to the snapshot (files already there are
+        // skipped), not just ones the live project references: an
+        // undone import's blob must still be there when a redo (or a
+        // synced op) brings the entry back. Then the media dir moves
+        // with the project.
         let new_media = dir.join("audio");
-        for a in self.doc.materialize().project.audio.values() {
-            let src = self.media_dir.join(&a.hash);
-            if !src.is_file() {
-                // Referenced blob not on this machine — a synced doc
-                // can name audio whose blob sync has not fetched it.
-                continue;
-            }
-            let dst = new_media.join(&a.hash);
-            if dst.exists() {
-                continue;
-            }
-            fs::create_dir_all(&new_media).map_err(|e| {
-                CoreError::new(
-                    "io",
-                    format!("cannot create \"{}\": {e}", new_media.display()),
-                )
-            })?;
-            fs::copy(&src, &dst).map_err(|e| {
+        if self.media_dir != new_media && self.media_dir.is_dir() {
+            let entries = fs::read_dir(&self.media_dir).map_err(|e| {
                 CoreError::new(
                     "io",
                     format!(
-                        "cannot copy audio \"{}\" into \"{}\": {e}",
-                        src.display(),
-                        new_media.display()
+                        "cannot read media dir \"{}\": {e}",
+                        self.media_dir.display()
                     ),
                 )
             })?;
+            for entry in entries {
+                let entry = entry.map_err(|e| {
+                    CoreError::new(
+                        "io",
+                        format!(
+                            "cannot read media dir \"{}\": {e}",
+                            self.media_dir.display()
+                        ),
+                    )
+                })?;
+                // A media-dir blob is a file named by its BLAKE3 hex —
+                // exactly 64 lowercase hex chars. Anything else
+                // (a ".part" temp, a stray file) is left behind.
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if !is_blob_name(name) {
+                    continue;
+                }
+                if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    continue;
+                }
+                let dst = new_media.join(name);
+                if dst.exists() {
+                    continue;
+                }
+                fs::create_dir_all(&new_media).map_err(|e| {
+                    CoreError::new(
+                        "io",
+                        format!("cannot create \"{}\": {e}", new_media.display()),
+                    )
+                })?;
+                fs::copy(entry.path(), &dst).map_err(|e| {
+                    CoreError::new(
+                        "io",
+                        format!(
+                            "cannot copy audio \"{}\" into \"{}\": {e}",
+                            entry.path().display(),
+                            new_media.display()
+                        ),
+                    )
+                })?;
+            }
         }
         self.media_dir = new_media;
         self.project_dir = Some(dir.clone());
@@ -1207,9 +1251,10 @@ impl Core {
         })
     }
 
-    /// `import_audio`: validates the source is a WAV (hound reads the
-    /// header — sample rate, channels, frames), streams it through a
-    /// BLAKE3 hasher, then copies it into the media dir under `<hash>`
+    /// `import_audio`: validates the source is a supported audio file
+    /// (WAV or MP3, sniffed by content — [`crate::media::probe`] gives
+    /// sample rate, channels, frames), streams it through a BLAKE3
+    /// hasher, then copies it into the media dir under `<hash>`
     /// (no extension — decoders sniff content). The doc keeps metadata
     /// only: the file basename, never the source path. A hash already
     /// in `project.audio` dedups to the existing audio id.
@@ -1223,18 +1268,18 @@ impl Core {
         let src = PathBuf::from(path);
         if !src.is_file() {
             return Err(invalid_args(format!(
-                "cannot import \"{path}\": not an existing file. Pass the path of a .wav on this machine. Example: {{\"path\":\"/home/me/samples/break.wav\"}}"
+                "cannot import \"{path}\": not an existing file. Pass the path of a .wav or .mp3 on this machine. Example: {{\"path\":\"/home/me/samples/break.wav\"}}"
             )));
         }
-        // Header check first: only WAV imports for now (MP3 is C-117).
-        let reader = hound::WavReader::open(&src).map_err(|e| {
-            invalid_args(format!(
-                "cannot import \"{path}\": {e}; only .wav for now; MP3 support is coming"
-            ))
+        // Probe first: WAV via hound, MP3 via symphonia — sniffed by
+        // content, never by the file name. Anything else errors with
+        // `unsupported_audio` naming the formats that work.
+        let info = crate::media::probe(&src).map_err(|e| {
+            CoreError::new(
+                "unsupported_audio",
+                format!("cannot import \"{path}\": {e}"),
+            )
         })?;
-        let spec = reader.spec();
-        let frames = u64::from(reader.duration());
-        drop(reader);
         let name = src
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1264,9 +1309,9 @@ impl Core {
         }
         let audio_id = self.next_id();
         let aid = audio_id.clone();
-        let sample_rate = i64::from(spec.sample_rate);
-        let channels = i64::from(spec.channels);
-        let frames = i64::try_from(frames).unwrap_or(i64::MAX);
+        let sample_rate = i64::from(info.sample_rate);
+        let channels = i64::from(info.channels);
+        let frames = i64::try_from(info.frames).unwrap_or(i64::MAX);
         self.commit(
             origin.clone(),
             &format!("Import audio \"{name}\""),
@@ -4399,6 +4444,73 @@ impl Core {
         Ok(json!({ "params": params }))
     }
 
+    /// `audio_peaks`: the whole file's mono-mixdown waveform as
+    /// `buckets` `[min, max]` pairs, values clamped to −1..=1 (an MP3
+    /// decoder can overshoot) and rounded to 4 decimals. The blob is
+    /// decoded once into a fixed [`PEAKS_MAX_BUCKETS`]-bucket table
+    /// cached per content hash; smaller `buckets` values merge
+    /// adjacent table entries.
+    fn audio_peaks(&self, audio: &str, buckets: u32) -> Result<Value, CoreError> {
+        if buckets == 0 || buckets as usize > PEAKS_MAX_BUCKETS {
+            return Err(invalid_args(format!(
+                "buckets must be between 1 and {PEAKS_MAX_BUCKETS} (got {buckets}). Example: {{\"audio\":\"<audio id>\",\"buckets\":512}}"
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let file = project
+            .audio
+            .get(audio)
+            .ok_or_else(|| unknown_audio_err(&project, audio))?;
+        let path = self.media_dir.join(&file.hash);
+        if !path.is_file() {
+            // The doc can name audio whose blob sync has not fetched:
+            // the caller retries, it cannot fix the id.
+            return Err(CoreError::new(
+                "audio_not_synced",
+                format!(
+                    "audio \"{audio}\" (\"{}\") has not synced to this machine yet — its blob is still being fetched. Retry once sync finishes",
+                    file.name
+                ),
+            ));
+        }
+        let cached = self.peaks_cache.borrow().get(&file.hash).cloned();
+        let table = match cached {
+            Some(t) => t,
+            None => {
+                let (_, channels, interleaved) = media::decode(&path).map_err(|e| {
+                    CoreError::new(
+                        "audio_decode",
+                        format!("cannot decode audio \"{audio}\": {e}"),
+                    )
+                })?;
+                let mono = mixdown_channels(&interleaved, usize::from(channels.max(1)));
+                let table = peak_table(&mono);
+                self.peaks_cache
+                    .borrow_mut()
+                    .insert(file.hash.clone(), table.clone());
+                table
+            }
+        };
+        let n = buckets as usize;
+        let peaks: Vec<Value> = (0..n)
+            .map(|i| {
+                let lo = i * PEAKS_MAX_BUCKETS / n;
+                let hi = (i + 1) * PEAKS_MAX_BUCKETS / n;
+                let (mut mn, mut mx) = (f32::INFINITY, f32::NEG_INFINITY);
+                for &(a, b) in &table[lo..hi] {
+                    mn = mn.min(a);
+                    mx = mx.max(b);
+                }
+                json!([round4(mn), round4(mx)])
+            })
+            .collect();
+        Ok(json!({
+            "audio": audio,
+            "buckets": buckets,
+            "peaks": peaks,
+        }))
+    }
+
     /// `scale_notes`: validates root/scale (defaulting to the project
     /// key) and spells every in-scale MIDI note inside `low..=high`.
     fn scale_notes(
@@ -5538,6 +5650,59 @@ fn pad_index(pads: &LoroList, pad_id: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Averages interleaved channels down to mono (single-channel input is
+/// returned untouched) — `audio_peaks` draws one waveform for any
+/// channel count.
+fn mixdown_channels(raw: &[f32], channels: usize) -> Vec<f32> {
+    if channels <= 1 {
+        return raw.to_vec();
+    }
+    raw.chunks_exact(channels)
+        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+        .collect()
+}
+
+/// Rounds to 4 decimals — plenty of precision for a drawn waveform,
+/// keeps the JSON compact.
+fn round4(v: f32) -> f32 {
+    (v * 10_000.0).round() / 10_000.0
+}
+
+/// The fixed peak table one blob decodes into:
+/// [`PEAKS_MAX_BUCKETS`] `[min, max]` pairs over equal slices of the
+/// mono waveform, values clamped to −1..=1 (lossy decoders can
+/// overshoot; a non-finite sample is treated as 0). Buckets past the
+/// file end — a file shorter than the table — stay `[0, 0]`.
+fn peak_table(mono: &[f32]) -> Vec<(f32, f32)> {
+    (0..PEAKS_MAX_BUCKETS)
+        .map(|i| {
+            let lo = i * mono.len() / PEAKS_MAX_BUCKETS;
+            let hi = (i + 1) * mono.len() / PEAKS_MAX_BUCKETS;
+            let (mut mn, mut mx) = (0.0f32, 0.0f32);
+            for &s in &mono[lo..hi] {
+                let s = if s.is_finite() {
+                    s.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                mn = mn.min(s);
+                mx = mx.max(s);
+            }
+            (mn, mx)
+        })
+        .collect()
+}
+
+/// A media-dir blob name: exactly 64 lowercase hex chars (a BLAKE3
+/// hash). `save_project` copies every file matching this — referenced
+/// or not — so an undone import's blob survives for a redo.
+fn is_blob_name(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Streams a file through a BLAKE3 hasher — the content-addressed

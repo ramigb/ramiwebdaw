@@ -228,6 +228,7 @@ mod tests {
                 "get_chat",
                 "list_instruments_and_presets",
                 "list_param_descriptors",
+                "audio_peaks",
             ]
         );
         for t in &tools {

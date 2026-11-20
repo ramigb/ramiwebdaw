@@ -8,6 +8,7 @@ description = "Loro document schema, typed project model, Command/Query dispatch
 [dependencies]
 blake3 = "1.8"
 hound = "3.5"
+symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 loro = "1.18.0"
 schemars = "1"
 serde = { version = "1.0.229", features = ["derive"] }

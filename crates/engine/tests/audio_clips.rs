@@ -513,3 +513,43 @@ fn audio_clip_not_stolen_by_busy_pattern() {
         "the clip plays to its end despite >64 kit hits"
     );
 }
+
+/// C-117: an imported MP3 decodes through the same `decode_mono` path
+/// WAVs use and sounds at the clip's start frame. The committed
+/// fixture is a 1 s 440 Hz sine at 44.1 kHz (core's tests/fixtures).
+#[test]
+fn mp3_audio_clip_plays() {
+    let mp3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/tone.mp3");
+    assert!(mp3.is_file(), "MP3 fixture missing: {mp3:?}");
+
+    let mut core = core_at_120();
+    let audio = import(&mut core, &mp3);
+    let track = add_audio_track(&mut core);
+    add_clip(&mut core, &track, &audio, BAR_TICKS, None);
+
+    // Decode directly: the MP3 blob resolves and resamples to 48 kHz.
+    let buf = decode_mono(&core.audio_path(&audio).unwrap(), SR).expect("MP3 decodes");
+    assert!(
+        buf.len() > 40_000 && buf.len() < 60_000,
+        "≈1 s at 48 kHz, got {} samples",
+        buf.len()
+    );
+    assert!(
+        buf.iter().any(|&s| s.abs() > 0.3),
+        "the sine is in the buffer"
+    );
+
+    let x = render(
+        &core,
+        (BAR_TICKS + 2 * TICKS_PER_SEC) as usize * SPT as usize,
+    );
+    let start = (BAR_TICKS as f64 * SPT) as usize; // 96 000
+    assert!(all_zero(&x[..start]), "silent before the clip");
+    // MP3 encoder delay can pad the first source frames with
+    // near-silence; the tone must be sounding shortly after the
+    // clip's start frame (8 000 frames ≈ 167 ms ≫ any delay).
+    assert!(
+        x[start..start + 8_000].iter().any(|&s| s.abs() > 0.1),
+        "the decoded MP3 sounds at the clip start"
+    );
+}
