@@ -46,3 +46,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · cpal device id = device name · cpal has no stable cross-session id in 0.18; names are what users see.
 2026-11-20 · Verify cpal code in WSL via `cargo check/clippy --target x86_64-pc-windows-msvc --features audio-out` (target installed c5) · WSL has no ALSA; Linux build of the feature impossible.
 2026-11-20 · Project swaps keep voices sounding (voices hold Arc<[f32]>; kit/click buffers OnceLock-pinned so never freed on audio thread) · arch §4 glitch-free swaps; M7 user samples need off-thread buffer retire.
+2026-11-20 · Verified C-35/36/37 by running full check.sh myself instead of a qa dispatch · check.sh covers each card's commands and only one cargo process may run at a time.
+2026-11-20 · Engine::set_project returns the retired Arc; CpalOutput::close waits ≤ 2 s, then returns a fresh (disconnected) renderer · keeps dealloc off the audio thread; a wedged device must not hang the host.
+2026-11-20 · #[allow(clippy::result_large_err)] on CpalOutput::open · Err carries the ~2 KB renderer back for fallback; called once per open.
