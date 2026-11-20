@@ -1,11 +1,16 @@
 /**
  * Playlist view — the arrangement home (F5). A bar ruler on top, one
  * lane per track in track order, and pattern clips as boxes placed at
- * `start`/`len` ticks. A clip longer than its pattern shows a
- * loop-repeat mark at every pattern boundary; clips sharing a slot show
- * the slot's active pattern name.
+ * `start`/`len` ticks. A clip outliving one pattern pass shows a
+ * loop-repeat mark at every pattern restart (the clip's `offset`
+ * shifts them); clips sharing a slot show a link mark and the slot's
+ * active pattern name; muted clips render dimmed.
  *
  * Everything reads the get_context mirror; nothing is mutated locally.
+ * Clip gestures preview through local signals and commit ONE command
+ * on release: a body drag → `move_clips`, an edge drag → `trim_clip`,
+ * Alt+click → `split_clip`, Ctrl+D → `duplicate_clips`, Del →
+ * `delete_clips`, M → `set_clip_muted`; selection itself is view-local.
  * Dragging on the ruler previews the loop region and commits ONE
  * `set_loop` on release; double-clicking an empty lane spot places a
  * pattern clip through `add_pattern_clip` (creating a pattern first
@@ -13,7 +18,14 @@
  * Steps via `show`. Snap (bar/beat/step/off) is a view-local setting
  * applied to every gesture.
  */
-import { createMemo, createSignal, For, Show, type Accessor } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Show,
+  type Accessor,
+} from "solid-js";
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
@@ -27,16 +39,10 @@ const LANE_HEAD_PX = 192;
 const TRAILING_BARS = 4;
 const MIN_BARS = 8;
 const TRACK_COLOR_COUNT = 12;
+/** Pointer travel before a press counts as a drag, not a click. */
+const DRAG_PX = 4;
 /** `TrackRole::ALL` in the core — the role select's options, in order. */
-const TRACK_ROLES = [
-  "drums",
-  "bass",
-  "chords",
-  "lead",
-  "fx",
-  "vocal",
-  "other",
-];
+const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 /** Palette indexes 0–11 for the inline color row. */
 const PALETTE = Array.from({ length: TRACK_COLOR_COUNT }, (_, i) => i);
 
@@ -53,6 +59,8 @@ interface ClipView {
   slot: string;
   start: number;
   len: number;
+  /** Ticks into the pattern loop where playback begins (default 0). */
+  offset: number;
   muted: boolean;
 }
 
@@ -88,12 +96,19 @@ function parseClips(track: unknown): ClipView[] {
     ) {
       return [];
     }
+    const offset =
+      typeof o.offset === "number" &&
+      Number.isInteger(o.offset) &&
+      o.offset >= 0
+        ? o.offset
+        : 0;
     return [
       {
         id: o.id,
         slot: o.slot,
         start: o.start,
         len: o.len,
+        offset,
         muted: o.muted === true,
       },
     ];
@@ -109,6 +124,17 @@ export default function Playlist(props: {
   // Local gesture preview while the ruler is being dragged; committed
   // once, on release, via set_loop. Never written into the mirror.
   const [drag, setDrag] = createSignal<{ a: number; b: number } | null>(null);
+  // View-local clip selection (like the piano roll's note selection).
+  const [selected, setSelected] = createSignal<ReadonlySet<string>>(
+    new Set<string>(),
+  );
+  // Clip gesture previews: start/len overrides applied on top of the
+  // mirror while a move or trim drag is in flight; committed once, on
+  // release. Never written into the mirror.
+  const [clipPreview, setClipPreview] = createSignal<
+    Record<string, { start?: number; len?: number }>
+  >({});
+  let rootEl: HTMLDivElement | undefined;
   // Track-id of the header being renamed inline (double-click on the
   // name), the header whose color palette row is open, and the header
   // whose remove button is armed for its second click.
@@ -160,6 +186,38 @@ export default function Playlist(props: {
   /** Whether any track is soloed — non-solo lanes then render dimmed. */
   const anySolo = createMemo(() => tracks().some((t) => t.solo));
 
+  const allClips = createMemo(() => tracks().flatMap((t) => t.clips));
+
+  // A clip that disappears from the mirror (deleted, undone) drops out
+  // of the view-local selection.
+  createEffect(() => {
+    const live = new Set(allClips().map((c) => c.id));
+    setSelected((s) =>
+      [...s].every((id) => live.has(id))
+        ? s
+        : new Set([...s].filter((id) => live.has(id))),
+    );
+  });
+
+  /** slot id → how many clips reference it; >1 means they are linked. */
+  const slotUse = createMemo(() => {
+    const use = new Map<string, number>();
+    for (const c of allClips()) use.set(c.slot, (use.get(c.slot) ?? 0) + 1);
+    return use;
+  });
+  const isLinked = (clip: ClipView) => (slotUse().get(clip.slot) ?? 0) > 1;
+
+  const selClips = createMemo(() =>
+    allClips().filter((c) => selected().has(c.id)),
+  );
+
+  /** What "Make unique" would fork: exactly one selected clip whose
+   * slot another clip also references. */
+  const makeUniqueClip = () => {
+    const s = selClips();
+    return s.length === 1 && isLinked(s[0]) ? s[0] : undefined;
+  };
+
   /** The slot's active pattern id (what a linked clip plays). */
   const slotPattern = (slotId: string): string | undefined => {
     const s = slots()[slotId];
@@ -176,15 +234,18 @@ export default function Playlist(props: {
   };
 
   /** Tick offsets inside the clip where the pattern restarts — the
-   * loop marks drawn when a clip outlives one pattern pass. */
+   * loop marks drawn when a clip outlives one pattern pass. The clip's
+   * `offset` (where inside the loop playback begins) shifts them. */
   const loopMarks = (clip: ClipView): number[] => {
     const pid = slotPattern(clip.slot);
     const plen = pid !== undefined ? patterns()[pid]?.length_ticks : undefined;
-    if (typeof plen !== "number" || plen <= 0 || clip.len <= plen) {
+    if (typeof plen !== "number" || plen <= 0) {
       return [];
     }
+    const phase = clip.offset % plen;
+    const first = phase === 0 ? plen : plen - phase;
     const marks: number[] = [];
-    for (let t = plen; t < clip.len; t += plen) marks.push(t);
+    for (let t = first; t < clip.len; t += plen) marks.push(t);
     return marks;
   };
 
@@ -220,13 +281,34 @@ export default function Playlist(props: {
     return Math.floor(t / g) * g;
   };
 
+  /** Snap a signed distance to the grid (no clamp — deltas go
+   * negative). */
+  const snapDelta = (ticks: number): number => {
+    if (snap() === "off") return Math.round(ticks);
+    const g = SNAP_TICKS[snap() as Exclude<SnapMode, "off">];
+    return Math.round(ticks / g) * g;
+  };
+
+  /** Smallest clip length a trim gesture can produce under the current
+   * snap (1 tick when snap is off). */
+  const minClipLen = () =>
+    snap() === "off" ? 1 : SNAP_TICKS[snap() as Exclude<SnapMode, "off">];
+
   const tickAt = (el: HTMLElement, clientX: number): number =>
     Math.max(0, (clientX - el.getBoundingClientRect().left) * TICKS_PER_PX);
 
-  const run = (cmd: Command) => {
+  const run = (
+    cmd: Command,
+    after?: (r: { ok: true; value: unknown }) => void,
+  ) => {
     props.transport.dispatch(cmd).then(
       (r) => {
-        setError(r.ok ? null : r.error.message);
+        if (r.ok) {
+          setError(null);
+          if (after) after(r);
+        } else {
+          setError(r.error.message);
+        }
       },
       (e) => {
         setError(e instanceof Error ? e.message : String(e));
@@ -355,17 +437,264 @@ export default function Playlist(props: {
     run({ cmd: "show", args: { view: "steps", target: pattern ?? null } });
   };
 
+  // Clip body press: Alt+click splits at the snapped tick and nothing
+  // else; otherwise the press selects (Shift+click toggles, a
+  // shift-clicked already-selected clip deselects on release) and
+  // starts a move drag. The drag previews every selected clip at the
+  // snapped offset and commits ONE move_clips on release — a drag
+  // whose snapped delta comes back to zero commits nothing.
+  const onClipMouseDown = (e: MouseEvent, clip: ClipView) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    rootEl?.focus();
+    if (e.altKey) {
+      const lane = (e.currentTarget as HTMLElement).parentElement;
+      const at = snapTick(lane !== null ? tickAt(lane, e.clientX) : clip.start);
+      if (at > clip.start && at < clip.start + clip.len) {
+        run({ cmd: "split_clip", args: { clip: clip.id, at } });
+      }
+      return;
+    }
+    const sel = new Set(selected());
+    let pendingDeselect: string | null = null;
+    if (e.shiftKey) {
+      if (sel.has(clip.id)) pendingDeselect = clip.id;
+      else {
+        sel.add(clip.id);
+        setSelected(sel);
+      }
+    } else if (!sel.has(clip.id)) {
+      setSelected(new Set([clip.id]));
+    }
+    const ids = e.shiftKey ? sel : selected();
+    const orig = allClips()
+      .filter((c) => ids.has(c.id))
+      .map((c) => ({ ...c }));
+    const startX = e.clientX;
+    const minStart = orig.reduce((m, o) => Math.min(m, o.start), Infinity);
+    let moved = false;
+    let delta = 0;
+    const move = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      if (!moved && Math.abs(dx) < DRAG_PX) return;
+      moved = true;
+      pendingDeselect = null;
+      // Group clamp: no clip may start before tick 0.
+      delta = Math.max(-minStart, snapDelta(dx * TICKS_PER_PX));
+      setClipPreview(
+        Object.fromEntries(orig.map((o) => [o.id, { start: o.start + delta }])),
+      );
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      setClipPreview({});
+      if (!moved) {
+        if (pendingDeselect !== null) {
+          const s = new Set(selected());
+          s.delete(pendingDeselect);
+          setSelected(s);
+        }
+        return;
+      }
+      if (delta !== 0) {
+        run({
+          cmd: "move_clips",
+          args: { clips: orig.map((o) => o.id), delta },
+        });
+      }
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
+  // Edge handle press: previews the trim and commits ONE trim_clip on
+  // release — the left edge moves `start` (the end is kept), the right
+  // edge sets `len`. The dragged edge snaps to the grid.
+  const onEdgeMouseDown = (e: MouseEvent, clip: ClipView, side: "l" | "r") => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    rootEl?.focus();
+    const orig = { ...clip };
+    const origEnd = orig.start + orig.len;
+    const startX = e.clientX;
+    let moved = false;
+    let next = { start: orig.start, len: orig.len };
+    const move = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      if (!moved && Math.abs(dx) < DRAG_PX) return;
+      moved = true;
+      const dxTicks = dx * TICKS_PER_PX;
+      if (side === "r") {
+        const end = snapTick(origEnd + dxTicks);
+        next = {
+          start: orig.start,
+          len: Math.max(minClipLen(), end - orig.start),
+        };
+      } else {
+        const bound = Math.max(0, origEnd - minClipLen());
+        const start = Math.max(
+          0,
+          Math.min(snapTick(orig.start + dxTicks), bound),
+        );
+        next = { start, len: origEnd - start };
+      }
+      setClipPreview({ [orig.id]: next });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      setClipPreview({});
+      if (!moved) return;
+      if (side === "r") {
+        if (next.len !== orig.len) {
+          run({
+            cmd: "trim_clip",
+            args: { clip: orig.id, len: next.len },
+          });
+        }
+      } else if (next.start !== orig.start) {
+        run({
+          cmd: "trim_clip",
+          args: { clip: orig.id, start: next.start },
+        });
+      }
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
+  /** Ctrl+D: copies land right after the selection (default delta)
+   * and stay linked to the same slots; the copies become selected. */
+  const duplicateSelection = () => {
+    const ids = selClips().map((c) => c.id);
+    if (ids.length === 0) return;
+    run({ cmd: "duplicate_clips", args: { clips: ids } }, (r) => {
+      const newIds = (r.value as { clip_ids?: unknown }).clip_ids;
+      if (Array.isArray(newIds)) {
+        setSelected(
+          new Set(newIds.filter((i): i is string => typeof i === "string")),
+        );
+      }
+    });
+  };
+
+  const deleteSelection = () => {
+    const ids = selClips().map((c) => c.id);
+    if (ids.length === 0) return;
+    run({ cmd: "delete_clips", args: { clips: ids } });
+  };
+
+  /** M / the Mute button: mute every selected clip unless they are all
+   * muted already, in which case unmute them. */
+  const toggleMuteSelection = () => {
+    const clips = selClips();
+    if (clips.length === 0) return;
+    run({
+      cmd: "set_clip_muted",
+      args: {
+        clips: clips.map((c) => c.id),
+        muted: clips.some((c) => !c.muted),
+      },
+    });
+  };
+
+  // The toolbar Split button splits every selected clip at the snapped
+  // playhead (Alt+click on a clip splits where you click instead). The
+  // playhead is runtime state — one get_transport query per click.
+  const splitAtPlayhead = async () => {
+    const clips = selClips();
+    if (clips.length === 0) return;
+    try {
+      const v = await props.transport.query({
+        query: "get_transport",
+        args: {},
+      });
+      const ph = (v as { playhead_ticks?: unknown }).playhead_ticks;
+      const at = snapTick(typeof ph === "number" ? ph : 0);
+      const targets = clips.filter((c) => at > c.start && at < c.start + c.len);
+      if (targets.length === 0) {
+        setError(
+          `the playhead (${snap()}-snapped to tick ${at}) is not inside any selected clip — move it first, or Alt+click where you want the split`,
+        );
+        return;
+      }
+      for (const c of targets) {
+        run({ cmd: "split_clip", args: { clip: c.id, at } });
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  /** Click on empty lane space clears the clip selection. */
+  const onLaneMouseDown = (e: MouseEvent) => {
+    if (e.button !== 0 || e.shiftKey) return;
+    rootEl?.focus();
+    if (selected().size > 0) setSelected(new Set<string>());
+  };
+
+  const editableTarget = (t: EventTarget | null) =>
+    t instanceof HTMLElement &&
+    (t instanceof HTMLInputElement ||
+      t instanceof HTMLTextAreaElement ||
+      t instanceof HTMLSelectElement ||
+      t.isContentEditable);
+
+  // Clip keys live on the playlist root so they don't fight the app's
+  // global keys: handled keys stop here (M is a piano note up top).
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (editableTarget(e.target)) return;
+    if (
+      (e.key === "Delete" || e.key === "Backspace") &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
+      if (selected().size === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      deleteSelection();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      e.stopPropagation();
+      duplicateSelection();
+      return;
+    }
+    if (
+      (e.key === "m" || e.key === "M") &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
+      if (selected().size === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleMuteSelection();
+    }
+  };
+
   const px = (ticks: number) => `${ticks / TICKS_PER_PX}px`;
 
   return (
-    <div class="playlist" data-testid="playlist" tabIndex={-1}>
+    <div
+      ref={rootEl}
+      class="playlist"
+      data-testid="playlist"
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+    >
       <div class="pl-toolbar">
         <label class="pl-field">
           Snap
           <select
             data-testid="playlist-snap"
             value={snap()}
-            title="Snap grid for ruler drags and clip placement: bar, beat, step, or off."
+            title="Snap grid for ruler drags, clip moves, trims, splits and placement: bar, beat, step, or off."
             onChange={(e) => setSnap(e.currentTarget.value as SnapMode)}
           >
             <option value="bar">Bar</option>
@@ -374,6 +703,61 @@ export default function Playlist(props: {
             <option value="off">Off</option>
           </select>
         </label>
+        <span class="pl-actions" data-testid="playlist-clip-actions">
+          <button
+            type="button"
+            data-testid="clip-split"
+            disabled={selClips().length === 0}
+            title="Split the selected clips at the playhead (Alt+click a clip to split where you click)."
+            onClick={() => void splitAtPlayhead()}
+          >
+            Split
+          </button>
+          <button
+            type="button"
+            data-testid="clip-mute"
+            disabled={selClips().length === 0}
+            aria-pressed={
+              selClips().length > 0 && selClips().every((c) => c.muted)
+            }
+            title="Mute or unmute the selected clips (M)."
+            onClick={toggleMuteSelection}
+          >
+            Mute
+          </button>
+          <button
+            type="button"
+            data-testid="clip-duplicate"
+            disabled={selClips().length === 0}
+            title="Duplicate the selected clips right after themselves (Ctrl+D); copies stay linked to the same pattern stack."
+            onClick={duplicateSelection}
+          >
+            Duplicate
+          </button>
+          <button
+            type="button"
+            data-testid="clip-delete"
+            disabled={selClips().length === 0}
+            title="Delete the selected clips (Del)."
+            onClick={deleteSelection}
+          >
+            Delete
+          </button>
+          <button
+            type="button"
+            data-testid="clip-make-unique"
+            disabled={makeUniqueClip() === undefined}
+            title="Give this clip its own copy of the pattern stack — editing it no longer changes the clips it was linked to."
+            onClick={() => {
+              const c = makeUniqueClip();
+              if (c !== undefined) {
+                run({ cmd: "make_slot_unique", args: { clip: c.id } });
+              }
+            }}
+          >
+            Make unique
+          </button>
+        </span>
         <Show when={error() !== null}>
           <p class="field-error" data-testid="playlist-error" role="alert">
             {error()}
@@ -605,38 +989,79 @@ export default function Playlist(props: {
                   class="pl-lane-clips"
                   title={
                     track.instrument
-                      ? "Double-click to place the track's latest pattern as a clip."
+                      ? "Double-click to place the track's latest pattern as a clip; click a clip to select it, drag it to move, drag an edge to trim."
                       : undefined
                   }
+                  onMouseDown={onLaneMouseDown}
                   onDblClick={(e) => onLaneDblClick(e, track)}
                 >
                   <For each={track.clips}>
-                    {(clip) => (
-                      <div
-                        class="pl-clip"
-                        classList={{ muted: clip.muted }}
-                        data-testid={`playlist-clip-${clip.id}`}
-                        data-start={clip.start}
-                        data-len={clip.len}
-                        data-slot={clip.slot}
-                        style={{
-                          left: px(clip.start),
-                          width: px(clip.len),
-                        }}
-                        title={`${clipName(clip)} — double-click to edit in Steps.`}
-                        onDblClick={(e) => onClipDblClick(e, clip)}
-                      >
-                        <span class="pl-clip-name">{clipName(clip)}</span>
-                        <For each={loopMarks(clip)}>
-                          {(mark) => (
+                    {(clip) => {
+                      // The mirror clip with any in-flight gesture
+                      // preview applied — the box the pointer is
+                      // dragging, not committed state.
+                      const shown = () => ({
+                        ...clip,
+                        ...(clipPreview()[clip.id] ?? {}),
+                      });
+                      return (
+                        <div
+                          class="pl-clip"
+                          classList={{
+                            muted: clip.muted,
+                            selected: selected().has(clip.id),
+                          }}
+                          data-testid={`playlist-clip-${clip.id}`}
+                          data-start={clip.start}
+                          data-len={clip.len}
+                          data-slot={clip.slot}
+                          data-preview={
+                            clipPreview()[clip.id] !== undefined
+                              ? ""
+                              : undefined
+                          }
+                          aria-selected={selected().has(clip.id)}
+                          style={{
+                            left: px(shown().start),
+                            width: px(shown().len),
+                          }}
+                          title={`${clipName(clip)} — click to select, drag to move, drag an edge to trim, Alt+click to split, double-click to edit in Steps.`}
+                          onMouseDown={(e) => onClipMouseDown(e, clip)}
+                          onDblClick={(e) => onClipDblClick(e, clip)}
+                        >
+                          <span class="pl-clip-name">{clipName(clip)}</span>
+                          <Show when={isLinked(clip)}>
                             <span
-                              class="pl-loop-mark"
-                              style={{ left: px(mark) }}
-                            />
-                          )}
-                        </For>
-                      </div>
-                    )}
+                              class="pl-clip-link"
+                              data-testid={`playlist-clip-${clip.id}-link`}
+                              title="Linked — this clip shares its pattern stack with other clips; Make unique forks it."
+                            >
+                              ⇄
+                            </span>
+                          </Show>
+                          <For each={loopMarks(shown())}>
+                            {(mark) => (
+                              <span
+                                class="pl-loop-mark"
+                                style={{ left: px(mark) }}
+                              />
+                            )}
+                          </For>
+                          <span
+                            class="pl-clip-edge edge-l"
+                            data-testid={`playlist-clip-${clip.id}-edge-l`}
+                            title="Trim the clip's left edge — drag to move the start; kept notes keep their timing."
+                            onMouseDown={(e) => onEdgeMouseDown(e, clip, "l")}
+                          />
+                          <span
+                            class="pl-clip-edge edge-r"
+                            data-testid={`playlist-clip-${clip.id}-edge-r`}
+                            title="Trim the clip's right edge — drag to change the length; the pattern loops past the end."
+                            onMouseDown={(e) => onEdgeMouseDown(e, clip, "r")}
+                          />
+                        </div>
+                      );
+                    }}
                   </For>
                 </div>
               </div>

@@ -418,3 +418,11 @@
 {"ts":"2026-11-20T07:31:34.738Z","op":"comment","id":"C-102","text":"7 clip commands + PatternClip.offset (Deviation logged); clip_ops.rs + clips_render.rs (linked, unique, loop, split identical)","by":"orchestrator","cycle":14}
 {"ts":"2026-11-20T07:31:35.055Z","op":"set","id":"C-107","by":"orchestrator","cycle":14,"column":"done"}
 {"ts":"2026-11-20T07:31:35.057Z","op":"comment","id":"C-107","text":"Playlist track headers: rename/color/role/mute/solo/move/remove via commands; fake.ts track cmds; 7 vitest","by":"orchestrator","cycle":14}
+{"ts":"2026-11-20T07:32:02.655Z","op":"set","id":"C-103","by":"orchestrator","cycle":14,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T07:32:02.945Z","op":"set","id":"C-110","by":"orchestrator","cycle":14,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T07:36:56.540Z","op":"set","id":"C-103","by":"orchestrator","cycle":14,"column":"review"}
+{"ts":"2026-11-20T07:40:27.177Z","op":"set","id":"C-110","by":"orchestrator","cycle":14,"column":"review"}
+{"ts":"2026-11-20T07:43:35.590Z","op":"set","id":"C-103","by":"orchestrator","cycle":14,"column":"done"}
+{"ts":"2026-11-20T07:43:35.591Z","op":"comment","id":"C-103","text":"sections model+doc+3 commands, get_context lists them, sections.rs 10 tests","by":"orchestrator","cycle":14}
+{"ts":"2026-11-20T07:43:35.897Z","op":"set","id":"C-110","by":"orchestrator","cycle":14,"column":"done"}
+{"ts":"2026-11-20T07:43:35.898Z","op":"comment","id":"C-110","text":"Playlist clip gestures: select, move/trim on release, Alt-split, Ctrl+D, Del, M, make unique; fake.ts clip cmds; 11 vitest","by":"orchestrator","cycle":14}

@@ -9,6 +9,9 @@ import type { DispatchOptions, DispatchResult, Transport } from "./transport";
 
 const TEMPO_MIN = 40;
 const TEMPO_MAX = 300;
+/** The largest timeline tick the fake can represent — the core's
+ * bound is i64::MAX, which JavaScript numbers can't hold exactly. */
+const MAX_TICK = Number.MAX_SAFE_INTEGER;
 const NAME_MAX_CHARS = 100;
 const SCHEMA_VERSION = 1;
 const STEP_TICKS = 240;
@@ -18,18 +21,10 @@ const PATTERN_LEN_MAX = BAR_TICKS * 64;
 const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 /** `TrackRole::ALL` — the roles `set_track_role` accepts, in order. */
-const TRACK_ROLES = [
-  "drums",
-  "bass",
-  "chords",
-  "lead",
-  "fx",
-  "vocal",
-  "other",
-];
+const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors";
 
@@ -478,6 +473,9 @@ interface FakeClip {
   slot: string;
   start: number;
   len: number;
+  /** Ticks into the pattern loop where the clip begins playing —
+   * `split_clip`/`trim_clip` shift it so kept notes stay put. */
+  offset: number;
   muted: boolean;
 }
 
@@ -1067,6 +1065,91 @@ export class FakeTransport implements Transport {
       : 1;
   }
 
+  /** `clip_groups`: the valid clip ids per track for error messages —
+   * or guidance to create one when the project has none. */
+  private clipGroups(): string {
+    const groups = this.project.tracks
+      .filter((t) => t.clips.length > 0)
+      .map(
+        (t) =>
+          `track "${t.id}" ("${t.name}"): ${t.clips.map((c) => c.id).join(", ")}`,
+      )
+      .join(" · ");
+    return groups === ""
+      ? 'the project has no clips; place one with add_pattern_clip: {"track":"<track_id>","slot":"<slot_id>","start":0}'
+      : `Clips by track: ${groups}`;
+  }
+
+  /** `find_clip`: `(track, clip)` for a clip id — clip ids are unique
+   * across tracks. */
+  private findClip(id: unknown): { track: FakeTrack; clip: FakeClip } | null {
+    if (typeof id !== "string") return null;
+    for (const track of this.project.tracks) {
+      const clip = track.clips.find((c) => c.id === id);
+      if (clip !== undefined) return { track, clip };
+    }
+    return null;
+  }
+
+  /** `resolve_clip`: one clip id to `(track, clip)` — unknown ids list
+   * the valid clip ids grouped by track. */
+  private resolveClip(
+    id: unknown,
+  ): { track: FakeTrack; clip: FakeClip } | DispatchResult {
+    const hit = this.findClip(id);
+    if (hit === null) {
+      return err(
+        "invalid_args",
+        `unknown clip ids ${JSON.stringify([id])}. ${this.clipGroups()}`,
+      );
+    }
+    return hit;
+  }
+
+  /** `resolve_clips`: every id to `(track, clip)` in input order — an
+   * unknown id rejects the whole call; a repeated id resolves twice. */
+  private resolveClips(
+    ids: unknown,
+    field: string,
+  ): { track: FakeTrack; clip: FakeClip }[] | DispatchResult {
+    if (!Array.isArray(ids)) {
+      return err(
+        "invalid_args",
+        `${field} must be an array of clip ids (got ${JSON.stringify(ids)}). Example: {"${field}":["<clip_id>"]}`,
+      );
+    }
+    if (ids.length === 0) {
+      return err(
+        "invalid_args",
+        `${field} must contain at least one clip id. ${this.clipGroups()}`,
+      );
+    }
+    const out: { track: FakeTrack; clip: FakeClip }[] = [];
+    const missing: unknown[] = [];
+    for (const id of ids) {
+      const hit = this.findClip(id);
+      if (hit !== null) out.push(hit);
+      else missing.push(id);
+    }
+    if (missing.length > 0) {
+      return err(
+        "invalid_args",
+        `unknown clip ids ${JSON.stringify(missing)}. ${this.clipGroups()}`,
+      );
+    }
+    return out;
+  }
+
+  /** `clip_pattern_len`: the clip's slot's active variant's length —
+   * the loop `offset` wraps into; null when it doesn't resolve. */
+  private clipPatternLen(clip: FakeClip): number | null {
+    const slot = this.project.slots[clip.slot];
+    if (slot === undefined) return null;
+    const pid = slot.variants[slot.active];
+    if (pid === undefined) return null;
+    return this.project.patterns[pid]?.length_ticks ?? null;
+  }
+
   private requirePattern(id: unknown): FakePattern | DispatchResult {
     const pattern =
       typeof id === "string" ? this.project.patterns[id] : undefined;
@@ -1418,9 +1501,7 @@ export class FakeTransport implements Transport {
         return ok({ track_id: track.id, role }, true);
       }
       case "move_track": {
-        const from = this.project.tracks.findIndex(
-          (t) => t.id === args.track,
-        );
+        const from = this.project.tracks.findIndex((t) => t.id === args.track);
         if (from < 0) {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
@@ -1887,9 +1968,297 @@ export class FakeTransport implements Transport {
           slot: slot_id,
           start,
           len,
+          offset: 0,
           muted: false,
         });
         return ok({ clip_id }, true);
+      }
+      case "move_clips": {
+        const targets = this.resolveClips(args.clips, "clips");
+        if (!Array.isArray(targets)) return targets;
+        const delta = args.delta;
+        if (typeof delta !== "number" || !Number.isSafeInteger(delta)) {
+          return err(
+            "invalid_args",
+            `delta must be an integer number of ticks (got ${JSON.stringify(args.delta)}). Example: {"clips":["<clip_id>"],"delta":3840}`,
+          );
+        }
+        if (delta === 0) {
+          return ok({ moved: targets.length }, false);
+        }
+        const minStart = Math.min(...targets.map(({ clip }) => clip.start));
+        const maxStart = Math.max(...targets.map(({ clip }) => clip.start));
+        if (delta < 0 && minStart + delta < 0) {
+          return err(
+            "invalid_args",
+            `delta ${delta} would move a clip before tick 0 (earliest clip start is ${minStart}); the minimum allowed delta is ${-minStart}`,
+          );
+        }
+        if (delta > 0 && maxStart + delta > MAX_TICK) {
+          return err(
+            "invalid_args",
+            `delta ${delta} would move a clip past the maximum tick ${MAX_TICK} (latest clip start is ${maxStart}); the maximum allowed delta is ${MAX_TICK - maxStart}`,
+          );
+        }
+        // New starts computed before the commit — a repeated id writes
+        // the same value twice, it never accumulates the delta.
+        const writes = targets.map(({ clip }) => ({
+          clip,
+          start: clip.start + delta,
+        }));
+        this.commit();
+        for (const w of writes) w.clip.start = w.start;
+        return ok({ moved: writes.length }, true);
+      }
+      case "trim_clip": {
+        const hasStart = args.start !== undefined && args.start !== null;
+        const hasLen = args.len !== undefined && args.len !== null;
+        if (!hasStart && !hasLen) {
+          return err(
+            "invalid_args",
+            'trim_clip needs at least one of "start" or "len". Example: {"clip":"<clip_id>","start":480,"len":3360}',
+          );
+        }
+        if (
+          hasStart &&
+          (typeof args.start !== "number" ||
+            !Number.isInteger(args.start) ||
+            args.start < 0)
+        ) {
+          return err(
+            "invalid_args",
+            `start must be an integer ≥ 0 ticks (got ${JSON.stringify(args.start)}). One bar is 3840, one step is 240`,
+          );
+        }
+        if (
+          hasLen &&
+          (typeof args.len !== "number" ||
+            !Number.isInteger(args.len) ||
+            args.len < 1 ||
+            args.len > MAX_TICK)
+        ) {
+          return err(
+            "invalid_args",
+            `len must be between 1 and ${MAX_TICK} ticks (got ${JSON.stringify(args.len)}). One bar is 3840, one step is 240`,
+          );
+        }
+        const hit = this.resolveClip(args.clip);
+        if (!("clip" in hit)) return hit;
+        const { clip } = hit;
+        const curEnd = clip.start + clip.len;
+        const newStart = hasStart ? (args.start as number) : clip.start;
+        let newLen: number;
+        if (hasLen) {
+          newLen = args.len as number;
+        } else {
+          // No len: the end is kept — start must stay before it.
+          if (newStart >= curEnd) {
+            return err(
+              "invalid_args",
+              `start must be before the clip's end ${curEnd} when "len" is omitted (got ${newStart}); pass an explicit "len" to move the clip or extend past the end`,
+            );
+          }
+          newLen = curEnd - newStart;
+        }
+        if (newStart + newLen > MAX_TICK) {
+          return err(
+            "invalid_args",
+            `start + len must fit in ${MAX_TICK} ticks (got start ${newStart}, len ${newLen})`,
+          );
+        }
+        if (newStart === clip.start && newLen === clip.len) {
+          return ok({ clip_id: clip.id, start: newStart, len: newLen }, false);
+        }
+        // The loop position at the clip start shifts by the start
+        // delta, wrapped into the pattern — a left extension rolls the
+        // offset back through the loop.
+        const plen = this.clipPatternLen(clip);
+        const shift = newStart - clip.start;
+        const newOffset =
+          plen !== null ? (((clip.offset + shift) % plen) + plen) % plen : null;
+        this.commit();
+        clip.start = newStart;
+        clip.len = newLen;
+        if (newOffset !== null) clip.offset = newOffset;
+        return ok({ clip_id: clip.id, start: newStart, len: newLen }, true);
+      }
+      case "split_clip": {
+        const hit = this.resolveClip(args.clip);
+        if (!("clip" in hit)) return hit;
+        const { track, clip } = hit;
+        const at = args.at;
+        const end = clip.start + clip.len;
+        if (
+          typeof at !== "number" ||
+          !Number.isInteger(at) ||
+          at <= clip.start ||
+          at >= end
+        ) {
+          return err(
+            "invalid_args",
+            `at must be strictly inside clip ${JSON.stringify(args.clip)}: the valid range is ${clip.start} < at < ${end} (got ${JSON.stringify(args.at)}). One bar is 3840, one step is 240`,
+          );
+        }
+        const plen = this.clipPatternLen(clip);
+        // The tail starts `at - start` ticks deeper into the pattern
+        // loop so every kept note stays at its absolute position.
+        const tailOffset =
+          plen !== null
+            ? (clip.offset + (at - clip.start)) % plen
+            : clip.offset + (at - clip.start);
+        const tail: FakeClip = {
+          type: "pattern_clip",
+          id: this.nextId(),
+          slot: clip.slot,
+          start: at,
+          len: end - at,
+          offset: tailOffset,
+          muted: clip.muted,
+        };
+        this.commit();
+        clip.len = at - clip.start;
+        track.clips.push(tail);
+        return ok({ clip_ids: [clip.id, tail.id] }, true);
+      }
+      case "duplicate_clips": {
+        const targets = this.resolveClips(args.clips, "clips");
+        if (!Array.isArray(targets)) return targets;
+        let delta: number;
+        if (args.delta === undefined || args.delta === null) {
+          // Default: the copies land right after the selection.
+          const minStart = Math.min(...targets.map(({ clip }) => clip.start));
+          const maxEnd = Math.max(
+            ...targets.map(({ clip }) => clip.start + clip.len),
+          );
+          delta = maxEnd - minStart;
+        } else if (
+          typeof args.delta !== "number" ||
+          !Number.isInteger(args.delta) ||
+          args.delta < 0 ||
+          args.delta > MAX_TICK
+        ) {
+          return err(
+            "invalid_args",
+            `delta must be an integer ≥ 0 ticks (got ${JSON.stringify(args.delta)}). Omit it to place the copies right after the selection`,
+          );
+        } else {
+          delta = args.delta;
+        }
+        for (const { clip } of targets) {
+          if (clip.start + delta > MAX_TICK) {
+            return err(
+              "invalid_args",
+              `delta ${delta} would place clip "${clip.id}" past the maximum tick ${MAX_TICK} (its start is ${clip.start}); the maximum allowed delta for it is ${MAX_TICK - clip.start}`,
+            );
+          }
+        }
+        // Copies stay linked to the originals' slots and keep length,
+        // offset and muted state — copies of the originals, never of
+        // other copies.
+        const copies = targets.map(({ track, clip }) => ({
+          track,
+          copy: {
+            type: "pattern_clip" as const,
+            id: this.nextId(),
+            slot: clip.slot,
+            start: clip.start + delta,
+            len: clip.len,
+            offset: clip.offset,
+            muted: clip.muted,
+          },
+        }));
+        this.commit();
+        for (const { track, copy } of copies) track.clips.push(copy);
+        return ok({ clip_ids: copies.map((c) => c.copy.id) }, true);
+      }
+      case "delete_clips": {
+        const targets = this.resolveClips(args.clips, "clips");
+        if (!Array.isArray(targets)) return targets;
+        // Dedupe: a repeated id is one clip, one delete, one count.
+        const seen = new Set<string>();
+        const clips = targets
+          .map(({ clip }) => clip)
+          .filter((c) => {
+            if (seen.has(c.id)) return false;
+            seen.add(c.id);
+            return true;
+          });
+        this.commit();
+        for (const clip of clips) {
+          const track = this.project.tracks.find((t) => t.clips.includes(clip));
+          if (track !== undefined) {
+            track.clips.splice(track.clips.indexOf(clip), 1);
+          }
+        }
+        return ok({ removed: clips.length }, true);
+      }
+      case "set_clip_muted": {
+        const targets = this.resolveClips(args.clips, "clips");
+        if (!Array.isArray(targets)) return targets;
+        const muted = args.muted;
+        if (typeof muted !== "boolean") {
+          return err(
+            "invalid_args",
+            `muted must be true or false (got ${JSON.stringify(args.muted)}). Example: {"clips":["<clip_id>"],"muted":true}`,
+          );
+        }
+        const seen = new Set<string>();
+        const clips = targets
+          .map(({ clip }) => clip)
+          .filter((c) => {
+            if (seen.has(c.id)) return false;
+            seen.add(c.id);
+            return true;
+          });
+        const need = clips.filter((c) => c.muted !== muted);
+        if (need.length === 0) {
+          return ok({ updated: 0, muted }, false);
+        }
+        this.commit();
+        for (const c of clips) c.muted = muted;
+        return ok({ updated: need.length, muted }, true);
+      }
+      case "make_slot_unique": {
+        const hit = this.resolveClip(args.clip);
+        if (!("clip" in hit)) return hit;
+        const { track, clip } = hit;
+        const slot = this.project.slots[clip.slot];
+        if (slot === undefined) {
+          return err(
+            "invalid_args",
+            `clip "${clip.id}" references slot "${clip.slot}", which is not in the project`,
+          );
+        }
+        // Fresh copies of every variant: new pattern and note ids.
+        const copies: FakePattern[] = [];
+        for (const v of slot.variants) {
+          const pat = this.project.patterns[v];
+          if (pat === undefined) {
+            return err("invalid_args", this.unknownPatternMessage(v));
+          }
+          const copy = clone(pat);
+          copy.id = this.nextId();
+          copy.notes = copy.notes.map((n) => ({
+            ...n,
+            id: this.nextId(),
+          }));
+          copies.push(copy);
+        }
+        const slotId = this.nextId();
+        this.commit();
+        for (const p of copies) this.project.patterns[p.id] = p;
+        this.project.slots[slotId] = {
+          id: slotId,
+          track: track.id,
+          variants: copies.map((p) => p.id),
+          active: slot.active,
+          keeper: slot.keeper,
+        };
+        clip.slot = slotId;
+        return ok(
+          { slot_id: slotId, pattern_ids: copies.map((p) => p.id) },
+          true,
+        );
       }
       case "update_pad": {
         const track = this.project.tracks.find((t) => t.id === args.track);

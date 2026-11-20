@@ -33,10 +33,7 @@ const seedTrack = async (transport: FakeTransport) => {
 };
 
 /** Just a track — no pattern — for header tests. */
-const addTrack = async (
-  transport: FakeTransport,
-  preset = "starter_kit",
-) => {
+const addTrack = async (transport: FakeTransport, preset = "starter_kit") => {
   const { track_id } = await dispatch(transport, {
     cmd: "add_track",
     args: { kind: "instrument", instrument_preset: preset },
@@ -335,9 +332,9 @@ describe("playlist track headers", () => {
       ).toBe(true),
     );
     // The soloed lane itself stays lit.
-    expect(
-      getByTestId(`playlist-lane-${a}`).classList.contains("dimmed"),
-    ).toBe(false);
+    expect(getByTestId(`playlist-lane-${a}`).classList.contains("dimmed")).toBe(
+      false,
+    );
     expect(getByTestId(`track-solo-${a}`).getAttribute("aria-pressed")).toBe(
       "true",
     );
@@ -420,17 +417,14 @@ describe("playlist track headers", () => {
       [...container.querySelectorAll("[data-testid^='playlist-lane-']")].map(
         (el) => el.getAttribute("data-testid"),
       );
-    expect(laneOrder()).toEqual([
-      `playlist-lane-${a}`,
-      `playlist-lane-${b}`,
-    ]);
+    expect(laneOrder()).toEqual([`playlist-lane-${a}`, `playlist-lane-${b}`]);
     // Edge buttons disable instead of dispatching a no-op move.
-    expect(
-      (getByTestId(`track-up-${a}`) as HTMLButtonElement).disabled,
-    ).toBe(true);
-    expect(
-      (getByTestId(`track-down-${b}`) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect((getByTestId(`track-up-${a}`) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect((getByTestId(`track-down-${b}`) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
 
     fireEvent.click(getByTestId(`track-down-${a}`));
     expect(spy).toHaveBeenCalledWith({
@@ -438,10 +432,7 @@ describe("playlist track headers", () => {
       args: { track: a, index: 1 },
     });
     await waitFor(() =>
-      expect(laneOrder()).toEqual([
-        `playlist-lane-${b}`,
-        `playlist-lane-${a}`,
-      ]),
+      expect(laneOrder()).toEqual([`playlist-lane-${b}`, `playlist-lane-${a}`]),
     );
   });
 
@@ -498,5 +489,369 @@ describe("playlist track headers", () => {
         getByTestId(`track-color-${track}`).getAttribute("data-color"),
       ).toBe("4"),
     );
+  });
+});
+
+/** A track with one pattern clip of the given start/len. */
+const seedClip = async (
+  transport: FakeTransport,
+  opts: { start?: number; len?: number } = {},
+) => {
+  const { track, pattern } = await seedTrack(transport);
+  const clip = (
+    await dispatch(transport, {
+      cmd: "add_pattern_clip",
+      args: { track, pattern, start: opts.start ?? 0, len: opts.len ?? BAR },
+    })
+  ).clip_id as string;
+  return { track, pattern, clip };
+};
+
+/** A track with two clips sharing one slot (linked clips). */
+const seedLinkedClips = async (transport: FakeTransport) => {
+  const { track, pattern } = await seedTrack(transport);
+  const first = (
+    await dispatch(transport, {
+      cmd: "add_pattern_clip",
+      args: { track, pattern, start: 0 },
+    })
+  ).clip_id as string;
+  const second = (
+    await dispatch(transport, {
+      cmd: "add_pattern_clip",
+      args: { track, pattern, start: 4 * BAR },
+    })
+  ).clip_id as string;
+  return { track, pattern, first, second };
+};
+
+const callsOf = (spy: { mock: { calls: unknown[][] } }, name: string) =>
+  spy.mock.calls.filter(([c]) => (c as { cmd?: string }).cmd === name);
+
+describe("playlist clip gestures", () => {
+  it("click selects a clip; shift+click adds to the selection", async () => {
+    const transport = new FakeTransport();
+    const { first, second } = await seedLinkedClips(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const c1 = getByTestId(`playlist-clip-${first}`);
+    const c2 = getByTestId(`playlist-clip-${second}`);
+
+    fireEvent.mouseDown(c1, { clientX: 5, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    expect(c1.getAttribute("aria-selected")).toBe("true");
+    expect(c2.getAttribute("aria-selected")).toBe("false");
+
+    fireEvent.mouseDown(c2, { clientX: 165, button: 0, shiftKey: true });
+    fireEvent.mouseUp(window, { clientX: 165 });
+    expect(c1.getAttribute("aria-selected")).toBe("true");
+    expect(c2.getAttribute("aria-selected")).toBe("true");
+
+    // A plain click on an already-selected clip keeps the group (so a
+    // drag can move it); a plain click on an unselected clip replaces it.
+    fireEvent.mouseDown(c2, { clientX: 165, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 165 });
+    expect(c1.getAttribute("aria-selected")).toBe("true");
+    expect(c2.getAttribute("aria-selected")).toBe("true");
+
+    // Clicking empty lane space clears the selection.
+    const area = getByTestId("playlist").querySelector(
+      ".pl-lane-clips",
+    ) as HTMLElement;
+    fireEvent.mouseDown(area, { clientX: 300, button: 0 });
+    expect(c1.getAttribute("aria-selected")).toBe("false");
+    expect(c2.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("dragging a clip body dispatches exactly one move_clips with the snapped delta on release", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+    const moves = () => callsOf(spy, "move_clips");
+
+    const el = getByTestId(`playlist-clip-${clip}`);
+    fireEvent.mouseDown(el, { clientX: 10, button: 0 });
+    // dx = 130 px → 5200 ticks → bar-snapped to 3840.
+    fireEvent.mouseMove(window, { clientX: 140 });
+    expect(moves()).toHaveLength(0);
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).hasAttribute("data-preview"),
+      ).toBe(true),
+    );
+
+    fireEvent.mouseUp(window, { clientX: 140 });
+    expect(moves()).toHaveLength(1);
+    expect(moves()[0][0]).toEqual({
+      cmd: "move_clips",
+      args: { clips: [clip], delta: BAR },
+    });
+    // The mirror drives the new position — the preview cleared.
+    await waitFor(() => {
+      const c = getByTestId(`playlist-clip-${clip}`);
+      expect(c.getAttribute("data-start")).toBe(String(BAR));
+      expect(c.hasAttribute("data-preview")).toBe(false);
+    });
+    expect(getByTestId("playlist").querySelector(".field-error")).toBeNull();
+  });
+
+  it("a drag that snaps to a zero delta dispatches nothing", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const el = getByTestId(`playlist-clip-${clip}`);
+    fireEvent.mouseDown(el, { clientX: 10, button: 0 });
+    // dx = 30 px → 1200 ticks → rounds to 0 on the bar grid.
+    fireEvent.mouseMove(window, { clientX: 40 });
+    fireEvent.mouseUp(window, { clientX: 40 });
+    expect(callsOf(spy, "move_clips")).toHaveLength(0);
+    expect(callsOf(spy, "trim_clip")).toHaveLength(0);
+  });
+
+  it("dragging a clip's right edge dispatches exactly one trim_clip on release", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+    const trims = () => callsOf(spy, "trim_clip");
+
+    const edge = getByTestId(`playlist-clip-${clip}-edge-r`);
+    fireEvent.mouseDown(edge, { clientX: 90, button: 0 });
+    // dx = 96 px → one bar: the end snaps to tick 7680, len 7680.
+    fireEvent.mouseMove(window, { clientX: 186 });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).hasAttribute("data-preview"),
+      ).toBe(true),
+    );
+    expect(trims()).toHaveLength(0);
+    fireEvent.mouseUp(window, { clientX: 186 });
+    expect(trims()).toHaveLength(1);
+    expect(trims()[0][0]).toEqual({
+      cmd: "trim_clip",
+      args: { clip, len: 2 * BAR },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).getAttribute("data-len"),
+      ).toBe(String(2 * BAR)),
+    );
+  });
+
+  it("dragging a clip's left edge dispatches trim_clip with the new start", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport, { start: 2 * BAR, len: BAR });
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const edge = getByTestId(`playlist-clip-${clip}-edge-l`);
+    fireEvent.mouseDown(edge, { clientX: 200, button: 0 });
+    // dx = -86 px → -3440 ticks → start snaps 7680 → 3840.
+    fireEvent.mouseMove(window, { clientX: 114 });
+    fireEvent.mouseUp(window, { clientX: 114 });
+    const trims = callsOf(spy, "trim_clip");
+    expect(trims).toHaveLength(1);
+    expect(trims[0][0]).toEqual({
+      cmd: "trim_clip",
+      args: { clip, start: BAR },
+    });
+    await waitFor(() => {
+      const c = getByTestId(`playlist-clip-${clip}`);
+      expect(c.getAttribute("data-start")).toBe(String(BAR));
+      expect(c.getAttribute("data-len")).toBe(String(2 * BAR));
+    });
+  });
+
+  it("Alt+click splits the clip at the snapped tick", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport, { len: 2 * BAR });
+    const { getByTestId, container } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const el = getByTestId(`playlist-clip-${clip}`);
+    // clientX 60 → 2400 ticks → bar-snapped to 3840, inside (0, 7680).
+    fireEvent.mouseDown(el, { clientX: 60, button: 0, altKey: true });
+    fireEvent.mouseUp(window, { clientX: 60 });
+    const splits = callsOf(spy, "split_clip");
+    expect(splits).toHaveLength(1);
+    expect(splits[0][0]).toEqual({
+      cmd: "split_clip",
+      args: { clip, at: BAR },
+    });
+    // The mirror shows the head (same id, shortened) plus the tail.
+    await waitFor(() => {
+      expect(
+        getByTestId(`playlist-clip-${clip}`).getAttribute("data-len"),
+      ).toBe(String(BAR));
+      expect(
+        container.querySelectorAll(
+          "[data-testid^='playlist-clip-'][data-start]",
+        ),
+      ).toHaveLength(2);
+    });
+  });
+
+  it("the toolbar Split button splits the selected clip at the snapped playhead", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport, { len: 2 * BAR });
+    await dispatch(transport, {
+      cmd: "set_playhead",
+      args: { ticks: 2500 },
+    });
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    fireEvent.click(getByTestId("clip-split"));
+    await waitFor(() => expect(callsOf(spy, "split_clip")).toHaveLength(1));
+    // 2500 ticks bar-snapped to 3840.
+    expect(callsOf(spy, "split_clip")[0][0]).toEqual({
+      cmd: "split_clip",
+      args: { clip, at: BAR },
+    });
+  });
+
+  it("Ctrl+D duplicates the selection; copies stay linked to the same slot", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { getByTestId, container } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    fireEvent.keyDown(getByTestId("playlist"), { key: "d", ctrlKey: true });
+
+    const dups = callsOf(spy, "duplicate_clips");
+    expect(dups).toHaveLength(1);
+    expect(dups[0][0]).toEqual({
+      cmd: "duplicate_clips",
+      args: { clips: [clip] },
+    });
+    // The copy lands right after the original and shares its slot —
+    // both clips now show the link mark.
+    await waitFor(() => {
+      const clips = container.querySelectorAll(
+        "[data-testid^='playlist-clip-'][data-start]",
+      );
+      expect(clips).toHaveLength(2);
+      const slots = [...clips].map((c) => c.getAttribute("data-slot"));
+      expect(slots[0]).toBe(slots[1]);
+      expect(container.querySelectorAll("[data-testid$='-link']")).toHaveLength(
+        2,
+      );
+    });
+  });
+
+  it("Del deletes the selection via one delete_clips", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    fireEvent.keyDown(getByTestId("playlist"), { key: "Delete" });
+
+    const dels = callsOf(spy, "delete_clips");
+    expect(dels).toHaveLength(1);
+    expect(dels[0][0]).toEqual({
+      cmd: "delete_clips",
+      args: { clips: [clip] },
+    });
+    await waitFor(() =>
+      expect(queryByTestId(`playlist-clip-${clip}`)).toBeNull(),
+    );
+  });
+
+  it("M toggles set_clip_muted on the selection and muted clips render dimmed", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    fireEvent.keyDown(getByTestId("playlist"), { key: "m" });
+
+    const mutes = () => callsOf(spy, "set_clip_muted");
+    expect(mutes()).toHaveLength(1);
+    expect(mutes()[0][0]).toEqual({
+      cmd: "set_clip_muted",
+      args: { clips: [clip], muted: true },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).classList.contains("muted"),
+      ).toBe(true),
+    );
+
+    // A second M press sees the mirror's muted state and unmutes.
+    fireEvent.keyDown(getByTestId("playlist"), { key: "m" });
+    expect(mutes()).toHaveLength(2);
+    expect(mutes()[1][0]).toEqual({
+      cmd: "set_clip_muted",
+      args: { clips: [clip], muted: false },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).classList.contains("muted"),
+      ).toBe(false),
+    );
+  });
+
+  it("Make unique dispatches make_slot_unique and the clip loses its link mark", async () => {
+    const transport = new FakeTransport();
+    const { first, second } = await seedLinkedClips(transport);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+
+    // Linked clips share a slot: both carry the link mark and the
+    // Make unique button is armed for a single selected linked clip.
+    expect(getByTestId(`playlist-clip-${first}-link`)).toBeTruthy();
+    expect(getByTestId(`playlist-clip-${second}-link`)).toBeTruthy();
+    const btn = getByTestId("clip-make-unique") as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${first}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    await waitFor(() => expect(btn.disabled).toBe(false));
+
+    const oldSlot = getByTestId(`playlist-clip-${first}`).getAttribute(
+      "data-slot",
+    );
+    fireEvent.click(btn);
+    const uniques = callsOf(spy, "make_slot_unique");
+    expect(uniques).toHaveLength(1);
+    expect(uniques[0][0]).toEqual({
+      cmd: "make_slot_unique",
+      args: { clip: first },
+    });
+
+    // The fork repointed this clip to a fresh slot — no clip shares
+    // either slot any more, so both link marks are gone.
+    await waitFor(() => {
+      const c = getByTestId(`playlist-clip-${first}`);
+      expect(c.getAttribute("data-slot")).not.toBe(oldSlot);
+      expect(queryByTestId(`playlist-clip-${first}-link`)).toBeNull();
+      expect(queryByTestId(`playlist-clip-${second}-link`)).toBeNull();
+    });
   });
 });
