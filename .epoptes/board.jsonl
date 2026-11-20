@@ -162,3 +162,8 @@
 {"ts":"2026-11-20T01:54:39.858Z","op":"set","id":"C-40","by":"orchestrator","cycle":6,"column":"done"}
 {"ts":"2026-11-20T01:54:39.859Z","op":"comment","id":"C-40","text":"check_M1 runs engine + headless + Playwright + Windows clippy with name guards; passes","by":"orchestrator","cycle":6}
 {"ts":"2026-11-20T01:54:58.523Z","op":"add","id":"C-44","title":"Next cycle: run C-43 (kick-loop script, needed for Rami's M1 Windows check), then the M1 critic review; M1 milestones-check already passes.","src":"orchestrator","epic":"job-1","column":"backlog","cycle":6}
+{"ts":"2026-11-20T01:55:40.564Z","op":"set","id":"C-44","by":"orchestrator","cycle":7,"column":"done","cut":"agent note; covered by C-43 + critic review planned this cycle"}
+{"ts":"2026-11-20T01:56:13.583Z","op":"set","id":"C-43","by":"orchestrator","cycle":7,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T01:57:35.336Z","op":"set","id":"C-43","by":"orchestrator","cycle":7,"column":"review"}
+{"ts":"2026-11-20T02:00:27.875Z","op":"set","id":"C-43","by":"orchestrator","cycle":7,"column":"done"}
+{"ts":"2026-11-20T02:00:27.876Z","op":"comment","id":"C-43","text":"scripts/kick-loop.mjs (+set_tempo 120) + node test + docs/windows-check.md + M1 milestones-check step; check.sh + ms M1 green","by":"orchestrator","cycle":7}

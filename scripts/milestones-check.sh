@@ -118,6 +118,18 @@ check_M1() {
         echo "SKIP windows clippy: target not installed"
     fi
 
+    echo "== M1 kick-loop script =="
+    if cargo build -p rdaw-headless 2>&1 | tee target/ms-M1-kickloop.log; then
+        :
+    else
+        status=1
+    fi
+    if node --test scripts/kick-loop.test.mjs >> target/ms-M1-kickloop.log 2>&1; then
+        :
+    else
+        status=1
+    fi
+
     return "$status"
 }
 
