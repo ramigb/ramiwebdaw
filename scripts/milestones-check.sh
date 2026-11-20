@@ -307,8 +307,70 @@ check_M4() {
 
 # M5
 check_M5() {
-    echo "M5: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M5 mute/solo tests =="
+    if cargo test -p rdaw-engine --test mute_solo 2>&1 | tee target/ms-M5-mute-solo.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M5-mute-solo.log \
+        mute_and_solo_gate_the_render || status=1
+
+    echo "== M5 clip render tests =="
+    if cargo test -p rdaw-engine --test clips_render 2>&1 | tee target/ms-M5-clips-render.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M5-clips-render.log \
+        linked_slot_edit_changes_all_clips \
+        make_unique_then_edit_changes_only_one \
+        pattern_clip_loops \
+        split_clip_renders_identically || status=1
+
+    echo "== M5 audio clip tests =="
+    if cargo test -p rdaw-engine --test audio_clips 2>&1 | tee target/ms-M5-audio-clips.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M5-audio-clips.log \
+        audio_clip_lands_on_its_start_tick \
+        audio_clip_src_offset_and_clip_end \
+        muted_audio_clip_and_track_are_silent \
+        playhead_inside_audio_clip_chases \
+        mp3_audio_clip_plays || status=1
+
+    echo "== M5 media tests =="
+    if cargo test -p rdaw-core --test media 2>&1 | tee target/ms-M5-media.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M5-media.log \
+        import_mp3_reads_header_and_copies \
+        audio_peaks_shape_and_range || status=1
+
+    echo "== M5 Playwright arrangement story =="
+    if (cd ui && npm run e2e -- --grep "arrangement 8 bars 2 patterns 1 wav 2 sections") 2>&1 | tee target/ms-M5-playwright.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -Eiq "No tests found|(^|[^0-9])0 passed" target/ms-M5-playwright.log; then
+        echo "M5 Playwright found no passing arrangement story" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M6
