@@ -3,16 +3,49 @@
 //! # Document layout
 //!
 //! The whole project is one [`LoroDoc`]. At the root there is a single
-//! `LoroMap` container named `"project"` holding header fields:
+//! `LoroMap` container named `"project"` holding:
 //!
 //! - `"schema_version"`: `i64`, see [`SCHEMA_VERSION`]
 //! - `"name"`: string
 //! - `"tempo_bpm"`: `f64`, clamped to [`TEMPO_MIN`]..=[`TEMPO_MAX`] at materialize
+//! - `"tracks"`: `LoroMovableList` of track maps (arrange order). Created
+//!   via `ensure_mergeable_movable_list` so concurrent first creation on
+//!   two peers merges instead of one side's map winning.
+//! - `"patterns"`: `LoroMap` pattern-id → pattern map (mergeable root child).
+//! - `"slots"`: `LoroMap` slot-id → slot map (mergeable root child).
+//! - `"loop_region"`: plain value map `{start: i64, end: i64}` in ticks,
+//!   or absent/`null` for "no loop". A value (not a container) because the
+//!   region is always written atomically.
+//! - `"metronome"`: plain value map `{enabled: bool}`.
 //!
-//! Later milestones extend the same doc the same way: entity collections are
-//! nested maps keyed by ID (e.g. `"patterns"`, `"audio"`), ordered things are
-//! `LoroMovableList` (e.g. `"tracks"`, FX chains), and notes/points are plain
-//! lists inside their pattern/lane map.
+//! Track map: `"id"` string, `"name"` string, `"color"` `i64` palette
+//! index, `"role"` string (`drums|bass|chords|lead|fx|vocal|other`),
+//! `"kind"` string (`"instrument"`), `"instrument"` map
+//! `{type:"sampler", mode:{type:"kit", pads:[pad…]}}`, `"clips"`
+//! `LoroList` of clip maps, `"mute"` bool, `"solo"` bool.
+//!
+//! Pad map: `"id"` string, `"key"` `i64` (MIDI 0–127), `"sample"` string,
+//! `"gain_db"` `f64`.
+//!
+//! Clip map: `"type"` `"pattern_clip"`, `"id"` string, `"slot"` string
+//! (slot id), `"start"` `i64` ticks, `"len"` `i64` ticks (> 0),
+//! `"muted"` bool.
+//!
+//! Pattern map: `"id"` string (informational — the map key is canonical),
+//! `"name"` string, `"length_ticks"` `i64`, `"swing"` `f64`, `"origin"`
+//! string (`"manual"`), `"notes"` `LoroList` of note maps.
+//!
+//! Note map: `"id"` string, `"key"` `i64` (0–127), `"start"` `i64` ticks,
+//! `"len"` `i64` ticks (> 0), `"vel"` `f64` 0–1, `"detune"` `f64` semitones.
+//!
+//! Slot map: `"id"` string (informational — the map key is canonical),
+//! `"track"` string (track id), `"variants"` `LoroList` of pattern-id
+//! strings, `"active"` `i64`, `"keeper"` `i64` or `null`.
+//!
+//! Later milestones extend the same doc the same way: entity collections
+//! are nested maps keyed by ID (e.g. `"audio"`), ordered things are
+//! `LoroMovableList` (e.g. FX chains), and notes/points are plain lists
+//! inside their pattern/lane map.
 //!
 //! # Origins and commit messages
 //!
@@ -33,22 +66,37 @@
 //! wrong-typed values fall back to defaults with a warning, and
 //! non-finite/out-of-range tempos are clamped with a warning.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::ops::ControlFlow;
 use std::str::FromStr;
 
 use loro::{
-    ChangeMeta, CommitOptions, Container, ExportMode, LoroDoc, LoroEncodeError, LoroError, LoroMap,
-    LoroResult, LoroValue, ValueOrContainer, VersionVector,
+    ChangeMeta, CommitOptions, Container, ExportMode, LoroDoc, LoroEncodeError, LoroError,
+    LoroList, LoroMap, LoroMapValue, LoroResult, LoroValue, ValueOrContainer, VersionVector,
 };
 use serde::Deserialize;
 
 use crate::model::{
-    Project, DEFAULT_NAME, DEFAULT_TEMPO, NAME_MAX_CHARS, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN,
+    Clip, Instrument, LoopRegion, Metronome, Note, Pad, Pattern, PatternOrigin, Project,
+    SamplerMode, Slot, Track, TrackKind, TrackRole, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
+    DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
+    PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN,
+    TRACK_COLOR_COUNT,
 };
 
 /// Name of the root `LoroMap` holding project header fields.
 const ROOT_PROJECT: &str = "project";
+/// Root key of the `LoroMovableList` holding tracks in arrange order.
+pub(crate) const K_TRACKS: &str = "tracks";
+/// Root key of the `LoroMap` pattern-id → pattern.
+pub(crate) const K_PATTERNS: &str = "patterns";
+/// Root key of the `LoroMap` slot-id → slot.
+pub(crate) const K_SLOTS: &str = "slots";
+/// Root key of the loop-region value map.
+pub(crate) const K_LOOP_REGION: &str = "loop_region";
+/// Root key of the metronome value map.
+pub(crate) const K_METRONOME: &str = "metronome";
 
 /// Who wrote a change: a human (`user:<peer>`) or an agent (`agent:<peer>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,8 +393,12 @@ impl ProjectDoc {
     /// values become defaults + a warning, tempo is clamped to
     /// [`TEMPO_MIN`]..=[`TEMPO_MAX`] (NaN → [`DEFAULT_TEMPO`]) with a warning,
     /// and a name that is empty/whitespace or longer than [`NAME_MAX_CHARS`]
-    /// is defaulted/truncated with a warning. The returned [`Project`]
-    /// always satisfies the command-side validity invariants.
+    /// is defaulted/truncated with a warning. Entities with invalid
+    /// structure (no id, non-positive lengths, unknown kinds) or dangling
+    /// references (slot → missing track/pattern, clip → missing slot) are
+    /// dropped with a warning; out-of-range numbers are clamped with a
+    /// warning. The returned [`Project`] always satisfies the command-side
+    /// validity invariants.
     pub fn materialize(&self) -> Materialized {
         let mut warnings = Vec::new();
         let mut project = Project::default();
@@ -371,6 +423,42 @@ impl ProjectDoc {
         project.schema_version = read_schema_version(&root, &mut warnings);
         project.name = read_name(&root, &mut warnings);
         project.tempo_bpm = read_tempo(&root, &mut warnings);
+        project.loop_region = read_loop_region(&root, &mut warnings);
+        project.metronome = read_metronome(&root, &mut warnings);
+
+        // Tracks first (their clips are cross-checked once slots exist),
+        // then patterns, then slots whose cross-references are validated
+        // against both.
+        let mut tracks = read_tracks(&root, &mut warnings);
+        project.patterns = read_patterns(&root, &mut warnings);
+        let track_ids: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        let pattern_ids: HashSet<&str> = project.patterns.keys().map(String::as_str).collect();
+        project.slots = read_slots(&root, &mut warnings, &track_ids, &pattern_ids);
+
+        // Clips are the last link: drop duplicates and clips pointing at a
+        // slot that did not materialize.
+        let slot_ids: HashSet<&str> = project.slots.keys().map(String::as_str).collect();
+        let mut clip_ids: HashSet<String> = HashSet::new();
+        for track in &mut tracks {
+            let tid = track.id.clone();
+            track.clips.retain(|c| {
+                let Clip::PatternClip { id, slot, .. } = c;
+                if !clip_ids.insert(id.clone()) {
+                    warnings.push(format!(
+                        "clip \"{id}\" on track \"{tid}\": duplicate clip id; dropped"
+                    ));
+                    return false;
+                }
+                if !slot_ids.contains(slot.as_str()) {
+                    warnings.push(format!(
+                        "clip \"{id}\" on track \"{tid}\" references missing slot \"{slot}\"; dropped"
+                    ));
+                    return false;
+                }
+                true
+            });
+        }
+        project.tracks = tracks;
 
         if project.schema_version > SCHEMA_VERSION {
             warnings.push(format!(
@@ -470,17 +558,21 @@ fn history_entry(meta: &ChangeMeta) -> HistoryEntry {
 
 fn describe(voc: &ValueOrContainer) -> String {
     match voc {
-        ValueOrContainer::Value(LoroValue::Null) => "null".to_string(),
-        ValueOrContainer::Value(LoroValue::Bool(_)) => "a bool".to_string(),
-        ValueOrContainer::Value(LoroValue::I64(_) | LoroValue::Double(_)) => "a number".to_string(),
-        ValueOrContainer::Value(LoroValue::String(_)) => "a string".to_string(),
-        ValueOrContainer::Value(LoroValue::Binary(_)) => "binary data".to_string(),
-        ValueOrContainer::Value(LoroValue::List(_)) => "a list".to_string(),
-        ValueOrContainer::Value(LoroValue::Map(_)) => "a map".to_string(),
-        ValueOrContainer::Value(LoroValue::Container(id)) => {
-            format!("a container reference ({id:?})")
-        }
+        ValueOrContainer::Value(v) => describe_value(v),
         ValueOrContainer::Container(c) => format!("a {:?} container", c.get_type()),
+    }
+}
+
+fn describe_value(v: &LoroValue) -> String {
+    match v {
+        LoroValue::Null => "null".to_string(),
+        LoroValue::Bool(_) => "a bool".to_string(),
+        LoroValue::I64(_) | LoroValue::Double(_) => "a number".to_string(),
+        LoroValue::String(_) => "a string".to_string(),
+        LoroValue::Binary(_) => "binary data".to_string(),
+        LoroValue::List(_) => "a list".to_string(),
+        LoroValue::Map(_) => "a map".to_string(),
+        LoroValue::Container(id) => format!("a container reference ({id:?})"),
     }
 }
 
@@ -560,6 +652,881 @@ fn read_tempo(root: &LoroMap, warnings: &mut Vec<String>) -> f64 {
     } else {
         raw
     }
+}
+
+// ---------- entity readers (materialize trust boundary) ----------
+//
+// Convention: a missing field falls back silently, a wrong-typed or
+// out-of-range field is repaired (defaulted/clamped) with a warning, and a
+// structurally invalid or dangling entity is dropped with a warning. All
+// warnings name the entity (`track "abc".notes[2].len`) so a peer bug is
+// easy to find in `get_context` → `warnings`.
+
+/// `Some` for a map-container element, `None` + warning otherwise.
+fn element_map<'a>(
+    el: &'a ValueOrContainer,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+) -> Option<&'a LoroMap> {
+    match el {
+        ValueOrContainer::Container(Container::Map(m)) => Some(m),
+        other => {
+            warnings.push(format!(
+                "{ctx} is {}, expected a map; dropped",
+                describe(other)
+            ));
+            None
+        }
+    }
+}
+
+/// Required string field: missing or wrong-typed → `None` + warning.
+fn req_str(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<String> {
+    match m.get(key) {
+        Some(ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {
+            warnings.push(format!("{ctx}.{key} is missing, expected a string"));
+            None
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a string",
+                describe(&other)
+            ));
+            None
+        }
+    }
+}
+
+/// Required non-empty id field; `None` means drop the entity.
+fn req_id(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Option<String> {
+    match req_str(m, "id", ctx, warnings) {
+        Some(s) if !s.is_empty() => Some(s),
+        Some(_) => {
+            warnings.push(format!("{ctx}.id is empty; dropped"));
+            None
+        }
+        None => None,
+    }
+}
+
+/// Optional string field: missing → `None` silently; wrong type → warn.
+fn opt_str(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<String> {
+    match m.get(key) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => None,
+        Some(ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a string",
+                describe(&other)
+            ));
+            None
+        }
+    }
+}
+
+/// Optional integer field (accepts integral doubles).
+fn opt_i64(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<i64> {
+    match m.get(key) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => None,
+        Some(ValueOrContainer::Value(LoroValue::I64(v))) => Some(v),
+        Some(ValueOrContainer::Value(LoroValue::Double(v)))
+            if v.fract() == 0.0 && v >= i64::MIN as f64 && v <= i64::MAX as f64 =>
+        {
+            Some(v as i64)
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected an integer",
+                describe(&other)
+            ));
+            None
+        }
+    }
+}
+
+/// Optional float field (accepts integers).
+fn opt_f64(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<f64> {
+    match m.get(key) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => None,
+        Some(ValueOrContainer::Value(LoroValue::I64(v))) => Some(v as f64),
+        Some(ValueOrContainer::Value(LoroValue::Double(v))) => Some(v),
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a number",
+                describe(&other)
+            ));
+            None
+        }
+    }
+}
+
+/// Optional bool field.
+fn opt_bool(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<bool> {
+    match m.get(key) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => None,
+        Some(ValueOrContainer::Value(LoroValue::Bool(b))) => Some(b),
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a bool",
+                describe(&other)
+            ));
+            None
+        }
+    }
+}
+
+/// Optional list-container field.
+fn opt_list(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<LoroList> {
+    match m.get(key) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => None,
+        Some(ValueOrContainer::Container(Container::List(l))) => Some(l),
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a list; using []",
+                describe(&other)
+            ));
+            None
+        }
+    }
+}
+
+/// Required list-container field.
+fn req_list(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<LoroList> {
+    match m.get(key) {
+        Some(ValueOrContainer::Container(Container::List(l))) => Some(l),
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {
+            warnings.push(format!("{ctx}.{key} is missing, expected a list; dropped"));
+            None
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a list; dropped",
+                describe(&other)
+            ));
+            None
+        }
+    }
+}
+
+/// Required map-container field.
+fn req_map(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<LoroMap> {
+    match m.get(key) {
+        Some(ValueOrContainer::Container(Container::Map(mm))) => Some(mm),
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {
+            warnings.push(format!("{ctx}.{key} is missing, expected a map; dropped"));
+            None
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a map; dropped",
+                describe(&other)
+            ));
+            None
+        }
+    }
+}
+
+/// Integer field inside a plain value map (`loop_region`, `metronome`).
+fn vmap_i64(mv: &LoroMapValue, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<i64> {
+    match mv.get(key) {
+        None | Some(LoroValue::Null) => None,
+        Some(LoroValue::I64(v)) => Some(*v),
+        Some(LoroValue::Double(v))
+            if v.fract() == 0.0 && *v >= i64::MIN as f64 && *v <= i64::MAX as f64 =>
+        {
+            Some(*v as i64)
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected an integer",
+                describe_value(other)
+            ));
+            None
+        }
+    }
+}
+
+/// Entity name: non-empty, at most [`NAME_MAX_CHARS`] chars (truncated with
+/// a warning), else `default`.
+fn entity_name(m: &LoroMap, ctx: &str, default: &str, warnings: &mut Vec<String>) -> String {
+    match opt_str(m, "name", ctx, warnings) {
+        Some(s) if s.trim().is_empty() => {
+            warnings.push(format!("{ctx}.name is empty; using \"{default}\""));
+            default.to_string()
+        }
+        Some(s) if s.chars().count() > NAME_MAX_CHARS => {
+            warnings.push(format!(
+                "{ctx}.name is {} characters, above {NAME_MAX_CHARS}; truncated",
+                s.chars().count()
+            ));
+            s.chars().take(NAME_MAX_CHARS).collect()
+        }
+        Some(s) => s,
+        None => default.to_string(),
+    }
+}
+
+/// `loop_region` root key → `Some(LoopRegion)` only for a value map with
+/// `0 <= start < end`; anything else that is present warns and yields `None`.
+fn read_loop_region(root: &LoroMap, warnings: &mut Vec<String>) -> Option<LoopRegion> {
+    let mv = match root.get(K_LOOP_REGION) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return None,
+        Some(ValueOrContainer::Value(LoroValue::Map(mv))) => mv,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_LOOP_REGION} is {}, expected a map {{start,end}}; ignored",
+                describe(&other)
+            ));
+            return None;
+        }
+    };
+    let ctx = format!("project.{K_LOOP_REGION}");
+    let present = mv.get("start").is_some() && mv.get("end").is_some();
+    let start = vmap_i64(&mv, "start", &ctx, warnings);
+    let end = vmap_i64(&mv, "end", &ctx, warnings);
+    match (start, end) {
+        (Some(s), Some(e)) if s >= 0 && e > s => Some(LoopRegion {
+            start: s as u64,
+            end: e as u64,
+        }),
+        (Some(s), Some(e)) => {
+            warnings.push(format!(
+                "{ctx} needs 0 <= start < end (got start {s}, end {e}); ignored"
+            ));
+            None
+        }
+        _ => {
+            if present {
+                // vmap_i64 already warned about the wrong-typed field.
+            } else {
+                warnings.push(format!(
+                    "{ctx} needs \"start\" and \"end\" integers; ignored"
+                ));
+            }
+            None
+        }
+    }
+}
+
+/// `metronome` root key → `Metronome`; a present non-map value warns.
+fn read_metronome(root: &LoroMap, warnings: &mut Vec<String>) -> Metronome {
+    match root.get(K_METRONOME) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => Metronome::default(),
+        Some(ValueOrContainer::Value(LoroValue::Map(mv))) => {
+            let enabled = match mv.get("enabled") {
+                None | Some(LoroValue::Null) => false,
+                Some(LoroValue::Bool(b)) => *b,
+                Some(other) => {
+                    warnings.push(format!(
+                        "project.{K_METRONOME}.enabled is {}, expected a bool; using false",
+                        describe_value(other)
+                    ));
+                    false
+                }
+            };
+            Metronome { enabled }
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_METRONOME} is {}, expected a map; using defaults",
+                describe(&other)
+            ));
+            Metronome::default()
+        }
+    }
+}
+
+/// `tracks` root key (a `LoroMovableList` of track maps) → ordered `Vec<Track>`.
+fn read_tracks(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<Track> {
+    let ml = match root.get(K_TRACKS) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return Vec::new(),
+        Some(ValueOrContainer::Container(Container::MovableList(ml))) => ml,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_TRACKS} is {}, expected a list; using []",
+                describe(&other)
+            ));
+            return Vec::new();
+        }
+    };
+    let mut tracks = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut pos = 0usize;
+    ml.for_each(|el| {
+        if let Some(t) = read_track(&el, pos, warnings) {
+            if seen.insert(t.id.clone()) {
+                tracks.push(t);
+            } else {
+                warnings.push(format!("duplicate track id \"{}\"; dropped", t.id));
+            }
+        }
+        pos += 1;
+    });
+    tracks
+}
+
+fn read_track(el: &ValueOrContainer, pos: usize, warnings: &mut Vec<String>) -> Option<Track> {
+    let pos_ctx = format!("project.{K_TRACKS}[{pos}]");
+    let m = element_map(el, &pos_ctx, warnings)?;
+    let id = req_id(m, &pos_ctx, warnings)?;
+    let ctx = format!("track \"{id}\"");
+
+    let name = entity_name(m, &ctx, &format!("Track {}", pos + 1), warnings);
+    let color = match opt_i64(m, "color", &ctx, warnings) {
+        None => (pos as i64 % i64::from(TRACK_COLOR_COUNT)) as u8,
+        Some(v) if (0..i64::from(TRACK_COLOR_COUNT)).contains(&v) => v as u8,
+        Some(v) => {
+            let clamped = v.clamp(0, i64::from(TRACK_COLOR_COUNT) - 1) as u8;
+            warnings.push(format!(
+                "{ctx}.color is {v}, outside 0–{}; clamped to {clamped}",
+                TRACK_COLOR_COUNT - 1
+            ));
+            clamped
+        }
+    };
+    let role = match opt_str(m, "role", &ctx, warnings).as_deref() {
+        None => TrackRole::Other,
+        Some(r) => match parse_role(r) {
+            Some(role) => role,
+            None => {
+                warnings.push(format!(
+                    "{ctx}.role is \"{r}\", unknown role; using \"other\""
+                ));
+                TrackRole::Other
+            }
+        },
+    };
+    let kind = match m.get("kind") {
+        Some(ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == "instrument" => {
+            let instrument = read_instrument(m, &ctx, warnings)?;
+            TrackKind::Instrument { instrument }
+        }
+        Some(ValueOrContainer::Value(LoroValue::String(s))) => {
+            warnings.push(format!(
+                "{ctx}.kind is \"{}\", expected \"instrument\"; dropped",
+                s.as_str()
+            ));
+            return None;
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.kind is {}, expected \"instrument\"; dropped",
+                describe(&other)
+            ));
+            return None;
+        }
+        None => {
+            warnings.push(format!(
+                "{ctx}.kind is missing, expected \"instrument\"; dropped"
+            ));
+            return None;
+        }
+    };
+    let mute = opt_bool(m, "mute", &ctx, warnings).unwrap_or(false);
+    let solo = opt_bool(m, "solo", &ctx, warnings).unwrap_or(false);
+    let clips = read_clips(m, &ctx, warnings);
+    Some(Track {
+        id,
+        name,
+        color,
+        role,
+        kind,
+        clips,
+        mute,
+        solo,
+    })
+}
+
+fn parse_role(s: &str) -> Option<TrackRole> {
+    match s {
+        "drums" => Some(TrackRole::Drums),
+        "bass" => Some(TrackRole::Bass),
+        "chords" => Some(TrackRole::Chords),
+        "lead" => Some(TrackRole::Lead),
+        "fx" => Some(TrackRole::Fx),
+        "vocal" => Some(TrackRole::Vocal),
+        "other" => Some(TrackRole::Other),
+        _ => None,
+    }
+}
+
+/// `instrument` on a track map → `Instrument`; `None` + warning on any
+/// structural problem (the caller drops the track).
+fn read_instrument(tm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Option<Instrument> {
+    let im = req_map(tm, "instrument", ctx, warnings)?;
+    let ictx = format!("{ctx}.instrument");
+    match opt_str(&im, "type", &ictx, warnings).as_deref() {
+        Some("sampler") => {}
+        Some(other) => {
+            warnings.push(format!(
+                "{ictx}.type is \"{other}\", expected \"sampler\"; dropped"
+            ));
+            return None;
+        }
+        None => {
+            warnings.push(format!(
+                "{ictx}.type is missing, expected \"sampler\"; dropped"
+            ));
+            return None;
+        }
+    }
+    let mode = req_map(&im, "mode", &ictx, warnings)?;
+    let mctx = format!("{ictx}.mode");
+    match opt_str(&mode, "type", &mctx, warnings).as_deref() {
+        Some("kit") => {}
+        Some(other) => {
+            warnings.push(format!(
+                "{mctx}.type is \"{other}\", expected \"kit\"; dropped"
+            ));
+            return None;
+        }
+        None => {
+            warnings.push(format!("{mctx}.type is missing, expected \"kit\"; dropped"));
+            return None;
+        }
+    }
+    let pads = read_pads(&mode, &mctx, warnings);
+    Some(Instrument::Sampler {
+        mode: SamplerMode::Kit { pads },
+    })
+}
+
+fn read_pads(mode: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<Pad> {
+    let Some(list) = opt_list(mode, "pads", ctx, warnings) else {
+        return Vec::new();
+    };
+    let mut pads = Vec::new();
+    let mut keys: HashSet<u8> = HashSet::new();
+    let mut i = 0usize;
+    list.for_each(|el| {
+        if let Some(p) = read_pad(&el, &format!("{ctx}.pads[{i}]"), warnings) {
+            if keys.insert(p.key) {
+                pads.push(p);
+            } else {
+                warnings.push(format!(
+                    "{ctx}.pads[{i}] has duplicate key {}; dropped",
+                    p.key
+                ));
+            }
+        }
+        i += 1;
+    });
+    pads
+}
+
+fn read_pad(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Option<Pad> {
+    let m = element_map(el, ctx, warnings)?;
+    let id = req_id(m, ctx, warnings)?;
+    let key = match opt_i64(m, "key", ctx, warnings) {
+        Some(v) if (0..=127).contains(&v) => v as u8,
+        Some(v) => {
+            let clamped = v.clamp(0, 127) as u8;
+            warnings.push(format!(
+                "{ctx}.key is {v}, outside 0–127; clamped to {clamped}"
+            ));
+            clamped
+        }
+        None => {
+            warnings.push(format!("{ctx}.key is missing or invalid; dropped"));
+            return None;
+        }
+    };
+    let sample = match req_str(m, "sample", ctx, warnings) {
+        Some(s) if !s.is_empty() => s,
+        Some(_) => {
+            warnings.push(format!("{ctx}.sample is empty; dropped"));
+            return None;
+        }
+        None => return None,
+    };
+    let gain_db = match opt_f64(m, "gain_db", ctx, warnings) {
+        None => 0.0,
+        Some(v) if !v.is_finite() => {
+            warnings.push(format!("{ctx}.gain_db is {v}; using 0"));
+            0.0
+        }
+        Some(v) if !(PAD_GAIN_MIN_DB..=PAD_GAIN_MAX_DB).contains(&v) => {
+            let clamped = v.clamp(PAD_GAIN_MIN_DB, PAD_GAIN_MAX_DB);
+            warnings.push(format!(
+                "{ctx}.gain_db is {v}, outside {PAD_GAIN_MIN_DB}–{PAD_GAIN_MAX_DB}; clamped to {clamped}"
+            ));
+            clamped
+        }
+        Some(v) => v,
+    };
+    Some(Pad {
+        id,
+        key,
+        sample,
+        gain_db,
+    })
+}
+
+fn read_clips(tm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<Clip> {
+    let Some(list) = opt_list(tm, "clips", ctx, warnings) else {
+        return Vec::new();
+    };
+    let mut clips = Vec::new();
+    let mut i = 0usize;
+    list.for_each(|el| {
+        if let Some(c) = read_clip(&el, &format!("{ctx}.clips[{i}]"), warnings) {
+            clips.push(c);
+        }
+        i += 1;
+    });
+    clips
+}
+
+fn read_clip(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Option<Clip> {
+    let m = element_map(el, ctx, warnings)?;
+    match opt_str(m, "type", ctx, warnings).as_deref() {
+        Some("pattern_clip") => {}
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.type is \"{other}\", expected \"pattern_clip\"; dropped"
+            ));
+            return None;
+        }
+        None => {
+            warnings.push(format!(
+                "{ctx}.type is missing, expected \"pattern_clip\"; dropped"
+            ));
+            return None;
+        }
+    }
+    let id = req_id(m, ctx, warnings)?;
+    let slot = match req_str(m, "slot", ctx, warnings) {
+        Some(s) if !s.is_empty() => s,
+        _ => return None,
+    };
+    let start = match opt_i64(m, "start", ctx, warnings) {
+        Some(v) if v < 0 => {
+            warnings.push(format!("{ctx}.start is {v}, below 0; clamped to 0"));
+            0
+        }
+        Some(v) => v as u64,
+        None => 0,
+    };
+    let len = match opt_i64(m, "len", ctx, warnings) {
+        Some(v) if v > 0 => v as u64,
+        Some(v) => {
+            warnings.push(format!("clip \"{id}\" len is {v}, must be > 0; dropped"));
+            return None;
+        }
+        None => {
+            warnings.push(format!("clip \"{id}\" len is missing or invalid; dropped"));
+            return None;
+        }
+    };
+    let muted = opt_bool(m, "muted", ctx, warnings).unwrap_or(false);
+    Some(Clip::PatternClip {
+        id,
+        slot,
+        start,
+        len,
+        muted,
+    })
+}
+
+/// `patterns` root key (a `LoroMap` pattern-id → pattern map).
+fn read_patterns(root: &LoroMap, warnings: &mut Vec<String>) -> BTreeMap<String, Pattern> {
+    let pm = match root.get(K_PATTERNS) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return BTreeMap::new(),
+        Some(ValueOrContainer::Container(Container::Map(pm))) => pm,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_PATTERNS} is {}, expected a map; using {{}}",
+                describe(&other)
+            ));
+            return BTreeMap::new();
+        }
+    };
+    let mut patterns = BTreeMap::new();
+    let mut pos = 0usize;
+    pm.for_each(|key, el| {
+        if let Some(p) = read_pattern(key, &el, pos, warnings) {
+            patterns.insert(key.to_string(), p);
+        }
+        pos += 1;
+    });
+    patterns
+}
+
+fn read_pattern(
+    key: &str,
+    el: &ValueOrContainer,
+    pos: usize,
+    warnings: &mut Vec<String>,
+) -> Option<Pattern> {
+    let ctx = format!("pattern \"{key}\"");
+    let m = element_map(el, &ctx, warnings)?;
+    let name = entity_name(m, &ctx, &format!("Pattern {}", pos + 1), warnings);
+    let length_ticks = match opt_i64(m, "length_ticks", &ctx, warnings) {
+        None => DEFAULT_PATTERN_LEN,
+        Some(v) => normalize_pattern_len(v, &ctx, warnings),
+    };
+    let swing = match opt_f64(m, "swing", &ctx, warnings) {
+        None => 0.0,
+        Some(v) if !v.is_finite() => {
+            warnings.push(format!("{ctx}.swing is {v}; using 0"));
+            0.0
+        }
+        Some(v) if !(0.0..=1.0).contains(&v) => {
+            let clamped = v.clamp(0.0, 1.0);
+            warnings.push(format!(
+                "{ctx}.swing is {v}, outside 0–1; clamped to {clamped}"
+            ));
+            clamped
+        }
+        Some(v) => v,
+    };
+    let origin = match opt_str(m, "origin", &ctx, warnings).as_deref() {
+        None | Some("manual") => PatternOrigin::Manual,
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.origin is \"{other}\", expected \"manual\"; using \"manual\""
+            ));
+            PatternOrigin::Manual
+        }
+    };
+    let notes = read_notes(m, &ctx, warnings);
+    Some(Pattern {
+        id: key.to_string(),
+        name,
+        length_ticks,
+        swing,
+        notes,
+        origin,
+    })
+}
+
+/// Rounds a raw `length_ticks` to a multiple of [`PATTERN_LEN_STEP`] and
+/// clamps to [`PATTERN_LEN_MIN`]..=[`PATTERN_LEN_MAX`]; `<= 0` becomes the
+/// default. Every repair warns.
+fn normalize_pattern_len(v: i64, ctx: &str, warnings: &mut Vec<String>) -> u64 {
+    if v <= 0 {
+        warnings.push(format!(
+            "{ctx}.length_ticks is {v}, must be positive; using {DEFAULT_PATTERN_LEN}"
+        ));
+        return DEFAULT_PATTERN_LEN;
+    }
+    let v = v as u64;
+    let rounded = v.div_ceil(PATTERN_LEN_STEP) * PATTERN_LEN_STEP;
+    let clamped = rounded.clamp(PATTERN_LEN_MIN, PATTERN_LEN_MAX);
+    if clamped != v {
+        warnings.push(format!(
+            "{ctx}.length_ticks is {v}, expected a multiple of {PATTERN_LEN_STEP} in \
+             {PATTERN_LEN_MIN}–{PATTERN_LEN_MAX}; using {clamped}"
+        ));
+    }
+    clamped
+}
+
+fn read_notes(pm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<Note> {
+    let Some(list) = opt_list(pm, "notes", ctx, warnings) else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    let mut ids: HashSet<String> = HashSet::new();
+    let mut i = 0usize;
+    list.for_each(|el| {
+        if let Some(n) = read_note(&el, &format!("{ctx}.notes[{i}]"), warnings) {
+            if ids.insert(n.id.clone()) {
+                notes.push(n);
+            } else {
+                warnings.push(format!(
+                    "{ctx}.notes[{i}] has duplicate id \"{}\"; dropped",
+                    n.id
+                ));
+            }
+        }
+        i += 1;
+    });
+    notes
+}
+
+fn read_note(el: &ValueOrContainer, ctx: &str, warnings: &mut Vec<String>) -> Option<Note> {
+    let m = element_map(el, ctx, warnings)?;
+    let id = req_id(m, ctx, warnings)?;
+    let key = match opt_i64(m, "key", ctx, warnings) {
+        Some(v) if (0..=127).contains(&v) => v as u8,
+        Some(v) => {
+            let clamped = v.clamp(0, 127) as u8;
+            warnings.push(format!(
+                "{ctx}.key is {v}, outside 0–127; clamped to {clamped}"
+            ));
+            clamped
+        }
+        None => {
+            warnings.push(format!("{ctx}.key is missing or invalid; dropped"));
+            return None;
+        }
+    };
+    let start = match opt_i64(m, "start", ctx, warnings) {
+        Some(v) if v < 0 => {
+            warnings.push(format!("{ctx}.start is {v}, below 0; clamped to 0"));
+            0
+        }
+        Some(v) => v as u64,
+        None => 0,
+    };
+    let len = match opt_i64(m, "len", ctx, warnings) {
+        Some(v) if v > 0 => v as u64,
+        Some(v) => {
+            warnings.push(format!("note \"{id}\" len is {v}, must be > 0; dropped"));
+            return None;
+        }
+        None => {
+            warnings.push(format!("note \"{id}\" len is missing or invalid; dropped"));
+            return None;
+        }
+    };
+    let vel = match opt_f64(m, "vel", ctx, warnings) {
+        None => DEFAULT_VELOCITY,
+        Some(v) if !v.is_finite() => {
+            warnings.push(format!("{ctx}.vel is {v}; using {DEFAULT_VELOCITY}"));
+            DEFAULT_VELOCITY
+        }
+        Some(v) if !(0.0..=1.0).contains(&v) => {
+            let clamped = v.clamp(0.0, 1.0);
+            warnings.push(format!(
+                "{ctx}.vel is {v}, outside 0–1; clamped to {clamped}"
+            ));
+            clamped
+        }
+        Some(v) => v,
+    };
+    let detune = match opt_f64(m, "detune", ctx, warnings) {
+        None => 0.0,
+        Some(v) if !v.is_finite() => {
+            warnings.push(format!("{ctx}.detune is {v}; using 0"));
+            0.0
+        }
+        Some(v) => v as f32,
+    };
+    Some(Note {
+        id,
+        key,
+        start,
+        len,
+        vel,
+        detune,
+    })
+}
+
+/// `slots` root key (a `LoroMap` slot-id → slot map). Cross-references are
+/// checked against the already-materialized tracks and patterns.
+fn read_slots(
+    root: &LoroMap,
+    warnings: &mut Vec<String>,
+    track_ids: &HashSet<&str>,
+    pattern_ids: &HashSet<&str>,
+) -> BTreeMap<String, Slot> {
+    let sm = match root.get(K_SLOTS) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return BTreeMap::new(),
+        Some(ValueOrContainer::Container(Container::Map(sm))) => sm,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_SLOTS} is {}, expected a map; using {{}}",
+                describe(&other)
+            ));
+            return BTreeMap::new();
+        }
+    };
+    let mut slots = BTreeMap::new();
+    sm.for_each(|key, el| {
+        if let Some(s) = read_slot(key, &el, warnings, track_ids, pattern_ids) {
+            slots.insert(key.to_string(), s);
+        }
+    });
+    slots
+}
+
+fn read_slot(
+    key: &str,
+    el: &ValueOrContainer,
+    warnings: &mut Vec<String>,
+    track_ids: &HashSet<&str>,
+    pattern_ids: &HashSet<&str>,
+) -> Option<Slot> {
+    let ctx = format!("slot \"{key}\"");
+    let m = element_map(el, &ctx, warnings)?;
+    let track = match req_str(m, "track", &ctx, warnings) {
+        Some(t) if !t.is_empty() => t,
+        Some(_) => {
+            warnings.push(format!("{ctx}.track is empty; dropped"));
+            return None;
+        }
+        None => return None,
+    };
+    if !track_ids.contains(track.as_str()) {
+        warnings.push(format!(
+            "{ctx} references missing track \"{track}\"; dropped"
+        ));
+        return None;
+    }
+    let raw_variants = match req_list(m, "variants", &ctx, warnings) {
+        Some(list) => {
+            let mut vs = Vec::new();
+            let mut i = 0usize;
+            list.for_each(|el| {
+                match el {
+                    ValueOrContainer::Value(LoroValue::String(s)) => vs.push(s.to_string()),
+                    other => warnings.push(format!(
+                        "{ctx}.variants[{i}] is {}, expected a pattern id string; skipped",
+                        describe(&other)
+                    )),
+                }
+                i += 1;
+            });
+            vs
+        }
+        None => return None,
+    };
+    let mut variants: Vec<String> = Vec::new();
+    for v in raw_variants {
+        if pattern_ids.contains(v.as_str()) {
+            variants.push(v);
+        } else {
+            warnings.push(format!(
+                "{ctx}.variants references missing pattern \"{v}\"; skipped"
+            ));
+        }
+    }
+    if variants.is_empty() {
+        warnings.push(format!("{ctx} has no valid pattern variants; dropped"));
+        return None;
+    }
+    let active = match opt_i64(m, "active", &ctx, warnings) {
+        Some(v) if (0..variants.len() as i64).contains(&v) => v as usize,
+        Some(v) => {
+            warnings.push(format!(
+                "{ctx}.active is {v}, outside 0–{}; using 0",
+                variants.len() - 1
+            ));
+            0
+        }
+        None => 0,
+    };
+    let keeper = match opt_i64(m, "keeper", &ctx, warnings) {
+        Some(v) if (0..variants.len() as i64).contains(&v) => Some(v as usize),
+        Some(v) => {
+            warnings.push(format!(
+                "{ctx}.keeper is {v}, outside 0–{}; using null",
+                variants.len() - 1
+            ));
+            None
+        }
+        None => None,
+    };
+    Some(Slot {
+        id: key.to_string(),
+        track,
+        variants,
+        active,
+        keeper,
+    })
 }
 
 #[cfg(test)]

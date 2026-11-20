@@ -102,6 +102,52 @@ export type Command =
       };
       cmd: "list_history";
       [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Insertion index into the track list. Default: end.
+         * Values beyond the track count are clamped to the end.
+         */
+        index?: number | null;
+        /**
+         * Instrument preset id. Only `"starter_kit"` exists; default.
+         */
+        instrument_preset?: string | null;
+        /**
+         * Track kind. Only `"instrument"` is valid.
+         */
+        kind: string;
+        /**
+         * Display name, 1–100 characters after trimming. Defaults to
+         * `"Drums"`, then `"Drums 2"`, `"Drums 3"`, … when taken.
+         */
+        name?: string | null;
+        [k: string]: unknown;
+      };
+      cmd: "add_track";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Pattern length in ticks: multiple of 240 within 240–245760.
+         * Default 3840 (one bar).
+         */
+        length_ticks?: number | null;
+        /**
+         * Display name, 1–100 characters after trimming. Defaults to
+         * `"Pattern N"` for the smallest free N.
+         */
+        name?: string | null;
+        /**
+         * Id of the track that owns the new slot.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "create_pattern";
+      [k: string]: unknown;
     };
 
 /**
@@ -118,4 +164,4 @@ export type Query = {
   [k: string]: unknown;
 };
 
-export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "get_context";
+export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "get_context";

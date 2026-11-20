@@ -154,7 +154,87 @@
       "name": "list_history"
     },
     {
-      "description": "Compact snapshot of the current state, auto-included in every agent\nturn (~small; safe to call often).\n\nReturns `{project:{name,tempo_bpm,schema_version}, can_undo,\ncan_redo, project_path, open_tx_label, warnings}`.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
+      "description": "Add a track to the project.\n\n`kind`: only `\"instrument\"` is valid today (audio tracks arrive in a\nlater milestone). `instrument_preset`: which instrument the track\nloads; only `\"starter_kit\"` exists now (a 12-pad drum kit on GM keys:\nkick, 808 kick, snare, clap, rim, closed/open hat, shaker, tom, two\npercs, crash). Defaults to `\"starter_kit\"`. `name`: display name,\n1–100 characters; defaults to `\"Drums\"` (then `\"Drums 2\"`, …).\n`index`: insertion position in the track list, 0 = first; defaults\nto appending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "default": null,
+            "description": "Insertion index into the track list. Default: end.\nValues beyond the track count are clamped to the end.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "instrument_preset": {
+            "default": null,
+            "description": "Instrument preset id. Only `\"starter_kit\"` exists; default.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "Track kind. Only `\"instrument\"` is valid.",
+            "type": "string"
+          },
+          "name": {
+            "default": null,
+            "description": "Display name, 1–100 characters after trimming. Defaults to\n`\"Drums\"`, then `\"Drums 2\"`, `\"Drums 3\"`, … when taken.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "add_track"
+    },
+    {
+      "description": "Create a pattern on a track, plus the slot that owns it.\n\n`track`: id of an existing track (see `get_context` →\n`project.tracks[].id`; an unknown id errors and lists the valid\nones). `name`: display name, 1–100 characters; defaults to\n`\"Pattern 1\"`, `\"Pattern 2\"`, … `length_ticks`: pattern length in\nticks (PPQ 960, 4/4: 1 bar = 3840, one 16th step = 240). Must be a\nmultiple of 240 within 240–245760 (64 bars); default 3840 (1 bar).\nCreates the pattern (empty, swing 0, origin `manual`) and a slot on\nthe track holding it as the only alternative.\nReturns `{\"pattern_id\":\"<id>\",\"slot_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"create_pattern\",\"args\":{\"track\":\"t3f9k1\",\"length_ticks\":7680}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "length_ticks": {
+            "default": null,
+            "description": "Pattern length in ticks: multiple of 240 within 240–245760.\nDefault 3840 (one bar).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "description": "Display name, 1–100 characters after trimming. Defaults to\n`\"Pattern N\"` for the smallest free N.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track": {
+            "description": "Id of the track that owns the new slot.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "create_pattern"
+    },
+    {
+      "description": "Compact snapshot of the current state, auto-included in every agent\nturn (~small; safe to call often).\n\nReturns `{project:{name,tempo_bpm,schema_version,tracks,patterns,\nslots,loop_region,metronome}, can_undo, can_redo, project_path,\nopen_tx_label, warnings}`.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {},

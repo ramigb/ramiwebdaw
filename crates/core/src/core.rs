@@ -10,17 +10,23 @@
 //! Error contract: every [`CoreError`] message tells an LLM what was wrong
 //! and the valid options or an example call.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use loro::{CommitOptions, UndoManager};
+use loro::{CommitOptions, LoroList, LoroMap, LoroValue, UndoManager};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::command::{Command, Query};
-use crate::doc::{insert_forcing_op, DocError, Materialized, Origin, ProjectDoc};
-use crate::model::{Project, NAME_MAX_CHARS, TEMPO_MAX, TEMPO_MIN};
+use crate::doc::{
+    insert_forcing_op, DocError, Materialized, Origin, ProjectDoc, K_PATTERNS, K_SLOTS, K_TRACKS,
+};
+use crate::model::{
+    Project, DEFAULT_PATTERN_LEN, NAME_MAX_CHARS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+};
 
 /// File name of the Loro snapshot inside a project directory.
 const PROJECT_FILE: &str = "project.loro";
@@ -88,6 +94,9 @@ pub struct Core {
     undo: UndoManager,
     project_dir: Option<PathBuf>,
     open_tx: Option<String>,
+    /// Monotone counter feeding [`Core::next_id`]; combined with the doc's
+    /// peer id it makes every generated entity id unique across peers.
+    id_counter: u64,
 }
 
 impl Default for Core {
@@ -112,7 +121,16 @@ impl Core {
             undo,
             project_dir,
             open_tx: None,
+            id_counter: 0,
         }
+    }
+
+    /// A short unique entity id: base36(peer)-base36(counter). Unique
+    /// across peers because the peer id is in it; unique within this doc
+    /// because the counter is monotone.
+    fn next_id(&mut self) -> String {
+        self.id_counter += 1;
+        format!("{}-{}", base36(self.doc.peer_id()), base36(self.id_counter))
     }
 
     /// The materialized typed project (always valid; clamps/warns inside).
@@ -192,6 +210,23 @@ impl Core {
             Command::SaveProject { path } => self.save_project(path.as_deref()),
             Command::OpenProject { path } => self.open_project(&path),
             Command::ListHistory { limit } => self.list_history(limit),
+            Command::AddTrack {
+                kind,
+                instrument_preset,
+                name,
+                index,
+            } => self.add_track(
+                &kind,
+                instrument_preset.as_deref(),
+                name.as_deref(),
+                index,
+                &origin,
+            ),
+            Command::CreatePattern {
+                track,
+                name,
+                length_ticks,
+            } => self.create_pattern(&track, name.as_deref(), length_ticks, &origin),
         }
     }
 
@@ -424,14 +459,156 @@ impl Core {
         })
     }
 
+    /// `add_track`: validates args, builds the starter-kit instrument, and
+    /// writes the whole track map (with pads + empty clips list) in ONE
+    /// commit so it is one history entry / one undo step.
+    fn add_track(
+        &mut self,
+        kind: &str,
+        instrument_preset: Option<&str>,
+        name: Option<&str>,
+        index: Option<u32>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if kind != "instrument" {
+            return Err(invalid_args(format!(
+                "kind must be \"instrument\" (the only track kind today; audio tracks arrive in a later milestone), got \"{kind}\". Example: {{\"kind\":\"instrument\"}}"
+            )));
+        }
+        let preset = instrument_preset.unwrap_or("starter_kit");
+        if preset != "starter_kit" {
+            return Err(invalid_args(format!(
+                "unknown instrument_preset \"{preset}\". Valid presets: [\"starter_kit\"]. Example: {{\"kind\":\"instrument\",\"instrument_preset\":\"starter_kit\"}}"
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let existing: HashSet<&str> = project.tracks.iter().map(|t| t.name.as_str()).collect();
+        let name = match name {
+            Some(n) => check_name(n, "name")?,
+            None => unique_name(&existing, "Drums"),
+        };
+        let color = i64::from(project.tracks.len() as u8 % TRACK_COLOR_COUNT);
+        let track_id = self.next_id();
+        let pads: Vec<(String, u8, String)> = STARTER_KIT
+            .iter()
+            .map(|(key, sample)| (self.next_id(), *key, format!("kit:{sample}")))
+            .collect();
+        let pos = index.map_or(project.tracks.len(), |i| i as usize);
+        let tid = track_id.clone();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Add track \"{name}\""),
+            move |root| {
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                // pos was computed from the materialized model; clamp again
+                // in case unmaterializable garbage hides list elements.
+                let pos = pos.min(tracks.len());
+                let tm = tracks.insert_container(pos, LoroMap::new())?;
+                tm.insert("id", tid)?;
+                tm.insert("name", name)?;
+                tm.insert("color", color)?;
+                tm.insert("role", "drums")?;
+                tm.insert("kind", "instrument")?;
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                im.insert("type", "sampler")?;
+                let mode = im.insert_container("mode", LoroMap::new())?;
+                mode.insert("type", "kit")?;
+                let pads_list = mode.insert_container("pads", LoroList::new())?;
+                for (pad_id, key, sample) in &pads {
+                    let pm = pads_list.push_container(LoroMap::new())?;
+                    pm.insert("id", pad_id.clone())?;
+                    pm.insert("key", i64::from(*key))?;
+                    pm.insert("sample", sample.clone())?;
+                    pm.insert("gain_db", 0.0_f64)?;
+                }
+                tm.insert_container("clips", LoroList::new())?;
+                tm.insert("mute", false)?;
+                tm.insert("solo", false)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track_id }),
+            changed: true,
+        })
+    }
+
+    /// `create_pattern`: validates args, then writes the pattern map and
+    /// its owning slot map in ONE commit (one undo step).
+    fn create_pattern(
+        &mut self,
+        track: &str,
+        name: Option<&str>,
+        length_ticks: Option<u64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        if !project.tracks.iter().any(|t| t.id == track) {
+            let known = project
+                .tracks
+                .iter()
+                .map(|t| format!("{} (\"{}\")", t.id, t.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid_args(if known.is_empty() {
+                format!(
+                    "unknown track \"{track}\": the project has no tracks yet. Create one first with add_track: {{\"kind\":\"instrument\"}}"
+                )
+            } else {
+                format!("unknown track \"{track}\". Existing tracks: {known}")
+            }));
+        }
+        let length = length_ticks.unwrap_or(DEFAULT_PATTERN_LEN);
+        if !(PATTERN_LEN_MIN..=PATTERN_LEN_MAX).contains(&length)
+            || !length.is_multiple_of(PATTERN_LEN_STEP)
+        {
+            return Err(invalid_args(format!(
+                "length_ticks must be a multiple of {PATTERN_LEN_STEP} between {PATTERN_LEN_MIN} and {PATTERN_LEN_MAX} (got {length}). One bar is 3840, one step is 240. Example: {{\"length_ticks\":7680}}"
+            )));
+        }
+        let existing: HashSet<&str> = project.patterns.values().map(|p| p.name.as_str()).collect();
+        let name = match name {
+            Some(n) => check_name(n, "name")?,
+            None => numbered_name(&existing, "Pattern"),
+        };
+        let pattern_id = self.next_id();
+        let slot_id = self.next_id();
+        let pat_id = pattern_id.clone();
+        let sl_id = slot_id.clone();
+        let track_id = track.to_string();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Create pattern \"{name}\""),
+            move |root| {
+                let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+                let pm = patterns.insert_container(&pat_id, LoroMap::new())?;
+                pm.insert("id", pat_id.clone())?;
+                pm.insert("name", name)?;
+                pm.insert("length_ticks", length as i64)?;
+                pm.insert("swing", 0.0_f64)?;
+                pm.insert("origin", "manual")?;
+                pm.insert_container("notes", LoroList::new())?;
+                let slots = root.ensure_mergeable_map(K_SLOTS)?;
+                let sm = slots.insert_container(&sl_id, LoroMap::new())?;
+                sm.insert("id", sl_id.clone())?;
+                sm.insert("track", track_id)?;
+                let variants = sm.insert_container("variants", LoroList::new())?;
+                variants.push(pat_id.clone())?;
+                sm.insert("active", 0_i64)?;
+                sm.insert("keeper", LoroValue::Null)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "pattern_id": pattern_id, "slot_id": slot_id }),
+            changed: true,
+        })
+    }
+
     fn context(&self) -> Value {
         let Materialized { project, warnings } = self.doc.materialize();
         json!({
-            "project": {
-                "name": project.name,
-                "tempo_bpm": project.tempo_bpm,
-                "schema_version": project.schema_version,
-            },
+            "project": project,
             "can_undo": self.undo.can_undo(),
             "can_redo": self.undo.can_redo(),
             "project_path": self.project_dir.as_ref().map(|p| p.display().to_string()),
@@ -485,6 +662,81 @@ impl UndoOrRedo {
             UndoOrRedo::Redo => "redone",
         }
     }
+}
+
+/// The bundled starter kit: (GM key, kit sample name) pairs in pad order.
+/// Pads get sample `kit:<name>`; `assets/kit/generate` produces the WAVs.
+const STARTER_KIT: &[(u8, &str)] = &[
+    (36, "kick"),
+    (35, "kick_808"),
+    (38, "snare"),
+    (39, "clap"),
+    (37, "rim"),
+    (42, "hat_closed"),
+    (46, "hat_open"),
+    (70, "shaker"),
+    (45, "tom"),
+    (60, "perc_1"),
+    (61, "perc_2"),
+    (49, "crash"),
+];
+
+/// base36 (`0-9a-z`) encoding of `v` — used to make short entity ids.
+fn base36(mut v: u64) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if v == 0 {
+        return "0".to_string();
+    }
+    let mut buf = Vec::new();
+    while v > 0 {
+        buf.push(DIGITS[(v % 36) as usize]);
+        v /= 36;
+    }
+    buf.reverse();
+    String::from_utf8(buf).expect("base36 is ASCII")
+}
+
+/// Validates an entity display name (track/pattern): non-empty after
+/// trimming, at most [`NAME_MAX_CHARS`] characters.
+fn check_name(name: &str, field: &str) -> Result<String, CoreError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(invalid_args(format!(
+            "{field} must not be empty or whitespace. Example: {{\"{field}\":\"Drums\"}}"
+        )));
+    }
+    let len = name.chars().count();
+    if len > NAME_MAX_CHARS {
+        return Err(invalid_args(format!(
+            "{field} must be at most {NAME_MAX_CHARS} characters (got {len})"
+        )));
+    }
+    Ok(name.to_string())
+}
+
+/// `base`, then `"base 2"`, `"base 3"`, … — the first name not in `existing`.
+fn unique_name(existing: &HashSet<&str>, base: &str) -> String {
+    if !existing.contains(base) {
+        return base.to_string();
+    }
+    for n in 2.. {
+        let candidate = format!("{base} {n}");
+        if !existing.contains(candidate.as_str()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// `"prefix 1"`, `"prefix 2"`, … — the first name not in `existing`.
+fn numbered_name(existing: &HashSet<&str>, prefix: &str) -> String {
+    for n in 1.. {
+        let candidate = format!("{prefix} {n}");
+        if !existing.contains(candidate.as_str()) {
+            return candidate;
+        }
+    }
+    unreachable!()
 }
 
 /// `120` for whole tempos, `120.5` otherwise — for commit labels.

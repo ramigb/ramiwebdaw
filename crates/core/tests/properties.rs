@@ -4,12 +4,14 @@
 //! `Query`, `ProjectDoc`. `ProjectDoc::raw_doc()` is used solely to build
 //! the "garbage ops" peer doc that a malicious/buggy remote could send.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use loro::{ExportMode, LoroDoc, LoroMap};
+use loro::{Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroValue, ValueOrContainer};
 use proptest::prelude::*;
 use rdaw_core::{
-    Command, Core, Origin, Project, ProjectDoc, Query, NAME_MAX_CHARS, TEMPO_MAX, TEMPO_MIN,
+    Clip, Command, Core, Instrument, Origin, Project, ProjectDoc, Query, SamplerMode, TrackKind,
+    NAME_MAX_CHARS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -25,28 +27,74 @@ fn user() -> Origin {
     Origin::User("prop".to_string())
 }
 
-/// One step in a random command sequence: either a single command, or a
-/// `begin_tx` … commands … `end_tx` block (the "pair" the brief asks for).
+/// One step in a random command sequence: either a single command, a
+/// `begin_tx` … commands … `end_tx` block (the "pair" the brief asks for),
+/// or a `create_pattern` resolved at apply time against the tracks the
+/// core actually has (plus a deliberate bogus id to hit the error path).
 #[derive(Debug, Clone)]
 enum Step {
     Cmd(Command),
     Tx(Vec<Command>),
+    CreatePattern {
+        pick: usize,
+        name: Option<String>,
+        length_ticks: Option<u64>,
+    },
 }
 
-/// `set_tempo` with ANY f64 (incl. NaN/inf/out-of-range) or `rename_project`
-/// with ANY string (incl. empty/whitespace/long/unicode). Invalid inputs just
-/// make `dispatch` return `Err`; the caller ignores failures.
+/// `set_tempo` with ANY f64 (incl. NaN/inf/out-of-range), `rename_project`
+/// with ANY string (incl. empty/whitespace/long/unicode), or `add_track`
+/// with mostly-valid args and the occasional bogus kind/preset. Invalid
+/// inputs just make `dispatch` return `Err`; the caller ignores failures.
 fn arb_mutation() -> impl Strategy<Value = Command> {
     prop_oneof![
-        any::<f64>().prop_map(|bpm| Command::SetTempo { bpm }),
-        any::<String>().prop_map(|name| Command::RenameProject { name }),
+        3 => any::<f64>().prop_map(|bpm| Command::SetTempo { bpm }),
+        2 => any::<String>().prop_map(|name| Command::RenameProject { name }),
+        2 => (
+            prop_oneof![4 => Just("instrument".to_string()), 1 => any::<String>()],
+            prop::option::of(prop_oneof![
+                3 => Just("starter_kit".to_string()),
+                1 => any::<String>()
+            ]),
+            prop::option::of(any::<String>()),
+            prop::option::of(any::<u32>()),
+        )
+            .prop_map(|(kind, instrument_preset, name, index)| Command::AddTrack {
+                kind,
+                instrument_preset,
+                name,
+                index,
+            }),
     ]
 }
 
-/// Full sequence space: mutations, undo, redo, and tx pairs.
+/// Mostly a valid `length_ticks` (a multiple of 240 in range), sometimes
+/// raw u64 garbage that must error.
+fn arb_length_ticks() -> impl Strategy<Value = Option<u64>> {
+    prop::option::of(prop_oneof![
+        3 => (1u64..=1024).prop_map(|n| n * 240),
+        1 => any::<u64>(),
+    ])
+}
+
+fn arb_create_pattern_step() -> impl Strategy<Value = Step> {
+    (
+        any::<usize>(),
+        prop::option::of(any::<String>()),
+        arb_length_ticks(),
+    )
+        .prop_map(|(pick, name, length_ticks)| Step::CreatePattern {
+            pick,
+            name,
+            length_ticks,
+        })
+}
+
+/// Full sequence space: mutations, create_pattern, undo, redo, and tx pairs.
 fn arb_step() -> impl Strategy<Value = Step> {
     prop_oneof![
         5 => arb_mutation().prop_map(Step::Cmd),
+        2 => arb_create_pattern_step(),
         1 => Just(Step::Cmd(Command::Undo {})),
         1 => Just(Step::Cmd(Command::Redo {})),
         2 => prop::collection::vec(arb_mutation(), 0..6).prop_map(Step::Tx),
@@ -58,6 +106,7 @@ fn arb_step() -> impl Strategy<Value = Step> {
 fn arb_undoable_step() -> impl Strategy<Value = Step> {
     prop_oneof![
         4 => arb_mutation().prop_map(Step::Cmd),
+        2 => arb_create_pattern_step(),
         1 => prop::collection::vec(arb_mutation(), 0..4).prop_map(Step::Tx),
     ]
 }
@@ -94,6 +143,27 @@ fn apply(core: &mut Core, steps: &[Step]) -> usize {
                 }
                 core.dispatch(Command::EndTx {}, user()).ok();
                 if any {
+                    undo_steps += 1;
+                }
+            }
+            Step::CreatePattern {
+                pick,
+                name,
+                length_ticks,
+            } => {
+                // Pick a real track id, or (deliberately, ~1/(n+1) of the
+                // time) a bogus one to exercise the error path.
+                let ids: Vec<String> = core.project().tracks.iter().map(|t| t.id.clone()).collect();
+                let track = match pick % (ids.len() + 1) {
+                    i if i < ids.len() => ids[i].clone(),
+                    _ => "bogus-track-id".to_string(),
+                };
+                let cmd = Command::CreatePattern {
+                    track,
+                    name: name.clone(),
+                    length_ticks: *length_ticks,
+                };
+                if core.dispatch(cmd.clone(), user()).is_ok() && cmd.undoable() {
                     undo_steps += 1;
                 }
             }
@@ -137,6 +207,105 @@ fn assert_valid_project(p: &Project) {
         "name too long: {} chars",
         p.name.chars().count()
     );
+
+    // Tracks: unique ids, valid names/colors, pads with unique keys and
+    // finite gains in range, clips with positive len and live slots.
+    let track_ids: HashSet<&str> = p.tracks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(track_ids.len(), p.tracks.len(), "duplicate track ids");
+    for t in &p.tracks {
+        assert!(!t.id.is_empty());
+        assert!(!t.name.trim().is_empty(), "track {} name", t.id);
+        assert!(
+            t.color < TRACK_COLOR_COUNT,
+            "track {} color {}",
+            t.id,
+            t.color
+        );
+        match &t.kind {
+            TrackKind::Instrument { instrument } => match instrument {
+                Instrument::Sampler {
+                    mode: SamplerMode::Kit { pads },
+                } => {
+                    let keys: HashSet<u8> = pads.iter().map(|p| p.key).collect();
+                    assert_eq!(keys.len(), pads.len(), "duplicate pad keys on {}", t.id);
+                    for pad in pads {
+                        assert!(!pad.id.is_empty());
+                        assert!(!pad.sample.is_empty());
+                        assert!(pad.gain_db.is_finite());
+                        assert!(
+                            (PAD_GAIN_MIN_DB..=PAD_GAIN_MAX_DB).contains(&pad.gain_db),
+                            "pad gain {}",
+                            pad.gain_db
+                        );
+                    }
+                }
+            },
+        }
+        for c in &t.clips {
+            let Clip::PatternClip { id, slot, len, .. } = c;
+            assert!(!id.is_empty());
+            assert!(*len > 0, "clip {id} len");
+            assert!(
+                p.slots.contains_key(slot),
+                "clip {id} on {} → missing slot {slot}",
+                t.id
+            );
+        }
+    }
+
+    // Patterns: quantized in-range length, bounded swing, notes with
+    // unique ids, positive len and bounded vel/finite detune.
+    for (pid, pat) in &p.patterns {
+        assert_eq!(&pat.id, pid);
+        assert!(!pat.name.trim().is_empty());
+        assert!(
+            (PATTERN_LEN_MIN..=PATTERN_LEN_MAX).contains(&pat.length_ticks),
+            "pattern {pid} length {}",
+            pat.length_ticks
+        );
+        assert_eq!(pat.length_ticks % PATTERN_LEN_STEP, 0);
+        assert!((0.0..=1.0).contains(&pat.swing), "pattern {pid} swing");
+        let note_ids: HashSet<&str> = pat.notes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(
+            note_ids.len(),
+            pat.notes.len(),
+            "duplicate note ids in {pid}"
+        );
+        for n in &pat.notes {
+            assert!(!n.id.is_empty());
+            assert!(n.len > 0, "note {} len", n.id);
+            assert!((0.0..=1.0).contains(&n.vel), "note {} vel", n.id);
+            assert!(n.detune.is_finite(), "note {} detune", n.id);
+        }
+    }
+
+    // Slots: live track, live non-empty variants, in-range active/keeper.
+    for (sid, s) in &p.slots {
+        assert_eq!(&s.id, sid);
+        assert!(
+            track_ids.contains(s.track.as_str()),
+            "slot {sid} → missing track {}",
+            s.track
+        );
+        assert!(!s.variants.is_empty(), "slot {sid} has no variants");
+        for v in &s.variants {
+            assert!(
+                p.patterns.contains_key(v),
+                "slot {sid} → missing pattern {v}"
+            );
+        }
+        assert!(
+            s.active < s.variants.len(),
+            "slot {sid} active out of range"
+        );
+        if let Some(k) = s.keeper {
+            assert!(k < s.variants.len(), "slot {sid} keeper out of range");
+        }
+    }
+
+    if let Some(lr) = &p.loop_region {
+        assert!(lr.end > lr.start, "loop region end <= start");
+    }
 }
 
 /// Kinds of garbage a remote peer can write into the project schema.
@@ -155,6 +324,15 @@ enum Garbage {
     UnknownKey,
     NoProject,
     ProjectNotMap,
+    TracksNotList,
+    TrackNotMap,
+    TrackBadFields,
+    BadPad,
+    BadClip,
+    BadPattern,
+    BadSlot,
+    BadLoop,
+    BadMetronome,
 }
 
 fn arb_garbage() -> impl Strategy<Value = Garbage> {
@@ -172,6 +350,15 @@ fn arb_garbage() -> impl Strategy<Value = Garbage> {
         Just(Garbage::UnknownKey),
         Just(Garbage::NoProject),
         Just(Garbage::ProjectNotMap),
+        Just(Garbage::TracksNotList),
+        Just(Garbage::TrackNotMap),
+        Just(Garbage::TrackBadFields),
+        Just(Garbage::BadPad),
+        Just(Garbage::BadClip),
+        Just(Garbage::BadPattern),
+        Just(Garbage::BadSlot),
+        Just(Garbage::BadLoop),
+        Just(Garbage::BadMetronome),
     ]
 }
 
@@ -229,12 +416,159 @@ fn garbage_updates(core: &Core, g: &Garbage) -> Vec<u8> {
                 Garbage::SchemaBad => root.insert("schema_version", "one").unwrap(),
                 Garbage::UnknownKey => root.insert("mystery_field", "???").unwrap(),
                 Garbage::NoProject | Garbage::ProjectNotMap => unreachable!(),
+                Garbage::TracksNotList => root.insert("tracks", "nope").unwrap(),
+                Garbage::TrackNotMap => {
+                    let tl = root.ensure_mergeable_movable_list("tracks").unwrap();
+                    tl.push("not a track").unwrap();
+                }
+                Garbage::TrackBadFields => {
+                    let tl = root.ensure_mergeable_movable_list("tracks").unwrap();
+                    let tm = garbage_track(&tl, "t1");
+                    tm.insert("role", "xylophone").unwrap();
+                    tm.insert("color", 99_i64).unwrap();
+                    tm.insert("mute", "loud").unwrap();
+                }
+                Garbage::BadPad => {
+                    let tl = root.ensure_mergeable_movable_list("tracks").unwrap();
+                    let tm = garbage_track(&tl, "t1");
+                    let pads = map_get(&tm, "instrument")
+                        .and_then(|m| map_get(&m, "mode"))
+                        .and_then(|m| list_get(&m, "pads"))
+                        .expect("pads list");
+                    let bad = pads.push_container(LoroMap::new()).unwrap();
+                    bad.insert("id", "bp1").unwrap();
+                    bad.insert("key", 999_i64).unwrap();
+                    bad.insert("sample", "kit:kick").unwrap();
+                    bad.insert("gain_db", f64::NAN).unwrap();
+                    let incomplete = pads.push_container(LoroMap::new()).unwrap();
+                    incomplete.insert("id", "bp2").unwrap();
+                    // no key, no sample: structurally invalid pad.
+                }
+                Garbage::BadClip => {
+                    let tl = root.ensure_mergeable_movable_list("tracks").unwrap();
+                    let tm = garbage_track(&tl, "t1");
+                    let clips = list_get(&tm, "clips").expect("clips list");
+                    // Dangling slot.
+                    let c = clips.push_container(LoroMap::new()).unwrap();
+                    c.insert("type", "pattern_clip").unwrap();
+                    c.insert("id", "c1").unwrap();
+                    c.insert("slot", "ghost-slot").unwrap();
+                    c.insert("start", 0_i64).unwrap();
+                    c.insert("len", 240_i64).unwrap();
+                    c.insert("muted", false).unwrap();
+                    // Non-positive length.
+                    let c = clips.push_container(LoroMap::new()).unwrap();
+                    c.insert("type", "pattern_clip").unwrap();
+                    c.insert("id", "c2").unwrap();
+                    c.insert("slot", "ghost-slot").unwrap();
+                    c.insert("len", 0_i64).unwrap();
+                    // Unknown clip type.
+                    let c = clips.push_container(LoroMap::new()).unwrap();
+                    c.insert("type", "hologram_clip").unwrap();
+                    c.insert("id", "c3").unwrap();
+                    c.insert("len", 240_i64).unwrap();
+                }
+                Garbage::BadPattern => {
+                    let pm = root.ensure_mergeable_map("patterns").unwrap();
+                    let p = pm.insert_container("pat1", LoroMap::new()).unwrap();
+                    p.insert("id", "pat1").unwrap();
+                    p.insert("name", "X").unwrap();
+                    p.insert("length_ticks", -5_i64).unwrap();
+                    p.insert("swing", 9.0_f64).unwrap();
+                    p.insert("origin", "alien").unwrap();
+                    let notes = p.insert_container("notes", LoroList::new()).unwrap();
+                    // Out-of-range key: clamped, not dropped.
+                    let n = notes.push_container(LoroMap::new()).unwrap();
+                    n.insert("id", "n1").unwrap();
+                    n.insert("key", 200_i64).unwrap();
+                    n.insert("start", 0_i64).unwrap();
+                    n.insert("len", 240_i64).unwrap();
+                    // Non-positive len: dropped.
+                    let n = notes.push_container(LoroMap::new()).unwrap();
+                    n.insert("id", "n2").unwrap();
+                    n.insert("key", 60_i64).unwrap();
+                    n.insert("len", 0_i64).unwrap();
+                    // Negative start / out-of-range vel / NaN detune: clamped.
+                    let n = notes.push_container(LoroMap::new()).unwrap();
+                    n.insert("id", "n3").unwrap();
+                    n.insert("key", 60_i64).unwrap();
+                    n.insert("start", -10_i64).unwrap();
+                    n.insert("len", 240_i64).unwrap();
+                    n.insert("vel", 4.0_f64).unwrap();
+                    n.insert("detune", f64::NAN).unwrap();
+                }
+                Garbage::BadSlot => {
+                    let sm = root.ensure_mergeable_map("slots").unwrap();
+                    let s = sm.insert_container("slot1", LoroMap::new()).unwrap();
+                    s.insert("id", "slot1").unwrap();
+                    s.insert("track", "ghost-track").unwrap();
+                    let v = s.insert_container("variants", LoroList::new()).unwrap();
+                    v.push("ghost-pat").unwrap();
+                    s.insert("active", 9_i64).unwrap();
+                    s.insert("keeper", -3_i64).unwrap();
+                }
+                Garbage::BadLoop => {
+                    root.insert(
+                        "loop_region",
+                        LoroValue::Map(
+                            vec![
+                                ("start".to_string(), LoroValue::I64(100)),
+                                ("end".to_string(), LoroValue::I64(50)),
+                            ]
+                            .into(),
+                        ),
+                    )
+                    .unwrap();
+                }
+                Garbage::BadMetronome => root.insert("metronome", 42_i64).unwrap(),
             }
             peer.raw_doc().commit();
             peer.export_updates(&core.version())
                 .expect("export garbage")
         }
     }
+}
+
+/// Extracts a `LoroMap` container field (for building structured garbage).
+fn map_get(m: &LoroMap, key: &str) -> Option<LoroMap> {
+    match m.get(key) {
+        Some(ValueOrContainer::Container(Container::Map(mm))) => Some(mm),
+        _ => None,
+    }
+}
+
+/// Extracts a `LoroList` container field (for building structured garbage).
+fn list_get(m: &LoroMap, key: &str) -> Option<LoroList> {
+    match m.get(key) {
+        Some(ValueOrContainer::Container(Container::List(l))) => Some(l),
+        _ => None,
+    }
+}
+
+/// Writes a structurally valid kit track into a `tracks` movable list so a
+/// garbage case can then corrupt individual fields on top of it.
+fn garbage_track(tracks: &loro::LoroMovableList, id: &str) -> LoroMap {
+    let tm = tracks
+        .insert_container(tracks.len(), LoroMap::new())
+        .expect("insert track map");
+    tm.insert("id", id).expect("id");
+    tm.insert("name", "T").expect("name");
+    tm.insert("color", 0_i64).expect("color");
+    tm.insert("role", "drums").expect("role");
+    tm.insert("kind", "instrument").expect("kind");
+    let im = tm
+        .insert_container("instrument", LoroMap::new())
+        .expect("instr");
+    im.insert("type", "sampler").expect("type");
+    let mode = im.insert_container("mode", LoroMap::new()).expect("mode");
+    mode.insert("type", "kit").expect("kit");
+    mode.insert_container("pads", LoroList::new())
+        .expect("pads");
+    tm.insert_container("clips", LoroList::new())
+        .expect("clips");
+    tm.insert("mute", false).expect("mute");
+    tm.insert("solo", false).expect("solo");
+    tm
 }
 
 proptest! {

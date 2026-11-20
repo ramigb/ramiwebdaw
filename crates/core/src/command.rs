@@ -129,6 +129,61 @@ pub enum Command {
         #[serde(default)]
         limit: Option<u32>,
     },
+
+    /// Add a track to the project.
+    ///
+    /// `kind`: only `"instrument"` is valid today (audio tracks arrive in a
+    /// later milestone). `instrument_preset`: which instrument the track
+    /// loads; only `"starter_kit"` exists now (a 12-pad drum kit on GM keys:
+    /// kick, 808 kick, snare, clap, rim, closed/open hat, shaker, tom, two
+    /// percs, crash). Defaults to `"starter_kit"`. `name`: display name,
+    /// 1–100 characters; defaults to `"Drums"` (then `"Drums 2"`, …).
+    /// `index`: insertion position in the track list, 0 = first; defaults
+    /// to appending at the end and is clamped to the end if larger.
+    /// Returns `{"track_id":"<id>"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"add_track","args":{"kind":"instrument"}}`
+    AddTrack {
+        /// Track kind. Only `"instrument"` is valid.
+        kind: String,
+        /// Instrument preset id. Only `"starter_kit"` exists; default.
+        #[serde(default)]
+        instrument_preset: Option<String>,
+        /// Display name, 1–100 characters after trimming. Defaults to
+        /// `"Drums"`, then `"Drums 2"`, `"Drums 3"`, … when taken.
+        #[serde(default)]
+        name: Option<String>,
+        /// Insertion index into the track list. Default: end.
+        /// Values beyond the track count are clamped to the end.
+        #[serde(default)]
+        index: Option<u32>,
+    },
+
+    /// Create a pattern on a track, plus the slot that owns it.
+    ///
+    /// `track`: id of an existing track (see `get_context` →
+    /// `project.tracks[].id`; an unknown id errors and lists the valid
+    /// ones). `name`: display name, 1–100 characters; defaults to
+    /// `"Pattern 1"`, `"Pattern 2"`, … `length_ticks`: pattern length in
+    /// ticks (PPQ 960, 4/4: 1 bar = 3840, one 16th step = 240). Must be a
+    /// multiple of 240 within 240–245760 (64 bars); default 3840 (1 bar).
+    /// Creates the pattern (empty, swing 0, origin `manual`) and a slot on
+    /// the track holding it as the only alternative.
+    /// Returns `{"pattern_id":"<id>","slot_id":"<id>"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"create_pattern","args":{"track":"t3f9k1","length_ticks":7680}}`
+    CreatePattern {
+        /// Id of the track that owns the new slot.
+        track: String,
+        /// Display name, 1–100 characters after trimming. Defaults to
+        /// `"Pattern N"` for the smallest free N.
+        #[serde(default)]
+        name: Option<String>,
+        /// Pattern length in ticks: multiple of 240 within 240–245760.
+        /// Default 3840 (one bar).
+        #[serde(default)]
+        length_ticks: Option<u64>,
+    },
 }
 
 impl Command {
@@ -145,6 +200,8 @@ impl Command {
             Command::SaveProject { .. } => "save_project",
             Command::OpenProject { .. } => "open_project",
             Command::ListHistory { .. } => "list_history",
+            Command::AddTrack { .. } => "add_track",
+            Command::CreatePattern { .. } => "create_pattern",
         }
     }
 
@@ -155,7 +212,10 @@ impl Command {
     pub fn undoable(&self) -> bool {
         matches!(
             self,
-            Command::SetTempo { .. } | Command::RenameProject { .. }
+            Command::SetTempo { .. }
+                | Command::RenameProject { .. }
+                | Command::AddTrack { .. }
+                | Command::CreatePattern { .. }
         )
     }
 }
@@ -170,8 +230,9 @@ pub enum Query {
     /// Compact snapshot of the current state, auto-included in every agent
     /// turn (~small; safe to call often).
     ///
-    /// Returns `{project:{name,tempo_bpm,schema_version}, can_undo,
-    /// can_redo, project_path, open_tx_label, warnings}`.
+    /// Returns `{project:{name,tempo_bpm,schema_version,tracks,patterns,
+    /// slots,loop_region,metronome}, can_undo, can_redo, project_path,
+    /// open_tx_label, warnings}`.
     ///
     /// Example: `{"query":"get_context","args":{}}`
     GetContext {},
@@ -252,6 +313,23 @@ mod tests {
                 "open_project",
             ),
             (Command::ListHistory { limit: None }, "list_history"),
+            (
+                Command::AddTrack {
+                    kind: String::new(),
+                    instrument_preset: None,
+                    name: None,
+                    index: None,
+                },
+                "add_track",
+            ),
+            (
+                Command::CreatePattern {
+                    track: String::new(),
+                    name: None,
+                    length_ticks: None,
+                },
+                "create_pattern",
+            ),
         ] {
             assert_eq!(cmd.name(), name);
             assert_eq!(
@@ -265,6 +343,19 @@ mod tests {
         assert!(Command::SetTempo { bpm: 1.0 }.undoable());
         assert!(Command::RenameProject {
             name: String::new()
+        }
+        .undoable());
+        assert!(Command::AddTrack {
+            kind: String::new(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        }
+        .undoable());
+        assert!(Command::CreatePattern {
+            track: String::new(),
+            name: None,
+            length_ticks: None,
         }
         .undoable());
         for cmd in [

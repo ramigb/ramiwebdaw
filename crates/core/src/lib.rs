@@ -10,7 +10,11 @@ pub use crate::core::{Core, CoreError, DispatchOk};
 pub use command::{Command, Query};
 pub use doc::{DocError, HistoryEntry, Materialized, Origin, OriginParseError, ProjectDoc};
 pub use model::{
-    Project, DEFAULT_NAME, DEFAULT_TEMPO, NAME_MAX_CHARS, PPQ, SCHEMA_VERSION, TEMPO_MAX, TEMPO_MIN,
+    Clip, Instrument, LoopRegion, Metronome, Note, Pad, Pattern, PatternOrigin, Project,
+    SamplerMode, Slot, Track, TrackKind, TrackRole, BAR_TICKS, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
+    DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
+    PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX,
+    TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 
 /// Returns this crate's package name.

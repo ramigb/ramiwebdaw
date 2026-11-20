@@ -167,6 +167,8 @@ mod tests {
                 "save_project",
                 "open_project",
                 "list_history",
+                "add_track",
+                "create_pattern",
                 "get_context",
             ]
         );

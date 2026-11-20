@@ -4,6 +4,11 @@
 //! It is rebuilt from the doc by [`crate::doc::ProjectDoc::materialize`];
 //! out-of-range values are clamped and invalid structures dropped with a
 //! warning there, so every `Project` is always valid.
+//!
+//! Field names follow docs/architecture.md §3.1 so later milestones extend
+//! this file rather than rename it.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -23,8 +28,29 @@ pub const DEFAULT_NAME: &str = "Untitled";
 pub const NAME_MAX_CHARS: usize = 100;
 /// Pulses per quarter note. 4/4 only: 1 bar = 3840 ticks, 1 step (16th) = 240.
 pub const PPQ: u32 = 960;
+/// Ticks in one 4/4 bar at [`PPQ`] 960.
+pub const BAR_TICKS: u64 = 3840;
+/// Ticks in one 16th-note step.
+pub const STEP_TICKS: u64 = 240;
+/// Minimum pattern length in ticks (one 16th step).
+pub const PATTERN_LEN_MIN: u64 = STEP_TICKS;
+/// Maximum pattern length in ticks (64 bars).
+pub const PATTERN_LEN_MAX: u64 = BAR_TICKS * 64;
+/// Pattern lengths must be a multiple of this many ticks.
+pub const PATTERN_LEN_STEP: u64 = STEP_TICKS;
+/// Default pattern length: one bar.
+pub const DEFAULT_PATTERN_LEN: u64 = BAR_TICKS;
+/// Number of palette colors a track can take (the UI theme ships 12).
+pub const TRACK_COLOR_COUNT: u8 = 12;
+/// Minimum sampler pad gain in dB.
+pub const PAD_GAIN_MIN_DB: f64 = -60.0;
+/// Maximum sampler pad gain in dB.
+pub const PAD_GAIN_MAX_DB: f64 = 12.0;
+/// Default note velocity when the doc does not carry one.
+pub const DEFAULT_VELOCITY: f64 = 0.8;
 
-/// A materialized RamiWebDAW project (M0 scope: header fields only).
+/// A materialized RamiWebDAW project (M1 subset of §3.1: header fields,
+/// tracks, patterns, slots, loop region, metronome).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     /// Document schema version; see [`SCHEMA_VERSION`].
@@ -33,6 +59,17 @@ pub struct Project {
     pub name: String,
     /// Tempo in beats per minute, always within [`TEMPO_MIN`]..=[`TEMPO_MAX`].
     pub tempo_bpm: f64,
+    /// Tracks in arrange order (the doc's `MovableList` order).
+    pub tracks: Vec<Track>,
+    /// Patterns keyed by pattern id.
+    pub patterns: BTreeMap<String, Pattern>,
+    /// Slots keyed by slot id. A slot is a stack of pattern alternatives
+    /// attached to one track.
+    pub slots: BTreeMap<String, Slot>,
+    /// Optional loop region in ticks; when present `end` is always > `start`.
+    pub loop_region: Option<LoopRegion>,
+    /// Metronome settings.
+    pub metronome: Metronome,
 }
 
 impl Default for Project {
@@ -41,6 +78,202 @@ impl Default for Project {
             schema_version: SCHEMA_VERSION,
             name: DEFAULT_NAME.to_string(),
             tempo_bpm: DEFAULT_TEMPO,
+            tracks: Vec::new(),
+            patterns: BTreeMap::new(),
+            slots: BTreeMap::new(),
+            loop_region: None,
+            metronome: Metronome::default(),
         }
     }
+}
+
+/// A loop region in ticks; `end` is always strictly greater than `start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopRegion {
+    /// First tick of the loop (inclusive).
+    pub start: u64,
+    /// Tick after the last looped tick (exclusive), always > `start`.
+    pub end: u64,
+}
+
+/// Metronome settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Metronome {
+    /// Whether the metronome clicks during playback. Default: false.
+    pub enabled: bool,
+}
+
+/// A track in arrange order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    /// Unique track id (short random string, stable across peers).
+    pub id: String,
+    /// Display name, always non-empty.
+    pub name: String,
+    /// Palette color index, always < [`TRACK_COLOR_COUNT`].
+    pub color: u8,
+    /// Musical role, used by arrange helpers (fill-from-curve) and taste.
+    pub role: TrackRole,
+    /// What produces or plays sound on this track.
+    pub kind: TrackKind,
+    /// Clips on this track's timeline, unordered at the doc level.
+    pub clips: Vec<Clip>,
+    /// Track muted.
+    pub mute: bool,
+    /// Track soloed.
+    pub solo: bool,
+}
+
+/// A track's musical role (docs/architecture.md §3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackRole {
+    /// Drums / percussion.
+    Drums,
+    /// Bass line.
+    Bass,
+    /// Chords / harmonic content.
+    Chords,
+    /// Lead / melody.
+    Lead,
+    /// Effects / ear candy.
+    Fx,
+    /// Vocal.
+    Vocal,
+    /// Anything else (default).
+    #[default]
+    Other,
+}
+
+/// What produces or plays sound on a track. Serde-tagged by `"type"`;
+/// `audio` tracks arrive in a later milestone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TrackKind {
+    /// An instrument track (MIDI notes trigger `instrument`).
+    Instrument {
+        /// The instrument played by this track's patterns.
+        instrument: Instrument,
+    },
+}
+
+/// An instrument. Serde-tagged by `"type"`; only the sampler exists today.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Instrument {
+    /// A sample player in one of several modes.
+    Sampler {
+        /// Which mode the sampler runs in.
+        mode: SamplerMode,
+    },
+}
+
+/// A sampler's playback mode. Serde-tagged by `"type"`; `melodic` mode
+/// arrives in a later milestone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SamplerMode {
+    /// A drum kit: a set of one-shot pads keyed by MIDI note.
+    Kit {
+        /// The kit's pads.
+        pads: Vec<Pad>,
+    },
+}
+
+/// One drum pad in a kit sampler.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pad {
+    /// Unique pad id (short random string, stable across peers).
+    pub id: String,
+    /// MIDI note that triggers this pad, 0–127.
+    pub key: u8,
+    /// Sample reference: `"kit:<name>"` for the bundled starter kit, an
+    /// `AudioId` for imported audio, or a library path reference.
+    pub sample: String,
+    /// Pad gain in dB, within [`PAD_GAIN_MIN_DB`]..=[`PAD_GAIN_MAX_DB`].
+    pub gain_db: f64,
+}
+
+/// A slot: a stack of pattern alternatives attached to one track. Clips
+/// point at a slot, so switching the active alternative retargets every
+/// linked clip at once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    /// Unique slot id (same as its key in [`Project::slots`]).
+    pub id: String,
+    /// Track this slot belongs to (id in [`Project::tracks`]).
+    pub track: String,
+    /// Alternative pattern ids (keys in [`Project::patterns`]), never empty.
+    pub variants: Vec<String>,
+    /// Index into `variants` of the pattern currently played by linked
+    /// clips; always < `variants.len()`.
+    pub active: usize,
+    /// Index into `variants` marked as the keeper (the one to keep when the
+    /// stack is cleaned), if any. Always < `variants.len()` when set.
+    pub keeper: Option<usize>,
+}
+
+/// A pattern: a named grid of notes that loops over `length_ticks`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pattern {
+    /// Unique pattern id (same as its key in [`Project::patterns`]).
+    pub id: String,
+    /// Display name, always non-empty.
+    pub name: String,
+    /// Loop length in ticks ([`PATTERN_LEN_MIN`]..=[`PATTERN_LEN_MAX`],
+    /// a multiple of [`PATTERN_LEN_STEP`]).
+    pub length_ticks: u64,
+    /// Swing amount 0..=1 (0 = straight; applied at schedule time).
+    pub swing: f64,
+    /// The notes, unordered at the doc level.
+    pub notes: Vec<Note>,
+    /// How the pattern was created.
+    pub origin: PatternOrigin,
+}
+
+/// How a pattern was created. Serde-tagged by `"type"`; dice, agent, hum and
+/// beatbox origins arrive with their milestones.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PatternOrigin {
+    /// Written note-by-note by a human or a plain command.
+    Manual,
+}
+
+/// A single note inside a pattern.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    /// Unique note id inside its pattern (stable across peers).
+    pub id: String,
+    /// MIDI note number 0–127 (for kits: which pad to hit).
+    pub key: u8,
+    /// Note start in ticks from the pattern start.
+    pub start: u64,
+    /// Note length in ticks; always > 0.
+    pub len: u64,
+    /// Velocity 0..=1.
+    pub vel: f64,
+    /// Fine pitch offset in semitones.
+    pub detune: f32,
+}
+
+/// A clip placed on a track's timeline. Serde-tagged by `"type"`; audio
+/// clips arrive in a later milestone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Clip {
+    /// Plays a slot's active pattern for `len` ticks. Clips sharing one slot
+    /// are linked: they always play the same alternative.
+    PatternClip {
+        /// Unique clip id (stable across peers).
+        id: String,
+        /// The slot this clip plays (id in [`Project::slots`]).
+        slot: String,
+        /// Clip start on the track timeline, in ticks.
+        start: u64,
+        /// Clip length in ticks; always > 0.
+        len: u64,
+        /// Clip muted (skipped by the scheduler).
+        muted: bool,
+    },
 }
