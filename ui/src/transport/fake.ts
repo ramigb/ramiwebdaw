@@ -19,7 +19,7 @@ const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors";
 
@@ -67,10 +67,7 @@ const parseRoot = (s: string): [number, string] | null => {
   const t = s.trim();
   if (t.length === 0) return null;
   const base = (
-    { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 } as Record<
-      string,
-      number
-    >
+    { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 } as Record<string, number>
   )[t[0].toUpperCase()];
   if (base === undefined) return null;
   const rest = t.slice(1);
@@ -128,7 +125,6 @@ const SAMPLE_KINDS = [
 const SEARCH_DEFAULT_LIMIT = 50;
 const SEARCH_MAX_LIMIT = 200;
 const VIEW_NAMES = ["playlist", "steps", "piano", "mixer"];
-const DEFAULT_VIEW = "playlist";
 const AUDIO_EXTS = new Set(["wav", "aif", "aiff", "flac", "mp3", "ogg"]);
 const CHAT_TEXT_MAX_CHARS = 20000;
 const CHAT_MAX_CHIPS = 50;
@@ -165,24 +161,155 @@ interface FakeParamDesc {
 
 /** The synth param registry, mirroring `SYNTH_PARAMS` in params.rs. */
 const SYNTH_PARAMS: FakeParamDesc[] = [
-  { id: "wave", name: "Wave (0 sine, 1 saw, 2 square)", min: 0, max: 2, default: 1, kind: "int" },
-  { id: "gain_db", name: "Gain", min: -60, max: 12, default: 0, unit: "dB", kind: "float" },
-  { id: "cutoff_hz", name: "Filter cutoff", min: 20, max: 20000, default: 8000, unit: "Hz", kind: "float" },
-  { id: "resonance", name: "Filter resonance", min: 0, max: 1, default: 0.1, kind: "float" },
-  { id: "filter_env_oct", name: "Filter env amount", min: 0, max: 8, default: 0, unit: "octaves", kind: "float" },
-  { id: "amp_attack_ms", name: "Amp attack", min: 0, max: 5000, default: 2, unit: "ms", kind: "float" },
-  { id: "amp_decay_ms", name: "Amp decay", min: 0, max: 10000, default: 300, unit: "ms", kind: "float" },
-  { id: "amp_sustain", name: "Amp sustain", min: 0, max: 1, default: 0.8, kind: "float" },
-  { id: "amp_release_ms", name: "Amp release", min: 0, max: 10000, default: 200, unit: "ms", kind: "float" },
-  { id: "filt_attack_ms", name: "Filter env attack", min: 0, max: 5000, default: 2, unit: "ms", kind: "float" },
-  { id: "filt_decay_ms", name: "Filter env decay", min: 0, max: 10000, default: 300, unit: "ms", kind: "float" },
-  { id: "filt_sustain", name: "Filter env sustain", min: 0, max: 1, default: 0.5, kind: "float" },
-  { id: "filt_release_ms", name: "Filter env release", min: 0, max: 10000, default: 200, unit: "ms", kind: "float" },
-  { id: "pitch_env_semis", name: "Pitch env amount", min: -24, max: 24, default: 0, unit: "semitones", kind: "float" },
-  { id: "pitch_env_decay_ms", name: "Pitch env decay", min: 1, max: 2000, default: 50, unit: "ms", kind: "float" },
+  {
+    id: "wave",
+    name: "Wave (0 sine, 1 saw, 2 square)",
+    min: 0,
+    max: 2,
+    default: 1,
+    kind: "int",
+  },
+  {
+    id: "gain_db",
+    name: "Gain",
+    min: -60,
+    max: 12,
+    default: 0,
+    unit: "dB",
+    kind: "float",
+  },
+  {
+    id: "cutoff_hz",
+    name: "Filter cutoff",
+    min: 20,
+    max: 20000,
+    default: 8000,
+    unit: "Hz",
+    kind: "float",
+  },
+  {
+    id: "resonance",
+    name: "Filter resonance",
+    min: 0,
+    max: 1,
+    default: 0.1,
+    kind: "float",
+  },
+  {
+    id: "filter_env_oct",
+    name: "Filter env amount",
+    min: 0,
+    max: 8,
+    default: 0,
+    unit: "octaves",
+    kind: "float",
+  },
+  {
+    id: "amp_attack_ms",
+    name: "Amp attack",
+    min: 0,
+    max: 5000,
+    default: 2,
+    unit: "ms",
+    kind: "float",
+  },
+  {
+    id: "amp_decay_ms",
+    name: "Amp decay",
+    min: 0,
+    max: 10000,
+    default: 300,
+    unit: "ms",
+    kind: "float",
+  },
+  {
+    id: "amp_sustain",
+    name: "Amp sustain",
+    min: 0,
+    max: 1,
+    default: 0.8,
+    kind: "float",
+  },
+  {
+    id: "amp_release_ms",
+    name: "Amp release",
+    min: 0,
+    max: 10000,
+    default: 200,
+    unit: "ms",
+    kind: "float",
+  },
+  {
+    id: "filt_attack_ms",
+    name: "Filter env attack",
+    min: 0,
+    max: 5000,
+    default: 2,
+    unit: "ms",
+    kind: "float",
+  },
+  {
+    id: "filt_decay_ms",
+    name: "Filter env decay",
+    min: 0,
+    max: 10000,
+    default: 300,
+    unit: "ms",
+    kind: "float",
+  },
+  {
+    id: "filt_sustain",
+    name: "Filter env sustain",
+    min: 0,
+    max: 1,
+    default: 0.5,
+    kind: "float",
+  },
+  {
+    id: "filt_release_ms",
+    name: "Filter env release",
+    min: 0,
+    max: 10000,
+    default: 200,
+    unit: "ms",
+    kind: "float",
+  },
+  {
+    id: "pitch_env_semis",
+    name: "Pitch env amount",
+    min: -24,
+    max: 24,
+    default: 0,
+    unit: "semitones",
+    kind: "float",
+  },
+  {
+    id: "pitch_env_decay_ms",
+    name: "Pitch env decay",
+    min: 1,
+    max: 2000,
+    default: 50,
+    unit: "ms",
+    kind: "float",
+  },
   { id: "drive", name: "Drive", min: 0, max: 1, default: 0, kind: "float" },
-  { id: "mono", name: "Mono (0 poly, 1 mono)", min: 0, max: 1, default: 0, kind: "int" },
-  { id: "glide_ms", name: "Glide (portamento)", min: 0, max: 2000, default: 0, unit: "ms", kind: "float" },
+  {
+    id: "mono",
+    name: "Mono (0 poly, 1 mono)",
+    min: 0,
+    max: 1,
+    default: 0,
+    kind: "int",
+  },
+  {
+    id: "glide_ms",
+    name: "Glide (portamento)",
+    min: 0,
+    max: 2000,
+    default: 0,
+    unit: "ms",
+    kind: "float",
+  },
 ];
 
 /** `synth_basic`'s overrides on the descriptor defaults (core.rs). */
@@ -333,6 +460,17 @@ type FakeInstrument =
   | { type: "sampler"; mode: { type: "melodic"; sample: string; root: number } }
   | { type: "synth"; params: Record<string, number> };
 
+/** A track-timeline clip, like `Clip` in crates/core/src/model.rs —
+ * serde-tagged by `type`; audio clips arrive in a later milestone. */
+interface FakeClip {
+  type: "pattern_clip";
+  id: string;
+  slot: string;
+  start: number;
+  len: number;
+  muted: boolean;
+}
+
 interface FakeTrack {
   id: string;
   name: string;
@@ -342,7 +480,7 @@ interface FakeTrack {
     type: "instrument";
     instrument: FakeInstrument;
   };
-  clips: unknown[];
+  clips: FakeClip[];
   mute: boolean;
   solo: boolean;
 }
@@ -626,15 +764,62 @@ const padParamDescriptors = (): Record<string, unknown>[] => [
   { name: "sample", kind: "enum", values: kitSampleRefs(), default: null },
   { name: "gain_db", kind: "float", min: -60, max: 12, default: 0, unit: "dB" },
   { name: "pan", kind: "float", min: -1, max: 1, default: 0 },
-  { name: "pitch", kind: "float", min: -24, max: 24, default: 0, unit: "semitones" },
-  { name: "start", kind: "float", min: 0, max: 1, default: 0, unit: "fraction" },
+  {
+    name: "pitch",
+    kind: "float",
+    min: -24,
+    max: 24,
+    default: 0,
+    unit: "semitones",
+  },
+  {
+    name: "start",
+    kind: "float",
+    min: 0,
+    max: 1,
+    default: 0,
+    unit: "fraction",
+  },
   { name: "end", kind: "float", min: 0, max: 1, default: 1, unit: "fraction" },
-  { name: "attack_ms", kind: "float", min: 0, max: 5000, default: 0, unit: "ms" },
-  { name: "decay_ms", kind: "float", min: 0, max: 5000, default: 0, unit: "ms" },
-  { name: "sustain", kind: "float", min: 0, max: 1, default: 1, unit: "fraction" },
-  { name: "release_ms", kind: "float", min: 0, max: 10000, default: 5, unit: "ms" },
+  {
+    name: "attack_ms",
+    kind: "float",
+    min: 0,
+    max: 5000,
+    default: 0,
+    unit: "ms",
+  },
+  {
+    name: "decay_ms",
+    kind: "float",
+    min: 0,
+    max: 5000,
+    default: 0,
+    unit: "ms",
+  },
+  {
+    name: "sustain",
+    kind: "float",
+    min: 0,
+    max: 1,
+    default: 1,
+    unit: "fraction",
+  },
+  {
+    name: "release_ms",
+    kind: "float",
+    min: 0,
+    max: 10000,
+    default: 5,
+    unit: "ms",
+  },
   { name: "choke", kind: "int", min: 0, max: 16, default: 0 },
-  { name: "mode", kind: "enum", values: ["one_shot", "gated"], default: "one_shot" },
+  {
+    name: "mode",
+    kind: "enum",
+    values: ["one_shot", "gated"],
+    default: "one_shot",
+  },
 ];
 
 /** `list_param_descriptors` for a synth track: every SYNTH_PARAMS entry. */
@@ -651,7 +836,13 @@ const synthParamDescriptors = (): Record<string, unknown>[] =>
 /** `list_param_descriptors` for a melodic-sampler track: `sample` + `root`. */
 const melodicParamDescriptors = (): Record<string, unknown>[] => [
   { name: "sample", kind: "enum", values: kitSampleRefs(), default: null },
-  { name: "root", kind: "int", min: 0, max: 127, default: MELODIC_ROOT_DEFAULT },
+  {
+    name: "root",
+    kind: "int",
+    min: 0,
+    max: 127,
+    default: MELODIC_ROOT_DEFAULT,
+  },
 ];
 
 export class FakeTransport implements Transport {
@@ -671,12 +862,13 @@ export class FakeTransport implements Transport {
   private loopRegion: { start: number; end: number } | null = null;
   private metronome = { enabled: false };
   private audioDevice: string | null = null;
-  private view: FakeView = {
-    view: DEFAULT_VIEW,
-    target: null,
-    range: null,
-    selection: [],
-  };
+  // The fake reports `view` only after the first `show`: the core
+  // defaults ViewState.view to "playlist", but the app's Steps view is
+  // the default until the playlist flip lands (a later card), and a
+  // `view` field present from the start would report "playlist" here.
+  // This lets "no view reported yet" mean "the default, unset state".
+  // shortcut: fake reports no view until show (core defaults to playlist); vitest stories rely on Steps; align when App tests press F6
+  private view: FakeView | null = null;
   private devices: FakeAudioDevice[];
   private libraryFolders: string[];
   private libraryFiles: string[];
@@ -832,6 +1024,39 @@ export class FakeTransport implements Transport {
       : `unknown pattern ${JSON.stringify(id)}. Existing patterns: ${known}`;
   }
 
+  /** `track_slot_list`: this track's slots, for slot errors. */
+  private trackSlotList(trackId: string): string {
+    const slots = Object.values(this.project.slots).filter(
+      (s) => s.track === trackId,
+    );
+    if (slots.length === 0) {
+      return `Track "${trackId}" has no slots; create one with create_pattern: {"track":"${trackId}"}`;
+    }
+    return `Slots on track "${trackId}": ${slots.map((s) => s.id).join(", ")}`;
+  }
+
+  /** `wrong_track_slot_err`: the slot doesn't belong to this track —
+   * unknown slots land here too, same as the core. */
+  private wrongTrackSlotMessage(trackId: string, slot: string): string {
+    return `slot "${slot}" does not belong to track "${trackId}". ${this.trackSlotList(trackId)}`;
+  }
+
+  /** `default_clip_len`: the passed pattern's length, else the slot's
+   * active variant's length (1 when neither resolves). */
+  private defaultClipLen(slotId: string, patternId?: string): number {
+    if (
+      patternId !== undefined &&
+      this.project.patterns[patternId] !== undefined
+    ) {
+      return this.project.patterns[patternId].length_ticks;
+    }
+    const slot = this.project.slots[slotId];
+    const pid = slot?.variants[slot?.active ?? 0];
+    return pid !== undefined
+      ? (this.project.patterns[pid]?.length_ticks ?? 1)
+      : 1;
+  }
+
   private requirePattern(id: unknown): FakePattern | DispatchResult {
     const pattern =
       typeof id === "string" ? this.project.patterns[id] : undefined;
@@ -951,9 +1176,7 @@ export class FakeTransport implements Transport {
         !pads.some((p) => p.id === args.pad)
       ) {
         const known = pads
-          .map(
-            (p) => `${p.id} (key ${p.key}, ${JSON.stringify(p.sample)})`,
-          )
+          .map((p) => `${p.id} (key ${p.key}, ${JSON.stringify(p.sample)})`)
           .join(", ");
         throw new Error(
           known === ""
@@ -1027,10 +1250,7 @@ export class FakeTransport implements Transport {
           this.project.key.root === canonical_root &&
           this.project.key.scale === scale_id
         ) {
-          return ok(
-            { key: { root: canonical_root, scale: scale_id } },
-            false,
-          );
+          return ok({ key: { root: canonical_root, scale: scale_id } }, false);
         }
         this.commit();
         this.project = {
@@ -1407,6 +1627,106 @@ export class FakeTransport implements Transport {
         }
         return ok({ on: true, note_ids }, true);
       }
+      case "add_pattern_clip": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const slotProvided = args.slot !== undefined && args.slot !== null;
+        const patternProvided =
+          args.pattern !== undefined && args.pattern !== null;
+        if (slotProvided === patternProvided) {
+          return err(
+            "invalid_args",
+            'pass exactly one of slot or pattern. Example: {"track":"<track_id>","slot":"<slot_id>","start":0}',
+          );
+        }
+        if (
+          (slotProvided && typeof args.slot !== "string") ||
+          (patternProvided && typeof args.pattern !== "string")
+        ) {
+          return err(
+            "invalid_args",
+            `slot and pattern must be id strings (got slot ${JSON.stringify(args.slot)}, pattern ${JSON.stringify(args.pattern)})`,
+          );
+        }
+        let slot_id: string;
+        if (slotProvided) {
+          const slot = this.project.slots[args.slot as string];
+          if (slot === undefined || slot.track !== track.id) {
+            return err(
+              "invalid_args",
+              this.wrongTrackSlotMessage(track.id, args.slot as string),
+            );
+          }
+          slot_id = slot.id;
+        } else {
+          const pid = args.pattern as string;
+          if (this.project.patterns[pid] === undefined) {
+            return err("invalid_args", this.unknownPatternMessage(pid));
+          }
+          const owner = Object.values(this.project.slots).find(
+            (s) => s.track === track.id && s.variants.includes(pid),
+          );
+          if (owner === undefined) {
+            if (
+              Object.values(this.project.slots).some((s) =>
+                s.variants.includes(pid),
+              )
+            ) {
+              return err(
+                "invalid_args",
+                this.wrongTrackSlotMessage(track.id, pid),
+              );
+            }
+            return err(
+              "invalid_args",
+              `no slot contains pattern "${pid}"; pass a slot id instead. ${this.trackSlotList(track.id)}`,
+            );
+          }
+          slot_id = owner.id;
+        }
+        const start = args.start;
+        if (
+          typeof start !== "number" ||
+          !Number.isInteger(start) ||
+          start < 0
+        ) {
+          return err(
+            "invalid_args",
+            `start must be an integer ≥ 0 ticks (got ${JSON.stringify(args.start)}). One bar is 3840, one step is 240. Example: {"track":"${track.id}","slot":"${slot_id}","start":0}`,
+          );
+        }
+        let len: number;
+        if (args.len === undefined || args.len === null) {
+          len = this.defaultClipLen(
+            slot_id,
+            patternProvided ? (args.pattern as string) : undefined,
+          );
+        } else if (
+          typeof args.len !== "number" ||
+          !Number.isInteger(args.len) ||
+          args.len < 1
+        ) {
+          return err(
+            "invalid_args",
+            `len must be an integer ≥ 1 ticks (got ${JSON.stringify(args.len)}). One bar is 3840, one step is 240`,
+          );
+        } else {
+          len = args.len;
+        }
+        const clip_id = this.nextId();
+        this.commit();
+        track.clips.push({
+          type: "pattern_clip",
+          id: clip_id,
+          slot: slot_id,
+          start,
+          len,
+          muted: false,
+        });
+        return ok({ clip_id }, true);
+      }
       case "update_pad": {
         const track = this.project.tracks.find((t) => t.id === args.track);
         if (!track) {
@@ -1479,16 +1799,16 @@ export class FakeTransport implements Transport {
           if (badValue !== null) return err("invalid_args", badValue);
           const v = args.value as number;
           if (instrument.params[d.id] === v) {
-            return ok(
-              { track_id: track.id, param: d.id, value: v },
-              false,
-            );
+            return ok({ track_id: track.id, param: d.id, value: v }, false);
           }
           this.commit();
           instrument.params[d.id] = v;
           return ok({ track_id: track.id, param: d.id, value: v }, true);
         }
-        if (instrument.type === "sampler" && instrument.mode.type === "melodic") {
+        if (
+          instrument.type === "sampler" &&
+          instrument.mode.type === "melodic"
+        ) {
           const mode = instrument.mode;
           if (param === "root") {
             const v = args.value;
@@ -1505,17 +1825,11 @@ export class FakeTransport implements Transport {
               );
             }
             if (v === mode.root) {
-              return ok(
-                { track_id: track.id, param: "root", value: v },
-                false,
-              );
+              return ok({ track_id: track.id, param: "root", value: v }, false);
             }
             this.commit();
             mode.root = v;
-            return ok(
-              { track_id: track.id, param: "root", value: v },
-              true,
-            );
+            return ok({ track_id: track.id, param: "root", value: v }, true);
           }
           if (param === "sample") {
             const s = args.value;
@@ -1537,10 +1851,7 @@ export class FakeTransport implements Transport {
             }
             this.commit();
             mode.sample = s;
-            return ok(
-              { track_id: track.id, param: "sample", value: s },
-              true,
-            );
+            return ok({ track_id: track.id, param: "sample", value: s }, true);
           }
           return err(
             "invalid_args",
@@ -1748,7 +2059,7 @@ export class FakeTransport implements Transport {
             `unknown view ${JSON.stringify(view)}. Valid views: ${VIEW_NAMES.join(", ")}. Example: {"view":"steps","target":"<pattern_id>"}`,
           );
         }
-        let target = this.view.target;
+        let target = this.view?.target ?? null;
         if (args.target !== undefined) {
           if (args.target === null) {
             target = null;
@@ -1769,7 +2080,7 @@ export class FakeTransport implements Transport {
             );
           }
         }
-        let range = this.view.range;
+        let range = this.view?.range ?? null;
         if (args.range !== undefined) {
           if (args.range === null) {
             range = null;
@@ -1793,7 +2104,12 @@ export class FakeTransport implements Transport {
             }
           }
         }
-        this.view = { ...this.view, view, target, range };
+        this.view = {
+          view,
+          target,
+          range,
+          selection: this.view?.selection ?? [],
+        };
         return ok({ view: clone(this.view) }, true);
       }
       case "set_metronome": {

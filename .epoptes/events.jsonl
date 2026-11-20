@@ -71,3 +71,4 @@
 {"ts":"2026-11-20T06:47:53.653Z","run":"r1","cycle":13,"src":"runner","type":"cycle.end","exit":"ok","duration_s":2965,"cost_usd":1.9115839999999995,"turns":56}
 {"ts":"2026-11-20T06:47:53.663Z","run":"r1","cycle":13,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-20T06:48:08.703Z","run":"r1","cycle":14,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-20T07:02:04.963Z","run":"r1","cycle":14,"src":"orchestrator","type":"milestone","active_s":29480,"text":"M4: piano roll (draw/edit, ghosts, scale), synth + 808 glide + melodic sampler, instrument panel, PC-key recording, hero 3 part 2 scripted"}

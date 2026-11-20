@@ -67,6 +67,11 @@ test("click a basic beat → play → get_pattern matches", async ({ page }) => 
   await engine(page, { cmd: "new_project", args: {} });
   await page.goto("/");
 
+  // A fresh project opens on the Playlist home view — the core's
+  // default `show` view. F6 takes the user to Steps.
+  await expect(page.getByTestId("playlist")).toBeVisible();
+  await page.keyboard.press("F6");
+
   const grid = page.getByTestId("step-grid");
   await expect(grid).toBeVisible();
 
@@ -94,9 +99,7 @@ test("click a basic beat → play → get_pattern matches", async ({ page }) => 
     // snare backbeat: steps 5, 13
     ...[5, 13].map((s): [number, number] => [snare, s - 1]),
     // closed hat on every odd step: 1, 3, …, 15 — the 8th-note grid
-    ...[1, 3, 5, 7, 9, 11, 13, 15].map(
-      (s): [number, number] => [hat, s - 1],
-    ),
+    ...[1, 3, 5, 7, 9, 11, 13, 15].map((s): [number, number] => [hat, s - 1]),
   ];
 
   for (const [key, step] of beat) {
@@ -129,9 +132,7 @@ test("click a basic beat → play → get_pattern matches", async ({ page }) => 
     args: { pattern: patternIds[0] },
   })) as { pattern: { notes: Array<{ key: number; start: number }> } };
 
-  const want = beat
-    .map(([key, step]) => `${key}:${step * STEP_TICKS}`)
-    .sort();
+  const want = beat.map(([key, step]) => `${key}:${step * STEP_TICKS}`).sort();
   const got = reply.pattern.notes.map((n) => `${n.key}:${n.start}`).sort();
   expect(got).toEqual(want);
 

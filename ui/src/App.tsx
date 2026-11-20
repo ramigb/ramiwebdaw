@@ -15,6 +15,7 @@ import AgentPanel from "./AgentPanel";
 import SettingsPanel from "./SettingsPanel";
 import StepSequencer from "./StepSequencer";
 import PianoRoll from "./PianoRoll";
+import Playlist from "./Playlist";
 import Browser from "./Browser";
 import InstrumentPanel from "./InstrumentPanel";
 import { openPatternTarget, viewState } from "./openPattern";
@@ -196,7 +197,7 @@ export default function App(props: { transport?: Transport }) {
 
   // The focused main view is core runtime state (`show`), never a local
   // signal: the get_context mirror's `view.view` decides what renders.
-  const showView = (view: "steps" | "piano") => {
+  const showView = (view: "playlist" | "steps" | "piano") => {
     transport.dispatch({ cmd: "show", args: { view } }).then((r) => {
       if (!r.ok) setCommandError(r.error.message);
     });
@@ -209,9 +210,20 @@ export default function App(props: { transport?: Transport }) {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    // F6/F7 focus the pattern editor views through the `show` command —
-    // a view-only action, so it also fires while an editable control has
-    // focus. F6 keeps its scroll-and-focus behaviour once Steps is back.
+    // F5/F6/F7 focus views through the `show` command — a view-only
+    // action, so it also fires while an editable control has focus.
+    // F6 keeps its scroll-and-focus behaviour once Steps is back.
+    if (
+      event.key === "F5" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      showView("playlist");
+      setTimeout(() => focusTestId("playlist"), 0);
+      return;
+    }
     if (
       event.key === "F6" &&
       !event.ctrlKey &&
@@ -463,6 +475,8 @@ export default function App(props: { transport?: Transport }) {
       >
         {viewState(context())?.view === "piano" ? (
           <PianoRoll transport={transport} context={context} />
+        ) : viewState(context())?.view === "playlist" ? (
+          <Playlist transport={transport} context={context} />
         ) : (
           <StepSequencer transport={transport} context={context} />
         )}

@@ -79,6 +79,9 @@ test("piano draw shows in steps", async ({ page }) => {
   await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
   await engine(page, { cmd: "new_project", args: {} });
   await page.goto("/");
+
+  // A fresh project opens on the Playlist home view — F6 for Steps.
+  await page.keyboard.press("F6");
   await expect(page.getByTestId("step-grid")).toBeVisible();
 
   // F7 switches the main view to Piano through the `show` command —
@@ -99,10 +102,7 @@ test("piano draw shows in steps", async ({ page }) => {
   // from tick 1080, where the 1/16 snap would round up to step 5.
   const box = await canvas.boundingBox();
   expect(box, "piano canvas has a bounding box").not.toBeNull();
-  await page.mouse.click(
-    box!.x + canvasX(TICK + 60),
-    box!.y + canvasY(SNARE),
-  );
+  await page.mouse.click(box!.x + canvasX(TICK + 60), box!.y + canvasY(SNARE));
 
   // The mirror's hidden note list reports the drawn note.
   const drawn = page

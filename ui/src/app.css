@@ -312,6 +312,167 @@ select:focus {
   display: flex;
 }
 
+/* Playlist (arrangement home view): bar ruler over one lane per track,
+ * clips positioned on the shared timeline inside a scroll container. */
+.playlist {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+}
+
+.playlist:focus {
+  outline: none;
+}
+
+.pl-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.pl-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.pl-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+}
+
+.pl-timeline {
+  min-width: 100%;
+}
+
+.pl-ruler {
+  position: relative;
+  height: 24px;
+  margin-left: 128px;
+  border-bottom: 1px solid var(--border);
+  cursor: ew-resize;
+  user-select: none;
+}
+
+.pl-ruler-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-ruler-bar.bar-1 {
+  color: var(--text-secondary);
+}
+
+.pl-loop {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+  opacity: 0.35;
+  border-left: 1px solid var(--accent);
+  border-right: 1px solid var(--accent);
+  pointer-events: none;
+}
+
+.pl-loop[data-preview] {
+  opacity: 0.6;
+}
+
+.pl-lane {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+}
+
+.pl-lane-head {
+  width: 128px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1);
+  border-right: 1px solid var(--border);
+  background: var(--bg-1);
+}
+
+.pl-swatch {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 2px;
+}
+
+.pl-lane-name {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-lane-clips {
+  position: relative;
+  flex: 1;
+  height: 40px;
+}
+
+.pl-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  overflow: hidden;
+  background: var(--bg-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-1);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.pl-clip.muted {
+  opacity: 0.45;
+}
+
+.pl-clip-name {
+  position: relative;
+  padding: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  z-index: 1;
+}
+
+.pl-loop-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--accent);
+  opacity: 0.5;
+}
+
+.pl-empty {
+  margin: 0;
+  padding: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
 /* Step sequencer (pattern editor "Steps" view). */
 .step-sequencer {
   flex: 1;

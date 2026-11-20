@@ -397,3 +397,14 @@
 {"ts":"2026-11-20T06:52:22.856Z","op":"set","id":"C-106","by":"orchestrator","cycle":14,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-20T06:52:39.194Z","op":"set","id":"C-90","by":"orchestrator","cycle":14,"column":"done"}
 {"ts":"2026-11-20T06:52:39.195Z","op":"comment","id":"C-90","text":"ui/e2e/piano.spec.ts: draw in Piano by mouse -> Steps cell on + core holds note; M4 gate PASS","by":"orchestrator","cycle":14}
+{"ts":"2026-11-20T06:52:43.625Z","op":"set","id":"C-101","by":"orchestrator","cycle":14,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T07:02:03.748Z","op":"add","id":"C-111","title":"ui tests: live-engine Playwright story drags a piano note + moves a synth slider, checks get_pattern + instrument params (critic M4: gestures only tested vs fake.ts)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M4","priority":"med","cycle":14}
+{"ts":"2026-11-20T07:02:04.036Z","op":"add","id":"C-112","title":"gate: check_M4 also requires process_never_allocates, parity, melodic and instruments tests by name (critic M4)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M4","priority":"med","cycle":14}
+{"ts":"2026-11-20T07:02:04.336Z","op":"add","id":"C-113","title":"tests: piano.spec.ts reads canvas geometry from data attributes instead of copying PianoRoll.tsx:35-37 (critic M4)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M4","priority":"low","cycle":14}
+{"ts":"2026-11-20T07:02:04.647Z","op":"add","id":"C-114","title":"ui: piano roll Delete/Duplicate toolbar buttons with tooltips (critic M4)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M4","priority":"low","cycle":14}
+{"ts":"2026-11-20T07:04:44.450Z","op":"set","id":"C-101","by":"orchestrator","cycle":14,"column":"review"}
+{"ts":"2026-11-20T07:04:44.748Z","op":"set","id":"C-106","by":"orchestrator","cycle":14,"column":"review"}
+{"ts":"2026-11-20T07:09:13.824Z","op":"set","id":"C-101","by":"orchestrator","cycle":14,"column":"done"}
+{"ts":"2026-11-20T07:09:13.825Z","op":"comment","id":"C-101","text":"7 track commands (remove/rename/color/role/move/mute/solo), track_ops.rs + mute_solo.rs render test, gen regen","by":"orchestrator","cycle":14}
+{"ts":"2026-11-20T07:09:14.143Z","op":"set","id":"C-106","by":"orchestrator","cycle":14,"column":"done"}
+{"ts":"2026-11-20T07:09:14.144Z","op":"comment","id":"C-106","text":"Playlist view (F5, home default via core): lanes, clips, loop marks, snap, ruler set_loop, dbl-click add clip; e2e stories press F6","by":"orchestrator","cycle":14}

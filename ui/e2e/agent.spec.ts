@@ -28,9 +28,7 @@ const BEAT: Array<[number, number]> = [
   [KICK, 10], // ghost
   [SNARE, 4],
   [SNARE, 12],
-  ...[0, 2, 4, 6, 8, 10, 12, 14].map(
-    (s): [number, number] => [HAT_CLOSED, s],
-  ),
+  ...[0, 2, 4, 6, 8, 10, 12, 14].map((s): [number, number] => [HAT_CLOSED, s]),
 ];
 
 interface EngineFrame {
@@ -92,6 +90,9 @@ test("agent boom-bap: Ctrl+K → scripted hero3 → beat appears → one Ctrl+Z 
   await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
   await engine(page, { cmd: "new_project", args: {} });
   await page.goto("/");
+
+  // A fresh project opens on the Playlist home view — F6 for Steps.
+  await page.keyboard.press("F6");
   await expect(page.getByTestId("step-grid")).toBeVisible();
 
   // Ctrl+K opens the docked panel straight into the prompt.
@@ -133,9 +134,7 @@ test("agent boom-bap: Ctrl+K → scripted hero3 → beat appears → one Ctrl+Z 
   // (live errors carry .error; persisted error text starts with "✗").
   const chips = reply.getByTestId("agent-chip");
   expect(await chips.count()).toBeGreaterThanOrEqual(5);
-  await expect(
-    page.locator('[data-testid="agent-chip"].error'),
-  ).toHaveCount(0);
+  await expect(page.locator('[data-testid="agent-chip"].error')).toHaveCount(0);
   await expect(chips.filter({ hasText: "✗" })).toHaveCount(0);
   await expect(page.getByTestId("agent-error")).toHaveCount(0);
 
