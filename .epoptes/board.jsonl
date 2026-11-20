@@ -426,3 +426,4 @@
 {"ts":"2026-11-20T07:43:35.591Z","op":"comment","id":"C-103","text":"sections model+doc+3 commands, get_context lists them, sections.rs 10 tests","by":"orchestrator","cycle":14}
 {"ts":"2026-11-20T07:43:35.897Z","op":"set","id":"C-110","by":"orchestrator","cycle":14,"column":"done"}
 {"ts":"2026-11-20T07:43:35.898Z","op":"comment","id":"C-110","text":"Playlist clip gestures: select, move/trim on release, Alt-split, Ctrl+D, Del, M, make unique; fake.ts clip cmds; 11 vitest","by":"orchestrator","cycle":14}
+{"ts":"2026-11-20T07:49:39.264Z","op":"add","id":"C-116","title":"M5-6c ui e2e: live Playwright Playlist story (place 2 clips, move, split, mute a track) asserting get_context on real headless; C-108 extends it (done-when 3)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5","assignee":"frontend","priority":"high","cycle":14}
