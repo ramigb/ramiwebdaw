@@ -184,6 +184,167 @@ pub enum Command {
         #[serde(default)]
         length_ticks: Option<u64>,
     },
+
+    /// Append notes to a pattern.
+    ///
+    /// `pattern`: id of an existing pattern (a key of
+    /// `get_context` → `project.patterns`, or `create_pattern` →
+    /// `pattern_id`; an unknown id errors and lists the valid ones).
+    /// `notes`: note objects appended in order — `key` is a MIDI note
+    /// 0–127 (starter kit GM keys 35–70), `start` the offset in ticks from
+    /// the pattern start with 0 ≤ start < the pattern's `length_ticks`,
+    /// `len` ≥ 1 ticks (PPQ 960, 4/4: 1 bar = 3840, one 16th step = 240),
+    /// `vel` 0–1 default 0.8, `detune` semitones default 0. The whole call
+    /// is validated first: one bad note rejects everything and the error
+    /// names `notes[<index>]` plus the valid range. Returns
+    /// `{"note_ids":[...]}` in input order. Undoable.
+    ///
+    /// Example: `{"cmd":"add_notes","args":{"pattern":"p3f9k1","notes":[{"key":36,"start":0,"len":240},{"key":36,"start":960,"len":240,"vel":0.9}]}}`
+    AddNotes {
+        /// Id of an existing pattern.
+        pattern: String,
+        /// Notes to append, in order. At least one required.
+        notes: Vec<NewNote>,
+    },
+
+    /// Remove notes from a pattern.
+    ///
+    /// `pattern`: id of an existing pattern. `note_ids`: ids of notes in
+    /// that pattern (from `add_notes` → `note_ids` or `get_pattern` →
+    /// `notes[].id`); every id must exist or the whole call errors and
+    /// lists valid ids. Returns `{"removed":<count>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"remove_notes","args":{"pattern":"p3f9k1","note_ids":["t1-3","t1-4"]}}`
+    RemoveNotes {
+        /// Id of an existing pattern.
+        pattern: String,
+        /// Ids of the notes to delete. At least one required.
+        note_ids: Vec<String>,
+    },
+
+    /// Change fields of existing notes in a pattern.
+    ///
+    /// `pattern`: id of an existing pattern. `updates`: objects
+    /// `{id, key?, start?, len?, vel?, detune?}` — the `id` of an existing
+    /// note plus only the fields to change. Unknown ids or out-of-range
+    /// values reject the whole call; the error names `updates[<index>]`
+    /// and the valid range (same rules as `add_notes`: key 0–127, start
+    /// < the pattern's `length_ticks`, len ≥ 1, vel 0–1, detune finite).
+    /// Returns `{"updated":<count>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"update_notes","args":{"pattern":"p3f9k1","updates":[{"id":"t1-3","vel":0.5},{"id":"t1-4","start":480}]}}`
+    UpdateNotes {
+        /// Id of an existing pattern.
+        pattern: String,
+        /// Per-note updates. At least one required.
+        updates: Vec<NoteUpdate>,
+    },
+
+    /// Place a pattern clip on a track's timeline.
+    ///
+    /// `track`: id of an existing track. Pass exactly one of `slot` or
+    /// `pattern`: `slot` is the id of a slot belonging to that track;
+    /// `pattern` is a pattern id — the slot holding it is used instead.
+    /// When the resolved slot belongs to a different track the call
+    /// errors and lists this track's slots. `start`: clip start on the
+    /// track timeline in ticks (≥ 0). `len`: clip length in ticks (> 0);
+    /// defaults to the pattern's `length_ticks`. Linked clips share the
+    /// slot, so they always play its active alternative. Returns
+    /// `{"clip_id":"<id>"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"add_pattern_clip","args":{"track":"t3f9k1","pattern":"p8c2d0","start":0}}`
+    AddPatternClip {
+        /// Id of the track the clip goes on.
+        track: String,
+        /// Id of a slot on that track. Mutually exclusive with `pattern`.
+        #[serde(default)]
+        slot: Option<String>,
+        /// Id of a pattern; its slot is used. Mutually exclusive with
+        /// `slot`.
+        #[serde(default)]
+        pattern: Option<String>,
+        /// Clip start on the track timeline, in ticks (≥ 0).
+        start: u64,
+        /// Clip length in ticks (> 0). Default: the pattern's
+        /// `length_ticks`.
+        #[serde(default)]
+        len: Option<u64>,
+    },
+
+    /// Start playback.
+    ///
+    /// Runtime state only: not saved, not synced to peers, NOT undoable.
+    /// Sets `playing` true (see `get_transport`); the playhead keeps its
+    /// position — use `set_playhead` to move it.
+    ///
+    /// Example: `{"cmd":"play","args":{}}`
+    Play {},
+
+    /// Stop playback.
+    ///
+    /// Runtime state only (see `play`): sets `playing` false; the
+    /// playhead position is unchanged. NOT undoable.
+    ///
+    /// Example: `{"cmd":"stop","args":{}}`
+    Stop {},
+
+    /// Move the playhead.
+    ///
+    /// `ticks`: new playhead position in ticks, ≥ 0 (PPQ 960, 4/4: 1 bar
+    /// = 3840, one 16th step = 240). Runtime state only, NOT undoable.
+    ///
+    /// Example: `{"cmd":"set_playhead","args":{"ticks":3840}}`
+    SetPlayhead {
+        /// Playhead position in ticks, ≥ 0.
+        ticks: u64,
+    },
+
+    /// Set or clear the loop region.
+    ///
+    /// Pass `{start, end}` in ticks with 0 ≤ start < end (PPQ 960, 4/4:
+    /// 1 bar = 3840), or `{clear:true}` to remove the loop. Saved in the
+    /// project doc (`project.loop_region`) and synced, but NOT undoable —
+    /// `undo` skips it.
+    ///
+    /// Example: `{"cmd":"set_loop","args":{"start":0,"end":7680}}`
+    SetLoop {
+        /// First tick of the loop (inclusive), ≥ 0. Required with `end`.
+        #[serde(default)]
+        start: Option<u64>,
+        /// Tick after the last looped tick (exclusive), > `start`.
+        #[serde(default)]
+        end: Option<u64>,
+        /// `true` removes the loop; cannot be combined with start/end.
+        #[serde(default)]
+        clear: Option<bool>,
+    },
+
+    /// Turn the metronome on or off.
+    ///
+    /// `enabled`: true = click on the beats during playback. Saved in the
+    /// project doc (`project.metronome`) and synced, but NOT undoable —
+    /// `undo` skips it.
+    ///
+    /// Example: `{"cmd":"set_metronome","args":{"enabled":true}}`
+    SetMetronome {
+        /// Whether the metronome clicks during playback.
+        enabled: bool,
+    },
+
+    /// Select the audio output device.
+    ///
+    /// `id`: a device id from `list_audio_devices` → `devices[].id`, or
+    /// null for the system default. Runtime setting: not saved in the
+    /// project, NOT undoable. Until the host reports its device list any
+    /// non-empty id is accepted unverified.
+    ///
+    /// Example: `{"cmd":"set_audio_device","args":{"id":null}}`
+    SetAudioDevice {
+        /// Device id from `list_audio_devices`, or null for the system
+        /// default.
+        #[serde(default)]
+        id: Option<String>,
+    },
 }
 
 impl Command {
@@ -202,13 +363,25 @@ impl Command {
             Command::ListHistory { .. } => "list_history",
             Command::AddTrack { .. } => "add_track",
             Command::CreatePattern { .. } => "create_pattern",
+            Command::AddNotes { .. } => "add_notes",
+            Command::RemoveNotes { .. } => "remove_notes",
+            Command::UpdateNotes { .. } => "update_notes",
+            Command::AddPatternClip { .. } => "add_pattern_clip",
+            Command::Play {} => "play",
+            Command::Stop {} => "stop",
+            Command::SetPlayhead { .. } => "set_playhead",
+            Command::SetLoop { .. } => "set_loop",
+            Command::SetMetronome { .. } => "set_metronome",
+            Command::SetAudioDevice { .. } => "set_audio_device",
         }
     }
 
     /// Whether the command mutates project state in a way `undo` reverts.
     ///
     /// False for undo/redo themselves, transaction framing, project
-    /// lifecycle, and read-only commands.
+    /// lifecycle, transport/settings commands (they either live outside
+    /// the doc or commit under the undo-excluded `transport:` origin
+    /// prefix), and read-only commands.
     pub fn undoable(&self) -> bool {
         matches!(
             self,
@@ -216,8 +389,56 @@ impl Command {
                 | Command::RenameProject { .. }
                 | Command::AddTrack { .. }
                 | Command::CreatePattern { .. }
+                | Command::AddNotes { .. }
+                | Command::RemoveNotes { .. }
+                | Command::UpdateNotes { .. }
+                | Command::AddPatternClip { .. }
         )
     }
+}
+
+/// One note for [`Command::AddNotes`] — see that command's description for
+/// ranges and the meaning of each field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NewNote {
+    /// MIDI note number, 0–127.
+    pub key: u64,
+    /// Start offset in ticks from the pattern start, < the pattern's
+    /// `length_ticks`.
+    pub start: u64,
+    /// Note length in ticks, ≥ 1.
+    pub len: u64,
+    /// Velocity 0–1; default 0.8.
+    #[serde(default)]
+    pub vel: Option<f64>,
+    /// Pitch offset in semitones; default 0.
+    #[serde(default)]
+    pub detune: Option<f32>,
+}
+
+/// One per-note update for [`Command::UpdateNotes`]: the `id` of an
+/// existing note plus only the fields to change (same ranges as
+/// `add_notes`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteUpdate {
+    /// Id of the note to change (from `add_notes` → `note_ids` or
+    /// `get_pattern` → `notes[].id`).
+    pub id: String,
+    /// New MIDI note number, 0–127.
+    #[serde(default)]
+    pub key: Option<u64>,
+    /// New start offset in ticks, < the pattern's `length_ticks`.
+    #[serde(default)]
+    pub start: Option<u64>,
+    /// New length in ticks, ≥ 1.
+    #[serde(default)]
+    pub len: Option<u64>,
+    /// New velocity, 0–1.
+    #[serde(default)]
+    pub vel: Option<f64>,
+    /// New pitch offset in semitones.
+    #[serde(default)]
+    pub detune: Option<f32>,
 }
 
 /// A read of project state, run via [`Core::query`](crate::Core::query).
@@ -236,6 +457,54 @@ pub enum Query {
     ///
     /// Example: `{"query":"get_context","args":{}}`
     GetContext {},
+
+    /// Read one track and the slots it owns.
+    ///
+    /// `track`: id of an existing track (a `project.tracks[].id` from
+    /// `get_context`; an unknown id errors and lists the valid ones).
+    /// Returns `{"track":{...},"slots":[...]}` — the materialized track
+    /// (instrument, clips, mute/solo included) plus every slot belonging
+    /// to it.
+    ///
+    /// Example: `{"query":"get_track","args":{"track":"t3f9k1"}}`
+    GetTrack {
+        /// Id of an existing track.
+        track: String,
+    },
+
+    /// Read one pattern.
+    ///
+    /// `pattern`: id of an existing pattern (a key of
+    /// `get_context` → `project.patterns`; an unknown id errors and lists
+    /// the valid ones). Returns `{"pattern":{...}}` — the materialized
+    /// pattern including `notes`, each `{id,key,start,len,vel,detune}`.
+    ///
+    /// Example: `{"query":"get_pattern","args":{"pattern":"p3f9k1"}}`
+    GetPattern {
+        /// Id of an existing pattern.
+        pattern: String,
+    },
+
+    /// Read transport, loop/metronome, and audio-device state.
+    ///
+    /// Returns `{playing, playhead_ticks, loop_region, metronome,
+    /// audio_device}`. `playing`/`playhead_ticks` and `audio_device` are
+    /// runtime state (never saved or synced); `loop_region` (null or
+    /// `{start,end}` in ticks) and `metronome` (`{enabled}`) are project
+    /// fields.
+    ///
+    /// Example: `{"query":"get_transport","args":{}}`
+    GetTransport {},
+
+    /// List the audio output devices the host reported.
+    ///
+    /// Returns `{"devices":[{"id","name","is_default"}...],"current"}` —
+    /// `current` is the selected device id, or null when the system
+    /// default is in use. The host injects the device list; until it
+    /// does, `devices` is empty and `current` is null.
+    ///
+    /// Example: `{"query":"list_audio_devices","args":{}}`
+    ListAudioDevices {},
 }
 
 impl Query {
@@ -243,6 +512,10 @@ impl Query {
     pub fn name(&self) -> &'static str {
         match self {
             Query::GetContext {} => "get_context",
+            Query::GetTrack { .. } => "get_track",
+            Query::GetPattern { .. } => "get_pattern",
+            Query::GetTransport {} => "get_transport",
+            Query::ListAudioDevices {} => "list_audio_devices",
         }
     }
 }
@@ -330,6 +603,50 @@ mod tests {
                 },
                 "create_pattern",
             ),
+            (
+                Command::AddNotes {
+                    pattern: String::new(),
+                    notes: vec![],
+                },
+                "add_notes",
+            ),
+            (
+                Command::RemoveNotes {
+                    pattern: String::new(),
+                    note_ids: vec![],
+                },
+                "remove_notes",
+            ),
+            (
+                Command::UpdateNotes {
+                    pattern: String::new(),
+                    updates: vec![],
+                },
+                "update_notes",
+            ),
+            (
+                Command::AddPatternClip {
+                    track: String::new(),
+                    slot: None,
+                    pattern: None,
+                    start: 0,
+                    len: None,
+                },
+                "add_pattern_clip",
+            ),
+            (Command::Play {}, "play"),
+            (Command::Stop {}, "stop"),
+            (Command::SetPlayhead { ticks: 0 }, "set_playhead"),
+            (
+                Command::SetLoop {
+                    start: None,
+                    end: None,
+                    clear: None,
+                },
+                "set_loop",
+            ),
+            (Command::SetMetronome { enabled: false }, "set_metronome"),
+            (Command::SetAudioDevice { id: None }, "set_audio_device"),
         ] {
             assert_eq!(cmd.name(), name);
             assert_eq!(
@@ -359,6 +676,29 @@ mod tests {
         }
         .undoable());
         for cmd in [
+            Command::AddNotes {
+                pattern: String::new(),
+                notes: vec![],
+            },
+            Command::RemoveNotes {
+                pattern: String::new(),
+                note_ids: vec![],
+            },
+            Command::UpdateNotes {
+                pattern: String::new(),
+                updates: vec![],
+            },
+            Command::AddPatternClip {
+                track: String::new(),
+                slot: None,
+                pattern: None,
+                start: 0,
+                len: None,
+            },
+        ] {
+            assert!(cmd.undoable(), "{}", cmd.name());
+        }
+        for cmd in [
             Command::Undo {},
             Command::Redo {},
             Command::BeginTx {
@@ -371,6 +711,16 @@ mod tests {
                 path: String::new(),
             },
             Command::ListHistory { limit: None },
+            Command::Play {},
+            Command::Stop {},
+            Command::SetPlayhead { ticks: 0 },
+            Command::SetLoop {
+                start: None,
+                end: None,
+                clear: None,
+            },
+            Command::SetMetronome { enabled: true },
+            Command::SetAudioDevice { id: None },
         ] {
             assert!(!cmd.undoable(), "{}", cmd.name());
         }

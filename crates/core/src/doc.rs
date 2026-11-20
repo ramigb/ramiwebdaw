@@ -98,6 +98,13 @@ pub(crate) const K_LOOP_REGION: &str = "loop_region";
 /// Root key of the metronome value map.
 pub(crate) const K_METRONOME: &str = "metronome";
 
+/// Prefix on the Loro commit origin for changes that live in the synced
+/// doc but must stay out of the undo stack — transport commands such as
+/// `set_loop`/`set_metronome` (see `.epoptes/state/decisions.md`). `Core`
+/// registers it with `UndoManager::add_exclude_origin_prefix`, and
+/// [`ProjectDoc::commit_transport`] writes it.
+pub(crate) const TRANSPORT_ORIGIN_PREFIX: &str = "transport:";
+
 /// Who wrote a change: a human (`user:<peer>`) or an agent (`agent:<peer>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
@@ -363,6 +370,31 @@ impl ProjectDoc {
         self.doc.commit_with(
             CommitOptions::new()
                 .origin(&origin.to_string())
+                .commit_msg(&commit_envelope(&origin, message, self.next_op_counter())),
+        );
+        Ok(())
+    }
+
+    /// Like [`ProjectDoc::commit`] but the Loro commit origin is
+    /// `"{TRANSPORT_ORIGIN_PREFIX}{origin}"`, so an `UndoManager`
+    /// configured with `add_exclude_origin_prefix(TRANSPORT_ORIGIN_PREFIX)`
+    /// never records the change — `undo`/`redo` skip it. The persisted
+    /// envelope still carries the true `origin`, so history attribution
+    /// and labels are unchanged.
+    pub(crate) fn commit_transport<F>(
+        &self,
+        origin: Origin,
+        message: &str,
+        write: F,
+    ) -> Result<(), DocError>
+    where
+        F: FnOnce(&LoroMap) -> LoroResult<()>,
+    {
+        let root = self.doc.get_map(ROOT_PROJECT);
+        write(&root)?;
+        self.doc.commit_with(
+            CommitOptions::new()
+                .origin(&format!("{TRANSPORT_ORIGIN_PREFIX}{origin}"))
                 .commit_msg(&commit_envelope(&origin, message, self.next_op_counter())),
         );
         Ok(())

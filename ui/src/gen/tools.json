@@ -234,6 +234,471 @@
       "name": "create_pattern"
     },
     {
+      "description": "Append notes to a pattern.\n\n`pattern`: id of an existing pattern (a key of\n`get_context` → `project.patterns`, or `create_pattern` →\n`pattern_id`; an unknown id errors and lists the valid ones).\n`notes`: note objects appended in order — `key` is a MIDI note\n0–127 (starter kit GM keys 35–70), `start` the offset in ticks from\nthe pattern start with 0 ≤ start < the pattern's `length_ticks`,\n`len` ≥ 1 ticks (PPQ 960, 4/4: 1 bar = 3840, one 16th step = 240),\n`vel` 0–1 default 0.8, `detune` semitones default 0. The whole call\nis validated first: one bad note rejects everything and the error\nnames `notes[<index>]` plus the valid range. Returns\n`{\"note_ids\":[...]}` in input order. Undoable.\n\nExample: `{\"cmd\":\"add_notes\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"key\":36,\"start\":0,\"len\":240},{\"key\":36,\"start\":960,\"len\":240,\"vel\":0.9}]}}`",
+      "input_schema": {
+        "$defs": {
+          "NewNote": {
+            "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "len": {
+                "description": "Note length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Start offset in ticks from the pattern start, < the pattern's\n`length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "start",
+              "len"
+            ],
+            "type": "object"
+          },
+          "NoteUpdate": {
+            "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "New pitch offset in semitones.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Id of the note to change (from `add_notes` → `note_ids` or\n`get_pattern` → `notes[].id`).",
+                "type": "string"
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "len": {
+                "default": null,
+                "description": "New length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New start offset in ticks, < the pattern's `length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "vel": {
+                "default": null,
+                "description": "New velocity, 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "notes": {
+            "description": "Notes to append, in order. At least one required.",
+            "items": {
+              "$ref": "#/$defs/NewNote"
+            },
+            "type": "array"
+          },
+          "pattern": {
+            "description": "Id of an existing pattern.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "add_notes"
+    },
+    {
+      "description": "Remove notes from a pattern.\n\n`pattern`: id of an existing pattern. `note_ids`: ids of notes in\nthat pattern (from `add_notes` → `note_ids` or `get_pattern` →\n`notes[].id`); every id must exist or the whole call errors and\nlists valid ids. Returns `{\"removed\":<count>}`. Undoable.\n\nExample: `{\"cmd\":\"remove_notes\",\"args\":{\"pattern\":\"p3f9k1\",\"note_ids\":[\"t1-3\",\"t1-4\"]}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "note_ids": {
+            "description": "Ids of the notes to delete. At least one required.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pattern": {
+            "description": "Id of an existing pattern.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern",
+          "note_ids"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "remove_notes"
+    },
+    {
+      "description": "Change fields of existing notes in a pattern.\n\n`pattern`: id of an existing pattern. `updates`: objects\n`{id, key?, start?, len?, vel?, detune?}` — the `id` of an existing\nnote plus only the fields to change. Unknown ids or out-of-range\nvalues reject the whole call; the error names `updates[<index>]`\nand the valid range (same rules as `add_notes`: key 0–127, start\n< the pattern's `length_ticks`, len ≥ 1, vel 0–1, detune finite).\nReturns `{\"updated\":<count>}`. Undoable.\n\nExample: `{\"cmd\":\"update_notes\",\"args\":{\"pattern\":\"p3f9k1\",\"updates\":[{\"id\":\"t1-3\",\"vel\":0.5},{\"id\":\"t1-4\",\"start\":480}]}}`",
+      "input_schema": {
+        "$defs": {
+          "NewNote": {
+            "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "len": {
+                "description": "Note length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Start offset in ticks from the pattern start, < the pattern's\n`length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "start",
+              "len"
+            ],
+            "type": "object"
+          },
+          "NoteUpdate": {
+            "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "New pitch offset in semitones.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Id of the note to change (from `add_notes` → `note_ids` or\n`get_pattern` → `notes[].id`).",
+                "type": "string"
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "len": {
+                "default": null,
+                "description": "New length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New start offset in ticks, < the pattern's `length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "vel": {
+                "default": null,
+                "description": "New velocity, 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "pattern": {
+            "description": "Id of an existing pattern.",
+            "type": "string"
+          },
+          "updates": {
+            "description": "Per-note updates. At least one required.",
+            "items": {
+              "$ref": "#/$defs/NoteUpdate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pattern",
+          "updates"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "update_notes"
+    },
+    {
+      "description": "Place a pattern clip on a track's timeline.\n\n`track`: id of an existing track. Pass exactly one of `slot` or\n`pattern`: `slot` is the id of a slot belonging to that track;\n`pattern` is a pattern id — the slot holding it is used instead.\nWhen the resolved slot belongs to a different track the call\nerrors and lists this track's slots. `start`: clip start on the\ntrack timeline in ticks (≥ 0). `len`: clip length in ticks (> 0);\ndefaults to the pattern's `length_ticks`. Linked clips share the\nslot, so they always play its active alternative. Returns\n`{\"clip_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_pattern_clip\",\"args\":{\"track\":\"t3f9k1\",\"pattern\":\"p8c2d0\",\"start\":0}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "len": {
+            "default": null,
+            "description": "Clip length in ticks (> 0). Default: the pattern's\n`length_ticks`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "pattern": {
+            "default": null,
+            "description": "Id of a pattern; its slot is used. Mutually exclusive with\n`slot`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slot": {
+            "default": null,
+            "description": "Id of a slot on that track. Mutually exclusive with `pattern`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start": {
+            "description": "Clip start on the track timeline, in ticks (≥ 0).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "track": {
+            "description": "Id of the track the clip goes on.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "start"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "add_pattern_clip"
+    },
+    {
+      "description": "Start playback.\n\nRuntime state only: not saved, not synced to peers, NOT undoable.\nSets `playing` true (see `get_transport`); the playhead keeps its\nposition — use `set_playhead` to move it.\n\nExample: `{\"cmd\":\"play\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "play"
+    },
+    {
+      "description": "Stop playback.\n\nRuntime state only (see `play`): sets `playing` false; the\nplayhead position is unchanged. NOT undoable.\n\nExample: `{\"cmd\":\"stop\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "stop"
+    },
+    {
+      "description": "Move the playhead.\n\n`ticks`: new playhead position in ticks, ≥ 0 (PPQ 960, 4/4: 1 bar\n= 3840, one 16th step = 240). Runtime state only, NOT undoable.\n\nExample: `{\"cmd\":\"set_playhead\",\"args\":{\"ticks\":3840}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "ticks": {
+            "description": "Playhead position in ticks, ≥ 0.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticks"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_playhead"
+    },
+    {
+      "description": "Set or clear the loop region.\n\nPass `{start, end}` in ticks with 0 ≤ start < end (PPQ 960, 4/4:\n1 bar = 3840), or `{clear:true}` to remove the loop. Saved in the\nproject doc (`project.loop_region`) and synced, but NOT undoable —\n`undo` skips it.\n\nExample: `{\"cmd\":\"set_loop\",\"args\":{\"start\":0,\"end\":7680}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "clear": {
+            "default": null,
+            "description": "`true` removes the loop; cannot be combined with start/end.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "end": {
+            "default": null,
+            "description": "Tick after the last looped tick (exclusive), > `start`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "start": {
+            "default": null,
+            "description": "First tick of the loop (inclusive), ≥ 0. Required with `end`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_loop"
+    },
+    {
+      "description": "Turn the metronome on or off.\n\n`enabled`: true = click on the beats during playback. Saved in the\nproject doc (`project.metronome`) and synced, but NOT undoable —\n`undo` skips it.\n\nExample: `{\"cmd\":\"set_metronome\",\"args\":{\"enabled\":true}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Whether the metronome clicks during playback.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_metronome"
+    },
+    {
+      "description": "Select the audio output device.\n\n`id`: a device id from `list_audio_devices` → `devices[].id`, or\nnull for the system default. Runtime setting: not saved in the\nproject, NOT undoable. Until the host reports its device list any\nnon-empty id is accepted unverified.\n\nExample: `{\"cmd\":\"set_audio_device\",\"args\":{\"id\":null}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "default": null,
+            "description": "Device id from `list_audio_devices`, or null for the system\ndefault.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_audio_device"
+    },
+    {
       "description": "Compact snapshot of the current state, auto-included in every agent\nturn (~small; safe to call often).\n\nReturns `{project:{name,tempo_bpm,schema_version,tracks,patterns,\nslots,loop_region,metronome}, can_undo, can_redo, project_path,\nopen_tx_label, warnings}`.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
@@ -242,6 +707,62 @@
       },
       "kind": "query",
       "name": "get_context"
+    },
+    {
+      "description": "Read one track and the slots it owns.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\nReturns `{\"track\":{...},\"slots\":[...]}` — the materialized track\n(instrument, clips, mute/solo included) plus every slot belonging\nto it.\n\nExample: `{\"query\":\"get_track\",\"args\":{\"track\":\"t3f9k1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "track": {
+            "description": "Id of an existing track.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "get_track"
+    },
+    {
+      "description": "Read one pattern.\n\n`pattern`: id of an existing pattern (a key of\n`get_context` → `project.patterns`; an unknown id errors and lists\nthe valid ones). Returns `{\"pattern\":{...}}` — the materialized\npattern including `notes`, each `{id,key,start,len,vel,detune}`.\n\nExample: `{\"query\":\"get_pattern\",\"args\":{\"pattern\":\"p3f9k1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "pattern": {
+            "description": "Id of an existing pattern.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "get_pattern"
+    },
+    {
+      "description": "Read transport, loop/metronome, and audio-device state.\n\nReturns `{playing, playhead_ticks, loop_region, metronome,\naudio_device}`. `playing`/`playhead_ticks` and `audio_device` are\nruntime state (never saved or synced); `loop_region` (null or\n`{start,end}` in ticks) and `metronome` (`{enabled}`) are project\nfields.\n\nExample: `{\"query\":\"get_transport\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "get_transport"
+    },
+    {
+      "description": "List the audio output devices the host reported.\n\nReturns `{\"devices\":[{\"id\",\"name\",\"is_default\"}...],\"current\"}` —\n`current` is the selected device id, or null when the system\ndefault is in use. The host injects the device list; until it\ndoes, `devices` is empty and `current` is null.\n\nExample: `{\"query\":\"list_audio_devices\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "list_audio_devices"
     }
   ],
   "version": 1

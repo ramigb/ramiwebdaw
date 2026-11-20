@@ -169,7 +169,21 @@ mod tests {
                 "list_history",
                 "add_track",
                 "create_pattern",
+                "add_notes",
+                "remove_notes",
+                "update_notes",
+                "add_pattern_clip",
+                "play",
+                "stop",
+                "set_playhead",
+                "set_loop",
+                "set_metronome",
+                "set_audio_device",
                 "get_context",
+                "get_track",
+                "get_pattern",
+                "get_transport",
+                "list_audio_devices",
             ]
         );
         for t in &tools {

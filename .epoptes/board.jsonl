@@ -109,3 +109,7 @@
 {"ts":"2026-11-20T00:28:34.481Z","op":"set","id":"C-32","by":"orchestrator","cycle":4,"column":"review"}
 {"ts":"2026-11-20T00:31:04.970Z","op":"set","id":"C-32","by":"orchestrator","cycle":4,"column":"done"}
 {"ts":"2026-11-20T00:31:04.970Z","op":"comment","id":"C-32","text":"M1 model in doc + materialize; add_track (12-pad starter kit), create_pattern; 6 tests","by":"orchestrator","cycle":4}
+{"ts":"2026-11-20T00:31:30.867Z","op":"set","id":"C-33","by":"orchestrator","cycle":4,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T00:38:30.608Z","op":"set","id":"C-33","by":"orchestrator","cycle":4,"column":"review"}
+{"ts":"2026-11-20T00:41:03.296Z","op":"set","id":"C-33","by":"orchestrator","cycle":4,"column":"done"}
+{"ts":"2026-11-20T00:41:03.297Z","op":"comment","id":"C-33","text":"note/clip commands, get_track/get_pattern/get_transport/list_audio_devices, transport+settings commands (loop/metronome undo-excluded)","by":"orchestrator","cycle":4}

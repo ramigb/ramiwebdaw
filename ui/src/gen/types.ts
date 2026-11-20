@@ -148,7 +148,210 @@ export type Command =
       };
       cmd: "create_pattern";
       [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Notes to append, in order. At least one required.
+         */
+        notes: NewNote[];
+        /**
+         * Id of an existing pattern.
+         */
+        pattern: string;
+        [k: string]: unknown;
+      };
+      cmd: "add_notes";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Ids of the notes to delete. At least one required.
+         */
+        note_ids: string[];
+        /**
+         * Id of an existing pattern.
+         */
+        pattern: string;
+        [k: string]: unknown;
+      };
+      cmd: "remove_notes";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of an existing pattern.
+         */
+        pattern: string;
+        /**
+         * Per-note updates. At least one required.
+         */
+        updates: NoteUpdate[];
+        [k: string]: unknown;
+      };
+      cmd: "update_notes";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Clip length in ticks (> 0). Default: the pattern's
+         * `length_ticks`.
+         */
+        len?: number | null;
+        /**
+         * Id of a pattern; its slot is used. Mutually exclusive with
+         * `slot`.
+         */
+        pattern?: string | null;
+        /**
+         * Id of a slot on that track. Mutually exclusive with `pattern`.
+         */
+        slot?: string | null;
+        /**
+         * Clip start on the track timeline, in ticks (≥ 0).
+         */
+        start: number;
+        /**
+         * Id of the track the clip goes on.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "add_pattern_clip";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        [k: string]: unknown;
+      };
+      cmd: "play";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        [k: string]: unknown;
+      };
+      cmd: "stop";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Playhead position in ticks, ≥ 0.
+         */
+        ticks: number;
+        [k: string]: unknown;
+      };
+      cmd: "set_playhead";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * `true` removes the loop; cannot be combined with start/end.
+         */
+        clear?: boolean | null;
+        /**
+         * Tick after the last looped tick (exclusive), > `start`.
+         */
+        end?: number | null;
+        /**
+         * First tick of the loop (inclusive), ≥ 0. Required with `end`.
+         */
+        start?: number | null;
+        [k: string]: unknown;
+      };
+      cmd: "set_loop";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Whether the metronome clicks during playback.
+         */
+        enabled: boolean;
+        [k: string]: unknown;
+      };
+      cmd: "set_metronome";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Device id from `list_audio_devices`, or null for the system
+         * default.
+         */
+        id?: string | null;
+        [k: string]: unknown;
+      };
+      cmd: "set_audio_device";
+      [k: string]: unknown;
     };
+
+/**
+ * One note for [`Command::AddNotes`] — see that command's description for
+ * ranges and the meaning of each field.
+ */
+export interface NewNote {
+  /**
+   * Pitch offset in semitones; default 0.
+   */
+  detune?: number | null;
+  /**
+   * MIDI note number, 0–127.
+   */
+  key: number;
+  /**
+   * Note length in ticks, ≥ 1.
+   */
+  len: number;
+  /**
+   * Start offset in ticks from the pattern start, < the pattern's
+   * `length_ticks`.
+   */
+  start: number;
+  /**
+   * Velocity 0–1; default 0.8.
+   */
+  vel?: number | null;
+  [k: string]: unknown;
+}
+/**
+ * One per-note update for [`Command::UpdateNotes`]: the `id` of an
+ * existing note plus only the fields to change (same ranges as
+ * `add_notes`).
+ */
+export interface NoteUpdate {
+  /**
+   * New pitch offset in semitones.
+   */
+  detune?: number | null;
+  /**
+   * Id of the note to change (from `add_notes` → `note_ids` or
+   * `get_pattern` → `notes[].id`).
+   */
+  id: string;
+  /**
+   * New MIDI note number, 0–127.
+   */
+  key?: number | null;
+  /**
+   * New length in ticks, ≥ 1.
+   */
+  len?: number | null;
+  /**
+   * New start offset in ticks, < the pattern's `length_ticks`.
+   */
+  start?: number | null;
+  /**
+   * New velocity, 0–1.
+   */
+  vel?: number | null;
+  [k: string]: unknown;
+}
 
 /**
  * A read of project state, run via [`Core::query`](crate::Core::query).
@@ -156,12 +359,49 @@ export type Command =
  * Queries never mutate the document and are never undoable.
  * Wire format: `{"query":"<snake_case name>","args":{...}}`.
  */
-export type Query = {
-  args: {
-    [k: string]: unknown;
-  };
-  query: "get_context";
-  [k: string]: unknown;
-};
+export type Query =
+  | {
+      args: {
+        [k: string]: unknown;
+      };
+      query: "get_context";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of an existing track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      query: "get_track";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of an existing pattern.
+         */
+        pattern: string;
+        [k: string]: unknown;
+      };
+      query: "get_pattern";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        [k: string]: unknown;
+      };
+      query: "get_transport";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        [k: string]: unknown;
+      };
+      query: "list_audio_devices";
+      [k: string]: unknown;
+    };
 
-export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "get_context";
+export type ToolName = "set_tempo" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "add_track" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "add_pattern_clip" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "get_context" | "get_track" | "get_pattern" | "get_transport" | "list_audio_devices";

@@ -15,17 +15,21 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use loro::{CommitOptions, LoroList, LoroMap, LoroValue, UndoManager};
+use loro::{
+    CommitOptions, Container, LoroError, LoroList, LoroMap, LoroResult, LoroValue, UndoManager,
+    ValueOrContainer,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::command::{Command, Query};
+use crate::command::{Command, NewNote, NoteUpdate, Query};
 use crate::doc::{
-    insert_forcing_op, DocError, Materialized, Origin, ProjectDoc, K_PATTERNS, K_SLOTS, K_TRACKS,
+    insert_forcing_op, DocError, Materialized, Origin, ProjectDoc, K_LOOP_REGION, K_METRONOME,
+    K_PATTERNS, K_SLOTS, K_TRACKS, TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::model::{
-    Project, DEFAULT_PATTERN_LEN, NAME_MAX_CHARS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
-    PATTERN_LEN_STEP, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    Pattern, Project, Slot, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, NAME_MAX_CHARS, PATTERN_LEN_MAX,
+    PATTERN_LEN_MIN, PATTERN_LEN_STEP, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 
 /// File name of the Loro snapshot inside a project directory.
@@ -85,9 +89,34 @@ fn invalid_args(message: impl Into<String>) -> CoreError {
     CoreError::new("invalid_args", message)
 }
 
+/// Runtime transport state: held in [`Core`] only — never written to the
+/// Loro doc, so it is not saved, not synced to peers, and not undoable.
+/// The audio engine reads it once transport wiring lands (M1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransportState {
+    /// Whether playback is running.
+    pub playing: bool,
+    /// Playhead position in ticks (PPQ 960).
+    pub playhead_ticks: u64,
+}
+
+/// An audio output device as reported by the host (cpal/Tauri), injected
+/// via [`Core::set_audio_devices`]. `list_audio_devices` returns exactly
+/// this list; `set_audio_device` validates ids against it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AudioDeviceInfo {
+    /// Stable device id — the value `set_audio_device` accepts.
+    pub id: String,
+    /// Human-readable device name.
+    pub name: String,
+    /// Whether this is the host's system default output.
+    pub is_default: bool,
+}
+
 /// The command/query processor: one [`ProjectDoc`], one [`UndoManager`]
-/// bound to the local peer, the on-disk project directory, and the open
-/// transaction label (if any).
+/// bound to the local peer, the on-disk project directory, the open
+/// transaction label (if any), and runtime state that lives outside the
+/// doc (transport, audio device selection and the host's device list).
 #[derive(Debug)]
 pub struct Core {
     doc: ProjectDoc,
@@ -97,6 +126,13 @@ pub struct Core {
     /// Monotone counter feeding [`Core::next_id`]; combined with the doc's
     /// peer id it makes every generated entity id unique across peers.
     id_counter: u64,
+    /// Playing flag + playhead; runtime only, never in the doc.
+    transport: TransportState,
+    /// Selected audio output device id (`None` = system default);
+    /// runtime only, never in the doc.
+    audio_device: Option<String>,
+    /// Device list injected by the host via [`Core::set_audio_devices`].
+    audio_devices: Vec<AudioDeviceInfo>,
 }
 
 impl Default for Core {
@@ -112,16 +148,24 @@ impl Core {
     }
 
     /// Replaces the whole document + undo manager (new/open project).
+    /// Runtime state (transport, audio device) resets too: it is never
+    /// part of the doc, so a fresh project always starts stopped at 0.
     fn wrap(doc: ProjectDoc, project_dir: Option<PathBuf>) -> Self {
         let mut undo = UndoManager::new(doc.raw_doc());
         // One command = one undo step; grouping happens only via begin_tx.
         undo.set_merge_interval(0);
+        // Transport commands (set_loop/set_metronome) write doc fields but
+        // must not enter the undo stack: they commit under this prefix.
+        undo.add_exclude_origin_prefix(TRANSPORT_ORIGIN_PREFIX);
         Core {
             doc,
             undo,
             project_dir,
             open_tx: None,
             id_counter: 0,
+            transport: TransportState::default(),
+            audio_device: None,
+            audio_devices: Vec::new(),
         }
     }
 
@@ -146,6 +190,20 @@ impl Core {
     /// This document's Loro peer ID (each fork/peer has its own).
     pub fn peer_id(&self) -> u64 {
         self.doc.peer_id()
+    }
+
+    /// The runtime transport state (playing flag + playhead) — lives in
+    /// this `Core` only, never in the doc.
+    pub fn transport(&self) -> TransportState {
+        self.transport
+    }
+
+    /// Injects the host's audio output device list. Called by the host
+    /// (headless/Tauri) after enumerating devices; `list_audio_devices`
+    /// returns exactly this list and `set_audio_device` validates against
+    /// it once it is non-empty.
+    pub fn set_audio_devices(&mut self, devices: Vec<AudioDeviceInfo>) {
+        self.audio_devices = devices;
     }
 
     /// The oplog version vector as opaque sync bytes — "what this core
@@ -192,6 +250,42 @@ impl Core {
     pub fn query(&self, q: Query) -> Result<Value, CoreError> {
         match q {
             Query::GetContext {} => Ok(self.context()),
+            Query::GetTrack { track } => {
+                let project = self.doc.materialize().project;
+                let t = project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == track)
+                    .ok_or_else(|| unknown_track_err(&project, &track))?;
+                let slots: Vec<&Slot> = project
+                    .slots
+                    .values()
+                    .filter(|s| s.track == track)
+                    .collect();
+                Ok(json!({ "track": t, "slots": slots }))
+            }
+            Query::GetPattern { pattern } => {
+                let project = self.doc.materialize().project;
+                let p = project
+                    .patterns
+                    .get(&pattern)
+                    .ok_or_else(|| unknown_pattern_err(&project, &pattern))?;
+                Ok(json!({ "pattern": p }))
+            }
+            Query::GetTransport {} => {
+                let project = self.doc.materialize().project;
+                Ok(json!({
+                    "playing": self.transport.playing,
+                    "playhead_ticks": self.transport.playhead_ticks,
+                    "loop_region": project.loop_region,
+                    "metronome": project.metronome,
+                    "audio_device": self.audio_device,
+                }))
+            }
+            Query::ListAudioDevices {} => Ok(json!({
+                "devices": self.audio_devices,
+                "current": self.audio_device,
+            })),
         }
     }
 
@@ -227,6 +321,51 @@ impl Core {
                 name,
                 length_ticks,
             } => self.create_pattern(&track, name.as_deref(), length_ticks, &origin),
+            Command::AddNotes { pattern, notes } => self.add_notes(&pattern, &notes, &origin),
+            Command::RemoveNotes { pattern, note_ids } => {
+                self.remove_notes(&pattern, &note_ids, &origin)
+            }
+            Command::UpdateNotes { pattern, updates } => {
+                self.update_notes(&pattern, &updates, &origin)
+            }
+            Command::AddPatternClip {
+                track,
+                slot,
+                pattern,
+                start,
+                len,
+            } => self.add_pattern_clip(
+                &track,
+                slot.as_deref(),
+                pattern.as_deref(),
+                start,
+                len,
+                &origin,
+            ),
+            Command::Play {} => {
+                self.transport.playing = true;
+                Ok(DispatchOk {
+                    value: json!({ "playing": true }),
+                    changed: false,
+                })
+            }
+            Command::Stop {} => {
+                self.transport.playing = false;
+                Ok(DispatchOk {
+                    value: json!({ "playing": false }),
+                    changed: false,
+                })
+            }
+            Command::SetPlayhead { ticks } => {
+                self.transport.playhead_ticks = ticks;
+                Ok(DispatchOk {
+                    value: json!({ "playhead_ticks": ticks }),
+                    changed: false,
+                })
+            }
+            Command::SetLoop { start, end, clear } => self.set_loop(start, end, clear, &origin),
+            Command::SetMetronome { enabled } => self.set_metronome(enabled, &origin),
+            Command::SetAudioDevice { id } => self.set_audio_device(id.as_deref()),
         }
     }
 
@@ -544,19 +683,7 @@ impl Core {
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         if !project.tracks.iter().any(|t| t.id == track) {
-            let known = project
-                .tracks
-                .iter()
-                .map(|t| format!("{} (\"{}\")", t.id, t.name))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(invalid_args(if known.is_empty() {
-                format!(
-                    "unknown track \"{track}\": the project has no tracks yet. Create one first with add_track: {{\"kind\":\"instrument\"}}"
-                )
-            } else {
-                format!("unknown track \"{track}\". Existing tracks: {known}")
-            }));
+            return Err(unknown_track_err(&project, track));
         }
         let length = length_ticks.unwrap_or(DEFAULT_PATTERN_LEN);
         if !(PATTERN_LEN_MIN..=PATTERN_LEN_MAX).contains(&length)
@@ -602,6 +729,422 @@ impl Core {
         Ok(DispatchOk {
             value: json!({ "pattern_id": pattern_id, "slot_id": slot_id }),
             changed: true,
+        })
+    }
+
+    /// `add_notes`: validates every note against the materialized pattern
+    /// first — one bad note rejects the whole call, naming `notes[<i>]`
+    /// and the valid range — then appends the note maps in input order
+    /// inside ONE commit (one undo step).
+    fn add_notes(
+        &mut self,
+        pattern: &str,
+        notes: &[NewNote],
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if notes.is_empty() {
+            return Err(invalid_args(
+                "notes must contain at least one note. Example: {\"notes\":[{\"key\":36,\"start\":0,\"len\":240}]}",
+            ));
+        }
+        let project = self.doc.materialize().project;
+        let pat = project
+            .patterns
+            .get(pattern)
+            .ok_or_else(|| unknown_pattern_err(&project, pattern))?;
+        for (i, n) in notes.iter().enumerate() {
+            check_note_fields(
+                &format!("notes[{i}]"),
+                Some(n.key),
+                Some(n.start),
+                Some(n.len),
+                n.vel,
+                n.detune,
+                pat.length_ticks,
+            )?;
+        }
+        let pat_id = pat.id.clone();
+        let pat_name = pat.name.clone();
+        let new_notes: Vec<(String, &NewNote)> =
+            notes.iter().map(|n| (self.next_id(), n)).collect();
+        let note_ids: Vec<String> = new_notes.iter().map(|(id, _)| id.clone()).collect();
+        let count = new_notes.len();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Add {count} note(s) to \"{pat_name}\""),
+            move |root| {
+                let list = notes_container(root, &pat_id)?;
+                for (id, n) in &new_notes {
+                    let nm = list.push_container(LoroMap::new())?;
+                    nm.insert("id", id.clone())?;
+                    nm.insert("key", n.key as i64)?;
+                    nm.insert("start", n.start as i64)?;
+                    nm.insert("len", n.len as i64)?;
+                    nm.insert("vel", n.vel.unwrap_or(DEFAULT_VELOCITY))?;
+                    nm.insert("detune", f64::from(n.detune.unwrap_or(0.0)))?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "note_ids": note_ids }),
+            changed: true,
+        })
+    }
+
+    /// `remove_notes`: every id must exist in the materialized pattern
+    /// (unknown ids error and list valid ones), then the matching list
+    /// elements are deleted inside ONE commit.
+    fn remove_notes(
+        &mut self,
+        pattern: &str,
+        note_ids: &[String],
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if note_ids.is_empty() {
+            return Err(invalid_args(
+                "note_ids must contain at least one note id (see get_pattern → notes[].id)",
+            ));
+        }
+        let project = self.doc.materialize().project;
+        let pat = project
+            .patterns
+            .get(pattern)
+            .ok_or_else(|| unknown_pattern_err(&project, pattern))?;
+        let existing: HashSet<&str> = pat.notes.iter().map(|n| n.id.as_str()).collect();
+        let missing: Vec<&str> = note_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !existing.contains(id))
+            .collect();
+        if !missing.is_empty() {
+            return Err(invalid_args(format!(
+                "unknown note ids {missing:?} in pattern \"{pattern}\". Valid note ids: {}",
+                valid_note_ids(pat)
+            )));
+        }
+        let wanted: HashSet<String> = note_ids.iter().cloned().collect();
+        let removed = wanted.len();
+        let pat_id = pat.id.clone();
+        let pat_name = pat.name.clone();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Remove {removed} note(s) from \"{pat_name}\""),
+            move |root| {
+                let list = notes_container(root, &pat_id)?;
+                let mut drop: Vec<usize> = Vec::new();
+                for i in 0..list.len() {
+                    if let Some(ValueOrContainer::Container(Container::Map(m))) = list.get(i) {
+                        if let Some(ValueOrContainer::Value(LoroValue::String(id))) = m.get("id") {
+                            if wanted.contains(id.as_str()) {
+                                drop.push(i);
+                            }
+                        }
+                    }
+                }
+                // Delete back-to-front so earlier indices stay valid.
+                for &i in drop.iter().rev() {
+                    list.delete(i, 1)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "removed": removed }),
+            changed: true,
+        })
+    }
+
+    /// `update_notes`: validates every update (known id + same ranges as
+    /// `add_notes`) before writing, then inserts the provided fields into
+    /// the matching note maps inside ONE commit.
+    fn update_notes(
+        &mut self,
+        pattern: &str,
+        updates: &[NoteUpdate],
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if updates.is_empty() {
+            return Err(invalid_args(
+                "updates must contain at least one update. Example: {\"updates\":[{\"id\":\"<note_id>\",\"vel\":0.5}]}",
+            ));
+        }
+        let project = self.doc.materialize().project;
+        let pat = project
+            .patterns
+            .get(pattern)
+            .ok_or_else(|| unknown_pattern_err(&project, pattern))?;
+        let existing: HashSet<&str> = pat.notes.iter().map(|n| n.id.as_str()).collect();
+        for (i, u) in updates.iter().enumerate() {
+            if !existing.contains(u.id.as_str()) {
+                return Err(invalid_args(format!(
+                    "updates[{i}].id \"{}\" is not a note in pattern \"{pattern}\". Valid note ids: {}",
+                    u.id,
+                    valid_note_ids(pat)
+                )));
+            }
+            check_note_fields(
+                &format!("updates[{i}]"),
+                u.key,
+                u.start,
+                u.len,
+                u.vel,
+                u.detune,
+                pat.length_ticks,
+            )?;
+        }
+        let updates: Vec<NoteUpdate> = updates.to_vec();
+        let updated = updates.len();
+        let pat_id = pat.id.clone();
+        let pat_name = pat.name.clone();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Update {updated} note(s) in \"{pat_name}\""),
+            move |root| {
+                let list = notes_container(root, &pat_id)?;
+                let wanted: HashSet<&str> = updates.iter().map(|u| u.id.as_str()).collect();
+                let mut targets: Vec<LoroMap> = Vec::new();
+                for i in 0..list.len() {
+                    if let Some(ValueOrContainer::Container(Container::Map(m))) = list.get(i) {
+                        if let Some(ValueOrContainer::Value(LoroValue::String(id))) = m.get("id") {
+                            if wanted.contains(id.as_str()) {
+                                targets.push(m);
+                            }
+                        }
+                    }
+                }
+                for u in &updates {
+                    for m in &targets {
+                        let is_target = matches!(
+                            m.get("id"),
+                            Some(ValueOrContainer::Value(LoroValue::String(id)))
+                                if id.as_str() == u.id
+                        );
+                        if !is_target {
+                            continue;
+                        }
+                        if let Some(key) = u.key {
+                            m.insert("key", key as i64)?;
+                        }
+                        if let Some(start) = u.start {
+                            m.insert("start", start as i64)?;
+                        }
+                        if let Some(len) = u.len {
+                            m.insert("len", len as i64)?;
+                        }
+                        if let Some(vel) = u.vel {
+                            m.insert("vel", vel)?;
+                        }
+                        if let Some(detune) = u.detune {
+                            m.insert("detune", f64::from(detune))?;
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "updated": updated }),
+            changed: true,
+        })
+    }
+
+    /// `add_pattern_clip`: resolves exactly one of `slot`/`pattern` to a
+    /// slot belonging to `track`, then pushes a `pattern_clip` map onto
+    /// the track's clips list inside ONE commit.
+    fn add_pattern_clip(
+        &mut self,
+        track: &str,
+        slot: Option<&str>,
+        pattern: Option<&str>,
+        start: u64,
+        len: Option<u64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        if slot.is_some() == pattern.is_some() {
+            return Err(invalid_args(
+                "pass exactly one of slot or pattern. Example: {\"track\":\"<track_id>\",\"slot\":\"<slot_id>\",\"start\":0}",
+            ));
+        }
+        let pattern_id = pattern.map(str::to_string);
+        let slot_id = if let Some(s) = slot {
+            match project.slots.get(s) {
+                Some(sl) if sl.track == track => s.to_string(),
+                _ => return Err(wrong_track_slot_err(&project, track, s)),
+            }
+        } else {
+            let pid = pattern_id.as_deref().expect("exactly one checked");
+            project
+                .patterns
+                .get(pid)
+                .ok_or_else(|| unknown_pattern_err(&project, pid))?;
+            match slots_on_track(&project, track)
+                .into_iter()
+                .find(|s| s.variants.iter().any(|v| v == pid))
+            {
+                Some(sl) => sl.id.clone(),
+                None => {
+                    if project
+                        .slots
+                        .values()
+                        .any(|s| s.variants.iter().any(|v| v == pid))
+                    {
+                        return Err(wrong_track_slot_err(&project, track, pid));
+                    }
+                    return Err(invalid_args(format!(
+                        "no slot contains pattern \"{pid}\"; pass a slot id instead. {}",
+                        track_slot_list(&project, track)
+                    )));
+                }
+            }
+        };
+        let len = match len {
+            Some(l) => l,
+            None => default_clip_len(&project, &slot_id, pattern_id.as_deref()),
+        };
+        if len == 0 || len > i64::MAX as u64 {
+            return Err(invalid_args(format!(
+                "len must be between 1 and {} ticks (got {len}). One bar is 3840, one step is 240",
+                i64::MAX
+            )));
+        }
+        if start > i64::MAX as u64 {
+            return Err(invalid_args(format!(
+                "start must be between 0 and {} ticks (got {start})",
+                i64::MAX
+            )));
+        }
+        let clip_id = self.next_id();
+        let cid = clip_id.clone();
+        let track_id = tr.id.clone();
+        let track_name = tr.name.clone();
+        self.doc.commit(
+            origin.clone(),
+            &format!("Add clip to \"{track_name}\""),
+            move |root| {
+                let clips = clips_container(root, &track_id)?;
+                let cm = clips.push_container(LoroMap::new())?;
+                cm.insert("type", "pattern_clip")?;
+                cm.insert("id", cid)?;
+                cm.insert("slot", slot_id)?;
+                cm.insert("start", start as i64)?;
+                cm.insert("len", len as i64)?;
+                cm.insert("muted", false)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "clip_id": clip_id }),
+            changed: true,
+        })
+    }
+
+    /// `set_loop`: `{start,end}` writes `loop_region`, `{clear:true}`
+    /// removes it. Committed under the `transport:` origin prefix so undo
+    /// skips it.
+    fn set_loop(
+        &mut self,
+        start: Option<u64>,
+        end: Option<u64>,
+        clear: Option<bool>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        match (clear == Some(true), start, end) {
+            (true, None, None) => {
+                self.doc
+                    .commit_transport(origin.clone(), "Clear loop", |root| {
+                        insert_forcing_op(root, K_LOOP_REGION, LoroValue::Null)
+                    })?;
+                Ok(DispatchOk {
+                    value: json!({ "loop_region": null }),
+                    changed: true,
+                })
+            }
+            (false, Some(s), Some(e)) => {
+                if e <= s || e > i64::MAX as u64 {
+                    return Err(invalid_args(format!(
+                        "end must be > start with both ≥ 0 (got start {s}, end {e}). One bar is 3840, one step is 240. Example: {{\"start\":0,\"end\":7680}}"
+                    )));
+                }
+                self.doc.commit_transport(
+                    origin.clone(),
+                    &format!("Set loop to {s}–{e}"),
+                    move |root| {
+                        let region = LoroValue::Map(
+                            vec![
+                                ("start".to_string(), LoroValue::I64(s as i64)),
+                                ("end".to_string(), LoroValue::I64(e as i64)),
+                            ]
+                            .into(),
+                        );
+                        insert_forcing_op(root, K_LOOP_REGION, region)
+                    },
+                )?;
+                Ok(DispatchOk {
+                    value: json!({ "loop_region": { "start": s, "end": e } }),
+                    changed: true,
+                })
+            }
+            _ => Err(invalid_args(
+                "set_loop needs {\"start\":<ticks>,\"end\":<ticks>} or {\"clear\":true} (not both). Example: {\"start\":0,\"end\":7680}",
+            )),
+        }
+    }
+
+    /// `set_metronome`: writes the `metronome` doc field under the
+    /// `transport:` origin prefix so undo skips it.
+    fn set_metronome(&mut self, enabled: bool, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        self.doc.commit_transport(
+            origin.clone(),
+            if enabled {
+                "Metronome on"
+            } else {
+                "Metronome off"
+            },
+            move |root| {
+                let metro =
+                    LoroValue::Map(vec![("enabled".to_string(), LoroValue::Bool(enabled))].into());
+                insert_forcing_op(root, K_METRONOME, metro)
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "metronome": { "enabled": enabled } }),
+            changed: true,
+        })
+    }
+
+    /// `set_audio_device`: stores the selected device id (null = system
+    /// default) in runtime state. Validated against the injected device
+    /// list once the host provides one.
+    fn set_audio_device(&mut self, id: Option<&str>) -> Result<DispatchOk, CoreError> {
+        if let Some(id) = id {
+            if id.trim().is_empty() {
+                return Err(invalid_args(
+                    "id must be a device id from list_audio_devices, or null for the system default",
+                ));
+            }
+            if !self.audio_devices.is_empty() && !self.audio_devices.iter().any(|d| d.id == id) {
+                let valid = self
+                    .audio_devices
+                    .iter()
+                    .map(|d| format!("{} (\"{}\")", d.id, d.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(invalid_args(format!(
+                    "unknown audio device \"{id}\". Valid devices: {valid}; pass null for the system default"
+                )));
+            }
+        }
+        self.audio_device = id.map(str::to_string);
+        Ok(DispatchOk {
+            value: json!({ "audio_device": id }),
+            changed: false,
         })
     }
 
@@ -712,6 +1255,207 @@ fn check_name(name: &str, field: &str) -> Result<String, CoreError> {
         )));
     }
     Ok(name.to_string())
+}
+
+/// `invalid_args` for a track id that is not in the materialized project:
+/// lists every existing track id + name, or explains how to create one.
+fn unknown_track_err(project: &Project, track: &str) -> CoreError {
+    let known = project
+        .tracks
+        .iter()
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if known.is_empty() {
+        format!(
+            "unknown track \"{track}\": the project has no tracks yet. Create one first with add_track: {{\"kind\":\"instrument\"}}"
+        )
+    } else {
+        format!("unknown track \"{track}\". Existing tracks: {known}")
+    })
+}
+
+/// `invalid_args` for a pattern id that is not in the materialized
+/// project: lists every existing pattern id + name.
+fn unknown_pattern_err(project: &Project, pattern: &str) -> CoreError {
+    let known = project
+        .patterns
+        .values()
+        .map(|p| format!("{} (\"{}\")", p.id, p.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if known.is_empty() {
+        format!(
+            "unknown pattern \"{pattern}\": the project has no patterns yet. Create one first with create_pattern: {{\"track\":\"<track_id>\"}}"
+        )
+    } else {
+        format!("unknown pattern \"{pattern}\". Existing patterns: {known}")
+    })
+}
+
+/// Validates the provided note fields against the same rules `add_notes`
+/// documents; `ctx` is the per-element prefix (`"notes[2]"` or
+/// `"updates[0]"`) so errors name the bad index.
+fn check_note_fields(
+    ctx: &str,
+    key: Option<u64>,
+    start: Option<u64>,
+    len: Option<u64>,
+    vel: Option<f64>,
+    detune: Option<f32>,
+    pattern_len: u64,
+) -> Result<(), CoreError> {
+    if let Some(k) = key {
+        if k > 127 {
+            return Err(invalid_args(format!(
+                "{ctx}.key must be 0–127 (got {k}). Example: {{\"key\":36}}"
+            )));
+        }
+    }
+    if let Some(s) = start {
+        if s >= pattern_len {
+            return Err(invalid_args(format!(
+                "{ctx}.start must be ≥ 0 and < the pattern's length_ticks {pattern_len} (got {s}). One bar is 3840, one step is 240"
+            )));
+        }
+    }
+    if let Some(l) = len {
+        if l == 0 || l > i64::MAX as u64 {
+            return Err(invalid_args(format!(
+                "{ctx}.len must be between 1 and {} ticks (got {l}). One bar is 3840, one step is 240",
+                i64::MAX
+            )));
+        }
+    }
+    if let Some(v) = vel {
+        if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+            return Err(invalid_args(format!(
+                "{ctx}.vel must be between 0 and 1 (got {v})"
+            )));
+        }
+    }
+    if let Some(d) = detune {
+        if !d.is_finite() {
+            return Err(invalid_args(format!(
+                "{ctx}.detune must be a finite number of semitones (got {d})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The pattern's `notes` [`LoroList`] inside a commit, repairing a
+/// missing or wrong-typed `notes` key with a fresh list.
+fn notes_container(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroList> {
+    let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+    let pm = match patterns.get(pattern_id) {
+        Some(ValueOrContainer::Container(Container::Map(m))) => m,
+        _ => {
+            return Err(LoroError::ArgErr(
+                format!("pattern \"{pattern_id}\" is missing").into(),
+            ));
+        }
+    };
+    match pm.get("notes") {
+        Some(ValueOrContainer::Container(Container::List(l))) => Ok(l),
+        _ => pm.insert_container("notes", LoroList::new()),
+    }
+}
+
+/// The track's `clips` [`LoroList`] inside a commit, repairing a missing
+/// or wrong-typed `clips` key with a fresh list.
+fn clips_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
+    let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+    for i in 0..tracks.len() {
+        if let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(i) {
+            let is_track = matches!(
+                tm.get("id"),
+                Some(ValueOrContainer::Value(LoroValue::String(id)))
+                    if id.as_str() == track_id
+            );
+            if !is_track {
+                continue;
+            }
+            return match tm.get("clips") {
+                Some(ValueOrContainer::Container(Container::List(l))) => Ok(l),
+                _ => tm.insert_container("clips", LoroList::new()),
+            };
+        }
+    }
+    Err(LoroError::ArgErr(
+        format!("track \"{track_id}\" is missing").into(),
+    ))
+}
+
+/// The slots owned by `track`, in map order.
+fn slots_on_track<'p>(project: &'p Project, track: &str) -> Vec<&'p Slot> {
+    project
+        .slots
+        .values()
+        .filter(|s| s.track == track)
+        .collect()
+}
+
+/// `"Slots on track \"<id>\": a, b"` or the no-slots guidance message.
+fn track_slot_list(project: &Project, track: &str) -> String {
+    let slots = slots_on_track(project, track);
+    if slots.is_empty() {
+        format!(
+            "Track \"{track}\" has no slots; create one with create_pattern: {{\"track\":\"{track}\"}}"
+        )
+    } else {
+        let ids = slots
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Slots on track \"{track}\": {ids}")
+    }
+}
+
+/// `invalid_args` when `add_pattern_clip`'s slot does not belong to the
+/// given track (unknown slots land here too — the fix is the same: pick
+/// one of this track's slots).
+fn wrong_track_slot_err(project: &Project, track: &str, slot: &str) -> CoreError {
+    invalid_args(format!(
+        "slot \"{slot}\" does not belong to track \"{track}\". {}",
+        track_slot_list(project, track)
+    ))
+}
+
+/// The default clip length for `add_pattern_clip`: the pattern's
+/// `length_ticks` — the resolved pattern when `pattern` was passed, else
+/// the slot's active variant.
+fn default_clip_len(project: &Project, slot_id: &str, pattern_id: Option<&str>) -> u64 {
+    if let Some(pid) = pattern_id {
+        if let Some(p) = project.patterns.get(pid) {
+            return p.length_ticks;
+        }
+    }
+    project
+        .slots
+        .get(slot_id)
+        .and_then(|s| s.variants.get(s.active))
+        .and_then(|pid| project.patterns.get(pid))
+        .map_or(1, |p| p.length_ticks)
+}
+
+/// Up to 10 valid note ids for error messages, plus a `"(+N more)"` tail.
+fn valid_note_ids(pat: &Pattern) -> String {
+    if pat.notes.is_empty() {
+        return format!("(pattern \"{}\" has no notes)", pat.id);
+    }
+    let mut s = pat
+        .notes
+        .iter()
+        .take(10)
+        .map(|n| n.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if pat.notes.len() > 10 {
+        s.push_str(&format!(" (+{} more)", pat.notes.len() - 10));
+    }
+    s
 }
 
 /// `base`, then `"base 2"`, `"base 3"`, … — the first name not in `existing`.
