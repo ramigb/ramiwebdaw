@@ -22,10 +22,12 @@ import {
 } from "solid-js";
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
+import { SAMPLE_DRAG_MIME } from "./Browser";
 
 const STEP_TICKS = 240;
 
 interface PadView {
+  id: string;
   key: number;
   label: string;
 }
@@ -62,8 +64,11 @@ function parsePads(reply: unknown): PadView[] {
   )?.kind?.instrument?.mode?.pads;
   if (!Array.isArray(pads)) return [];
   return pads.flatMap((p) => {
+    const id = (p as { id?: unknown })?.id;
     const key = (p as { key?: unknown })?.key;
     if (
+      typeof id !== "string" ||
+      id === "" ||
       typeof key !== "number" ||
       !Number.isInteger(key) ||
       key < 0 ||
@@ -71,7 +76,7 @@ function parsePads(reply: unknown): PadView[] {
     ) {
       return [];
     }
-    return [{ key, label: padLabel((p as { sample?: unknown }).sample) }];
+    return [{ id, key, label: padLabel((p as { sample?: unknown }).sample) }];
   });
 }
 
@@ -276,6 +281,30 @@ export default function StepSequencer(props: {
     setSelected(notesAt(key, step).length > 0 ? { key, step } : null);
   };
 
+  // Rows are drop targets for browser samples: dropping a `kit:<name>`
+  // ref on a row commits one `update_pad` for that row's pad.
+  const [dropRow, setDropRow] = createSignal<number | null>(null);
+
+  const onRowDragOver = (e: DragEvent, key: number) => {
+    if (!e.dataTransfer?.types?.includes(SAMPLE_DRAG_MIME)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setDropRow(key);
+  };
+
+  const onRowDrop = (e: DragEvent, pad: PadView) => {
+    setDropRow(null);
+    const sample = e.dataTransfer?.getData(SAMPLE_DRAG_MIME);
+    if (typeof sample !== "string" || sample === "") return;
+    e.preventDefault();
+    const tid = trackId();
+    if (tid === undefined) return;
+    run({
+      cmd: "update_pad",
+      args: { track: tid, pad: pad.id, sample },
+    });
+  };
+
   const updateSelected = (fields: { vel?: number; detune?: number }) => {
     const pid = patternId();
     const ids = selNotes().map((n) => n.id);
@@ -425,10 +454,17 @@ export default function StepSequencer(props: {
         >
           <For each={pads()}>
             {(pad) => (
-              <div class="step-row">
+              <div
+                class="step-row"
+                classList={{ "drop-hover": dropRow() === pad.key }}
+                data-testid={`step-row-${pad.key}`}
+                onDragOver={(e) => onRowDragOver(e, pad.key)}
+                onDragLeave={() => setDropRow(null)}
+                onDrop={(e) => onRowDrop(e, pad)}
+              >
                 <span
                   class="step-row-label"
-                  title={`Pad ${pad.label}, MIDI note ${pad.key}.`}
+                  title={`Pad ${pad.label}, MIDI note ${pad.key}. Drop a kit sample here to change what it plays.`}
                 >
                   {pad.label}
                 </span>

@@ -5,6 +5,7 @@ import type { Command, Transport } from "./transport";
 import { formatPosition, TICKS_PER_BAR } from "./position";
 import SettingsPanel from "./SettingsPanel";
 import StepSequencer from "./StepSequencer";
+import Browser from "./Browser";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
@@ -289,7 +290,7 @@ export default function App(props: { transport?: Transport }) {
         data-testid="browser-panel"
         aria-label="Browser"
       >
-        <p class="region-label">Browser</p>
+        <Browser transport={transport} />
       </aside>
 
       <main

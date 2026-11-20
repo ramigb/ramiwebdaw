@@ -1,0 +1,358 @@
+/**
+ * The docked left Browser panel (never a floating window): Instruments,
+ * Starter kit, Your folders, and a name search over `search_samples`
+ * (mode `"name"` — the vibe modes need the local CLAP model and error
+ * until it ships).
+ *
+ * The panel only reads through `query` and writes through `dispatch`:
+ * `list_library_folders`/`add_library_folder` for the folder list,
+ * `search_samples` for both the kit listing and live search. Replies
+ * are untrusted and parsed defensively, like the step sequencer.
+ *
+ * There is no list-kit query, so the Starter kit section is filled by a
+ * broad name search (one query per vowel covers every bundled sample);
+ * the hard-coded name list is deliberately not used. Kit hits are
+ * draggable onto a step-sequencer row (`application/x-rdaw-sample`,
+ * value `kit:<name>`); folder hits are listed "preview only" — they
+ * reach pads through `import_audio` in a later milestone and local
+ * paths are never stored in the doc.
+ */
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import type { Transport } from "./transport";
+
+/** dataTransfer type a step-sequencer row accepts on drop. */
+export const SAMPLE_DRAG_MIME = "application/x-rdaw-sample";
+
+const SEARCH_DEBOUNCE_MS = 150;
+
+/** One parsed `search_samples` result. */
+interface SampleHit {
+  name: string;
+  source: "kit" | "folder";
+  kind: string | null;
+  sample: string | null;
+  path: string | null;
+}
+
+/** `search_samples` reply → hits. The reply is untrusted: keep only
+ * well-formed entries. */
+function parseHits(reply: unknown): SampleHit[] {
+  const results = (reply as { results?: unknown })?.results;
+  if (!Array.isArray(results)) return [];
+  return results.flatMap((r) => {
+    const v = r as Record<string, unknown> | null;
+    if (
+      v === null ||
+      typeof v.name !== "string" ||
+      (v.source !== "kit" && v.source !== "folder")
+    ) {
+      return [];
+    }
+    return [
+      {
+        name: v.name,
+        source: v.source,
+        kind: typeof v.kind === "string" ? v.kind : null,
+        sample: typeof v.sample === "string" ? v.sample : null,
+        path: typeof v.path === "string" ? v.path : null,
+      },
+    ];
+  });
+}
+
+/** `list_library_folders` reply → folder paths (untrusted). */
+function parseFolders(reply: unknown): string[] {
+  const folders = (reply as { folders?: unknown })?.folders;
+  if (!Array.isArray(folders)) return [];
+  return folders.filter((f): f is string => typeof f === "string");
+}
+
+/** A draggable kit hit carries `kit:<name>`; a folder hit never does. */
+function kitRef(hit: SampleHit): string | null {
+  return hit.source === "kit" &&
+    typeof hit.sample === "string" &&
+    hit.sample.startsWith("kit:")
+    ? hit.sample
+    : null;
+}
+
+export default function Browser(props: { transport: Transport }) {
+  const [kit, setKit] = createSignal<SampleHit[]>([]);
+  const [kitLoaded, setKitLoaded] = createSignal(false);
+  const [folders, setFolders] = createSignal<string[]>([]);
+  const [folderPath, setFolderPath] = createSignal("");
+  const [folderError, setFolderError] = createSignal<string | null>(null);
+  const [hits, setHits] = createSignal<SampleHit[] | null>(null);
+  const [searchError, setSearchError] = createSignal<string | null>(null);
+
+  // A broad name search stands in for a list-kit query: one query per
+  // vowel reaches every bundled sample name. Results are deduplicated
+  // by sample ref; a failed probe contributes nothing.
+  const loadKit = () => {
+    const probes = ["a", "e", "i", "o", "u"];
+    Promise.all(
+      probes.map((q) =>
+        props.transport
+          .query({
+            query: "search_samples",
+            args: { query: q, mode: "name", limit: 200 },
+          })
+          .then(parseHits, () => [] as SampleHit[]),
+      ),
+    ).then((lists) => {
+      const seen = new Set<string>();
+      const found: SampleHit[] = [];
+      for (const list of lists) {
+        for (const hit of list) {
+          const ref = kitRef(hit);
+          if (ref === null || seen.has(ref)) continue;
+          seen.add(ref);
+          found.push(hit);
+        }
+      }
+      found.sort((a, b) => a.name.localeCompare(b.name));
+      setKit(found);
+      setKitLoaded(true);
+    });
+  };
+
+  const refreshFolders = () => {
+    props.transport.query({ query: "list_library_folders", args: {} }).then(
+      (v) => setFolders(parseFolders(v)),
+      () => {
+        // Keep the last good list on transport failure.
+      },
+    );
+  };
+
+  onMount(() => {
+    loadKit();
+    refreshFolders();
+  });
+
+  // Name search, debounced ~150 ms; an empty box ends the search and
+  // the Starter kit section comes back.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let searchSeq = 0;
+  const onSearchInput = (value: string) => {
+    if (timer !== undefined) clearTimeout(timer);
+    const q = value.trim();
+    if (q === "") {
+      searchSeq++;
+      setHits(null);
+      setSearchError(null);
+      return;
+    }
+    const mine = ++searchSeq;
+    timer = setTimeout(() => {
+      props.transport
+        .query({
+          query: "search_samples",
+          args: { query: q, mode: "name", limit: 50 },
+        })
+        .then(
+          (v) => {
+            if (mine !== searchSeq) return;
+            setHits(parseHits(v));
+            setSearchError(null);
+          },
+          (e) => {
+            if (mine !== searchSeq) return;
+            setSearchError(e instanceof Error ? e.message : String(e));
+          },
+        );
+    }, SEARCH_DEBOUNCE_MS);
+  };
+  onCleanup(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+
+  const addFolder = () => {
+    const path = folderPath().trim();
+    if (path === "") return;
+    props.transport
+      .dispatch({ cmd: "add_library_folder", args: { path } })
+      .then((r) => {
+        if (r.ok) {
+          setFolderError(null);
+          setFolderPath("");
+          refreshFolders();
+        } else {
+          setFolderError(r.error.message);
+        }
+      });
+  };
+
+  const onDragStart = (e: DragEvent, sample: string) => {
+    e.dataTransfer?.setData(SAMPLE_DRAG_MIME, sample);
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
+  };
+
+  const kitItem = (hit: SampleHit) => {
+    const ref = kitRef(hit);
+    if (ref === null) return null;
+    return (
+      <li
+        class="browser-item browser-sample"
+        data-testid={`kit-sample-${hit.name}`}
+        data-source="kit"
+        draggable="true"
+        title={`${hit.name}: drag onto a step-sequencer row to use this sample on that pad.`}
+        onDragStart={(e) => onDragStart(e, ref)}
+      >
+        {hit.name}
+      </li>
+    );
+  };
+
+  const resultItem = (hit: SampleHit) => {
+    const ref = kitRef(hit);
+    if (ref !== null) {
+      return (
+        <li
+          class="browser-item browser-sample"
+          data-testid={`result-kit-${hit.name}`}
+          data-source="kit"
+          draggable="true"
+          title={`${hit.name}: drag onto a step-sequencer row to use this sample on that pad.`}
+          onDragStart={(e) => onDragStart(e, ref)}
+        >
+          {hit.name}
+        </li>
+      );
+    }
+    return (
+      <li
+        class="browser-item browser-sample browser-folder-hit"
+        data-testid={`result-folder-${hit.name}`}
+        data-source="folder"
+        title={
+          hit.path !== null
+            ? `${hit.path} — folder samples can be played but not dropped on a pad yet.`
+            : "Folder samples can be played but not dropped on a pad yet."
+        }
+      >
+        <span class="browser-item-name">{hit.name}</span>
+        <span class="browser-tag">preview only</span>
+      </li>
+    );
+  };
+
+  return (
+    <div class="browser" data-testid="browser">
+      <input
+        class="browser-search"
+        data-testid="browser-search"
+        type="text"
+        placeholder="Search samples…"
+        title="Search the starter kit and your folders by sample name."
+        onInput={(e) => onSearchInput(e.currentTarget.value)}
+      />
+      <Show when={searchError() !== null}>
+        <p class="field-error" data-testid="browser-search-error" role="alert">
+          {searchError()}
+        </p>
+      </Show>
+
+      <section class="browser-section" aria-label="Instruments">
+        <h2 class="browser-heading">Instruments</h2>
+        <ul class="browser-list">
+          <li
+            class="browser-item browser-instrument"
+            title="Kit sampler instrument: pads each play one sample."
+          >
+            Sampler · starter kit
+          </li>
+        </ul>
+      </section>
+
+      <Show
+        when={hits() === null}
+        fallback={
+          <section
+            class="browser-section"
+            data-testid="browser-results"
+            aria-label="Search results"
+          >
+            <h2 class="browser-heading">Search results</h2>
+            <ul class="browser-list">
+              <For each={hits() ?? []}>{resultItem}</For>
+            </ul>
+            <Show when={(hits() ?? []).length === 0}>
+              <p class="browser-note">No samples match.</p>
+            </Show>
+          </section>
+        }
+      >
+        <section
+          class="browser-section"
+          data-testid="browser-kit"
+          aria-label="Starter kit"
+        >
+          <h2 class="browser-heading">Starter kit</h2>
+          <ul class="browser-list">
+            <For each={kit()}>{kitItem}</For>
+          </ul>
+          <Show when={kitLoaded() && kit().length === 0}>
+            <p class="browser-note">No kit samples found.</p>
+          </Show>
+        </section>
+      </Show>
+
+      <section
+        class="browser-section"
+        data-testid="browser-folders"
+        aria-label="Your folders"
+      >
+        <h2 class="browser-heading">Your folders</h2>
+        <ul class="browser-list" data-testid="browser-folder-list">
+          <For each={folders()}>
+            {(folder) => (
+              <li class="browser-item browser-folder" title={folder}>
+                {folder}
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={folders().length === 0}>
+          <p class="browser-note">
+            No folders yet — add one to index its audio files.
+          </p>
+        </Show>
+        <div class="browser-add">
+          <input
+            data-testid="browser-folder-input"
+            type="text"
+            placeholder="/path/to/samples"
+            title="Absolute path of a folder of audio files to index."
+            value={folderPath()}
+            onInput={(e) => {
+              setFolderPath(e.currentTarget.value);
+              setFolderError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") addFolder();
+            }}
+          />
+          <button
+            type="button"
+            data-testid="browser-add-folder"
+            title="Index this folder so its audio files show up in search."
+            onClick={addFolder}
+          >
+            Add
+          </button>
+        </div>
+        <Show when={folderError() !== null}>
+          <p
+            class="field-error"
+            data-testid="browser-folder-error"
+            role="alert"
+          >
+            {folderError()}
+          </p>
+        </Show>
+      </section>
+    </div>
+  );
+}

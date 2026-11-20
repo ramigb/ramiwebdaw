@@ -230,6 +230,50 @@ describe("step sequencer", () => {
     ).toBeTruthy();
   });
 
+  it("dropping a kit sample on a row dispatches update_pad with that row's pad id", async () => {
+    const { transport, getByTestId } = await renderWithKit();
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const ctx = (await transport.query({
+      query: "get_context",
+      args: {},
+    })) as { project: { tracks: { id: string }[] } };
+    const track = ctx.project.tracks[0].id;
+    const reply = (await transport.query({
+      query: "get_track",
+      args: { track },
+    })) as {
+      track: {
+        kind: { instrument: { mode: { pads: { id: string; key: number }[] } } };
+      };
+    };
+    const pad = reply.track.kind.instrument.mode.pads.find(
+      (p) => p.key === SNARE,
+    );
+    expect(pad).toBeTruthy();
+
+    const row = getByTestId(`step-row-${SNARE}`);
+    expect(row.textContent).toContain("snare");
+    const event = new Event("drop", { bubbles: true });
+    Object.defineProperty(event, "dataTransfer", {
+      value: {
+        types: ["application/x-rdaw-sample"],
+        getData: (t: string) =>
+          t === "application/x-rdaw-sample" ? "kit:crash" : "",
+      },
+    });
+    row.dispatchEvent(event);
+
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "update_pad",
+      args: { track, pad: pad!.id, sample: "kit:crash" },
+    });
+    // The row label re-renders from the re-queried track, not local state.
+    await waitFor(() =>
+      expect(getByTestId(`step-row-${SNARE}`).textContent).toContain("crash"),
+    );
+  });
+
   it("with a track but no pattern the button dispatches only create_pattern", async () => {
     const transport = new FakeTransport();
     const { track_id } = await dispatch(transport, {

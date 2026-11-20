@@ -19,9 +19,9 @@ const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 
 const COMMANDS =
-  "set_tempo, rename_project, undo, redo, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, play, stop, set_playhead, set_loop, set_metronome, set_audio_device";
+  "set_tempo, rename_project, undo, redo, add_track, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, update_pad, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_transport, list_audio_devices";
+  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples";
 
 /** The bundled starter kit: (GM key, kit sample name, choke group) in pad
  * order. The closed and open hat share group 1; 0 = no choke group. */
@@ -39,6 +39,54 @@ const STARTER_KIT: ReadonlyArray<readonly [number, string, number]> = [
   [61, "perc_2", 0],
   [49, "crash", 0],
 ];
+
+const SAMPLE_KINDS = [
+  "kick",
+  "snare",
+  "clap",
+  "hat",
+  "cymbal",
+  "tom",
+  "perc",
+  "other",
+];
+const SEARCH_DEFAULT_LIMIT = 50;
+const SEARCH_MAX_LIMIT = 200;
+const AUDIO_EXTS = new Set(["wav", "aif", "aiff", "flac", "mp3", "ogg"]);
+const PAD_FIELDS = [
+  "key",
+  "sample",
+  "gain_db",
+  "pan",
+  "pitch",
+  "start",
+  "end",
+  "attack_ms",
+  "decay_ms",
+  "sustain",
+  "release_ms",
+  "choke",
+  "mode",
+];
+
+/** The fake's view of the local sample library (runtime-only in core). */
+export interface FakeLibrary {
+  /** Folders `list_library_folders` reports before any add. */
+  folders?: string[];
+  /**
+   * Absolute file paths reachable under the library folders — the
+   * fake's filesystem. Only audio extensions are indexed by
+   * `search_samples`.
+   */
+  files?: string[];
+  /**
+   * Directories that "exist": when this array is given,
+   * `add_library_folder` rejects paths not in it with the same error
+   * the core gives for a missing directory. Omit it to accept any
+   * non-empty path.
+   */
+  dirs?: string[];
+}
 
 /** One entry of `list_audio_devices`, like the host-injected list in core. */
 export interface FakeAudioDevice {
@@ -146,6 +194,76 @@ const numberedName = (existing: Set<string>, base: string): string => {
   }
 };
 
+/** Splits a name into lowercase alphanumeric runs, like core's `name_tokens`. */
+const nameTokens = (s: string): string[] =>
+  s
+    .split(/[^a-zA-Z0-9]+/)
+    .filter((t) => t.length > 0)
+    .map((t) => t.toLowerCase());
+
+/**
+ * Total name-match score of a stem against the query tokens, like core's
+ * `name_score`: every query token must hit (exact stem token 3,
+ * either-is-a-prefix-of-the-other 2, substring of the stem 1). `null`
+ * when any token misses — the item is then excluded from results.
+ */
+const nameScore = (queryTokens: string[], stem: string): number | null => {
+  const stemTokens = nameTokens(stem);
+  const stemLower = stem.toLowerCase();
+  let total = 0;
+  for (const qt of queryTokens) {
+    if (stemTokens.some((t) => t === qt)) {
+      total += 3;
+    } else if (stemTokens.some((t) => t.startsWith(qt) || qt.startsWith(t))) {
+      total += 2;
+    } else if (stemLower.includes(qt)) {
+      total += 1;
+    } else {
+      return null;
+    }
+  }
+  return total;
+};
+
+/** Drum kind guessed from the name, like core's `sample_kind`. */
+const sampleKind = (stem: string): string => {
+  const tokens = nameTokens(stem);
+  const any = (pred: (t: string) => boolean) => tokens.some(pred);
+  if (any((t) => t.includes("kick"))) return "kick";
+  if (any((t) => t.includes("snare"))) return "snare";
+  if (any((t) => t.includes("clap"))) return "clap";
+  if (any((t) => t.includes("hat"))) return "hat";
+  if (
+    any(
+      (t) =>
+        t.includes("cymbal") ||
+        t.includes("crash") ||
+        t.includes("ride") ||
+        t.includes("splash") ||
+        t.includes("china"),
+    )
+  ) {
+    return "cymbal";
+  }
+  if (any((t) => t.startsWith("tom"))) return "tom";
+  if (
+    any(
+      (t) =>
+        t.startsWith("perc") ||
+        t.startsWith("rim") ||
+        t.startsWith("shaker") ||
+        t.includes("conga") ||
+        t.includes("bongo") ||
+        t.includes("tamb") ||
+        t.includes("cowbell") ||
+        t.includes("clave"),
+    )
+  ) {
+    return "perc";
+  }
+  return "other";
+};
+
 /**
  * `add_notes`/`update_notes`/`toggle_step` field ranges, matching
  * `check_note_fields` in crates/core/src/core.rs. Returns the error message
@@ -244,13 +362,22 @@ export class FakeTransport implements Transport {
   private metronome = { enabled: false };
   private audioDevice: string | null = null;
   private devices: FakeAudioDevice[];
+  private libraryFolders: string[];
+  private libraryFiles: string[];
+  private libraryDirs: Set<string> | null;
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
   private listeners = new Set<() => void>();
   private idCounter = 0;
 
-  constructor(opts: { devices?: FakeAudioDevice[] } = {}) {
+  constructor(
+    opts: { devices?: FakeAudioDevice[]; library?: FakeLibrary } = {},
+  ) {
     this.devices = opts.devices ?? DEFAULT_DEVICES.map((d) => ({ ...d }));
+    this.libraryFolders = [...(opts.library?.folders ?? [])];
+    this.libraryFiles = [...(opts.library?.files ?? [])];
+    this.libraryDirs =
+      opts.library?.dirs === undefined ? null : new Set(opts.library.dirs);
   }
 
   dispatch(cmd: unknown): Promise<DispatchResult> {
@@ -315,6 +442,12 @@ export class FakeTransport implements Transport {
         devices: this.devices.map((d) => ({ ...d })),
         current: this.audioDevice,
       });
+    }
+    if (name === "list_library_folders") {
+      return Promise.resolve({ folders: [...this.libraryFolders] });
+    }
+    if (name === "search_samples") {
+      return Promise.resolve().then(() => this.searchSamples(args));
     }
     return Promise.reject(
       new Error(
@@ -758,6 +891,57 @@ export class FakeTransport implements Transport {
         }
         return ok({ on: true, note_ids }, true);
       }
+      case "update_pad": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const pads = track.kind.instrument.mode.pads;
+        const pad = pads.find((p) => p.id === args.pad);
+        if (!pad) {
+          const known = pads
+            .map((p) => `${p.id} (key ${p.key}, ${JSON.stringify(p.sample)})`)
+            .join(", ");
+          return err(
+            "invalid_args",
+            `unknown pad ${JSON.stringify(args.pad)} on track ${JSON.stringify(track.id)}. Pads: ${known || "(none)"}`,
+          );
+        }
+        const provided = PAD_FIELDS.filter(
+          (f) => args[f] !== undefined && args[f] !== null,
+        );
+        if (provided.length === 0) {
+          return err(
+            "invalid_args",
+            `update_pad needs at least one field to change: ${PAD_FIELDS.join(", ")}. Example: {"track":"<track_id>","pad":"<pad_id>","pitch":-2}`,
+          );
+        }
+        const bad = this.checkPadArgs(args, track, pad);
+        if (bad !== null) return err("invalid_args", bad);
+        this.commit();
+        const mutable = pad as unknown as Record<string, unknown>;
+        for (const f of provided) mutable[f] = args[f];
+        return ok({ pad_id: pad.id }, true);
+      }
+      case "add_library_folder": {
+        const path = args.path;
+        if (typeof path !== "string" || path.trim() === "") {
+          return err(
+            "invalid_args",
+            'path must be an existing directory, e.g. {"path":"/home/ada/samples"}',
+          );
+        }
+        if (this.libraryDirs !== null && !this.libraryDirs.has(path)) {
+          return err(
+            "invalid_args",
+            `library folder ${JSON.stringify(path)} does not exist or is not readable. Pass an existing directory.`,
+          );
+        }
+        if (!this.libraryFolders.includes(path)) {
+          this.libraryFolders.push(path);
+        }
+        return ok({ folders: [...this.libraryFolders] }, false);
+      }
       case "play": {
         this.playing = true;
         return ok({ playing: true }, false);
@@ -862,6 +1046,208 @@ export class FakeTransport implements Transport {
           `unknown command ${JSON.stringify(cmd.cmd)}. Valid commands: ${COMMANDS}`,
         );
     }
+  }
+
+  /**
+   * `search_samples` in `"name"` mode, mirroring core: every query
+   * token must hit a name (exact token, prefix either way, or
+   * substring); ties go kit before folder, then shorter name, then
+   * alphabetical. Throws on invalid args (queries reject the promise).
+   */
+  private searchSamples(args: Record<string, unknown>): unknown {
+    const queryTokens = nameTokens(
+      typeof args.query === "string" ? args.query : "",
+    );
+    if (queryTokens.length === 0) {
+      throw new Error(
+        'query is empty: pass a word to match against sample names, e.g. {"query":"kick"}',
+      );
+    }
+    const mode = args.mode ?? "name";
+    if (mode === "vibe" || mode === "both") {
+      throw new Error(
+        'vibe search needs the local CLAP model, not available yet; use mode "name"',
+      );
+    }
+    if (mode !== "name") {
+      throw new Error(
+        `unknown mode ${JSON.stringify(mode)}. Valid modes: "name" (default), "vibe", "both" — vibe/both need the local CLAP model, not available yet; use mode "name"`,
+      );
+    }
+    const kind = args.kind;
+    if (
+      kind !== undefined &&
+      kind !== null &&
+      (typeof kind !== "string" || !SAMPLE_KINDS.includes(kind))
+    ) {
+      throw new Error(
+        `unknown kind ${JSON.stringify(kind)}. Valid kinds: ${SAMPLE_KINDS.join(", ")} — omit kind to search all`,
+      );
+    }
+    const limit = args.limit ?? SEARCH_DEFAULT_LIMIT;
+    if (
+      typeof limit !== "number" ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > SEARCH_MAX_LIMIT
+    ) {
+      throw new Error(
+        `limit must be 1–${SEARCH_MAX_LIMIT} (got ${JSON.stringify(args.limit)}); omit it for the default ${SEARCH_DEFAULT_LIMIT}`,
+      );
+    }
+    interface Hit {
+      value: Record<string, unknown>;
+      score: number;
+      source: number;
+      name: string;
+    }
+    const hits: Hit[] = [];
+    for (const [, kitName] of STARTER_KIT) {
+      const score = nameScore(queryTokens, kitName);
+      if (score === null) continue;
+      const k = sampleKind(kitName);
+      if (typeof kind === "string" && kind !== k) continue;
+      hits.push({
+        value: {
+          name: kitName,
+          source: "kit",
+          kind: k,
+          sample: `kit:${kitName}`,
+        },
+        score,
+        source: 0,
+        name: kitName,
+      });
+    }
+    for (const { stem, path } of this.folderAudioFiles()) {
+      const score = nameScore(queryTokens, stem);
+      if (score === null) continue;
+      const k = sampleKind(stem);
+      if (typeof kind === "string" && kind !== k) continue;
+      hits.push({
+        value: { name: stem, source: "folder", kind: k, path },
+        score,
+        source: 1,
+        name: stem,
+      });
+    }
+    hits.sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.source - b.source ||
+        a.name.length - b.name.length ||
+        a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
+    );
+    const total = hits.length;
+    return { results: hits.slice(0, limit).map((h) => h.value), total };
+  }
+
+  /**
+   * Audio files (stem, absolute path) under the library folders — the
+   * fake's flat stand-in for the core's recursive walk. Only files
+   * inside a current library folder with an audio extension count.
+   */
+  private folderAudioFiles(): { stem: string; path: string }[] {
+    const out: { stem: string; path: string }[] = [];
+    const seen = new Set<string>();
+    for (const path of this.libraryFiles) {
+      if (seen.has(path)) continue;
+      const under = this.libraryFolders.some(
+        (f) => path === f || path.startsWith(f.endsWith("/") ? f : `${f}/`),
+      );
+      if (!under) continue;
+      const base = path.slice(path.lastIndexOf("/") + 1);
+      const dot = base.lastIndexOf(".");
+      const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+      if (!AUDIO_EXTS.has(ext)) continue;
+      seen.add(path);
+      out.push({ stem: dot > 0 ? base.slice(0, dot) : base, path });
+    }
+    return out;
+  }
+
+  /**
+   * `update_pad` field validation, mirroring `check_pad_args` plus the
+   * free-key and effective start/end pair checks. Returns the error
+   * message or null when every provided field is valid.
+   */
+  private checkPadArgs(
+    args: Record<string, unknown>,
+    track: FakeTrack,
+    pad: FakePad,
+  ): string | null {
+    const key = args.key;
+    if (key !== undefined && key !== null) {
+      if (
+        typeof key !== "number" ||
+        !Number.isInteger(key) ||
+        key < 0 ||
+        key > 127
+      ) {
+        return `key must be a MIDI note 0–127 (got ${JSON.stringify(key)}). Example: {"key":36}`;
+      }
+      const pads = track.kind.instrument.mode.pads;
+      const owner = pads.find((p) => p.key === key && p.id !== pad.id);
+      if (owner) {
+        const used = pads.map((p) => p.key).join(", ");
+        return `key ${key} is already used by pad ${owner.id} on this kit. Used keys: ${used}. To change that pad's fields instead, call update_pad with "pad":"${owner.id}"`;
+      }
+    }
+    const sample = args.sample;
+    if (sample !== undefined && sample !== null) {
+      const name =
+        typeof sample === "string" && sample.startsWith("kit:")
+          ? sample.slice(4)
+          : null;
+      if (name === null || !STARTER_KIT.some(([, n]) => n === name)) {
+        const valid = STARTER_KIT.map(([, n]) => `kit:${n}`).join(", ");
+        return `unknown sample ${JSON.stringify(sample)}. Valid sample refs: ${valid}. Imported audio refs arrive with import_audio; file paths are never stored`;
+      }
+    }
+    const ranges: [string, number, number][] = [
+      ["gain_db", -60, 12],
+      ["pan", -1, 1],
+      ["pitch", -24, 24],
+      ["start", 0, 1],
+      ["end", 0, 1],
+      ["attack_ms", 0, 5000],
+      ["decay_ms", 0, 5000],
+      ["sustain", 0, 1],
+      ["release_ms", 0, 10000],
+    ];
+    for (const [f, min, max] of ranges) {
+      const v = args[f];
+      if (v === undefined || v === null) continue;
+      if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) {
+        return `${f} must be between ${min} and ${max} (got ${JSON.stringify(v)})`;
+      }
+    }
+    const choke = args.choke;
+    if (
+      choke !== undefined &&
+      choke !== null &&
+      (typeof choke !== "number" ||
+        !Number.isInteger(choke) ||
+        choke < 0 ||
+        choke > 16)
+    ) {
+      return `choke must be a choke group 0–16, where 0 means none (got ${JSON.stringify(choke)}). Example: {"choke":1}`;
+    }
+    const mode = args.mode;
+    if (
+      mode !== undefined &&
+      mode !== null &&
+      mode !== "one_shot" &&
+      mode !== "gated"
+    ) {
+      return `mode must be "one_shot" or "gated" (got ${JSON.stringify(mode)})`;
+    }
+    const effStart = typeof args.start === "number" ? args.start : pad.start;
+    const effEnd = typeof args.end === "number" ? args.end : pad.end;
+    if (effStart >= effEnd) {
+      return `start must be < end (effective start ${effStart}, end ${effEnd}); the pad's current values are start ${pad.start}, end ${pad.end} — pass both when shrinking the window`;
+    }
+    return null;
   }
 
   private checkPatternLength(length: unknown): string | null {
