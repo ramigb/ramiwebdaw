@@ -152,3 +152,12 @@
 {"ts":"2026-11-20T01:46:01.957Z","op":"set","id":"C-42","by":"orchestrator","cycle":6,"column":"review"}
 {"ts":"2026-11-20T01:48:47.133Z","op":"set","id":"C-42","by":"orchestrator","cycle":6,"column":"done"}
 {"ts":"2026-11-20T01:48:47.134Z","op":"comment","id":"C-42","text":"cpal output behind headless audio-out; start_audio shared by headless + src-tauri; live device switch on fresh channel, fallback default→Null with audio_device_unavailable; 2 tests","by":"orchestrator","cycle":6}
+{"ts":"2026-11-20T01:49:21.484Z","op":"set","id":"C-39","by":"orchestrator","cycle":6,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T01:49:31.411Z","op":"set","id":"C-30","by":"orchestrator","cycle":6,"column":"done"}
+{"ts":"2026-11-20T01:49:31.412Z","op":"comment","id":"C-30","text":"src-tauri/Cargo.lock seeded from the root lock (shared deps pinned; cargo adds tauri deps + prunes on first Windows build)","by":"orchestrator","cycle":6}
+{"ts":"2026-11-20T01:49:31.715Z","op":"add","id":"C-43","title":"M1-9 Windows-check aid: scripts/kick-loop.mjs drives rdaw-headless --ws with real Commands (add_track, create_pattern, add_notes 4 kicks, add_pattern_clip, set_loop 1 bar, play) + a test that runs it and asserts get_pattern has 4 notes and get_transport playing","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M1","assignee":"frontend","cycle":6}
+{"ts":"2026-11-20T01:54:14.546Z","op":"set","id":"C-39","by":"orchestrator","cycle":6,"column":"review"}
+{"ts":"2026-11-20T01:54:39.565Z","op":"set","id":"C-39","by":"orchestrator","cycle":6,"column":"done"}
+{"ts":"2026-11-20T01:54:39.566Z","op":"comment","id":"C-39","text":"ui/e2e/transport.spec.ts: play moves playhead, stop freezes, Space toggles, Settings empty-device state, against live headless engine","by":"orchestrator","cycle":6}
+{"ts":"2026-11-20T01:54:39.858Z","op":"set","id":"C-40","by":"orchestrator","cycle":6,"column":"done"}
+{"ts":"2026-11-20T01:54:39.859Z","op":"comment","id":"C-40","text":"check_M1 runs engine + headless + Playwright + Windows clippy with name guards; passes","by":"orchestrator","cycle":6}

@@ -49,3 +49,10 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · Verified C-35/36/37 by running full check.sh myself instead of a qa dispatch · check.sh covers each card's commands and only one cargo process may run at a time.
 2026-11-20 · Engine::set_project returns the retired Arc; CpalOutput::close waits ≤ 2 s, then returns a fresh (disconnected) renderer · keeps dealloc off the audio thread; a wedged device must not hang the host.
 2026-11-20 · #[allow(clippy::result_large_err)] on CpalOutput::open · Err carries the ~2 KB renderer back for fallback; called once per open.
+2026-11-20 · c6: C-41 split; cpal/devices/src-tauri became C-42 · >45 min as one card
+2026-11-20 · c6: Dispatcher takes `playing` from its last sent intent, not EngineHandle::is_playing · is_playing lags until the renderer drains; play→stop could lose the stop
+2026-11-20 · c6: device switch always builds a fresh engine channel; failed named device → system default → NullOutput, selection reset to null, error audio_device_unavailable · avoids the CpalOutput::close timeout/disconnected-renderer gotcha; a bad pick never silences Windows
+2026-11-20 · c6: without audio-out, set_audio_device with a named id now errors (audio_device_unavailable) · honest: that build has no devices
+2026-11-20 · c6: orchestrator ran check.sh itself instead of a qa worker for C-41/C-42 · check.sh is needed before every commit anyway; Devin can't run it
+2026-11-20 · c6: Windows M1 kick loop = scripts/kick-loop.mjs over ws using only real Commands (C-43) · M1 has no note UI; keeps parity (no UI-only or host-only demo path)
+2026-11-20 · c6: C-30 seeded src-tauri/Cargo.lock by copying the root lock · cargo keeps shared pins, adds tauri deps on Windows
