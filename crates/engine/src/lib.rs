@@ -1,7 +1,18 @@
 //! RamiWebDAW audio engine: DSP, instruments, effects, mixer, transport,
 //! scheduler, recorder, offline render.
 //!
-//! Stub crate — real implementation lands in later milestone cards.
+//! The core materializes a `Project`; [`compile`] freezes it into an
+//! [`EngineProject`] (sorted sample-accurate events + decoded buffers);
+//! [`Engine::process`] plays it block by block with no allocation on the
+//! audio path; [`render_offline`] drives the same `process` for tests,
+//! export and `render_and_analyze`.
+
+mod compile;
+mod engine;
+mod kit;
+
+pub use compile::{compile, EngineProject, Event};
+pub use engine::{render_offline, Engine};
 
 /// Returns this crate's package name.
 pub fn crate_name() -> &'static str {

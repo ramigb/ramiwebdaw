@@ -1353,6 +1353,10 @@ dependencies = [
 [[package]]
 name = "rdaw-engine"
 version = "0.1.0"
+dependencies = [
+ "hound",
+ "rdaw-core",
+]
 
 [[package]]
 name = "rdaw-headless"

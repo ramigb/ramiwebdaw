@@ -4,3 +4,7 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 description = "Audio engine: DSP, instruments, effects, mixer, transport, offline render"
+
+[dependencies]
+rdaw-core = { version = "0.1.0", path = "../core" }
+hound = "3.5"

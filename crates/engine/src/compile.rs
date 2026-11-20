@@ -1,0 +1,179 @@
+//! Compile a materialized core `Project` into an `EngineProject`: a flat,
+//! sample-accurate event list plus decoded sample buffers. All decoding and
+//! allocation happens here — never inside `Engine::process`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rdaw_core::{Clip, Instrument, Project, SamplerMode, TrackKind, PPQ};
+
+use crate::kit;
+
+/// One scheduled note-on: start `samples[sample]` at absolute `frame`.
+#[derive(Debug, Clone)]
+pub struct Event {
+    /// Absolute position in ticks (PPQ 960), kept for debugging/tooling.
+    pub tick: u64,
+    /// Absolute output frame at which the voice starts, computed as
+    /// `round(tick * samples_per_tick)` from the absolute tick — never from
+    /// a running float sum, so block boundaries cannot drift.
+    pub frame: u64,
+    /// Index into [`EngineProject::samples`].
+    pub sample: u32,
+    /// Linear voice gain: pad `gain_db` (dB → lin) × note velocity.
+    pub gain: f32,
+}
+
+/// A project frozen for playback: sorted events + shared sample buffers.
+/// Cheap to `Clone` into an `Arc` (events copy, buffers refcount-bump).
+#[derive(Debug, Clone)]
+pub struct EngineProject {
+    /// Project tempo at compile time (BPM).
+    pub tempo_bpm: f64,
+    /// Output sample rate the event frames were computed for.
+    pub sample_rate: u32,
+    /// `sample_rate * 60 / (tempo_bpm * PPQ)` — 25.0 at 120 BPM / 48 kHz.
+    pub samples_per_tick: f64,
+    /// Note-on events sorted by `frame` (stable within equal frames).
+    pub events: Vec<Event>,
+    /// Mono sample buffers referenced by `Event::sample`. Kit buffers are
+    /// `Arc`s into a process-wide `OnceLock`, so cloning is a refcount bump.
+    pub samples: Vec<Arc<[f32]>>,
+}
+
+impl EngineProject {
+    /// Absolute tick → output frame, rounded. The basis of sample-accurate
+    /// scheduling: positions derive from absolute ticks, so the 960th tick
+    /// is always `round(960 * spt)` regardless of block boundaries.
+    pub fn tick_to_frame(&self, tick: u64) -> u64 {
+        (tick as f64 * self.samples_per_tick).round() as u64
+    }
+
+    /// Output frame → absolute tick, rounded (inverse of [`Self::tick_to_frame`]).
+    pub fn frame_to_tick(&self, frame: u64) -> u64 {
+        (frame as f64 / self.samples_per_tick).round() as u64
+    }
+}
+
+/// dB → linear amplitude.
+fn db_to_lin(db: f64) -> f32 {
+    10f64.powf(db / 20.0) as f32
+}
+
+/// Compile `project` into an `EngineProject` for `sample_rate`.
+///
+/// Never panics: anything unresolved is skipped rather than reported —
+/// unknown `kit:<name>` or non-`kit:` pad sample refs, notes whose key has
+/// no pad, `Slot::active` out of range, missing slot/pattern ids, a slot
+/// owned by another track, muted clips, muted tracks, and (when any track
+/// is solo) every non-solo track.
+///
+/// Pattern repeats are unrolled inside each clip: a clip `len` longer than
+/// its pattern's `length_ticks` loops the pattern; notes landing at or
+/// past the clip end are cut.
+pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
+    let samples_per_tick =
+        sample_rate as f64 * 60.0 / (project.tempo_bpm.max(1.0) * f64::from(PPQ));
+    let mut ep = EngineProject {
+        tempo_bpm: project.tempo_bpm,
+        sample_rate,
+        samples_per_tick,
+        events: Vec::new(),
+        samples: Vec::new(),
+    };
+    let any_solo = project.tracks.iter().any(|t| t.solo);
+    // kit sample name → index in ep.samples, so all pads share one buffer.
+    let mut kit_indices: HashMap<&str, u32> = HashMap::new();
+
+    for track in &project.tracks {
+        if track.mute || (any_solo && !track.solo) {
+            continue;
+        }
+        // Single-variant enums today; plain `let` keeps this refutable-free
+        // and extends to a `match` when more kinds arrive.
+        let TrackKind::Instrument { instrument } = &track.kind;
+        let Instrument::Sampler { mode } = instrument;
+        let SamplerMode::Kit { pads } = mode;
+
+        // MIDI key → (sample index, linear pad gain). Pads referencing
+        // unknown kit names or non-kit refs are skipped; first pad wins
+        // when two pads share a key.
+        let mut pads_by_key: HashMap<u8, (u32, f32)> = HashMap::new();
+        for pad in pads {
+            let Some(name) = pad.sample.strip_prefix("kit:") else {
+                continue;
+            };
+            let Some(buf) = kit::buffer(name) else {
+                continue;
+            };
+            let index = *kit_indices.entry(name).or_insert_with(|| {
+                ep.samples.push(buf);
+                (ep.samples.len() - 1) as u32
+            });
+            pads_by_key
+                .entry(pad.key)
+                .or_insert((index, db_to_lin(pad.gain_db)));
+        }
+        if pads_by_key.is_empty() {
+            continue;
+        }
+
+        for clip in &track.clips {
+            let Clip::PatternClip {
+                slot,
+                start,
+                len,
+                muted,
+                ..
+            } = clip;
+            if *muted || *len == 0 {
+                continue;
+            }
+            let Some(slot) = project.slots.get(slot) else {
+                continue;
+            };
+            if slot.track != track.id {
+                continue;
+            }
+            let Some(pattern_id) = slot.variants.get(slot.active) else {
+                continue;
+            };
+            let Some(pattern) = project.patterns.get(pattern_id) else {
+                continue;
+            };
+            if pattern.length_ticks == 0 {
+                continue;
+            }
+            let clip_end = start.saturating_add(*len);
+            // Saturating arithmetic: a hand-built Project may carry values
+            // materialize would never emit — skip rather than overflow.
+            for rep in 0..len.div_ceil(pattern.length_ticks) {
+                let base = start.saturating_add(rep.saturating_mul(pattern.length_ticks));
+                if base >= clip_end {
+                    break;
+                }
+                for note in &pattern.notes {
+                    if note.start >= pattern.length_ticks {
+                        continue;
+                    }
+                    let tick = base.saturating_add(note.start);
+                    if tick >= clip_end {
+                        continue;
+                    }
+                    let Some(&(sample, pad_gain)) = pads_by_key.get(&note.key) else {
+                        continue;
+                    };
+                    ep.events.push(Event {
+                        tick,
+                        frame: ep.tick_to_frame(tick),
+                        sample,
+                        gain: pad_gain * note.vel as f32,
+                    });
+                }
+            }
+        }
+    }
+
+    ep.events.sort_by_key(|e| e.frame);
+    ep
+}

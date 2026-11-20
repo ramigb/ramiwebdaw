@@ -121,3 +121,7 @@
 {"ts":"2026-11-20T00:48:10.537Z","op":"comment","id":"C-34","text":"rdaw-kit-gen + 12 kit WAVs (48k/24-bit), 4 tests incl. freshness","by":"orchestrator","cycle":4}
 {"ts":"2026-11-20T00:48:11.011Z","op":"set","id":"C-38","by":"orchestrator","cycle":4,"column":"done"}
 {"ts":"2026-11-20T00:48:11.012Z","op":"comment","id":"C-38","text":"transport bar, position/playhead, loop+metronome toggles, docked Settings audio device; 7 vitest","by":"orchestrator","cycle":4}
+{"ts":"2026-11-20T00:52:29.847Z","op":"set","id":"C-35","by":"orchestrator","cycle":5,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-20T00:58:56.785Z","op":"set","id":"C-35","by":"orchestrator","cycle":5,"column":"review"}
+{"ts":"2026-11-20T01:01:38.026Z","op":"set","id":"C-35","by":"orchestrator","cycle":5,"column":"done"}
+{"ts":"2026-11-20T01:01:38.026Z","op":"comment","id":"C-35","text":"rdaw-engine: compile Project→EngineProject, alloc-free block process() (stereo), 64-voice kit sampler (embedded WAVs via hound), render_offline; onset test from audio passes ±48 samples at block 333","by":"orchestrator","cycle":5}
