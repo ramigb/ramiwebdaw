@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 
 use crate::command::{Command, NewNote, NoteUpdate, Query};
 use crate::doc::{
-    insert_forcing_op, DocError, Materialized, Origin, ProjectDoc, K_LOOP_REGION, K_METRONOME,
-    K_PATTERNS, K_SLOTS, K_TRACKS, TRANSPORT_ORIGIN_PREFIX,
+    insert_forcing_op, key_value, DocError, Materialized, Origin, ProjectDoc, K_KEY, K_LOOP_REGION,
+    K_METRONOME, K_PATTERNS, K_SLOTS, K_TRACKS, TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::model::{
     Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, TrackKind, DEFAULT_PATTERN_LEN,
@@ -34,6 +34,7 @@ use crate::model::{
     PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
     STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
+use crate::theory;
 
 /// File name of the Loro snapshot inside a project directory.
 const PROJECT_FILE: &str = "project.loro";
@@ -42,6 +43,26 @@ const PROJECT_FILE: &str = "project.loro";
 const HISTORY_MAX_LIMIT: u32 = 1000;
 /// Default `list_history` limit.
 const HISTORY_DEFAULT_LIMIT: u32 = 50;
+
+/// Maximum labels `undo_history` returns per stack.
+const UNDO_HISTORY_MAX_LIMIT: u32 = 200;
+/// Default `undo_history` limit.
+const UNDO_HISTORY_DEFAULT_LIMIT: u32 = 20;
+
+/// Default `scale_notes` range lower bound (MIDI note).
+const SCALE_NOTES_DEFAULT_LOW: u64 = 36;
+/// Default `scale_notes` range upper bound (MIDI note).
+const SCALE_NOTES_DEFAULT_HIGH: u64 = 84;
+/// Maximum `scale_notes` range span in semitones.
+const SCALE_NOTES_MAX_SPAN: u64 = 48;
+
+/// Lowest `chord_notes` octave (places the chord root at
+/// `12*(octave+1)+pc`; −1 is the lowest MIDI octave).
+const CHORD_OCTAVE_MIN: i64 = -1;
+/// Highest `chord_notes` octave.
+const CHORD_OCTAVE_MAX: i64 = 9;
+/// Default `chord_notes` octave.
+const CHORD_OCTAVE_DEFAULT: i64 = 3;
 
 /// Successful result of [`Core::dispatch`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -90,6 +111,24 @@ impl From<DocError> for CoreError {
 
 fn invalid_args(message: impl Into<String>) -> CoreError {
     CoreError::new("invalid_args", message)
+}
+
+/// The `set_key`/`scale_notes` invalid-root error: lists every valid
+/// root and shows a correct call.
+fn unknown_root_err(got: &str) -> CoreError {
+    invalid_args(format!(
+        "unknown root \"{got}\". Valid roots: {} (flats like Db, Eb, Gb, Ab, Bb also accepted — stored as sharps). Example: {{\"root\":\"A\",\"scale\":\"minor\"}}",
+        theory::ROOT_NAMES.join(", ")
+    ))
+}
+
+/// The `set_key`/`scale_notes` invalid-scale error: lists every valid
+/// scale id and shows a correct call.
+fn unknown_scale_err(got: &str) -> CoreError {
+    invalid_args(format!(
+        "unknown scale \"{got}\". Valid scales: {}. Example: {{\"root\":\"A\",\"scale\":\"minor\"}}",
+        theory::scale_names()
+    ))
 }
 
 /// Runtime transport state: held in [`Core`] only — never written to the
@@ -153,6 +192,20 @@ pub struct Core {
     /// Local sample library folders (canonical paths); runtime only,
     /// never in the doc.
     library_folders: Vec<String>,
+    /// Labels mirroring the `UndoManager`'s undo stack, newest last —
+    /// what `undo_history` reports. Pushed by [`Core::commit`] (the
+    /// command's history message) or by `end_tx` (the `begin_tx` label),
+    /// moved to `redo_labels` by `undo` and back by `redo`.
+    undo_labels: Vec<String>,
+    /// Same for the redo stack: labels of steps `undo` consumed. Any
+    /// new recorded commit clears it, like the `UndoManager`'s redo
+    /// stack.
+    redo_labels: Vec<String>,
+    /// `UndoManager` undo-item count at `begin_tx`: `end_tx` pushes the
+    /// tx label once per item the tx actually recorded (0 for an
+    /// empty/failed tx, 1 normally — more only if a remote import split
+    /// the group).
+    tx_undo_start: usize,
 }
 
 impl Default for Core {
@@ -196,6 +249,9 @@ impl Core {
             audio_device: None,
             audio_devices: Vec::new(),
             library_folders: Vec::new(),
+            undo_labels: Vec::new(),
+            redo_labels: Vec::new(),
+            tx_undo_start: 0,
         }
     }
 
@@ -245,6 +301,10 @@ impl Core {
         self.add_pattern_clip(&track, Some(&slot), None, 0, None, &origin)
             .expect("seed add_pattern_clip");
         self.undo = Self::undo_manager(self.doc.raw_doc());
+        // The seeded commits pushed labels via Core::commit — drop them
+        // with the rebound, empty undo stack they mirrored.
+        self.undo_labels.clear();
+        self.redo_labels.clear();
     }
 
     /// A short unique entity id: base36(peer)-base36(counter). Unique
@@ -268,6 +328,12 @@ impl Core {
     /// This document's Loro peer ID (each fork/peer has its own).
     pub fn peer_id(&self) -> u64 {
         self.doc.peer_id()
+    }
+
+    /// The number of steps on this peer's undo stack — the exact depth
+    /// `undo` would consume and `undo_history` reports as labels.
+    pub fn undo_count(&self) -> usize {
+        self.undo.undo_count()
     }
 
     /// The runtime transport state (playing flag + playhead) — lives in
@@ -396,6 +462,19 @@ impl Core {
                 kind,
                 limit,
             } => self.search_samples(&query, mode.as_deref(), kind.as_deref(), limit),
+            Query::ScaleNotes {
+                root,
+                scale,
+                low,
+                high,
+            } => self.scale_notes(root.as_deref(), scale.as_deref(), low, high),
+            Query::ChordNotes {
+                chord,
+                degree,
+                seventh,
+                octave,
+            } => self.chord_notes(chord.as_deref(), degree, seventh, octave),
+            Query::UndoHistory { limit } => self.undo_history(limit),
         }
     }
 
@@ -405,6 +484,7 @@ impl Core {
     pub fn dispatch(&mut self, cmd: Command, origin: Origin) -> Result<DispatchOk, CoreError> {
         match cmd {
             Command::SetTempo { bpm } => self.set_tempo(bpm, &origin),
+            Command::SetKey { root, scale } => self.set_key(&root, &scale, &origin),
             Command::RenameProject { name } => self.rename_project(&name, &origin),
             Command::Undo {} => self.undo_step(&origin, UndoOrRedo::Undo),
             Command::Redo {} => self.undo_step(&origin, UndoOrRedo::Redo),
@@ -579,19 +659,81 @@ impl Core {
         }
     }
 
+    /// The one way command fns write undoable state: one
+    /// [`ProjectDoc::commit`] plus the `undo_history` label bookkeeping.
+    /// A commit that produces no ops records no undo item (Loro emits no
+    /// event for an empty change) and pushes no label — the version
+    /// check keeps the stacks in exact sync. Inside a `begin_tx` the
+    /// label is not pushed: `end_tx` pushes the tx label once per item
+    /// the group recorded.
+    fn commit<F>(&mut self, origin: Origin, message: &str, write: F) -> Result<(), DocError>
+    where
+        F: FnOnce(&LoroMap) -> LoroResult<()>,
+    {
+        let before = self.doc.version();
+        self.doc.commit(origin, message, write)?;
+        if self.doc.version() == before {
+            return Ok(());
+        }
+        // Any recorded local change clears the redo stack — the
+        // UndoManager's own bookkeeping does the same.
+        self.redo_labels.clear();
+        if self.open_tx.is_none() {
+            self.undo_labels.push(message.to_string());
+        }
+        Ok(())
+    }
+
     fn set_tempo(&mut self, bpm: f64, origin: &Origin) -> Result<DispatchOk, CoreError> {
         if !bpm.is_finite() || !(TEMPO_MIN..=TEMPO_MAX).contains(&bpm) {
             return Err(invalid_args(format!(
                 "bpm must be between {TEMPO_MIN} and {TEMPO_MAX} (got {bpm}). Example: {{\"bpm\":120}}"
             )));
         }
-        self.doc.commit(
+        // A same-value set is a no-op: committing it would produce an
+        // undo item whose inverse is empty (Loro computes inverses from
+        // the net diff), so `undo` would report false and leave no redo
+        // step. Report `changed:false` instead.
+        if bpm == self.doc.materialize().project.tempo_bpm {
+            return Ok(DispatchOk {
+                value: json!({ "tempo_bpm": bpm }),
+                changed: false,
+            });
+        }
+        self.commit(
             origin.clone(),
             &format!("Set tempo to {} BPM", fmt_bpm(bpm)),
             |root| insert_forcing_op(root, "tempo_bpm", bpm),
         )?;
         Ok(DispatchOk {
             value: json!({ "tempo_bpm": bpm }),
+            changed: true,
+        })
+    }
+
+    fn set_key(
+        &mut self,
+        root: &str,
+        scale: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let (_, canonical_root) = theory::parse_root(root).ok_or_else(|| unknown_root_err(root))?;
+        let (scale_id, _) = theory::parse_scale(scale).ok_or_else(|| unknown_scale_err(scale))?;
+        // Same-value no-op, like `set_tempo`: no commit, no undo step.
+        let current = self.doc.materialize().project.key;
+        if current.root == canonical_root && current.scale == scale_id {
+            return Ok(DispatchOk {
+                value: json!({ "key": { "root": canonical_root, "scale": scale_id } }),
+                changed: false,
+            });
+        }
+        self.commit(
+            origin.clone(),
+            &format!("Set key: {canonical_root} {scale_id}"),
+            move |root| insert_forcing_op(root, K_KEY, key_value(canonical_root, scale_id)),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "key": { "root": canonical_root, "scale": scale_id } }),
             changed: true,
         })
     }
@@ -609,7 +751,14 @@ impl Core {
                 "name must be at most {NAME_MAX_CHARS} characters (got {len})"
             )));
         }
-        self.doc.commit(
+        // Same-value no-op, like `set_tempo`: no commit, no undo step.
+        if name == self.doc.materialize().project.name {
+            return Ok(DispatchOk {
+                value: json!({ "name": name }),
+                changed: false,
+            });
+        }
+        self.commit(
             origin.clone(),
             &format!("Rename project to \"{name}\""),
             |root| insert_forcing_op(root, "name", name),
@@ -628,6 +777,10 @@ impl Core {
         self.doc
             .raw_doc()
             .set_next_commit_options(self.doc.commit_options(origin, kind.label()));
+        // Stack sizes before/after tell exactly what the step consumed:
+        // a pop that generates no ops shrinks one stack without growing
+        // the other, and a failed pop restores the item (sizes stay).
+        let before = (self.undo.undo_count(), self.undo.redo_count());
         let result = match kind {
             UndoOrRedo::Undo => self.undo.undo(),
             UndoOrRedo::Redo => self.undo.redo(),
@@ -637,7 +790,25 @@ impl Core {
         self.doc
             .raw_doc()
             .set_next_commit_options(CommitOptions::new());
+        let after = (self.undo.undo_count(), self.undo.redo_count());
         let did = result.map_err(|e| CoreError::new("loro", format!("{cmd} failed: {e}")))?;
+        match kind {
+            UndoOrRedo::Undo if after.0 < before.0 => {
+                if let Some(label) = self.undo_labels.pop() {
+                    if after.1 > before.1 {
+                        self.redo_labels.push(label);
+                    }
+                }
+            }
+            UndoOrRedo::Redo if after.1 < before.1 => {
+                if let Some(label) = self.redo_labels.pop() {
+                    if after.0 > before.0 {
+                        self.undo_labels.push(label);
+                    }
+                }
+            }
+            _ => {}
+        }
         Ok(DispatchOk {
             value: json!({ kind.key(): did }),
             changed: did,
@@ -662,6 +833,7 @@ impl Core {
         self.undo
             .group_start()
             .map_err(|e| CoreError::new("loro", format!("begin_tx failed: {e}")))?;
+        self.tx_undo_start = self.undo.undo_count();
         self.open_tx = Some(label.to_string());
         Ok(DispatchOk {
             value: json!({ "tx": label }),
@@ -677,6 +849,15 @@ impl Core {
             ));
         };
         self.undo.group_end();
+        // One undo label per item the tx actually recorded — normally
+        // one (the whole group is one undo step), zero for a tx with no
+        // undoable commits, and more than one only if a remote import
+        // split the group. The label is the begin_tx label for all of
+        // them.
+        let recorded = self.undo.undo_count().saturating_sub(self.tx_undo_start);
+        for _ in 0..recorded {
+            self.undo_labels.push(label.clone());
+        }
         Ok(DispatchOk {
             value: json!({ "tx": label }),
             changed: false,
@@ -860,7 +1041,7 @@ impl Core {
             .collect();
         let pos = index.map_or(project.tracks.len(), |i| i as usize);
         let tid = track_id.clone();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Add track \"{name}\""),
             move |root| {
@@ -931,7 +1112,7 @@ impl Core {
         let pat_id = pattern_id.clone();
         let sl_id = slot_id.clone();
         let track_id = track.to_string();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Create pattern \"{name}\""),
             move |root| {
@@ -998,7 +1179,7 @@ impl Core {
             notes.iter().map(|n| (self.next_id(), n)).collect();
         let note_ids: Vec<String> = new_notes.iter().map(|(id, _)| id.clone()).collect();
         let count = new_notes.len();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Add {count} note(s) to \"{pat_name}\""),
             move |root| {
@@ -1056,7 +1237,7 @@ impl Core {
         let removed = wanted.len();
         let pat_id = pat.id.clone();
         let pat_name = pat.name.clone();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Remove {removed} note(s) from \"{pat_name}\""),
             move |root| {
@@ -1126,7 +1307,7 @@ impl Core {
         let updated = updates.len();
         let pat_id = pat.id.clone();
         let pat_name = pat.name.clone();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Update {updated} note(s) in \"{pat_name}\""),
             move |root| {
@@ -1198,7 +1379,7 @@ impl Core {
         }
         let pat_id = pat.id.clone();
         let pat_name = pat.name.clone();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Set swing of \"{pat_name}\" to {amount}"),
             move |root| {
@@ -1237,7 +1418,7 @@ impl Core {
         }
         let pat_id = pat.id.clone();
         let pat_name = pat.name.clone();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Set length of \"{pat_name}\" to {length_ticks} ticks"),
             move |root| {
@@ -1301,7 +1482,7 @@ impl Core {
             Some(s) => format!("Set row length of key {key} in \"{pat_name}\" to {s}"),
             None => format!("Reset row length of key {key} in \"{pat_name}\""),
         };
-        self.doc.commit(origin.clone(), &message, move |root| {
+        self.commit(origin.clone(), &message, move |root| {
             let rl = row_lengths_container(root, &pat_id)?;
             match steps {
                 Some(s) => {
@@ -1387,7 +1568,7 @@ impl Core {
                 .map(|n| n.id.clone())
                 .collect();
             let wanted: HashSet<String> = removed.iter().cloned().collect();
-            self.doc.commit(origin.clone(), &message, move |root| {
+            self.commit(origin.clone(), &message, move |root| {
                 let list = notes_container(root, &pat_id)?;
                 let mut drop: Vec<usize> = Vec::new();
                 for i in 0..list.len() {
@@ -1425,7 +1606,7 @@ impl Core {
                 .map(|start| (self.next_id(), start))
                 .collect();
             let note_ids: Vec<String> = new_notes.iter().map(|(id, _)| id.clone()).collect();
-            self.doc.commit(origin.clone(), &message, move |root| {
+            self.commit(origin.clone(), &message, move |root| {
                 let list = notes_container(root, &pat_id)?;
                 for (id, start) in &new_notes {
                     let nm = list.push_container(LoroMap::new())?;
@@ -1520,7 +1701,7 @@ impl Core {
         let cid = clip_id.clone();
         let track_id = tr.id.clone();
         let track_name = tr.name.clone();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Add clip to \"{track_name}\""),
             move |root| {
@@ -1579,7 +1760,7 @@ impl Core {
         let pid = pad_id.clone();
         let tid = track.to_string();
         let label = pad_label(&sample).to_string();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Add pad \"{label}\" on key {key}"),
             move |root| {
@@ -1650,7 +1831,7 @@ impl Core {
         let pid = pad.to_string();
         let tid = track.to_string();
         let label = pad_label(args.sample.as_deref().unwrap_or(&current.sample)).to_string();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Update pad \"{label}\""),
             move |root| {
@@ -1731,7 +1912,7 @@ impl Core {
         let pid = pad.to_string();
         let tid = track.to_string();
         let label = pad_label(&current.sample).to_string();
-        self.doc.commit(
+        self.commit(
             origin.clone(),
             &format!("Remove pad \"{label}\""),
             move |root| {
@@ -2215,6 +2396,175 @@ impl Core {
             "open_tx_label": self.open_tx,
             "warnings": warnings,
         })
+    }
+
+    /// `scale_notes`: validates root/scale (defaulting to the project
+    /// key) and spells every in-scale MIDI note inside `low..=high`.
+    fn scale_notes(
+        &self,
+        root: Option<&str>,
+        scale: Option<&str>,
+        low: Option<u64>,
+        high: Option<u64>,
+    ) -> Result<Value, CoreError> {
+        let project = self.doc.materialize().project;
+        let (root_pc, root_name) = match root {
+            // Materialize guarantees the stored key parses.
+            None => theory::parse_root(&project.key.root)
+                .expect("materialized key root is always valid"),
+            Some(r) => theory::parse_root(r).ok_or_else(|| unknown_root_err(r))?,
+        };
+        let (scale_id, intervals) = match scale {
+            None => theory::parse_scale(&project.key.scale)
+                .expect("materialized key scale is always valid"),
+            Some(s) => theory::parse_scale(s).ok_or_else(|| unknown_scale_err(s))?,
+        };
+        let low = low.unwrap_or(SCALE_NOTES_DEFAULT_LOW);
+        let high = high.unwrap_or(SCALE_NOTES_DEFAULT_HIGH);
+        if low > 127 || high > 127 {
+            return Err(invalid_args(format!(
+                "low and high must be MIDI notes 0–127 (got low {low}, high {high})"
+            )));
+        }
+        if low > high {
+            return Err(invalid_args(format!(
+                "low must be <= high (got low {low}, high {high}). Example: {{\"low\":36,\"high\":84}}"
+            )));
+        }
+        if high - low > SCALE_NOTES_MAX_SPAN {
+            return Err(invalid_args(format!(
+                "the range high - low must be at most {SCALE_NOTES_MAX_SPAN} semitones (got {}). Narrow it, e.g. {{\"low\":36,\"high\":84}}",
+                high - low
+            )));
+        }
+        let notes: Vec<Value> = (low..=high)
+            .filter(|k| intervals.contains(&(((*k + 12 - u64::from(root_pc)) % 12) as u8)))
+            .map(|k| json!({ "key": k, "name": theory::note_name(k as u8) }))
+            .collect();
+        Ok(json!({ "root": root_name, "scale": scale_id, "notes": notes }))
+    }
+
+    /// `chord_notes`: spells a chord from a symbol (`"Am7"`) or a
+    /// diatonic degree of the project key.
+    fn chord_notes(
+        &self,
+        chord: Option<&str>,
+        degree: Option<u64>,
+        seventh: Option<bool>,
+        octave: Option<i64>,
+    ) -> Result<Value, CoreError> {
+        if chord.is_some() == degree.is_some() {
+            return Err(invalid_args(
+                "pass exactly one of \"chord\" or \"degree\". Examples: {\"chord\":\"Am7\",\"octave\":3} or {\"degree\":5,\"seventh\":true}",
+            ));
+        }
+        if degree.is_none() && seventh.is_some() {
+            return Err(invalid_args(
+                "\"seventh\" only applies to \"degree\" chords — a chord symbol already says which seventh to use (\"Am7\" vs \"Amaj7\"). Drop \"seventh\" or pass {\"degree\":<1-7>}",
+            ));
+        }
+        let octave = octave.unwrap_or(CHORD_OCTAVE_DEFAULT);
+        if !(CHORD_OCTAVE_MIN..=CHORD_OCTAVE_MAX).contains(&octave) {
+            return Err(invalid_args(format!(
+                "octave must be between {CHORD_OCTAVE_MIN} and {CHORD_OCTAVE_MAX} (got {octave}). Example: {{\"octave\":3}}"
+            )));
+        }
+        // (root pitch class, chord intervals, canonical symbol)
+        let (root_pc, intervals, symbol) = if let Some(symbol) = chord {
+            let c = theory::parse_chord(symbol).ok_or_else(|| {
+                invalid_args(format!(
+                    "unknown chord \"{symbol}\". Format: a root (A–G, optional # or b) + a quality. Valid qualities: {}. Examples: \"Am7\", \"F#dim\", \"Bb\"",
+                    theory::quality_names()
+                ))
+            })?;
+            (
+                c.root_pc,
+                c.intervals.to_vec(),
+                format!("{}{}", c.root, c.quality),
+            )
+        } else {
+            let degree = degree.expect("exactly-one check above");
+            if !(1..=7).contains(&degree) {
+                return Err(invalid_args(format!(
+                    "degree must be 1–7 (got {degree}). Example: {{\"degree\":5}}"
+                )));
+            }
+            let project = self.doc.materialize().project;
+            // Materialize guarantees the stored key parses.
+            let (key_pc, _) = theory::parse_root(&project.key.root)
+                .expect("materialized key root is always valid");
+            let (_, scale) = theory::parse_scale(&project.key.scale)
+                .expect("materialized key scale is always valid");
+            if scale.len() != 7 {
+                return Err(invalid_args(format!(
+                    "\"degree\" chords need a 7-note scale; the project key is {} {} ({} notes). Pass a chord symbol instead, e.g. {{\"chord\":\"Am7\"}}",
+                    project.key.root,
+                    project.key.scale,
+                    scale.len()
+                )));
+            }
+            let (off, intervals, suffix) =
+                theory::diatonic_chord(scale, degree as usize, seventh.unwrap_or(false))
+                    .expect("scale length and degree checked above");
+            let root_pc = (key_pc + off) % 12;
+            let suffix = suffix.unwrap_or_else(|| {
+                format!(
+                    "({})",
+                    intervals
+                        .iter()
+                        .map(u8::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            });
+            (
+                root_pc,
+                intervals,
+                format!("{}{}", theory::ROOT_NAMES[usize::from(root_pc)], suffix),
+            )
+        };
+        let root_key = 12 * (octave + 1) + i64::from(root_pc);
+        let mut notes = Vec::with_capacity(intervals.len());
+        for &iv in &intervals {
+            let key = root_key + i64::from(iv);
+            if !(0..=127).contains(&key) {
+                return Err(invalid_args(format!(
+                    "{symbol} at octave {octave} exceeds MIDI note 127 — use a lower octave (octave {CHORD_OCTAVE_MIN}–{CHORD_OCTAVE_MAX})"
+                )));
+            }
+            notes.push(json!({ "key": key, "name": theory::note_name(key as u8) }));
+        }
+        Ok(json!({
+            "chord": symbol,
+            "root_key": root_key,
+            "notes": notes,
+        }))
+    }
+
+    /// `undo_history`: the undo/redo stacks as labels, newest first.
+    /// `undo_labels`/`redo_labels` mirror the `UndoManager` — kept in
+    /// sync by `commit`, `begin_tx`/`end_tx` and `undo`/`redo`.
+    fn undo_history(&self, limit: Option<u32>) -> Result<Value, CoreError> {
+        let limit = limit.unwrap_or(UNDO_HISTORY_DEFAULT_LIMIT);
+        if limit == 0 || limit > UNDO_HISTORY_MAX_LIMIT {
+            return Err(invalid_args(format!(
+                "limit must be between 1 and {UNDO_HISTORY_MAX_LIMIT} (got {limit}). Example: {{\"limit\":20}}"
+            )));
+        }
+        let labels = |stack: &[String]| -> Vec<Value> {
+            stack
+                .iter()
+                .rev()
+                .take(limit as usize)
+                .map(|l| json!({ "label": l }))
+                .collect()
+        };
+        Ok(json!({
+            "can_undo": self.undo.can_undo(),
+            "can_redo": self.undo.can_redo(),
+            "undo": labels(&self.undo_labels),
+            "redo": labels(&self.redo_labels),
+        }))
     }
 
     /// Commands that would corrupt or split an open transaction are refused
@@ -2958,7 +3308,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::model::{DEFAULT_NAME, DEFAULT_TEMPO};
+    use crate::model::{DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_TEMPO};
 
     fn user() -> Origin {
         Origin::User("test-user".to_string())
@@ -3033,6 +3383,29 @@ mod tests {
         assert_eq!(r.value, json!({ "undone": false }));
         assert!(!r.changed);
         assert_eq!(tempo(&core), DEFAULT_TEMPO);
+    }
+
+    #[test]
+    fn same_value_set_is_noop() {
+        let mut core = Core::new_empty();
+        // Setting the value already stored commits nothing: changed:false,
+        // no history entry, no undo step — an undo item with an empty
+        // inverse would undo/redo nothing.
+        for cmd in [
+            Command::SetTempo { bpm: DEFAULT_TEMPO },
+            Command::SetKey {
+                root: DEFAULT_KEY_ROOT.to_string(),
+                scale: DEFAULT_KEY_SCALE.to_string(),
+            },
+            Command::RenameProject {
+                name: DEFAULT_NAME.to_string(),
+            },
+        ] {
+            let r = dispatch(&mut core, cmd).unwrap();
+            assert!(!r.changed, "{r:?}");
+        }
+        assert_eq!(core.undo_count(), 0);
+        assert_eq!(core.doc.history().len(), 1);
     }
 
     #[test]
@@ -3264,7 +3637,7 @@ mod tests {
     fn list_history_newest_first_with_origin() {
         let mut core = Core::new_empty();
         core.dispatch(
-            Command::SetTempo { bpm: 90.0 },
+            Command::SetTempo { bpm: 120.0 },
             Origin::User("alice".to_string()),
         )
         .unwrap();
@@ -3290,7 +3663,7 @@ mod tests {
         assert_eq!(entries.len(), 3, "{entries:?}");
         assert_eq!(entries[0]["message"], json!("Rename project to \"Song\""));
         assert_eq!(entries[0]["origin"], json!("agent:bot-1"));
-        assert_eq!(entries[1]["message"], json!("Set tempo to 90 BPM"));
+        assert_eq!(entries[1]["message"], json!("Set tempo to 120 BPM"));
         assert_eq!(entries[1]["origin"], json!("user:alice"));
         assert_eq!(entries[2]["message"], json!("New project"));
         for e in entries {

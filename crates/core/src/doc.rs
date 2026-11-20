@@ -8,6 +8,11 @@
 //! - `"schema_version"`: `i64`, see [`SCHEMA_VERSION`]
 //! - `"name"`: string
 //! - `"tempo_bpm"`: `f64`, clamped to [`TEMPO_MIN`]..=[`TEMPO_MAX`] at materialize
+//! - `"key"`: plain value map `{root: string, scale: string}` — the
+//!   project key. `root` is a canonical sharp spelling (`"C#"`, never
+//!   `"Db"`), `scale` one of the ids in [`crate::theory::SCALES`]. A
+//!   value (not a container) because `set_key` always writes both
+//!   fields atomically.
 //! - `"tracks"`: `LoroMovableList` of track maps (arrange order). Created
 //!   via `ensure_mergeable_movable_list` so concurrent first creation on
 //!   two peers merges instead of one side's map winning.
@@ -85,13 +90,15 @@ use loro::{
 use serde::Deserialize;
 
 use crate::model::{
-    Clip, Instrument, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project,
-    SamplerMode, Slot, Track, TrackKind, TrackRole, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
-    DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
-    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
-    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
-    PATTERN_LEN_STEP, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    Clip, Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern,
+    PatternOrigin, Project, SamplerMode, Slot, Track, TrackKind, TrackRole, DEFAULT_KEY_ROOT,
+    DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY,
+    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
+    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
+    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
+    SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
+use crate::theory;
 
 /// Name of the root `LoroMap` holding project header fields.
 const ROOT_PROJECT: &str = "project";
@@ -105,6 +112,8 @@ pub(crate) const K_SLOTS: &str = "slots";
 pub(crate) const K_LOOP_REGION: &str = "loop_region";
 /// Root key of the metronome value map.
 pub(crate) const K_METRONOME: &str = "metronome";
+/// Root key of the project-key value map (`{root, scale}`).
+pub(crate) const K_KEY: &str = "key";
 
 /// Prefix on the Loro commit origin for changes that live in the synced
 /// doc but must stay out of the undo stack — transport commands such as
@@ -273,6 +282,7 @@ impl ProjectDoc {
         let _ = root.insert("schema_version", i64::from(SCHEMA_VERSION));
         let _ = root.insert("name", DEFAULT_NAME);
         let _ = root.insert("tempo_bpm", DEFAULT_TEMPO);
+        let _ = root.insert(K_KEY, key_value(DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE));
         let origin = Origin::User(doc.peer_id().to_string());
         let first_counter = doc
             .oplog_vv()
@@ -463,6 +473,7 @@ impl ProjectDoc {
         project.schema_version = read_schema_version(&root, &mut warnings);
         project.name = read_name(&root, &mut warnings);
         project.tempo_bpm = read_tempo(&root, &mut warnings);
+        project.key = read_key(&root, &mut warnings);
         project.loop_region = read_loop_region(&root, &mut warnings);
         project.metronome = read_metronome(&root, &mut warnings);
 
@@ -551,6 +562,19 @@ impl ProjectDoc {
 /// `origin`/`msg`, so `c` is invisible in labels.
 fn commit_envelope(origin: &Origin, message: &str, counter: i32) -> String {
     serde_json::json!({ "origin": origin.to_string(), "msg": message, "c": counter }).to_string()
+}
+
+/// The `"key"` root value: a plain value map `{root, scale}` — a value
+/// (not a container) because `set_key` always writes both fields
+/// atomically, like `loop_region`/`metronome`.
+pub(crate) fn key_value(root: &str, scale: &str) -> LoroValue {
+    LoroValue::Map(
+        vec![
+            ("root".to_string(), LoroValue::String(root.into())),
+            ("scale".to_string(), LoroValue::String(scale.into())),
+        ]
+        .into(),
+    )
 }
 
 /// Sets `key = value` guaranteeing the change contains at least one op even
@@ -867,6 +891,21 @@ fn req_map(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Opt
     }
 }
 
+/// String field inside a plain value map (`key`).
+fn vmap_str(mv: &LoroMapValue, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<String> {
+    match mv.get(key) {
+        None | Some(LoroValue::Null) => None,
+        Some(LoroValue::String(s)) => Some(s.to_string()),
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a string",
+                describe_value(other)
+            ));
+            None
+        }
+    }
+}
+
 /// Integer field inside a plain value map (`loop_region`, `metronome`).
 fn vmap_i64(mv: &LoroMapValue, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<i64> {
     match mv.get(key) {
@@ -946,6 +985,53 @@ fn read_loop_region(root: &LoroMap, warnings: &mut Vec<String>) -> Option<LoopRe
             }
             None
         }
+    }
+}
+
+/// `key` root key → `KeySignature`. Missing → the default key silently;
+/// a present non-map value or a field that is not a valid root/scale →
+/// the default + a warning. Remote values that parse but are not
+/// canonical (`"db"`, `"Dorian"`) are canonicalized.
+fn read_key(root: &LoroMap, warnings: &mut Vec<String>) -> KeySignature {
+    let mv = match root.get(K_KEY) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return KeySignature::default(),
+        Some(ValueOrContainer::Value(LoroValue::Map(mv))) => mv,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_KEY} is {}, expected a map {{root,scale}}; using {DEFAULT_KEY_ROOT} {DEFAULT_KEY_SCALE}",
+                describe(&other)
+            ));
+            return KeySignature::default();
+        }
+    };
+    let ctx = format!("project.{K_KEY}");
+    let root_name = match vmap_str(&mv, "root", &ctx, warnings) {
+        Some(s) => match theory::parse_root(&s) {
+            Some((_, canonical)) => canonical.to_string(),
+            None => {
+                warnings.push(format!(
+                    "{ctx}.root \"{s}\" is not a valid root; using {DEFAULT_KEY_ROOT}"
+                ));
+                DEFAULT_KEY_ROOT.to_string()
+            }
+        },
+        None => DEFAULT_KEY_ROOT.to_string(),
+    };
+    let scale = match vmap_str(&mv, "scale", &ctx, warnings) {
+        Some(s) => match theory::parse_scale(&s) {
+            Some((id, _)) => id.to_string(),
+            None => {
+                warnings.push(format!(
+                    "{ctx}.scale \"{s}\" is not a valid scale; using {DEFAULT_KEY_SCALE}"
+                ));
+                DEFAULT_KEY_SCALE.to_string()
+            }
+        },
+        None => DEFAULT_KEY_SCALE.to_string(),
+    };
+    KeySignature {
+        root: root_name,
+        scale,
     }
 }
 

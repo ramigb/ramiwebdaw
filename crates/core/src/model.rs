@@ -67,6 +67,10 @@ pub const PAD_RELEASE_DEFAULT_MS: f64 = 5.0;
 pub const PAD_CHOKE_MAX: u64 = 16;
 /// Default note velocity when the doc does not carry one.
 pub const DEFAULT_VELOCITY: f64 = 0.8;
+/// Default project key root (canonical sharp spelling).
+pub const DEFAULT_KEY_ROOT: &str = "C";
+/// Default project key scale.
+pub const DEFAULT_KEY_SCALE: &str = "minor";
 
 /// A materialized RamiWebDAW project (M1 subset of §3.1: header fields,
 /// tracks, patterns, slots, loop region, metronome).
@@ -78,6 +82,9 @@ pub struct Project {
     pub name: String,
     /// Tempo in beats per minute, always within [`TEMPO_MIN`]..=[`TEMPO_MAX`].
     pub tempo_bpm: f64,
+    /// The project's musical key (set by `set_key`, read by
+    /// `scale_notes`/`chord_notes`).
+    pub key: KeySignature,
     /// Tracks in arrange order (the doc's `MovableList` order).
     pub tracks: Vec<Track>,
     /// Patterns keyed by pattern id.
@@ -97,11 +104,33 @@ impl Default for Project {
             schema_version: SCHEMA_VERSION,
             name: DEFAULT_NAME.to_string(),
             tempo_bpm: DEFAULT_TEMPO,
+            key: KeySignature::default(),
             tracks: Vec::new(),
             patterns: BTreeMap::new(),
             slots: BTreeMap::new(),
             loop_region: None,
             metronome: Metronome::default(),
+        }
+    }
+}
+
+/// The project's musical key. `root` is a canonical sharp spelling
+/// (`"C#"`, never `"Db"`) and `scale` one of the scale ids in
+/// [`crate::theory::SCALES`] — materialize guarantees both are valid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeySignature {
+    /// Canonical sharp root name, e.g. `"A"` or `"F#"`.
+    pub root: String,
+    /// Scale id, e.g. `"minor"`, `"harmonic_minor"`, `"blues"`.
+    pub scale: String,
+}
+
+impl Default for KeySignature {
+    /// The product default: C minor.
+    fn default() -> Self {
+        Self {
+            root: DEFAULT_KEY_ROOT.to_string(),
+            scale: DEFAULT_KEY_SCALE.to_string(),
         }
     }
 }

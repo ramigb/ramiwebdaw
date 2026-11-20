@@ -272,3 +272,6 @@
 {"ts":"2026-11-20T04:04:04.145Z","op":"set","id":"C-75","by":"orchestrator","cycle":10,"column":"review"}
 {"ts":"2026-11-20T04:04:04.439Z","op":"set","id":"C-75","by":"orchestrator","cycle":10,"column":"done"}
 {"ts":"2026-11-20T04:04:04.440Z","op":"comment","id":"C-75","text":"providers (anthropic/openai/google/openai_compatible/scripted), scripted plan model, host KeyStore (Tauri/Memory), model pref; 21 new vitest","by":"orchestrator","cycle":10}
+{"ts":"2026-11-20T04:13:12.296Z","op":"set","id":"C-71","by":"orchestrator","cycle":10,"column":"review"}
+{"ts":"2026-11-20T04:13:12.612Z","op":"set","id":"C-71","by":"orchestrator","cycle":10,"column":"done"}
+{"ts":"2026-11-20T04:13:12.612Z","op":"comment","id":"C-71","text":"set_key (default C minor) + scale_notes/chord_notes/undo_history in core/theory.rs; same-value sets are no-ops; check.sh green","by":"orchestrator","cycle":10}

@@ -337,11 +337,12 @@ async fn ws_round_trip() {
             .await
             .expect("client B connects");
 
-        // Setup: set tempo 90 first so the later undo restores 90 (the
-        // default project tempo is 120).
+        // Setup: set tempo 100 first so the later undo restores 100 (the
+        // default project tempo is 90 — a same-value set is a no-op and
+        // pushes no event).
         ws_send(
             &mut a,
-            json!({"id": 0, "cmd": "set_tempo", "args": {"bpm": 90}}),
+            json!({"id": 0, "cmd": "set_tempo", "args": {"bpm": 100}}),
         )
         .await;
         let r = ws_reply(&mut a, 0).await;
@@ -379,7 +380,7 @@ async fn ws_round_trip() {
             "{r}"
         );
 
-        // A: undo → back to the previous tempo, 90.
+        // A: undo → back to the previous tempo, 100.
         ws_send(&mut a, json!({"id": 3, "cmd": "undo", "args": {}})).await;
         let r = ws_reply(&mut a, 3).await;
         assert_eq!(r["ok"], json!(true), "{r}");
@@ -387,7 +388,7 @@ async fn ws_round_trip() {
         let r = ws_reply(&mut a, 4).await;
         assert_eq!(
             r["value"]["project"]["tempo_bpm"].as_f64(),
-            Some(90.0),
+            Some(100.0),
             "undo restored the previous tempo: {r}"
         );
         // B saw that change too.

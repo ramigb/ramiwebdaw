@@ -611,6 +611,7 @@ mod tests {
             names,
             [
                 "set_tempo",
+                "set_key",
                 "rename_project",
                 "undo",
                 "redo",
@@ -650,6 +651,9 @@ mod tests {
                 "list_audio_devices",
                 "list_library_folders",
                 "search_samples",
+                "scale_notes",
+                "chord_notes",
+                "undo_history",
             ]
         );
         assert_eq!(tools[0].kind, ToolKind::Command);

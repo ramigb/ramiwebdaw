@@ -158,6 +158,7 @@ mod tests {
             names,
             [
                 "set_tempo",
+                "set_key",
                 "rename_project",
                 "undo",
                 "redo",
@@ -197,6 +198,9 @@ mod tests {
                 "list_audio_devices",
                 "list_library_folders",
                 "search_samples",
+                "scale_notes",
+                "chord_notes",
+                "undo_history",
             ]
         );
         for t in &tools {
@@ -205,12 +209,13 @@ mod tests {
             assert_eq!(t["input_schema"]["additionalProperties"], json!(false));
         }
         assert_eq!(tools[0]["input_schema"]["required"], json!(["bpm"]));
-        // The last tool is search_samples: only `query` is required —
-        // mode/kind/limit are optional.
-        assert_eq!(
-            tools.last().unwrap()["input_schema"]["required"],
-            json!(["query"])
-        );
+        // search_samples: only `query` is required — mode/kind/limit are
+        // optional.
+        let search = tools
+            .iter()
+            .find(|t| t["name"] == "search_samples")
+            .unwrap();
+        assert_eq!(search["input_schema"]["required"], json!(["query"]));
     }
 
     #[test]

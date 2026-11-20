@@ -156,6 +156,37 @@
         "type": "object"
       },
       {
+        "description": "Set the project's musical key.\n\n`root`: note root — a letter A–G with an optional `#` or `b`\naccidental, case-insensitive (`\"a\"`, `\"Db\"`, `\"F#\"` all work;\nflats are stored as the enharmonic sharp, `\"Db\"` → `\"C#\"`).\n`scale`: one of `major`, `minor`, `dorian`, `phrygian`,\n`lydian`, `mixolydian`, `locrian`, `harmonic_minor`,\n`melodic_minor`, `major_pentatonic`, `minor_pentatonic`,\n`blues`, `chromatic` (case-insensitive). Unknown roots/scales\nerror and list the valid values. The key is a label only — it\ndoes not transpose anything; `scale_notes`/`chord_notes` spell\nnotes in it. Returns `{\"key\":{\"root\",\"scale\"}}`. Undoable.\n\nExample: `{\"cmd\":\"set_key\",\"args\":{\"root\":\"A\",\"scale\":\"minor\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "root": {
+                "description": "Note root: A–G plus optional `#`/`b`, e.g. `\"A\"`, `\"F#\"`,\n`\"Bb\"`.",
+                "type": "string"
+              },
+              "scale": {
+                "description": "Scale id: `major`, `minor`, `dorian`, `phrygian`, `lydian`,\n`mixolydian`, `locrian`, `harmonic_minor`, `melodic_minor`,\n`major_pentatonic`, `minor_pentatonic`, `blues`, `chromatic`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "root",
+              "scale"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Rename the project.\n\n`name`: display name, 1–100 characters after trimming whitespace.\nUndoable.\n\nExample: `{\"cmd\":\"rename_project\",\"args\":{\"name\":\"Boom bap idea\"}}`",
         "properties": {
           "args": {
@@ -1413,7 +1444,7 @@
     "description": "A read of project state, run via [`Core::query`](crate::Core::query).\n\nQueries never mutate the document and are never undoable.\nWire format: `{\"query\":\"<snake_case name>\",\"args\":{...}}`.",
     "oneOf": [
       {
-        "description": "Compact snapshot of the current state, auto-included in every agent\nturn (~small; safe to call often).\n\nReturns `{project:{name,tempo_bpm,schema_version,tracks,patterns,\nslots,loop_region,metronome}, can_undo, can_redo, project_path,\nopen_tx_label, warnings}`.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
+        "description": "Compact snapshot of the current state, auto-included in every agent\nturn (~small; safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\ntracks,patterns,slots,loop_region,metronome}, can_undo, can_redo,\nproject_path, open_tx_label, warnings}`.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
         "properties": {
           "args": {
             "type": "object"
@@ -1575,6 +1606,144 @@
           },
           "query": {
             "const": "search_samples",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Spell the notes of a scale — use it to pick notes that are in\nkey instead of guessing.\n\n`root`: note root like `set_key` (`\"A\"`, `\"F#\"`, `\"Bb\"`;\ndefault = the project key's root). `scale`: a scale id like\n`set_key` (`\"major\"`, `\"minor\"`, `dorian`, `phrygian`, `lydian`,\n`mixolydian`, `locrian`, `harmonic_minor`, `melodic_minor`,\n`major_pentatonic`, `minor_pentatonic`, `blues`, `chromatic`;\ndefault = the project key's scale). `low`/`high`: MIDI note\nbounds, 0–127, defaults 36 and 84, `low` ≤ `high`, and the span\n`high - low` must be ≤ 48. Returns\n`{\"root\",\"scale\",\"notes\":[{\"key\",\"name\"}...]}` ascending, with\n`name` like `\"C4\"` (C4 = MIDI 60).\n\nExample: `{\"query\":\"scale_notes\",\"args\":{\"low\":48,\"high\":72}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "high": {
+                "default": null,
+                "description": "Highest MIDI note to return, 0–127; default 84. `high - low`\nmust be ≤ 48.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "low": {
+                "default": null,
+                "description": "Lowest MIDI note to return, 0–127; default 36.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "root": {
+                "default": null,
+                "description": "Note root, like `set_key`; default = project key root.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "scale": {
+                "default": null,
+                "description": "Scale id, like `set_key`; default = project key scale.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "query": {
+            "const": "scale_notes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Spell a chord's notes — pass exactly one of `chord` or `degree`.\n\n`chord`: a chord symbol = root (A–G, optional `#`/`b`,\ncase-insensitive) + quality. Valid qualities: `\"\"` (major — so\n`\"Bb\"` is Bb major), `m`, `dim`, `aug`, `sus2`, `sus4`, `6`,\n`m6`, `7`, `maj7`, `m7`, `dim7`, `m7b5`, `9`, `add9`\n(`\"Am7\"`, `\"F#dim\"`, `\"Cadd9\"`). `degree`: scale degree 1–7 —\nbuilds the diatonic triad on that degree of the project key\n(degree 5 of C minor = G minor); `seventh: true` adds the\ndiatonic 7th (degree 2 + seventh in C major = Dm7). `degree`\nneeds a 7-note project scale — pentatonic/blues/chromatic keys\nerror. `seventh` without `degree` errors. `octave`: places the\nchord root at MIDI `12*(octave+1)+pc`, −1 to 9, default 3 (so\nAm7 at 3 = A3 C4 E4 G4); an error names the valid octave when\nthe chord would exceed MIDI 127. Returns\n`{\"chord\",\"root_key\",\"notes\":[{\"key\",\"name\"}...]}` — `chord` is\nthe canonical symbol (`\"Bb\"` → `\"A#\"`), `root_key` the chord\nroot's MIDI key.\n\nExample: `{\"query\":\"chord_notes\",\"args\":{\"chord\":\"Am7\",\"octave\":3}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "chord": {
+                "default": null,
+                "description": "Chord symbol, e.g. `\"Am7\"`, `\"F#dim\"`, `\"Bb\"`. Mutually\nexclusive with `degree`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "degree": {
+                "default": null,
+                "description": "Scale degree 1–7 of the project key; builds the diatonic\ntriad. Mutually exclusive with `chord`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "octave": {
+                "default": null,
+                "description": "Octave the chord root sits in, −1 to 9; default 3.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "seventh": {
+                "default": null,
+                "description": "`true` adds the diatonic 7th; only valid with `degree`.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "query": {
+            "const": "chord_notes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "The undo/redo stacks as labels — what `undo` would revert and\nwhat `redo` would re-apply.\n\n`limit`: max entries per stack, 1–200, default 20. Returns\n`{\"can_undo\",\"can_redo\",\"undo\":[{\"label\"}...],\"redo\":[{\"label\"}...]}`,\neach newest first — `undo[0]` is what the next `undo` reverts.\nA label is the `begin_tx` label for a grouped step, otherwise the\ncommand's own history message (e.g. `\"Set key: A minor\"`).\nOnly this peer's changes appear (multiplayer undo is\nlocal-scoped).\n\nExample: `{\"query\":\"undo_history\",\"args\":{\"limit\":20}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "limit": {
+                "default": null,
+                "description": "Max labels per stack, 1–200; default 20.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "query": {
+            "const": "undo_history",
             "type": "string"
           }
         },

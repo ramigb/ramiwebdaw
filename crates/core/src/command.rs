@@ -35,6 +35,30 @@ pub enum Command {
         bpm: f64,
     },
 
+    /// Set the project's musical key.
+    ///
+    /// `root`: note root — a letter A–G with an optional `#` or `b`
+    /// accidental, case-insensitive (`"a"`, `"Db"`, `"F#"` all work;
+    /// flats are stored as the enharmonic sharp, `"Db"` → `"C#"`).
+    /// `scale`: one of `major`, `minor`, `dorian`, `phrygian`,
+    /// `lydian`, `mixolydian`, `locrian`, `harmonic_minor`,
+    /// `melodic_minor`, `major_pentatonic`, `minor_pentatonic`,
+    /// `blues`, `chromatic` (case-insensitive). Unknown roots/scales
+    /// error and list the valid values. The key is a label only — it
+    /// does not transpose anything; `scale_notes`/`chord_notes` spell
+    /// notes in it. Returns `{"key":{"root","scale"}}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_key","args":{"root":"A","scale":"minor"}}`
+    SetKey {
+        /// Note root: A–G plus optional `#`/`b`, e.g. `"A"`, `"F#"`,
+        /// `"Bb"`.
+        root: String,
+        /// Scale id: `major`, `minor`, `dorian`, `phrygian`, `lydian`,
+        /// `mixolydian`, `locrian`, `harmonic_minor`, `melodic_minor`,
+        /// `major_pentatonic`, `minor_pentatonic`, `blues`, `chromatic`.
+        scale: String,
+    },
+
     /// Rename the project.
     ///
     /// `name`: display name, 1–100 characters after trimming whitespace.
@@ -699,6 +723,7 @@ impl Command {
     pub fn name(&self) -> &'static str {
         match self {
             Command::SetTempo { .. } => "set_tempo",
+            Command::SetKey { .. } => "set_key",
             Command::RenameProject { .. } => "rename_project",
             Command::Undo {} => "undo",
             Command::Redo {} => "redo",
@@ -744,6 +769,7 @@ impl Command {
         matches!(
             self,
             Command::SetTempo { .. }
+                | Command::SetKey { .. }
                 | Command::RenameProject { .. }
                 | Command::AddTrack { .. }
                 | Command::CreatePattern { .. }
@@ -816,9 +842,9 @@ pub enum Query {
     /// Compact snapshot of the current state, auto-included in every agent
     /// turn (~small; safe to call often).
     ///
-    /// Returns `{project:{name,tempo_bpm,schema_version,tracks,patterns,
-    /// slots,loop_region,metronome}, can_undo, can_redo, project_path,
-    /// open_tx_label, warnings}`.
+    /// Returns `{project:{name,tempo_bpm,key:{root,scale},schema_version,
+    /// tracks,patterns,slots,loop_region,metronome}, can_undo, can_redo,
+    /// project_path, open_tx_label, warnings}`.
     ///
     /// Example: `{"query":"get_context","args":{}}`
     GetContext {},
@@ -918,6 +944,92 @@ pub enum Query {
         #[serde(default)]
         limit: Option<u64>,
     },
+
+    /// Spell the notes of a scale — use it to pick notes that are in
+    /// key instead of guessing.
+    ///
+    /// `root`: note root like `set_key` (`"A"`, `"F#"`, `"Bb"`;
+    /// default = the project key's root). `scale`: a scale id like
+    /// `set_key` (`"major"`, `"minor"`, `dorian`, `phrygian`, `lydian`,
+    /// `mixolydian`, `locrian`, `harmonic_minor`, `melodic_minor`,
+    /// `major_pentatonic`, `minor_pentatonic`, `blues`, `chromatic`;
+    /// default = the project key's scale). `low`/`high`: MIDI note
+    /// bounds, 0–127, defaults 36 and 84, `low` ≤ `high`, and the span
+    /// `high - low` must be ≤ 48. Returns
+    /// `{"root","scale","notes":[{"key","name"}...]}` ascending, with
+    /// `name` like `"C4"` (C4 = MIDI 60).
+    ///
+    /// Example: `{"query":"scale_notes","args":{"low":48,"high":72}}`
+    ScaleNotes {
+        /// Note root, like `set_key`; default = project key root.
+        #[serde(default)]
+        root: Option<String>,
+        /// Scale id, like `set_key`; default = project key scale.
+        #[serde(default)]
+        scale: Option<String>,
+        /// Lowest MIDI note to return, 0–127; default 36.
+        #[serde(default)]
+        low: Option<u64>,
+        /// Highest MIDI note to return, 0–127; default 84. `high - low`
+        /// must be ≤ 48.
+        #[serde(default)]
+        high: Option<u64>,
+    },
+
+    /// Spell a chord's notes — pass exactly one of `chord` or `degree`.
+    ///
+    /// `chord`: a chord symbol = root (A–G, optional `#`/`b`,
+    /// case-insensitive) + quality. Valid qualities: `""` (major — so
+    /// `"Bb"` is Bb major), `m`, `dim`, `aug`, `sus2`, `sus4`, `6`,
+    /// `m6`, `7`, `maj7`, `m7`, `dim7`, `m7b5`, `9`, `add9`
+    /// (`"Am7"`, `"F#dim"`, `"Cadd9"`). `degree`: scale degree 1–7 —
+    /// builds the diatonic triad on that degree of the project key
+    /// (degree 5 of C minor = G minor); `seventh: true` adds the
+    /// diatonic 7th (degree 2 + seventh in C major = Dm7). `degree`
+    /// needs a 7-note project scale — pentatonic/blues/chromatic keys
+    /// error. `seventh` without `degree` errors. `octave`: places the
+    /// chord root at MIDI `12*(octave+1)+pc`, −1 to 9, default 3 (so
+    /// Am7 at 3 = A3 C4 E4 G4); an error names the valid octave when
+    /// the chord would exceed MIDI 127. Returns
+    /// `{"chord","root_key","notes":[{"key","name"}...]}` — `chord` is
+    /// the canonical symbol (`"Bb"` → `"A#"`), `root_key` the chord
+    /// root's MIDI key.
+    ///
+    /// Example: `{"query":"chord_notes","args":{"chord":"Am7","octave":3}}`
+    ChordNotes {
+        /// Chord symbol, e.g. `"Am7"`, `"F#dim"`, `"Bb"`. Mutually
+        /// exclusive with `degree`.
+        #[serde(default)]
+        chord: Option<String>,
+        /// Scale degree 1–7 of the project key; builds the diatonic
+        /// triad. Mutually exclusive with `chord`.
+        #[serde(default)]
+        degree: Option<u64>,
+        /// `true` adds the diatonic 7th; only valid with `degree`.
+        #[serde(default)]
+        seventh: Option<bool>,
+        /// Octave the chord root sits in, −1 to 9; default 3.
+        #[serde(default)]
+        octave: Option<i64>,
+    },
+
+    /// The undo/redo stacks as labels — what `undo` would revert and
+    /// what `redo` would re-apply.
+    ///
+    /// `limit`: max entries per stack, 1–200, default 20. Returns
+    /// `{"can_undo","can_redo","undo":[{"label"}...],"redo":[{"label"}...]}`,
+    /// each newest first — `undo[0]` is what the next `undo` reverts.
+    /// A label is the `begin_tx` label for a grouped step, otherwise the
+    /// command's own history message (e.g. `"Set key: A minor"`).
+    /// Only this peer's changes appear (multiplayer undo is
+    /// local-scoped).
+    ///
+    /// Example: `{"query":"undo_history","args":{"limit":20}}`
+    UndoHistory {
+        /// Max labels per stack, 1–200; default 20.
+        #[serde(default)]
+        limit: Option<u32>,
+    },
 }
 
 impl Query {
@@ -931,6 +1043,9 @@ impl Query {
             Query::ListAudioDevices {} => "list_audio_devices",
             Query::ListLibraryFolders {} => "list_library_folders",
             Query::SearchSamples { .. } => "search_samples",
+            Query::ScaleNotes { .. } => "scale_notes",
+            Query::ChordNotes { .. } => "chord_notes",
+            Query::UndoHistory { .. } => "undo_history",
         }
     }
 }
@@ -977,6 +1092,13 @@ mod tests {
         // Names match the wire tags.
         for (cmd, name) in [
             (Command::SetTempo { bpm: 1.0 }, "set_tempo"),
+            (
+                Command::SetKey {
+                    root: String::new(),
+                    scale: String::new(),
+                },
+                "set_key",
+            ),
             (
                 Command::RenameProject {
                     name: String::new(),
@@ -1101,6 +1223,11 @@ mod tests {
 
         // Undoability flags.
         assert!(Command::SetTempo { bpm: 1.0 }.undoable());
+        assert!(Command::SetKey {
+            root: String::new(),
+            scale: String::new()
+        }
+        .undoable());
         assert!(Command::RenameProject {
             name: String::new()
         }

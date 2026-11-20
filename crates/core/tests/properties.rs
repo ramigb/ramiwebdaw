@@ -44,13 +44,32 @@ enum Step {
 }
 
 /// `set_tempo` with ANY f64 (incl. NaN/inf/out-of-range), `rename_project`
-/// with ANY string (incl. empty/whitespace/long/unicode), or `add_track`
+/// with ANY string (incl. empty/whitespace/long/unicode), `set_key` with
+/// mostly-valid roots/scales plus garbage, or `add_track`
 /// with mostly-valid args and the occasional bogus kind/preset. Invalid
 /// inputs just make `dispatch` return `Err`; the caller ignores failures.
 fn arb_mutation() -> impl Strategy<Value = Command> {
     prop_oneof![
         3 => any::<f64>().prop_map(|bpm| Command::SetTempo { bpm }),
         2 => any::<String>().prop_map(|name| Command::RenameProject { name }),
+        2 => (
+            prop_oneof![
+                4 => prop::sample::select(vec![
+                    "C", "C#", "Db", "eb", "F#", "a", "Bb", "G#",
+                ])
+                    .prop_map(String::from),
+                1 => any::<String>(),
+            ],
+            prop_oneof![
+                4 => prop::sample::select(vec![
+                    "major", "minor", "dorian", "lydian", "harmonic_minor",
+                    "minor_pentatonic", "blues", "CHROMATIC",
+                ])
+                    .prop_map(String::from),
+                1 => any::<String>(),
+            ],
+        )
+            .prop_map(|(root, scale)| Command::SetKey { root, scale }),
         2 => (
             prop_oneof![4 => Just("instrument".to_string()), 1 => any::<String>()],
             prop::option::of(prop_oneof![
@@ -113,16 +132,14 @@ fn arb_undoable_step() -> impl Strategy<Value = Step> {
 }
 
 /// Applies `steps` to `core`, ignoring `Err` results (invalid commands write
-/// nothing). Returns the number of undo steps consumed: one per successful
-/// undoable command, and one per tx that produced at least one commit.
+/// nothing). Returns the exact undo-stack depth afterwards — a command that
+/// succeeds but records no ops (e.g. a same-value set) leaves no undo step,
+/// so the stack, not the dispatch result, is the source of truth.
 fn apply(core: &mut Core, steps: &[Step]) -> usize {
-    let mut undo_steps = 0;
     for step in steps {
         match step {
             Step::Cmd(cmd) => {
-                if core.dispatch(cmd.as_ref().clone(), user()).is_ok() && cmd.undoable() {
-                    undo_steps += 1;
-                }
+                core.dispatch(cmd.as_ref().clone(), user()).ok();
             }
             Step::Tx(inner) => {
                 if core
@@ -136,16 +153,10 @@ fn apply(core: &mut Core, steps: &[Step]) -> usize {
                 {
                     continue;
                 }
-                let mut any = false;
                 for cmd in inner {
-                    if core.dispatch(cmd.clone(), user()).is_ok() && cmd.undoable() {
-                        any = true;
-                    }
+                    core.dispatch(cmd.clone(), user()).ok();
                 }
                 core.dispatch(Command::EndTx {}, user()).ok();
-                if any {
-                    undo_steps += 1;
-                }
             }
             Step::CreatePattern {
                 pick,
@@ -164,13 +175,11 @@ fn apply(core: &mut Core, steps: &[Step]) -> usize {
                     name: name.clone(),
                     length_ticks: *length_ticks,
                 };
-                if core.dispatch(cmd.clone(), user()).is_ok() && cmd.undoable() {
-                    undo_steps += 1;
-                }
+                core.dispatch(cmd, user()).ok();
             }
         }
     }
-    undo_steps
+    core.undo_count()
 }
 
 /// `list_history` output as an id→entry map: a *set* of changes, so peers
@@ -207,6 +216,18 @@ fn assert_valid_project(p: &Project) {
         p.name.chars().count() <= NAME_MAX_CHARS,
         "name too long: {} chars",
         p.name.chars().count()
+    );
+    // The key is always a valid root + scale (canonicalized at
+    // materialize; garbage falls back to the default).
+    assert!(
+        rdaw_core::theory::parse_root(&p.key.root).is_some(),
+        "key root {}",
+        p.key.root
+    );
+    assert!(
+        rdaw_core::theory::parse_scale(&p.key.scale).is_some(),
+        "key scale {}",
+        p.key.scale
     );
 
     // Tracks: unique ids, valid names/colors, pads with unique keys and
@@ -753,9 +774,10 @@ proptest! {
         }
     }
 
-    /// Every successful undoable command adds exactly one history entry —
-    /// including the identical command twice in a row (Loro must not merge
-    /// back-to-back commits into one change).
+    /// Every command that actually changes state adds exactly one history
+    /// entry. A same-value set is a no-op: `changed:false`, no entry, no
+    /// undo step (an undo item with an empty inverse would undo/redo
+    /// nothing).
     #[test]
     fn history_counts_each_command(
         seq in prop::collection::vec(arb_mutation(), 0..20),
@@ -763,18 +785,23 @@ proptest! {
         let mut core = Core::new_empty();
         let mut ok = 0usize;
         for cmd in &seq {
-            if core.dispatch(cmd.clone(), user()).is_ok() {
-                ok += 1;
+            if let Ok(r) = core.dispatch(cmd.clone(), user()) {
+                if r.changed {
+                    ok += 1;
+                }
             }
         }
-        // Same command back-to-back still counts as two entries.
+        // 100 BPM differs from the default: one entry. The identical
+        // repeat is a no-op: no entry.
         core.dispatch(Command::SetTempo { bpm: 100.0 }, user())
             .expect("set_tempo");
-        core.dispatch(Command::SetTempo { bpm: 100.0 }, user())
+        let r = core
+            .dispatch(Command::SetTempo { bpm: 100.0 }, user())
             .expect("set_tempo again");
-        ok += 2;
+        prop_assert!(!r.changed, "same-value set_tempo must be a no-op");
+        ok += 1;
 
         let entries = history_set(&mut core);
-        prop_assert_eq!(entries.len(), 1 + ok, "history = \"New project\" + one entry per command");
+        prop_assert_eq!(entries.len(), 1 + ok, "history = \"New project\" + one entry per changing command");
     }
 }

@@ -7,3 +7,4 @@
 cc 2f48b53599591c5de2fe04b0d7b9a5ac246e473e159581942698fdad3992c663 # shrinks to seq = []
 cc 200e74d73b63d7dac3cd3ecec3967bb35b66e71514561ac8a4880899f57880d5 # shrinks to seq_orig = [], seq_fork = []
 cc 2db6094211e1aa1fcaff781d9ab07b97669377d6b3d0121e9059e6242e8d675e # shrinks to seq_a = [Cmd(RenameProject { name: "A" }), Cmd(RenameProject { name: "B" }), Cmd(Undo), Cmd(Undo)], seq_b = []
+cc 1aad001dd46e4ecca006b13872edf1f7fd7edc97230fa90e6f25694ea07c6810 # shrinks to seq = [Cmd(SetKey { root: "C", scale: "minor" })]
