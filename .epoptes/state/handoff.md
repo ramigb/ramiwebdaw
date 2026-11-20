@@ -1,17 +1,18 @@
-# Handoff (end of cycle 13)
-Current milestone: M4 "Piano roll + Synth + 808" (board header may still say M1: only med/low M1 cards remain).
-M4 done-when: 3/4 pass (synth 440 Hz, 808 glide no retrigger, hero 3 part 2 scripted). Missing: Playwright "piano draw shows in steps" (C-90).
-`bash scripts/milestones-check.sh M4` is filled (C-92) and fails ONLY on that Playwright story. check.sh green at 1bc0232.
-Done this cycle: C-83 set_instrument(+_param), C-91 hero3 part2 plan, C-98 undo skips net-zero tx items, C-85 808 legato/glide, C-89 InstrumentPanel, C-86 melodic sampler, C-64 kit detune, C-92 M4 gate. C-67 cut (done by C-89).
+# Handoff (end of cycle 14)
+M4 DONE this cycle (gate PASS, critic no high; fix cards C-111..C-114 med/low). Event + Telegram sent.
+Current milestone: M5 "Arrangement + sections". Done-when: 0/3 fully pass yet; parts done:
+- render-tested: mute/solo (engine/tests/mute_solo.rs), looping (clips_render.rs::pattern_clip_loops). Audio placement missing (C-104, C-105).
+- linked slot edit + make unique: DONE (clips_render.rs linked_slot_edit_changes_all_clips, make_unique_then_edit_changes_only_one).
+- Playwright 8-bar arrangement (2 patterns + 1 WAV + 2 sections): C-108, needs C-104/C-105/C-115.
+Done M5 cards: C-101 track cmds, C-102 clip cmds (+PatternClip.offset, Deviation logged), C-103 sections, C-106 Playlist view, C-107 track headers, C-110 clip gestures.
+check.sh green at b097fb4.
 Next (in order):
-1. C-90 Playwright piano story (frontend): brief READY at .epoptes/run/briefs/C-90.md. Then run milestones-check.sh M4 yourself.
-2. M4 critic review (all M4 cards done once C-90 is). First M4 commit: 7c6f425's parent range → use `git log --oneline | grep -m1 C-82`.
-   Then milestone event + notify (Windows check: hand-written 808 line, glide sounds right).
-3. Then C-15 M5-plan. Parallel med candidates: C-100 synth audition (med), C-93/C-94 tx owner (med).
+1. C-104 audio tracks + import_audio (engineer; BLAKE3 + hound WAV + symphonia MP3 — licences OK, decisions.md). Unsaved project has no project_dir: worker must choose a media dir (e.g. app temp/unsaved dir, copied into <project>/media on save) — log the choice. Include audio_peaks query. Brief not written yet.
+   Parallel: C-115 sections lane UI (frontend; sections part can start now, waveforms after C-104) — or split.
+2. C-105 engine plays AudioClips (load off audio thread; no_alloc case).
+3. C-108 e2e arrangement story, then C-109 M5-check, then M5 critic.
 Gotchas:
-- Synth params: one registry rdaw_core::SYNTH_PARAMS (crates/core/src/params.rs). 808 preset = BASS_808_PARAMS in core.rs.
-- InstrumentPanel testids: instrument-panel, instrument-preset, param-<id>, instrument-kit-hint; Browser: browser-instrument-<preset>.
-- set_instrument_param.value is typed as object in ui/src/gen (C-99 low): UI casts.
-- Melodic sampler plays only kit: refs (no import_audio before M5).
-- Devin workers can't redirect output or run bash -n / check.sh: always rerun card checks yourself.
-- Hard-coded tool-name lists: crates/headless/src/schema.rs + dispatch.rs. Regen gen after command changes: bash scripts/gen-schema.sh.
+- Core's default view is "playlist" (home). UI now shows Playlist on a fresh project; e2e stories press F6 before Steps. fake.ts reports no view until `show` (documented shortcut) so vitest still defaults to Steps.
+- Playlist testids: playlist, playlist-ruler, playlist-lane-<id>, playlist-clip-<id> (data-start/len/slot), playlist-loop, track-*-<id>.
+- After every command change: cargo fmt --all, bash scripts/gen-schema.sh, then check.sh (workers can't).
+- Hard-coded tool-name lists: crates/headless/src/schema.rs + dispatch.rs.

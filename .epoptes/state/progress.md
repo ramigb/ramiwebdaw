@@ -40,3 +40,6 @@ One row per round, newest at the bottom.
 | c13 | 0h21m | C-83, C-91, C-98 | ok | set_instrument cmds, hero3 part2 plan passes, undo phantom fix |
 | c13 | 0h41m | C-85, C-89 | ok | 808 glide render-tested; docked instrument panel + preset menu |
 | c13 | 0h49m | C-86, C-64, C-92 | ok | melodic sampler voice + detune; M4 gate filled (needs C-90) |
+| c14 | 0h20m | C-90, C-106, C-101 | ok | M4 done (critic 9/9/9/8/8); Playlist view; track commands |
+| c14 | 0h45m | C-102, C-107 | ok | clip commands + PatternClip offset; Playlist track headers |
+| c14 | 0h55m | C-103, C-110 | ok | sections in core; Playlist clip gestures |
