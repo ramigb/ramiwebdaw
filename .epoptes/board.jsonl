@@ -298,3 +298,6 @@
 {"ts":"2026-11-20T05:19:14.220Z","op":"comment","id":"C-78","text":"evals/turns.mjs vs real headless: 5 calls = 1 undo step, Stop mid-turn = 1 step, hero3 part1; wired into check.sh","by":"orchestrator","cycle":11}
 {"ts":"2026-11-20T05:19:14.517Z","op":"set","id":"C-76","by":"orchestrator","cycle":11,"column":"done"}
 {"ts":"2026-11-20T05:19:14.518Z","op":"comment","id":"C-76","text":"src-tauri keyring get/set/delete_api_key + tauri-plugin-http (scoped capability); panel uses plugin fetch in Tauri. Blind: Windows check pending","by":"orchestrator","cycle":11}
+{"ts":"2026-11-20T05:19:21.028Z","op":"set","id":"C-80","by":"orchestrator","cycle":11,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-20T05:27:03.166Z","op":"set","id":"C-80","by":"orchestrator","cycle":11,"column":"done"}
+{"ts":"2026-11-20T05:27:03.167Z","op":"comment","id":"C-80","text":"e2e/agent.spec.ts: Ctrl+K, scripted hero3, 13 cells appear, one Ctrl+Z restores pre-turn project, chat survives","by":"orchestrator","cycle":11}
