@@ -255,7 +255,11 @@ export default function InstrumentPanel(props: {
   const refreshParams = () => {
     const mine = ++seq;
     const tid = trackId();
-    if (tid === undefined || kind() === "kit") {
+    if (
+      tid === undefined ||
+      kind() === "kit" ||
+      track()?.kind?.type === "audio"
+    ) {
       setParams([]);
       return;
     }
@@ -347,6 +351,14 @@ export default function InstrumentPanel(props: {
         >
           {track()!.name}
         </span>
+        <Show
+          when={track()?.kind?.type !== "audio"}
+          fallback={
+            <p class="iparam-hint" data-testid="instrument-audio-hint">
+              Audio track — plays audio clips; no instrument to edit.
+            </p>
+          }
+        >
         <select
           data-testid="instrument-preset"
           value=""
@@ -389,6 +401,7 @@ export default function InstrumentPanel(props: {
               }
             </For>
           </div>
+        </Show>
         </Show>
       </Show>
       <Show when={error() !== null}>

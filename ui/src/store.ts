@@ -45,6 +45,71 @@ export interface ContextSlot {
   keeper: number | null;
 }
 
+/** A `get_context` section: a named range on the playlist ruler. */
+export interface ContextSection {
+  id: string;
+  name: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * A `get_context` audio file entry, keyed by id under `project.audio`
+ * (`import_audio` metadata; the bytes never enter the doc). `seconds`
+ * is the duration the core derives at read time.
+ */
+export interface ContextAudioFile {
+  id: string;
+  hash: string;
+  name: string;
+  sample_rate: number;
+  channels: number;
+  frames: number;
+  seconds?: number;
+}
+
+/** One take of an audio clip: which imported file plays and where in
+ * it playback starts. */
+export interface ContextTake {
+  audio: string;
+  src_offset_sec?: number;
+}
+
+/** A `pattern_clip` inside `tracks[].clips`: plays a slot's active
+ * pattern for `len` ticks. */
+export interface ContextPatternClip {
+  type: "pattern_clip";
+  id: string;
+  slot: string;
+  start: number;
+  len: number;
+  offset: number;
+  muted: boolean;
+}
+
+/** An `audio_clip` inside `tracks[].clips`: plays the active take of
+ * `takes` for `len` ticks (audio tracks only). `audio` and
+ * `src_offset_sec` are the active take's fields flattened onto the
+ * clip by `get_context`. */
+export interface ContextAudioClip {
+  type: "audio_clip";
+  id: string;
+  takes: ContextTake[];
+  active: number;
+  start: number;
+  len: number;
+  gain_db: number;
+  fade_in: number;
+  fade_out: number;
+  fade_curve: string;
+  muted: boolean;
+  audio?: string;
+  src_offset_sec?: number;
+}
+
+/** A clip on a track's timeline, serde-tagged by `type`. */
+export type ContextClip = ContextPatternClip | ContextAudioClip;
+
 /**
  * A `get_context` track; kit pads live at `kind.instrument.mode.pads`,
  * melodic samplers at `mode.sample`/`mode.root`, synth params at
@@ -53,6 +118,8 @@ export interface ContextSlot {
 export interface ContextTrack {
   id: string;
   name: string;
+  /** `type` is `"instrument"` (with `instrument`) or `"audio"` (with
+   * `arm`/`monitor`). */
   kind?: {
     type?: string;
     instrument?: {
@@ -65,7 +132,12 @@ export interface ContextTrack {
         root?: number;
       };
     };
+    arm?: boolean;
+    monitor?: boolean;
   };
+  /** Clips on the track's timeline (pattern clips on instrument
+   * tracks, audio clips on audio tracks). */
+  clips?: ContextClip[];
 }
 
 /** Shape of the `get_context` reply (crates/core/src/core.rs `context()`). */
@@ -77,6 +149,8 @@ export interface ProjectContext {
     tracks?: ContextTrack[];
     patterns?: Record<string, ContextPattern>;
     slots?: Record<string, ContextSlot>;
+    sections?: ContextSection[];
+    audio?: Record<string, ContextAudioFile>;
     loop_region?: { start: number; end: number } | null;
     metronome?: { enabled: boolean };
   };

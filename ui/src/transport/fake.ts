@@ -24,7 +24,7 @@ const TRACK_COLOR_COUNT = 12;
 const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors";
 
@@ -465,9 +465,16 @@ type FakeInstrument =
   | { type: "sampler"; mode: { type: "melodic"; sample: string; root: number } }
   | { type: "synth"; params: Record<string, number> };
 
+/** One take of an audio clip, like `Take` in crates/core/src/model.rs. */
+interface FakeTake {
+  audio: string;
+  src_offset_sec: number;
+}
+
 /** A track-timeline clip, like `Clip` in crates/core/src/model.rs —
- * serde-tagged by `type`; audio clips arrive in a later milestone. */
-interface FakeClip {
+ * serde-tagged by `type`: pattern clips on instrument tracks, audio
+ * clips on audio tracks. */
+interface FakePatternClip {
   type: "pattern_clip";
   id: string;
   slot: string;
@@ -479,15 +486,33 @@ interface FakeClip {
   muted: boolean;
 }
 
+interface FakeAudioClip {
+  type: "audio_clip";
+  id: string;
+  takes: FakeTake[];
+  active: number;
+  start: number;
+  len: number;
+  gain_db: number;
+  fade_in: number;
+  fade_out: number;
+  fade_curve: string;
+  muted: boolean;
+}
+
+type FakeClip = FakePatternClip | FakeAudioClip;
+
+/** A track's kind, like `TrackKind` in crates/core/src/model.rs. */
+type FakeTrackKind =
+  | { type: "instrument"; instrument: FakeInstrument }
+  | { type: "audio"; arm: boolean; monitor: boolean };
+
 interface FakeTrack {
   id: string;
   name: string;
   color: number;
   role: string;
-  kind: {
-    type: "instrument";
-    instrument: FakeInstrument;
-  };
+  kind: FakeTrackKind;
   clips: FakeClip[];
   mute: boolean;
   solo: boolean;
@@ -499,6 +524,28 @@ interface FakeSlot {
   variants: string[];
   active: number;
   keeper: number | null;
+}
+
+/** A named range on the ruler, like `Section` in model.rs; the
+ * `project.sections` list stays sorted by (start, end, id). */
+interface FakeSection {
+  id: string;
+  name: string;
+  start: number;
+  end: number;
+}
+
+/** An imported audio file's doc metadata, like `AudioFile` in
+ * model.rs. Seeded by tests via `seedAudio` — the fake cannot read
+ * real files, so `import_audio` errors instead. */
+interface FakeAudioFile {
+  id: string;
+  hash: string;
+  name: string;
+  sample_rate: number;
+  channels: number;
+  frames: number;
+  derived_from: { audio: string; kind: string } | null;
 }
 
 /** One doc chat message, mirroring core's `ChatMsg` serialization. */
@@ -515,9 +562,11 @@ interface Snapshot {
   name: string;
   tempo_bpm: number;
   key: { root: string; scale: string };
+  sections: FakeSection[];
   tracks: FakeTrack[];
   patterns: Record<string, FakePattern>;
   slots: Record<string, FakeSlot>;
+  audio: Record<string, FakeAudioFile>;
 }
 
 /** Runtime view state, like core's `ViewState`: never undoable. */
@@ -858,9 +907,11 @@ export class FakeTransport implements Transport {
     name: "Untitled",
     tempo_bpm: 90,
     key: { root: DEFAULT_KEY_ROOT, scale: DEFAULT_KEY_SCALE },
+    sections: [],
     tracks: [],
     patterns: {},
     slots: {},
+    audio: {},
   };
   // Runtime transport state (playing/playhead/audio device) lives outside
   // the doc — like the core it reports changed:false and fires no onChange.
@@ -910,15 +961,39 @@ export class FakeTransport implements Transport {
     const name = isWire(q, "query") ? q.query : undefined;
     const args = isWire(q, "query") ? (q.args ?? {}) : {};
     if (name === "get_context") {
+      // Like core's context(): audio files report a derived `seconds`,
+      // and audio clips carry the active take's audio id and source
+      // offset as flat fields next to the full `takes` list.
+      const tracks = clone(this.project.tracks);
+      for (const t of tracks) {
+        for (const c of t.clips) {
+          if (c.type !== "audio_clip") continue;
+          const take = c.takes[c.active] ?? c.takes[0];
+          if (take !== undefined) {
+            (c as { audio?: string }).audio = take.audio;
+            (c as { src_offset_sec?: number }).src_offset_sec =
+              take.src_offset_sec;
+          }
+        }
+      }
+      const audio = clone(this.project.audio);
+      for (const a of Object.values(audio)) {
+        if (a.sample_rate > 0) {
+          (a as { seconds?: number }).seconds =
+            Math.round((a.frames / a.sample_rate) * 1000) / 1000;
+        }
+      }
       return Promise.resolve({
         project: {
           name: this.project.name,
           tempo_bpm: this.project.tempo_bpm,
           key: { ...this.project.key },
           schema_version: SCHEMA_VERSION,
-          tracks: clone(this.project.tracks),
+          sections: clone(this.project.sections),
+          tracks,
           patterns: clone(this.project.patterns),
           slots: clone(this.project.slots),
+          audio,
           loop_region: this.loopRegion && { ...this.loopRegion },
           metronome: { ...this.metronome },
         },
@@ -1010,6 +1085,34 @@ export class FakeTransport implements Transport {
     return () => this.listeners.delete(cb);
   }
 
+  /**
+   * Test-only seeding helper: `import_audio` cannot read files in the
+   * fake, so tests register a `project.audio` entry directly — the
+   * same doc shape the core writes (metadata only, `derived_from`
+   * null). Returns the audio id `add_audio_clip` accepts.
+   */
+  seedAudio(entry: {
+    id?: string;
+    name: string;
+    sample_rate: number;
+    channels: number;
+    frames: number;
+    hash?: string;
+  }): string {
+    const id = entry.id ?? this.nextId();
+    this.project.audio[id] = {
+      id,
+      hash: entry.hash ?? "0".repeat(64),
+      name: entry.name,
+      sample_rate: entry.sample_rate,
+      channels: entry.channels,
+      frames: entry.frames,
+      derived_from: null,
+    };
+    this.emit();
+    return id;
+  }
+
   private nextId(): string {
     return `id${(++this.idCounter).toString(36)}`;
   }
@@ -1021,6 +1124,62 @@ export class FakeTransport implements Transport {
     return known === ""
       ? `unknown track ${JSON.stringify(id)}: the project has no tracks yet. Create one first with add_track: {"kind":"instrument"}`
       : `unknown track ${JSON.stringify(id)}. Existing tracks: ${known}`;
+  }
+
+  /** `not_instrument_track_err`: a command that only works on
+   * instrument tracks got an audio track — names the track and lists
+   * the instrument track ids (or how to add one). */
+  private notInstrumentTrackMessage(track: FakeTrack): string {
+    const instruments = this.project.tracks
+      .filter((t) => t.kind.type === "instrument")
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    return instruments === ""
+      ? `track "${track.id}" ("${track.name}") is an audio track — this command only works on instrument tracks. The project has no instrument tracks; create one with add_track: {"kind":"instrument"}`
+      : `track "${track.id}" ("${track.name}") is an audio track — this command only works on instrument tracks. Instrument tracks: ${instruments}`;
+  }
+
+  /** `not_audio_track_err`: `add_audio_clip` needs an audio track but
+   * got an instrument track — lists the audio track ids or how to add
+   * one. */
+  private notAudioTrackMessage(track: FakeTrack): string {
+    const audioTracks = this.project.tracks
+      .filter((t) => t.kind.type === "audio")
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    return audioTracks === ""
+      ? `track "${track.id}" ("${track.name}") is an instrument track — audio clips only go on audio tracks. The project has no audio tracks; create one with add_track: {"kind":"audio"}`
+      : `track "${track.id}" ("${track.name}") is an instrument track — audio clips only go on audio tracks. Audio tracks: ${audioTracks}`;
+  }
+
+  /** `unknown_audio_err`: an audio id that is not a key of
+   * `project.audio` — lists the imported file ids, or how to import. */
+  private unknownAudioMessage(id: unknown): string {
+    const known = Object.values(this.project.audio)
+      .map((a) => `${a.id} ("${a.name}")`)
+      .join(", ");
+    return known === ""
+      ? `unknown audio ${JSON.stringify(id)}: the project has no imported audio yet. Import a file first with import_audio: {"path":"/abs/path/to/file.wav"}`
+      : `unknown audio ${JSON.stringify(id)}. Imported audio: ${known}`;
+  }
+
+  /** `unknown_section_err`: a section id that is not in the
+   * materialized project — lists every section id + name. */
+  private unknownSectionMessage(id: unknown): string {
+    const known = this.project.sections
+      .map((s) => `${s.id} ("${s.name}")`)
+      .join(", ");
+    return known === ""
+      ? `unknown section ${JSON.stringify(id)}: the project has no sections yet. Create one first with add_section: {"name":"Verse","start":0,"end":15360}`
+      : `unknown section ${JSON.stringify(id)}. Existing sections: ${known}`;
+  }
+
+  /** Keep `project.sections` sorted like materialize's `read_sections`
+   * (start, then end, then id). */
+  private sortSections(): void {
+    this.project.sections.sort(
+      (a, b) => a.start - b.start || a.end - b.end || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
   }
 
   private unknownPatternMessage(id: unknown): string {
@@ -1141,8 +1300,10 @@ export class FakeTransport implements Transport {
   }
 
   /** `clip_pattern_len`: the clip's slot's active variant's length —
-   * the loop `offset` wraps into; null when it doesn't resolve. */
+   * the loop `offset` wraps into; null when it doesn't resolve or the
+   * clip is an audio clip (audio clips have no slot). */
   private clipPatternLen(clip: FakeClip): number | null {
+    if (clip.type !== "pattern_clip") return null;
     const slot = this.project.slots[clip.slot];
     if (slot === undefined) return null;
     const pid = slot.variants[slot.active];
@@ -1157,14 +1318,20 @@ export class FakeTransport implements Transport {
   }
 
   /** The track's kit pads, or the `non_kit_track_err` the core gives
-   * when a pad command hits a synth/melodic-sampler track. */
+   * when a pad command hits a synth/melodic-sampler track — or the
+   * `not_instrument_track_err` an audio track gets. */
   private kitPads(track: FakeTrack): FakePad[] | DispatchResult {
+    if (track.kind.type !== "instrument") {
+      return err("invalid_args", this.notInstrumentTrackMessage(track));
+    }
     const instrument = track.kind.instrument;
     if (instrument.type === "sampler" && instrument.mode.type === "kit") {
       return instrument.mode.pads;
     }
     const kits = this.project.tracks
-      .filter((t) => isKitInstrument(t.kind.instrument))
+      .filter(
+        (t) => t.kind.type === "instrument" && isKitInstrument(t.kind.instrument),
+      )
       .map((t) => `${t.id} ("${t.name}")`)
       .join(", ");
     const what = instrumentDesc(instrument);
@@ -1181,6 +1348,7 @@ export class FakeTransport implements Transport {
   private kitTrackParamMessage(track: FakeTrack): string {
     const workable = this.project.tracks
       .filter((t) => {
+        if (t.kind.type !== "instrument") return false;
         const i = t.kind.instrument;
         return (
           i.type === "synth" ||
@@ -1260,6 +1428,9 @@ export class FakeTransport implements Transport {
     const track = this.project.tracks.find((t) => t.id === args.track);
     if (!track) {
       throw new Error(this.unknownTrackMessage(args.track));
+    }
+    if (track.kind.type !== "instrument") {
+      throw new Error(this.notInstrumentTrackMessage(track));
     }
     const instrument = track.kind.instrument;
     if (instrument.type === "sampler" && instrument.mode.type === "kit") {
@@ -1360,10 +1531,50 @@ export class FakeTransport implements Transport {
         return ok({ name }, true);
       }
       case "add_track": {
+        if (args.kind === "audio") {
+          // An audio track takes no instrument_preset and defaults to
+          // the name "Audio" and role "other", like core's
+          // add_audio_track.
+          if (args.instrument_preset !== undefined && args.instrument_preset !== null) {
+            return err(
+              "invalid_args",
+              `instrument_preset ${JSON.stringify(args.instrument_preset)} does not apply to audio tracks — omit it. Valid presets (${presetIdList()}) are for kind "instrument". Example: {"kind":"audio"}`,
+            );
+          }
+          let audioName: string;
+          if (args.name === undefined || args.name === null) {
+            audioName = uniqueName(
+              new Set(this.project.tracks.map((t) => t.name)),
+              "Audio",
+            );
+          } else {
+            const checked = checkName(args.name, "name");
+            if (isErr(checked)) return checked;
+            audioName = checked;
+          }
+          const id = this.nextId();
+          const track: FakeTrack = {
+            id,
+            name: audioName,
+            color: this.project.tracks.length % TRACK_COLOR_COUNT,
+            role: "other",
+            kind: { type: "audio", arm: false, monitor: false },
+            clips: [],
+            mute: false,
+            solo: false,
+          };
+          const index =
+            typeof args.index === "number" && Number.isInteger(args.index)
+              ? Math.min(Math.max(args.index, 0), this.project.tracks.length)
+              : this.project.tracks.length;
+          this.commit();
+          this.project.tracks.splice(index, 0, track);
+          return ok({ track_id: id }, true);
+        }
         if (args.kind !== "instrument") {
           return err(
             "invalid_args",
-            `kind must be "instrument" (the only track kind today; audio tracks arrive in a later milestone), got ${JSON.stringify(args.kind)}. Example: {"kind":"instrument"}`,
+            `kind must be "instrument" or "audio", got ${JSON.stringify(args.kind)}. Examples: {"kind":"instrument"}, {"kind":"audio"}`,
           );
         }
         const presetId =
@@ -1564,14 +1775,17 @@ export class FakeTransport implements Transport {
         return ok({ track_id: track.id, solo }, true);
       }
       case "create_pattern": {
-        const track =
-          typeof args.track === "string" &&
-          this.project.tracks.some((t) => t.id === args.track)
-            ? args.track
-            : undefined;
-        if (track === undefined) {
+        const found = this.project.tracks.find((t) => t.id === args.track);
+        if (found === undefined) {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
+        if (found.kind.type !== "instrument") {
+          return err(
+            "invalid_args",
+            this.notInstrumentTrackMessage(found),
+          );
+        }
+        const track = found.id;
         const length =
           args.length_ticks === undefined || args.length_ticks === null
             ? BAR_TICKS
@@ -1877,6 +2091,12 @@ export class FakeTransport implements Transport {
         if (!track) {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
+        if (track.kind.type === "audio") {
+          return err(
+            "invalid_args",
+            `track "${track.id}" ("${track.name}") is an audio track — pattern clips only go on instrument tracks. To place audio here use add_audio_clip: {"track":"${track.id}","audio":"<audio_id>","start":${typeof args.start === "number" ? args.start : 0}}`,
+          );
+        }
         const slotProvided = args.slot !== undefined && args.slot !== null;
         const patternProvided =
           args.pattern !== undefined && args.pattern !== null;
@@ -1973,6 +2193,71 @@ export class FakeTransport implements Transport {
         });
         return ok({ clip_id }, true);
       }
+      case "add_audio_clip": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        if (track.kind.type !== "audio") {
+          return err("invalid_args", this.notAudioTrackMessage(track));
+        }
+        const file = this.project.audio[args.audio as string];
+        if (file === undefined) {
+          return err("invalid_args", this.unknownAudioMessage(args.audio));
+        }
+        const start = args.start;
+        if (
+          typeof start !== "number" ||
+          !Number.isInteger(start) ||
+          start < 0
+        ) {
+          return err(
+            "invalid_args",
+            `start must be an integer ≥ 0 ticks (got ${JSON.stringify(args.start)}). One bar is 3840, one step is 240. Example: {"track":"${track.id}","audio":"${file.id}","start":0}`,
+          );
+        }
+        let len: number;
+        if (args.len === undefined || args.len === null) {
+          // File length in seconds → ticks at the current tempo
+          // (PPQ 960); a sub-tick file still gets a playable 1.
+          len = Math.max(
+            1,
+            Math.round(
+              (file.frames / file.sample_rate) *
+                this.project.tempo_bpm *
+                16, // 960 ticks/beat ÷ 60 s/min
+            ),
+          );
+        } else if (
+          typeof args.len !== "number" ||
+          !Number.isInteger(args.len) ||
+          args.len < 1 ||
+          args.len > MAX_TICK
+        ) {
+          return err(
+            "invalid_args",
+            `len must be between 1 and ${MAX_TICK} ticks (got ${JSON.stringify(args.len)}). One bar is 3840, one step is 240`,
+          );
+        } else {
+          len = args.len;
+        }
+        const clip_id = this.nextId();
+        this.commit();
+        track.clips.push({
+          type: "audio_clip",
+          id: clip_id,
+          takes: [{ audio: file.id, src_offset_sec: 0 }],
+          active: 0,
+          start,
+          len,
+          gain_db: 0,
+          fade_in: 0,
+          fade_out: 0,
+          fade_curve: "linear",
+          muted: false,
+        });
+        return ok({ clip_id }, true);
+      }
       case "move_clips": {
         const targets = this.resolveClips(args.clips, "clips");
         if (!Array.isArray(targets)) return targets;
@@ -2045,6 +2330,14 @@ export class FakeTransport implements Transport {
         const hit = this.resolveClip(args.clip);
         if (!("clip" in hit)) return hit;
         const { clip } = hit;
+        // The real core trims audio clips too (advancing the take's
+        // src_offset_sec); the fake leaves that to the headless tests.
+        if (clip.type !== "pattern_clip") {
+          return err(
+            "invalid_args",
+            `trim_clip on audio clips is not implemented in FakeTransport (the real core supports it — the take's src_offset_sec shifts with the start edge). Exercise it against rdaw-headless instead`,
+          );
+        }
         const curEnd = clip.start + clip.len;
         const newStart = hasStart ? (args.start as number) : clip.start;
         let newLen: number;
@@ -2086,6 +2379,12 @@ export class FakeTransport implements Transport {
         const hit = this.resolveClip(args.clip);
         if (!("clip" in hit)) return hit;
         const { track, clip } = hit;
+        if (clip.type !== "pattern_clip") {
+          return err(
+            "invalid_args",
+            `split_clip on audio clips is not implemented in FakeTransport (the real core supports it — the tail take's src_offset_sec advances). Exercise it against rdaw-headless instead`,
+          );
+        }
         const at = args.at;
         const end = clip.start + clip.len;
         if (
@@ -2152,20 +2451,35 @@ export class FakeTransport implements Transport {
             );
           }
         }
-        // Copies stay linked to the originals' slots and keep length,
-        // offset and muted state — copies of the originals, never of
-        // other copies.
+        // Copies keep the originals' fields — slots/offsets on pattern
+        // clips, takes/gain/fades on audio clips — copies of the
+        // originals, never of other copies.
         const copies = targets.map(({ track, clip }) => ({
           track,
-          copy: {
-            type: "pattern_clip" as const,
-            id: this.nextId(),
-            slot: clip.slot,
-            start: clip.start + delta,
-            len: clip.len,
-            offset: clip.offset,
-            muted: clip.muted,
-          },
+          copy:
+            clip.type === "pattern_clip"
+              ? ({
+                  type: "pattern_clip",
+                  id: this.nextId(),
+                  slot: clip.slot,
+                  start: clip.start + delta,
+                  len: clip.len,
+                  offset: clip.offset,
+                  muted: clip.muted,
+                } satisfies FakeClip)
+              : ({
+                  type: "audio_clip",
+                  id: this.nextId(),
+                  takes: clone(clip.takes),
+                  active: clip.active,
+                  start: clip.start + delta,
+                  len: clip.len,
+                  gain_db: clip.gain_db,
+                  fade_in: clip.fade_in,
+                  fade_out: clip.fade_out,
+                  fade_curve: clip.fade_curve,
+                  muted: clip.muted,
+                } satisfies FakeClip),
         }));
         this.commit();
         for (const { track, copy } of copies) track.clips.push(copy);
@@ -2222,6 +2536,12 @@ export class FakeTransport implements Transport {
         const hit = this.resolveClip(args.clip);
         if (!("clip" in hit)) return hit;
         const { track, clip } = hit;
+        if (clip.type !== "pattern_clip") {
+          return err(
+            "invalid_args",
+            "audio clips are not linked; nothing to make unique — make_slot_unique applies to pattern clips only",
+          );
+        }
         const slot = this.project.slots[clip.slot];
         if (slot === undefined) {
           return err(
@@ -2258,6 +2578,114 @@ export class FakeTransport implements Transport {
         return ok(
           { slot_id: slotId, pattern_ids: copies.map((p) => p.id) },
           true,
+        );
+      }
+      case "add_section": {
+        const name = checkName(args.name, "name");
+        if (isErr(name)) return name;
+        const { start, end } = args;
+        if (
+          typeof start !== "number" ||
+          !Number.isInteger(start) ||
+          start < 0 ||
+          typeof end !== "number" ||
+          !Number.isInteger(end) ||
+          end <= start
+        ) {
+          return err(
+            "invalid_args",
+            `end must be > start with both ≥ 0 (got start ${JSON.stringify(start)}, end ${JSON.stringify(end)}). One bar is 3840, one step is 240. Example: {"start":0,"end":7680}`,
+          );
+        }
+        if (end > MAX_TICK) {
+          return err(
+            "invalid_args",
+            `end must be ≤ ${MAX_TICK} ticks (got ${end}). One bar is 3840, one step is 240`,
+          );
+        }
+        const section_id = this.nextId();
+        this.commit();
+        this.project.sections.push({ id: section_id, name, start, end });
+        this.sortSections();
+        return ok({ section_id }, true);
+      }
+      case "update_section": {
+        const hasName = args.name !== undefined && args.name !== null;
+        const hasStart = args.start !== undefined && args.start !== null;
+        const hasEnd = args.end !== undefined && args.end !== null;
+        if (!hasName && !hasStart && !hasEnd) {
+          return err(
+            "invalid_args",
+            'update_section needs at least one of "name", "start", "end". Example: {"section":"<section_id>","name":"Hook"}',
+          );
+        }
+        const section = this.project.sections.find(
+          (s) => s.id === args.section,
+        );
+        if (section === undefined) {
+          return err("invalid_args", this.unknownSectionMessage(args.section));
+        }
+        let name: string;
+        if (hasName) {
+          const checked = checkName(args.name, "name");
+          if (isErr(checked)) return checked;
+          name = checked;
+        } else {
+          name = section.name;
+        }
+        if (
+          hasStart &&
+          (typeof args.start !== "number" ||
+            !Number.isInteger(args.start) ||
+            args.start < 0)
+        ) {
+          return err(
+            "invalid_args",
+            `start must be an integer ≥ 0 ticks (got ${JSON.stringify(args.start)}). One bar is 3840, one step is 240`,
+          );
+        }
+        const newStart = hasStart ? (args.start as number) : section.start;
+        const newEnd = hasEnd ? (args.end as number) : section.end;
+        if (
+          typeof newEnd !== "number" ||
+          !Number.isInteger(newEnd) ||
+          newEnd > MAX_TICK ||
+          newEnd <= newStart
+        ) {
+          return err(
+            "invalid_args",
+            `end must be > start after the update (got effective start ${newStart}, end ${JSON.stringify(hasEnd ? args.end : newEnd)}; section ${JSON.stringify(args.section)} is currently ${section.start}–${section.end}). One bar is 3840, one step is 240`,
+          );
+        }
+        if (
+          name === section.name &&
+          newStart === section.start &&
+          newEnd === section.end
+        ) {
+          return ok({ section_id: section.id }, false);
+        }
+        this.commit();
+        section.name = name;
+        section.start = newStart;
+        section.end = newEnd;
+        this.sortSections();
+        return ok({ section_id: section.id }, true);
+      }
+      case "remove_section": {
+        const i = this.project.sections.findIndex(
+          (s) => s.id === args.section,
+        );
+        if (i < 0) {
+          return err("invalid_args", this.unknownSectionMessage(args.section));
+        }
+        this.commit();
+        this.project.sections.splice(i, 1);
+        return ok({ removed: true }, true);
+      }
+      case "import_audio": {
+        return err(
+          "invalid_args",
+          "import_audio cannot read files in FakeTransport — the in-browser fake has no filesystem. Tests seed project.audio directly with FakeTransport.seedAudio({id?, name, sample_rate, channels, frames})",
         );
       }
       case "update_pad": {
@@ -2299,6 +2727,12 @@ export class FakeTransport implements Transport {
         if (!track) {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
+        if (track.kind.type !== "instrument") {
+          return err(
+            "invalid_args",
+            this.notInstrumentTrackMessage(track),
+          );
+        }
         const preset = INSTRUMENT_PRESETS.find((p) => p.id === args.preset);
         if (preset === undefined) {
           return err(
@@ -2317,6 +2751,12 @@ export class FakeTransport implements Transport {
         const track = this.project.tracks.find((t) => t.id === args.track);
         if (!track) {
           return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        if (track.kind.type !== "instrument") {
+          return err(
+            "invalid_args",
+            this.notInstrumentTrackMessage(track),
+          );
         }
         const instrument = track.kind.instrument;
         const param = args.param;

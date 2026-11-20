@@ -87,6 +87,12 @@ export default function StepSequencer(props: {
   const trackId = () => openTarget().trackId;
   const patternId = () => openTarget().patternId;
 
+  // The track Steps is pointed at — used to tell an audio track's
+  // "nothing to step-edit" state apart from a missing pattern.
+  const openTrack = createMemo(() =>
+    props.context()?.project.tracks?.find((t) => t.id === trackId()),
+  );
+
   // Detail queries: rows from get_track, notes/swing/lengths from
   // get_pattern. Both re-run on mount, when the ids change, and on every
   // transport change event — plus after each dispatch below.
@@ -256,8 +262,9 @@ export default function StepSequencer(props: {
     }
   };
 
-  const view = createMemo<"loading" | "empty" | "grid">(() => {
+  const view = createMemo<"loading" | "empty" | "audio" | "grid">(() => {
     if (props.context() === undefined) return "loading";
+    if (openTrack()?.kind?.type === "audio") return "audio";
     if (patternId() === undefined) return "empty";
     return pattern() === null ? "loading" : "grid";
   });
@@ -267,7 +274,14 @@ export default function StepSequencer(props: {
       <Show
         when={view() === "grid"}
         fallback={
-          view() === "empty" ? (
+          view() === "audio" ? (
+            <div class="seq-empty" data-testid="step-seq-audio">
+              <p>
+                Audio track — it plays audio clips; there is no pattern
+                to step-edit.
+              </p>
+            </div>
+          ) : view() === "empty" ? (
             <div class="seq-empty">
               <p>No drum pattern in this project yet.</p>
               <button

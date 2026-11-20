@@ -855,3 +855,200 @@ describe("playlist clip gestures", () => {
     });
   });
 });
+
+/** The single section block currently rendered (its testid carries
+ * the fake-assigned id). */
+const sectionBlock = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>(
+    "[data-testid^='playlist-section-'][data-start]",
+  );
+
+describe("playlist sections lane", () => {
+  it("sections lane: add, rename, remove dispatch section commands", async () => {
+    const transport = new FakeTransport();
+    const { container, getByTestId, queryByTestId } =
+      await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // No loop region set → the section covers the bar under the
+    // playhead (bar 1, per the button's tooltip).
+    fireEvent.click(getByTestId("playlist-add-section"));
+    await waitFor(() => expect(callsOf(spy, "add_section")).toHaveLength(1));
+    expect(callsOf(spy, "add_section")[0][0]).toEqual({
+      cmd: "add_section",
+      args: { name: "Section 1", start: 0, end: BAR },
+    });
+
+    // The mirror renders the labelled block.
+    await waitFor(() => expect(sectionBlock(container)).toBeTruthy());
+    const block = sectionBlock(container)!;
+    const sectionId = block
+      .getAttribute("data-testid")!
+      .replace("playlist-section-", "");
+    expect(block.getAttribute("data-start")).toBe("0");
+    expect(block.getAttribute("data-end")).toBe(String(BAR));
+    expect(block.textContent).toContain("Section 1");
+
+    // Double-click the name → inline field → Enter commits ONE
+    // update_section.
+    fireEvent.dblClick(
+      block.querySelector(".pl-section-name") as HTMLElement,
+    );
+    const input = getByTestId(
+      `playlist-section-${sectionId}-rename`,
+    ) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "Intro" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const updates = callsOf(spy, "update_section");
+    expect(updates).toHaveLength(1);
+    expect(updates[0][0]).toEqual({
+      cmd: "update_section",
+      args: { section: sectionId, name: "Intro" },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-section-${sectionId}`).textContent,
+      ).toContain("Intro"),
+    );
+
+    // The × on the block removes it.
+    fireEvent.click(getByTestId(`playlist-section-${sectionId}-remove`));
+    const removes = callsOf(spy, "remove_section");
+    expect(removes).toHaveLength(1);
+    expect(removes[0][0]).toEqual({
+      cmd: "remove_section",
+      args: { section: sectionId },
+    });
+    await waitFor(() =>
+      expect(queryByTestId(`playlist-section-${sectionId}`)).toBeNull(),
+    );
+  });
+
+  it("clicking a section sets the loop to it", async () => {
+    const transport = new FakeTransport();
+    const { section_id } = await dispatch(transport, {
+      cmd: "add_section",
+      args: { name: "Chorus", start: 2 * BAR, end: 6 * BAR },
+    });
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId(`playlist-section-${section_id}`));
+    const loops = callsOf(spy, "set_loop");
+    expect(loops).toHaveLength(1);
+    expect(loops[0][0]).toEqual({
+      cmd: "set_loop",
+      args: { start: 2 * BAR, end: 6 * BAR },
+    });
+    // The mirror's loop_region drives the loop element.
+    await waitFor(() => getByTestId("playlist-loop"));
+  });
+
+  it("+ Section covers the loop region when one is set", async () => {
+    const transport = new FakeTransport();
+    await dispatch(transport, {
+      cmd: "set_loop",
+      args: { start: BAR, end: 3 * BAR },
+    });
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId("playlist-add-section"));
+    await waitFor(() => expect(callsOf(spy, "add_section")).toHaveLength(1));
+    expect(callsOf(spy, "add_section")[0][0]).toEqual({
+      cmd: "add_section",
+      args: { name: "Section 1", start: BAR, end: 3 * BAR },
+    });
+  });
+});
+
+/** An audio track with one audio clip on a seeded file. */
+const seedAudioClip = async (transport: FakeTransport) => {
+  const { track_id } = await dispatch(transport, {
+    cmd: "add_track",
+    args: { kind: "audio" },
+  });
+  const audio = transport.seedAudio({
+    name: "amen.wav",
+    sample_rate: 44100,
+    channels: 2,
+    frames: 44100,
+  });
+  const clip = (
+    await dispatch(transport, {
+      cmd: "add_audio_clip",
+      args: { track: track_id, audio, start: 0, len: 2 * BAR },
+    })
+  ).clip_id as string;
+  return { track: track_id as string, audio, clip };
+};
+
+describe("playlist audio clips", () => {
+  it("audio clip renders and moves via move_clips", async () => {
+    const transport = new FakeTransport();
+    const { track, clip } = await seedAudioClip(transport);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // The audio track is a normal lane with a mute control; the clip
+    // is a block labelled with the audio file's name, marked
+    // data-kind="audio", with no slot or pattern loop marks.
+    expect(getByTestId(`playlist-lane-${track}`)).toBeTruthy();
+    expect(getByTestId(`track-mute-${track}`)).toBeTruthy();
+    const el = getByTestId(`playlist-clip-${clip}`);
+    expect(el.getAttribute("data-kind")).toBe("audio");
+    expect(el.getAttribute("data-slot")).toBeNull();
+    expect(el.getAttribute("data-start")).toBe("0");
+    expect(el.getAttribute("data-len")).toBe(String(2 * BAR));
+    expect(el.textContent).toContain("amen.wav");
+    expect(el.querySelectorAll(".pl-loop-mark")).toHaveLength(0);
+    expect(queryByTestId(`playlist-clip-${clip}-link`)).toBeNull();
+
+    // The same body-drag pathway moves it.
+    fireEvent.mouseDown(el, { clientX: 10, button: 0 });
+    // dx = 130 px → 5200 ticks → bar-snapped to 3840.
+    fireEvent.mouseMove(window, { clientX: 140 });
+    fireEvent.mouseUp(window, { clientX: 140 });
+    const moves = callsOf(spy, "move_clips");
+    expect(moves).toHaveLength(1);
+    expect(moves[0][0]).toEqual({
+      cmd: "move_clips",
+      args: { clips: [clip], delta: BAR },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).getAttribute("data-start"),
+      ).toBe(String(BAR)),
+    );
+  });
+
+  it("audio clips take mute and delete through the same selection commands", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    fireEvent.keyDown(getByTestId("playlist"), { key: "m" });
+    expect(callsOf(spy, "set_clip_muted")).toHaveLength(1);
+    expect(callsOf(spy, "set_clip_muted")[0][0]).toEqual({
+      cmd: "set_clip_muted",
+      args: { clips: [clip], muted: true },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).classList.contains("muted"),
+      ).toBe(true),
+    );
+
+    fireEvent.keyDown(getByTestId("playlist"), { key: "Delete" });
+    expect(callsOf(spy, "delete_clips")).toHaveLength(1);
+    await waitFor(() =>
+      expect(queryByTestId(`playlist-clip-${clip}`)).toBeNull(),
+    );
+  });
+});

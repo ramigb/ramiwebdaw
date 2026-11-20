@@ -76,6 +76,20 @@ export function openPatternTarget(
   const slots = project?.slots != null ? Object.values(project.slots) : [];
   const patterns = project?.patterns;
 
+  /** A track's first slot's active pattern (what its clips play). */
+  const activePatternOf = (trackId: string): string | undefined => {
+    for (const slot of slots) {
+      if (slot == null || slot.track !== trackId) continue;
+      const active = typeof slot.active === "number" ? slot.active : 0;
+      const pid = Array.isArray(slot.variants)
+        ? slot.variants[active]
+        : undefined;
+      if (typeof pid !== "string") continue;
+      if (patterns == null || pid in patterns) return pid;
+    }
+    return undefined;
+  };
+
   // `show {target:"<pattern id>"}` focuses a pattern explicitly — even
   // one on another track (its slot owns the rows then).
   const target = viewState(context)?.target;
@@ -90,23 +104,29 @@ export function openPatternTarget(
     };
   }
 
-  // Otherwise the first instrument track's first slot's active pattern.
-  const id = firstInstrument;
-  if (id === undefined || project?.slots == null) {
-    return { trackId: id, patternId: undefined };
-  }
-  for (const slot of slots) {
-    if (slot == null || slot.track !== id) continue;
-    const active = typeof slot.active === "number" ? slot.active : 0;
-    const pid = Array.isArray(slot.variants)
-      ? slot.variants[active]
-      : undefined;
-    if (typeof pid !== "string") continue;
-    if (patterns == null || pid in patterns) {
-      return { trackId: id, patternId: pid };
+  // `show {target:"<track id>"}` focuses a track: an instrument track
+  // shows its own slot's active pattern; an audio track has no
+  // patterns — the editors show their empty state rather than an
+  // unrelated track's pattern.
+  if (typeof target === "string") {
+    const t = tracks.find((x) => x != null && x.id === target);
+    if (t !== undefined) {
+      return {
+        trackId: t.id,
+        patternId:
+          t.kind?.type === "instrument"
+            ? activePatternOf(t.id)
+            : undefined,
+      };
     }
   }
-  return { trackId: id, patternId: undefined };
+
+  // Otherwise the first instrument track's first slot's active pattern.
+  const id = firstInstrument;
+  return {
+    trackId: id,
+    patternId: id === undefined ? undefined : activePatternOf(id),
+  };
 }
 
 /**

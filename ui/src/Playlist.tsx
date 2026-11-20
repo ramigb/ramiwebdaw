@@ -53,10 +53,17 @@ const SNAP_TICKS: Record<Exclude<SnapMode, "off">, number> = {
   step: TICKS_PER_STEP,
 };
 
-/** A `pattern_clip` inside `tracks[].clips` (untrusted reply shape). */
+/** A clip inside `tracks[].clips` (untrusted reply shape): a
+ * `pattern_clip` playing a slot, or an `audio_clip` playing the
+ * active take of an imported file. */
 interface ClipView {
   id: string;
-  slot: string;
+  kind: "pattern" | "audio";
+  /** The slot the clip plays (pattern clips only). */
+  slot?: string;
+  /** The audio id the active take plays (audio clips only) — the
+   * `audio` field `get_context` flattens onto the clip. */
+  audio?: string;
   start: number;
   len: number;
   /** Ticks into the pattern loop where playback begins (default 0). */
@@ -70,23 +77,30 @@ interface TrackView {
   color: number;
   role: string;
   instrument: boolean;
+  audio: boolean;
   mute: boolean;
   solo: boolean;
   clips: ClipView[];
+}
+
+/** A `project.sections[]` entry: a named range on the ruler. */
+interface SectionView {
+  id: string;
+  name: string;
+  start: number;
+  end: number;
 }
 
 /** `tracks[].clips` → validated clip views; malformed entries drop out. */
 function parseClips(track: unknown): ClipView[] {
   const clips = (track as { clips?: unknown })?.clips;
   if (!Array.isArray(clips)) return [];
-  return clips.flatMap((c) => {
+  return clips.flatMap((c): ClipView[] => {
     const o = c as Record<string, unknown> | null;
     if (
       o === null ||
       typeof o !== "object" ||
-      o.type !== "pattern_clip" ||
       typeof o.id !== "string" ||
-      typeof o.slot !== "string" ||
       typeof o.start !== "number" ||
       !Number.isInteger(o.start) ||
       o.start < 0 ||
@@ -96,22 +110,39 @@ function parseClips(track: unknown): ClipView[] {
     ) {
       return [];
     }
-    const offset =
-      typeof o.offset === "number" &&
-      Number.isInteger(o.offset) &&
-      o.offset >= 0
-        ? o.offset
-        : 0;
-    return [
-      {
-        id: o.id,
-        slot: o.slot,
-        start: o.start,
-        len: o.len,
-        offset,
-        muted: o.muted === true,
-      },
-    ];
+    const base = {
+      id: o.id,
+      start: o.start,
+      len: o.len,
+      muted: o.muted === true,
+    };
+    if (o.type === "pattern_clip") {
+      if (typeof o.slot !== "string") return [];
+      const offset =
+        typeof o.offset === "number" &&
+        Number.isInteger(o.offset) &&
+        o.offset >= 0
+          ? o.offset
+          : 0;
+      return [{ ...base, kind: "pattern" as const, slot: o.slot, offset }];
+    }
+    if (o.type === "audio_clip") {
+      // The active take's audio id — `get_context` flattens it onto
+      // the clip; `takes[active].audio` is the fallback when it
+      // didn't.
+      let audio = typeof o.audio === "string" ? o.audio : undefined;
+      if (audio === undefined && Array.isArray(o.takes)) {
+        const active =
+          typeof o.active === "number" && Number.isInteger(o.active)
+            ? o.active
+            : 0;
+        const take = o.takes[active] ?? o.takes[0];
+        const a = (take as { audio?: unknown } | null)?.audio;
+        audio = typeof a === "string" ? a : undefined;
+      }
+      return [{ ...base, kind: "audio" as const, audio, offset: 0 }];
+    }
+    return [];
   });
 }
 
@@ -141,6 +172,10 @@ export default function Playlist(props: {
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [paletteFor, setPaletteFor] = createSignal<string | null>(null);
   const [confirmRemove, setConfirmRemove] = createSignal<string | null>(null);
+  // Section id being renamed inline (double-click on the name).
+  const [renamingSection, setRenamingSection] = createSignal<string | null>(
+    null,
+  );
 
   const tracks = createMemo<TrackView[]>(() => {
     const list = props.context()?.project.tracks;
@@ -172,12 +207,47 @@ export default function Playlist(props: {
           color,
           role,
           instrument: t.kind?.type === "instrument",
+          audio: t.kind?.type === "audio",
           mute: raw.mute === true,
           solo: raw.solo === true,
           clips: parseClips(t),
         },
       ];
     });
+  });
+
+  /** `project.sections[]` → validated views, sorted by start like
+   * core materializes them. */
+  const sections = createMemo<SectionView[]>(() => {
+    const list = props.context()?.project.sections;
+    if (!Array.isArray(list)) return [];
+    return list
+      .flatMap((s): SectionView[] => {
+        const o = s as {
+          id?: unknown;
+          name?: unknown;
+          start?: unknown;
+          end?: unknown;
+        } | null;
+        if (
+          o === null ||
+          typeof o !== "object" ||
+          typeof o.id !== "string" ||
+          typeof o.name !== "string" ||
+          typeof o.start !== "number" ||
+          !Number.isInteger(o.start) ||
+          o.start < 0 ||
+          typeof o.end !== "number" ||
+          !Number.isInteger(o.end) ||
+          o.end <= o.start
+        ) {
+          return [];
+        }
+        return [{ id: o.id, name: o.name, start: o.start, end: o.end }];
+      })
+      .sort(
+        (a, b) => a.start - b.start || a.end - b.end || a.id.localeCompare(b.id),
+      );
   });
 
   const slots = () => props.context()?.project.slots ?? {};
@@ -202,10 +272,13 @@ export default function Playlist(props: {
   /** slot id → how many clips reference it; >1 means they are linked. */
   const slotUse = createMemo(() => {
     const use = new Map<string, number>();
-    for (const c of allClips()) use.set(c.slot, (use.get(c.slot) ?? 0) + 1);
+    for (const c of allClips()) {
+      if (c.slot !== undefined) use.set(c.slot, (use.get(c.slot) ?? 0) + 1);
+    }
     return use;
   });
-  const isLinked = (clip: ClipView) => (slotUse().get(clip.slot) ?? 0) > 1;
+  const isLinked = (clip: ClipView) =>
+    clip.slot !== undefined && (slotUse().get(clip.slot) ?? 0) > 1;
 
   const selClips = createMemo(() =>
     allClips().filter((c) => selected().has(c.id)),
@@ -227,8 +300,17 @@ export default function Playlist(props: {
     return typeof pid === "string" ? pid : undefined;
   };
 
+  /** Clip label: the active pattern's name for pattern clips, the
+   * audio file's name for audio clips (core's `audio_name`). */
   const clipName = (clip: ClipView): string => {
-    const pid = slotPattern(clip.slot);
+    if (clip.kind === "audio") {
+      const name =
+        clip.audio !== undefined
+          ? props.context()?.project.audio?.[clip.audio]?.name
+          : undefined;
+      return typeof name === "string" ? name : "audio";
+    }
+    const pid = clip.slot !== undefined ? slotPattern(clip.slot) : undefined;
     const name = pid !== undefined ? patterns()[pid]?.name : undefined;
     return typeof name === "string" ? name : "clip";
   };
@@ -237,6 +319,7 @@ export default function Playlist(props: {
    * loop marks drawn when a clip outlives one pattern pass. The clip's
    * `offset` (where inside the loop playback begins) shifts them. */
   const loopMarks = (clip: ClipView): number[] => {
+    if (clip.kind !== "pattern" || clip.slot === undefined) return [];
     const pid = slotPattern(clip.slot);
     const plen = pid !== undefined ? patterns()[pid]?.length_ticks : undefined;
     if (typeof plen !== "number" || plen <= 0) {
@@ -257,6 +340,7 @@ export default function Playlist(props: {
     }
     const loop = loopRegion();
     if (loop !== null) end = Math.max(end, loop.end);
+    for (const s of sections()) end = Math.max(end, s.end);
     return end + TRAILING_BARS * TICKS_PER_BAR;
   });
 
@@ -332,6 +416,55 @@ export default function Playlist(props: {
 
   const cancelRename = (trackId: string) => {
     if (renaming() === trackId) setRenaming(null);
+  };
+
+  // Section rename: Enter/blur commits ONE update_section (skipped
+  // when the trimmed name is empty or unchanged — core would reject
+  // or no-op it); Esc cancels with no dispatch. The `renamingSection`
+  // guard keeps a commit from firing twice when Enter's unmount is
+  // followed by a blur event.
+  const commitSectionRename = (section: SectionView, el: HTMLInputElement) => {
+    if (renamingSection() !== section.id) return;
+    setRenamingSection(null);
+    const name = el.value.trim();
+    if (name !== "" && name !== section.name) {
+      run({ cmd: "update_section", args: { section: section.id, name } });
+    }
+  };
+
+  const cancelSectionRename = (sectionId: string) => {
+    if (renamingSection() === sectionId) setRenamingSection(null);
+  };
+
+  // "+ Section": the new section covers the loop region when one is
+  // set, else the bar under the playhead (1 bar long; the playhead is
+  // runtime state — one get_transport query per click). The name is
+  // the next free "Section N".
+  const addSection = async () => {
+    let range = loopRegion();
+    if (range === null) {
+      try {
+        const v = await props.transport.query({
+          query: "get_transport",
+          args: {},
+        });
+        const ph = (v as { playhead_ticks?: unknown }).playhead_ticks;
+        const bar =
+          Math.floor(
+            (typeof ph === "number" && ph >= 0 ? ph : 0) / TICKS_PER_BAR,
+          ) * TICKS_PER_BAR;
+        range = { start: bar, end: bar + TICKS_PER_BAR };
+      } catch {
+        range = { start: 0, end: TICKS_PER_BAR };
+      }
+    }
+    const used = new Set(sections().map((s) => s.name));
+    let n = 1;
+    while (used.has(`Section ${n}`)) n++;
+    run({
+      cmd: "add_section",
+      args: { name: `Section ${n}`, start: range.start, end: range.end },
+    });
   };
 
   /** Two-click remove: the first click arms the button's confirm
@@ -433,6 +566,8 @@ export default function Playlist(props: {
   // Double-click a clip → open its slot's active pattern in Steps.
   const onClipDblClick = (e: MouseEvent, clip: ClipView) => {
     e.stopPropagation();
+    // Audio clips have no pattern — Steps has nothing to show.
+    if (clip.kind !== "pattern" || clip.slot === undefined) return;
     const pattern = slotPattern(clip.slot);
     run({ cmd: "show", args: { view: "steps", target: pattern ?? null } });
   };
@@ -800,6 +935,96 @@ export default function Playlist(props: {
               />
             </Show>
           </div>
+          <div class="pl-sections" data-testid="playlist-sections">
+            <div class="pl-lane-head pl-sections-head">
+              <button
+                type="button"
+                class="pl-add-section"
+                data-testid="playlist-add-section"
+                title="Add a section label over the timeline — covers the loop region when one is set, else the bar under the playhead (1 bar)."
+                onClick={() => void addSection()}
+              >
+                + Section
+              </button>
+            </div>
+            <div class="pl-sections-strip">
+              <For each={sections()}>
+                {(section) => (
+                  <div
+                    class="pl-section"
+                    data-testid={`playlist-section-${section.id}`}
+                    data-start={section.start}
+                    data-end={section.end}
+                    style={{
+                      left: px(section.start),
+                      width: px(section.end - section.start),
+                    }}
+                    title={`Section "${section.name}" — click to loop this range; double-click the name to rename it.`}
+                    onClick={() =>
+                      run({
+                        cmd: "set_loop",
+                        args: { start: section.start, end: section.end },
+                      })
+                    }
+                  >
+                    <Show
+                      when={renamingSection() === section.id}
+                      fallback={
+                        <span
+                          class="pl-section-name"
+                          onDblClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingSection(section.id);
+                          }}
+                        >
+                          {section.name}
+                        </span>
+                      }
+                    >
+                      <input
+                        type="text"
+                        class="pl-section-input"
+                        data-testid={`playlist-section-${section.id}-rename`}
+                        value={section.name}
+                        title="Type the new section name — Enter commits it, Esc cancels."
+                        ref={(el) => {
+                          el.focus();
+                          el.select();
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            commitSectionRename(section, e.currentTarget);
+                          } else if (e.key === "Escape") {
+                            cancelSectionRename(section.id);
+                          }
+                        }}
+                        onBlur={(e) =>
+                          commitSectionRename(section, e.currentTarget)
+                        }
+                      />
+                    </Show>
+                    <button
+                      type="button"
+                      class="pl-section-remove"
+                      data-testid={`playlist-section-${section.id}-remove`}
+                      title={`Remove section "${section.name}".`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        run({
+                          cmd: "remove_section",
+                          args: { section: section.id },
+                        });
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </div>
           <For each={tracks()}>
             {(track, index) => (
               <div
@@ -1015,6 +1240,7 @@ export default function Playlist(props: {
                           data-testid={`playlist-clip-${clip.id}`}
                           data-start={clip.start}
                           data-len={clip.len}
+                          data-kind={clip.kind}
                           data-slot={clip.slot}
                           data-preview={
                             clipPreview()[clip.id] !== undefined
@@ -1026,7 +1252,11 @@ export default function Playlist(props: {
                             left: px(shown().start),
                             width: px(shown().len),
                           }}
-                          title={`${clipName(clip)} — click to select, drag to move, drag an edge to trim, Alt+click to split, double-click to edit in Steps.`}
+                          title={
+                            clip.kind === "audio"
+                              ? `${clipName(clip)} — audio clip: click to select, drag to move, drag an edge to trim, Alt+click to split.`
+                              : `${clipName(clip)} — click to select, drag to move, drag an edge to trim, Alt+click to split, double-click to edit in Steps.`
+                          }
                           onMouseDown={(e) => onClipMouseDown(e, clip)}
                           onDblClick={(e) => onClipDblClick(e, clip)}
                         >
