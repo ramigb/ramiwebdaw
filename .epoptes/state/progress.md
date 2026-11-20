@@ -21,3 +21,6 @@ One row per round, newest at the bottom.
 | c6 | 0h08m | C-41, C-40 | ok | headless drives live engine (NullOutput); M1 check section with name guards |
 | c6 | 0h17m | C-42 | ok | cpal behind audio-out, device switching w/ fallback, src-tauri wired |
 | c6 | 0h23m | C-39, C-30 | ok | Playwright transport story; milestones-check M1 passes; tauri lock seeded |
+| c7 | 0h08m | C-43, M1 critic | ok | kick-loop script + Windows doc; M1 done, 5 fix cards |
+| c7 | 0h19m | C-12, C-50 | ok | M2 split into 9 cards; step-seq commands + polymeter test |
+| c7 | 0h30m | C-51, C-55 | ok | swing exact at playback; step sequencer UI |
