@@ -342,3 +342,6 @@
 {"ts":"2026-11-20T05:46:49.402Z","op":"comment","id":"C-95","text":"7 M2/M3 deviation bullets in architecture.md","by":"orchestrator","cycle":12}
 {"ts":"2026-11-20T05:46:49.702Z","op":"set","id":"C-68","by":"orchestrator","cycle":12,"column":"done"}
 {"ts":"2026-11-20T05:46:49.703Z","op":"comment","id":"C-68","text":"covered by C-95 (4 M2 deviation bullets)","by":"orchestrator","cycle":12}
+{"ts":"2026-11-20T05:54:59.048Z","op":"set","id":"C-84","by":"orchestrator","cycle":12,"column":"review"}
+{"ts":"2026-11-20T05:58:01.268Z","op":"set","id":"C-84","by":"orchestrator","cycle":12,"column":"done"}
+{"ts":"2026-11-20T05:58:01.269Z","op":"comment","id":"C-84","text":"engine synth.rs: 32-voice PolyBLEP/SVF/ADSR/pitch env/drive pool, compiled synth_events/patches; synth_a4_is_440_hz (440.0000 Hz), saw 440.0179 Hz, release, polyphony, deterministic; no_alloc covers synth","by":"orchestrator","cycle":12}

@@ -1,18 +1,18 @@
-# Handoff (end of cycle 11)
-Current milestone: M3 "Agent v1" (board header still says M1: only med/low M1 cards remain). M3 cards done: C-70..C-80 (all but C-81). check.sh green at 4c0aa5b (incl. new "agent vs headless" step); Playwright 4/4 at f180430.
-M3 done-when status (all have passing tests, not yet in milestones-check):
-- hero 3 part 1 scripted plan: evals/turns.mjs hero3_part1 + `npm run eval -- --eval hero3-part1 --provider scripted --model hero3`.
-- 5-call turn = 1 undo step / Stop mid-turn = 1 step: evals/turns.mjs (real headless), in check.sh.
-- parity test passes; eval evals/hero3/part1.ts exists. Playwright e2e/agent.spec.ts "agent boom-bap".
-Next:
-1. C-81 (helper): brief READY at .epoptes/run/briefs/C-81.md → dispatch, then run `bash scripts/milestones-check.sh M3` yourself, then critic review of M3 (first M3 commit: 553656e^ … check `git log --oneline | grep C-7`), scores line, milestone event + notify. M3 notify text must name the blind src-tauri edits: origin param (C-73), keyring get/set/delete_api_key + tauri-plugin-http + http capability scope (C-76); notes at top of src-tauri/src/lib.rs.
-2. Then M4-plan (C-14): expand into 5-12 cards.
-3. Med cards waiting: C-64 (engine detune ignored), C-46, C-65, C-66.
+# Handoff (end of cycle 12)
+M3 DONE (milestone event + notify sent; critic scores line appended; fixes C-93..C-97 filed, no high).
+Current milestone: M4 "Piano roll + Synth + 808" (board header may still say M1: only med/low M1 cards remain).
+M4 cards: C-82 core synth/melodic model ✔, C-87 piano view ✔, C-88 velocity/ghosts/scale ✔, C-84 synth voice (see below).
+M4 done-when: 1/4 passing (synth A4 → 440 Hz: crates/engine/tests/synth.rs synth_a4_is_440_hz). Open: 808 glide (C-85), Playwright piano→steps (C-90), hero 3 part 2 plan (C-91).
+Next (in order):
+1. C-83 set_instrument + set_instrument_param (engineer): brief READY at .epoptes/run/briefs/C-83.md. After it: gen-schema + fmt yourself.
+2. C-85 808 mono legato + glide (engineer, crates/engine/src/synth.rs + compile.rs mono fields already compiled). Done-when: overlapping notes glide, no retrigger onset.
+   Parallel (no cargo): C-89 instrument panel UI (needs C-83's command shapes → run after C-83, or with fake.ts per its doc comments).
+3. C-86 Sampler Melodic voice, C-90 Playwright piano story, C-91 hero 3 part 2 plan + eval, C-92 M4-check.
 Gotchas:
-- get_context now takes `full?: bool`: default is capped (~8000 chars, notes → note_count + hint) for agent injection; the UI mirror (store.ts) passes full:true. Specs comparing projects must use full:true.
-- show/select are runtime Core state (get_context.view), not undoable, changed:true.
-- Agent panel: scripted provider is DEV-only (dynamic import); ui/src/agent/realProviders.ts is the prod-safe provider list. vite build must not contain MockLanguageModel.
-- Devin workers' shell redirects to target/ are often refused: they write logs manually. Treat their logs as claims; rerun key checks yourself.
-- Don't wait on check.sh with `pgrep -f "scripts/check.sh"` (matches itself); use run_in_background and the notification.
-- Hard-coded tool-name lists: crates/headless/src/schema.rs + dispatch.rs. Every new-command brief must say so.
-- e2e/agent specs: reset = end_tx (ignore error) then new_project.
+- Synth params: one registry rdaw_core::SYNTH_PARAMS (crates/core/src/params.rs); engine reads by id via synth_param. Never re-declare defaults.
+- Engine synth: crates/engine/src/synth.rs (32-voice pool), EngineProject.synth_events/synth_patches. no_alloc.rs covers a synth track.
+- PianoRoll: test hooks data-testid piano-roll / piano-notes (li data-key/start/len/vel) / piano-ghosts; root data-scale-pcs.
+- Main view follows get_context.view (show). store.ts ProjectContext lacks `view` (read via cast in ui/src/openPattern.ts) — fix when touching store.ts.
+- Devin workers often can't run tsc/vitest/redirects: always rerun card checks yourself.
+- get_context `full:true` for comparisons; e2e reset = end_tx (ignore error) then new_project.
+- Hard-coded tool-name lists: crates/headless/src/schema.rs + dispatch.rs.

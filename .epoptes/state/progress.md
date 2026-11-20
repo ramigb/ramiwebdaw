@@ -36,3 +36,4 @@ One row per round, newest at the bottom.
 | c11 | 0h25m | C-72, C-77 | ok | core view/presets/descriptors queries, capped context; agent panel docked |
 | c11 | 1h05m | C-78, C-76 | ok | agent turns vs headless in check.sh; keychain + plugin-http (blind) |
 | c11 | 1h00m | C-80 | ok | Playwright agent story: scripted hero3 beat, one Ctrl+Z removes it |
+| c12 | 0h35m | C-81, C-87, C-82, C-88, C-95, C-68, C-84 | ok | M3 done; M4 synth model, piano view, synth voice 440 Hz |

@@ -13,11 +13,12 @@ mod engine;
 mod host;
 mod kit;
 mod preview;
+mod synth;
 
 #[cfg(feature = "audio-out")]
 pub mod cpal_out;
 
-pub use compile::{compile, EngineProject, Event, LoopFrames};
+pub use compile::{compile, EngineProject, Event, LoopFrames, SynthEvent, SynthPatch};
 pub use engine::{render_offline, Engine};
 pub use host::{channel, AudioRenderer, ControlSendError, EngineHandle, NullOutput};
 pub use preview::{audition, kit_sample, wav_file, Preview};

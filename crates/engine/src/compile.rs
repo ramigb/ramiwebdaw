@@ -2,7 +2,7 @@
 //! sample-accurate event list plus decoded sample buffers. All decoding and
 //! allocation happens here — never inside `Engine::process`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use rdaw_core::{Clip, Instrument, PadMode, Project, SamplerMode, TrackKind, PPQ};
@@ -70,6 +70,85 @@ pub struct Event {
     pub off_frame: Option<u64>,
 }
 
+/// One scheduled synth note: `frame` is note-on, `off_frame` note-off
+/// (synth notes are always gated). Everything the voice needs that is
+/// per-note lives here; everything per-track lives in
+/// [`EngineProject::synth_patches`] at index [`Self::patch`].
+#[derive(Debug, Clone)]
+pub struct SynthEvent {
+    /// Absolute position in ticks (PPQ 960) the event was scheduled at —
+    /// swing-warped like [`Event::tick`]; kept for debugging/tooling.
+    pub tick: u64,
+    /// Absolute output frame of the note-on — same
+    /// `round(tick * samples_per_tick)` math as [`Event::frame`].
+    pub frame: u64,
+    /// Absolute output frame of the note-off — `start + len` through the
+    /// same swing warp and rounding, `>= frame`, capped at the loop end.
+    pub off_frame: u64,
+    /// MIDI key 0–127; the voice pitches to
+    /// `440·2^((key + detune - 69)/12)` Hz.
+    pub key: u8,
+    /// Note velocity 0..=1 (unclamped like [`Event::gain`]'s factor).
+    pub vel: f32,
+    /// Per-note fine pitch offset in semitones.
+    pub detune: f32,
+    /// Index into [`EngineProject::synth_patches`].
+    pub patch: u32,
+}
+
+/// An `Instrument::Synth` param map resolved to plain numbers plus the
+/// per-sample coefficients the voice would otherwise have to derive on
+/// the audio thread. Every param was read by its
+/// [`SYNTH_PARAMS`](rdaw_core::SYNTH_PARAMS) id, defaulted when missing
+/// and clamped into the descriptor range — the voice never re-validates.
+/// `Copy` so a voice can hold it by value (no `Arc`, no refcount).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SynthPatch {
+    /// Oscillator wave: 0 sine, 1 saw, 2 square (PolyBLEP on 1 and 2).
+    pub wave: u8,
+    /// `gain_db` → linear, multiplied by note velocity at trigger.
+    pub gain: f32,
+    /// SVF base cutoff in Hz; the filter env raises it by
+    /// `2^(filter_env_oct × env)` per frame, clamped below `0.45·sr`.
+    pub cutoff_hz: f32,
+    /// Resonance 0..1 → SVF damping `2.0 − 1.9·res` (Q 0.5 … 10).
+    pub resonance: f32,
+    /// Filter env amount in octaves above `cutoff_hz` at env peak.
+    pub filter_env_oct: f32,
+    /// Amp ADSR stage lengths in output frames (`0` = stage skipped);
+    /// `amp_sustain` is the held level 0..=1.
+    pub amp_attack: u32,
+    /// See [`Self::amp_attack`].
+    pub amp_decay: u32,
+    /// Held amp level until note-off.
+    pub amp_sustain: f32,
+    /// Amp release length in frames (0 → a fixed minimum fade in the
+    /// voice so a hard note-off never clicks).
+    pub amp_release: u32,
+    /// Filter env ADSR stage lengths in output frames.
+    pub filt_attack: u32,
+    /// See [`Self::filt_attack`].
+    pub filt_decay: u32,
+    /// Held filter env level.
+    pub filt_sustain: f32,
+    /// Filter env release length in frames.
+    pub filt_release: u32,
+    /// Pitch envelope amount in semitones (−24..24), applied with an
+    /// exponential decay from note-on.
+    pub pitch_env_semis: f32,
+    /// Per-sample multiplier for the pitch envelope:
+    /// `exp(−1/pitch_env_decay_frames)` — a decay of `pitch_env_decay_ms`
+    /// reaches 1/e of the amount.
+    pub pitch_env_coeff: f64,
+    /// tanh drive 0..1; 0 bypasses the shaper entirely.
+    pub drive: f32,
+    /// `mono` != 0. Compiled for C-85 (legato/glide); a mono patch
+    /// currently plays polyphonic like any other.
+    pub mono: bool,
+    /// `glide_ms` → output frames. Compiled for C-85; unused today.
+    pub glide_frames: u32,
+}
+
 /// A loop region converted to output frames: `start` inclusive, `end`
 /// exclusive. The playhead reaching `end` jumps back to `start` —
 /// exactly, since both ends derive from absolute ticks via
@@ -95,6 +174,13 @@ pub struct EngineProject {
     pub samples_per_tick: f64,
     /// Note-on events sorted by `frame` (stable within equal frames).
     pub events: Vec<Event>,
+    /// Synth note events sorted by `frame` — a separate list because the
+    /// synth pool, not the sampler, consumes them.
+    pub synth_events: Vec<SynthEvent>,
+    /// Resolved synth patches, one per compiled synth track, referenced
+    /// by [`SynthEvent::patch`]. `Copy` values — a voice holds its patch
+    /// by value, so a project swap never leaves a dangling reference.
+    pub synth_patches: Vec<SynthPatch>,
     /// Mono sample buffers referenced by `Event::sample`. Kit buffers are
     /// `Arc`s into a process-wide `OnceLock`, so cloning is a refcount bump.
     pub samples: Vec<Arc<[f32]>>,
@@ -146,6 +232,54 @@ fn ms_to_frames(ms: f64, max_ms: f64, sample_rate: u32) -> u32 {
     (ms * f64::from(sample_rate) / 1000.0)
         .round()
         .min(f64::from(u32::MAX)) as u32
+}
+
+/// Read one synth param from a materialized `Instrument::Synth` map by
+/// its registered id: absent or non-finite → the descriptor's default,
+/// then clamped into the descriptor's range (materialize already fills
+/// and clamps, but compile never trusts a hand-built `Project`).
+fn synth_value(params: &BTreeMap<String, f64>, id: &str) -> f64 {
+    let Some(desc) = rdaw_core::synth_param(id) else {
+        return 0.0;
+    };
+    let raw = params.get(id).copied().unwrap_or(desc.default);
+    clamp_finite(raw, desc.min, desc.max, desc.default)
+}
+
+/// Resolve an `Instrument::Synth` param map into a [`SynthPatch`]:
+/// every param by its [`SYNTH_PARAMS`](rdaw_core::SYNTH_PARAMS) id,
+/// ms times → output frames, `gain_db` → linear, and the pitch-env
+/// decay folded into a per-sample exponential coefficient.
+fn synth_patch(params: &BTreeMap<String, f64>, sample_rate: u32) -> SynthPatch {
+    let get = |id: &str| synth_value(params, id);
+    // Time constant in frames: the env decays to 1/e after
+    // `pitch_env_decay_ms` (`exp(-1)` per constant).
+    let pitch_decay_frames = f64::from(ms_to_frames(
+        get("pitch_env_decay_ms"),
+        2_000.0,
+        sample_rate,
+    ))
+    .max(1.0);
+    SynthPatch {
+        wave: get("wave").round() as u8,
+        gain: db_to_lin(get("gain_db")),
+        cutoff_hz: get("cutoff_hz") as f32,
+        resonance: get("resonance") as f32,
+        filter_env_oct: get("filter_env_oct") as f32,
+        amp_attack: ms_to_frames(get("amp_attack_ms"), 5_000.0, sample_rate),
+        amp_decay: ms_to_frames(get("amp_decay_ms"), 10_000.0, sample_rate),
+        amp_sustain: get("amp_sustain") as f32,
+        amp_release: ms_to_frames(get("amp_release_ms"), 10_000.0, sample_rate),
+        filt_attack: ms_to_frames(get("filt_attack_ms"), 5_000.0, sample_rate),
+        filt_decay: ms_to_frames(get("filt_decay_ms"), 10_000.0, sample_rate),
+        filt_sustain: get("filt_sustain") as f32,
+        filt_release: ms_to_frames(get("filt_release_ms"), 10_000.0, sample_rate),
+        pitch_env_semis: get("pitch_env_semis") as f32,
+        pitch_env_coeff: (-1.0 / pitch_decay_frames).exp(),
+        drive: get("drive") as f32,
+        mono: get("mono") >= 0.5,
+        glide_frames: ms_to_frames(get("glide_ms"), 2_000.0, sample_rate),
+    }
 }
 
 /// Everything one kit pad contributes to an [`Event`], resolved once at
@@ -247,6 +381,8 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         sample_rate,
         samples_per_tick,
         events: Vec::new(),
+        synth_events: Vec::new(),
+        synth_patches: Vec::new(),
         samples: Vec::new(),
         loop_region: None,
         metronome_enabled: project.metronome.enabled,
@@ -272,8 +408,8 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
             continue;
         }
         // Single-variant TrackKind today; plain `let` stays refutable-free.
-        // Synth and melodic-sampler tracks produce no events yet — their
-        // voices land in C-84/C-86; until then they compile to silence.
+        // Melodic-sampler tracks produce no events yet — that voice
+        // lands in C-86; until then they compile to silence.
         let TrackKind::Instrument { instrument } = &track.kind;
         let Instrument::Sampler {
             mode: SamplerMode::Kit { pads },
@@ -399,6 +535,93 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
         }
     }
 
+    // Synth tracks: the same tick→frame math, swing warp, pattern
+    // looping and loop-end capping as kit events, into a separate list
+    // the synth voice pool consumes. Every note produces an event —
+    // a synth plays every key — and every event is gated (`off_frame`
+    // is required, never `Option`).
+    for track in &project.tracks {
+        if track.mute || (any_solo && !track.solo) {
+            continue;
+        }
+        let TrackKind::Instrument { instrument } = &track.kind;
+        let Instrument::Synth { params } = instrument else {
+            continue;
+        };
+        let patch = ep.synth_patches.len() as u32;
+        ep.synth_patches.push(synth_patch(params, sample_rate));
+
+        for clip in &track.clips {
+            let Clip::PatternClip {
+                slot,
+                start,
+                len,
+                muted,
+                ..
+            } = clip;
+            if *muted || *len == 0 {
+                continue;
+            }
+            let Some(slot) = project.slots.get(slot) else {
+                continue;
+            };
+            if slot.track != track.id {
+                continue;
+            }
+            let Some(pattern_id) = slot.variants.get(slot.active) else {
+                continue;
+            };
+            let Some(pattern) = project.patterns.get(pattern_id) else {
+                continue;
+            };
+            if pattern.length_ticks == 0 {
+                continue;
+            }
+            let swing_d = if pattern.swing.is_finite() {
+                pattern.swing.clamp(0.0, 1.0) * 80.0
+            } else {
+                0.0
+            };
+            let clip_end = start.saturating_add(*len);
+            // Saturating arithmetic: a hand-built Project may carry values
+            // materialize would never emit — skip rather than overflow.
+            for rep in 0..len.div_ceil(pattern.length_ticks) {
+                let base = start.saturating_add(rep.saturating_mul(pattern.length_ticks));
+                if base >= clip_end {
+                    break;
+                }
+                for note in &pattern.notes {
+                    if note.start >= pattern.length_ticks {
+                        continue;
+                    }
+                    let tick_f = base as f64 + swing_warp(note.start, swing_d);
+                    if tick_f >= clip_end as f64 {
+                        continue;
+                    }
+                    let frame = (tick_f * ep.samples_per_tick).round() as u64;
+                    // Synth notes are always gated: `start + len` through
+                    // the same swing warp, capped at the loop end.
+                    let off_tick =
+                        base as f64 + swing_warp(note.start.saturating_add(note.len), swing_d);
+                    let off = (off_tick * ep.samples_per_tick).round().max(frame as f64) as u64;
+                    let off_frame = match ep.loop_region {
+                        Some(l) if frame < l.end => off.min(l.end),
+                        _ => off,
+                    };
+                    ep.synth_events.push(SynthEvent {
+                        tick: tick_f.round() as u64,
+                        frame,
+                        off_frame,
+                        key: note.key,
+                        vel: note.vel as f32,
+                        detune: note.detune,
+                        patch,
+                    });
+                }
+            }
+        }
+    }
+
     // Metronome clicks live in the same buffer table so they trigger
     // through the voice pool like any one-shot (synthesized once
     // process-wide in `crate::click` — not kit samples).
@@ -408,6 +631,7 @@ pub fn compile(project: &Project, sample_rate: u32) -> EngineProject {
     ep.samples.push(click::buffer(true));
 
     ep.events.sort_by_key(|e| e.frame);
+    ep.synth_events.sort_by_key(|e| e.frame);
     ep
 }
 

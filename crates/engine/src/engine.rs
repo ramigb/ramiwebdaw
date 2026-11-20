@@ -13,6 +13,7 @@ use rdaw_core::{BAR_TICKS, PPQ};
 
 use crate::compile::{EngineProject, Event};
 use crate::preview::Preview;
+use crate::synth::SynthPool;
 
 /// Fixed voice pool size. Retriggering a pad always spawns a new voice
 /// (one-shots overlap unless they share a choke group); when the pool is
@@ -256,7 +257,12 @@ pub struct Engine {
     /// Maintained incrementally; re-seeded by binary search only in
     /// `set_playhead`/`set_project`.
     cursor: usize,
+    /// Same as `cursor`, for `project.synth_events`.
+    synth_cursor: usize,
     voices: [Voice; MAX_VOICES],
+    /// The synth voice pool (`Instrument::Synth` tracks): fixed-size,
+    /// POD voices — a steal or kill never frees anything.
+    synth: SynthPool,
     /// Preview voices (sample browser, key audition): a dedicated pool
     /// rendered even while stopped, never touched by transport
     /// commands — `stop`/`set_playhead` don't cut a sounding preview.
@@ -279,7 +285,9 @@ impl Engine {
             playhead_frame: 0,
             playhead_tick: 0,
             cursor: 0,
+            synth_cursor: 0,
             voices: std::array::from_fn(|_| Voice::default()),
+            synth: SynthPool::new(),
             preview_voices: std::array::from_fn(|_| Voice::default()),
             seq: 0,
             choke_frames: ((u64::from(sample_rate) * 5) / 1000).max(1) as u32,
@@ -399,6 +407,7 @@ impl Engine {
                         _ => pos + remaining,
                     };
                     self.schedule_events(&project, pos, seg_end, written);
+                    self.schedule_synth_events(&project, pos, seg_end, written);
                     if project.metronome_enabled {
                         self.schedule_clicks(&project, pos, seg_end, written);
                     }
@@ -477,6 +486,11 @@ impl Engine {
                 stereo[1] += s * voice.gain_r;
                 voice.pos += voice.rate;
             }
+            // Synth voices emit mono, panned center — same sample on
+            // both channels.
+            let s = self.synth.render();
+            stereo[0] += s;
+            stereo[1] += s;
         }
     }
 
@@ -506,6 +520,45 @@ impl Engine {
                 }
             }
             self.cursor += 1;
+        }
+    }
+
+    /// Trigger every synth event in `[seg_start, seg_end)` — the same
+    /// sample-accurate block offsets as [`Self::schedule_events`], with
+    /// its own cursor over `project.synth_events`. A bad patch index on
+    /// a hand-built project skips the event, never panics.
+    fn schedule_synth_events(
+        &mut self,
+        project: &EngineProject,
+        seg_start: u64,
+        seg_end: u64,
+        written: u64,
+    ) {
+        let events = &project.synth_events[..];
+        while self.synth_cursor < events.len() && events[self.synth_cursor].frame < seg_end {
+            let event = &events[self.synth_cursor];
+            if event.frame >= seg_start {
+                if let Some(patch) = project.synth_patches.get(event.patch as usize) {
+                    let delay = (written + (event.frame - seg_start)) as u32;
+                    // `off` counts down on the same base as `delay`,
+                    // reaching 0 exactly on `off_frame`'s output frame.
+                    let off = event
+                        .off_frame
+                        .saturating_sub(event.frame)
+                        .saturating_add(u64::from(delay))
+                        .min(u64::from(u32::MAX)) as u32;
+                    self.synth.trigger(
+                        *patch,
+                        delay,
+                        off,
+                        event.key,
+                        event.vel,
+                        event.detune,
+                        self.sample_rate,
+                    );
+                }
+            }
+            self.synth_cursor += 1;
         }
     }
 
@@ -719,16 +772,23 @@ impl Engine {
     /// Binary search — called on seek/swap and once per loop wrap, never
     /// per output frame.
     fn seek_cursor(&mut self, frame: u64) {
-        self.cursor = match &self.project {
-            Some(project) => project.events.partition_point(|e| e.frame < frame),
-            None => 0,
-        };
+        match &self.project {
+            Some(project) => {
+                self.cursor = project.events.partition_point(|e| e.frame < frame);
+                self.synth_cursor = project.synth_events.partition_point(|e| e.frame < frame);
+            }
+            None => {
+                self.cursor = 0;
+                self.synth_cursor = 0;
+            }
+        }
     }
 
     fn kill_voices(&mut self) {
         for voice in &mut self.voices {
             voice.active = false;
         }
+        self.synth.kill_all();
     }
 }
 

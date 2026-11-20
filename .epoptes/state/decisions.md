@@ -84,3 +84,8 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c11: get_context gets `full?: bool` (default false = capped at ~8000 chars, pattern notes → note_count + hint; full = everything but chat, used by the UI mirror in store.ts) · the UI mirror needs every note, the agent injection needs ≤ ~2k tokens; one query, two budgets.
 2026-11-20 · c11: `show(view, target?, range?)` ships without `mode` · nothing in product.md defines show modes yet; add when a milestone needs it.
 2026-11-20 · c11: show/select are runtime Core state (not in the Loro doc), changed:true so the mirror re-reads; exposed under get_context.view · architecture lists View as not undoable; peers should not share each other's view.
+2026-11-20 · c12: M3 closed with 3 med + 2 low critic fixes (C-93..C-97), no high · every done-when item has a passing test in milestones-check M3; ownerless tx (C-93) is a robustness risk, not a done-when gap.
+2026-11-20 · c12: M4 split into 11 cards C-82..C-92; synth params are one registry `rdaw_core::SYNTH_PARAMS` (18 params) read by the engine by id · one source of truth for descriptors, validation and DSP defaults.
+2026-11-20 · c12: piano view switching = core `show {view}` state (F7 piano, F6 steps), selection stays UI-local for M4 · parity: view is already a Command; `select` can carry piano selection later.
+2026-11-20 · c12: C-82 worker choices accepted: melodic track with a missing sample is dropped at materialize (warning), missing root defaults to 60 · invalid remote data must not panic; a melodic sampler without a sample can't play.
+2026-11-20 · c12: synth SVF cutoff clamped at 0.45·sample_rate (not 0.45·Nyquist) · keeps 10.8–20 kHz cutoffs meaningful; TPT prewarp is stable there.

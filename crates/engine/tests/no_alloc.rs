@@ -188,6 +188,64 @@ fn busy_project() -> Project {
     )
     .expect("add_pattern_clip");
 
+    // C-84: a synth track too — 40 overlapping notes inside the same
+    // one-step loop force the 32-voice pool to steal every lap, so
+    // `process` walks the synth trigger/render path under the guard.
+    let r = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "instrument".to_string(),
+                instrument_preset: Some("synth_basic".to_string()),
+                name: None,
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_track synth");
+    let synth_track = r.value["track_id"].as_str().expect("track_id").to_string();
+    let r = core
+        .dispatch(
+            Command::CreatePattern {
+                track: synth_track.clone(),
+                name: None,
+                length_ticks: None,
+            },
+            user(),
+        )
+        .expect("create_pattern synth");
+    let synth_pattern = r.value["pattern_id"]
+        .as_str()
+        .expect("pattern_id")
+        .to_string();
+    let synth_slot = r.value["slot_id"].as_str().expect("slot_id").to_string();
+    core.dispatch(
+        Command::AddNotes {
+            pattern: synth_pattern,
+            notes: (0..40)
+                .map(|i| NewNote {
+                    key: 48 + i % 36,
+                    start: i * 6,
+                    len: 120,
+                    vel: None,
+                    detune: None,
+                })
+                .collect(),
+        },
+        user(),
+    )
+    .expect("add_notes synth");
+    core.dispatch(
+        Command::AddPatternClip {
+            track: synth_track,
+            slot: Some(synth_slot),
+            pattern: None,
+            start: 0,
+            len: None,
+        },
+        user(),
+    )
+    .expect("add_pattern_clip synth");
+
     // One step (240 ticks = 6 000 frames at 120 BPM): a 1 s block wraps
     // eight times mid-block, re-firing all 80 notes each lap.
     core.dispatch(
