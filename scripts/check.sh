@@ -9,6 +9,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Agent cycles pile up stale test binaries (hit 93 GB once); wipe the debug cache past 30 GB so WSL can't fill up.
+if [ -d target/debug ] && [ "$(du -s --block-size=1G target/debug | cut -f1)" -gt 30 ]; then rm -rf target/debug; fi
+
 echo "== fmt =="
 cargo fmt --all -- --check
 
