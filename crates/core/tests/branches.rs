@@ -4,7 +4,7 @@
 //! in `branches/<id>.loro` + `branches.json`
 //! (docs/milestones.md M6, docs/architecture.md:87-91,112).
 
-use rdaw_core::{Command, Core, NewNote, Origin, Query};
+use rdaw_core::{Command, Core, NewNote, NoteUpdate, Origin, Query};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -520,4 +520,310 @@ fn list_branches_reports_base_heads_current() {
         },
     );
     assert_eq!(v["already_current"], json!(true));
+}
+
+/// The first note's (key 36) stable id in `pattern`.
+fn first_note_id(core: &Core, pattern: &str) -> String {
+    core.project().patterns[pattern]
+        .notes
+        .iter()
+        .find(|n| n.key == 36)
+        .expect("note")
+        .id
+        .clone()
+}
+
+fn set_note_start(core: &mut Core, pattern: &str, note_id: &str, start: u64) {
+    dispatch(
+        core,
+        Command::UpdateNotes {
+            pattern: pattern.to_string(),
+            updates: vec![NoteUpdate {
+                id: note_id.to_string(),
+                key: None,
+                start: Some(start),
+                len: None,
+                vel: None,
+                detune: None,
+            }],
+        },
+    );
+}
+
+fn note_start(core: &Core, pattern: &str, note_id: &str) -> Option<u64> {
+    core.project().patterns[pattern]
+        .notes
+        .iter()
+        .find(|n| n.id == note_id)
+        .map(|n| n.start)
+}
+
+/// M6 done-when: "A conflicting same-note move → 1 conflict reported
+/// → resolve → valid." Note N moved to 960 on main and to 1920 on b →
+/// merge reports exactly one `"note"` conflict → `resolve_conflict`
+/// pick `"theirs"` writes 1920 as one undoable history entry.
+#[test]
+fn same_note_moved_on_both_branches_one_conflict() {
+    let mut core = Core::new_empty();
+    let (_track, pattern, _slot) = beat(&mut core);
+    let n = first_note_id(&core, &pattern);
+    let b = create_branch(&mut core, "b");
+
+    // On main: move N to 960 + an unrelated non-conflicting edit.
+    set_note_start(&mut core, &pattern, &n, 960);
+    dispatch(&mut core, Command::SetTempo { bpm: 100.0 });
+
+    // On b: move N to 1920 + an unrelated non-conflicting edit.
+    dispatch(&mut core, Command::SwitchBranch { branch: b.clone() });
+    set_note_start(&mut core, &pattern, &n, 1920);
+    dispatch(
+        &mut core,
+        Command::RenameProject {
+            name: "B side".to_string(),
+        },
+    );
+
+    // Merge b into main — the conflict lives on the live doc.
+    dispatch(
+        &mut core,
+        Command::SwitchBranch {
+            branch: "main".to_string(),
+        },
+    );
+    let v = dispatch(
+        &mut core,
+        Command::MergeBranch {
+            from: b.clone(),
+            into: None,
+        },
+    );
+    let conflicts = v["conflicts"].as_array().expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "exactly one conflict: {conflicts:?}");
+    let c = &conflicts[0];
+    assert_eq!(c["entity"], json!("note"));
+    assert_eq!(c["entity_id"], json!(n));
+    assert_eq!(c["kind"], json!("edit"));
+    assert_eq!(c["ours"]["start"], json!(960), "ours = main's value");
+    assert_eq!(c["theirs"]["start"], json!(1920), "theirs = b's value");
+    assert_eq!(c["fields"], json!(["start"]));
+    // get_context lists the same open conflict.
+    assert_eq!(context(&core)["conflicts"], json!(conflicts.clone()));
+
+    // Loro already picked a winner — remember it for the undo check.
+    let merged_start = note_start(&core, &pattern, &n).expect("merged note");
+
+    // Pick theirs: N.start becomes 1920, the conflict is consumed.
+    let r = dispatch(
+        &mut core,
+        Command::ResolveConflict {
+            conflict_id: c["id"].as_str().expect("id").to_string(),
+            pick: "theirs".to_string(),
+        },
+    );
+    assert_eq!(r["resolved"], c["id"]);
+    assert_eq!(note_start(&core, &pattern, &n), Some(1920));
+    assert_eq!(context(&core)["conflicts"], json!([]));
+    // ONE history entry, labeled for the entity.
+    let newest = &history_entries(&mut core)[0];
+    assert_eq!(
+        newest["message"],
+        json!(format!("Resolve conflict: note {n}"))
+    );
+    // The merged project is valid — materialize warns on anything else.
+    let m = core.doc().materialize();
+    assert!(m.warnings.is_empty(), "warnings: {:?}", m.warnings);
+
+    // Undo restores Loro's merged value — the resolve was one step.
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(note_start(&core, &pattern, &n), Some(merged_start));
+}
+
+/// Both sides making the SAME change is not a conflict — only a
+/// divergence is.
+#[test]
+fn same_change_both_sides_is_not_a_conflict() {
+    let mut core = Core::new_empty();
+    let (_track, pattern, _slot) = beat(&mut core);
+    let n = first_note_id(&core, &pattern);
+    let b = create_branch(&mut core, "b");
+
+    // Both sides independently move N to 960 and set tempo to 100.
+    set_note_start(&mut core, &pattern, &n, 960);
+    dispatch(&mut core, Command::SetTempo { bpm: 100.0 });
+    dispatch(&mut core, Command::SwitchBranch { branch: b.clone() });
+    set_note_start(&mut core, &pattern, &n, 960);
+    dispatch(&mut core, Command::SetTempo { bpm: 100.0 });
+
+    dispatch(
+        &mut core,
+        Command::SwitchBranch {
+            branch: "main".to_string(),
+        },
+    );
+    let v = dispatch(
+        &mut core,
+        Command::MergeBranch {
+            from: b.clone(),
+            into: None,
+        },
+    );
+    assert_eq!(v["conflicts"], json!([]), "same change is no conflict");
+    assert_eq!(context(&core)["conflicts"], json!([]));
+    assert_eq!(note_start(&core, &pattern, &n), Some(960));
+    assert_eq!(core.project().tempo_bpm, 100.0);
+}
+
+/// Deleting an entity on one side while the other edits it is a
+/// `delete_vs_edit` conflict; picking the editing side restores the
+/// entity with its edits.
+#[test]
+fn delete_vs_edit_is_a_conflict() {
+    let mut core = Core::new_empty();
+    let (track, _pattern, _slot) = beat(&mut core);
+    let b = create_branch(&mut core, "b");
+
+    // On main: delete the track (its clip, slot and pattern go too).
+    dispatch(
+        &mut core,
+        Command::RemoveTrack {
+            track: track.clone(),
+        },
+    );
+
+    // On b: rename the same track.
+    dispatch(&mut core, Command::SwitchBranch { branch: b.clone() });
+    dispatch(
+        &mut core,
+        Command::RenameTrack {
+            track: track.clone(),
+            name: "Live kit".to_string(),
+        },
+    );
+
+    dispatch(
+        &mut core,
+        Command::SwitchBranch {
+            branch: "main".to_string(),
+        },
+    );
+    let v = dispatch(
+        &mut core,
+        Command::MergeBranch {
+            from: b.clone(),
+            into: None,
+        },
+    );
+    let conflicts = v["conflicts"].as_array().expect("conflicts");
+    assert_eq!(conflicts.len(), 1, "one conflict: {conflicts:?}");
+    let c = &conflicts[0];
+    assert_eq!(c["entity"], json!("track"));
+    assert_eq!(c["entity_id"], json!(track));
+    assert_eq!(c["kind"], json!("delete_vs_edit"));
+    assert_eq!(c["ours"], json!(null), "ours deleted it");
+    assert_eq!(c["theirs"]["name"], json!("Live kit"));
+    assert_eq!(c["fields"], json!(["name"]));
+
+    // Pick theirs: the track comes back with b's name.
+    dispatch(
+        &mut core,
+        Command::ResolveConflict {
+            conflict_id: c["id"].as_str().expect("id").to_string(),
+            pick: "theirs".to_string(),
+        },
+    );
+    let project = core.project();
+    let t = project
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .expect("track restored");
+    assert_eq!(t.name, "Live kit");
+    assert_eq!(t.clips.len(), 1, "its clip restored too");
+    assert_eq!(context(&core)["conflicts"], json!([]));
+    let m = core.doc().materialize();
+    assert!(m.warnings.is_empty(), "warnings: {:?}", m.warnings);
+}
+
+/// `resolve_conflict` errors are written for an LLM: a bad pick names
+/// the two valid picks, an unknown id lists the open conflicts, and
+/// resolving twice says there are none open.
+#[test]
+fn resolve_conflict_errors_are_fixable() {
+    let mut core = Core::new_empty();
+    let (_track, pattern, _slot) = beat(&mut core);
+    let n = first_note_id(&core, &pattern);
+
+    // No open conflicts yet — the error says so.
+    let e = err(
+        &mut core,
+        Command::ResolveConflict {
+            conflict_id: "cf1".to_string(),
+            pick: "ours".to_string(),
+        },
+    );
+    assert!(e.contains("no open conflicts"), "{e}");
+
+    // Build a real conflict (same note moved differently).
+    let b = create_branch(&mut core, "b");
+    set_note_start(&mut core, &pattern, &n, 960);
+    dispatch(&mut core, Command::SwitchBranch { branch: b.clone() });
+    set_note_start(&mut core, &pattern, &n, 1920);
+    dispatch(
+        &mut core,
+        Command::SwitchBranch {
+            branch: "main".to_string(),
+        },
+    );
+    let v = dispatch(
+        &mut core,
+        Command::MergeBranch {
+            from: b.clone(),
+            into: None,
+        },
+    );
+    let id = v["conflicts"][0]["id"].as_str().expect("id").to_string();
+
+    // Bad pick — the error names the two valid picks.
+    let e = err(
+        &mut core,
+        Command::ResolveConflict {
+            conflict_id: id.clone(),
+            pick: "maybe".to_string(),
+        },
+    );
+    assert!(e.contains("\"ours\""), "{e}");
+    assert!(e.contains("\"theirs\""), "{e}");
+
+    // Unknown id — the error lists the open conflict ids.
+    let e = err(
+        &mut core,
+        Command::ResolveConflict {
+            conflict_id: "cf99".to_string(),
+            pick: "ours".to_string(),
+        },
+    );
+    assert!(e.contains("unknown conflict"), "{e}");
+    assert!(e.contains(&id), "{e} lists the open id");
+
+    // Both errors were fixable — the conflict is still open and a
+    // correct call resolves it.
+    let r = dispatch(
+        &mut core,
+        Command::ResolveConflict {
+            conflict_id: id.clone(),
+            pick: "ours".to_string(),
+        },
+    );
+    assert_eq!(r["resolved"], json!(id));
+    assert_eq!(r["open_conflicts"], json!(0));
+
+    // Resolving the consumed id now reports no open conflicts.
+    let e = err(
+        &mut core,
+        Command::ResolveConflict {
+            conflict_id: id,
+            pick: "ours".to_string(),
+        },
+    );
+    assert!(e.contains("no open conflicts"), "{e}");
 }

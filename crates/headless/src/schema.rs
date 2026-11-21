@@ -174,6 +174,7 @@ mod tests {
                 "switch_branch",
                 "list_branches",
                 "merge_branch",
+                "resolve_conflict",
                 "add_track",
                 "remove_track",
                 "rename_track",

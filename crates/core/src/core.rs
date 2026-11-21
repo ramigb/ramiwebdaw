@@ -26,6 +26,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::command::{Command, NewNote, NoteUpdate, Query, TickRange};
+use crate::conflict::{self, Conflict};
 use crate::dice;
 use crate::doc::{
     insert_forcing_op, key_value, DocError, Materialized, Moment, Origin, ProjectDoc,
@@ -329,6 +330,14 @@ pub struct Core {
     /// corrupt branch file, …) — runtime only, surfaced through
     /// `get_context`'s `warnings` alongside materialize's.
     load_warnings: Vec<String>,
+    /// Open semantic conflicts the last `merge_branch` reported —
+    /// runtime only, NEVER in the doc: not saved, not synced, not
+    /// undoable state. `resolve_conflict` consumes them; any real
+    /// branch switch, `new_project` and `open_project` clears them
+    /// (the last two via [`Core::wrap`]).
+    conflicts: Vec<Conflict>,
+    /// Monotone counter feeding the `"cf<n>"` conflict ids.
+    conflict_seq: u64,
 }
 
 impl Default for Core {
@@ -396,6 +405,8 @@ impl Core {
             last_switch: None,
             preview: None,
             load_warnings: Vec::new(),
+            conflicts: Vec::new(),
+            conflict_seq: 0,
         }
     }
 
@@ -738,6 +749,9 @@ impl Core {
             Command::ListBranches {} => self.list_branches(),
             Command::MergeBranch { from, into } => {
                 self.merge_branch(&from, into.as_deref(), &origin)
+            }
+            Command::ResolveConflict { conflict_id, pick } => {
+                self.resolve_conflict(&conflict_id, &pick, &origin)
             }
             Command::AddTrack {
                 kind,
@@ -1686,11 +1700,13 @@ impl Core {
             .doc = Some(outgoing_doc);
         // The new live doc gets a fresh undo stack (documented: switch
         // resets undo/redo), and a preview snapshot from the old doc
-        // is stale.
+        // is stale. Open merge conflicts are dropped too — they were
+        // computed against the outgoing branch's docs.
         self.undo = Self::undo_manager(self.doc.raw_doc());
         self.undo_labels.clear();
         self.redo_labels.clear();
         self.preview = None;
+        self.conflicts.clear();
         let name = self.branches[&id].name.clone();
         Ok(DispatchOk {
             value: json!({ "current": id, "name": name }),
@@ -1742,8 +1758,25 @@ impl Core {
                 self.branch_list()
             )));
         }
-        let (into_before, _from_state, merged) = self.merge_doc_states(&from_id, &into_id)?;
+        let (into_before, from_state, merged, base) = self.merge_doc_states(&from_id, &into_id)?;
         let changed_entities = changed_entity_count(&into_before, &merged);
+        // The semantic-conflict pass (architecture §3.2): Loro already
+        // merged — this re-finds the entities both sides changed
+        // differently so the user/agent can pick a side. They replace
+        // any still-open conflicts from an earlier merge (their entity
+        // snapshots went stale with this merge). Conflicts are runtime
+        // state only — never in the doc.
+        self.conflicts = base.map_or_else(Vec::new, |b| {
+            conflict::detect(
+                &b,
+                &into_before,
+                &from_state,
+                &merged,
+                &into_id,
+                &mut self.conflict_seq,
+            )
+        });
+        let conflicts: Vec<Value> = self.conflicts.iter().map(Conflict::to_json).collect();
         let from_name = self.branches[&from_id].name.clone();
         let into_name = self.branches[&into_id].name.clone();
         let message = format!("Merge {from_name} into {into_name}");
@@ -1779,6 +1812,7 @@ impl Core {
                 "from": from_id,
                 "into": into_id,
                 "changed_entities": changed_entities,
+                "conflicts": conflicts,
             }),
             // Merging into the live branch moved the live doc (the
             // import plus the merge record); merging into a background
@@ -1789,14 +1823,19 @@ impl Core {
 
     /// The merge mechanics for [`Core::merge_branch`] — and the C-130
     /// hook: imports `from`'s updates into `into`'s doc and returns
-    /// `(into_before, from_state, merged)` — the three materialized
+    /// `(into_before, from_state, merged, base)` — the materialized
     /// projects a semantic-conflict pass diffs to flag the same entity
-    /// changed differently on both sides.
+    /// changed differently on both sides, plus the merge base: the two
+    /// docs' common ancestor, computed as the intersection of their
+    /// version vectors (the stored branch `base` frontiers are the
+    /// fallback when the docs share no ops at all). `None` means no
+    /// base could be materialized — detection is skipped then rather
+    /// than diffing against a wrong ancestor.
     fn merge_doc_states(
         &self,
         from_id: &str,
         into_id: &str,
-    ) -> Result<(Project, Project, Project), CoreError> {
+    ) -> Result<(Project, Project, Project, Option<Project>), CoreError> {
         let from_doc = self
             .branch_doc(from_id)
             .expect("every resolved branch has a doc");
@@ -1805,6 +1844,10 @@ impl Core {
             .expect("every resolved branch has a doc");
         let into_before = into_doc.materialize().project;
         let from_state = from_doc.materialize().project;
+        // Captured BEFORE the import — afterwards into's vv covers
+        // from's ops too and the intersection is the merge base.
+        let into_vv = into_doc.raw_doc().oplog_vv();
+        let from_vv = from_doc.raw_doc().oplog_vv();
         let bytes = from_doc.export_updates(&[]).map_err(|e| {
             CoreError::new("loro", format!("cannot export branch \"{from_id}\": {e}"))
         })?;
@@ -1812,7 +1855,132 @@ impl Core {
             CoreError::new("loro", format!("cannot merge branch \"{from_id}\": {e}"))
         })?;
         let merged = into_doc.materialize().project;
-        Ok((into_before, from_state, merged))
+        let base = self.merge_base(from_id, into_id, &into_vv, &from_vv);
+        Ok((into_before, from_state, merged, base))
+    }
+
+    /// The merge base for [`Core::merge_doc_states`]: the project at
+    /// the two docs' least common ancestor — `oplog_vv` intersection →
+    /// frontiers → `fork_at` → materialize. The intersection covers
+    /// every op both docs share, so it is a better base than the
+    /// branch's recorded fork point after repeated merges. Falls back
+    /// to `from`'s then `into`'s stored `base` frontiers, then `None`.
+    /// Never fails: a missing or unparseable base just skips detection.
+    fn merge_base(
+        &self,
+        from_id: &str,
+        into_id: &str,
+        into_vv: &loro::VersionVector,
+        from_vv: &loro::VersionVector,
+    ) -> Option<Project> {
+        let into_doc = self.branch_doc(into_id)?;
+        let lca = into_vv.intersection(from_vv);
+        if let Ok(f) = into_doc.raw_doc().try_vv_to_frontiers(&lca) {
+            if !f.is_empty() {
+                if let Ok(d) = into_doc.fork_at(&f) {
+                    return Some(d.materialize().project);
+                }
+            }
+        }
+        // Fallback: a branch's recorded fork point — `from` first (the
+        // usual case: `from` forked off `into`), then `into`.
+        for id in [from_id, into_id] {
+            let Some(branch) = self.branches.get(id) else {
+                continue;
+            };
+            let Some(doc) = self.branch_doc(id) else {
+                continue;
+            };
+            let ids: Vec<loro::ID> = branch
+                .base
+                .iter()
+                .filter_map(|s| loro::ID::try_from(s.as_str()).ok())
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            if let Ok(d) = doc.fork_at(&loro::Frontiers::from(ids)) {
+                return Some(d.materialize().project);
+            }
+        }
+        None
+    }
+
+    /// `resolve_conflict`: writes the picked side of an open merge
+    /// conflict onto the merge-target (`into`) branch's doc — ONE
+    /// commit labeled `Resolve conflict: <entity> <entity_id>` through
+    /// the normal path, so it is one history entry and one undo step
+    /// when `into` is the live branch (a resolve on a background
+    /// branch lands ops there the same way `merge_branch` does).
+    /// Removes the conflict afterwards; a pick that changes nothing
+    /// still consumes it (`changed:false`).
+    fn resolve_conflict(
+        &mut self,
+        conflict_id: &str,
+        pick: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        self.require_no_tx("resolve_conflict")?;
+        if pick != "ours" && pick != "theirs" {
+            return Err(invalid_args(format!(
+                "unknown pick \"{pick}\". Valid picks: \"ours\" (the merge-target branch's value) or \"theirs\" (the merged-in branch's value). Example: {{\"conflict_id\":\"{conflict_id}\",\"pick\":\"theirs\"}}"
+            )));
+        }
+        let idx = self.conflicts.iter().position(|c| c.id == conflict_id);
+        let Some(idx) = idx else {
+            let open = self
+                .conflicts
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid_args(if open.is_empty() {
+                format!(
+                    "unknown conflict \"{conflict_id}\" — there are no open conflicts (merge_branch reports them and switch_branch/new_project/open_project clears them)"
+                )
+            } else {
+                format!(
+                    "unknown conflict \"{conflict_id}\". Open conflicts: {open} (see get_context → conflicts or merge_branch's returned \"conflicts\")"
+                )
+            }));
+        };
+        let c = &self.conflicts[idx];
+        let message = format!("Resolve conflict: {} {}", c.entity, c.entity_id);
+        let write = conflict::write_pick(&c.apply, &c.fields, pick);
+        let on_live = c.branch == self.current_branch;
+        let branch = c.branch.clone();
+        let (entity, entity_id) = (c.entity, c.entity_id.clone());
+        // Commit on the conflict's `into` doc. The live branch goes
+        // through `Core::commit` so the resolve lands as a normal
+        // undoable history entry; a background branch commits on its
+        // own doc (no UndoManager bound there — same as merge_branch's
+        // imported ops).
+        let changed = if on_live {
+            let before = self.doc.version();
+            self.doc.commit(origin.clone(), &message, write)?;
+            self.note_committed(&before, &message)
+        } else {
+            let doc = self.branch_doc(&branch).ok_or_else(|| {
+                CoreError::new(
+                    "loro",
+                    format!("conflict \"{conflict_id}\"'s branch \"{branch}\" no longer exists"),
+                )
+            })?;
+            let before = doc.version();
+            doc.commit(origin.clone(), &message, write)?;
+            doc.version() != before
+        };
+        self.conflicts.remove(idx);
+        Ok(DispatchOk {
+            value: json!({
+                "resolved": conflict_id,
+                "pick": pick,
+                "entity": entity,
+                "entity_id": entity_id,
+                "open_conflicts": self.conflicts.len(),
+            }),
+            changed: on_live && changed,
+        })
     }
 
     /// `branch` → branch id, matched by id first then by name
@@ -5396,6 +5564,9 @@ impl Core {
             "can_redo": self.undo.can_redo(),
             "project_path": self.project_dir.as_ref().map(|p| p.display().to_string()),
             "open_tx_label": self.open_tx,
+            // Open merge conflicts — runtime state from the last
+            // merge_branch; `[]` when none. `resolve_conflict` consumes them.
+            "conflicts": self.conflicts.iter().map(Conflict::to_json).collect::<Vec<_>>(),
             "warnings": warnings,
         });
         if !full {
@@ -6570,7 +6741,7 @@ fn pad_label(sample: &str) -> &str {
 /// navigation `pads_container`, `synth_params_map`,
 /// `melodic_mode_map` and `set_instrument` build on. A missing track
 /// errors (`ArgErr`): commands already validated the id.
-fn track_map(root: &LoroMap, track_id: &str) -> LoroResult<LoroMap> {
+pub(crate) fn track_map(root: &LoroMap, track_id: &str) -> LoroResult<LoroMap> {
     let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
     for i in 0..tracks.len() {
         let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(i) else {
@@ -7294,7 +7465,7 @@ fn check_note_fields(
 }
 
 /// The pattern's [`LoroMap`] inside a commit.
-fn pattern_map(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroMap> {
+pub(crate) fn pattern_map(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroMap> {
     let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
     match patterns.get(pattern_id) {
         Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
@@ -7320,7 +7491,7 @@ fn section_map(root: &LoroMap, section_id: &str) -> LoroResult<LoroMap> {
 
 /// The pattern's `notes` [`LoroList`] inside a commit, repairing a
 /// missing or wrong-typed `notes` key with a fresh list.
-fn notes_container(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroList> {
+pub(crate) fn notes_container(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroList> {
     let pm = pattern_map(root, pattern_id)?;
     match pm.get("notes") {
         Some(ValueOrContainer::Container(Container::List(l))) => Ok(l),
@@ -7363,7 +7534,7 @@ fn row_lengths_container(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroMap
 
 /// The track's `clips` [`LoroList`] inside a commit, repairing a missing
 /// or wrong-typed `clips` key with a fresh list.
-fn clips_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
+pub(crate) fn clips_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
     let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
     for i in 0..tracks.len() {
         if let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(i) {
@@ -7391,7 +7562,10 @@ fn clips_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
 /// the first match is the only one. Commands validate against the
 /// materialized project before committing; a missing map is a broken
 /// doc, not a caller error.
-fn clip_position(root: &LoroMap, clip_id: &str) -> LoroResult<Option<(LoroList, usize)>> {
+pub(crate) fn clip_position(
+    root: &LoroMap,
+    clip_id: &str,
+) -> LoroResult<Option<(LoroList, usize)>> {
     let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
     for i in 0..tracks.len() {
         let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(i) else {
@@ -7428,7 +7602,7 @@ fn clip_map(root: &LoroMap, clip_id: &str) -> LoroResult<LoroMap> {
 }
 
 /// A clip's id — the field the `*_clips` commands match on.
-fn clip_id(c: &Clip) -> &str {
+pub(crate) fn clip_id(c: &Clip) -> &str {
     match c {
         Clip::PatternClip { id, .. } | Clip::AudioClip { id, .. } => id,
     }
@@ -7595,7 +7769,7 @@ fn resolve_slot<'p>(
 /// Writes `pat` as a fresh pattern map inside a commit — the same
 /// layout `create_pattern` writes; used by `make_slot_unique` for the
 /// forked variant copies.
-fn write_pattern_map(patterns: &LoroMap, pat: &Pattern) -> LoroResult<()> {
+pub(crate) fn write_pattern_map(patterns: &LoroMap, pat: &Pattern) -> LoroResult<()> {
     let pm = patterns.insert_container(&pat.id, LoroMap::new())?;
     pm.insert("id", pat.id.clone())?;
     pm.insert("name", pat.name.clone())?;

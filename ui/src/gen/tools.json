@@ -268,7 +268,7 @@
       "name": "list_branches"
     },
     {
-      "description": "Merge one branch's edits into another (the current branch by\ndefault).\n\n`from` / `into`: branch ids or names from `list_branches`\n(unknown values error and list the valid ids + names); `into`\nomitted = the current branch. Loro merges automatically: every\nentity edited on either side survives (when both sides changed\nthe same field the CRDT picks one — later milestones surface\nsuch semantic conflicts for you to resolve). One `list_history`\nentry labeled `Merge <from name> into <into name>` is written\non `into`. Returns `{\"merged\":true,\"from\",\"into\",\"changed_entities\"}`.\n\nNOT undoable (the imported branch ops are remote ops — undo is\nlocal-peer-scoped). Cannot run while a transaction is open.\n\nExample: `{\"cmd\":\"merge_branch\",\"args\":{\"from\":\"idea-2\"}}`",
+      "description": "Merge one branch's edits into another (the current branch by\ndefault).\n\n`from` / `into`: branch ids or names from `list_branches`\n(unknown values error and list the valid ids + names); `into`\nomitted = the current branch. Loro merges automatically: every\nentity edited on either side survives. When both sides changed\nthe same entity differently (the same note moved to two places,\na delete racing an edit), the merge reports a semantic\n`\"conflicts\"` list — `{\"id\",\"entity\",\"entity_id\",\"kind\",\n\"fields\",\"ours\",\"theirs\",\"merged\"}` — also visible in\n`get_context` → `conflicts`; resolve each with\n`resolve_conflict`. One `list_history` entry labeled\n`Merge <from name> into <into name>` is written on `into`.\nReturns `{\"merged\":true,\"from\",\"into\",\"changed_entities\",\"conflicts\"}`.\n\nNOT undoable (the imported branch ops are remote ops — undo is\nlocal-peer-scoped). Cannot run while a transaction is open.\n\nExample: `{\"cmd\":\"merge_branch\",\"args\":{\"from\":\"idea-2\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -292,6 +292,29 @@
       },
       "kind": "command",
       "name": "merge_branch"
+    },
+    {
+      "description": "Pick a side for an open merge conflict.\n\n`conflict_id`: an id from `merge_branch`'s returned\n`\"conflicts\"` or `get_context` → `conflicts` (short strings like\n`\"cf1\"`); an unknown id errors and lists the open ids. `pick`:\n`\"ours\"` — the value the merge-target (`into`) branch had — or\n`\"theirs\"` — the value the merged-in (`from`) branch had;\nanything else errors naming the two valid picks. The pick is\nwritten through the normal commit path as ONE undoable history\nentry labeled `Resolve conflict: <entity> <entity_id>`, and the\nconflict is removed — also when the merged value already equals\nthe pick (`changed` may then be false).\n\nConflicts are runtime state — not saved, not synced — and are\ncleared by `switch_branch`, `new_project` and `open_project`.\nReturns `{\"resolved\",\"pick\",\"entity\",\"entity_id\",\"open_conflicts\"}`.\n\nExample: `{\"cmd\":\"resolve_conflict\",\"args\":{\"conflict_id\":\"cf1\",\"pick\":\"theirs\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "conflict_id": {
+            "description": "Open conflict id, e.g. `\"cf1\"` (see `get_context` → `conflicts`).",
+            "type": "string"
+          },
+          "pick": {
+            "description": "`\"ours\"` (the merge-target branch's value) or `\"theirs\"`\n(the merged-in branch's value).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conflict_id",
+          "pick"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "resolve_conflict"
     },
     {
       "description": "Add a track to the project.\n\n`kind`: `\"instrument\"` or `\"audio\"`. `instrument_preset`: which\ninstrument the track loads — `\"starter_kit\"` (default; a 12-pad\ndrum kit on GM keys: kick, 808 kick, snare, clap, rim,\nclosed/open hat, shaker, tom, two percs, crash), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), or `\"sampler_melodic\"` (one sample pitched across\nthe keyboard); instrument tracks only — passing it for an audio\ntrack errors. `name`: display name, 1–100 characters; defaults\nper preset to `\"Drums\"`, `\"Synth\"`, `\"808\"`, `\"Sampler\"`, or\n`\"Audio\"` for an audio track (then `\" 2\"`, …). `index`:\ninsertion position in the track list, 0 = first; defaults to\nappending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",

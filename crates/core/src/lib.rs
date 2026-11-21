@@ -2,6 +2,7 @@
 //! Command/Query dispatch, undo, branches, history.
 
 pub mod command;
+mod conflict;
 pub mod core;
 pub mod dice;
 pub mod doc;

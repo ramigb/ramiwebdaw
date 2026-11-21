@@ -286,11 +286,15 @@ pub enum Command {
     /// `from` / `into`: branch ids or names from `list_branches`
     /// (unknown values error and list the valid ids + names); `into`
     /// omitted = the current branch. Loro merges automatically: every
-    /// entity edited on either side survives (when both sides changed
-    /// the same field the CRDT picks one — later milestones surface
-    /// such semantic conflicts for you to resolve). One `list_history`
-    /// entry labeled `Merge <from name> into <into name>` is written
-    /// on `into`. Returns `{"merged":true,"from","into","changed_entities"}`.
+    /// entity edited on either side survives. When both sides changed
+    /// the same entity differently (the same note moved to two places,
+    /// a delete racing an edit), the merge reports a semantic
+    /// `"conflicts"` list — `{"id","entity","entity_id","kind",
+    /// "fields","ours","theirs","merged"}` — also visible in
+    /// `get_context` → `conflicts`; resolve each with
+    /// `resolve_conflict`. One `list_history` entry labeled
+    /// `Merge <from name> into <into name>` is written on `into`.
+    /// Returns `{"merged":true,"from","into","changed_entities","conflicts"}`.
     ///
     /// NOT undoable (the imported branch ops are remote ops — undo is
     /// local-peer-scoped). Cannot run while a transaction is open.
@@ -302,6 +306,32 @@ pub enum Command {
         /// Branch id or name to merge into; defaults to the current branch.
         #[serde(default)]
         into: Option<String>,
+    },
+
+    /// Pick a side for an open merge conflict.
+    ///
+    /// `conflict_id`: an id from `merge_branch`'s returned
+    /// `"conflicts"` or `get_context` → `conflicts` (short strings like
+    /// `"cf1"`); an unknown id errors and lists the open ids. `pick`:
+    /// `"ours"` — the value the merge-target (`into`) branch had — or
+    /// `"theirs"` — the value the merged-in (`from`) branch had;
+    /// anything else errors naming the two valid picks. The pick is
+    /// written through the normal commit path as ONE undoable history
+    /// entry labeled `Resolve conflict: <entity> <entity_id>`, and the
+    /// conflict is removed — also when the merged value already equals
+    /// the pick (`changed` may then be false).
+    ///
+    /// Conflicts are runtime state — not saved, not synced — and are
+    /// cleared by `switch_branch`, `new_project` and `open_project`.
+    /// Returns `{"resolved","pick","entity","entity_id","open_conflicts"}`.
+    ///
+    /// Example: `{"cmd":"resolve_conflict","args":{"conflict_id":"cf1","pick":"theirs"}}`
+    ResolveConflict {
+        /// Open conflict id, e.g. `"cf1"` (see `get_context` → `conflicts`).
+        conflict_id: String,
+        /// `"ours"` (the merge-target branch's value) or `"theirs"`
+        /// (the merged-in branch's value).
+        pick: String,
     },
 
     /// Add a track to the project.
@@ -1587,6 +1617,7 @@ impl Command {
             Command::SwitchBranch { .. } => "switch_branch",
             Command::ListBranches { .. } => "list_branches",
             Command::MergeBranch { .. } => "merge_branch",
+            Command::ResolveConflict { .. } => "resolve_conflict",
             Command::AddTrack { .. } => "add_track",
             Command::RemoveTrack { .. } => "remove_track",
             Command::RenameTrack { .. } => "rename_track",
@@ -1656,6 +1687,7 @@ impl Command {
                 | Command::SetKey { .. }
                 | Command::RenameProject { .. }
                 | Command::RestoreMoment { .. }
+                | Command::ResolveConflict { .. }
                 | Command::AddTrack { .. }
                 | Command::RemoveTrack { .. }
                 | Command::RenameTrack { .. }
