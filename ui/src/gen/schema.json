@@ -2755,7 +2755,7 @@
         "type": "object"
       },
       {
-        "description": "Read one track and the slots it owns.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\nReturns `{\"track\":{...},\"slots\":[...]}` — the materialized track\n(instrument, clips, mute/solo included) plus every slot belonging\nto it.\n\nExample: `{\"query\":\"get_track\",\"args\":{\"track\":\"t3f9k1\"}}`",
+        "description": "Read one track and the slots it owns.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\nReturns `{\"track\":{...},\"slots\":[...]}` — the materialized track\n(instrument, clips, mute/solo included) plus every slot belonging\nto it. While previewing (`preview_moment`), answers from the\npreviewed moment.\n\nExample: `{\"query\":\"get_track\",\"args\":{\"track\":\"t3f9k1\"}}`",
         "properties": {
           "args": {
             "properties": {
@@ -2781,7 +2781,7 @@
         "type": "object"
       },
       {
-        "description": "Read one pattern.\n\n`pattern`: id of an existing pattern (a key of\n`get_context` → `project.patterns`; an unknown id errors and lists\nthe valid ones). Returns `{\"pattern\":{...}}` — the materialized\npattern including `notes`, each `{id,key,start,len,vel,detune}`.\n\nExample: `{\"query\":\"get_pattern\",\"args\":{\"pattern\":\"p3f9k1\"}}`",
+        "description": "Read one pattern.\n\n`pattern`: id of an existing pattern (a key of\n`get_context` → `project.patterns`; an unknown id errors and lists\nthe valid ones). Returns `{\"pattern\":{...}}` — the materialized\npattern including `notes`, each `{id,key,start,len,vel,detune}`.\nWhile previewing (`preview_moment`), answers from the previewed\nmoment.\n\nExample: `{\"query\":\"get_pattern\",\"args\":{\"pattern\":\"p3f9k1\"}}`",
         "properties": {
           "args": {
             "properties": {
@@ -2807,7 +2807,7 @@
         "type": "object"
       },
       {
-        "description": "Read one slot's stack of alternatives.\n\nPass exactly one of `slot` / `clip` — both or neither errors.\n`slot`: id of an existing slot (a key of `get_context` →\n`project.slots`; an unknown id errors and lists the valid ones).\n`clip` resolves a pattern clip to its slot; an audio clip errors\n— audio clip alternatives are takes, read the clip's `takes` with\n`get_track` instead. Returns `{\"slot_id\",\"track\",\"active\",\n\"keeper\",\"clips\",\"variants\"}` — `clips` lists the ids of every\nclip playing this slot (linked clips share it, so a flip changes\nall of them), `variants` one entry per alternative\n`{\"index\",\"pattern_id\",\"name\",\"note_count\",\"length\",\"origin\"}` in\nstack order, where `length` is the pattern's `length_ticks`.\n\nExample: `{\"query\":\"get_slot\",\"args\":{\"slot\":\"sl3f9k1\"}}`",
+        "description": "Read one slot's stack of alternatives.\n\nPass exactly one of `slot` / `clip` — both or neither errors.\n`slot`: id of an existing slot (a key of `get_context` →\n`project.slots`; an unknown id errors and lists the valid ones).\n`clip` resolves a pattern clip to its slot; an audio clip errors\n— audio clip alternatives are takes, read the clip's `takes` with\n`get_track` instead. Returns `{\"slot_id\",\"track\",\"active\",\n\"keeper\",\"clips\",\"variants\"}` — `clips` lists the ids of every\nclip playing this slot (linked clips share it, so a flip changes\nall of them), `variants` one entry per alternative\n`{\"index\",\"pattern_id\",\"name\",\"note_count\",\"length\",\"origin\"}` in\nstack order, where `length` is the pattern's `length_ticks`.\nWhile previewing (`preview_moment`), answers from the previewed\nmoment.\n\nExample: `{\"query\":\"get_slot\",\"args\":{\"slot\":\"sl3f9k1\"}}`",
         "properties": {
           "args": {
             "properties": {
@@ -2842,7 +2842,7 @@
         "type": "object"
       },
       {
-        "description": "Read transport, loop/metronome, and audio-device state.\n\nReturns `{playing, playhead_ticks, loop_region, metronome,\naudio_device}`. `playing`/`playhead_ticks` and `audio_device` are\nruntime state (never saved or synced); `loop_region` (null or\n`{start,end}` in ticks) and `metronome` (`{enabled}`) are project\nfields.\n\nExample: `{\"query\":\"get_transport\",\"args\":{}}`",
+        "description": "Read transport, loop/metronome, and audio-device state.\n\nReturns `{playing, playhead_ticks, loop_region, metronome,\naudio_device}`. `playing`/`playhead_ticks` and `audio_device` are\nruntime state (never saved or synced); `loop_region` (null or\n`{start,end}` in ticks) and `metronome` (`{enabled}`) are project\nfields. While previewing (`preview_moment`), `loop_region` and\n`metronome` answer from the previewed moment.\n\nExample: `{\"query\":\"get_transport\",\"args\":{}}`",
         "properties": {
           "args": {
             "type": "object"

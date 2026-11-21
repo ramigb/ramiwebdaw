@@ -497,7 +497,8 @@ check_M6() {
         restore_moment_equals_moment_and_history_grows \
         restore_moment_keeps_later_chat \
         get_context_while_previewing_returns_moment \
-        doc_change_clears_preview_context || status=1
+        doc_change_clears_preview_context \
+        entity_queries_read_the_previewed_moment || status=1
 
     echo "== M6 history render tests =="
     if cargo test -p rdaw-headless --test history_render 2>&1 | tee target/ms-M6-history-render.log; then

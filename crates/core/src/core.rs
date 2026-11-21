@@ -487,6 +487,14 @@ impl Core {
         self.preview.as_ref().map(|(_, project)| project)
     }
 
+    /// The project a read query answers from: the previewed moment's
+    /// snapshot while `preview_moment` is active, else the just-
+    /// materialized live `live`. Commands never use this — writes
+    /// always target the live doc.
+    fn view_project<'a>(&'a self, live: &'a Project) -> &'a Project {
+        self.preview.as_ref().map_or(live, |(_, p)| p)
+    }
+
     /// Read access to the underlying [`ProjectDoc`] — history
     /// traversal (`history`, `moment`, `fork_at`) for hosts and tests.
     /// Mutations still go through `dispatch`; the doc is `&`.
@@ -642,12 +650,13 @@ impl Core {
         match q {
             Query::GetContext { full } => Ok(self.context(full.unwrap_or(false))),
             Query::GetTrack { track } => {
-                let project = self.doc.materialize().project;
+                let live = self.doc.materialize().project;
+                let project = self.view_project(&live);
                 let t = project
                     .tracks
                     .iter()
                     .find(|t| t.id == track)
-                    .ok_or_else(|| unknown_track_err(&project, &track))?;
+                    .ok_or_else(|| unknown_track_err(project, &track))?;
                 let slots: Vec<&Slot> = project
                     .slots
                     .values()
@@ -656,16 +665,18 @@ impl Core {
                 Ok(json!({ "track": t, "slots": slots }))
             }
             Query::GetPattern { pattern } => {
-                let project = self.doc.materialize().project;
+                let live = self.doc.materialize().project;
+                let project = self.view_project(&live);
                 let p = project
                     .patterns
                     .get(&pattern)
-                    .ok_or_else(|| unknown_pattern_err(&project, &pattern))?;
+                    .ok_or_else(|| unknown_pattern_err(project, &pattern))?;
                 Ok(json!({ "pattern": p }))
             }
             Query::GetSlot { slot, clip } => self.get_slot(slot.as_deref(), clip.as_deref()),
             Query::GetTransport {} => {
-                let project = self.doc.materialize().project;
+                let live = self.doc.materialize().project;
+                let project = self.view_project(&live);
                 Ok(json!({
                     "playing": self.transport.playing,
                     "playhead_ticks": self.transport.playhead_ticks,
@@ -4408,8 +4419,9 @@ impl Core {
     /// clip) and returns its stack plus the ids of every clip playing
     /// it. Read-only — never mutates the document.
     fn get_slot(&self, slot: Option<&str>, clip: Option<&str>) -> Result<Value, CoreError> {
-        let project = self.doc.materialize().project;
-        let sl = resolve_slot(&project, slot, clip)?;
+        let live = self.doc.materialize().project;
+        let project = self.view_project(&live);
+        let sl = resolve_slot(project, slot, clip)?;
         let clips: Vec<&str> = project
             .tracks
             .iter()
@@ -5506,7 +5518,7 @@ impl Core {
         // in place of the live one; everything else below (branch,
         // view, can_undo, conflicts, warnings, `previewing`) stays
         // live runtime state.
-        let project = self.preview.as_ref().map_or(&project, |(_, p)| p);
+        let project = self.view_project(&project);
         // Chat can be megabytes — it is served by get_chat, never
         // injected per turn.
         let mut project = serde_json::to_value(project).expect("project serializes");

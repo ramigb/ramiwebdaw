@@ -364,16 +364,15 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
     .toBeGreaterThan(playheadInPreview);
 
   // The preview banner explains the read-only state; a step-grid click
-  // dispatches nothing — the live (keeper) pattern is unchanged after.
+  // dispatches nothing — get_pattern answers from the moment while
+  // previewing (C-139), and a doc write would end the preview (polled below).
   await expect(page.getByTestId("preview-banner")).toBeVisible();
   await expect(page.getByTestId("main-view")).toHaveAttribute(
     "data-readonly",
     "true",
   );
   await page.getByTestId(`step-${kick}-0`).click();
-  expect(noteSig(await getPatternNotes(page, keptPid as string))).toEqual(
-    keptNotes,
-  );
+  expect(cellSig(await getPatternNotes(page, pvariants[0]))).toEqual(want);
   await expect
     .poll(() => getContext(page).then((c) => c.previewing ?? null))
     .toBe(beatMoment);

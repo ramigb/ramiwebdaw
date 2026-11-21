@@ -58,3 +58,6 @@ One row per round, newest at the bottom.
 | c19 | 0h16m | C-128 C-136 | ok | preview/restore moments (engine plays snapshot); Shift+D dice + strength slider |
 | c19 | 0h38m | C-129 C-132 | ok | branches create/switch/merge + persistence; canvas history scrubber + banner |
 | c19 | 1h05m | C-130 C-133 | ok | semantic merge conflicts + resolve_conflict; agent rewrite=add_alternative plan |
+| c20 | 0h13m | C-138 C-137 | ok | get_context shows previewed moment; branch picker + fake branch mirror (1 fix) |
+| c20 | 0h22m | C-134 C-135 | ok | M6 Playwright explore story on real headless; check_M6 PASS |
+| c20 | 0h31m | C-139 + M6 critic | ok | entity queries read the preview; critic: no high fixes; M6 done |

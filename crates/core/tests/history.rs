@@ -383,6 +383,99 @@ fn doc_change_clears_preview_context() {
 }
 
 #[test]
+fn entity_queries_read_the_previewed_moment() {
+    let mut core = Core::new_empty();
+    let (track, pattern, slot) = beat(&mut core);
+    dispatch(
+        &mut core,
+        Command::SetLoop {
+            start: Some(0),
+            end: Some(7680),
+            clear: None,
+        },
+    );
+    dispatch(&mut core, Command::SetMetronome { enabled: true });
+    let a = newest_moment_id(&mut core);
+
+    // Later edits remove every trace of the moment's state: the track
+    // (with its clips, slot and pattern), the loop, the metronome.
+    dispatch(
+        &mut core,
+        Command::SetLoop {
+            start: None,
+            end: None,
+            clear: Some(true),
+        },
+    );
+    dispatch(&mut core, Command::SetMetronome { enabled: false });
+    dispatch(
+        &mut core,
+        Command::RemoveTrack {
+            track: track.clone(),
+        },
+    );
+
+    // While previewing A, the per-entity reads answer from the moment.
+    dispatch(
+        &mut core,
+        Command::PreviewMoment {
+            moment: Some(a.clone()),
+        },
+    );
+    let p = core
+        .query(Query::GetPattern {
+            pattern: pattern.clone(),
+        })
+        .expect("get_pattern reads the moment");
+    assert_eq!(p["pattern"]["id"], json!(pattern));
+    let t = core
+        .query(Query::GetTrack {
+            track: track.clone(),
+        })
+        .expect("get_track reads the moment");
+    assert_eq!(t["track"]["id"], json!(track));
+    assert_eq!(t["slots"][0]["id"], json!(slot));
+    let s = core
+        .query(Query::GetSlot {
+            slot: Some(slot.clone()),
+            clip: None,
+        })
+        .expect("get_slot reads the moment");
+    assert_eq!(s["slot_id"], json!(slot));
+    let tr = core
+        .query(Query::GetTransport {})
+        .expect("get_transport reads the moment");
+    assert_eq!(tr["loop_region"], json!({ "start": 0, "end": 7680 }));
+    assert_eq!(tr["metronome"]["enabled"], json!(true));
+
+    // An unknown id errors against the MOMENT's entities: the fix hint
+    // lists the previewed pattern, not the live (empty) set.
+    let e = core
+        .query(Query::GetPattern {
+            pattern: "nope".to_string(),
+        })
+        .expect_err("unknown pattern in the moment")
+        .to_string();
+    assert!(e.contains("unknown pattern"), "{e}");
+    assert!(e.contains(&pattern), "{e} lists the moment's ids");
+
+    // Exiting the preview returns the reads to the live doc — the
+    // pattern is gone and the error is the fixable unknown-id one.
+    dispatch(&mut core, Command::PreviewMoment { moment: None });
+    let e = core
+        .query(Query::GetPattern {
+            pattern: pattern.clone(),
+        })
+        .expect_err("the pattern is gone from the live doc")
+        .to_string();
+    assert!(e.contains("unknown pattern"), "{e}");
+    assert!(e.contains("create_pattern"), "{e}");
+    let tr = core.query(Query::GetTransport {}).expect("get_transport");
+    assert_eq!(tr["loop_region"], json!(null));
+    assert_eq!(tr["metronome"]["enabled"], json!(false));
+}
+
+#[test]
 fn history_labels_never_empty() {
     let mut core = Core::new_empty();
     let (track, pattern, slot) = beat(&mut core);

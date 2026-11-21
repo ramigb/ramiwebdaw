@@ -1828,7 +1828,8 @@ pub enum Query {
     /// `get_context`; an unknown id errors and lists the valid ones).
     /// Returns `{"track":{...},"slots":[...]}` — the materialized track
     /// (instrument, clips, mute/solo included) plus every slot belonging
-    /// to it.
+    /// to it. While previewing (`preview_moment`), answers from the
+    /// previewed moment.
     ///
     /// Example: `{"query":"get_track","args":{"track":"t3f9k1"}}`
     GetTrack {
@@ -1842,6 +1843,8 @@ pub enum Query {
     /// `get_context` → `project.patterns`; an unknown id errors and lists
     /// the valid ones). Returns `{"pattern":{...}}` — the materialized
     /// pattern including `notes`, each `{id,key,start,len,vel,detune}`.
+    /// While previewing (`preview_moment`), answers from the previewed
+    /// moment.
     ///
     /// Example: `{"query":"get_pattern","args":{"pattern":"p3f9k1"}}`
     GetPattern {
@@ -1862,6 +1865,8 @@ pub enum Query {
     /// all of them), `variants` one entry per alternative
     /// `{"index","pattern_id","name","note_count","length","origin"}` in
     /// stack order, where `length` is the pattern's `length_ticks`.
+    /// While previewing (`preview_moment`), answers from the previewed
+    /// moment.
     ///
     /// Example: `{"query":"get_slot","args":{"slot":"sl3f9k1"}}`
     GetSlot {
@@ -1880,7 +1885,8 @@ pub enum Query {
     /// audio_device}`. `playing`/`playhead_ticks` and `audio_device` are
     /// runtime state (never saved or synced); `loop_region` (null or
     /// `{start,end}` in ticks) and `metronome` (`{enabled}`) are project
-    /// fields.
+    /// fields. While previewing (`preview_moment`), `loop_region` and
+    /// `metronome` answer from the previewed moment.
     ///
     /// Example: `{"query":"get_transport","args":{}}`
     GetTransport {},
