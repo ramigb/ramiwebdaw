@@ -120,6 +120,20 @@ pub const ANALYZE_FEATURES: &[&str] = &[
 /// The feature set an empty/omitted `features` arg runs.
 const ANALYZE_DEFAULT_FEATURES: &[&str] = &["peak_db", "rms_db", "lufs", "duration"];
 
+/// The lowest level `get_meters` reports per channel, in dBFS: silence
+/// and anything at/below it reads this floor — JSON has no −inf.
+pub const METER_FLOOR_DB: f64 = -96.0;
+
+/// Linear peak → the dBFS `get_meters` reports: silence, sub-floor and
+/// non-finite all read the floor.
+fn meter_peak_db(lin: f32) -> f64 {
+    if lin.is_finite() && lin > 0.0 {
+        (20.0 * f64::from(lin).log10()).max(METER_FLOOR_DB)
+    } else {
+        METER_FLOOR_DB
+    }
+}
+
 /// Max `silences` entries an analyze query returns (`silences_truncated`
 /// flags the rest).
 const SILENCES_CAP: usize = 200;
@@ -388,6 +402,11 @@ pub struct Core {
     id_counter: u64,
     /// Playing flag + playhead; runtime only, never in the doc.
     transport: TransportState,
+    /// Latest per-strip linear peaks `(L, R)` the host pulled from the
+    /// engine's meter tap — positional: index `i` is the strip in mixer
+    /// bus order (tracks in project order, then returns, then master).
+    /// Runtime only, never in the doc (like [`Self::transport`]).
+    meters: Vec<(f32, f32)>,
     /// Focused view + target/range/selection; runtime only, never in
     /// the doc — `show`/`select` mutate it without commits.
     view: ViewState,
@@ -502,6 +521,7 @@ impl Core {
             open_tx: None,
             id_counter: 0,
             transport: TransportState::default(),
+            meters: Vec::new(),
             view: ViewState::default(),
             audio_device: None,
             audio_devices: Vec::new(),
@@ -710,6 +730,17 @@ impl Core {
         self.transport.playhead_ticks = t.playhead_ticks;
     }
 
+    /// Syncs the engine's latest per-strip peak readings into this
+    /// core: one `(L, R)` linear peak per mixer bus in the compiled
+    /// mixer's bus order — tracks in project order, then returns, then
+    /// master — exactly the strip order `get_meters` reports. Called by
+    /// the host (headless/Tauri) before answering `get_meters` —
+    /// host-only, not a `Command`: it writes no ops and never enters
+    /// the doc.
+    pub fn set_meters(&mut self, peaks: Vec<(f32, f32)>) {
+        self.meters = peaks;
+    }
+
     /// The oplog version vector as opaque sync bytes — "what this core
     /// already knows". Peers pass this to [`Core::export_updates`] to fetch
     /// exactly the ops they are missing.
@@ -801,6 +832,11 @@ impl Core {
                     "audio_device": self.audio_device,
                     "recording": self.transport.recording.clone(),
                 }))
+            }
+            Query::GetMeters {} => {
+                let live = self.doc.materialize().project;
+                let project = self.view_project(&live);
+                Ok(self.meters_reply(project))
             }
             Query::ListAudioDevices {} => Ok(json!({
                 "devices": self.audio_devices,
@@ -6364,6 +6400,34 @@ impl Core {
             "clips": clips,
             "variants": variants,
         }))
+    }
+
+    /// `get_meters`: every strip in mixer-bus order (tracks, returns,
+    /// master) with its dBFS stereo peak — the values the host last
+    /// pushed via [`Core::set_meters`], positional by strip index. A
+    /// strip with no reading yet (no engine attached) reads the floor.
+    fn meters_reply(&self, project: &Project) -> Value {
+        let mut strips = Vec::with_capacity(project.tracks.len() + project.returns.len() + 1);
+        let strip = |i: usize, id: &str, kind: &str| {
+            let (l, r) = self.meters.get(i).copied().unwrap_or((0.0, 0.0));
+            json!({
+                "id": id,
+                "kind": kind,
+                "peak_db": [meter_peak_db(l), meter_peak_db(r)],
+            })
+        };
+        for (i, t) in project.tracks.iter().enumerate() {
+            strips.push(strip(i, &t.id, "track"));
+        }
+        for (i, r) in project.returns.iter().enumerate() {
+            strips.push(strip(project.tracks.len() + i, &r.id, "return"));
+        }
+        strips.push(strip(
+            project.tracks.len() + project.returns.len(),
+            "master",
+            "master",
+        ));
+        json!({ "floor_db": METER_FLOOR_DB, "strips": strips })
     }
 
     /// `add_section`: validates the name and the `start < end` range

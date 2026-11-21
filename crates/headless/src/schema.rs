@@ -259,6 +259,7 @@ mod tests {
                 "get_pattern",
                 "get_slot",
                 "get_transport",
+                "get_meters",
                 "list_audio_devices",
                 "list_library_folders",
                 "search_samples",

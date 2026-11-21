@@ -2602,6 +2602,24 @@ pub enum Query {
     /// Example: `{"query":"get_transport","args":{}}`
     GetTransport {},
 
+    /// Read the live peak level of every mixer strip.
+    ///
+    /// Returns `{"floor_db": -96.0, "strips": [...]}` — one entry per
+    /// strip in mixer order: every track in `get_context` →
+    /// `project.tracks` order (`{"id": <track_id>, "kind": "track"}`),
+    /// then every return in `project.returns` order (`kind: "return"`,
+    /// `id` = the return id), then `{"id": "master", "kind": "master"}`.
+    /// `peak_db` is `[L, R]`: the highest absolute sample value the
+    /// strip produced since the last `get_meters` call (peak-since-
+    /// last-read, post-fader — a strip you turned down reads lower),
+    /// in dBFS; above 0 means it clipped during the window. Silence —
+    /// and anything at/below the floor — reads `floor_db` (−96.0; JSON
+    /// has no −inf). With no engine attached every strip reads the
+    /// floor. Poll it while playing; each call resets the peaks.
+    ///
+    /// Example: `{"query":"get_meters","args":{}}`
+    GetMeters {},
+
     /// List the audio output devices the host reported, plus the
     /// recording latency settings.
     ///
@@ -2955,6 +2973,7 @@ impl Query {
             Query::GetPattern { .. } => "get_pattern",
             Query::GetSlot { .. } => "get_slot",
             Query::GetTransport {} => "get_transport",
+            Query::GetMeters {} => "get_meters",
             Query::ListAudioDevices {} => "list_audio_devices",
             Query::ListLibraryFolders {} => "list_library_folders",
             Query::SearchSamples { .. } => "search_samples",

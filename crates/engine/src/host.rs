@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use rdaw_core::CoreError;
 
 use crate::fx::FxStates;
+use crate::meters::SharedMeters;
 use crate::{Engine, EngineProject, Preview};
 
 /// Control ring capacity in messages. A host sends at most a handful
@@ -185,13 +186,19 @@ pub fn channel(sample_rate: u32) -> (EngineHandle, AudioRenderer) {
         playhead_ticks: AtomicU64::new(0),
         playing: AtomicBool::new(false),
     });
+    let engine = Engine::new(sample_rate);
+    // The meter tap is created inside `Engine::new` — here, off the
+    // audio thread — and shared: the renderer's engine publishes per
+    // bus, the handle drains it.
+    let meters = engine.meters();
     let handle = EngineHandle {
         side: Mutex::new(ControlSide { tx, retired }),
         shared: Arc::clone(&shared),
+        meters,
         sample_rate,
     };
     let renderer = AudioRenderer {
-        engine: Engine::new(sample_rate),
+        engine,
         rx,
         retire,
         shared,
@@ -210,6 +217,9 @@ pub fn channel(sample_rate: u32) -> (EngineHandle, AudioRenderer) {
 pub struct EngineHandle {
     side: Mutex<ControlSide>,
     shared: Arc<Shared>,
+    /// The audio thread's per-bus peak tap — [`Self::take_meters`]
+    /// drains it without touching the audio thread.
+    meters: Arc<SharedMeters>,
     /// Output sample rate [`channel`] was built for — the recorder's
     /// ring size and WAV rate.
     sample_rate: u32,
@@ -289,6 +299,18 @@ impl EngineHandle {
     /// Latest published transport state.
     pub fn is_playing(&self) -> bool {
         self.shared.playing.load(Ordering::Relaxed)
+    }
+
+    /// Drain the per-strip peak meters the audio thread publishes:
+    /// `out` is cleared and refilled with `n` linear stereo peaks —
+    /// the highest |sample| each bus produced since the last call
+    /// ("peak since last read"), L then R. `n` is the compiled mixer's
+    /// bus count in [`crate::Mixer::buses`] order (tracks, returns,
+    /// master); the caller maps indices to strip ids. Buses beyond
+    /// the tap's capacity — and any strip that made no sound — read
+    /// `(0.0, 0.0)`. Lock-free: two atomic swaps per bus.
+    pub fn take_meters(&self, n: usize, out: &mut Vec<(f32, f32)>) {
+        self.meters.take(n, out)
     }
 
     /// Output sample rate the channel was built for — also the rate

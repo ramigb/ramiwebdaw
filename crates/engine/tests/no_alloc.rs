@@ -524,6 +524,7 @@ fn busy_project() -> (Project, AudioBuffers) {
 fn process_never_allocates() {
     let (project, audio) = busy_project();
     let ep = compile_with_audio(&project, SR, &audio);
+    let n_buses = ep.mixer.buses.len();
     // Everything that may allocate is built BEFORE the guarded section:
     // the engine, the project `Arc`, and the output buffer.
     let mut engine = Engine::new(SR);
@@ -566,6 +567,16 @@ fn process_never_allocates() {
         violation_count(),
         0,
         "process() allocated on the audio path"
+    );
+    // C-189: metering ran inside the guarded renders — every bus's
+    // post-fader peak was `fetch_max`ed under the guard, and draining
+    // the tap (control-side, allowed to allocate) shows levels moved.
+    let mut peaks = Vec::new();
+    engine.take_meters(n_buses, &mut peaks);
+    assert_eq!(peaks.len(), n_buses);
+    assert!(
+        peaks.iter().any(|&(l, r)| l > 0.0 || r > 0.0),
+        "the guarded render should have metered the busy project: {peaks:?}"
     );
 }
 

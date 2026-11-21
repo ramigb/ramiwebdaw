@@ -3776,6 +3776,16 @@
       "name": "get_transport"
     },
     {
+      "description": "Read the live peak level of every mixer strip.\n\nReturns `{\"floor_db\": -96.0, \"strips\": [...]}` — one entry per\nstrip in mixer order: every track in `get_context` →\n`project.tracks` order (`{\"id\": <track_id>, \"kind\": \"track\"}`),\nthen every return in `project.returns` order (`kind: \"return\"`,\n`id` = the return id), then `{\"id\": \"master\", \"kind\": \"master\"}`.\n`peak_db` is `[L, R]`: the highest absolute sample value the\nstrip produced since the last `get_meters` call (peak-since-\nlast-read, post-fader — a strip you turned down reads lower),\nin dBFS; above 0 means it clipped during the window. Silence —\nand anything at/below the floor — reads `floor_db` (−96.0; JSON\nhas no −inf). With no engine attached every strip reads the\nfloor. Poll it while playing; each call resets the peaks.\n\nExample: `{\"query\":\"get_meters\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "get_meters"
+    },
+    {
       "description": "List the audio output devices the host reported, plus the\nrecording latency settings.\n\nReturns `{\"devices\":[{\"id\",\"name\",\"is_default\"}...],\"current\",\n\"latency_offset_ms\"}` — `current` is the selected device id, or\nnull when the system default is in use; `latency_offset_ms` is\nthe input-latency compensation recordings apply (set by\n`set_latency_offset`/`run_latency_calibration`, 0.0 by\ndefault). The host injects the device list; until it does,\n`devices` is empty and `current` is null.\n\nExample: `{\"query\":\"list_audio_devices\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,

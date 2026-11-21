@@ -753,6 +753,13 @@ impl Dispatcher {
                         min_silence_ms,
                         sensitivity,
                     )?,
+                    // `get_meters` answers from core state — pull the
+                    // engine's live peaks in first, like the transport
+                    // sync does for `get_transport`.
+                    Query::GetMeters {} => {
+                        self.sync_meters_from_engine();
+                        self.core.query(Query::GetMeters {})?
+                    }
                     other => self.core.query(other)?,
                 };
                 Ok(DispatchOk {
@@ -782,6 +789,25 @@ impl Dispatcher {
         };
         self.core.set_transport(t.clone());
         Some(t)
+    }
+
+    /// Pull the engine's per-strip peak tap into the core so
+    /// `get_meters` reports real levels. The tap counts buses in the
+    /// compiled mixer's order — tracks, returns, master — which is
+    /// exactly the strip order `get_meters` reports, so bus index maps
+    /// to strip positionally; the core then owns the ids (the engine
+    /// only ever sees bus numbers). Reads the project the engine is
+    /// actually playing (`preview_moment` included). No-op without an
+    /// attached engine — the query then answers at the floor.
+    fn sync_meters_from_engine(&mut self) {
+        let Some(link) = self.engine.as_ref() else {
+            return;
+        };
+        let project = self.project_for_engine();
+        let n = project.tracks.len() + project.returns.len() + 1;
+        let mut peaks = Vec::new();
+        link.handle.take_meters(n, &mut peaks);
+        self.core.set_meters(peaks);
     }
 
     /// After a successful command, push what changed to the engine: a
@@ -1340,6 +1366,7 @@ mod tests {
                 "get_pattern",
                 "get_slot",
                 "get_transport",
+                "get_meters",
                 "list_audio_devices",
                 "list_library_folders",
                 "search_samples",
@@ -1574,6 +1601,72 @@ mod tests {
         assert_eq!(t.value["playing"], json!(false));
         // The engine really stopped: the published playhead never moved.
         assert_eq!(t.value["playhead_ticks"], json!(0), "{t:?}");
+    }
+
+    /// C-189: `get_meters` on a fresh project (one seeded track, the
+    /// "Reverb" + "Delay" returns, master — no engine attached) lists
+    /// every strip in mixer order, all at the −96 dBFS floor.
+    #[test]
+    fn get_meters_lists_all_strips_at_floor_when_stopped() {
+        let mut d = dispatcher();
+        let project = d.core.project();
+        let m = d.call("get_meters", json!({})).unwrap().value;
+        assert_eq!(m["floor_db"], json!(-96.0));
+        let strips = m["strips"].as_array().expect("strips array");
+        let expected = [
+            (project.tracks[0].id.as_str(), "track"),
+            (project.returns[0].id.as_str(), "return"),
+            (project.returns[1].id.as_str(), "return"),
+            ("master", "master"),
+        ];
+        assert_eq!(strips.len(), expected.len(), "{m:?}");
+        for (s, (id, kind)) in strips.iter().zip(expected) {
+            assert_eq!(s["id"], json!(id), "{s:?}");
+            assert_eq!(s["kind"], json!(kind), "{s:?}");
+            assert_eq!(s["peak_db"], json!([-96.0, -96.0]), "{s:?}");
+        }
+    }
+
+    /// C-189: with an engine attached and a sounding kick pattern,
+    /// `get_meters` pulls the audio thread's real peaks — the track's
+    /// strip and the master move, unsent returns stay at the floor.
+    #[test]
+    fn get_meters_track_and_master_move_while_playing() {
+        let mut d = dispatcher();
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        let track = d.core.project().tracks[0].id.clone();
+        let pattern = d.core.project().patterns.keys().next().unwrap().clone();
+        d.call(
+            "add_notes",
+            json!({"pattern": pattern, "notes": [{"key": 36, "start": 0, "len": 240}]}),
+        )
+        .unwrap();
+        let (handle, mut renderer) = rdaw_engine::channel(48_000);
+        d.attach_engine(handle, 48_000);
+
+        d.call("play", json!({})).unwrap();
+        // A block covering frame 0 — the kick sounds through the real
+        // strip graph and the tap accumulates its peak.
+        let mut buf = vec![0.0f32; 512 * 2];
+        renderer.render(&mut buf, 2);
+
+        let m = d.call("get_meters", json!({})).unwrap().value;
+        let strips = m["strips"].as_array().expect("strips array");
+        let peak = |i: usize| strips[i]["peak_db"].as_array().unwrap();
+        assert_eq!(strips[0]["id"], json!(track));
+        assert!(
+            peak(0)[0].as_f64().unwrap() > -40.0 && peak(0)[1].as_f64().unwrap() > -40.0,
+            "kick track should peak above -40 dBFS: {m:?}"
+        );
+        for s in &strips[1..3] {
+            assert_eq!(s["kind"], json!("return"));
+            assert_eq!(s["peak_db"], json!([-96.0, -96.0]), "{s:?}");
+        }
+        assert_eq!(strips[3]["id"], json!("master"));
+        assert!(
+            peak(3)[0].as_f64().unwrap() > -40.0 && peak(3)[1].as_f64().unwrap() > -40.0,
+            "master should peak above -40 dBFS: {m:?}"
+        );
     }
 
     /// C-126: `set_active_alternative` with `quantize:"bar"` on a

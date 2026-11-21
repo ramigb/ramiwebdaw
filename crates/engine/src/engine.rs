@@ -16,6 +16,7 @@ use rdaw_core::{BAR_TICKS, PPQ};
 
 use crate::compile::{EngineProject, Event, FadeCurve, Mixer, DIRECT_BUS, MIX_CHUNK_FRAMES};
 use crate::fx::{process_fx, FxStates};
+use crate::meters::SharedMeters;
 use crate::preview::Preview;
 use crate::synth::SynthPool;
 
@@ -456,6 +457,12 @@ pub struct Engine {
     /// [`Self::retired_scratch`]. Drained via
     /// [`Engine::take_retired_fx`].
     retired_fx: Option<FxStates>,
+    /// The lock-free per-bus peak tap [`run_mixer`] reports into once
+    /// each bus's sub-chunk is final (post-insert, post-fader).
+    /// Preallocated at construction and `Arc`-shared with the host's
+    /// [`crate::EngineHandle`] — publishing costs two `fetch_max`es
+    /// per bus per sub-chunk, nothing more.
+    meters: Arc<SharedMeters>,
 }
 
 impl Engine {
@@ -481,6 +488,7 @@ impl Engine {
             retired_scratch: None,
             fx_states: FxStates::default(),
             retired_fx: None,
+            meters: Arc::new(SharedMeters::new()),
         }
     }
 
@@ -805,6 +813,25 @@ impl Engine {
         self.playing
     }
 
+    /// The per-bus peak tap this engine reports into — `Arc`-clonable
+    /// so a host channel can keep the control half. The tap survives
+    /// project swaps: a bus index always means "the strip at that
+    /// position in the CURRENT mixer's order", and the control side
+    /// maps indices to ids.
+    pub fn meters(&self) -> Arc<SharedMeters> {
+        Arc::clone(&self.meters)
+    }
+
+    /// Drain the meter tap: `out` is refilled with the linear stereo
+    /// peak of each of the first `n` buses — the highest |sample| the
+    /// strip produced since the last take ("peak since last read"),
+    /// silence reading `(0.0, 0.0)`. `n` is the caller's bus count
+    /// (tracks + returns + master, [`Mixer::buses`] order).
+    /// Control-thread work — it allocates `out`'s storage.
+    pub fn take_meters(&self, n: usize, out: &mut Vec<(f32, f32)>) {
+        self.meters.take(n, out)
+    }
+
     /// Output sample rate passed to [`Engine::new`].
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
@@ -1006,6 +1033,7 @@ impl Engine {
                 stride,
                 out,
                 self.sample_rate,
+                &self.meters,
             );
         }
     }
@@ -1447,7 +1475,11 @@ impl Engine {
 /// (`bus * stride`, `stride = frames * 2`); `n_buses` caps it to what
 /// fits so a short scratch can never panic. `fx_states` holds the
 /// per-slot DSP state — a state list that runs short (untrusted,
-/// hand-built) leaves those slots passthrough.
+/// hand-built) leaves those slots passthrough. `meters` gets each
+/// bus's post-fader absolute peak the moment its block is final —
+/// inside the same pass that sums it downstream, so metering adds no
+/// extra walk over the buffer. A muted strip feeds nothing and
+/// reports nothing.
 fn run_mixer(
     mixer: &Mixer,
     fx_states: &mut FxStates,
@@ -1455,6 +1487,7 @@ fn run_mixer(
     stride: usize,
     out: &mut [f32],
     sample_rate: u32,
+    meters: &SharedMeters,
 ) {
     let n_buses = mixer.buses.len().min(scratch.len() / stride.max(1));
     let master = mixer.master_index();
@@ -1505,15 +1538,21 @@ fn run_mixer(
         // Fader + balance pan into the master buffer; a muted bus
         // routes nothing. Track mute/solo already filtered the events
         // at compile time — this covers returns and reinforces a
-        // muted track strip.
+        // muted track strip. The strip's meter reads this same
+        // post-fader signal (its absolute peak over the sub-chunk).
         let (buses, master_buf) = scratch.split_at_mut(master * stride);
+        let mut peak = (0.0f32, 0.0f32);
         for (d, s) in master_buf[..stride]
             .chunks_exact_mut(2)
             .zip(buses[bus * stride..bus * stride + stride].chunks_exact(2))
         {
-            d[0] += s[0] * gl;
-            d[1] += s[1] * gr;
+            let (l, r) = (s[0] * gl, s[1] * gr);
+            peak.0 = peak.0.max(l.abs());
+            peak.1 = peak.1.max(r.abs());
+            d[0] += l;
+            d[1] += r;
         }
+        meters.report(bus, peak.0, peak.1);
     }
     // Master inserts on the summed signal, then the master fader/pan
     // into `out` — unless master is muted.
@@ -1528,13 +1567,18 @@ fn run_mixer(
         return;
     }
     let (gl, gr) = (strip.gain * strip.gain_l, strip.gain * strip.gain_r);
+    let mut peak = (0.0f32, 0.0f32);
     for (d, s) in out
         .chunks_exact_mut(2)
         .zip(scratch[master * stride..master * stride + stride].chunks_exact(2))
     {
-        d[0] += s[0] * gl;
-        d[1] += s[1] * gr;
+        let (l, r) = (s[0] * gl, s[1] * gr);
+        peak.0 = peak.0.max(l.abs());
+        peak.1 = peak.1.max(r.abs());
+        d[0] += l;
+        d[1] += r;
     }
+    meters.report(master, peak.0, peak.1);
 }
 
 /// Walk one strip's insert chain over its bus sub-chunk: `slot`
