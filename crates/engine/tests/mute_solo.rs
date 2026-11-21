@@ -8,7 +8,7 @@
 //!   (c) solo A + B      → both
 //!   (d) unmute + unsolo → both
 //!
-//! Bars are 96 000 frames apart (7680 ticks × 25 fpt at 120 BPM / 48 kHz)
+//! Bars are 96 000 frames apart (3840 ticks × 25 fpt at 120 BPM / 48 kHz)
 //! and the kick tail ends ~4 800 frames before the first snare, so every
 //! hit sits in its own clean window.
 
