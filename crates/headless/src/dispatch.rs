@@ -18,10 +18,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rdaw_analysis::{spectrogram_png, SpectrogramOpts, XAxis};
 use rdaw_core::{
-    analyze_features, AnalyzeOpts, AudioDeviceInfo, Clip, Command, Core, CoreError, DispatchOk,
-    Origin, PreviewSource, Project, Query, TickRange, TransportState, BAR_TICKS, DEFAULT_VELOCITY,
-    PPQ,
+    analyze_features, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, Clip, Command, Core,
+    CoreError, DispatchOk, Origin, PreviewSource, Project, Query, SecRange, TickRange,
+    TransportState, BAR_TICKS, DEFAULT_VELOCITY, PPQ,
 };
 use rdaw_engine::{
     audition, channel, compile_with_audio, decode_mono, kit_sample, wav_file, AudioBuffers,
@@ -121,6 +122,22 @@ impl OriginKind {
             OriginKind::Agent => Origin::Agent(peer),
         }
     }
+}
+
+/// Offline renders (`render_and_analyze`, `view_spectrogram`) always
+/// run at 48 kHz.
+const RENDER_RATE: u32 = 48_000;
+
+/// What [`Dispatcher::render_mono_range`] hands back: the mono mixdown
+/// of an offline render plus the metadata both query reports need —
+/// the rendered tick span, the project tempo (the spectrogram's bars
+/// axis) and the track ids that played.
+struct RenderedSpan {
+    mono: Vec<f32>,
+    start: u64,
+    end: u64,
+    tempo_bpm: f64,
+    tracks: Vec<String>,
 }
 
 /// A live engine wired into a [`Dispatcher`] via [`Dispatcher::attach_engine`]:
@@ -284,12 +301,11 @@ impl Dispatcher {
             .collect()
     }
 
-    /// `render_and_analyze`: compile the project (with the `tracks`
-    /// override applied to a CLONE — never the doc), offline-render
-    /// `range` at 48 kHz through the same `Engine` code path as
-    /// playback, mix down to mono and hand it to core's
-    /// [`analyze_features`]. Everything below works on values: the
-    /// live engine, the transport and the document are never touched.
+    /// `render_and_analyze`: offline-render `range` at 48 kHz through
+    /// the shared [`render_mono_range`](Self::render_mono_range) path
+    /// (the same `Engine` code as playback, on values only — the live
+    /// engine, the transport and the document are never touched) and
+    /// hand the mono mixdown to core's [`analyze_features`].
     fn render_and_analyze(
         &mut self,
         range: Option<TickRange>,
@@ -299,7 +315,81 @@ impl Dispatcher {
         min_silence_ms: Option<f64>,
         sensitivity: Option<f64>,
     ) -> Result<Value, CoreError> {
-        const RATE: u32 = 48_000;
+        let r = self.render_mono_range(range, tracks)?;
+        let opts = AnalyzeOpts::resolve(threshold_db, min_silence_ms, sensitivity);
+        let mut out = analyze_features(
+            &r.mono,
+            RENDER_RATE,
+            features.as_deref().unwrap_or(&[]),
+            opts,
+        )?;
+        out["range"] = json!({ "start": r.start, "end": r.end });
+        out["tracks"] = json!(r.tracks);
+        out["sample_rate"] = json!(RENDER_RATE);
+        Ok(out)
+    }
+
+    /// `view_spectrogram` for the sources that need the offline
+    /// renderer: `None`/`"mix"` renders the mix as the project is set,
+    /// a track id renders just that track — both through
+    /// [`render_mono_range`](Self::render_mono_range), so the doc, the
+    /// transport and the live engine are never touched. The mono
+    /// mixdown goes to `spectrogram_png` with a bar-numbered x axis.
+    /// `sec_range` is an audio-id-only arg and errors naming `range`.
+    fn view_spectrogram_render(
+        &mut self,
+        source: Option<String>,
+        range: Option<TickRange>,
+        sec_range: Option<SecRange>,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Result<Value, CoreError> {
+        if sec_range.is_some() {
+            return Err(CoreError::new(
+                "invalid_args",
+                "\"sec_range\" applies to a raw audio id source only — for a track or \"mix\" pass \"range\" in ticks (PPQ 960, one bar = 3840), e.g. {\"range\":{\"start\":0,\"end\":3840}}",
+            ));
+        }
+        let track = source.as_deref().filter(|s| *s != "mix");
+        let r = self.render_mono_range(range, track.map(|id| vec![id.to_string()]))?;
+        let spec = spectrogram_png(
+            &r.mono,
+            RENDER_RATE,
+            &SpectrogramOpts {
+                width: width.unwrap_or(1024),
+                height: height.unwrap_or(512),
+                x_axis: XAxis::Bars {
+                    bpm: r.tempo_bpm,
+                    start_tick: r.start,
+                    // The project model has no time signature yet —
+                    // the bars axis assumes 4/4.
+                    beats_per_bar: 4,
+                },
+            },
+        );
+        Ok(spectrogram_json(&spec, "bars", track.unwrap_or("mix")))
+    }
+
+    /// Whether a `view_spectrogram` `source` is a render (a track id
+    /// or `None`/`"mix"`, served here) rather than a doc source core
+    /// answers (an audio id or audio clip id — and any unknown id,
+    /// whose error core lists every valid source in).
+    fn spectrogram_is_render(&self, source: Option<&str>) -> bool {
+        let project = self.project_for_engine();
+        source.is_none_or(|s| s == "mix" || project.tracks.iter().any(|t| t.id == s))
+    }
+
+    /// The offline render `render_and_analyze` and `view_spectrogram`
+    /// share: compile the project (with the `tracks` override applied
+    /// to a CLONE — never the doc), run `range` at 48 kHz through the
+    /// same `Engine` code path as playback and mix down to mono.
+    /// Everything below works on values: the live engine, the
+    /// transport and the document are never touched.
+    fn render_mono_range(
+        &mut self,
+        range: Option<TickRange>,
+        tracks: Option<Vec<String>>,
+    ) -> Result<RenderedSpan, CoreError> {
         /// Render cap — 10 minutes.
         const MAX_SECS: f64 = 600.0;
         /// Offline block size — immaterial to the output.
@@ -384,21 +474,23 @@ impl Dispatcher {
             ));
         }
 
-        let audio = self.engine_audio(&render, RATE);
-        let ep = Arc::new(compile_with_audio(&render, RATE, &audio));
+        let audio = self.engine_audio(&render, RENDER_RATE);
+        let ep = Arc::new(compile_with_audio(&render, RENDER_RATE, &audio));
         let start_frame = ep.tick_to_frame(start);
         let end_frame = ep.tick_to_frame(end);
         if end_frame <= start_frame {
             return Err(CoreError::new(
                 "invalid_args",
-                format!("range {start}..{end} ticks is under one sample at {RATE} Hz — widen it"),
+                format!(
+                    "range {start}..{end} ticks is under one sample at {RENDER_RATE} Hz — widen it"
+                ),
             ));
         }
         // render_offline itself always starts at frame zero; a range
         // render runs the same loop but seeks to `start` first so a
         // mid-timeline span renders only its own frames.
         let frames = (end_frame - start_frame) as usize;
-        let mut engine = Engine::new(RATE);
+        let mut engine = Engine::new(RENDER_RATE);
         engine.set_project(ep);
         engine.set_playhead(start);
         engine.play();
@@ -414,16 +506,17 @@ impl Dispatcher {
             .map(|c| (c[0] + c[1]) * 0.5)
             .collect();
 
-        let opts = AnalyzeOpts::resolve(threshold_db, min_silence_ms, sensitivity);
-        let mut out = analyze_features(&mono, RATE, features.as_deref().unwrap_or(&[]), opts)?;
-        out["range"] = json!({ "start": start, "end": end });
-        let rendered: Vec<&str> = match &tracks {
-            Some(ids) => ids.iter().map(String::as_str).collect(),
-            None => render.tracks.iter().map(|t| t.id.as_str()).collect(),
+        let tracks = match &tracks {
+            Some(ids) => ids.clone(),
+            None => render.tracks.iter().map(|t| t.id.clone()).collect(),
         };
-        out["tracks"] = json!(rendered);
-        out["sample_rate"] = json!(RATE);
-        Ok(out)
+        Ok(RenderedSpan {
+            mono,
+            start,
+            end,
+            tempo_bpm: render.tempo_bpm,
+            tracks,
+        })
     }
 
     /// The project the engine should play right now: the previewed
@@ -753,6 +846,27 @@ impl Dispatcher {
                         min_silence_ms,
                         sensitivity,
                     )?,
+                    // `view_spectrogram` on a track or the mix is an
+                    // offline render — served here like
+                    // `render_and_analyze`, never touching the live
+                    // engine or the doc. Audio-id/clip sources (and
+                    // unknown ids, whose error lists every valid
+                    // source) go to core.
+                    Query::ViewSpectrogram { ref source, .. }
+                        if self.spectrogram_is_render(source.as_deref()) =>
+                    {
+                        let Query::ViewSpectrogram {
+                            source,
+                            range,
+                            sec_range,
+                            width,
+                            height,
+                        } = q
+                        else {
+                            unreachable!("matched ViewSpectrogram above")
+                        };
+                        self.view_spectrogram_render(source, range, sec_range, width, height)?
+                    }
                     // `get_meters` answers from core state — pull the
                     // engine's live peaks in first, like the transport
                     // sync does for `get_transport`.
@@ -1383,6 +1497,7 @@ mod tests {
                 "audio_peaks",
                 "analyze_audio",
                 "render_and_analyze",
+                "view_spectrogram",
             ]
         );
         assert_eq!(tools[0].kind, ToolKind::Command);

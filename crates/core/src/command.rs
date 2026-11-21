@@ -3050,6 +3050,63 @@ pub enum Query {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sensitivity: Option<f64>,
     },
+
+    /// Render a labeled mel spectrogram to PNG — this is how you SEE
+    /// what audio or the project sounds like: brightness = loudness,
+    /// the y axis is frequency in Hz (log/mel, labeled at
+    /// 50/100/200/500/1k/2k/5k/10k) and the x axis is bar numbers for
+    /// clip/track/mix sources or seconds for a raw audio id.
+    ///
+    /// `source`: omit or pass `"mix"` to render the whole mix; a track
+    /// id renders just that track (its doc mute/solo overridden for
+    /// this render only — never written); an audio id (a key of
+    /// `get_context` → `project.audio`) decodes the file itself; an
+    /// audio clip id decodes its played region of the active take
+    /// with `gain_db` applied, like `analyze_audio`. An unknown id
+    /// errors listing the valid audio ids, audio clip ids and track
+    /// ids; a pattern clip id errors saying so (it holds no audio —
+    /// pass its track id or `"mix"`).
+    ///
+    /// `range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar
+    /// = 3840), `end` > `start` — the timeline span for clip, track
+    /// and mix sources; a clip's default is its own span. `sec_range`:
+    /// optional `{start_sec, end_sec}` seconds into a raw audio id's
+    /// material — the only source it applies to; `end_sec` past the
+    /// file's end clamps, a `start_sec` at or past it errors naming
+    /// the duration. `range` with an audio id, or `sec_range` with a
+    /// clip/track/mix, errors naming the right arg.
+    ///
+    /// `width`/`height`: image size in pixels, default 1024×512,
+    /// clamped to 64–1024 / 64–512.
+    ///
+    /// Track and mix sources are offline renders: they need a host
+    /// with the engine (the app or `rdaw-headless`) and answer
+    /// `engine_required` on a document-only core. Returns
+    /// `{"mime":"image/png","png_base64","width","height","x_axis":
+    /// "seconds"|"bars","source","y_ticks_hz":[...],"caption"}` — over
+    /// MCP the PNG arrives as image content.
+    ///
+    /// Example: `{"query":"view_spectrogram","args":{"source":"mix","range":{"start":0,"end":7680}}}`
+    ViewSpectrogram {
+        /// Audio id, audio clip id or track id; omit or pass `"mix"`
+        /// for the whole mix.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        /// Optional `{start, end}` timeline tick range for clip,
+        /// track and mix sources (a clip defaults to its own span).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<TickRange>,
+        /// Optional `{start_sec, end_sec}` seconds into a raw audio
+        /// id's material — the only source it applies to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sec_range: Option<SecRange>,
+        /// Image width in pixels; default 1024, clamped 64–1024.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        /// Image height in pixels; default 512, clamped 64–512.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+    },
 }
 
 impl Query {
@@ -3075,6 +3132,7 @@ impl Query {
             Query::AudioPeaks { .. } => "audio_peaks",
             Query::AnalyzeAudio { .. } => "analyze_audio",
             Query::RenderAndAnalyze { .. } => "render_and_analyze",
+            Query::ViewSpectrogram { .. } => "view_spectrogram",
         }
     }
 }

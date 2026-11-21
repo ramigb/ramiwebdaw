@@ -896,6 +896,13 @@ impl Core {
                 "engine_required",
                 "render_and_analyze needs the engine's offline renderer — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            Query::ViewSpectrogram {
+                source,
+                range,
+                sec_range,
+                width,
+                height,
+            } => self.view_spectrogram(source.as_deref(), range, sec_range, width, height),
         }
     }
 
@@ -8434,6 +8441,133 @@ impl Core {
         Ok(out)
     }
 
+    /// `view_spectrogram` for the two sources a document core answers
+    /// itself — an audio id's decoded blob (x axis in seconds) and an
+    /// audio clip's played region of its active take with `gain_db`
+    /// applied (x axis in bars anchored at the viewed span's timeline
+    /// start). A track id, `"mix"` or no source needs the engine's
+    /// offline renderer and answers `engine_required`, exactly like
+    /// `render_and_analyze` — the host intercepts those first.
+    fn view_spectrogram(
+        &self,
+        source: Option<&str>,
+        range: Option<TickRange>,
+        sec_range: Option<SecRange>,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Result<Value, CoreError> {
+        let engine_required = || {
+            CoreError::new(
+                "engine_required",
+                "view_spectrogram of a track or the mix needs the engine's offline renderer — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface, or pass an audio id or audio clip id for \"source\"",
+            )
+        };
+        let project = self.doc.materialize().project;
+        let Some(source) = source else {
+            return Err(engine_required());
+        };
+        if source == "mix" || project.tracks.iter().any(|t| t.id == source) {
+            return Err(engine_required());
+        }
+        if let Some(file) = project.audio.get(source) {
+            if range.is_some() {
+                return Err(invalid_args(format!(
+                    "\"range\" is a tick range for clip/track/mix sources — for audio id \"{source}\" pass \"sec_range\" instead: {{\"sec_range\":{{\"start_sec\":0,\"end_sec\":<seconds>}}}}"
+                )));
+            }
+            let (mono, rate) = self.decode_audio_blob(file, source)?;
+            let (lo, hi) = match sec_range {
+                Some(r) => sec_range_bounds(mono.len(), rate, r)?,
+                None => (0, mono.len()),
+            };
+            let spec = render_spectrogram(
+                &mono[lo..hi],
+                rate,
+                rdaw_analysis::XAxis::Seconds,
+                width,
+                height,
+            );
+            return Ok(spectrogram_json(&spec, "seconds", source));
+        }
+        match find_clip(&project, source) {
+            Some((
+                _,
+                Clip::AudioClip {
+                    id,
+                    start,
+                    len,
+                    takes,
+                    active,
+                    gain_db,
+                    ..
+                },
+            )) => {
+                if sec_range.is_some() {
+                    return Err(invalid_args(format!(
+                        "\"sec_range\" applies to a raw audio id source only — for clip \"{source}\" pass \"range\" in ticks (PPQ 960; the clip spans {start}..{})",
+                        start + len
+                    )));
+                }
+                let clip_end = start + len;
+                let (lo_t, hi_t) = match range {
+                    Some(TickRange { start: rs, end: re }) => {
+                        if re <= rs {
+                            return Err(invalid_args(format!(
+                                "range.end must be > range.start (got {rs}..{re}). One bar is 3840 ticks, one 16th step is 240"
+                            )));
+                        }
+                        let lo = (*start).max(rs);
+                        let hi = clip_end.min(re);
+                        if hi <= lo {
+                            return Err(invalid_args(format!(
+                                "range {rs}..{re} does not overlap clip \"{id}\"'s span {start}..{clip_end} — pass a range inside it or omit \"range\" for the whole clip"
+                            )));
+                        }
+                        (lo, hi)
+                    }
+                    None => (*start, clip_end),
+                };
+                let take = &takes[(*active).min(takes.len() - 1)];
+                let (region, rate) = self.decode_played_region(&project, id, take, *len)?;
+                let gain = 10f64.powf(f64::from(*gain_db) / 20.0) as f32;
+                let mono = if (gain - 1.0).abs() > f32::EPSILON {
+                    region.iter().map(|s| s * gain).collect()
+                } else {
+                    region
+                };
+                let rate_f = f64::from(rate);
+                let lo = ((ticks_to_secs(lo_t - start, project.tempo_bpm) * rate_f).round()
+                    as usize)
+                    .min(mono.len());
+                let hi = ((ticks_to_secs(hi_t - start, project.tempo_bpm) * rate_f).round()
+                    as usize)
+                    .clamp(lo, mono.len());
+                let spec = render_spectrogram(
+                    &mono[lo..hi],
+                    rate,
+                    rdaw_analysis::XAxis::Bars {
+                        bpm: project.tempo_bpm,
+                        start_tick: lo_t,
+                        // The project model has no time signature yet —
+                        // the bars axis assumes 4/4.
+                        beats_per_bar: 4,
+                    },
+                    width,
+                    height,
+                );
+                Ok(spectrogram_json(&spec, "bars", source))
+            }
+            Some((_, Clip::PatternClip { .. })) => Err(invalid_args(format!(
+                "clip \"{source}\" is a pattern clip — it holds notes, not audio: pass its track id or \"mix\" for \"source\" to hear it rendered. {}",
+                spectrogram_sources(&project)
+            ))),
+            None => Err(invalid_args(format!(
+                "unknown source \"{source}\". {}",
+                spectrogram_sources(&project)
+            ))),
+        }
+    }
+
     /// `scale_notes`: validates root/scale (defaulting to the project
     /// key) and spells every in-scale MIDI note inside `low..=high`.
     fn scale_notes(
@@ -10490,6 +10624,85 @@ fn sec_range_bounds(len: usize, rate: u32, range: SecRange) -> Result<(usize, us
     let lo = ((range.start_sec * f64::from(rate)).round() as usize).min(len);
     let hi = ((range.end_sec * f64::from(rate)).round() as usize).min(len);
     Ok((lo, hi))
+}
+
+/// The valid `view_spectrogram` sources for error messages: every
+/// `analyze_audio` source plus the track ids and `"mix"`.
+fn spectrogram_sources(project: &Project) -> String {
+    let tracks = project
+        .tracks
+        .iter()
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let tracks = if tracks.is_empty() {
+        "none — create one with add_track: {\"kind\":\"instrument\"}".to_string()
+    } else {
+        tracks
+    };
+    format!(
+        "{} · Track ids: {tracks} · or \"mix\"/omit \"source\" for the whole mix",
+        analyze_sources(project)
+    )
+}
+
+/// `view_spectrogram`'s image call: `rdaw_analysis::spectrogram_png`
+/// with the query's optional size resolved to the 1024×512 default
+/// (out-of-range values clamp inside).
+fn render_spectrogram(
+    mono: &[f32],
+    rate: u32,
+    x_axis: rdaw_analysis::XAxis,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> rdaw_analysis::Spectrogram {
+    rdaw_analysis::spectrogram_png(
+        mono,
+        rate,
+        &rdaw_analysis::SpectrogramOpts {
+            width: width.unwrap_or(1024),
+            height: height.unwrap_or(512),
+            x_axis,
+        },
+    )
+}
+
+/// The `view_spectrogram` result envelope, shared by core's own
+/// audio-id/clip answers and the host's track/mix renders so both
+/// speak one JSON shape: `mime` + `png_base64` carry the image (an
+/// MCP host lifts them into image content), `x_axis` says whether the
+/// bottom labels are `"seconds"` or `"bars"`, `y_ticks_hz` lists the
+/// labeled frequency rows and `caption` reads the plot for models
+/// that cannot see images.
+pub fn spectrogram_json(spec: &rdaw_analysis::Spectrogram, x_axis: &str, source: &str) -> Value {
+    json!({
+        "mime": "image/png",
+        "png_base64": base64_encode(&spec.png),
+        "width": spec.width,
+        "height": spec.height,
+        "x_axis": x_axis,
+        "source": source,
+        "y_ticks_hz": spec.y_ticks.iter().map(|(hz, _)| hz).collect::<Vec<_>>(),
+        "caption": format!("mel spectrogram — x: {x_axis}, y: frequency in Hz (log), bright = loud"),
+    })
+}
+
+/// Base64 (RFC 4648, standard alphabet, `=` padding) — hand-rolled so
+/// `view_spectrogram` needs no extra crate for its PNG payload.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = c.iter().fold(0u32, |n, &b| n << 8 | u32::from(b)) << (8 * (3 - c.len()));
+        for (i, shift) in [18u32, 12, 6, 0].iter().enumerate() {
+            s.push(if i <= c.len() {
+                T[((n >> shift) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    s
 }
 
 /// Evaluate `features` on mono `mono` at `rate` Hz — the shared heart

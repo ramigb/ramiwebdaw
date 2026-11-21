@@ -50,6 +50,27 @@ fn mcp_tool(def: &ToolDef) -> Tool {
     Tool::new(def.name.clone(), def.description.clone(), schema)
 }
 
+/// `view_spectrogram` answers `{mime, png_base64, ...}` — for MCP the
+/// PNG becomes real image content (a vision-capable client sees the
+/// spectrogram itself) with the rest of the JSON as a text block.
+/// `None` for any other tool or a result without `png_base64`.
+pub fn image_tool_result(name: &str, value: &Value) -> Option<CallToolResult> {
+    if name != "view_spectrogram" {
+        return None;
+    }
+    let png = value.get("png_base64")?.as_str()?;
+    let mime = value
+        .get("mime")
+        .and_then(Value::as_str)
+        .unwrap_or("image/png");
+    let mut rest = value.clone();
+    rest.as_object_mut()?.remove("png_base64");
+    Some(CallToolResult::success(vec![
+        ContentBlock::image(png.to_owned(), mime.to_owned()),
+        ContentBlock::text(rest.to_string()),
+    ]))
+}
+
 /// The `ServerHandler`: stateless except for the shared `Core` and the
 /// cached tool list.
 struct RdawMcp {
@@ -88,7 +109,9 @@ impl ServerHandler for RdawMcp {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let result = self.dispatcher.lock().await.call(&request.name, args);
         let result = match result {
-            Ok(ok) => CallToolResult::success(vec![ContentBlock::text(ok.value.to_string())]),
+            Ok(ok) => image_tool_result(&request.name, &ok.value).unwrap_or_else(|| {
+                CallToolResult::success(vec![ContentBlock::text(ok.value.to_string())])
+            }),
             // A rejected call is a tool result, not a protocol error: the
             // message tells the caller how to fix the arguments.
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.message)]),

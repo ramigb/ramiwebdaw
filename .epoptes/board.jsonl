@@ -821,3 +821,7 @@
 {"ts":"2026-11-21T16:25:49.764Z","op":"set","id":"C-197","by":"orchestrator","cycle":31,"column":"review"}
 {"ts":"2026-11-21T16:25:50.055Z","op":"set","id":"C-197","by":"orchestrator","cycle":31,"column":"done"}
 {"ts":"2026-11-21T16:25:50.057Z","op":"comment","id":"C-197","text":"spectrogram_png (hand-rolled PNG, mel, inferno LUT, bitmap-font axes) + 4 truth tests","by":"orchestrator","cycle":31}
+{"ts":"2026-11-21T16:26:26.802Z","op":"set","id":"C-198","by":"orchestrator","cycle":31,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T16:34:21.191Z","op":"set","id":"C-198","by":"orchestrator","cycle":31,"column":"review"}
+{"ts":"2026-11-21T16:34:21.554Z","op":"set","id":"C-198","by":"orchestrator","cycle":31,"column":"done"}
+{"ts":"2026-11-21T16:34:21.557Z","op":"comment","id":"C-198","text":"view_spectrogram query: core audio/clip, headless track/mix render, MCP image content; 9 tests; gen regenerated","by":"orchestrator","cycle":31}

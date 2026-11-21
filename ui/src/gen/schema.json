@@ -4550,6 +4550,72 @@
           "args"
         ],
         "type": "object"
+      },
+      {
+        "description": "Render a labeled mel spectrogram to PNG — this is how you SEE\nwhat audio or the project sounds like: brightness = loudness,\nthe y axis is frequency in Hz (log/mel, labeled at\n50/100/200/500/1k/2k/5k/10k) and the x axis is bar numbers for\nclip/track/mix sources or seconds for a raw audio id.\n\n`source`: omit or pass `\"mix\"` to render the whole mix; a track\nid renders just that track (its doc mute/solo overridden for\nthis render only — never written); an audio id (a key of\n`get_context` → `project.audio`) decodes the file itself; an\naudio clip id decodes its played region of the active take\nwith `gain_db` applied, like `analyze_audio`. An unknown id\nerrors listing the valid audio ids, audio clip ids and track\nids; a pattern clip id errors saying so (it holds no audio —\npass its track id or `\"mix\"`).\n\n`range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar\n= 3840), `end` > `start` — the timeline span for clip, track\nand mix sources; a clip's default is its own span. `sec_range`:\noptional `{start_sec, end_sec}` seconds into a raw audio id's\nmaterial — the only source it applies to; `end_sec` past the\nfile's end clamps, a `start_sec` at or past it errors naming\nthe duration. `range` with an audio id, or `sec_range` with a\nclip/track/mix, errors naming the right arg.\n\n`width`/`height`: image size in pixels, default 1024×512,\nclamped to 64–1024 / 64–512.\n\nTrack and mix sources are offline renders: they need a host\nwith the engine (the app or `rdaw-headless`) and answer\n`engine_required` on a document-only core. Returns\n`{\"mime\":\"image/png\",\"png_base64\",\"width\",\"height\",\"x_axis\":\n\"seconds\"|\"bars\",\"source\",\"y_ticks_hz\":[...],\"caption\"}` — over\nMCP the PNG arrives as image content.\n\nExample: `{\"query\":\"view_spectrogram\",\"args\":{\"source\":\"mix\",\"range\":{\"start\":0,\"end\":7680}}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "height": {
+                "description": "Image height in pixels; default 512, clamped 64–512.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TickRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start, end}` timeline tick range for clip,\ntrack and mix sources (a clip defaults to its own span)."
+              },
+              "sec_range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SecRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start_sec, end_sec}` seconds into a raw audio\nid's material — the only source it applies to."
+              },
+              "source": {
+                "description": "Audio id, audio clip id or track id; omit or pass `\"mix\"`\nfor the whole mix.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "width": {
+                "description": "Image width in pixels; default 1024, clamped 64–1024.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "query": {
+            "const": "view_spectrogram",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
       }
     ],
     "title": "Query"

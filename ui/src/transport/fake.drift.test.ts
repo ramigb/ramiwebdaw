@@ -30,6 +30,8 @@ const FAKE_UNSUPPORTED: Record<string, string> = {
     "measures real audio samples (levels/onsets/pitch) — engine-side only, the fake holds no sample data",
   render_and_analyze:
     "offline render through the real engine — engine-side only",
+  view_spectrogram:
+    "STFT + PNG of real audio or an offline render — engine-side only",
 };
 
 const UNKNOWN_COMMAND_CODE = "unknown_command";

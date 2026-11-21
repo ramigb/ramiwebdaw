@@ -276,6 +276,7 @@ mod tests {
                 "audio_peaks",
                 "analyze_audio",
                 "render_and_analyze",
+                "view_spectrogram",
             ]
         );
         for t in &tools {
