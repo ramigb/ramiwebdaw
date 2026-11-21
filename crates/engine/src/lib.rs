@@ -11,6 +11,7 @@ mod audio_file;
 mod click;
 mod compile;
 mod engine;
+mod fx;
 mod host;
 mod kit;
 mod preview;
@@ -27,6 +28,7 @@ pub use compile::{
     Mixer, MonitorTrack, Send, SynthEvent, SynthPatch, DIRECT_BUS, MIX_CHUNK_FRAMES,
 };
 pub use engine::{render_offline, render_offline_with_switch, Engine};
+pub use fx::{FxState, FxStates};
 pub use host::{
     channel, AudioRenderer, ControlSendError, EngineHandle, InputSource, LoopbackLine, NullOutput,
     Recording, RecordingReport,

@@ -42,9 +42,14 @@ fn retired_projects_are_freed_off_thread() {
     // on the audio path, so the count holds.
     assert_eq!(Arc::strong_count(&p1), 2);
 
-    // The retired project plus the mixer scratch it displaced — both
-    // go home through the same ring (C-178).
-    assert_eq!(handle.collect_garbage(), 2, "retired project + scratch");
+    // The retired project plus the mixer scratch and FX state it
+    // displaced — all three go home through the same ring
+    // (C-178/C-179).
+    assert_eq!(
+        handle.collect_garbage(),
+        3,
+        "retired project + scratch + fx states"
+    );
     assert_eq!(Arc::strong_count(&p1), 1, "only the test's clone is left");
 }
 

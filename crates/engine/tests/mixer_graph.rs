@@ -234,10 +234,13 @@ fn pan_hard_left_silences_right() {
 /// A 0 dB send on a unity-gain track routes a coherent copy of the
 /// post-fader signal through the passthrough return, so master gets
 /// the direct signal twice — +6.02 dB against the no-send render.
+/// The track runs −6 dB so the doubled sum stays under the master
+/// limiter's −0.3 dBFS ceiling (C-179 made it real — a hotter mix
+/// would legitimately be clamped below +6.02).
 #[test]
 fn send_to_return_reaches_master() {
-    let wet = render(&send_project(0.0, Some(0.0)));
-    let dry = render(&send_project(0.0, None));
+    let wet = render(&send_project(-6.0, Some(0.0)));
+    let dry = render(&send_project(-6.0, None));
     let diff = db(rms(&wet)) - db(rms(&dry));
     assert!(
         (diff - 6.02).abs() <= 0.2,

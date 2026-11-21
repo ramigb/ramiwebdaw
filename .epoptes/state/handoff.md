@@ -1,9 +1,9 @@
 # Handoff (end of cycle 28)
-Current milestone: M9 "Mixer + effects + automation" (docs/milestones.md:142). Done-when: 1/8 pass ("sidechain cycle rejected with a helpful error": crates/core/tests/mixer.rs sidechain_cycle_rejected_with_helpful_error). No FX DSP yet. M9-check (C-186) not filled.
+Current milestone: M9 "Mixer + effects + automation" (docs/milestones.md:142). Done-when: 3/8 pass (sidechain cycle error: core tests/mixer.rs; EQ low-cut + limiter ≤ ceiling: engine tests/fx_eq_limiter.rs). M9-check (C-186) not filled.
 Done in c28: C-176 effect commands + list_effect_kinds + param table (crates/core/src/effects.rs); C-183 Mixer view (F9, ui/src/Mixer.tsx); C-188 insert chains UI; C-178 engine bus graph (compile.rs Mixer/BusStrip/Send/FxSlot, engine.rs run_mixer + process_fx passthrough hook, MIX_CHUNK_FRAMES=4096 scratch, DIRECT_BUS for metronome/previews/monitor; tests/mixer_graph.rs). Sends are POST-fader.
 Next (engineer cards are sequential: one cargo at a time; pair each with a vitest-only frontend card):
-1. C-179 EQ + Limiter DSP into process_fx (EQ low-cut 50 Hz ≥ 12 dB; limiter ≤ ceiling). Note: once the master limiter is real, default-project levels may change; existing engine tests use tolerances.
-2. C-189 per-strip peak meters + get_meters query (Deviation line), then C-190 meters UI (frontend), then C-185 Playwright reverb send + meter.
+1. C-189 per-strip peak meters + get_meters (C-179 EQ+limiter DONE c28: engine fx.rs, zero-latency limiter — Deviation logged).
+2. Then C-190 meters UI (frontend), then C-185 Playwright reverb send + meter.
 3. C-180 Delay + Reverb, C-181 Compressor + sidechain (sidechain sources render first: compile must order buses), C-177 automation core, C-182 automation playback, C-184 automation UI, C-186 M9-check.
 Gotchas:
 - Struct literals of Track/Project live in engine tests (compile.rs ~1114, tests/engine_m1.rs, tests/mixer_graph.rs): model changes need `cargo check -p rdaw-engine --all-targets`.

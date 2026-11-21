@@ -271,13 +271,16 @@ pub struct Send {
     pub gain: f32,
 }
 
-/// One insert-FX slot on a compiled [`BusStrip`]: the kind, its
-/// materialized params, bypass flag and the sidechain source's bus
-/// index. `Engine::process` walks these through the `process_fx` hook —
-/// a passthrough until C-179..C-181 land the EQ/Reverb/Delay/
-/// Compressor/Limiter processors behind `kind`.
+/// One insert-FX slot on a compiled [`BusStrip`]: the effect id, the
+/// kind, its materialized params, bypass flag and the sidechain
+/// source's bus index. `Engine::process` walks these through the
+/// `process_fx` hook — the C-179 EQ/Limiter DSP plus passthrough
+/// placeholders until C-180/C-181 land Reverb/Delay/Compressor.
 #[derive(Debug, Clone)]
 pub struct FxSlot {
+    /// The doc's `Effect::id` — the key [`crate::fx::FxStates`]
+    /// matches slots by when carrying DSP state across a swap.
+    pub effect_id: String,
     /// Which processor the slot runs; drives `process_fx`'s dispatch.
     pub kind: EffectKind,
     /// Param values by id, exactly as materialize validated them
@@ -612,6 +615,7 @@ fn compile_strip(
         .fx
         .iter()
         .map(|e| FxSlot {
+            effect_id: e.id.clone(),
             kind: e.kind,
             params: e.params.clone(),
             bypass: e.bypass,

@@ -471,13 +471,42 @@ fn busy_project() -> (Project, AudioBuffers) {
     let first_return = core.project().returns[0].id.clone();
     core.dispatch(
         Command::SetSend {
-            track: first_track,
+            track: first_track.clone(),
             return_id: first_return,
             level_db: Some(0.0),
         },
         user(),
     )
     .expect("set_send");
+
+    // C-179: an EQ insert on the first track — the guarded render
+    // walks the biquad state (params, coefficient retargets) and the
+    // seeded master limiter's peak detector + envelope; every swap
+    // in `renderer_never_allocates` also exercises `carry_from`.
+    let r = core
+        .dispatch(
+            Command::AddEffect {
+                track: first_track.clone(),
+                kind: "eq".to_string(),
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_effect eq");
+    let eq = r.value["effect_id"]
+        .as_str()
+        .expect("effect_id")
+        .to_string();
+    core.dispatch(
+        Command::SetEffectParam {
+            track: first_track,
+            effect: eq,
+            param: "hpf_hz".to_string(),
+            value: 300.0,
+        },
+        user(),
+    )
+    .expect("set_effect_param hpf");
 
     let project = core.project();
     let audio: AudioBuffers = project

@@ -14,9 +14,8 @@ use std::sync::Arc;
 
 use rdaw_core::{BAR_TICKS, PPQ};
 
-use crate::compile::{
-    EngineProject, Event, FadeCurve, FxSlot, Mixer, DIRECT_BUS, MIX_CHUNK_FRAMES,
-};
+use crate::compile::{EngineProject, Event, FadeCurve, Mixer, DIRECT_BUS, MIX_CHUNK_FRAMES};
+use crate::fx::{process_fx, FxStates};
 use crate::preview::Preview;
 use crate::synth::SynthPool;
 
@@ -377,6 +376,11 @@ struct PendingSwap {
     /// Mixer scratch preallocated off the audio thread for `project`'s
     /// strip graph — adopted into `mixer_scratch` when the swap lands.
     scratch: Vec<f32>,
+    /// Per-slot FX state preallocated off the audio thread for
+    /// `project`'s insert graph — adopted into `fx_states` (carrying
+    /// over slots that kept their effect id + kind) when the swap
+    /// lands.
+    fx: FxStates,
     frame: u64,
 }
 
@@ -440,6 +444,18 @@ pub struct Engine {
     /// return ring, like [`Self::retired`]. Drained via
     /// [`Engine::take_retired_scratch`].
     retired_scratch: Option<Vec<f32>>,
+    /// Per-slot DSP state for the sounding project's insert graph
+    /// (biquad states, the limiter's gain envelope) —
+    /// built off the audio thread and shipped with the project swap
+    /// like the scratch; [`crate::fx::FxStates::carry_from`] keeps the
+    /// state of slots that survive the swap with the same effect id +
+    /// kind.
+    fx_states: FxStates,
+    /// The FX state a project swap displaced (after carry-over) —
+    /// parked for the caller's return ring, like
+    /// [`Self::retired_scratch`]. Drained via
+    /// [`Engine::take_retired_fx`].
+    retired_fx: Option<FxStates>,
 }
 
 impl Engine {
@@ -463,6 +479,8 @@ impl Engine {
             retired: None,
             mixer_scratch: Vec::new(),
             retired_scratch: None,
+            fx_states: FxStates::default(),
+            retired_fx: None,
         }
     }
 
@@ -485,32 +503,46 @@ impl Engine {
     /// project — the switch frame is kept, the sounding project is not
     /// touched — and the return value is the displaced pending project.
     ///
-    /// The mixer scratch is (re)allocated here — the direct-call path
-    /// (offline renders, tests) may allocate; the live audio path must
-    /// use [`set_project_with_scratch`](Self::set_project_with_scratch)
+    /// The mixer scratch and per-slot FX state are (re)allocated here
+    /// — the direct-call path (offline renders, tests) may allocate;
+    /// the live audio path must use
+    /// [`set_project_with_scratch`](Self::set_project_with_scratch)
     /// so `process`'s callers never allocate on the audio thread.
     pub fn set_project(&mut self, project: Arc<EngineProject>) -> Option<Arc<EngineProject>> {
         let scratch = vec![0.0; project.mixer.scratch_len()];
-        self.set_project_with_scratch(project, scratch)
+        let fx = FxStates::for_mixer(&project.mixer, self.sample_rate);
+        self.set_project_with_scratch(project, scratch, fx)
     }
 
     /// [`set_project`](Self::set_project) with caller-supplied mixer
-    /// scratch — sized `project.mixer.scratch_len()` — so the swap
-    /// stays allocation-free on the audio thread. The displaced
-    /// scratch leaves through
-    /// [`take_retired_scratch`](Self::take_retired_scratch) for the
-    /// return ring. A short scratch (untrusted caller) is honored
-    /// as-is: [`process`](Self::process) bounds-checks every bus
-    /// access and drops what doesn't fit.
+    /// scratch — sized `project.mixer.scratch_len()` — and per-slot
+    /// FX state ([`FxStates::for_mixer`]) so the swap stays
+    /// allocation-free on the audio thread. A slot that kept its
+    /// effect id + kind keeps its DSP state across the swap
+    /// ([`FxStates::carry_from`]) — a param-only edit does not click;
+    /// the displaced scratch and leftover FX state leave through
+    /// [`take_retired_scratch`](Self::take_retired_scratch) /
+    /// [`take_retired_fx`](Self::take_retired_fx) for the return ring.
+    /// A short scratch (untrusted caller) is honored as-is:
+    /// [`process`](Self::process) bounds-checks every bus access and
+    /// drops what doesn't fit.
     pub fn set_project_with_scratch(
         &mut self,
         project: Arc<EngineProject>,
         scratch: Vec<f32>,
+        fx: FxStates,
     ) -> Option<Arc<EngineProject>> {
         if let Some(p) = &mut self.pending_swap {
             let old_scratch = mem::replace(&mut p.scratch, scratch);
+            let mut old_fx = mem::replace(&mut p.fx, fx);
+            // Carry within the pending slot: a slot the replacement
+            // kept identical (effect id + kind) keeps the state the
+            // displaced pending project had banked — the live slots
+            // take over when the swap actually lands.
+            p.fx.carry_from(&project.mixer, &p.project.mixer, &mut old_fx);
             let old_project = mem::replace(&mut p.project, project);
             self.retire_scratch(old_scratch);
+            self.retire_fx(old_fx);
             return Some(old_project);
         }
         self.playhead_frame = match &self.project {
@@ -526,6 +558,12 @@ impl Engine {
         let old = self.project.replace(project);
         let old_scratch = mem::replace(&mut self.mixer_scratch, scratch);
         self.retire_scratch(old_scratch);
+        let mut old_fx = mem::replace(&mut self.fx_states, fx);
+        if let (Some(new), Some(old_project)) = (&self.project, &old) {
+            self.fx_states
+                .carry_from(&new.mixer, &old_project.mixer, &mut old_fx);
+        }
+        self.retire_fx(old_fx);
         self.seek_cursor(frame);
         // shortcut: an edit that moves a sounding audio clip lets the
         // old voice finish; re-chase on swap when M7 lands per-clip
@@ -559,16 +597,19 @@ impl Engine {
         quantum_ticks: u64,
     ) -> Option<Arc<EngineProject>> {
         let scratch = vec![0.0; project.mixer.scratch_len()];
-        self.set_project_quantized_with_scratch(project, scratch, quantum_ticks)
+        let fx = FxStates::for_mixer(&project.mixer, self.sample_rate);
+        self.set_project_quantized_with_scratch(project, scratch, fx, quantum_ticks)
     }
 
     /// [`set_project_quantized`](Self::set_project_quantized) with
-    /// caller-supplied mixer scratch — the live audio path ships the
-    /// buffer off-thread so nothing allocates inside `process`.
+    /// caller-supplied mixer scratch and FX state — the live audio
+    /// path ships both off-thread so nothing allocates inside
+    /// `process`.
     pub fn set_project_quantized_with_scratch(
         &mut self,
         project: Arc<EngineProject>,
         scratch: Vec<f32>,
+        fx: FxStates,
         quantum_ticks: u64,
     ) -> Option<Arc<EngineProject>> {
         if !self.playing {
@@ -577,17 +618,20 @@ impl Engine {
             if let Some(p) = self.pending_swap.take() {
                 self.retire(p.project);
                 self.retire_scratch(p.scratch);
+                self.retire_fx(p.fx);
             }
-            return self.set_project_with_scratch(project, scratch);
+            return self.set_project_with_scratch(project, scratch, fx);
         }
         let frame = self.quantum_frame(quantum_ticks);
         match self.pending_swap.replace(PendingSwap {
             project,
             scratch,
+            fx,
             frame,
         }) {
             Some(p) => {
                 self.retire_scratch(p.scratch);
+                self.retire_fx(p.fx);
                 Some(p.project)
             }
             None => None,
@@ -613,6 +657,14 @@ impl Engine {
     /// [`take_retired`](Self::take_retired).
     pub fn take_retired_scratch(&mut self) -> Option<Vec<f32>> {
         self.retired_scratch.take()
+    }
+
+    /// Take the leftover FX state a swap displaced (after
+    /// [`FxStates::carry_from`] adopted the surviving slots), so the
+    /// caller can send it home through the return ring — same drain
+    /// discipline as [`take_retired_scratch`](Self::take_retired_scratch).
+    pub fn take_retired_fx(&mut self) -> Option<FxStates> {
+        self.retired_fx.take()
     }
 
     /// First frame at or after the playhead whose tick is a multiple
@@ -643,7 +695,7 @@ impl Engine {
             return;
         };
         self.playhead_frame = pos;
-        if let Some(old) = self.set_project_with_scratch(p.project, p.scratch) {
+        if let Some(old) = self.set_project_with_scratch(p.project, p.scratch, p.fx) {
             self.retire(old);
         }
     }
@@ -671,6 +723,21 @@ impl Engine {
         match self.retired_scratch {
             None => self.retired_scratch = Some(scratch),
             Some(_) => mem::forget(scratch),
+        }
+    }
+
+    /// Park displaced FX state for
+    /// [`take_retired_fx`](Self::take_retired_fx) — same
+    /// leak-instead-of-free policy as
+    /// [`retire_scratch`](Self::retire_scratch). An empty
+    /// [`FxStates`] owns no heap block, so it drops right here.
+    fn retire_fx(&mut self, fx: FxStates) {
+        if fx.buses.is_empty() {
+            return;
+        }
+        match self.retired_fx {
+            None => self.retired_fx = Some(fx),
+            Some(_) => mem::forget(fx),
         }
     }
 
@@ -932,7 +999,14 @@ impl Engine {
         }
         self.synth.render_into(scratch, stride, frames, out);
         if let Some(project) = &self.project {
-            run_mixer(&project.mixer, scratch, stride, out);
+            run_mixer(
+                &project.mixer,
+                &mut self.fx_states,
+                scratch,
+                stride,
+                out,
+                self.sample_rate,
+            );
         }
     }
 
@@ -1371,8 +1445,17 @@ impl Engine {
 ///
 /// `scratch` holds each bus's interleaved stereo sub-chunk
 /// (`bus * stride`, `stride = frames * 2`); `n_buses` caps it to what
-/// fits so a short scratch can never panic.
-fn run_mixer(mixer: &Mixer, scratch: &mut [f32], stride: usize, out: &mut [f32]) {
+/// fits so a short scratch can never panic. `fx_states` holds the
+/// per-slot DSP state — a state list that runs short (untrusted,
+/// hand-built) leaves those slots passthrough.
+fn run_mixer(
+    mixer: &Mixer,
+    fx_states: &mut FxStates,
+    scratch: &mut [f32],
+    stride: usize,
+    out: &mut [f32],
+    sample_rate: u32,
+) {
     let n_buses = mixer.buses.len().min(scratch.len() / stride.max(1));
     let master = mixer.master_index();
     if master >= n_buses {
@@ -1382,11 +1465,13 @@ fn run_mixer(mixer: &Mixer, scratch: &mut [f32], stride: usize, out: &mut [f32])
 
     for (bus, strip) in mixer.buses.iter().enumerate().take(master) {
         // Inserts run on this bus's accumulated signal — for a return
-        // bus that includes every send already routed into it (the
-        // passthrough `process_fx` walk until C-179..C-181).
-        for slot in &strip.fx {
-            process_fx(slot, &mut scratch[bus * stride..bus * stride + stride]);
-        }
+        // bus that includes every send already routed into it.
+        run_fx_slots(
+            strip,
+            fx_states.buses.get_mut(bus),
+            &mut scratch[bus * stride..bus * stride + stride],
+            sample_rate,
+        );
         if strip.mute {
             continue;
         }
@@ -1433,12 +1518,12 @@ fn run_mixer(mixer: &Mixer, scratch: &mut [f32], stride: usize, out: &mut [f32])
     // Master inserts on the summed signal, then the master fader/pan
     // into `out` — unless master is muted.
     let strip = &mixer.buses[master];
-    for slot in &strip.fx {
-        process_fx(
-            slot,
-            &mut scratch[master * stride..master * stride + stride],
-        );
-    }
+    run_fx_slots(
+        strip,
+        fx_states.buses.get_mut(master),
+        &mut scratch[master * stride..master * stride + stride],
+        sample_rate,
+    );
     if strip.mute {
         return;
     }
@@ -1452,16 +1537,27 @@ fn run_mixer(mixer: &Mixer, scratch: &mut [f32], stride: usize, out: &mut [f32])
     }
 }
 
-/// The insert-chain hook the FX processors land behind in
-/// C-179..C-181: `slot` carries the compiled kind/params/bypass/
-/// sidechain; `buf` is the bus's interleaved stereo sub-chunk,
-/// processed in place. Every slot is iterated — bypassed slots and
-/// all — so the walk order and slot data are exercised end-to-end
-/// today; the processors themselves are passthrough until their cards
-/// land. Sidechain reads will extend the signature when the
+/// Walk one strip's insert chain over its bus sub-chunk: `slot`
+/// carries the compiled effect id/kind/params/bypass/sidechain and
+/// `states` the matching preallocated [`FxState`] list (a short or
+/// absent list — untrusted — leaves those slots passthrough). Every
+/// slot is iterated, bypassed ones included — DSP lives in
+/// [`crate::fx`]; reverb/delay/compressor stay passthrough until
+/// C-180/C-181. Sidechain reads will extend the signature when the
 /// compressor needs a foreign bus.
-fn process_fx(slot: &FxSlot, buf: &mut [f32]) {
-    let _ = (slot, buf);
+fn run_fx_slots(
+    strip: &crate::compile::BusStrip,
+    states: Option<&mut Vec<crate::fx::FxState>>,
+    buf: &mut [f32],
+    sample_rate: u32,
+) {
+    let mut states = states;
+    for (s, slot) in strip.fx.iter().enumerate() {
+        let state = states
+            .as_deref_mut()
+            .and_then(|bus_states| bus_states.get_mut(s));
+        process_fx(slot, state, buf, sample_rate);
+    }
 }
 
 /// Offline render: a fresh `Engine` plays `project` from tick 0 for

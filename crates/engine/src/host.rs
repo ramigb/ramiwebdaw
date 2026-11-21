@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use rdaw_core::CoreError;
 
+use crate::fx::FxStates;
 use crate::{Engine, EngineProject, Preview};
 
 /// Control ring capacity in messages. A host sends at most a handful
@@ -47,20 +48,23 @@ const SCRATCH_FRAMES: usize = 8192;
 enum Control {
     /// Swap the compiled project (keeps the playhead tick — the
     /// renderer re-seeks under the new tempo map). `scratch` is the
-    /// project's mixer bus scratch (`mixer.scratch_len()`), allocated
+    /// project's mixer bus scratch (`mixer.scratch_len()`) and `fx`
+    /// its per-slot DSP state (`FxStates::for_mixer`), both allocated
     /// here on the control thread so the swap itself never allocates
     /// on the audio thread.
     SetProject {
         project: Arc<EngineProject>,
         scratch: Vec<f32>,
+        fx: FxStates,
     },
     /// Swap the compiled project on the next `u64`-tick boundary
     /// (bar/beat) once the playhead reaches it — the engine picks and
-    /// splits at the exact frame inside `process`. `scratch` rides
-    /// along for the same reason as [`Control::SetProject`].
+    /// splits at the exact frame inside `process`. `scratch` and `fx`
+    /// ride along for the same reason as [`Control::SetProject`].
     SetProjectQuantized {
         project: Arc<EngineProject>,
         scratch: Vec<f32>,
+        fx: FxStates,
         quantum: u64,
     },
     Play,
@@ -128,6 +132,10 @@ enum Garbage {
     /// Mixer bus scratch a project swap displaced — the backing
     /// `Vec`'s free must not happen on the audio thread.
     Scratch(Vec<f32>),
+    /// FX state a project swap displaced (the slots carry-over did
+    /// not adopt) — its backing vecs must not free on the audio
+    /// thread either.
+    FxStates(FxStates),
 }
 
 /// Readouts the renderer publishes once per `render` call; the handle
@@ -213,11 +221,17 @@ impl EngineHandle {
     /// converts the position through the new project's frame↔tick map).
     /// The retired project is freed on this thread by
     /// [`collect_garbage`](Self::collect_garbage). The mixer bus
-    /// scratch the graph needs (`mixer.scratch_len()`) is allocated
-    /// here — control-side — so the audio-thread swap never allocates.
+    /// scratch (`mixer.scratch_len()`) and per-slot FX state
+    /// (`FxStates::for_mixer`) are allocated here — control-side —
+    /// so the audio-thread swap never allocates.
     pub fn set_project(&self, project: Arc<EngineProject>) -> Result<(), ControlSendError> {
         let scratch = vec![0.0; project.mixer.scratch_len()];
-        self.send(Control::SetProject { project, scratch })
+        let fx = FxStates::for_mixer(&project.mixer, self.sample_rate);
+        self.send(Control::SetProject {
+            project,
+            scratch,
+            fx,
+        })
     }
 
     /// Queue a quantized project swap (C-126): while playing, the new
@@ -232,9 +246,11 @@ impl EngineHandle {
         quantum_ticks: u64,
     ) -> Result<(), ControlSendError> {
         let scratch = vec![0.0; project.mixer.scratch_len()];
+        let fx = FxStates::for_mixer(&project.mixer, self.sample_rate);
         self.send(Control::SetProjectQuantized {
             project,
             scratch,
+            fx,
             quantum: quantum_ticks,
         })
     }
@@ -867,15 +883,20 @@ impl AudioRenderer {
                 Ok(Control::Play) => self.engine.play(),
                 Ok(Control::Stop) => self.engine.stop(),
                 Ok(Control::SetPlayhead(tick)) => self.engine.set_playhead(tick),
-                Ok(Control::SetProject { project, scratch }) => self.swap_project(project, scratch),
+                Ok(Control::SetProject {
+                    project,
+                    scratch,
+                    fx,
+                }) => self.swap_project(project, scratch, fx),
                 Ok(Control::SetProjectQuantized {
                     project,
                     scratch,
+                    fx,
                     quantum,
                 }) => {
                     let old = self
                         .engine
-                        .set_project_quantized_with_scratch(project, scratch, quantum);
+                        .set_project_quantized_with_scratch(project, scratch, fx, quantum);
                     self.retire_old(old);
                 }
                 Ok(Control::Preview(p)) => self.start_preview(p),
@@ -895,13 +916,15 @@ impl AudioRenderer {
 
     /// Apply a queued project swap. `Engine::set_project_with_scratch`
     /// keeps the exact musical position (frame-precise, through the
-    /// fractional tick on a tempo change) and lets voices ring; the
-    /// retired project goes home through the return ring — and the
-    /// displaced mixer scratch follows it through
-    /// [`drain_retired_scratch`](Self::drain_retired_scratch) inside
-    /// the render loop.
-    fn swap_project(&mut self, project: Arc<EngineProject>, scratch: Vec<f32>) {
-        let old = self.engine.set_project_with_scratch(project, scratch);
+    /// fractional tick on a tempo change), lets voices ring and
+    /// carries matching FX state over; the retired project goes home
+    /// through the return ring — and the displaced mixer scratch and
+    /// FX state follow it through
+    /// [`drain_retired_scratch`](Self::drain_retired_scratch) /
+    /// [`drain_retired_fx`](Self::drain_retired_fx) inside the render
+    /// loop.
+    fn swap_project(&mut self, project: Arc<EngineProject>, scratch: Vec<f32>, fx: FxStates) {
+        let old = self.engine.set_project_with_scratch(project, scratch, fx);
         self.retire_old(old);
     }
 
@@ -927,6 +950,20 @@ impl AudioRenderer {
             return;
         };
         match self.retire.push(Garbage::Scratch(scratch)) {
+            Ok(()) => {}
+            // Bounded leak beats a deallocation on the audio thread.
+            Err(rtrb::PushError::Full(g)) => mem::forget(g),
+        }
+    }
+
+    /// Send the FX state a project swap displaced home through the
+    /// return ring — same leak-instead-of-free policy as
+    /// [`drain_retired_scratch`](Self::drain_retired_scratch).
+    fn drain_retired_fx(&mut self) {
+        let Some(fx) = self.engine.take_retired_fx() else {
+            return;
+        };
+        match self.retire.push(Garbage::FxStates(fx)) {
             Ok(()) => {}
             // Bounded leak beats a deallocation on the audio thread.
             Err(rtrb::PushError::Full(g)) => mem::forget(g),
@@ -1180,10 +1217,12 @@ impl AudioRenderer {
                 self.capture_input(n);
                 // A quantized switch may have swapped mid-block: its
                 // retired project goes home through the same ring —
-                // and so does the mixer scratch any swap displaced.
+                // and so do the mixer scratch and FX state any swap
+                // displaced.
                 let retired = self.engine.take_retired();
                 self.retire_old(retired);
                 self.drain_retired_scratch();
+                self.drain_retired_fx();
                 done += n;
             }
             for tail in &mut out[frames * channels..] {

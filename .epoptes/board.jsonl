@@ -762,3 +762,7 @@
 {"ts":"2026-11-21T13:58:03.869Z","op":"set","id":"C-178","by":"orchestrator","cycle":28,"column":"review"}
 {"ts":"2026-11-21T13:58:04.148Z","op":"set","id":"C-178","by":"orchestrator","cycle":28,"column":"done"}
 {"ts":"2026-11-21T13:58:04.150Z","op":"comment","id":"C-178","text":"engine bus graph: per-track buses, strip vol/balance pan, post-fader sends → returns → master, fx slot passthrough hook, prealloc scratch, metronome/previews direct; tests/mixer_graph.rs; check.sh Rust OK, Playwright 9/9 on rerun","by":"orchestrator","cycle":28}
+{"ts":"2026-11-21T13:58:40.139Z","op":"set","id":"C-179","by":"orchestrator","cycle":28,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T14:36:11.187Z","op":"set","id":"C-179","by":"orchestrator","cycle":28,"column":"review"}
+{"ts":"2026-11-21T14:36:11.490Z","op":"set","id":"C-179","by":"orchestrator","cycle":28,"column":"done"}
+{"ts":"2026-11-21T14:36:11.492Z","op":"comment","id":"C-179","text":"EQ (RBJ HPF/shelves/peaks/LPF) + zero-latency limiter in engine fx.rs; FX state prealloc + carried across swaps by effect id; done-when EQ low-cut ≥12 dB + limiter ≤ ceiling pass; check.sh OK target/check-c28c.log","by":"orchestrator","cycle":28}

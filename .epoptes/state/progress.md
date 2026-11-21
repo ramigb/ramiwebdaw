@@ -84,3 +84,4 @@ One row per round, newest at the bottom.
 | c27 | 0h54m | C-187 | ok | 5 mixer strip commands + regenerated ui/src/gen |
 | c28 | 0h22m | C-176 C-183 | ok | effect commands + sidechain cycle error; Mixer view strips/sends |
 | c28 | 0h45m | C-178 C-188 | ok | engine bus graph (post-fader sends); Mixer insert chains UI |
+| c28 | 1h40m | C-179 | ok | EQ + zero-latency limiter DSP; 1 fix round (look-ahead broke timing) |
