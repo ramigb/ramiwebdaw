@@ -18,6 +18,7 @@ import PianoRoll from "./PianoRoll";
 import Playlist from "./Playlist";
 import Browser from "./Browser";
 import InstrumentPanel from "./InstrumentPanel";
+import HistoryScrubber from "./HistoryScrubber";
 import { openPatternTarget, viewState } from "./openPattern";
 
 /**
@@ -45,6 +46,9 @@ export default function App(props: { transport?: Transport }) {
   const playheadTicks = () => transportView.state()?.playhead_ticks ?? 0;
   const loopRegion = () => context()?.project.loop_region ?? null;
   const metronomeOn = () => context()?.project.metronome?.enabled === true;
+  // A history preview (get_context's `previewing`) makes the main view
+  // read-only — the scrubber's banner offers Restore / Back to now.
+  const previewing = () => context()?.previewing != null;
 
   // `play`/`stop` report changed:false, so refresh the mirror ourselves
   // once the dispatch lands.
@@ -136,6 +140,8 @@ export default function App(props: { transport?: Transport }) {
   // Record mode writes one note per key press at the playhead, on the
   // 16th grid, at the position inside the open pattern's loop.
   const recordNote = (key: number) => {
+    // No writing into a previewed moment — audition still plays.
+    if (previewing()) return;
     const pattern = openPattern();
     const len = pattern?.length_ticks;
     if (pattern === undefined || typeof len !== "number" || len <= 0) {
@@ -473,6 +479,7 @@ export default function App(props: { transport?: Transport }) {
         class="region main-view"
         data-testid="main-view"
         aria-label="Main view"
+        data-readonly={previewing() || undefined}
       >
         {viewState(context())?.view === "piano" ? (
           <PianoRoll transport={transport} context={context} />
@@ -496,7 +503,7 @@ export default function App(props: { transport?: Transport }) {
         data-testid="history-scrubber"
         aria-label="History scrubber"
       >
-        <p class="region-label">History</p>
+        <HistoryScrubber transport={transport} context={context} />
       </section>
 
       <aside

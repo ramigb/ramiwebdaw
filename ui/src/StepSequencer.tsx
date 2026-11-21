@@ -161,10 +161,20 @@ export default function StepSequencer(props: {
     return pads().find((p) => p.key === s.key)?.label ?? `key ${s.key}`;
   };
 
+  // While a history preview is active (get_context's `previewing`) the
+  // grid is read-only: edit gestures dispatch nothing — the scrubber's
+  // banner explains "Restore or go back to edit".
+  const readOnly = () => props.context()?.previewing != null;
+
   const run = (
     cmd: Command,
     revert?: { input: HTMLInputElement; mirror: () => string },
   ) => {
+    // A field edit while read-only snaps back to the mirror value.
+    if (readOnly()) {
+      if (revert) revert.input.value = revert.mirror();
+      return;
+    }
     props.transport.dispatch(cmd).then(
       (r) => {
         if (r.ok) {
@@ -228,6 +238,7 @@ export default function StepSequencer(props: {
   };
 
   const createDrumPattern = async () => {
+    if (readOnly()) return;
     setCreating(true);
     setError(null);
     try {
@@ -277,8 +288,8 @@ export default function StepSequencer(props: {
           view() === "audio" ? (
             <div class="seq-empty" data-testid="step-seq-audio">
               <p>
-                Audio track — it plays audio clips; there is no pattern
-                to step-edit.
+                Audio track — it plays audio clips; there is no pattern to
+                step-edit.
               </p>
             </div>
           ) : view() === "empty" ? (

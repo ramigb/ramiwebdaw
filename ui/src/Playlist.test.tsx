@@ -213,19 +213,25 @@ describe("playlist view", () => {
       ".pl-lane-clips",
     ) as HTMLElement;
     fireEvent.dblClick(area, { clientX: 0 });
+    // The history scrubber refetches list_history after each change —
+    // assert the edit commands only.
+    const calls = () =>
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd !== "list_history",
+      );
     await waitFor(() =>
-      expect(spy.mock.calls.map(([c]) => (c as { cmd?: string }).cmd)).toEqual([
+      expect(calls().map(([c]) => (c as { cmd?: string }).cmd)).toEqual([
         "create_pattern",
         "add_pattern_clip",
       ]),
     );
-    const add = spy.mock.calls[1][0] as {
+    const add = calls()[1][0] as {
       args: Record<string, unknown>;
     };
     expect(add.args.track).toBe(track);
     expect(add.args.start).toBe(0);
     // The clip points at the pattern create_pattern returned.
-    const created = spy.mock.calls[0][0] as {
+    const created = calls()[0][0] as {
       args: Record<string, unknown>;
     };
     expect(created.args.track).toBe(track);

@@ -24,7 +24,7 @@ const TRACK_COLOR_COUNT = 12;
 const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -33,6 +33,12 @@ const DEFAULT_KEY_SCALE = "minor";
 const SCALE_NOTES_DEFAULT_LOW = 36;
 const SCALE_NOTES_DEFAULT_HIGH = 84;
 const SCALE_NOTES_MAX_SPAN = 48;
+
+/** `list_history` bounds, like core's HISTORY_*_LIMIT. */
+const HISTORY_DEFAULT_LIMIT = 50;
+const HISTORY_MAX_LIMIT = 1000;
+/** `preview_moment`/`restore_moment` errors name this many newest ids. */
+const HISTORY_ERROR_ID_COUNT = 5;
 
 /** Canonical sharp spellings by pitch class, like theory::ROOT_NAMES. */
 const ROOT_NAMES = [
@@ -577,6 +583,17 @@ interface Snapshot {
   audio: Record<string, FakeAudioFile>;
 }
 
+/** A `list_history` moment plus the fake's restore payload: the project
+ * snapshot right after that commit landed. */
+interface FakeHistoryEntry {
+  id: string;
+  origin: string;
+  message: string;
+  timestamp: number;
+  peer: string;
+  snapshot: Snapshot;
+}
+
 /** Runtime view state, like core's `ViewState`: never undoable. */
 interface FakeView {
   view: string;
@@ -981,6 +998,18 @@ export class FakeTransport implements Transport {
   private openTx: string | null = null;
   private listeners = new Set<() => void>();
   private idCounter = 0;
+  // History moments, oldest first — one per doc commit, like core's
+  // doc.history(). `snapshot` is the project right after that commit so
+  // restore_moment can write the moment back as new ops.
+  private history: FakeHistoryEntry[] = [];
+  private historyCounter = 0;
+  // commit() calls during the dispatch in flight — dispatch() turns them
+  // into a history entry so the snapshot lands post-mutation, not at
+  // commit() time (which runs before the change it protects).
+  private commitCount = 0;
+  private pendingLabel: string | null = null;
+  /** The `preview_moment` id being previewed; null = live project. */
+  private previewing: string | null = null;
 
   constructor(
     opts: { devices?: FakeAudioDevice[]; library?: FakeLibrary } = {},
@@ -995,7 +1024,17 @@ export class FakeTransport implements Transport {
   // `opts` (dispatch origin) only feeds the chat message's origin label:
   // the fake does not model per-peer undo or agent attribution.
   dispatch(cmd: unknown, opts?: DispatchOptions): Promise<DispatchResult> {
+    this.pendingLabel = null;
+    const commitsBefore = this.commitCount;
     const result = this.apply(cmd, opts);
+    if (result.ok && this.commitCount > commitsBefore) {
+      // A doc commit clears any active preview and is itself a moment —
+      // recorded here, post-mutation, so its snapshot is the state the
+      // commit produced (what preview/restore return to).
+      this.previewing = null;
+      this.recordMoment(this.pendingLabel ?? this.historyLabel(cmd), opts);
+      this.pendingLabel = null;
+    }
     if (result.ok && result.changed) this.emit();
     return Promise.resolve(result);
   }
@@ -1045,6 +1084,7 @@ export class FakeTransport implements Transport {
         can_redo: this.redoStack.length > 0,
         project_path: null,
         open_tx_label: this.openTx,
+        previewing: this.previewing,
         warnings: [],
       });
     }
@@ -3544,6 +3584,10 @@ export class FakeTransport implements Transport {
         if (!prev) return ok({ undone: false }, false);
         this.redoStack.push(clone(this.project));
         this.project = prev;
+        // Undo is itself a doc commit in core: it clears any preview and
+        // lands a new moment (history stays append-only).
+        this.previewing = null;
+        this.recordMoment("Undo", opts);
         return ok({ undone: true }, true);
       }
       case "redo": {
@@ -3551,6 +3595,8 @@ export class FakeTransport implements Transport {
         if (!next) return ok({ redone: false }, false);
         this.undoStack.push(clone(this.project));
         this.project = next;
+        this.previewing = null;
+        this.recordMoment("Redo", opts);
         return ok({ redone: true }, true);
       }
       // Transaction markers group undo steps in core; the fake tracks
@@ -3583,6 +3629,63 @@ export class FakeTransport implements Transport {
         const label = this.openTx;
         this.openTx = null;
         return ok({ tx: label }, false);
+      }
+      case "list_history": {
+        const limit =
+          args.limit === undefined || args.limit === null
+            ? HISTORY_DEFAULT_LIMIT
+            : args.limit;
+        if (
+          typeof limit !== "number" ||
+          !Number.isInteger(limit) ||
+          limit < 1 ||
+          limit > HISTORY_MAX_LIMIT
+        ) {
+          return err(
+            "invalid_args",
+            `limit must be between 1 and ${HISTORY_MAX_LIMIT} (got ${JSON.stringify(args.limit)}). Example: {"limit":50}`,
+          );
+        }
+        const entries = this.history
+          .slice(-limit)
+          .reverse()
+          .map(({ snapshot: _snapshot, ...entry }) => entry);
+        return ok({ entries }, false);
+      }
+      case "preview_moment": {
+        // View command: sets `get_context`'s top-level `previewing`, no
+        // doc write, no history entry, changed:false.
+        if (args.moment === undefined || args.moment === null) {
+          this.previewing = null;
+          return ok({ previewing: null, message: "Live project" }, false);
+        }
+        const entry = this.history.find((e) => e.id === args.moment);
+        if (entry === undefined) {
+          return err(
+            "invalid_args",
+            `unknown history moment ${JSON.stringify(args.moment)} — call list_history for the valid ids ({"cmd":"list_history","args":{}}). Newest: ${this.recentMomentIds()}`,
+          );
+        }
+        this.previewing = entry.id;
+        return ok({ previewing: entry.id, message: entry.message }, false);
+      }
+      case "restore_moment": {
+        const entry = this.history.find((e) => e.id === args.moment);
+        if (entry === undefined) {
+          return err(
+            "invalid_args",
+            `unknown history moment ${JSON.stringify(args.moment)} — call list_history for the valid ids ({"cmd":"list_history","args":{}}). Newest: ${this.recentMomentIds()}`,
+          );
+        }
+        // One undo step committed as "Restore: <label>": the moment's
+        // snapshot becomes the project, history stays append-only. The
+        // dispatch-level commit hook records the moment and clears the
+        // preview; chat is outside the snapshot, so it survives.
+        this.commit();
+        this.project = clone(entry.snapshot);
+        this.pendingLabel = `Restore: ${entry.message}`;
+        this.previewing = null;
+        return ok({ restored: entry.id, label: entry.message }, true);
       }
       case "add_chat_message": {
         const role = args.role;
@@ -3626,6 +3729,9 @@ export class FakeTransport implements Transport {
           timestamp: Math.floor(Date.now() / 1000),
         };
         this.chat.push(msg);
+        // A chat commit is hidden from list_history in core but still a
+        // doc commit — it clears any active preview.
+        this.previewing = null;
         return ok({ id: msg.id }, true);
       }
       default:
@@ -3999,6 +4105,72 @@ export class FakeTransport implements Transport {
   private commit(): void {
     this.undoStack.push(clone(this.project));
     this.redoStack = [];
+    this.commitCount++;
+  }
+
+  /** Append a history moment for the project as it is right now. */
+  private recordMoment(message: string, opts?: DispatchOptions): void {
+    this.history.push({
+      id: `${this.historyCounter}@fake`,
+      origin: `${opts?.origin ?? "user"}:fake`,
+      message,
+      timestamp: Math.floor(Date.now() / 1000),
+      peer: "fake",
+      snapshot: clone(this.project),
+    });
+    this.historyCounter++;
+  }
+
+  /** The `id (label)` list `preview_moment`/`restore_moment` errors end
+   * with, like core's `recent_moment_ids`. */
+  private recentMomentIds(): string {
+    const newest = this.history.slice(-HISTORY_ERROR_ID_COUNT).reverse();
+    if (newest.length === 0) return "(none)";
+    return newest.map((e) => `${e.id} ("${e.message}")`).join(", ");
+  }
+
+  /** Auto-label for a history moment: a short label for the common
+   * commands, the `cmd` name where there is none. */
+  private historyLabel(cmd: unknown): string {
+    const name = isWire(cmd, "cmd") ? cmd.cmd : "change";
+    const args =
+      isWire(cmd, "cmd") && typeof cmd.args === "object" && cmd.args !== null
+        ? (cmd.args as Record<string, unknown>)
+        : {};
+    switch (name) {
+      case "set_tempo":
+        return `Set tempo: ${args.bpm}`;
+      case "set_key":
+        return `Set key: ${args.root} ${args.scale}`;
+      case "rename_project":
+        return `Rename project: ${args.name}`;
+      case "add_track":
+        return `Add ${args.kind === "audio" ? "audio" : "instrument"} track`;
+      case "remove_track":
+        return "Remove track";
+      case "rename_track":
+        return `Rename track: ${args.name}`;
+      case "create_pattern":
+        return "Create pattern";
+      case "toggle_step":
+        return "Toggle step";
+      case "add_notes":
+        return "Add notes";
+      case "remove_notes":
+        return "Remove notes";
+      case "add_pattern_clip":
+        return "Add pattern clip";
+      case "add_audio_clip":
+        return "Add audio clip";
+      case "add_section":
+        return `Add section: ${args.name}`;
+      case "undo":
+        return "Undo";
+      case "redo":
+        return "Redo";
+      default:
+        return name;
+    }
   }
 
   private emit(): void {

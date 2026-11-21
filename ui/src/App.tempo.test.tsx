@@ -33,7 +33,13 @@ describe("tempo field", () => {
     expect(spy).not.toHaveBeenCalled();
 
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(spy).toHaveBeenCalledTimes(1);
+    // The history scrubber also refetches list_history on each change —
+    // count the edit command only.
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "set_tempo",
+      ),
+    ).toHaveLength(1);
     expect(spy).toHaveBeenCalledWith({ cmd: "set_tempo", args: { bpm: 120 } });
 
     // After the commit the field reads the mirror, not the draft.

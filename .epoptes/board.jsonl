@@ -510,3 +510,11 @@
 {"ts":"2026-11-21T03:10:07.274Z","op":"set","id":"C-128","by":"orchestrator","cycle":19,"column":"review"}
 {"ts":"2026-11-21T03:13:43.714Z","op":"set","id":"C-136","by":"orchestrator","cycle":19,"column":"done"}
 {"ts":"2026-11-21T03:13:43.715Z","op":"comment","id":"C-136","text":"Shift+D dice, popover Dice button + strength slider, fake.ts seeded dice; vitest","by":"orchestrator","cycle":19}
+{"ts":"2026-11-21T03:13:44.036Z","op":"set","id":"C-128","by":"orchestrator","cycle":19,"column":"done"}
+{"ts":"2026-11-21T03:13:44.037Z","op":"comment","id":"C-128","text":"preview_moment/restore_moment + label fallback; core history.rs + headless history_preview/render tests (done-when 3)","by":"orchestrator","cycle":19}
+{"ts":"2026-11-21T03:14:41.874Z","op":"set","id":"C-129","by":"orchestrator","cycle":19,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T03:14:42.181Z","op":"set","id":"C-132","by":"orchestrator","cycle":19,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T03:25:06.350Z","op":"set","id":"C-132","by":"orchestrator","cycle":19,"column":"review"}
+{"ts":"2026-11-21T03:25:14.717Z","op":"set","id":"C-129","by":"orchestrator","cycle":19,"column":"review"}
+{"ts":"2026-11-21T03:35:33.724Z","op":"set","id":"C-129","by":"orchestrator","cycle":19,"column":"done"}
+{"ts":"2026-11-21T03:35:33.733Z","op":"comment","id":"C-129","text":"create/switch/list/merge_branch + save/open persistence; branches.rs 7 tests (done-when 4a)","by":"orchestrator","cycle":19}

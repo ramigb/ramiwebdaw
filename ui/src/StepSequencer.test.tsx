@@ -127,7 +127,13 @@ describe("step sequencer", () => {
     ).toHaveLength(0);
 
     fireEvent.change(swing, { target: { value: "60" } });
-    expect(spy).toHaveBeenCalledTimes(1);
+    // The history scrubber also refetches list_history on each change —
+    // count the edit command only.
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "set_swing",
+      ),
+    ).toHaveLength(1);
     expect(spy).toHaveBeenCalledWith({
       cmd: "set_swing",
       args: { pattern, amount: 0.6 },
@@ -218,15 +224,19 @@ describe("step sequencer", () => {
     fireEvent.click(button);
     await waitFor(() => utils.getByTestId("step-grid"));
 
-    const cmds = spy.mock.calls.map(([c]) => (c as { cmd?: string }).cmd);
+    // The history scrubber refetches list_history after each change —
+    // assert the edit commands only.
+    const calls = spy.mock.calls.filter(
+      ([c]) => (c as { cmd?: string }).cmd !== "list_history",
+    );
+    const cmds = calls.map(([c]) => (c as { cmd?: string }).cmd);
     expect(cmds[0]).toBe("add_track");
     expect(cmds[1]).toBe("create_pattern");
     // create_pattern targets the track add_track returned.
-    const trackId = (spy.mock.calls[0][0] as { args: Record<string, unknown> })
-      .args;
+    const trackId = (calls[0][0] as { args: Record<string, unknown> }).args;
     expect(trackId.kind).toBe("instrument");
     expect(
-      (spy.mock.calls[1][0] as { args: Record<string, unknown> }).args.track,
+      (calls[1][0] as { args: Record<string, unknown> }).args.track,
     ).toBeTruthy();
   });
 
@@ -287,10 +297,15 @@ describe("step sequencer", () => {
     fireEvent.click(button);
     await waitFor(() => utils.getByTestId("step-grid"));
 
-    const cmds = spy.mock.calls.map(([c]) => (c as { cmd?: string }).cmd);
+    // The history scrubber refetches list_history after each change —
+    // assert the edit commands only.
+    const calls = spy.mock.calls.filter(
+      ([c]) => (c as { cmd?: string }).cmd !== "list_history",
+    );
+    const cmds = calls.map(([c]) => (c as { cmd?: string }).cmd);
     expect(cmds).toEqual(["create_pattern"]);
-    expect(
-      (spy.mock.calls[0][0] as { args: Record<string, unknown> }).args.track,
-    ).toBe(track_id);
+    expect((calls[0][0] as { args: Record<string, unknown> }).args.track).toBe(
+      track_id,
+    );
   });
 });

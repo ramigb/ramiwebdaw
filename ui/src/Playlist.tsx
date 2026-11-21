@@ -537,10 +537,18 @@ export default function Playlist(props: {
   const tickAt = (el: HTMLElement, clientX: number): number =>
     Math.max(0, (clientX - el.getBoundingClientRect().left) * TICKS_PER_PX);
 
+  // While a history preview is active (get_context's `previewing`) the
+  // view is read-only: edit gestures dispatch nothing — the scrubber's
+  // banner explains "Restore or go back to edit". View and transport
+  // commands still go through: the core keeps the preview for them.
+  const readOnly = () => props.context()?.previewing != null;
+  const READONLY_OK = new Set(["show", "select", "set_loop"]);
+
   const run = (
     cmd: Command,
     after?: (r: { ok: true; value: unknown }) => void,
   ) => {
+    if (readOnly() && !READONLY_OK.has(cmd.cmd)) return;
     props.transport.dispatch(cmd).then(
       (r) => {
         if (r.ok) {
@@ -600,6 +608,7 @@ export default function Playlist(props: {
   // failures surface on the same `playlist-error` line as every other
   // failed dispatch.
   const onAudioDrop = (paths: string[], position: { x: number; y: number }) => {
+    if (readOnly()) return;
     const dpr = window.devicePixelRatio || 1;
     const x = position.x / dpr;
     const y = position.y / dpr;
@@ -745,7 +754,7 @@ export default function Playlist(props: {
   // clip at the snapped tick, creating a pattern first when the track
   // has none. Clip elements stopPropagation so this only fires on gaps.
   const onLaneDblClick = async (e: MouseEvent, track: TrackView) => {
-    if (!track.instrument) return;
+    if (!track.instrument || readOnly()) return;
     const start = snapStart(tickAt(e.currentTarget as HTMLElement, e.clientX));
     let pattern = latestPattern(track.id);
     if (pattern === undefined) {
@@ -847,6 +856,9 @@ export default function Playlist(props: {
         });
       }
     };
+    // Selection above still applies while previewing; the move drag is
+    // an edit gesture and stays off.
+    if (readOnly()) return;
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
   };
@@ -855,7 +867,7 @@ export default function Playlist(props: {
   // release — the left edge moves `start` (the end is kept), the right
   // edge sets `len`. The dragged edge snaps to the grid.
   const onEdgeMouseDown = (e: MouseEvent, clip: ClipView, side: "l" | "r") => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || readOnly()) return;
     e.preventDefault();
     e.stopPropagation();
     rootEl?.focus();

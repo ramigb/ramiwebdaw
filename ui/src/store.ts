@@ -165,12 +165,24 @@ export interface ProjectContext {
   can_redo: boolean;
   project_path: string | null;
   open_tx_label: string | null;
+  /** The `preview_moment` id being previewed, or null/absent when the
+   * live project is shown. While set, edit views are read-only. */
+  previewing?: string | null;
   warnings: unknown[];
 }
 
-export function createMirror(
-  transport: Transport,
-): Accessor<ProjectContext | undefined> {
+/**
+ * The get_context accessor plus a manual `refresh`: commands that reply
+ * `changed:false` fire no change event, yet can still alter the reply —
+ * `preview_moment` writes the top-level `previewing` field. Callers of
+ * such commands re-query through `mirror.refresh()` (the same pattern
+ * as `createTransportMirror` after `play`/`stop`).
+ */
+export interface ContextMirror extends Accessor<ProjectContext | undefined> {
+  refresh(): void;
+}
+
+export function createMirror(transport: Transport): ContextMirror {
   const [context, setContext] = createSignal<ProjectContext>();
 
   // A stale reply (overtaken by a newer query) must not overwrite fresher state.
@@ -190,7 +202,9 @@ export function createMirror(
   onMount(refresh);
   onCleanup(transport.onChange(refresh));
 
-  return context;
+  const mirror = (() => context()) as ContextMirror;
+  mirror.refresh = refresh;
+  return mirror;
 }
 
 /** Shape of the `get_transport` reply (crates/core/src/core.rs). */

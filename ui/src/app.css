@@ -1047,6 +1047,74 @@ input[type="range"] {
   min-height: 48px;
 }
 
+/* History scrubber: one canvas strip (oldest → newest, "now" at the
+ * right end) with a hover readout, and the docked preview banner. */
+.hist {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.hist-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+}
+
+.hist-canvas {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  cursor: crosshair;
+}
+
+.hist-canvas:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.hist-status {
+  margin: 0;
+  min-width: 24ch;
+  max-width: 40ch;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hist-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-1);
+  font-size: var(--text-sm);
+}
+
+.hist-banner-label {
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hist-banner-hint {
+  flex: 1;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* While a history preview is active the main view is visibly read-only;
+ * the scrubber banner explains "Restore or go back to edit". */
+.main-view[data-readonly] > * {
+  opacity: 0.55;
+}
+
 .agent-panel {
   grid-area: agent;
   width: 320px;
