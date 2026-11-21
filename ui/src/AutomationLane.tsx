@@ -6,7 +6,9 @@
  * Everything reads the mirror passed in via `points`; nothing is
  * mutated locally. Every gesture previews in a local draft signal
  * and commits ONE `set_automation_points` with the whole sorted list
- * on pointerup: click empty lane space adds a point (snapped to the
+ * on pointerup — `onCommit` can swap that command (the energy lane
+ * under the ruler sends `set_energy_points` through it). Click empty
+ * lane space adds a point (snapped to the
  * Playlist snap), dragging a point moves it in ticks and value
  * (clamped to the target range), double-click or Delete/Backspace on
  * a focused point removes it. A point dragged or drawn onto an
@@ -26,8 +28,9 @@ const POINT_R = 4;
 
 export default function AutomationLane(props: {
   transport: Transport;
-  /** The track carrying the lane (set_automation_points' `track`). */
-  trackId: string;
+  /** The track carrying the lane (set_automation_points' `track`) —
+   * required unless `onCommit` replaces the default dispatch. */
+  trackId?: string;
   /** The lane id — the root carries data-testid="auto-lane-<laneId>". */
   laneId: string;
   /** The lane's mirrored breakpoints (untrusted reply data — sorted
@@ -49,6 +52,10 @@ export default function AutomationLane(props: {
   readOnly: () => boolean;
   /** Dispatch errors surface on the playlist's error line. */
   onError: (message: string | null) => void;
+  /** Overrides the default commit (ONE set_automation_points on
+   * `track`/`lane`). The energy lane under the ruler reuses this
+   * editor and commits ONE set_energy_points instead. */
+  onCommit?: (points: AutomationPoint[]) => void;
 }) {
   // The in-flight gesture preview: an "add" draws a fresh breakpoint,
   // a "move" repositions the point at `index` in the base list. Never
@@ -121,6 +128,14 @@ export default function AutomationLane(props: {
 
   const commit = (points: AutomationPoint[]) => {
     if (props.readOnly()) return;
+    if (props.onCommit !== undefined) {
+      props.onCommit(points);
+      return;
+    }
+    if (props.trackId === undefined) {
+      props.onError("automation lane has no track to commit to");
+      return;
+    }
     const cmd: Command = {
       cmd: "set_automation_points",
       args: { track: props.trackId, lane: props.laneId, points },

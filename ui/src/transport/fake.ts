@@ -79,13 +79,16 @@ const slicerMaxMarkers = (rootKey: number) =>
  * `add_automation_lane` enforce. */
 const AUTOMATION_POINTS_MAX = 4096;
 const AUTOMATION_LANES_MAX = 64;
+/** `ENERGY_POINTS_MAX` in model.rs — the curve cap
+ * `set_energy_points` enforces. */
+const ENERGY_POINTS_MAX = 512;
 /** The doc stores ticks as i64 — the bound `set_automation_points`
  * reports. (JS reads the literal as the nearest double; the check
  * still catches every oversized value a wire number can hold.) */
 const TICKS_I64_MAX = 9223372036854775807;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, preview_sample, audition_note, add_chat_message, show, select";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, preview_sample, audition_note, add_chat_message, show, select";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks";
 
@@ -700,6 +703,14 @@ interface FakeSection {
   end: number;
 }
 
+/** One breakpoint of the energy curve, like `EnergyPoint` in model.rs;
+ * `project.energy` stays sorted by `tick` with unique ticks and
+ * values in 0–1. */
+interface FakeEnergyPoint {
+  tick: number;
+  value: number;
+}
+
 /** An imported audio file's doc metadata, like `AudioFile` in
  * model.rs. Seeded by tests via `seedAudio` — the fake cannot read
  * real files, so `import_audio` errors instead. */
@@ -728,6 +739,7 @@ interface Snapshot {
   tempo_bpm: number;
   key: { root: string; scale: string };
   sections: FakeSection[];
+  energy: FakeEnergyPoint[];
   tracks: FakeTrack[];
   patterns: Record<string, FakePattern>;
   slots: Record<string, FakeSlot>;
@@ -1817,6 +1829,7 @@ const newDoc = (): Snapshot => ({
   tempo_bpm: 90,
   key: { root: DEFAULT_KEY_ROOT, scale: DEFAULT_KEY_SCALE },
   sections: [],
+  energy: [],
   tracks: [],
   patterns: {},
   slots: {},
@@ -2169,6 +2182,7 @@ export class FakeTransport implements Transport {
       key: { ...shown.key },
       schema_version: SCHEMA_VERSION,
       sections: clone(shown.sections),
+      energy: clone(shown.energy),
       tracks,
       patterns: clone(shown.patterns),
       slots: clone(shown.slots),
@@ -4963,6 +4977,79 @@ export class FakeTransport implements Transport {
         this.project.sections.splice(i, 1);
         return ok({ removed: true }, true);
       }
+      case "set_energy_points": {
+        // `set_energy_points` in core.rs: validates, sorts, then
+        // REPLACES the whole curve inside ONE commit (one undo step).
+        // Errors index into the caller's `points` order (checked
+        // before sorting) so an LLM can fix the exact entry it sent.
+        const raw = args.points;
+        const example = `{"points":[{"tick":0,"value":0.2},{"tick":15360,"value":0.9}]}`;
+        if (!Array.isArray(raw)) {
+          return err(
+            "invalid_args",
+            `points must be an array of {"tick":<u64>,"value":<0–1>} (got ${JSON.stringify(raw)}). Example: ${example}`,
+          );
+        }
+        if (raw.length > ENERGY_POINTS_MAX) {
+          return err(
+            "invalid_args",
+            `points has ${raw.length} entries, above the ${ENERGY_POINTS_MAX}-point curve cap — describe the curve with fewer breakpoints. Example: ${example}`,
+          );
+        }
+        const points: FakeEnergyPoint[] = [];
+        for (const [i, p] of raw.entries()) {
+          const o = p as Record<string, unknown> | null;
+          const tick = o?.tick;
+          const value = o?.value;
+          if (
+            typeof tick !== "number" ||
+            !Number.isInteger(tick) ||
+            tick < 0 ||
+            tick > TICKS_I64_MAX
+          ) {
+            return err(
+              "invalid_args",
+              `tick at index ${i} must be an integer between 0 and ${TICKS_I64_MAX} (got ${JSON.stringify(tick)}). One bar is 3840 ticks, one step is 240`,
+            );
+          }
+          if (
+            typeof value !== "number" ||
+            !Number.isFinite(value) ||
+            value < 0 ||
+            value > 1
+          ) {
+            return err(
+              "invalid_args",
+              `value at index ${i} must be a finite number 0–1 (got ${JSON.stringify(value)}). 0 = sparse, 1 = everything playing. Example: {"points":[{"tick":0,"value":0.2},{"tick":3840,"value":1.0}]}`,
+            );
+          }
+          points.push({ tick, value });
+        }
+        // The command sorts by tick; duplicate ticks are rejected —
+        // each tick is a map key, so a duplicate is ambiguous.
+        points.sort((a, b) => a.tick - b.tick);
+        for (let i = 1; i < points.length; i++) {
+          if (points[i].tick === points[i - 1].tick) {
+            return err(
+              "invalid_args",
+              `points has more than one breakpoint at tick ${points[i].tick} — each tick may appear once (the map key is the tick, so a duplicate is ambiguous). Fix the duplicate and retry`,
+            );
+          }
+        }
+        // Same-curve no-op, like core: changed:false, no undo step.
+        if (
+          this.project.energy.length === points.length &&
+          this.project.energy.every(
+            (p, i) => p.tick === points[i].tick && p.value === points[i].value,
+          )
+        ) {
+          return ok({ points: points.length }, false);
+        }
+        this.pendingLabel = `Set energy curve (${points.length} points)`;
+        this.commit();
+        this.project.energy = points;
+        return ok({ points: points.length }, true);
+      }
       case "import_audio": {
         return err(
           "invalid_args",
@@ -7247,6 +7334,7 @@ export class FakeTransport implements Transport {
       tempo_bpm: pick(base.tempo_bpm, ours.tempo_bpm, theirs.tempo_bpm),
       key: pick(base.key, ours.key, theirs.key),
       sections: mergeIdUnion(base.sections, ours.sections, theirs.sections),
+      energy: pick(base.energy, ours.energy, theirs.energy),
       tracks: mergeIdUnion(
         base.tracks,
         ours.tracks,

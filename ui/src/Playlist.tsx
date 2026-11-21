@@ -18,7 +18,9 @@
  * and Shift+D rolls a seeded variation via `dice` at the popover's
  * strength slider setting.
  * Dragging on the ruler previews the loop region and commits ONE
- * `set_loop` on release; double-clicking an empty lane spot places a
+ * `set_loop` on release; the energy lane under the ruler draws the
+ * project's 0–1 curve and commits ONE `set_energy_points` on release
+ * (docs/product.md §6.14). Double-clicking an empty lane spot places a
  * pattern clip through `add_pattern_clip` (creating a pattern first
  * when the track has none); double-clicking a clip opens its pattern in
  * Steps via `show`. Audio clips draw the slice of the file's waveform
@@ -642,6 +644,33 @@ export default function Playlist(props: {
       );
   });
 
+  /** `project.energy[]` → validated lane points (`tick` → the lane
+   * editor's `ticks`): malformed or non-finite entries drop out,
+   * values clamp to 0–1, the list sorts by tick and keeps the first
+   * point on a shared tick — the mirror is untrusted. */
+  const energyPoints = createMemo<LanePointView[]>(() => {
+    const list = props.context()?.project.energy;
+    if (!Array.isArray(list)) return [];
+    const out = list
+      .flatMap((p): LanePointView[] => {
+        const o = p as { tick?: unknown; value?: unknown } | null;
+        if (
+          o === null ||
+          typeof o !== "object" ||
+          typeof o.tick !== "number" ||
+          !Number.isInteger(o.tick) ||
+          o.tick < 0 ||
+          typeof o.value !== "number" ||
+          !Number.isFinite(o.value)
+        ) {
+          return [];
+        }
+        return [{ ticks: o.tick, value: Math.min(1, Math.max(0, o.value)) }];
+      })
+      .sort((a, b) => a.ticks - b.ticks);
+    return out.filter((p, i) => i === 0 || p.ticks !== out[i - 1].ticks);
+  });
+
   const slots = () => props.context()?.project.slots ?? {};
   const patterns = () => props.context()?.project.patterns ?? {};
   const loopRegion = () => props.context()?.project.loop_region ?? null;
@@ -1135,6 +1164,7 @@ export default function Playlist(props: {
     const loop = loopRegion();
     if (loop !== null) end = Math.max(end, loop.end);
     for (const s of sections()) end = Math.max(end, s.end);
+    for (const p of energyPoints()) end = Math.max(end, p.ticks);
     return end + TRAILING_BARS * TICKS_PER_BAR;
   });
 
@@ -2056,6 +2086,42 @@ export default function Playlist(props: {
                 title="Transport loop region."
               />
             </Show>
+          </div>
+          <div class="pl-auto-row pl-energy" data-testid="energy-lane">
+            <div class="pl-auto-head">
+              <span
+                class="pl-auto-name"
+                title="Energy curve 0–1: draw where the song should be intense. Used by Fill from curve."
+              >
+                energy
+              </span>
+            </div>
+            <div class="pl-auto-area">
+              <AutomationLane
+                transport={props.transport}
+                laneId="energy"
+                points={energyPoints}
+                min={0}
+                max={1}
+                label="energy"
+                widthTicks={totalTicks}
+                ticksPerPx={TICKS_PER_PX}
+                snapTick={snapTick}
+                readOnly={readOnly}
+                onError={setError}
+                onCommit={(pts) =>
+                  run({
+                    cmd: "set_energy_points",
+                    args: {
+                      points: pts.map((p) => ({
+                        tick: p.ticks,
+                        value: p.value,
+                      })),
+                    },
+                  })
+                }
+              />
+            </div>
           </div>
           <div class="pl-sections" data-testid="playlist-sections">
             <div class="pl-lane-head pl-sections-head">

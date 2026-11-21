@@ -833,3 +833,7 @@
 {"ts":"2026-11-21T20:15:14.802Z","op":"comment","id":"C-199","text":"energy curve in Loro doc, set_energy_points (validated, capped, undoable), in get_context; crates/core/tests/energy.rs 5 tests; verified c32 check","by":"orchestrator","cycle":32}
 {"ts":"2026-11-21T20:15:15.127Z","op":"set","id":"C-201","by":"orchestrator","cycle":32,"column":"done"}
 {"ts":"2026-11-21T20:15:15.129Z","op":"comment","id":"C-201","text":"view_spectrogram image parts to vision models (provider vision flag), analyze_audio note otherwise, chip, old images dropped from history; vitest; verified c32 check","by":"orchestrator","cycle":32}
+{"ts":"2026-11-21T20:15:21.130Z","op":"set","id":"C-200","by":"orchestrator","cycle":32,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T20:15:21.406Z","op":"set","id":"C-202","by":"orchestrator","cycle":32,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T20:21:28.763Z","op":"set","id":"C-202","by":"orchestrator","cycle":32,"column":"done"}
+{"ts":"2026-11-21T20:21:28.765Z","op":"comment","id":"C-202","text":"energy lane under the ruler (AutomationLane reused via onCommit), one set_energy_points per gesture, read-only in preview; fake.ts mirrors set_energy_points; 8 new vitest","by":"orchestrator","cycle":32}

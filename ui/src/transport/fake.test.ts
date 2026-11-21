@@ -3245,3 +3245,132 @@ describe("FakeTransport automation commands mirror core", () => {
     expect(lanes![0].target).toEqual({ kind: "send", return_id: ret.id });
   });
 });
+
+describe("FakeTransport energy curve mirrors core", () => {
+  interface EnergyCtx {
+    project: { energy: { tick: number; value: number }[] };
+  }
+  const energyOf = async (t: FakeTransport) =>
+    ((await t.query({ query: "get_context", args: {} })) as EnergyCtx).project
+      .energy;
+
+  it("set → get_context shows the curve sorted by tick; an empty list clears it", async () => {
+    const t = new FakeTransport();
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    const r = await cmd(t, "set_energy_points", {
+      points: [
+        { tick: 15360, value: 0.9 },
+        { tick: 0, value: 0.2 },
+      ],
+    });
+    expect(r).toEqual({ ok: true, value: { points: 2 }, changed: true });
+    expect(fired).toBe(1);
+    expect(await energyOf(t)).toEqual([
+      { tick: 0, value: 0.2 },
+      { tick: 15360, value: 0.9 },
+    ]);
+
+    const clear = await cmd(t, "set_energy_points", { points: [] });
+    expect(clear).toEqual({ ok: true, value: { points: 0 }, changed: true });
+    expect(await energyOf(t)).toEqual([]);
+  });
+
+  it("rejects an out-of-range/non-finite value naming its index and the 0–1 range", async () => {
+    const t = new FakeTransport();
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    const r = await cmd(t, "set_energy_points", {
+      points: [
+        { tick: 0, value: 0.5 },
+        { tick: 3840, value: 1.5 },
+      ],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.code).toBe("invalid_args");
+      expect(r.error.message).toContain("index 1");
+      expect(r.error.message).toContain("0–1");
+      expect(r.error.message).toContain("1.5");
+    }
+    const nan = await cmd(t, "set_energy_points", {
+      points: [{ tick: 0, value: Number.NaN }],
+    });
+    expect(nan.ok).toBe(false);
+    expect(fired).toBe(0);
+    expect(await energyOf(t)).toEqual([]);
+  });
+
+  it("rejects duplicate ticks naming the tick, >512 points naming the cap, and malformed points", async () => {
+    const t = new FakeTransport();
+
+    const dup = await cmd(t, "set_energy_points", {
+      points: [
+        { tick: 960, value: 0.5 },
+        { tick: 0, value: 0.2 },
+        { tick: 960, value: 0.8 },
+      ],
+    });
+    expect(dup.ok).toBe(false);
+    if (!dup.ok) {
+      expect(dup.error.message).toContain("tick 960");
+      expect(dup.error.message).toContain("once");
+    }
+
+    const tooMany = await cmd(t, "set_energy_points", {
+      points: Array.from({ length: 513 }, (_, i) => ({
+        tick: i,
+        value: 0.5,
+      })),
+    });
+    expect(tooMany.ok).toBe(false);
+    if (!tooMany.ok) {
+      expect(tooMany.error.message).toContain("512");
+      expect(tooMany.error.message).toContain("fewer breakpoints");
+    }
+
+    const badTick = await cmd(t, "set_energy_points", {
+      points: [{ tick: -4, value: 0.5 }],
+    });
+    expect(badTick.ok).toBe(false);
+    const fracTick = await cmd(t, "set_energy_points", {
+      points: [{ tick: 1.5, value: 0.5 }],
+    });
+    expect(fracTick.ok).toBe(false);
+    const notArray = await cmd(t, "set_energy_points", { points: "nope" });
+    expect(notArray.ok).toBe(false);
+    expect(await energyOf(t)).toEqual([]);
+  });
+
+  it("the same curve is a no-op (changed:false, no undo step); undo restores the previous curve", async () => {
+    const t = new FakeTransport();
+    const first = [
+      { tick: 0, value: 0.2 },
+      { tick: 3840, value: 1 },
+    ];
+    await cmd(t, "set_energy_points", { points: first });
+    const second = [...first, { tick: 15360, value: 0.4 }];
+    await cmd(t, "set_energy_points", { points: second });
+
+    // Unsorted re-send of the same curve: no commit, no undo step.
+    let fired = 0;
+    t.onChange(() => fired++);
+    const again = await cmd(t, "set_energy_points", {
+      points: [...second].reverse(),
+    });
+    expect(again).toEqual({ ok: true, value: { points: 3 }, changed: false });
+    expect(fired).toBe(0);
+
+    // One undo lands on the first curve, a second clears it entirely.
+    await cmd(t, "undo", {});
+    expect(await energyOf(t)).toEqual(first);
+    await cmd(t, "undo", {});
+    expect(await energyOf(t)).toEqual([]);
+
+    // Redo walks forward the same way.
+    await cmd(t, "redo", {});
+    expect(await energyOf(t)).toEqual(first);
+  });
+});

@@ -53,6 +53,13 @@ export interface ContextSection {
   end: number;
 }
 
+/** A `get_context` energy breakpoint (`project.energy[]`): energy 0–1
+ * at `tick`, like `EnergyPoint` in gen/types. */
+export interface ContextEnergyPoint {
+  tick: number;
+  value: number;
+}
+
 /**
  * A `get_context` audio file entry, keyed by id under `project.audio`
  * (`import_audio` metadata; the bytes never enter the doc). `seconds`
@@ -167,6 +174,7 @@ export interface ProjectContext {
     patterns?: Record<string, ContextPattern>;
     slots?: Record<string, ContextSlot>;
     sections?: ContextSection[];
+    energy?: ContextEnergyPoint[];
     audio?: Record<string, ContextAudioFile>;
     loop_region?: { start: number; end: number } | null;
     metronome?: { enabled: boolean };

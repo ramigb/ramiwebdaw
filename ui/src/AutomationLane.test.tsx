@@ -108,6 +108,36 @@ describe("automation lane gestures", () => {
     expect(dispatched).toHaveLength(0);
   });
 
+  it("onCommit replaces the set_automation_points dispatch — no trackId needed", () => {
+    const { transport, dispatched } = mockTransport();
+    const committed: AutomationPoint[][] = [];
+    const { getByTestId } = render(() => (
+      <AutomationLane
+        transport={transport}
+        laneId="energy"
+        points={() => []}
+        min={0}
+        max={1}
+        label="energy"
+        widthTicks={() => 8 * BAR}
+        ticksPerPx={TICKS_PER_PX}
+        snapTick={(t) => Math.round(t / 40) * 40}
+        readOnly={() => false}
+        onError={() => {}}
+        onCommit={(pts) => committed.push(pts)}
+      />
+    ));
+
+    const lane = getByTestId("auto-lane-energy");
+    fireEvent.pointerDown(lane, { clientX: 20, clientY: 20, button: 0 });
+    fireEvent.pointerUp(window, { clientX: 20, clientY: 20 });
+
+    // The commit went to the callback, not the transport: 20 px →
+    // 800 ticks, y=20 of the 0–1 range → 0.5.
+    expect(dispatched).toHaveLength(0);
+    expect(committed).toEqual([[{ ticks: 800, value: 0.5 }]]);
+  });
+
   it("delete removes a point — double-click and Delete key both commit once", () => {
     const { getByTestId, dispatched } = mountLane([
       { ticks: 0, value: -57 },
@@ -176,13 +206,16 @@ describe("automation lanes in the playlist", () => {
     await waitFor(() => getByTestId(`lane-target-${track}-iparam-cutoff_hz`));
 
     // Picking dispatches add_automation_lane and the lane mounts under
-    // the track row.
+    // the track row. Queries scope to the track element — the energy
+    // lane under the ruler is an auto-lane too, but not this track's —
+    // and they re-query each time because a mirror update rebuilds the
+    // track element.
     fireEvent.click(getByTestId(`lane-target-${track}-volume`));
-    await waitFor(() =>
-      expect(
-        container.querySelector('[data-testid^="auto-lane-"]'),
-      ).toBeTruthy(),
-    );
+    const trackLanes = () =>
+      getByTestId(`playlist-track-${track}`).querySelectorAll(
+        '[data-testid^="auto-lane-"]',
+      );
+    await waitFor(() => expect(trackLanes()).not.toHaveLength(0));
 
     // The volume target is taken — the reopened picker no longer
     // offers it, and the lane row carries a remove button.
@@ -191,7 +224,7 @@ describe("automation lanes in the playlist", () => {
     expect(
       container.querySelector(`[data-testid="lane-target-${track}-volume"]`),
     ).toBeNull();
-    const lanes = container.querySelectorAll('[data-testid^="auto-lane-"]');
+    const lanes = trackLanes();
     expect(lanes).toHaveLength(1);
     const laneId = lanes[0]
       .getAttribute("data-testid")!
