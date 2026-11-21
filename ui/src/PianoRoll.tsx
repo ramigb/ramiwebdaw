@@ -105,10 +105,7 @@ export default function PianoRoll(props: {
   // Gesture previews: field overrides applied on top of the mirror while
   // a drag is in flight; committed once, on release.
   const [preview, setPreview] = createSignal<
-    Record<
-      string,
-      { key?: number; start?: number; len?: number; vel?: number }
-    >
+    Record<string, { key?: number; start?: number; len?: number; vel?: number }>
   >({});
   const [marquee, setMarquee] = createSignal<{
     x: number;
@@ -609,10 +606,7 @@ export default function PianoRoll(props: {
     for (let i = list.length - 1; i >= 0; i--) {
       const n = list[i];
       const x0 = n.start * PX_PER_TICK;
-      const x1 = Math.max(
-        x0 + VEL_BAR_MIN_W,
-        (n.start + n.len) * PX_PER_TICK,
-      );
+      const x1 = Math.max(x0 + VEL_BAR_MIN_W, (n.start + n.len) * PX_PER_TICK);
       if (x >= x0 && x < x1) return n;
     }
     return null;
@@ -690,8 +684,7 @@ export default function PianoRoll(props: {
   };
 
   const onVelPointerUp = (e: PointerEvent) => finishVelGesture(e, true);
-  const onVelPointerCancel = (e: PointerEvent) =>
-    finishVelGesture(e, false);
+  const onVelPointerCancel = (e: PointerEvent) => finishVelGesture(e, false);
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (
@@ -896,6 +889,24 @@ export default function PianoRoll(props: {
             />
             Ghosts
           </label>
+          <button
+            type="button"
+            data-testid="piano-delete"
+            disabled={selected().size === 0}
+            title="Delete the selected notes (Delete key)."
+            onClick={removeSelected}
+          >
+            Delete
+          </button>
+          <button
+            type="button"
+            data-testid="piano-duplicate"
+            disabled={selected().size === 0}
+            title="Duplicate the selected notes right after themselves (Ctrl+D)."
+            onClick={duplicateSelected}
+          >
+            Duplicate
+          </button>
           <span class="piano-value" data-testid="piano-count">
             {notes().length} note{notes().length === 1 ? "" : "s"}
           </span>
@@ -956,11 +967,7 @@ export default function PianoRoll(props: {
           <ul data-testid="piano-ghosts" hidden>
             <For each={ghosts()}>
               {(n) => (
-                <li
-                  data-key={n.key}
-                  data-start={n.start}
-                  data-len={n.len}
-                />
+                <li data-key={n.key} data-start={n.start} data-len={n.len} />
               )}
             </For>
           </ul>

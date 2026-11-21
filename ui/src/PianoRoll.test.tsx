@@ -28,13 +28,11 @@ const noteLis = (root: HTMLElement) =>
   }));
 
 const ghostLis = (root: HTMLElement) =>
-  [...root.querySelectorAll('[data-testid="piano-ghosts"] li')].map(
-    (li) => ({
-      key: Number(li.getAttribute("data-key")),
-      start: Number(li.getAttribute("data-start")),
-      len: Number(li.getAttribute("data-len")),
-    }),
-  );
+  [...root.querySelectorAll('[data-testid="piano-ghosts"] li')].map((li) => ({
+    key: Number(li.getAttribute("data-key")),
+    start: Number(li.getAttribute("data-start")),
+    len: Number(li.getAttribute("data-len")),
+  }));
 
 const calls = (
   spy: { mock: { calls: unknown[][] } },
@@ -427,8 +425,7 @@ describe("Piano view", () => {
   });
 
   it("shows ghost notes from another pattern on the same track and ignores clicks on them", async () => {
-    const { transport, trackId, patternId, getByTestId } =
-      await renderRoll();
+    const { transport, trackId, patternId, getByTestId } = await renderRoll();
     const pr = await transport.dispatch({
       cmd: "create_pattern",
       args: { track: trackId },
@@ -447,9 +444,7 @@ describe("Piano view", () => {
 
     const root = getByTestId("piano-roll");
     await waitFor(() =>
-      expect(ghostLis(root)).toEqual([
-        { key: 50, start: 960, len: 480 },
-      ]),
+      expect(ghostLis(root)).toEqual([{ key: 50, start: 960, len: 480 }]),
     );
     // The ghost is not part of the editable note list.
     expect(noteLis(root)).toHaveLength(0);
@@ -468,9 +463,7 @@ describe("Piano view", () => {
     // The Ghosts toggle hides them (UI-local, no dispatch).
     fireEvent.click(getByTestId("piano-ghosts-toggle"));
     await waitFor(() =>
-      expect(
-        root.querySelector('[data-testid="piano-ghosts"]'),
-      ).toBeNull(),
+      expect(root.querySelector('[data-testid="piano-ghosts"]')).toBeNull(),
     );
     expect(calls(spy, "add_notes")).toHaveLength(0);
     // The open pattern is still the first slot's, untouched.
@@ -483,9 +476,7 @@ describe("Piano view", () => {
 
     // Default key C minor → pitch classes 0,2,3,5,7,8,10, root C (0).
     await waitFor(() =>
-      expect(root.getAttribute("data-scale-pcs")).toBe(
-        "0,2,3,5,7,8,10",
-      ),
+      expect(root.getAttribute("data-scale-pcs")).toBe("0,2,3,5,7,8,10"),
     );
     expect(root.getAttribute("data-scale-root")).toBe("0");
 
@@ -494,9 +485,7 @@ describe("Piano view", () => {
       args: { root: "A", scale: "minor" },
     });
     await waitFor(() =>
-      expect(root.getAttribute("data-scale-pcs")).toBe(
-        "0,2,4,5,7,9,11",
-      ),
+      expect(root.getAttribute("data-scale-pcs")).toBe("0,2,4,5,7,9,11"),
     );
     expect(root.getAttribute("data-scale-root")).toBe("9");
   });
@@ -568,5 +557,102 @@ describe("Piano view", () => {
     }
     // The preview is still active: the ignored gesture never committed.
     expect(mirror()?.previewing).toBe("2@fake");
+  });
+
+  it("piano_toolbar_delete_button_removes_selection", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 36, start: 0, len: 240 }],
+      },
+    });
+    const noteId = (ar.ok ? ar.value : {}) as { note_ids: string[] };
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(1),
+    );
+    const spy = vi.spyOn(transport, "dispatch");
+    const canvas = getByTestId("piano-canvas");
+
+    const y = yForKey(36);
+    pointer(canvas, "pointerdown", { clientX: 5, clientY: y });
+    pointer(canvas, "pointerup", { clientX: 5, clientY: y });
+
+    fireEvent.click(getByTestId("piano-delete"));
+    await waitFor(() => expect(calls(spy, "remove_notes")).toHaveLength(1));
+    expect(calls(spy, "remove_notes")[0].args).toEqual({
+      pattern: patternId,
+      note_ids: [noteId.note_ids[0]],
+    });
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(0),
+    );
+  });
+
+  it("piano_toolbar_duplicate_button_duplicates_selection", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 36, start: 0, len: 240 }],
+      },
+    });
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(1),
+    );
+    const spy = vi.spyOn(transport, "dispatch");
+    const canvas = getByTestId("piano-canvas");
+    const y = yForKey(36);
+
+    pointer(canvas, "pointerdown", { clientX: 5, clientY: y });
+    pointer(canvas, "pointerup", { clientX: 5, clientY: y });
+    fireEvent.click(getByTestId("piano-duplicate"));
+
+    await waitFor(() => expect(calls(spy, "add_notes")).toHaveLength(1));
+    expect(calls(spy, "add_notes")[0].args).toMatchObject({
+      pattern: patternId,
+      notes: [{ key: 36, start: 240, len: 240 }],
+    });
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(2),
+    );
+  });
+
+  it("piano_toolbar_buttons_disabled_without_selection", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 36, start: 0, len: 240 }],
+      },
+    });
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(1),
+    );
+    const spy = vi.spyOn(transport, "dispatch");
+    const deleteBtn = getByTestId("piano-delete") as HTMLButtonElement;
+    const duplicateBtn = getByTestId("piano-duplicate") as HTMLButtonElement;
+
+    // Nothing selected: both disabled, and clicks dispatch nothing.
+    expect(deleteBtn.disabled).toBe(true);
+    expect(duplicateBtn.disabled).toBe(true);
+    fireEvent.click(deleteBtn);
+    fireEvent.click(duplicateBtn);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls(spy, "remove_notes")).toHaveLength(0);
+    expect(calls(spy, "add_notes")).toHaveLength(0);
+
+    // Select the note: both buttons enable.
+    const canvas = getByTestId("piano-canvas");
+    const y = yForKey(36);
+    pointer(canvas, "pointerdown", { clientX: 5, clientY: y });
+    pointer(canvas, "pointerup", { clientX: 5, clientY: y });
+    await waitFor(() => {
+      expect(deleteBtn.disabled).toBe(false);
+      expect(duplicateBtn.disabled).toBe(false);
+    });
   });
 });
