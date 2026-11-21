@@ -147,3 +147,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · Doc-comment 'Example:' must be the LAST line of a command's doc (parity test takes everything after it); extra examples go above as inline text · parity failure on auto_slice
 2026-11-21 · C-169 Slicer view lives in the docked detail strip (InstrumentPanel → SlicerView), not a new main view · core's show has no 'slicer' view; keeps Steps visible to play slices; no Rust change
 2026-11-21 · M8 stays open on the critic's high fix (no UI path to create a slicer) · parity is a non-negotiable; the Windows check 'drop a breakbeat, auto-slice' needs it
+2026-11-21 · M9: meters reach the UI through a new get_meters query (not in architecture §query list) · the mixer needs live peak levels and every UI read must be a query (parity)

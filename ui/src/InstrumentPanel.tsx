@@ -15,6 +15,7 @@ import {
   createMemo,
   createSignal,
   For,
+  Index,
   onCleanup,
   onMount,
   Show,
@@ -239,6 +240,36 @@ export default function InstrumentPanel(props: {
   );
   const kind = createMemo(() => kindOf(track()));
 
+  /** A "Slicer" preset pick waits here until the Source select names
+   * an imported file — `set_instrument` "slicer" needs `audio`, so the
+   * pick alone never dispatches. Holds the track it was made on: a
+   * track switch hides the pick on its own (no effect, no reset
+   * timing). */
+  const [slicerPickFor, setSlicerPickFor] = createSignal<string | null>(null);
+
+  /** The slicer's current audio id, or "" on any other instrument. */
+  const slicerAudio = (): string => {
+    const i = track()?.kind?.instrument as
+      { type?: unknown; audio?: unknown } | undefined;
+    return i?.type === "slicer" && typeof i.audio === "string" ? i.audio : "";
+  };
+
+  /** `project.audio` entries for the Source select (untrusted). */
+  const audioEntries = (): { id: string; name: string }[] => {
+    const audio = props.context()?.project.audio;
+    if (audio === undefined || audio === null) return [];
+    return Object.values(audio).flatMap((a) =>
+      a !== null && typeof a === "object" && typeof a.id === "string"
+        ? [{ id: a.id, name: typeof a.name === "string" ? a.name : a.id }]
+        : [],
+    );
+  };
+
+  /** The Source select shows for a pending slicer pick on this track
+   * and for an existing slicer (to change its file). */
+  const showSlicerPick = () =>
+    kind() === "slicer" || slicerPickFor() === trackId();
+
   const instrumentLabel = () => KIND_LABELS[kind()];
 
   onMount(() => {
@@ -300,7 +331,30 @@ export default function InstrumentPanel(props: {
   const onPresetChange = (e: { currentTarget: HTMLSelectElement }) => {
     const preset = e.currentTarget.value;
     e.currentTarget.value = "";
-    pickPreset(preset);
+    // The slicer preset needs an audio id: hold the pick and let the
+    // Source select dispatch the one `set_instrument` instead of
+    // sending a command the core would reject.
+    setSlicerPickFor(preset === "slicer" ? (trackId() ?? null) : null);
+    if (preset !== "slicer") pickPreset(preset);
+  };
+
+  /** The Source pick is the commit: ONE `set_instrument` with both
+   * the slicer preset and the chosen file. Picking the blank or the
+   * already-set file snaps back without dispatching (re-setting the
+   * same file would rebuild the slicer and drop its markers). */
+  const onSlicerAudioChange = (e: { currentTarget: HTMLSelectElement }) => {
+    const audio = e.currentTarget.value;
+    const tid = trackId();
+    if (tid === undefined || audio === "" || audio === slicerAudio()) {
+      e.currentTarget.value = slicerAudio();
+      return;
+    }
+    props.transport
+      .dispatch({
+        cmd: "set_instrument",
+        args: { track: tid, preset: "slicer", audio },
+      })
+      .then((r) => setError(r.ok ? null : r.error.message));
   };
 
   const numericValue = (d: ParamDesc): number => {
@@ -376,6 +430,37 @@ export default function InstrumentPanel(props: {
               {(p) => <option value={p.id}>{p.name}</option>}
             </For>
           </select>
+          <Show when={showSlicerPick()}>
+            <Show
+              when={audioEntries().length > 0}
+              fallback={
+                <p class="iparam-hint" data-testid="slicer-audio-empty">
+                  Import an audio file first (drop it on the Playlist), then
+                  pick Slicer.
+                </p>
+              }
+            >
+              <label class="iparam">
+                <span class="iparam-name">Source</span>
+                <select
+                  data-testid="slicer-audio-pick"
+                  value={slicerAudio()}
+                  title="Audio file the slicer chops — picking an imported file commits it to this track's slicer (undoable)."
+                  onChange={onSlicerAudioChange}
+                >
+                  <option value="">Pick audio to slice…</option>
+                  {/* Index (not For): every get_context refresh mints
+                      fresh entry objects, and For's reference diff
+                      would rebuild the option nodes and drop the
+                      select's value. Index keys the nodes by
+                      position so the Source pick survives. */}
+                  <Index each={audioEntries()}>
+                    {(a) => <option value={a().id}>{a().name}</option>}
+                  </Index>
+                </select>
+              </label>
+            </Show>
+          </Show>
           <Show when={kind() === "kit"}>
             <p class="iparam-hint" data-testid="instrument-kit-hint">
               Kit: edit pads in Steps.

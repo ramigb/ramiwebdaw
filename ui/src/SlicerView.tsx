@@ -286,6 +286,10 @@ export default function SlicerView(props: {
     if (e.button !== 0) return;
     e.preventDefault();
     setSelected(i);
+    // preventDefault stops the drag selecting text but also blocks the
+    // press's default focus — focus explicitly so Delete/Backspace
+    // reach this marker's keydown.
+    (e.currentTarget as HTMLElement).focus();
     const list = markers();
     const orig = list[i];
     const dur = duration();
@@ -413,8 +417,7 @@ export default function SlicerView(props: {
         when={duration() !== undefined && duration()! > 0}
         fallback={
           <p class="iparam-hint" data-testid="slicer-no-audio">
-            Slicer has no audio — set one with set_instrument preset "slicer"
-            and an audio id.
+            Slicer has no audio — pick a Source above.
           </p>
         }
       >

@@ -142,8 +142,11 @@ test("slicer auto-slice plays from steps", async ({ page }) => {
     await page.goto("/");
     await expect(page.getByTestId("playlist")).toBeVisible();
 
-    // Setup over the ws helper: import the break, one track → slicer
-    // on it, a 1-bar pattern placed at 0, Steps opened on the pattern.
+    // Setup over the ws helper: import the break, one instrument
+    // track, a 1-bar pattern placed at 0, Steps opened on the pattern.
+    // The slicer swap itself is a user gesture: pick the Slicer
+    // preset in the strip, then the file in its Source select — that
+    // pick dispatches the one set_instrument.
     const audioId = (
       (await engine(page, {
         cmd: "import_audio",
@@ -156,10 +159,6 @@ test("slicer auto-slice plays from steps", async ({ page }) => {
         args: { kind: "instrument" },
       })) as { track_id: string }
     ).track_id;
-    await engine(page, {
-      cmd: "set_instrument",
-      args: { track: trackId, preset: "slicer", audio: audioId },
-    });
     const patternId = (
       (await engine(page, {
         cmd: "create_pattern",
@@ -175,11 +174,18 @@ test("slicer auto-slice plays from steps", async ({ page }) => {
       args: { view: "steps", target: patternId },
     });
 
+    // IN THE UI: Slicer preset, then the imported file as Source.
+    // Wait for Steps first — it proves the mirror applied `show`, so
+    // the strip targets the new track and not the default project's
+    // first instrument track.
+    await expect(page.getByTestId("step-sequencer")).toBeVisible();
+    await page.getByTestId("instrument-preset").selectOption("slicer");
+    await page.getByTestId("slicer-audio-pick").selectOption(audioId);
+
     // The detail strip swaps in the Slicer view for the open
-    // pattern's track; Steps stays the main view.
+    // pattern's track.
     const view = page.getByTestId("slicer-view");
     await expect(view).toBeVisible();
-    await expect(page.getByTestId("step-sequencer")).toBeVisible();
 
     // IN THE UI: pick transients and click Auto-slice — one
     // auto_slice command writes the four onset markers.
@@ -201,6 +207,18 @@ test("slicer auto-slice plays from steps", async ({ page }) => {
         `marker ${i} should be within 5 ms of ${CLICK_SECS[i]}s`,
       ).toBeLessThanOrEqual(0.005);
     }
+
+    // C-173: a clicked marker takes keyboard focus, so a Delete
+    // keypress removes it — one set_slice_markers without it.
+    await page.getByTestId("slice-marker-0").click();
+    await expect(page.getByTestId("slice-marker-0")).toBeFocused();
+    await page.keyboard.press("Delete");
+    await expect.poll(markers).toHaveLength(CLICK_SECS.length - 1);
+
+    // The step rows below need all four slices: undo through the UI
+    // puts the deleted marker back.
+    await page.getByTestId("undo-button").click();
+    await expect.poll(markers).toHaveLength(CLICK_SECS.length);
 
     // Steps shows one row per slice (root key 36 + i). Toggle a step
     // on each of the four slice rows — none at step 0: onset

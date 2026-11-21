@@ -172,6 +172,31 @@ describe("slicer view", () => {
     );
   });
 
+  it("marker pointerdown focuses it and Delete removes it", async () => {
+    const { transport, trackId, getByTestId } = await renderSlicer();
+    const spy = vi.spyOn(transport, "dispatch");
+    const marker = getByTestId("slice-marker-1") as HTMLElement;
+
+    // pointerdown preventDefaults (no text selection), so the marker
+    // must take focus explicitly for a real keypress to reach it.
+    pointer(marker, "pointerdown", { clientX: 40 });
+    windowPointer("pointerup", 40);
+    expect(document.activeElement).toBe(marker);
+
+    // A Delete aimed at whatever holds focus — the way a real
+    // keypress lands — commits the list without this marker.
+    fireEvent.keyDown(document.activeElement as Element, {
+      key: "Delete",
+    });
+    await waitFor(() =>
+      expect(calls(spy, "set_slice_markers")).toHaveLength(1),
+    );
+    expect(calls(spy, "set_slice_markers")[0][0]).toEqual({
+      cmd: "set_slice_markers",
+      args: { track: trackId, markers_sec: [0, 1.5] },
+    });
+  });
+
   it("auto-slice button sends auto_slice with method + sensitivity|count", async () => {
     const { transport, trackId, getByTestId } = await renderSlicer();
     const spy = vi.spyOn(transport, "dispatch");

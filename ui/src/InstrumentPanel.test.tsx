@@ -139,6 +139,74 @@ describe("instrument panel", () => {
     expect(utils.queryByTestId("instrument-params")).toBeNull();
   });
 
+  it("picking Slicer then an audio dispatches one set_instrument with audio", async () => {
+    const transport = new FakeTransport();
+    const audio = transport.seedAudio({
+      name: "break.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 176400,
+    });
+    const { track_id } = await dispatch(transport, {
+      cmd: "add_track",
+      args: { kind: "instrument" },
+    });
+    await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track: track_id },
+    });
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("instrument-preset"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // The Slicer pick alone never dispatches — it waits for a file.
+    fireEvent.change(utils.getByTestId("instrument-preset"), {
+      target: { value: "slicer" },
+    });
+    const pick = await waitFor(() => utils.getByTestId("slicer-audio-pick"));
+    await new Promise((r) => setTimeout(r, 0));
+    const setInstrumentCalls = () =>
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "set_instrument",
+      );
+    expect(setInstrumentCalls()).toHaveLength(0);
+
+    // Picking the file commits the whole change in one command.
+    fireEvent.change(pick, { target: { value: audio } });
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith({
+        cmd: "set_instrument",
+        args: { track: track_id, preset: "slicer", audio },
+      }),
+    );
+    expect(setInstrumentCalls()).toHaveLength(1);
+
+    // The track is a slicer now: the Slicer view swaps in and the
+    // same select stays as its Source picker on the chosen file.
+    await waitFor(() => utils.getByTestId("slicer-view"));
+    expect(
+      (utils.getByTestId("slicer-audio-pick") as HTMLSelectElement).value,
+    ).toBe(audio);
+  });
+
+  it("picking Slicer with no imported audio shows slicer-audio-empty and dispatches nothing", async () => {
+    const { transport, getByTestId } = await renderProject("synth_basic");
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.change(getByTestId("instrument-preset"), {
+      target: { value: "slicer" },
+    });
+
+    const hint = await waitFor(() => getByTestId("slicer-audio-empty"));
+    expect(hint.textContent).toContain("Import an audio file first");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "set_instrument",
+      ),
+    ).toHaveLength(0);
+  });
+
   it("the Browser Instruments menu dispatches add_track with the picked preset", async () => {
     const transport = new FakeTransport();
     const utils = render(() => <App transport={transport} />);
