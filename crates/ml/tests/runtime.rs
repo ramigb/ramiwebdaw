@@ -4,6 +4,12 @@
 
 #[test]
 fn clap_audio_session_loads() {
+    if !rdaw_ml::runtime_available() {
+        eprintln!(
+            "warning: skipping clap_audio_session_loads: ONNX Runtime not found, run scripts/fetch-models.sh"
+        );
+        return;
+    }
     let path = rdaw_ml::models_dir().join("clap/onnx/audio_model_quantized.onnx");
     if !path.is_file() {
         eprintln!(

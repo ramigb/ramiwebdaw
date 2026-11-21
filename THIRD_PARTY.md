@@ -30,7 +30,7 @@ date when adding dependencies or pinned model downloads.
 | tauri-plugin-http | 2.9 | MIT OR Apache-2.0 | src-tauri (CORS-free fetch for agent providers) |
 | keyring | 3.6 | MIT OR Apache-2.0 | src-tauri (provider API keys in the OS keychain) |
 | ort | 2.0.0-rc.15 | MIT OR Apache-2.0 | crates/ml (ONNX Runtime sessions for CLAP/Demucs/Basic Pitch) |
-| ONNX Runtime | 1.32 | MIT | crates/ml (inference runtime; loaded at runtime via ort `load-dynamic` — dylib from ORT's own download or `<data dir>/ramiwebdaw/onnxruntime/`; ort `download-binaries` also fetches a prebuilt archive) |
+| ONNX Runtime | 1.32 | MIT | crates/ml (inference runtime; loaded at runtime via ort `load-dynamic` on Linux from `<data dir>/ramiwebdaw/onnxruntime/` or `ORT_DYLIB_PATH`; statically linked elsewhere). Linux dev builds load it from the pinned PyPI wheel via scripts/fetch-models.sh; Windows/macOS link ort's prebuilt. |
 | toml | 0.9 | MIT OR Apache-2.0 | crates/ml (models.toml manifest parsing) |
 | sha2 | 0.10 | MIT OR Apache-2.0 | crates/ml (SHA-256 verify of downloaded model files) |
 | ureq | 3.5 | MIT OR Apache-2.0 | crates/ml (blocking HTTPS downloads in download_model) |

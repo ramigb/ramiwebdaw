@@ -11,7 +11,7 @@ use std::path::PathBuf;
 pub use download::{download_files, download_model, model_path, model_ready, FileOpener, Progress};
 pub use error::MlError;
 pub use manifest::{model, models, Model, ModelFile};
-pub use runtime::session;
+pub use runtime::{runtime_available, session};
 
 /// Returns this crate's package name.
 pub fn crate_name() -> &'static str {

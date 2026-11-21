@@ -96,3 +96,6 @@ One row per round, newest at the bottom.
 | c32 | 0h25m | C-206, C-203 | ok | Fill button + fake mirror; hero5 plan + eval PASS |
 | c32 | 0h32m | C-204, C-205 | ok | energy Playwright story; M10-check PASS (2 helper fix rounds) |
 | c32 | 0h37m | critic M10 | blocked | critic high C-215 (fill tiling cap); M11 cards C-207..214 |
+| c33 | 0h12m | C-215, C-208 | ok | fill tile cap; CLAP ONNX pinned + fetch-models.sh; M10 closed |
+| c33 | 0h20m | C-207, C-217 | ok | ml runtime + download_model (ort load-dynamic deviation); Fill branch msg |
+| c33 | 0h25m | C-220 | ok | ORT dynamic Linux-only, pinned dylib in fetch-models.sh |

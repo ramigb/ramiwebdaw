@@ -1,10 +1,11 @@
 //! ONNX Runtime session loading. Runs on worker threads — the audio thread
 //! must never touch this.
 //!
-//! With the default `dynamic` Cargo feature, ONNX Runtime is loaded from a
-//! shared library at runtime instead of being linked statically (the prebuilt
-//! static archive `ort` downloads needs glibc >= 2.38, which excludes e.g.
-//! Ubuntu 20.04). The dylib is resolved in this order: `ORT_DYLIB_PATH` →
+//! On Linux, ONNX Runtime is loaded from a shared library at runtime (ort
+//! `load-dynamic`) instead of being linked statically — the prebuilt static
+//! archive `ort` downloads needs glibc >= 2.38, which excludes e.g. Ubuntu
+//! 20.04. Windows/macOS link `ort`'s prebuilt statically. On Linux the dylib
+//! is resolved in this order: `ORT_DYLIB_PATH` →
 //! `<data dir>/ramiwebdaw/onnxruntime/<dylib name>` → the OS default search
 //! (`libonnxruntime.so` / `onnxruntime.dll` / `libonnxruntime.dylib`, which
 //! also finds copies next to the executable, e.g. via ort's `copy-dylibs`).
@@ -26,7 +27,7 @@ fn environment() -> Result<&'static Environment, MlError> {
 }
 
 fn build_environment() -> Result<Environment, String> {
-    #[cfg(feature = "dynamic")]
+    #[cfg(target_os = "linux")]
     let builder = match onnxruntime_dylib() {
         Some(path) => ort::init_from(&path).map_err(|e| {
             format!(
@@ -38,7 +39,7 @@ fn build_environment() -> Result<Environment, String> {
         // name through the OS loader (executable dir, library path).
         None => ort::init(),
     };
-    #[cfg(not(feature = "dynamic"))]
+    #[cfg(not(target_os = "linux"))]
     let builder = ort::init();
 
     // `ort` panics (not Err) when no ONNX Runtime dylib can be loaded; turn
@@ -54,7 +55,7 @@ fn build_environment() -> Result<Environment, String> {
 /// Conventional dylib location, if present: `$ORT_DYLIB_PATH`, else
 /// `<data dir>/ramiwebdaw/onnxruntime/libonnxruntime.so` (or `.dll`/`.dylib`).
 /// `None` lets `ort` resolve the plain library name itself.
-#[cfg(feature = "dynamic")]
+#[cfg(target_os = "linux")]
 fn onnxruntime_dylib() -> Option<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("ORT_DYLIB_PATH").filter(|v| !v.is_empty()) {
         let path = std::path::PathBuf::from(path);
@@ -73,6 +74,13 @@ fn onnxruntime_dylib() -> Option<std::path::PathBuf> {
         .join("onnxruntime")
         .join(name);
     candidate.is_file().then_some(candidate)
+}
+
+/// Whether an ONNX Runtime library loaded successfully on this machine.
+/// Cached after the first call; `false` means ML features are unavailable —
+/// install the runtime with `scripts/fetch-models.sh` or set `ORT_DYLIB_PATH`.
+pub fn runtime_available() -> bool {
+    environment().is_ok()
 }
 
 /// Open an ONNX Runtime session for the model file at `path`.
