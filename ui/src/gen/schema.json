@@ -2718,6 +2718,32 @@
         "type": "object"
       },
       {
+        "description": "Convert a slicer track into a kit sampler — one pad per slice.\n\n`track`: id of a slicer-instrument track (a `get_track` →\n`kind.instrument.type == \"slicer\"` track — another instrument\nkind errors naming it and listing the slicer tracks). Slice i\nbecomes a one-shot pad on MIDI key `root_key + i` whose\n`sample` is the slicer's audio id and whose `start`/`end`\nfractions span `[markers_sec[i], markers_sec[i+1])` of the\nfile (the last pad runs to the end); `attack_ms`/`release_ms`\ncarry the slicer's ~2 ms edge fade, so the kit renders\nidentically to the slicer — every key that triggered a slice\nstill sounds. The track keeps its name, role, patterns,\nslots and clips; the slicer instrument is replaced, not\ncopied — undo restores it. Returns\n`{\"track_id\":\"<id>\",\"pads\":[{\"id\":\"<pad_id>\",\"key\":<midi>}...],\"instrument\":{...}}`\n— the new materialized instrument. Undoable, one undo step.\n\nExample: `{\"cmd\":\"slicer_to_kit\",\"args\":{\"track\":\"t3f9k1\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "track": {
+                "description": "Id of a slicer track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "slicer_to_kit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Start playback.\n\nRuntime state only: not saved, not synced to peers, NOT undoable.\nSets `playing` true (see `get_transport`); the playhead keeps its\nposition — use `set_playhead` to move it.\n\nExample: `{\"cmd\":\"play\",\"args\":{}}`",
         "properties": {
           "args": {

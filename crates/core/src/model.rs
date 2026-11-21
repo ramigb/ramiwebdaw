@@ -87,6 +87,10 @@ pub const SLICER_ROOT_DEFAULT: u8 = 36;
 /// Hard cap on a slicer's marker count — `set_slice_markers` also
 /// enforces `root_key + index <= 127`, which binds first for root > 0.
 pub const SLICER_MAX_MARKERS: usize = 128;
+/// The ~2 ms click guard the slicer fades each slice edge with —
+/// `slicer_to_kit` writes it as each pad's `attack_ms`/`release_ms`
+/// so a converted slicer renders identically.
+pub const SLICER_EDGE_MS: f64 = 2.0;
 
 /// The most markers a slicer rooted at `root_key` can hold: slice i
 /// plays at `root_key + i`, which must stay ≤ 127.

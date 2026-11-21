@@ -376,3 +376,90 @@ fn slice_detune_shifts_rate() {
         FREQ[1] * 2.0
     );
 }
+
+#[test]
+fn slicer_to_kit_renders_identically() {
+    let dir = temp_dir("to-kit");
+    let (mut core, track, pattern, slot) = slicer_project(&dir);
+    // A pattern hitting every slice, like every_slice_triggers_at_its_step.
+    let notes = STEPS
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| note(ROOT + i as u64, s * STEP_TICKS))
+        .collect();
+    add_clip(&mut core, &track, &pattern, &slot, notes);
+    let audio = buffers(&core);
+    let before = render_with(&core, &audio, RENDER);
+
+    dispatch(
+        &mut core,
+        Command::SlicerToKit {
+            track: track.clone(),
+        },
+    );
+    let after = render_with(&core, &audio, RENDER);
+
+    assert_eq!(before.len(), after.len());
+    let max_diff = before
+        .iter()
+        .zip(&after)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_diff < 1e-6,
+        "the converted kit must render identically — max sample diff {max_diff}"
+    );
+    assert!(
+        peak(&after) > 0.01,
+        "the converted render must not be silent"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn kit_pad_with_audio_id_plays() {
+    let dir = temp_dir("kit-aid");
+    let (mut core, track, pattern, slot) = slicer_project(&dir);
+    dispatch(
+        &mut core,
+        Command::SlicerToKit {
+            track: track.clone(),
+        },
+    );
+    // A single note on slice 1's key — the AudioId pad must one-shot
+    // just its trimmed range, like slice_plays_only_its_range.
+    add_clip(&mut core, &track, &pattern, &slot, vec![note(ROOT + 1, 0)]);
+    let out = render(&core, 48_000);
+
+    let on = onset(&out, 0).expect("the AudioId pad never sounded");
+    assert!(on <= MS, "onset {on}, expected at frame 0");
+    let p = peak(&out[200..14_200]);
+    assert!(
+        (f64::from(p) - AMP[1]).abs() < 0.03,
+        "peak {p}, expected slice 1's {}",
+        AMP[1]
+    );
+    assert!(
+        all_zero(&out[SLICE_FRAMES[1]..]),
+        "the pad stops at its end fraction"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn kit_pad_with_missing_audio_is_silent() {
+    let dir = temp_dir("kit-miss");
+    let (mut core, track, pattern, slot) = slicer_project(&dir);
+    dispatch(
+        &mut core,
+        Command::SlicerToKit {
+            track: track.clone(),
+        },
+    );
+    add_clip(&mut core, &track, &pattern, &slot, vec![note(ROOT, 0)]);
+    // The buffer never arrived (blob not synced): compile must not
+    // panic and the render stays silent.
+    let out = render_with(&core, &AudioBuffers::new(), RENDER);
+    assert!(all_zero(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}

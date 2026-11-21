@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use rdaw_core::{
-    Clip, Instrument, PadMode, Project, SamplerMode, TrackKind, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
-    PPQ,
+    Clip, Instrument, Pad, PadMode, Project, SamplerMode, TrackKind, CLIP_GAIN_MAX_DB,
+    CLIP_GAIN_MIN_DB, PPQ, SLICER_EDGE_MS,
 };
 
 use crate::{click, kit};
@@ -475,7 +475,8 @@ pub type AudioBuffers = HashMap<String, Arc<[f32]>>;
 /// Compile `project` into an `EngineProject` for `sample_rate`.
 ///
 /// Never panics: anything unresolved is skipped rather than reported —
-/// unknown `kit:<name>` or non-`kit:` pad/melodic sample refs, notes whose
+/// unknown `kit:<name>` refs, pad/melodic sample refs that are neither
+/// `kit:` names nor AudioIds in `project.audio` with a buffer, notes whose
 /// key has no pad, `Slot::active` out of range, missing slot/pattern ids,
 /// a slot owned by another track, muted clips, muted tracks, and (when
 /// any track is solo) every non-solo track.
@@ -554,12 +555,13 @@ pub fn compile_with_audio(
         };
 
         // Resolve the track's voice before walking notes. Kit: MIDI
-        // key → resolved pad playback params — pads referencing
-        // unknown kit names or non-kit refs are skipped, first pad
-        // wins when two pads share a key. Melodic: the one shared
-        // buffer — a non-`kit:` ref (AudioId, library path — M7) or
-        // an unknown kit name leaves the whole track silent, never
-        // a panic. Slicer: a synthetic kit — slice i is a pad on key
+        // key → resolved pad playback params — a "kit:<name>" pad
+        // uses a bundled buffer, an AudioId pad the imported file's
+        // buffer; anything else is skipped, first pad wins when two
+        // pads share a key. Melodic: the one shared buffer — a
+        // non-`kit:` ref (AudioId, library path — M7) or an unknown
+        // kit name leaves the whole track silent, never a panic.
+        // Slicer: a synthetic kit — slice i is a pad on key
         // `root_key + i` trimmed to [markers_sec[i], markers_sec[i+1])
         // (the last runs to the buffer end), one-shot, unity gain and
         // rate, center pan; an unknown audio id or a missing buffer
@@ -569,19 +571,43 @@ pub fn compile_with_audio(
                 SamplerMode::Kit { pads } => {
                     let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
                     for pad in pads {
-                        let Some(name) = pad.sample.strip_prefix("kit:") else {
-                            continue;
+                        // "kit:<name>" → a bundled buffer deduped via
+                        // kit_indices; an AudioId (a project.audio
+                        // key, written e.g. by slicer_to_kit) → the
+                        // file's buffer through the same hash→index
+                        // map slicers and audio clips use. Anything
+                        // else leaves the pad silent.
+                        let (index, len) = if let Some(name) = pad.sample.strip_prefix("kit:") {
+                            let Some(buf) = kit::buffer(name) else {
+                                continue;
+                            };
+                            let len = buf.len();
+                            let index = *kit_indices.entry(name).or_insert_with(|| {
+                                ep.samples.push(buf);
+                                (ep.samples.len() - 1) as u32
+                            });
+                            (index, len)
+                        } else {
+                            let Some(file) = project.audio.get(&pad.sample) else {
+                                continue;
+                            };
+                            let Some(buf) = audio.get(&file.hash) else {
+                                continue;
+                            };
+                            let len = buf.len();
+                            if len == 0 {
+                                continue;
+                            }
+                            let index =
+                                *audio_indices.entry(file.hash.as_str()).or_insert_with(|| {
+                                    ep.samples.push(Arc::clone(buf));
+                                    (ep.samples.len() - 1) as u32
+                                });
+                            (index, len)
                         };
-                        let Some(buf) = kit::buffer(name) else {
-                            continue;
-                        };
-                        let index = *kit_indices.entry(name).or_insert_with(|| {
-                            ep.samples.push(buf.clone());
-                            (ep.samples.len() - 1) as u32
-                        });
                         pads_by_key
                             .entry(pad.key)
-                            .or_insert_with(|| pad_params(pad, index, buf.len(), sample_rate));
+                            .or_insert_with(|| pad_params(pad, index, len, sample_rate));
                     }
                     if pads_by_key.is_empty() {
                         continue;
@@ -614,7 +640,10 @@ pub fn compile_with_audio(
             } => {
                 // Slice i is a pad on `root_key + i` playing buffer
                 // frames [markers_sec[i], markers_sec[i+1]) — the last
-                // slice runs to the buffer end.
+                // slice runs to the buffer end. Each slice goes through
+                // pad_params — the same fraction→frame mapping a
+                // slicer_to_kit conversion's pads use — so a converted
+                // slicer renders identically.
                 let Some(file) = project.audio.get(audio_id) else {
                     continue;
                 };
@@ -629,53 +658,47 @@ pub fn compile_with_audio(
                     ep.samples.push(Arc::clone(buf));
                     (ep.samples.len() - 1) as u32
                 });
+                // Buffer duration in seconds — fractions below are of
+                // the buffer, exactly what a converted pad stores.
+                let dur = f64::from(buf_len) / f64::from(sample_rate);
                 // ~2 ms click guard at each slice edge, halved for
                 // tiny slices: `attack` ramps the head in; `release`
                 // drives the voice's trimmed-end tail fade out (a
                 // one-shot's Event::fade_out never applies — it needs
                 // a gate, and slices ignore note-off).
-                let edge_max = ms_to_frames(2.0, 2.0, sample_rate);
+                let edge_max = ms_to_frames(SLICER_EDGE_MS, SLICER_EDGE_MS, sample_rate);
                 let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
                 for (i, &start_sec) in markers_sec.iter().enumerate() {
                     let Ok(key) = u8::try_from(usize::from(*root_key) + i) else {
                         // Keys only grow with i — no later slice maps.
                         break;
                     };
-                    if !start_sec.is_finite() || start_sec < 0.0 {
+                    if !start_sec.is_finite() || start_sec < 0.0 || start_sec >= dur {
                         continue;
                     }
-                    let start = (start_sec * f64::from(sample_rate)).round() as u64;
-                    if start >= u64::from(buf_len) {
-                        continue;
-                    }
-                    let end = match markers_sec.get(i + 1) {
-                        Some(&next) if next.is_finite() && next > start_sec => {
-                            ((next * f64::from(sample_rate)).round() as u64).min(u64::from(buf_len))
-                        }
+                    let end_sec = match markers_sec.get(i + 1) {
+                        Some(&next) if next.is_finite() && next > start_sec => next.min(dur),
                         // Unsorted/non-finite markers make this span
                         // unplayable — drop just this slice.
                         Some(_) => continue,
-                        None => u64::from(buf_len),
+                        None => dur,
                     };
-                    if end <= start {
-                        continue;
-                    }
-                    let edge = edge_max.min(((end - start) / 2).min(u64::from(u32::MAX)) as u32);
-                    pads_by_key.entry(key).or_insert(PadParams {
-                        sample: index,
-                        gain: 1.0,
-                        pan_l: 1.0,
-                        pan_r: 1.0,
-                        rate: 1.0,
-                        start: start as u32,
-                        end: end as u32,
-                        attack: edge,
-                        decay: 0,
-                        sustain: 1.0,
-                        release: edge,
-                        choke: 0,
-                        gated: false,
-                    });
+                    let pad = Pad {
+                        key,
+                        start: start_sec / dur,
+                        end: end_sec / dur,
+                        attack_ms: SLICER_EDGE_MS,
+                        release_ms: SLICER_EDGE_MS,
+                        ..Default::default()
+                    };
+                    let mut p = pad_params(&pad, index, buf.len(), sample_rate);
+                    let edge = edge_max.min(
+                        ((u64::from(p.end) - u64::from(p.start)) / 2).min(u64::from(u32::MAX))
+                            as u32,
+                    );
+                    p.attack = edge;
+                    p.release = edge;
+                    pads_by_key.entry(key).or_insert(p);
                 }
                 if pads_by_key.is_empty() {
                     continue;

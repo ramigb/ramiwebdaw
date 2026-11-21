@@ -41,7 +41,7 @@ use crate::model::{
     DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS,
     PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
     PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS,
-    PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ,
+    PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, SLICER_EDGE_MS,
     SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
@@ -1129,6 +1129,7 @@ impl Core {
                 sensitivity,
                 count,
             } => self.auto_slice(&track, method, sensitivity, count, &origin),
+            Command::SlicerToKit { track } => self.slicer_to_kit(&track, &origin),
             Command::Play {} => {
                 self.transport.playing = true;
                 Ok(DispatchOk {
@@ -6390,6 +6391,104 @@ impl Core {
             ok.value["truncated"] = json!(truncated);
         }
         Ok(ok)
+    }
+
+    /// `slicer_to_kit`: resolves the track's slicer and its audio (the
+    /// same [`slicer_parts`]/[`slicer_audio_file`] errors as
+    /// `set_slice_markers`), then replaces the instrument with a kit —
+    /// one one-shot pad per slice, slice i on key `root_key + i` with
+    /// `sample` = the slicer's audio id and `start`/`end` = the
+    /// slice's fraction of the file, and [`SLICER_EDGE_MS`] attack/
+    /// release matching the slicer's edge fades so the kit renders
+    /// identically. ONE commit, one undo step — undo restores the
+    /// slicer exactly. Replies `{"track_id","pads":[{id,key}…],
+    /// "instrument":{…}}` like `set_instrument`.
+    fn slicer_to_kit(&mut self, track: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let (tr, audio, markers, root_key) = slicer_parts(&project, track)?;
+        let file = slicer_audio_file(&project, track, audio)?;
+        let dur = file.frames as f64 / f64::from(file.sample_rate);
+        let name = tr.name.clone();
+        let audio_id = audio.to_string();
+        // (pad id, key, start, end) — the ids are generated outside
+        // the commit, like set_instrument's pad ids. The fractions
+        // are marker_sec/duration — compile maps them through
+        // pad_params, the same code the slicer voice now uses, so a
+        // converted slicer renders identically.
+        let frac = |sec: f64| {
+            if dur > 0.0 {
+                (sec / dur).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let mut pads: Vec<(String, u8, f64, f64)> = Vec::with_capacity(markers.len());
+        for (i, &m) in markers.iter().enumerate() {
+            let Ok(key) = u8::try_from(usize::from(root_key) + i) else {
+                break;
+            };
+            let end = if dur > 0.0 {
+                markers.get(i + 1).map_or(1.0, |&n| frac(n))
+            } else {
+                1.0
+            };
+            pads.push((self.next_id(), key, frac(m), end));
+        }
+        let count = pads.len();
+        let tid = track.to_string();
+        let pad_rows: Vec<Value> = pads
+            .iter()
+            .map(|(id, key, ..)| json!({ "id": id, "key": key }))
+            .collect();
+        self.commit(
+            origin.clone(),
+            &format!("Convert slicer on \"{name}\" to a {count}-pad kit"),
+            move |root| {
+                let tm = track_map(root, &tid)?;
+                // A fresh instrument map keeps the swap atomic; the
+                // old slicer map stays in the oplog so one undo step
+                // restores it — same shape as set_instrument.
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                im.insert("type", "sampler")?;
+                let mode = im.insert_container("mode", LoroMap::new())?;
+                mode.insert("type", "kit")?;
+                let pads_list = mode.insert_container("pads", LoroList::new())?;
+                for (id, key, start, end) in &pads {
+                    let pm = pads_list.push_container(LoroMap::new())?;
+                    pm.insert("id", id.clone())?;
+                    pm.insert("key", i64::from(*key))?;
+                    pm.insert("sample", audio_id.clone())?;
+                    pm.insert("gain_db", 0.0_f64)?;
+                    pm.insert("pan", 0.0_f64)?;
+                    pm.insert("pitch", 0.0_f64)?;
+                    pm.insert("start", *start)?;
+                    pm.insert("end", *end)?;
+                    pm.insert("attack_ms", SLICER_EDGE_MS)?;
+                    pm.insert("decay_ms", 0.0_f64)?;
+                    pm.insert("sustain", 1.0_f64)?;
+                    pm.insert("release_ms", SLICER_EDGE_MS)?;
+                    pm.insert("choke", 0_i64)?;
+                    pm.insert("mode", PadMode::OneShot.as_str())?;
+                }
+                Ok(())
+            },
+        )?;
+        let project = self.doc.materialize().project;
+        let instrument = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .map(|t| match &t.kind {
+                TrackKind::Instrument { instrument } => {
+                    serde_json::to_value(instrument).unwrap_or(Value::Null)
+                }
+                TrackKind::Audio { .. } => Value::Null,
+            })
+            .unwrap_or(Value::Null);
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "pads": pad_rows, "instrument": instrument }),
+            changed: true,
+        })
     }
 
     /// `set_loop`: `{start,end}` writes `loop_region`, `{clear:true}`

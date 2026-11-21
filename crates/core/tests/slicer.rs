@@ -5,8 +5,8 @@
 
 use loro::{LoroList, LoroMap, LoroMovableList};
 use rdaw_core::{
-    AutoSliceMethod, Command, Core, CoreError, Instrument, Origin, ProjectDoc, Query, TrackKind,
-    SLICER_ROOT_DEFAULT,
+    AutoSliceMethod, Command, Core, CoreError, Instrument, Origin, Pad, PadMode, ProjectDoc, Query,
+    SamplerMode, TrackKind, SLICER_EDGE_MS, SLICER_ROOT_DEFAULT,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -762,5 +762,165 @@ fn slicer_survives_save_open() {
     assert_eq!(audio, audio_id);
     assert_eq!(markers, vec![0.0, 0.75, 1.5]);
     assert_eq!(root, 36);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn slicer_to_kit(core: &mut Core, track: &str) -> Result<Value, CoreError> {
+    cmd(
+        core,
+        Command::SlicerToKit {
+            track: track.to_string(),
+        },
+    )
+}
+
+/// The track's kit pads — panics unless its instrument is a kit.
+fn kit_pads(core: &Core, track_id: &str) -> Vec<Pad> {
+    let p = core.project();
+    let t = p
+        .tracks
+        .iter()
+        .find(|t| t.id == track_id)
+        .expect("track exists");
+    let TrackKind::Instrument { instrument } = &t.kind else {
+        panic!("expected an instrument track, got {:?}", t.kind)
+    };
+    let Instrument::Sampler {
+        mode: SamplerMode::Kit { pads },
+    } = instrument
+    else {
+        panic!("expected a kit sampler, got {instrument:?}")
+    };
+    pads.clone()
+}
+
+#[test]
+fn slicer_to_kit_one_pad_per_slice() {
+    let dir = temp_dir("slicer2kit-pads");
+    let mut core = Core::new();
+    let audio_id = import_audio(&mut core, &dir, "amen", 96_000); // 2.0 s
+    let tid = add_track(&mut core);
+    set_slicer(&mut core, &tid, &audio_id);
+    let markers = [0.0, 0.2, 0.5, 1.25];
+    set_markers(&mut core, &tid, &markers).unwrap();
+
+    let v = slicer_to_kit(&mut core, &tid).unwrap();
+    assert_eq!(v["track_id"], json!(tid));
+    let reply_pads = v["pads"].as_array().expect("pads list");
+    assert_eq!(reply_pads.len(), markers.len());
+    for (i, p) in reply_pads.iter().enumerate() {
+        assert_eq!(p["key"], json!(36 + i as u64), "slice {i} on root + i");
+        assert!(!p["id"].as_str().unwrap().is_empty());
+    }
+    // The reply's instrument is the materialized kit.
+    assert_eq!(v["instrument"]["type"], json!("sampler"));
+    assert_eq!(v["instrument"]["mode"]["type"], json!("kit"));
+
+    let dur = 96_000f64 / 48_000.0;
+    let pads = kit_pads(&core, &tid);
+    assert_eq!(pads.len(), markers.len(), "one pad per slice");
+    let mut ids = std::collections::HashSet::new();
+    for (i, pad) in pads.iter().enumerate() {
+        assert_eq!(pad.key, 36 + i as u8);
+        assert_eq!(pad.sample, audio_id, "pad {i} plays the slicer's audio");
+        assert!(
+            (pad.start - markers[i] / dur).abs() < 1e-12,
+            "pad {i} start {} = marker {}/{}",
+            pad.start,
+            markers[i],
+            dur
+        );
+        let want_end = markers.get(i + 1).map_or(1.0, |&n| n / dur);
+        assert!(
+            (pad.end - want_end).abs() < 1e-12,
+            "pad {i} end {}, expected {want_end}",
+            pad.end
+        );
+        assert_eq!(pad.mode, PadMode::OneShot);
+        assert_eq!(pad.gain_db, 0.0);
+        assert_eq!(pad.pan, 0.0);
+        assert_eq!(pad.pitch, 0.0);
+        assert_eq!(pad.choke, 0);
+        assert_eq!(pad.decay_ms, 0.0);
+        assert_eq!(pad.sustain, 1.0);
+        assert_eq!(
+            pad.attack_ms, SLICER_EDGE_MS,
+            "pad {i} keeps the slicer's edge fade"
+        );
+        assert_eq!(pad.release_ms, SLICER_EDGE_MS);
+        assert_eq!(pad.id, reply_pads[i]["id"].as_str().unwrap());
+        assert!(ids.insert(pad.id.clone()), "pad ids are unique");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slicer_to_kit_is_one_undo_step() {
+    let dir = temp_dir("slicer2kit-undo");
+    let mut core = Core::new();
+    let audio_id = import_audio(&mut core, &dir, "loop", 96_000);
+    let tid = add_track(&mut core);
+    set_slicer(&mut core, &tid, &audio_id);
+    set_markers(&mut core, &tid, &[0.0, 0.25, 0.75]).unwrap();
+
+    let undo_before = core.undo_count();
+    slicer_to_kit(&mut core, &tid).unwrap();
+    assert_eq!(core.undo_count(), undo_before + 1, "one undo step");
+    assert_eq!(kit_pads(&core, &tid).len(), 3);
+
+    cmd(&mut core, Command::Undo {}).unwrap();
+    let (audio, markers, root) = slicer(&core, &tid);
+    assert_eq!(audio, audio_id);
+    assert_eq!(
+        markers,
+        vec![0.0, 0.25, 0.75],
+        "one undo restores the slicer exactly"
+    );
+    assert_eq!(root, 36);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slicer_to_kit_rejects_non_slicer() {
+    let dir = temp_dir("slicer2kit-err");
+    let mut core = Core::new();
+    let audio_id = import_audio(&mut core, &dir, "loop", 96_000);
+    let tid = add_track(&mut core);
+    set_slicer(&mut core, &tid, &audio_id);
+
+    // A kit track → the same error set_slice_markers gives: it names
+    // the actual instrument and lists the slicer track ids.
+    let kit = core
+        .project()
+        .tracks
+        .iter()
+        .find(|t| {
+            matches!(
+                &t.kind,
+                TrackKind::Instrument {
+                    instrument: Instrument::Sampler { .. },
+                }
+            )
+        })
+        .expect("the default project ships a kit track")
+        .id
+        .clone();
+    let e = slicer_to_kit(&mut core, &kit).unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("kit sampler") && e.message.contains(&tid),
+        "the error names the instrument and lists the slicer track: {}",
+        e.message
+    );
+
+    // An unknown track → the unknown-track error listing valid ids.
+    let e = cmd_err(
+        &mut core,
+        Command::SlicerToKit {
+            track: "nope".to_string(),
+        },
+    );
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains(&tid), "{}", e.message);
     let _ = std::fs::remove_dir_all(&dir);
 }

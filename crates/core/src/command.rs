@@ -1623,6 +1623,29 @@ pub enum Command {
         count: Option<u32>,
     },
 
+    /// Convert a slicer track into a kit sampler — one pad per slice.
+    ///
+    /// `track`: id of a slicer-instrument track (a `get_track` →
+    /// `kind.instrument.type == "slicer"` track — another instrument
+    /// kind errors naming it and listing the slicer tracks). Slice i
+    /// becomes a one-shot pad on MIDI key `root_key + i` whose
+    /// `sample` is the slicer's audio id and whose `start`/`end`
+    /// fractions span `[markers_sec[i], markers_sec[i+1])` of the
+    /// file (the last pad runs to the end); `attack_ms`/`release_ms`
+    /// carry the slicer's ~2 ms edge fade, so the kit renders
+    /// identically to the slicer — every key that triggered a slice
+    /// still sounds. The track keeps its name, role, patterns,
+    /// slots and clips; the slicer instrument is replaced, not
+    /// copied — undo restores it. Returns
+    /// `{"track_id":"<id>","pads":[{"id":"<pad_id>","key":<midi>}...],"instrument":{...}}`
+    /// — the new materialized instrument. Undoable, one undo step.
+    ///
+    /// Example: `{"cmd":"slicer_to_kit","args":{"track":"t3f9k1"}}`
+    SlicerToKit {
+        /// Id of a slicer track.
+        track: String,
+    },
+
     /// Start playback.
     ///
     /// Runtime state only: not saved, not synced to peers, NOT undoable.
@@ -2051,6 +2074,7 @@ impl Command {
             Command::SetInstrumentParam { .. } => "set_instrument_param",
             Command::SetSliceMarkers { .. } => "set_slice_markers",
             Command::AutoSlice { .. } => "auto_slice",
+            Command::SlicerToKit { .. } => "slicer_to_kit",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
             Command::StartRecording {} => "start_recording",
@@ -2135,6 +2159,7 @@ impl Command {
                 | Command::SetInstrumentParam { .. }
                 | Command::SetSliceMarkers { .. }
                 | Command::AutoSlice { .. }
+                | Command::SlicerToKit { .. }
                 | Command::ImportAudio { .. }
         )
     }

@@ -1305,6 +1305,7 @@ mod tests {
                 "set_instrument_param",
                 "set_slice_markers",
                 "auto_slice",
+                "slicer_to_kit",
                 "play",
                 "stop",
                 "start_recording",
