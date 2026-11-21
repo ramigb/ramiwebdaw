@@ -105,6 +105,22 @@ const VIEW_NAMES: &[&str] = &["playlist", "steps", "piano", "mixer"];
 /// table every blob gets decoded into once (a smaller `buckets`
 /// request is derived from it by merging adjacent table entries).
 const PEAKS_MAX_BUCKETS: usize = 4096;
+
+/// Default `normalize_clips` target peak in dBFS — the product's
+/// "normalize" lands one dB below full scale (product §6.3).
+const NORMALIZE_TARGET_DB: f64 = -1.0;
+/// Lowest `normalize_clips` target in dBFS.
+const NORMALIZE_TARGET_MIN_DB: f64 = -60.0;
+
+/// Default `strip_silence` threshold in dBFS.
+const STRIP_THRESHOLD_DB: f64 = -50.0;
+/// Default `strip_silence` minimum silence length in ms.
+const STRIP_MIN_SILENCE_MS: f64 = 200.0;
+/// Default `strip_silence` padding kept around each kept span in ms.
+const STRIP_PAD_MS: f64 = 10.0;
+/// Default `strip_silence` fade length in ms — also the minimum,
+/// because a shorter cut clicks.
+const STRIP_FADE_MS: f64 = 5.0;
 /// The focused view of a fresh [`ViewState`].
 const DEFAULT_VIEW: &str = "playlist";
 
@@ -848,6 +864,19 @@ impl Core {
                 fade_out,
                 curve,
             } => self.set_clip_fades(&clip, fade_in, fade_out, curve.as_deref(), &origin),
+            Command::NormalizeClips { ids, target_db } => {
+                self.normalize_clips(&ids, target_db, &origin)
+            }
+            Command::StripSilence {
+                ids,
+                threshold_db,
+                min_silence_ms,
+                pad_ms,
+                fade_ms,
+            } => self.strip_silence(&ids, threshold_db, min_silence_ms, pad_ms, fade_ms, &origin),
+            Command::DeleteRange { start, end, tracks } => {
+                self.delete_range(start, end, tracks.as_deref(), &origin)
+            }
             Command::MakeSlotUnique { clip } => self.make_slot_unique(&clip, &origin),
             Command::AddAlternative {
                 slot,
@@ -3546,6 +3575,19 @@ impl Core {
             }
             _ => None,
         };
+        // An audio clip's fades must fit the new length: fade_in wins,
+        // fade_out takes what remains — a clip shorter than its fades
+        // would otherwise carry an invalid pair.
+        let new_fades: Option<(u64, u64)> = match c {
+            Clip::AudioClip {
+                fade_in, fade_out, ..
+            } if new_len != cur_len => {
+                let fi = (*fade_in).min(new_len);
+                let fo = (*fade_out).min(new_len - fi);
+                (fi != *fade_in || fo != *fade_out).then_some((fi, fo))
+            }
+            _ => None,
+        };
         let cid = clip.to_string();
         self.commit(
             origin.clone(),
@@ -3575,6 +3617,10 @@ impl Core {
                             }
                         }
                     }
+                }
+                if let Some((fi, fo)) = new_fades {
+                    cm.insert("fade_in", fi as i64)?;
+                    cm.insert("fade_out", fo as i64)?;
                 }
                 Ok(())
             },
@@ -3617,8 +3663,12 @@ impl Core {
                 takes: Vec<Take>,
                 active: usize,
                 gain_db: f32,
-                fade_in: u64,
-                fade_out: u64,
+                /// The head's kept fade-in, clamped to `head_len`; the
+                /// tail's fade-in is always 0 — a cut edge has no fade.
+                head_fade_in: u64,
+                /// The tail's kept fade-out, clamped to `tail_len`;
+                /// the head's fade-out is always 0.
+                tail_fade_out: u64,
                 fade_curve: String,
             },
         }
@@ -3673,8 +3723,8 @@ impl Core {
                             .collect(),
                         active: *active,
                         gain_db: *gain_db,
-                        fade_in: *fade_in,
-                        fade_out: *fade_out,
+                        head_fade_in: (*fade_in).min(head_len),
+                        tail_fade_out: (*fade_out).min(tail_len),
                         fade_curve: fade_curve.clone(),
                     },
                 )
@@ -3695,6 +3745,12 @@ impl Core {
                     ));
                 };
                 cm.insert("len", head_len as i64)?;
+                if let Tail::Audio { head_fade_in, .. } = &tail {
+                    // The head keeps its fade-in only — the edge at
+                    // `at` is a fresh cut with no fade-out.
+                    cm.insert("fade_in", *head_fade_in as i64)?;
+                    cm.insert("fade_out", 0_i64)?;
+                }
                 let tm = clips.push_container(LoroMap::new())?;
                 tm.insert("id", tid)?;
                 tm.insert("start", at as i64)?;
@@ -3710,14 +3766,14 @@ impl Core {
                         takes,
                         active,
                         gain_db,
-                        fade_in,
-                        fade_out,
+                        tail_fade_out,
                         fade_curve,
+                        ..
                     } => {
                         tm.insert("type", "audio_clip")?;
                         tm.insert("gain_db", *gain_db as f64)?;
-                        tm.insert("fade_in", *fade_in as i64)?;
-                        tm.insert("fade_out", *fade_out as i64)?;
+                        tm.insert("fade_in", 0_i64)?;
+                        tm.insert("fade_out", *tail_fade_out as i64)?;
                         tm.insert("fade_curve", fade_curve.clone())?;
                         tm.insert("active", *active as i64)?;
                         let tl = tm.insert_container("takes", LoroList::new())?;
@@ -4017,6 +4073,533 @@ impl Core {
         )?;
         Ok(DispatchOk {
             value: json!({ "clip_id": clip, "fade_in": new_in, "fade_out": new_out, "curve": new_curve }),
+            changed: true,
+        })
+    }
+
+    /// The mono samples `take` contributes under `clip` —
+    /// `src_offset_sec .. src_offset + len` in seconds at the project
+    /// tempo, clamped to the decoded file — for `normalize_clips` and
+    /// `strip_silence`. Errors mirror `audio_peaks`: `audio_not_synced`
+    /// when the blob is not on this machine yet (retry, the caller
+    /// cannot fix the id) and `audio_decode` when it fails to decode.
+    fn decode_played_region(
+        &self,
+        project: &Project,
+        clip_id: &str,
+        take: &Take,
+        len_ticks: u64,
+    ) -> Result<(Vec<f32>, u32), CoreError> {
+        let file = project
+            .audio
+            .get(take.audio.as_str())
+            .ok_or_else(|| unknown_audio_err(project, &take.audio))?;
+        let path = self.media_dir.join(&file.hash);
+        if !path.is_file() {
+            return Err(CoreError::new(
+                "audio_not_synced",
+                format!(
+                    "audio \"{}\" (\"{}\") played by clip \"{clip_id}\" has not synced to this machine yet — its blob is still being fetched. Retry once sync finishes",
+                    take.audio, file.name
+                ),
+            ));
+        }
+        let (rate, channels, interleaved) = media::decode(&path).map_err(|e| {
+            CoreError::new(
+                "audio_decode",
+                format!(
+                    "cannot decode audio \"{}\" played by clip \"{clip_id}\": {e}",
+                    take.audio
+                ),
+            )
+        })?;
+        let mono = mixdown_channels(&interleaved, usize::from(channels.max(1)));
+        let rate_f = f64::from(rate);
+        let lo = ((take.src_offset_sec * rate_f).round() as usize).min(mono.len());
+        let hi = (((take.src_offset_sec + ticks_to_secs(len_ticks, project.tempo_bpm)) * rate_f)
+            .round() as usize)
+            .clamp(lo, mono.len());
+        Ok((mono[lo..hi].to_vec(), rate))
+    }
+
+    /// `normalize_clips`: resolves every id to an AUDIO clip, decodes
+    /// the region each plays and writes
+    /// `gain_db = target_db − peak_db(region)` clamped to
+    /// [`CLIP_GAIN_MIN_DB`]..=[`CLIP_GAIN_MAX_DB`] for every clip inside
+    /// ONE commit. A region peaking at [`rdaw_analysis::DB_FLOOR`] is
+    /// silence — the error names the clip. Clips already at their
+    /// computed gain write nothing; all-same → `changed:false`, no
+    /// undo step.
+    fn normalize_clips(
+        &mut self,
+        ids: &[String],
+        target_db: Option<f64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let target = target_db.unwrap_or(NORMALIZE_TARGET_DB);
+        if !target.is_finite() || !(NORMALIZE_TARGET_MIN_DB..=0.0).contains(&target) {
+            return Err(invalid_args(format!(
+                "target_db must be between {NORMALIZE_TARGET_MIN_DB} and 0 dBFS (got {target}). Example: {{\"ids\":[\"<clip_id>\"],\"target_db\":{NORMALIZE_TARGET_DB}}}"
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let clips = resolve_audio_clips(&project, ids)?;
+        // (clip id, computed gain) — everything is decided before the
+        // commit so a bad clip aborts the whole call cleanly.
+        let mut gains: Vec<(String, f64)> = Vec::with_capacity(clips.len());
+        let mut writes: Vec<(String, f64)> = Vec::new();
+        for (_, c) in clips {
+            let Clip::AudioClip {
+                id,
+                takes,
+                active,
+                len,
+                gain_db,
+                ..
+            } = c
+            else {
+                unreachable!("resolve_audio_clips only yields audio clips")
+            };
+            let take = &takes[(*active).min(takes.len() - 1)];
+            let (region, _) = self.decode_played_region(&project, id, take, *len)?;
+            let peak = rdaw_analysis::peak_db(&region);
+            if peak <= rdaw_analysis::DB_FLOOR {
+                return Err(invalid_args(format!(
+                    "clip \"{id}\"'s played region is silent (peak {} dBFS) — nothing to normalize; trim it onto audio with trim_clip first or pick a different clip",
+                    rdaw_analysis::DB_FLOOR
+                )));
+            }
+            let gain = (target - f64::from(peak)).clamp(CLIP_GAIN_MIN_DB, CLIP_GAIN_MAX_DB);
+            gains.push((id.clone(), gain));
+            if (f64::from(*gain_db) - gain).abs() > 1e-6 {
+                writes.push((id.clone(), gain));
+            }
+        }
+        let normalized: Vec<Value> = gains
+            .iter()
+            .map(|(id, g)| json!({ "clip": id, "gain_db": g }))
+            .collect();
+        if writes.is_empty() {
+            return Ok(DispatchOk {
+                value: json!({ "normalized": normalized }),
+                changed: false,
+            });
+        }
+        self.commit(
+            origin.clone(),
+            &format!("Normalize {} clip(s)", writes.len()),
+            move |root| {
+                for (cid, g) in &writes {
+                    clip_map(root, cid)?.insert("gain_db", *g)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "normalized": normalized }),
+            changed: true,
+        })
+    }
+
+    /// `strip_silence`: decodes each resolved AUDIO clip's played
+    /// region, finds the silent spans with [`rdaw_analysis::silences`],
+    /// and replaces the clip with one clip per kept (non-silent) span
+    /// — widened by `pad`, overlapping spans merged, every take's
+    /// `src_offset_sec` advanced so the audio keeps its absolute
+    /// position — inside ONE commit. `sils.is_empty()` leaves the clip
+    /// untouched; a fully silent clip errors and is never deleted.
+    fn strip_silence(
+        &mut self,
+        ids: &[String],
+        threshold_db: Option<f64>,
+        min_silence_ms: Option<f64>,
+        pad_ms: Option<f64>,
+        fade_ms: Option<f64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let threshold = threshold_db.unwrap_or(STRIP_THRESHOLD_DB);
+        let min_silence = min_silence_ms.unwrap_or(STRIP_MIN_SILENCE_MS);
+        let pad = pad_ms.unwrap_or(STRIP_PAD_MS);
+        let fade = fade_ms.unwrap_or(STRIP_FADE_MS);
+        if !threshold.is_finite()
+            || !(f64::from(rdaw_analysis::DB_FLOOR)..=0.0).contains(&threshold)
+        {
+            return Err(invalid_args(format!(
+                "threshold_db must be between {} and 0 dBFS (got {threshold})",
+                rdaw_analysis::DB_FLOOR
+            )));
+        }
+        if !min_silence.is_finite() || !(1.0..=600_000.0).contains(&min_silence) {
+            return Err(invalid_args(format!(
+                "min_silence_ms must be between 1 and 600000 ms (got {min_silence})"
+            )));
+        }
+        if !pad.is_finite() || !(0.0..=10_000.0).contains(&pad) {
+            return Err(invalid_args(format!(
+                "pad_ms must be between 0 and 10000 ms (got {pad})"
+            )));
+        }
+        if !fade.is_finite() || !(STRIP_FADE_MS..=5_000.0).contains(&fade) {
+            return Err(invalid_args(format!(
+                "fade_ms must be between {STRIP_FADE_MS} and 5000 ms (got {fade}) — under {STRIP_FADE_MS} ms a cut clicks"
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let clips = resolve_audio_clips(&project, ids)?;
+        let ticks_per_sec = project.tempo_bpm * f64::from(PPQ) / 60.0;
+        // (source clip id, replacement clips in timeline order).
+        let mut plans: Vec<(String, Vec<PlannedClip>)> = Vec::new();
+        for (_, c) in clips {
+            let Clip::AudioClip {
+                id,
+                takes,
+                active,
+                start,
+                len,
+                gain_db,
+                fade_curve,
+                muted,
+                ..
+            } = c
+            else {
+                unreachable!("resolve_audio_clips only yields audio clips")
+            };
+            let take = &takes[(*active).min(takes.len() - 1)];
+            let (region, rate) = self.decode_played_region(&project, id, take, *len)?;
+            let sils = rdaw_analysis::silences(&region, rate, threshold as f32, min_silence);
+            if sils.is_empty() {
+                // Nothing silent — the clip stays as it is.
+                continue;
+            }
+            let region_secs = region.len() as f64 / f64::from(rate);
+            // Kept spans = the silence regions' complement, each
+            // widened by `pad` and clamped to the region; a gap narrower
+            // than the pads on both sides merges away.
+            let pad_sec = pad / 1000.0;
+            let mut spans: Vec<(f64, f64)> = Vec::new();
+            let mut cursor = 0.0_f64;
+            for &(s0, s1) in &sils {
+                if s0 > cursor {
+                    push_span(
+                        &mut spans,
+                        (cursor - pad_sec).max(0.0),
+                        (s0 + pad_sec).min(region_secs),
+                    );
+                }
+                cursor = cursor.max(s1);
+            }
+            if cursor < region_secs {
+                push_span(&mut spans, (cursor - pad_sec).max(0.0), region_secs);
+            }
+            if spans.is_empty() {
+                return Err(invalid_args(format!(
+                    "clip \"{id}\" is silent through its whole played region at threshold {threshold} dBFS — strip_silence refuses to delete it. Lower threshold_db or min_silence_ms, or remove the clip with delete_clips"
+                )));
+            }
+            // Ceil so the fade never lands below fade_ms at any tempo;
+            // then clamp so fade_in + fade_out ≤ the new len.
+            let fade_ticks = (fade / 1000.0 * ticks_per_sec).ceil() as u64;
+            let mut new_clips = Vec::with_capacity(spans.len());
+            for (a, b) in spans {
+                let start_ticks = *start + (a * ticks_per_sec).floor() as u64;
+                let end_ticks = *start + (b * ticks_per_sec).ceil() as u64;
+                let len_ticks = (end_ticks - start_ticks).max(1);
+                let f = fade_ticks.min(len_ticks / 2);
+                let off = ticks_to_secs(start_ticks - *start, project.tempo_bpm);
+                new_clips.push(PlannedClip::Audio {
+                    id: self.next_id(),
+                    start: start_ticks,
+                    len: len_ticks,
+                    takes: takes
+                        .iter()
+                        .map(|t| Take {
+                            audio: t.audio.clone(),
+                            src_offset_sec: t.src_offset_sec + off,
+                        })
+                        .collect(),
+                    active: *active,
+                    gain_db: *gain_db,
+                    fade_in: f,
+                    fade_out: f,
+                    fade_curve: fade_curve.clone(),
+                    muted: *muted,
+                });
+            }
+            plans.push((id.clone(), new_clips));
+        }
+        let stripped: Vec<Value> = plans
+            .iter()
+            .map(|(src, clips)| {
+                json!({
+                    "clip": src,
+                    "clip_ids": clips.iter().map(|c| c.id()).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        if plans.is_empty() {
+            return Ok(DispatchOk {
+                value: json!({ "stripped": stripped }),
+                changed: false,
+            });
+        }
+        self.commit(
+            origin.clone(),
+            &format!("Strip silence on {} clip(s)", plans.len()),
+            move |root| {
+                for (src, new_clips) in &plans {
+                    let Some((list, i)) = clip_position(root, src)? else {
+                        return Err(LoroError::ArgErr(
+                            format!("clip \"{src}\" is missing").into(),
+                        ));
+                    };
+                    list.delete(i, 1)?;
+                    for (k, nc) in new_clips.iter().enumerate() {
+                        insert_planned_clip(&list, i + k, nc)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "stripped": stripped }),
+            changed: true,
+        })
+    }
+
+    /// `delete_range`: per selected track, clips fully inside
+    /// `[start, end)` are deleted, edge-crossing clips are trimmed to
+    /// the edge, and a spanning clip is split into head + tail — the
+    /// same writes `trim_clip`/`split_clip` make (offsets, take
+    /// positions, fades follow the edges) — all inside ONE commit and
+    /// without ripple: nothing later on the timeline moves.
+    fn delete_range(
+        &mut self,
+        start: u64,
+        end: u64,
+        tracks: Option<&[String]>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if end <= start {
+            return Err(invalid_args(format!(
+                "end must be > start (got start {start}, end {end}). One bar is 3840, one step is 240. Example: {{\"start\":0,\"end\":3840}}"
+            )));
+        }
+        if end > i64::MAX as u64 {
+            return Err(invalid_args(format!(
+                "end must be ≤ {} ticks (got {end}). One bar is 3840, one step is 240",
+                i64::MAX
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let selected: HashSet<&str> = match tracks {
+            Some(ts) => {
+                for t in ts {
+                    if !project.tracks.iter().any(|tr| tr.id == *t) {
+                        return Err(unknown_track_err(&project, t));
+                    }
+                }
+                ts.iter().map(String::as_str).collect()
+            }
+            None => project.tracks.iter().map(|t| t.id.as_str()).collect(),
+        };
+
+        enum RangeEdit {
+            /// Clip fully inside the range — its element is deleted.
+            Delete(String),
+            /// In-place rewrite (edge trim, or the head of a spanning
+            /// split).
+            Update(ClipUpdate),
+            /// A new tail clip inserted right after `after`.
+            Insert { after: String, clip: PlannedClip },
+        }
+
+        let mut edits: Vec<RangeEdit> = Vec::new();
+        for track in &project.tracks {
+            if !selected.contains(track.id.as_str()) {
+                continue;
+            }
+            for c in &track.clips {
+                let (cs, ce) = (clip_start(c), clip_end(c));
+                if ce <= start || cs >= end {
+                    continue; // disjoint — untouched
+                }
+                if cs >= start && ce <= end {
+                    edits.push(RangeEdit::Delete(clip_id(c).to_string()));
+                    continue;
+                }
+                if cs < start && ce > end {
+                    // Spans the whole range: the head keeps [cs, start),
+                    // a new tail covers [end, ce) — split_clip's writes.
+                    let head_len = start - cs;
+                    let tail_len = ce - end;
+                    let shift = end - cs;
+                    match c {
+                        Clip::PatternClip {
+                            id, slot, muted, ..
+                        } => {
+                            edits.push(RangeEdit::Update(ClipUpdate {
+                                clip: id.clone(),
+                                start: None,
+                                len: Some(head_len),
+                                offset: None,
+                                take_offsets: None,
+                                fade_in: None,
+                                fade_out: None,
+                            }));
+                            edits.push(RangeEdit::Insert {
+                                after: id.clone(),
+                                clip: PlannedClip::Pattern {
+                                    id: self.next_id(),
+                                    slot: slot.clone(),
+                                    start: end,
+                                    len: tail_len,
+                                    offset: advanced_pattern_offset(&project, c, shift),
+                                    muted: *muted,
+                                },
+                            });
+                        }
+                        Clip::AudioClip {
+                            id,
+                            takes,
+                            active,
+                            gain_db,
+                            fade_in,
+                            fade_out,
+                            fade_curve,
+                            muted,
+                            ..
+                        } => {
+                            edits.push(RangeEdit::Update(ClipUpdate {
+                                clip: id.clone(),
+                                start: None,
+                                len: Some(head_len),
+                                offset: None,
+                                take_offsets: None,
+                                fade_in: Some((*fade_in).min(head_len)),
+                                fade_out: Some(0),
+                            }));
+                            edits.push(RangeEdit::Insert {
+                                after: id.clone(),
+                                clip: PlannedClip::Audio {
+                                    id: self.next_id(),
+                                    start: end,
+                                    len: tail_len,
+                                    takes: advanced_takes(takes, shift, project.tempo_bpm),
+                                    active: *active,
+                                    gain_db: *gain_db,
+                                    fade_in: 0,
+                                    fade_out: (*fade_out).min(tail_len),
+                                    fade_curve: fade_curve.clone(),
+                                    muted: *muted,
+                                },
+                            });
+                        }
+                    }
+                    continue;
+                }
+                if cs < start {
+                    // Crosses the range's left edge → keep [cs, start);
+                    // the new right edge is a cut (no fade-out).
+                    let new_len = start - cs;
+                    let (fi, fo) = match c {
+                        Clip::AudioClip { fade_in, .. } => (Some((*fade_in).min(new_len)), Some(0)),
+                        _ => (None, None),
+                    };
+                    edits.push(RangeEdit::Update(ClipUpdate {
+                        clip: clip_id(c).to_string(),
+                        start: None,
+                        len: Some(new_len),
+                        offset: None,
+                        take_offsets: None,
+                        fade_in: fi,
+                        fade_out: fo,
+                    }));
+                    continue;
+                }
+                // ce > end and cs inside the range → keep [end, ce):
+                // the same writes a left-edge trim_clip makes (start,
+                // len, content offset), and the new left edge is a cut.
+                let new_len = ce - end;
+                let shift = end - cs;
+                match c {
+                    Clip::PatternClip { id, .. } => {
+                        edits.push(RangeEdit::Update(ClipUpdate {
+                            clip: id.clone(),
+                            start: Some(end),
+                            len: Some(new_len),
+                            offset: Some(advanced_pattern_offset(&project, c, shift)),
+                            take_offsets: None,
+                            fade_in: None,
+                            fade_out: None,
+                        }));
+                    }
+                    Clip::AudioClip {
+                        id,
+                        takes,
+                        fade_out,
+                        ..
+                    } => {
+                        edits.push(RangeEdit::Update(ClipUpdate {
+                            clip: id.clone(),
+                            start: Some(end),
+                            len: Some(new_len),
+                            offset: None,
+                            take_offsets: Some(advanced_take_offsets(
+                                takes,
+                                shift,
+                                project.tempo_bpm,
+                            )),
+                            fade_in: Some(0),
+                            fade_out: Some((*fade_out).min(new_len)),
+                        }));
+                    }
+                }
+            }
+        }
+
+        let mut deleted: Vec<String> = Vec::new();
+        let mut trimmed: Vec<String> = Vec::new();
+        let mut created: Vec<String> = Vec::new();
+        for e in &edits {
+            match e {
+                RangeEdit::Delete(id) => deleted.push(id.clone()),
+                RangeEdit::Update(u) => trimmed.push(u.clip.clone()),
+                RangeEdit::Insert { clip, .. } => created.push(clip.id().to_string()),
+            }
+        }
+        if edits.is_empty() {
+            return Ok(DispatchOk {
+                value: json!({ "deleted": deleted, "trimmed": trimmed, "created": created }),
+                changed: false,
+            });
+        }
+        self.commit(
+            origin.clone(),
+            &format!("Delete range {start}–{end}"),
+            move |root| {
+                for e in &edits {
+                    match e {
+                        RangeEdit::Delete(cid) => {
+                            if let Some((list, i)) = clip_position(root, cid)? {
+                                list.delete(i, 1)?;
+                            }
+                        }
+                        RangeEdit::Update(u) => apply_clip_update(root, u)?,
+                        RangeEdit::Insert { after, clip } => {
+                            let Some((list, i)) = clip_position(root, after)? else {
+                                return Err(LoroError::ArgErr(
+                                    format!("clip \"{after}\" is missing").into(),
+                                ));
+                            };
+                            insert_planned_clip(&list, i + 1, clip)?;
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "deleted": deleted, "trimmed": trimmed, "created": created }),
             changed: true,
         })
     }
@@ -7915,6 +8498,235 @@ fn resolve_audio_clip<'p>(
             audio_clip_groups(project)
         ))),
     }
+}
+
+/// [`resolve_audio_clip`] for id lists — the `normalize_clips`/
+/// `strip_silence` resolver. An empty list, an unknown id and a
+/// pattern clip all reject the whole call before anything is decoded
+/// or written; repeated ids resolve once.
+fn resolve_audio_clips<'p>(
+    project: &'p Project,
+    ids: &[String],
+) -> Result<Vec<(&'p Track, &'p Clip)>, CoreError> {
+    if ids.is_empty() {
+        return Err(invalid_args(format!(
+            "ids must contain at least one clip id. {}",
+            audio_clip_groups(project)
+        )));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(ids.len());
+    let mut missing: Vec<&str> = Vec::new();
+    for id in ids {
+        match find_clip(project, id) {
+            Some(tc @ (_, Clip::AudioClip { .. })) => {
+                if seen.insert(id.as_str()) {
+                    out.push(tc);
+                }
+            }
+            Some((_, Clip::PatternClip { .. })) => {
+                return Err(invalid_args(format!(
+                    "clip \"{id}\" is a pattern clip — this command applies to audio clips only. {}",
+                    audio_clip_groups(project)
+                )));
+            }
+            None => missing.push(id),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(invalid_args(format!(
+            "unknown audio clip ids {missing:?}. {}",
+            audio_clip_groups(project)
+        )));
+    }
+    Ok(out)
+}
+
+/// A pattern clip's `offset` advanced `delta` ticks into its loop —
+/// the wrapped position `split_clip`/`trim_clip`/`delete_range` write
+/// so the kept notes stay at their absolute tick. Broken docs (a clip
+/// whose slot or pattern is missing) degrade to a plain saturating
+/// advance, matching `split_clip`.
+fn advanced_pattern_offset(project: &Project, c: &Clip, delta: u64) -> u64 {
+    let Clip::PatternClip { offset, .. } = c else {
+        return 0;
+    };
+    clip_pattern_len(project, c)
+        .map(|plen| ((*offset as u128 + delta as u128) % plen as u128) as u64)
+        .unwrap_or_else(|| offset.saturating_add(delta))
+}
+
+/// Every take's `src_offset_sec` advanced by `delta` ticks in seconds
+/// at `tempo_bpm` — the write `trim_clip`-style left-edge removals make
+/// so kept audio holds its absolute position.
+fn advanced_take_offsets(takes: &[Take], delta: u64, tempo_bpm: f64) -> Vec<f64> {
+    let secs = ticks_to_secs(delta, tempo_bpm);
+    takes.iter().map(|t| t.src_offset_sec + secs).collect()
+}
+
+/// Copies of `takes` with `src_offset_sec` advanced by `delta` ticks —
+/// the tail/new clips `split_clip`/`delete_range` build.
+fn advanced_takes(takes: &[Take], delta: u64, tempo_bpm: f64) -> Vec<Take> {
+    let secs = ticks_to_secs(delta, tempo_bpm);
+    takes
+        .iter()
+        .map(|t| Take {
+            audio: t.audio.clone(),
+            src_offset_sec: t.src_offset_sec + secs,
+        })
+        .collect()
+}
+
+/// Appends `(a, b)` to `spans`, merging into the last span when they
+/// overlap or touch — for `strip_silence`'s pad-widened keep spans,
+/// where a gap narrower than the pads on both sides disappears.
+fn push_span(spans: &mut Vec<(f64, f64)>, a: f64, b: f64) {
+    match spans.last_mut() {
+        Some(last) if a <= last.1 => last.1 = last.1.max(b),
+        _ => spans.push((a, b)),
+    }
+}
+
+/// A clip `strip_silence`/`delete_range` pushes onto a track's clips
+/// list inside their commit — every field resolved before the write.
+enum PlannedClip {
+    /// A linked pattern clip tail (`delete_range`'s spanning split).
+    Pattern {
+        id: String,
+        slot: String,
+        start: u64,
+        len: u64,
+        offset: u64,
+        muted: bool,
+    },
+    /// An audio clip piece (`strip_silence` spans, `delete_range`
+    /// tails).
+    Audio {
+        id: String,
+        start: u64,
+        len: u64,
+        takes: Vec<Take>,
+        active: usize,
+        gain_db: f32,
+        fade_in: u64,
+        fade_out: u64,
+        fade_curve: String,
+        muted: bool,
+    },
+}
+
+impl PlannedClip {
+    /// The new clip's id.
+    fn id(&self) -> &str {
+        match self {
+            PlannedClip::Pattern { id, .. } | PlannedClip::Audio { id, .. } => id,
+        }
+    }
+}
+
+/// Inserts one [`PlannedClip`] as a clip map at `index` in `clips` —
+/// the write shape `add_audio_clip`, `split_clip` and
+/// `duplicate_clips` already produce.
+fn insert_planned_clip(clips: &LoroList, index: usize, clip: &PlannedClip) -> LoroResult<()> {
+    let cm = clips.insert_container(index, LoroMap::new())?;
+    match clip {
+        PlannedClip::Pattern {
+            id,
+            slot,
+            start,
+            len,
+            offset,
+            muted,
+        } => {
+            cm.insert("type", "pattern_clip")?;
+            cm.insert("id", id.clone())?;
+            cm.insert("slot", slot.clone())?;
+            cm.insert("start", *start as i64)?;
+            cm.insert("len", *len as i64)?;
+            cm.insert("offset", *offset as i64)?;
+            cm.insert("muted", *muted)?;
+        }
+        PlannedClip::Audio {
+            id,
+            start,
+            len,
+            takes,
+            active,
+            gain_db,
+            fade_in,
+            fade_out,
+            fade_curve,
+            muted,
+        } => {
+            cm.insert("type", "audio_clip")?;
+            cm.insert("id", id.clone())?;
+            cm.insert("start", *start as i64)?;
+            cm.insert("len", *len as i64)?;
+            cm.insert("gain_db", *gain_db as f64)?;
+            cm.insert("fade_in", *fade_in as i64)?;
+            cm.insert("fade_out", *fade_out as i64)?;
+            cm.insert("fade_curve", fade_curve.clone())?;
+            cm.insert("muted", *muted)?;
+            cm.insert("active", *active as i64)?;
+            let tl = cm.insert_container("takes", LoroList::new())?;
+            for t in takes {
+                let tkm = tl.push_container(LoroMap::new())?;
+                tkm.insert("audio", t.audio.clone())?;
+                tkm.insert("src_offset_sec", t.src_offset_sec)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One in-place clip rewrite `delete_range` applies inside its
+/// commit — only `Some` fields are written.
+struct ClipUpdate {
+    /// The clip to rewrite.
+    clip: String,
+    /// New `start`, for right-edge-crossing trims.
+    start: Option<u64>,
+    /// New `len`, always set on a trim.
+    len: Option<u64>,
+    /// New `offset` — pattern clips only.
+    offset: Option<u64>,
+    /// New `src_offset_sec` per take — audio clips only.
+    take_offsets: Option<Vec<f64>>,
+    /// New `fade_in` — audio clips only.
+    fade_in: Option<u64>,
+    /// New `fade_out` — audio clips only.
+    fade_out: Option<u64>,
+}
+
+/// Applies one [`ClipUpdate`] inside a commit. Take offsets write by
+/// index over the doc's takes list, like `trim_clip` does.
+fn apply_clip_update(root: &LoroMap, u: &ClipUpdate) -> LoroResult<()> {
+    let cm = clip_map(root, &u.clip)?;
+    if let Some(v) = u.start {
+        cm.insert("start", v as i64)?;
+    }
+    if let Some(v) = u.len {
+        cm.insert("len", v as i64)?;
+    }
+    if let Some(v) = u.offset {
+        cm.insert("offset", v as i64)?;
+    }
+    if let Some(v) = u.fade_in {
+        cm.insert("fade_in", v as i64)?;
+    }
+    if let Some(v) = u.fade_out {
+        cm.insert("fade_out", v as i64)?;
+    }
+    if let Some(offsets) = &u.take_offsets {
+        if let Some(ValueOrContainer::Container(Container::List(takes))) = cm.get("takes") {
+            for (i, off) in offsets.iter().enumerate() {
+                if let Some(ValueOrContainer::Container(Container::Map(tk))) = takes.get(i) {
+                    tk.insert("src_offset_sec", *off)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The slot a `slot`/`clip` argument pair points at — the resolver the

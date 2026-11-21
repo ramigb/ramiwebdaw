@@ -753,18 +753,22 @@ pub enum Command {
         delta: i64,
     },
 
-    /// Trim a pattern clip's edges (non-destructive).
+    /// Trim a clip's edges (non-destructive).
     ///
     /// `clip`: id of an existing clip. `start`: new timeline start in
     /// ticks — moving it right drops the head and advances the clip's
-    /// pattern offset, so every remaining note keeps its absolute
+    /// pattern offset (or, for an audio clip, every take's
+    /// `src_offset_sec`), so the remaining content keeps its absolute
     /// timing; moving it left extends the clip, revealing earlier
-    /// passes of the pattern loop. `len`: new length in ticks (≥ 1) —
-    /// the right edge, freely extendable since the pattern loops.
-    /// With only `start`, the clip end is kept (start must stay before
-    /// it); with only `len`, the start is kept. One of the two is
-    /// required. Returns
-    /// `{"clip_id":"<id>","start":<ticks>,"len":<ticks>}`. Undoable.
+    /// passes of the pattern loop (an audio clip's take offset clamps
+    /// at 0 — nothing exists before the file's start). `len`: new
+    /// length in ticks (≥ 1) — the right edge, freely extendable for
+    /// pattern clips since the pattern loops. With only `start`, the
+    /// clip end is kept (start must stay before it); with only `len`,
+    /// the start is kept. One of the two is required. An audio clip's
+    /// fades are clamped so `fade_in + fade_out` fits the new length.
+    /// Returns `{"clip_id":"<id>","start":<ticks>,"len":<ticks>}`.
+    /// Undoable.
     ///
     /// Example: `{"cmd":"trim_clip","args":{"clip":"c3f9k1","start":480,"len":3360}}`
     TrimClip {
@@ -788,7 +792,12 @@ pub enum Command {
     /// and start; the tail becomes a new linked clip on the same slot
     /// (same muted state) whose pattern offset keeps every note at its
     /// absolute position — rendering before and after the split is
-    /// identical. Returns `{"clip_ids":["<head_id>","<tail_id>"]}`.
+    /// identical. On an audio clip every take's `src_offset_sec`
+    /// advances by the head's length in seconds, and fades follow the
+    /// edges: the head keeps `fade_in` (its `fade_out` becomes 0), the
+    /// tail keeps `fade_out` (its `fade_in` becomes 0), each clamped
+    /// to its own length. Returns
+    /// `{"clip_ids":["<head_id>","<tail_id>"]}`.
     /// Undoable — the whole split is one undo step.
     ///
     /// Example: `{"cmd":"split_clip","args":{"clip":"c3f9k1","at":3840}}`
@@ -908,6 +917,106 @@ pub enum Command {
         /// `"exponential"`.
         #[serde(default)]
         curve: Option<String>,
+    },
+
+    /// Normalize audio clips to a peak level (non-destructive).
+    ///
+    /// `ids`: ids of existing AUDIO clips (`"type":"audio_clip"`
+    /// entries of `get_track` → `track.clips[]` — an unknown id errors
+    /// and lists the valid audio clip ids; a pattern clip id errors
+    /// saying it needs an audio clip). For each clip the command
+    /// decodes its active take's file, measures the peak of the region
+    /// the clip actually plays (`src_offset_sec` plus the clip's
+    /// length in seconds at the current tempo, PPQ 960), and sets
+    /// `gain_db` so that peak lands on `target_db`. `target_db`:
+    /// −60..=0 dBFS, default −1.0 — the usual just-below-full-scale
+    /// headroom. Only `gain_db` changes — the audio file and every
+    /// other clip field are untouched. Errors: a clip whose played
+    /// region is silent is named in the error; a clip whose audio
+    /// blob has not synced yet errors `audio_not_synced` (retry when
+    /// sync finishes). Returns
+    /// `{"normalized":[{"clip":"<id>","gain_db":<dB>}]}` in `ids`
+    /// order. Undoable — all clips land in ONE undo step.
+    ///
+    /// Example: `{"cmd":"normalize_clips","args":{"ids":["c3f9k1","c9zz00"],"target_db":-1.0}}`
+    NormalizeClips {
+        /// Ids of the audio clips to normalize; at least one required.
+        ids: Vec<String>,
+        /// Target peak in dBFS, −60..=0 (default −1.0).
+        #[serde(default)]
+        target_db: Option<f64>,
+    },
+
+    /// Cut the silent parts out of audio clips (non-destructive).
+    ///
+    /// `ids`: ids of existing AUDIO clips (same resolution and errors
+    /// as `normalize_clips`). For each clip, silence detection runs
+    /// over the region it plays (the active take's file, from
+    /// `src_offset_sec` for the clip's length in seconds at the
+    /// current tempo): windows under `threshold_db` dBFS (default
+    /// −50, −120..=0) lasting at least `min_silence_ms` (default 200,
+    /// ≥ 1) count as silence. The clip is replaced by one clip per
+    /// NON-silent span, each widened by `pad_ms` (default 10, ≥ 0)
+    /// and clamped to the played region — overlapping widened spans
+    /// merge. Every new clip keeps the source's track, takes, gain and
+    /// muted state; each take's `src_offset_sec` advances so the audio
+    /// keeps its absolute position (nothing is moved in time). Each
+    /// new clip gets a `fade_ms` fade-in and fade-out (default 5 —
+    /// minimum 5 ms, rounded UP to whole ticks so it never lands below
+    /// 5 ms at any tempo, then clamped so `fade_in + fade_out ≤ len`).
+    /// A clip with nothing silent stays untouched; a clip that is ALL
+    /// silent errors — it is never deleted. The source audio file is
+    /// never modified. Returns
+    /// `{"stripped":[{"clip":"<source id>","clip_ids":[<new ids>]}]}`
+    /// for the clips that were split. Undoable — every source clip is
+    /// processed in ONE undo step.
+    ///
+    /// Example: `{"cmd":"strip_silence","args":{"ids":["c3f9k1"],"threshold_db":-50,"min_silence_ms":200,"pad_ms":10,"fade_ms":5}}`
+    StripSilence {
+        /// Ids of the audio clips to strip; at least one required.
+        ids: Vec<String>,
+        /// Silence threshold in dBFS, −120..=0 (default −50).
+        #[serde(default)]
+        threshold_db: Option<f64>,
+        /// Minimum silence length in ms, ≥ 1 (default 200).
+        #[serde(default)]
+        min_silence_ms: Option<f64>,
+        /// Padding kept around each non-silent span in ms, ≥ 0
+        /// (default 10).
+        #[serde(default)]
+        pad_ms: Option<f64>,
+        /// Fade-in/out length on each new clip in ms, ≥ 5 (default 5).
+        #[serde(default)]
+        fade_ms: Option<f64>,
+    },
+
+    /// Delete the timeline content inside a tick range (no ripple).
+    ///
+    /// `start`/`end`: the range on the timeline in ticks — `end` must
+    /// be > `start` (PPQ 960, 4/4: 1 bar = 3840, one step = 240).
+    /// `tracks`: ids of the tracks to edit — omitted, EVERY track is
+    /// edited; an unknown id errors and lists the valid track ids.
+    /// Clips fully inside the range are deleted; clips crossing an
+    /// edge are trimmed to it; a clip spanning the whole range is
+    /// split into two pieces. Works on pattern and audio clips alike:
+    /// for audio clips the kept takes' `src_offset_sec` advance so the
+    /// audio keeps its absolute position, and a cut edge gets no fade
+    /// while a kept outer edge keeps its own (clamped to the new
+    /// length). Later clips do NOT move — the range stays empty; move
+    /// them with `move_clips` to close the gap. Returns
+    /// `{"deleted":[<ids>],"trimmed":[<ids>],"created":[<new ids>]}`
+    /// — all empty with `changed:false` when the range was already
+    /// clear. Undoable — the whole range is ONE undo step.
+    ///
+    /// Example: `{"cmd":"delete_range","args":{"start":3840,"end":7680,"tracks":["t3f9k1"]}}`
+    DeleteRange {
+        /// Range start in ticks (≥ 0).
+        start: u64,
+        /// Range end in ticks (> `start`).
+        end: u64,
+        /// Ids of the tracks to edit. Default: every track.
+        #[serde(default)]
+        tracks: Option<Vec<String>>,
     },
 
     /// Give one clip its own stack of alternatives (break the link).
@@ -1700,6 +1809,9 @@ impl Command {
             Command::SetClipMuted { .. } => "set_clip_muted",
             Command::SetClipGain { .. } => "set_clip_gain",
             Command::SetClipFades { .. } => "set_clip_fades",
+            Command::NormalizeClips { .. } => "normalize_clips",
+            Command::StripSilence { .. } => "strip_silence",
+            Command::DeleteRange { .. } => "delete_range",
             Command::MakeSlotUnique { .. } => "make_slot_unique",
             Command::AddAlternative { .. } => "add_alternative",
             Command::SetActiveAlternative { .. } => "set_active_alternative",
@@ -1772,6 +1884,9 @@ impl Command {
                 | Command::SetClipMuted { .. }
                 | Command::SetClipGain { .. }
                 | Command::SetClipFades { .. }
+                | Command::NormalizeClips { .. }
+                | Command::StripSilence { .. }
+                | Command::DeleteRange { .. }
                 | Command::MakeSlotUnique { .. }
                 | Command::AddAlternative { .. }
                 | Command::SetActiveAlternative { .. }
@@ -2454,6 +2569,31 @@ mod tests {
                 "set_clip_fades",
             ),
             (
+                Command::NormalizeClips {
+                    ids: vec![],
+                    target_db: None,
+                },
+                "normalize_clips",
+            ),
+            (
+                Command::StripSilence {
+                    ids: vec![],
+                    threshold_db: None,
+                    min_silence_ms: None,
+                    pad_ms: None,
+                    fade_ms: None,
+                },
+                "strip_silence",
+            ),
+            (
+                Command::DeleteRange {
+                    start: 0,
+                    end: 0,
+                    tracks: None,
+                },
+                "delete_range",
+            ),
+            (
                 Command::MakeSlotUnique {
                     clip: String::new(),
                 },
@@ -2713,6 +2853,22 @@ mod tests {
                 fade_in: None,
                 fade_out: None,
                 curve: None,
+            },
+            Command::NormalizeClips {
+                ids: vec![],
+                target_db: None,
+            },
+            Command::StripSilence {
+                ids: vec![],
+                threshold_db: None,
+                min_silence_ms: None,
+                pad_ms: None,
+                fade_ms: None,
+            },
+            Command::DeleteRange {
+                start: 0,
+                end: 0,
+                tracks: None,
             },
             Command::MakeSlotUnique {
                 clip: String::new(),

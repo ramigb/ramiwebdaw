@@ -1181,7 +1181,7 @@
       "name": "move_clips"
     },
     {
-      "description": "Trim a pattern clip's edges (non-destructive).\n\n`clip`: id of an existing clip. `start`: new timeline start in\nticks — moving it right drops the head and advances the clip's\npattern offset, so every remaining note keeps its absolute\ntiming; moving it left extends the clip, revealing earlier\npasses of the pattern loop. `len`: new length in ticks (≥ 1) —\nthe right edge, freely extendable since the pattern loops.\nWith only `start`, the clip end is kept (start must stay before\nit); with only `len`, the start is kept. One of the two is\nrequired. Returns\n`{\"clip_id\":\"<id>\",\"start\":<ticks>,\"len\":<ticks>}`. Undoable.\n\nExample: `{\"cmd\":\"trim_clip\",\"args\":{\"clip\":\"c3f9k1\",\"start\":480,\"len\":3360}}`",
+      "description": "Trim a clip's edges (non-destructive).\n\n`clip`: id of an existing clip. `start`: new timeline start in\nticks — moving it right drops the head and advances the clip's\npattern offset (or, for an audio clip, every take's\n`src_offset_sec`), so the remaining content keeps its absolute\ntiming; moving it left extends the clip, revealing earlier\npasses of the pattern loop (an audio clip's take offset clamps\nat 0 — nothing exists before the file's start). `len`: new\nlength in ticks (≥ 1) — the right edge, freely extendable for\npattern clips since the pattern loops. With only `start`, the\nclip end is kept (start must stay before it); with only `len`,\nthe start is kept. One of the two is required. An audio clip's\nfades are clamped so `fade_in + fade_out` fits the new length.\nReturns `{\"clip_id\":\"<id>\",\"start\":<ticks>,\"len\":<ticks>}`.\nUndoable.\n\nExample: `{\"cmd\":\"trim_clip\",\"args\":{\"clip\":\"c3f9k1\",\"start\":480,\"len\":3360}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -1219,7 +1219,7 @@
       "name": "trim_clip"
     },
     {
-      "description": "Split a clip in two at a timeline tick.\n\n`clip`: id of an existing clip. `at`: absolute timeline tick,\nstrictly inside the clip — the error reports the valid open\nrange `(clip start, clip end)`. The head keeps the clip's id\nand start; the tail becomes a new linked clip on the same slot\n(same muted state) whose pattern offset keeps every note at its\nabsolute position — rendering before and after the split is\nidentical. Returns `{\"clip_ids\":[\"<head_id>\",\"<tail_id>\"]}`.\nUndoable — the whole split is one undo step.\n\nExample: `{\"cmd\":\"split_clip\",\"args\":{\"clip\":\"c3f9k1\",\"at\":3840}}`",
+      "description": "Split a clip in two at a timeline tick.\n\n`clip`: id of an existing clip. `at`: absolute timeline tick,\nstrictly inside the clip — the error reports the valid open\nrange `(clip start, clip end)`. The head keeps the clip's id\nand start; the tail becomes a new linked clip on the same slot\n(same muted state) whose pattern offset keeps every note at its\nabsolute position — rendering before and after the split is\nidentical. On an audio clip every take's `src_offset_sec`\nadvances by the head's length in seconds, and fades follow the\nedges: the head keeps `fade_in` (its `fade_out` becomes 0), the\ntail keeps `fade_out` (its `fade_in` becomes 0), each clamped\nto its own length. Returns\n`{\"clip_ids\":[\"<head_id>\",\"<tail_id>\"]}`.\nUndoable — the whole split is one undo step.\n\nExample: `{\"cmd\":\"split_clip\",\"args\":{\"clip\":\"c3f9k1\",\"at\":3840}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -1390,6 +1390,131 @@
       },
       "kind": "command",
       "name": "set_clip_fades"
+    },
+    {
+      "description": "Normalize audio clips to a peak level (non-destructive).\n\n`ids`: ids of existing AUDIO clips (`\"type\":\"audio_clip\"`\nentries of `get_track` → `track.clips[]` — an unknown id errors\nand lists the valid audio clip ids; a pattern clip id errors\nsaying it needs an audio clip). For each clip the command\ndecodes its active take's file, measures the peak of the region\nthe clip actually plays (`src_offset_sec` plus the clip's\nlength in seconds at the current tempo, PPQ 960), and sets\n`gain_db` so that peak lands on `target_db`. `target_db`:\n−60..=0 dBFS, default −1.0 — the usual just-below-full-scale\nheadroom. Only `gain_db` changes — the audio file and every\nother clip field are untouched. Errors: a clip whose played\nregion is silent is named in the error; a clip whose audio\nblob has not synced yet errors `audio_not_synced` (retry when\nsync finishes). Returns\n`{\"normalized\":[{\"clip\":\"<id>\",\"gain_db\":<dB>}]}` in `ids`\norder. Undoable — all clips land in ONE undo step.\n\nExample: `{\"cmd\":\"normalize_clips\",\"args\":{\"ids\":[\"c3f9k1\",\"c9zz00\"],\"target_db\":-1.0}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "description": "Ids of the audio clips to normalize; at least one required.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "target_db": {
+            "default": null,
+            "description": "Target peak in dBFS, −60..=0 (default −1.0).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "normalize_clips"
+    },
+    {
+      "description": "Cut the silent parts out of audio clips (non-destructive).\n\n`ids`: ids of existing AUDIO clips (same resolution and errors\nas `normalize_clips`). For each clip, silence detection runs\nover the region it plays (the active take's file, from\n`src_offset_sec` for the clip's length in seconds at the\ncurrent tempo): windows under `threshold_db` dBFS (default\n−50, −120..=0) lasting at least `min_silence_ms` (default 200,\n≥ 1) count as silence. The clip is replaced by one clip per\nNON-silent span, each widened by `pad_ms` (default 10, ≥ 0)\nand clamped to the played region — overlapping widened spans\nmerge. Every new clip keeps the source's track, takes, gain and\nmuted state; each take's `src_offset_sec` advances so the audio\nkeeps its absolute position (nothing is moved in time). Each\nnew clip gets a `fade_ms` fade-in and fade-out (default 5 —\nminimum 5 ms, rounded UP to whole ticks so it never lands below\n5 ms at any tempo, then clamped so `fade_in + fade_out ≤ len`).\nA clip with nothing silent stays untouched; a clip that is ALL\nsilent errors — it is never deleted. The source audio file is\nnever modified. Returns\n`{\"stripped\":[{\"clip\":\"<source id>\",\"clip_ids\":[<new ids>]}]}`\nfor the clips that were split. Undoable — every source clip is\nprocessed in ONE undo step.\n\nExample: `{\"cmd\":\"strip_silence\",\"args\":{\"ids\":[\"c3f9k1\"],\"threshold_db\":-50,\"min_silence_ms\":200,\"pad_ms\":10,\"fade_ms\":5}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "fade_ms": {
+            "default": null,
+            "description": "Fade-in/out length on each new clip in ms, ≥ 5 (default 5).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "ids": {
+            "description": "Ids of the audio clips to strip; at least one required.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "min_silence_ms": {
+            "default": null,
+            "description": "Minimum silence length in ms, ≥ 1 (default 200).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "pad_ms": {
+            "default": null,
+            "description": "Padding kept around each non-silent span in ms, ≥ 0\n(default 10).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "threshold_db": {
+            "default": null,
+            "description": "Silence threshold in dBFS, −120..=0 (default −50).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "strip_silence"
+    },
+    {
+      "description": "Delete the timeline content inside a tick range (no ripple).\n\n`start`/`end`: the range on the timeline in ticks — `end` must\nbe > `start` (PPQ 960, 4/4: 1 bar = 3840, one step = 240).\n`tracks`: ids of the tracks to edit — omitted, EVERY track is\nedited; an unknown id errors and lists the valid track ids.\nClips fully inside the range are deleted; clips crossing an\nedge are trimmed to it; a clip spanning the whole range is\nsplit into two pieces. Works on pattern and audio clips alike:\nfor audio clips the kept takes' `src_offset_sec` advance so the\naudio keeps its absolute position, and a cut edge gets no fade\nwhile a kept outer edge keeps its own (clamped to the new\nlength). Later clips do NOT move — the range stays empty; move\nthem with `move_clips` to close the gap. Returns\n`{\"deleted\":[<ids>],\"trimmed\":[<ids>],\"created\":[<new ids>]}`\n— all empty with `changed:false` when the range was already\nclear. Undoable — the whole range is ONE undo step.\n\nExample: `{\"cmd\":\"delete_range\",\"args\":{\"start\":3840,\"end\":7680,\"tracks\":[\"t3f9k1\"]}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "description": "Range end in ticks (> `start`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start": {
+            "description": "Range start in ticks (≥ 0).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tracks": {
+            "default": null,
+            "description": "Ids of the tracks to edit. Default: every track.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "delete_range"
     },
     {
       "description": "Give one clip its own stack of alternatives (break the link).\n\n`clip`: id of an existing clip. Linked clips share a slot, so\nediting its pattern changes all of them — this command forks\nthe slot: a new slot on the same track whose variants are fresh\ncopies of the old slot's patterns (same active and keeper\nindex), and only this clip is repointed to it. Editing the new\npatterns then changes this clip alone; every other clip keeps\nplaying the old slot. Returns\n`{\"slot_id\":\"<id>\",\"pattern_ids\":[...]}` — the new slot and its\npattern copies in variant order. Undoable — slot, patterns and\nthe repoint land in one undo step.\n\nExample: `{\"cmd\":\"make_slot_unique\",\"args\":{\"clip\":\"c3f9k1\"}}`",

@@ -596,3 +596,6 @@
 {"ts":"2026-11-21T05:03:25.561Z","op":"set","id":"C-150","by":"orchestrator","cycle":22,"column":"review"}
 {"ts":"2026-11-21T05:03:47.575Z","op":"comment","id":"C-150","text":"Part 1 done in c22: gain + fade-in/out + curve controls in .pl-toolbar for one selected audio clip, fake.ts mirrors set_clip_gain/set_clip_fades. Part 2 (normalize, strip silence, take picker) waits on C-146/C-148.","by":"orchestrator","cycle":22}
 {"ts":"2026-11-21T05:03:47.881Z","op":"set","id":"C-150","by":"orchestrator","cycle":22,"column":"todo"}
+{"ts":"2026-11-21T05:14:25.892Z","op":"set","id":"C-146","by":"orchestrator","cycle":22,"column":"review"}
+{"ts":"2026-11-21T05:18:16.161Z","op":"set","id":"C-146","by":"orchestrator","cycle":22,"column":"done"}
+{"ts":"2026-11-21T05:18:16.163Z","op":"comment","id":"C-146","text":"normalize_clips, strip_silence, delete_range (no ripple); split/trim fade fixes; core→analysis dep; check.sh green","by":"orchestrator","cycle":22}

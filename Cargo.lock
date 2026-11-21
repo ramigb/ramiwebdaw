@@ -1732,6 +1732,7 @@ dependencies = [
  "hound",
  "loro",
  "proptest",
+ "rdaw-analysis",
  "schemars",
  "serde",
  "serde_json",
