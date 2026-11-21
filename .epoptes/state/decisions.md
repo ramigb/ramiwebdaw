@@ -113,3 +113,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c17 · C-108 e2e sends the Tauri drop's exact command sequence via ws (browser drops carry no file path); one drop = one tx "Drop audio". ui/e2e/node.d.ts declares the 3 node builtins structurally (no @types/node dep).
 2026-11-21 · c17 · tone.mp3 fixture regenerated with a synthetic LAME/Info tag (make_tone_mp3.py, no ffmpeg); tag-less MP3s still decode untrimmed (inherent to tag-based gapless).
 2026-11-21 · c17 · M6 split: core stacks → engine quantized switch → dice → history → branches → conflicts (engineer), stack UI / scrubber+branch picker / agent rule / Playwright (frontend), check (helper).
+2026-11-21 · set_active_alternative on an audio clip is an error pointing at set_active_take (M7); audio-clip stacks = takes · Phase 0 data model has slots only for pattern clips; takes arrive with recording.
+2026-11-21 · add_alternative always copies (copy_active / from pattern_id), never shares a pattern between slots; clean_stack/remove_alternative delete the dropped patterns (history keeps them) · avoids aliasing where editing one stack silently changes another.

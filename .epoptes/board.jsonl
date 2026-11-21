@@ -485,3 +485,9 @@
 {"ts":"2026-11-21T02:13:49.928Z","op":"add","id":"C-135","title":"M6-check: fill the M6 section of scripts/milestones-check.sh (every M6 test by name + the Playwright story + no_alloc + parity)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M6","assignee":"helper","cycle":17}
 {"ts":"2026-11-21T02:13:50.211Z","op":"set","id":"C-16","by":"orchestrator","cycle":17,"column":"done"}
 {"ts":"2026-11-21T02:13:50.212Z","op":"comment","id":"C-16","text":"M6 expanded into 11 cards (M6-1..M6-10 + M6-check)","by":"orchestrator","cycle":17}
+{"ts":"2026-11-21T02:15:54.128Z","op":"set","id":"C-125","by":"orchestrator","cycle":18,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T02:21:29.808Z","op":"set","id":"C-125","by":"orchestrator","cycle":18,"column":"review"}
+{"ts":"2026-11-21T02:24:58.406Z","op":"set","id":"C-125","by":"orchestrator","cycle":18,"column":"done"}
+{"ts":"2026-11-21T02:24:58.407Z","op":"comment","id":"C-125","text":"5 stack commands + get_slot query in core, 10 tests in crates/core/tests/stacks.rs, schema regen, check.sh green","by":"orchestrator","cycle":18}
+{"ts":"2026-11-21T02:24:58.696Z","op":"set","id":"C-124","by":"orchestrator","cycle":18,"column":"done"}
+{"ts":"2026-11-21T02:24:58.698Z","op":"comment","id":"C-124","text":"Deviations line: Playlist snap mode is a UI view preference","by":"orchestrator","cycle":18}

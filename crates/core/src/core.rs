@@ -277,6 +277,11 @@ pub struct Core {
     /// file. Memory only (decoded waveforms are cheap to rebuild) and
     /// never in the doc — `RefCell` because `query` takes `&self`.
     peaks_cache: RefCell<HashMap<String, Vec<(f32, f32)>>>,
+    /// The most recent `set_active_alternative` request as
+    /// `(slot_id, quantize)` — runtime only, never in the doc: the doc
+    /// already carries the new `active` index; this is the intent the
+    /// engine bridge reads to schedule the quantized switch (C-126).
+    last_switch: Option<(String, String)>,
 }
 
 impl Default for Core {
@@ -332,6 +337,7 @@ impl Core {
             redo_labels: Vec::new(),
             tx_undo_start: 0,
             peaks_cache: RefCell::new(HashMap::new()),
+            last_switch: None,
         }
     }
 
@@ -449,6 +455,14 @@ impl Core {
         self.transport
     }
 
+    /// The most recent `set_active_alternative` intent as
+    /// `(slot_id, quantize)` — runtime state for the engine bridge
+    /// (C-126), never in the doc. `None` until the first switch
+    /// request; not cleared by undo.
+    pub fn last_switch(&self) -> Option<&(String, String)> {
+        self.last_switch.as_ref()
+    }
+
     /// The runtime view state (focused view, target, range, selection)
     /// — lives in this `Core` only, never in the doc.
     pub fn view(&self) -> &ViewState {
@@ -557,6 +571,7 @@ impl Core {
                     .ok_or_else(|| unknown_pattern_err(&project, &pattern))?;
                 Ok(json!({ "pattern": p }))
             }
+            Query::GetSlot { slot, clip } => self.get_slot(slot.as_deref(), clip.as_deref()),
             Query::GetTransport {} => {
                 let project = self.doc.materialize().project;
                 Ok(json!({
@@ -695,6 +710,28 @@ impl Core {
             Command::DeleteClips { clips } => self.delete_clips(&clips, &origin),
             Command::SetClipMuted { clips, muted } => self.set_clip_muted(&clips, muted, &origin),
             Command::MakeSlotUnique { clip } => self.make_slot_unique(&clip, &origin),
+            Command::AddAlternative {
+                slot,
+                from,
+                pattern_id,
+            } => self.add_alternative(&slot, from.as_deref(), pattern_id.as_deref(), &origin),
+            Command::SetActiveAlternative {
+                slot,
+                clip,
+                index,
+                quantize,
+            } => self.set_active_alternative(
+                slot.as_deref(),
+                clip.as_deref(),
+                index,
+                quantize.as_deref(),
+                &origin,
+            ),
+            Command::SetKeeper { slot, index } => self.set_keeper(&slot, index, &origin),
+            Command::CleanStack { slot } => self.clean_stack(&slot, &origin),
+            Command::RemoveAlternative { slot, index } => {
+                self.remove_alternative(&slot, index, &origin)
+            }
             Command::AddSection { name, start, end } => {
                 self.add_section(&name, start, end, &origin)
             }
@@ -3178,6 +3215,384 @@ impl Core {
             value: json!({ "slot_id": new_slot_id, "pattern_ids": new_pids }),
             changed: true,
         })
+    }
+
+    /// `add_alternative`: resolves the slot, builds the new variant per
+    /// `from` — a fresh copy with a new pattern id and new note ids,
+    /// never a shared reference — appends it to `variants` and makes it
+    /// active, all inside ONE commit (one undo step).
+    fn add_alternative(
+        &mut self,
+        slot: &str,
+        from: Option<&str>,
+        pattern_id: Option<&str>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let sl = project
+            .slots
+            .get(slot)
+            .ok_or_else(|| unknown_slot_err(&project, slot))?;
+        // Materialize guarantees a non-empty `variants` and an in-range
+        // `active`, and that every variant id resolves to a pattern.
+        let active_pid = sl.variants[sl.active].clone();
+        let active = project
+            .patterns
+            .get(&active_pid)
+            .ok_or_else(|| unknown_pattern_err(&project, &active_pid))?;
+        let from = from.unwrap_or("copy_active");
+        let mut new_pat = match from {
+            "copy_active" | "empty" => {
+                if let Some(p) = pattern_id {
+                    return Err(invalid_args(format!(
+                        "pattern_id \"{p}\" is only used with from \"pattern\" (got from \"{from}\"). Drop it or pass from \"pattern\""
+                    )));
+                }
+                let mut p = active.clone();
+                if from == "empty" {
+                    p.notes.clear();
+                }
+                p
+            }
+            "pattern" => {
+                let Some(pid) = pattern_id else {
+                    return Err(invalid_args(
+                        "from \"pattern\" needs pattern_id — any pattern in the project (a key of get_context → project.patterns). Example: {\"slot\":\"<slot_id>\",\"from\":\"pattern\",\"pattern_id\":\"<pattern_id>\"}",
+                    ));
+                };
+                project
+                    .patterns
+                    .get(pid)
+                    .ok_or_else(|| unknown_pattern_err(&project, pid))?
+                    .clone()
+            }
+            other => {
+                return Err(invalid_args(format!(
+                    "unknown from \"{other}\". Valid modes: \"copy_active\" (default), \"empty\", \"pattern\". Example: {{\"slot\":\"{slot}\",\"from\":\"copy_active\"}}"
+                )));
+            }
+        };
+        new_pat.id = self.next_id();
+        for n in &mut new_pat.notes {
+            n.id = self.next_id();
+        }
+        let index = sl.variants.len();
+        let sid = slot.to_string();
+        let pid = new_pat.id.clone();
+        let pid_in = pid.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Add alternative to slot \"{slot}\""),
+            move |root| {
+                let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+                write_pattern_map(&patterns, &new_pat)?;
+                let sm = slot_map(root, &sid)?;
+                variants_container(&sm)?.push(pid_in)?;
+                sm.insert("active", index as i64)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "pattern_id": pid, "index": index }),
+            changed: true,
+        })
+    }
+
+    /// `set_active_alternative`: resolves the slot (directly or through
+    /// a pattern clip), validates the index and the quantize mode, then
+    /// writes `active` inside ONE commit. The requested quantize is
+    /// remembered in `last_switch` — runtime state the engine bridge
+    /// reads for the quantized switch (C-126); it is never in the doc.
+    fn set_active_alternative(
+        &mut self,
+        slot: Option<&str>,
+        clip: Option<&str>,
+        index: i64,
+        quantize: Option<&str>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let sl = resolve_slot(&project, slot, clip)?;
+        let slot_id = sl.id.clone();
+        let n = sl.variants.len() as i64;
+        if !(0..n).contains(&index) {
+            return Err(invalid_args(format!(
+                "index must be between 0 and {} (slot \"{slot_id}\" has {n} alternatives; got {index}). Read the stack with get_slot: {{\"slot\":\"{slot_id}\"}}",
+                n - 1
+            )));
+        }
+        let quantize = match quantize.unwrap_or("bar") {
+            q @ ("now" | "beat" | "bar") => q.to_string(),
+            other => {
+                return Err(invalid_args(format!(
+                    "unknown quantize \"{other}\". Valid values: \"now\", \"beat\", \"bar\" (default \"bar\")"
+                )));
+            }
+        };
+        // The intent is recorded even when the index is already active:
+        // the engine bridge consumes it the same way either way.
+        self.last_switch = Some((slot_id.clone(), quantize.clone()));
+        if sl.active as i64 == index {
+            return Ok(DispatchOk {
+                value: json!({ "slot_id": slot_id, "index": index, "quantize": quantize }),
+                changed: false,
+            });
+        }
+        let sid = slot_id.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Switch slot \"{slot_id}\" to alternative {index}"),
+            move |root| slot_map(root, &sid)?.insert("active", index),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "slot_id": slot_id, "index": index, "quantize": quantize }),
+            changed: true,
+        })
+    }
+
+    /// `set_keeper`: writes `keeper` (an index or null) on the slot map
+    /// inside ONE commit. An absent `index` errors — the caller must
+    /// pass an index or an explicit `null` to clear.
+    fn set_keeper(
+        &mut self,
+        slot: &str,
+        index: Option<Option<i64>>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let sl = project
+            .slots
+            .get(slot)
+            .ok_or_else(|| unknown_slot_err(&project, slot))?;
+        let n = sl.variants.len() as i64;
+        let keeper = match index {
+            Some(Some(k)) => {
+                if !(0..n).contains(&k) {
+                    return Err(invalid_args(format!(
+                        "index must be between 0 and {} (slot \"{slot}\" has {n} alternatives; got {k}), or null to clear the keeper",
+                        n - 1
+                    )));
+                }
+                Some(k)
+            }
+            Some(None) => None,
+            None => {
+                return Err(invalid_args(format!(
+                    "pass \"index\": the variant to mark (0–{}) or null to clear the keeper. Example: {{\"slot\":\"{slot}\",\"index\":0}}",
+                    n - 1
+                )));
+            }
+        };
+        if keeper == sl.keeper.map(|k| k as i64) {
+            return Ok(DispatchOk {
+                value: json!({ "slot_id": slot, "keeper": keeper }),
+                changed: false,
+            });
+        }
+        let sid = slot.to_string();
+        let label = match keeper {
+            Some(k) => format!("Keep alternative {k} on slot \"{slot}\""),
+            None => format!("Clear the keeper on slot \"{slot}\""),
+        };
+        self.commit(origin.clone(), &label, move |root| {
+            slot_map(root, &sid)?.insert("keeper", keeper.map_or(LoroValue::Null, LoroValue::I64))
+        })?;
+        Ok(DispatchOk {
+            value: json!({ "slot_id": slot, "keeper": keeper }),
+            changed: true,
+        })
+    }
+
+    /// `clean_stack`: collapses the slot to its keeper — `variants`
+    /// becomes `[keeper]`, `active`/`keeper` become 0 — and deletes the
+    /// dropped patterns from `K_PATTERNS` (unless another slot still
+    /// references them), all inside ONE commit (one undo step).
+    fn clean_stack(&mut self, slot: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let sl = project
+            .slots
+            .get(slot)
+            .ok_or_else(|| unknown_slot_err(&project, slot))?;
+        let Some(k) = sl.keeper else {
+            return Err(invalid_args(format!(
+                "slot \"{slot}\" has no keeper set — call set_keeper first with one of the valid indices 0–{}. Example: {{\"slot\":\"{slot}\",\"index\":{}}}",
+                sl.variants.len() - 1,
+                sl.active
+            )));
+        };
+        let kept_pid = sl.variants[k].clone();
+        // Patterns another slot also references are removed from this
+        // stack but not deleted from the patterns map.
+        let still_used: HashSet<&str> = project
+            .slots
+            .values()
+            .filter(|s| s.id != sl.id)
+            .flat_map(|s| s.variants.iter().map(String::as_str))
+            .collect();
+        let removed: Vec<String> = sl
+            .variants
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != k)
+            .map(|(_, p)| p.clone())
+            .collect();
+        let drop_patterns: Vec<String> = removed
+            .iter()
+            .filter(|p| !still_used.contains(p.as_str()))
+            .cloned()
+            .collect();
+        let sid = slot.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Clean the stack on slot \"{slot}\""),
+            move |root| {
+                let sm = slot_map(root, &sid)?;
+                let variants = variants_container(&sm)?;
+                variants.delete(0, variants.len())?;
+                variants.push(kept_pid)?;
+                sm.insert("active", 0_i64)?;
+                sm.insert("keeper", 0_i64)?;
+                let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+                for pid in &drop_patterns {
+                    patterns.delete(pid)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "removed_pattern_ids": removed }),
+            changed: true,
+        })
+    }
+
+    /// `remove_alternative`: deletes one variant — refused on the last
+    /// one — fixes `active` (same pattern when it survives, else
+    /// clamped) and `keeper` (shifted down, or cleared when the keeper
+    /// was removed), and drops the pattern from `K_PATTERNS` when no
+    /// other slot uses it, inside ONE commit (one undo step).
+    fn remove_alternative(
+        &mut self,
+        slot: &str,
+        index: i64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let sl = project
+            .slots
+            .get(slot)
+            .ok_or_else(|| unknown_slot_err(&project, slot))?;
+        let n = sl.variants.len() as i64;
+        if n == 1 {
+            return Err(invalid_args(
+                "a slot needs at least one alternative — remove_alternative cannot take the last one; delete the clips instead with delete_clips",
+            ));
+        }
+        if !(0..n).contains(&index) {
+            return Err(invalid_args(format!(
+                "index must be between 0 and {} (slot \"{slot}\" has {n} alternatives; got {index}). Read the stack with get_slot: {{\"slot\":\"{slot}\"}}",
+                n - 1
+            )));
+        }
+        let idx = index as usize;
+        let removed_pid = sl.variants[idx].clone();
+        let new_len = n - 1;
+        let active = sl.active as i64;
+        // Stay on the same pattern when it survives the removal (its
+        // index shifts down by one when the removed variant was before
+        // it), otherwise clamp to the shrunken stack.
+        let new_active = if active > index {
+            active - 1
+        } else if active == index {
+            index.min(new_len - 1)
+        } else {
+            active
+        };
+        let new_keeper = match sl.keeper.map(|k| k as i64) {
+            Some(k) if k == index => None,
+            Some(k) if k > index => Some(k - 1),
+            other => other,
+        };
+        // Drop the pattern only when no other slot still references it.
+        let still_used = project
+            .slots
+            .values()
+            .filter(|s| s.id != sl.id)
+            .any(|s| s.variants.iter().any(|v| v == &removed_pid));
+        let sid = slot.to_string();
+        let rp = removed_pid.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Remove alternative {index} from slot \"{slot}\""),
+            move |root| {
+                let sm = slot_map(root, &sid)?;
+                variants_container(&sm)?.delete(idx, 1)?;
+                sm.insert("active", new_active)?;
+                sm.insert("keeper", new_keeper.map_or(LoroValue::Null, LoroValue::I64))?;
+                if !still_used {
+                    root.ensure_mergeable_map(K_PATTERNS)?.delete(&rp)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({
+                "slot_id": slot,
+                "active": new_active,
+                "keeper": new_keeper,
+                "removed_pattern_id": removed_pid,
+            }),
+            changed: true,
+        })
+    }
+
+    /// `get_slot`: resolves the slot (directly or through a pattern
+    /// clip) and returns its stack plus the ids of every clip playing
+    /// it. Read-only — never mutates the document.
+    fn get_slot(&self, slot: Option<&str>, clip: Option<&str>) -> Result<Value, CoreError> {
+        let project = self.doc.materialize().project;
+        let sl = resolve_slot(&project, slot, clip)?;
+        let clips: Vec<&str> = project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| match c {
+                Clip::PatternClip { id, slot, .. } if slot == &sl.id => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let variants: Vec<Value> = sl
+            .variants
+            .iter()
+            .enumerate()
+            .map(|(i, pid)| match project.patterns.get(pid) {
+                Some(p) => json!({
+                    "index": i,
+                    "pattern_id": pid,
+                    "name": p.name,
+                    "note_count": p.notes.len(),
+                    "length": p.length_ticks,
+                    "origin": p.origin,
+                }),
+                // Materialize already drops dead variant ids; a miss
+                // here means a broken doc — reported, never panicked.
+                None => json!({
+                    "index": i,
+                    "pattern_id": pid,
+                    "name": null,
+                    "note_count": 0,
+                    "length": 0,
+                    "origin": null,
+                }),
+            })
+            .collect();
+        Ok(json!({
+            "slot_id": sl.id,
+            "track": sl.track,
+            "active": sl.active,
+            "keeper": sl.keeper,
+            "clips": clips,
+            "variants": variants,
+        }))
     }
 
     /// `add_section`: validates the name and the `start < end` range
@@ -5855,6 +6270,25 @@ fn unknown_pattern_err(project: &Project, pattern: &str) -> CoreError {
     })
 }
 
+/// `invalid_args` for a slot id that is not in the materialized
+/// project: lists every existing slot id + the track it belongs to, or
+/// explains how to create one.
+fn unknown_slot_err(project: &Project, slot: &str) -> CoreError {
+    let known = project
+        .slots
+        .values()
+        .map(|s| format!("{} (track \"{}\")", s.id, s.track))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if known.is_empty() {
+        format!(
+            "unknown slot \"{slot}\": the project has no slots yet. Create one first with create_pattern: {{\"track\":\"<track_id>\"}}"
+        )
+    } else {
+        format!("unknown slot \"{slot}\". Existing slots: {known}")
+    })
+}
+
 /// `invalid_args` for a section id that is not in the materialized
 /// project: lists every existing section id + name.
 fn unknown_section_err(project: &Project, section: &str) -> CoreError {
@@ -5973,6 +6407,29 @@ fn notes_container(root: &LoroMap, pattern_id: &str) -> LoroResult<LoroList> {
     match pm.get("notes") {
         Some(ValueOrContainer::Container(Container::List(l))) => Ok(l),
         _ => pm.insert_container("notes", LoroList::new()),
+    }
+}
+
+/// The slot's [`LoroMap`] inside a commit — the write counterpart of
+/// the `K_SLOTS` reader in `doc.rs`. Commands validate against the
+/// materialized project before committing; a missing map is a broken
+/// doc, not a caller error.
+fn slot_map(root: &LoroMap, slot_id: &str) -> LoroResult<LoroMap> {
+    let slots = root.ensure_mergeable_map(K_SLOTS)?;
+    match slots.get(slot_id) {
+        Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
+        _ => Err(LoroError::ArgErr(
+            format!("slot \"{slot_id}\" is missing").into(),
+        )),
+    }
+}
+
+/// The slot's `variants` [`LoroList`] inside a commit, repairing a
+/// missing or wrong-typed `variants` key with a fresh list.
+fn variants_container(sm: &LoroMap) -> LoroResult<LoroList> {
+    match sm.get("variants") {
+        Some(ValueOrContainer::Container(Container::List(l))) => Ok(l),
+        _ => sm.insert_container("variants", LoroList::new()),
     }
 }
 
@@ -6178,6 +6635,43 @@ fn resolve_clips<'p>(
 /// commands' resolver.
 fn resolve_clip<'p>(project: &'p Project, id: &str) -> Result<(&'p Track, &'p Clip), CoreError> {
     find_clip(project, id).ok_or_else(|| unknown_clips_err(project, &[id]))
+}
+
+/// The slot a `slot`/`clip` argument pair points at — the resolver the
+/// `set_active_alternative` command and `get_slot` query share.
+/// Exactly one of the two must be given (both or neither errors); a
+/// pattern clip resolves to its slot, an audio clip errors — its
+/// alternatives are takes, not slot variants.
+fn resolve_slot<'p>(
+    project: &'p Project,
+    slot: Option<&str>,
+    clip: Option<&str>,
+) -> Result<&'p Slot, CoreError> {
+    if slot.is_some() == clip.is_some() {
+        return Err(invalid_args(
+            "pass exactly one of slot or clip. Example: {\"slot\":\"<slot_id>\"} or {\"clip\":\"<clip_id>\"}",
+        ));
+    }
+    if let Some(cid) = clip {
+        let (_, c) = resolve_clip(project, cid)?;
+        return match c {
+            Clip::PatternClip { slot, .. } => {
+                project.slots.get(slot.as_str()).ok_or_else(|| {
+                    invalid_args(format!(
+                        "clip \"{cid}\" references slot \"{slot}\", which is not in the project"
+                    ))
+                })
+            }
+            Clip::AudioClip { .. } => Err(invalid_args(
+                "audio clip alternatives are takes, not slot variants — set_active_take arrives with recording (M7). Pass a pattern clip or a slot id",
+            )),
+        };
+    }
+    let sid = slot.expect("exactly one checked");
+    project
+        .slots
+        .get(sid)
+        .ok_or_else(|| unknown_slot_err(project, sid))
 }
 
 /// Writes `pat` as a fresh pattern map inside a commit — the same

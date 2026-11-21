@@ -1200,6 +1200,151 @@
       "name": "make_slot_unique"
     },
     {
+      "description": "Add an alternative to a slot's stack.\n\n`slot`: id of an existing slot (a key of `get_context` →\n`project.slots`; an unknown id errors and lists the valid ones).\n`from`: how the alternative is made — `\"copy_active\"` (default):\na fresh copy of the active pattern (new pattern id, new note ids\n— always a copy, never a shared reference); `\"empty\"`: a blank\npattern with the active one's length and row setup, no notes;\n`\"pattern\"`: a fresh copy of `pattern_id` (required for this\nmode; any pattern in the project, not just this stack's).\nPassing `pattern_id` with any other `from` errors. The new\npattern is appended to the stack and made active — linked clips\nshare a slot, so every clip on it starts playing the new\nalternative. Returns `{\"pattern_id\":\"<id>\",\"index\":<n>}` —\n`index` is the new variant's 0-based position. Undoable —\npattern + slot update are one undo step.\n\nExample: `{\"cmd\":\"add_alternative\",\"args\":{\"slot\":\"sl3f9k1\",\"from\":\"copy_active\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "default": null,
+            "description": "`\"copy_active\"` (default) | `\"empty\"` | `\"pattern\"`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pattern_id": {
+            "default": null,
+            "description": "Source pattern id — required when `from` is `\"pattern\"`,\nrejected otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slot": {
+            "description": "Id of the slot to grow.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slot"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "add_alternative"
+    },
+    {
+      "description": "Switch which alternative a slot's clips play.\n\nPass exactly one of `slot` / `clip` — both or neither errors.\n`clip` resolves a pattern clip to its slot; an audio clip errors\n— audio clip alternatives are takes: `set_active_take` arrives\nwith recording (M7). Linked clips share a slot, so a flip changes\nwhat EVERY clip on that slot plays, not just the one addressed.\n`index`: the variant to activate, 0 to `variants - 1` (an\nout-of-range index errors and states the valid range — read the\nstack with `get_slot`). `quantize`: when the switch lands while\nplaying — `\"now\"`, `\"beat\"` or `\"bar\"` (default `\"bar\"`): the\ndocument records the new active index right away and the engine\napplies it at the next boundary, always in time. Returns\n`{\"slot_id\",\"index\",\"quantize\"}`. Undoable.\n\nExample: `{\"cmd\":\"set_active_alternative\",\"args\":{\"clip\":\"c3f9k1\",\"index\":1,\"quantize\":\"bar\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "clip": {
+            "default": null,
+            "description": "Id of a pattern clip whose slot to flip. Mutually exclusive\nwith `slot`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "description": "Variant index to activate, 0 to `variants - 1`.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "quantize": {
+            "default": null,
+            "description": "`\"now\"` | `\"beat\"` | `\"bar\"` (default) — when the switch\nlands while playing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slot": {
+            "default": null,
+            "description": "Id of the slot to flip. Mutually exclusive with `clip`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_active_alternative"
+    },
+    {
+      "description": "Mark a slot's keeper — the alternative `clean_stack` preserves.\n\n`slot`: id of an existing slot. `index`: the variant to mark,\n0 to `variants - 1` (an out-of-range index errors and states the\nvalid range); `null` clears the keeper. Returns\n`{\"slot_id\",\"keeper\"}` — `keeper` is the marked index or null.\nUndoable.\n\nExample: `{\"cmd\":\"set_keeper\",\"args\":{\"slot\":\"sl3f9k1\",\"index\":2}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "description": "Variant index to mark, or `null` to clear the keeper.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "slot": {
+            "description": "Id of the slot.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slot"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_keeper"
+    },
+    {
+      "description": "Collapse a slot's stack to its keeper only.\n\n`slot`: id of an existing slot. Keeps only the variant marked by\n`set_keeper`: `variants` becomes `[keeper]`, `active` and\n`keeper` become 0. With no keeper set the call errors and tells\nyou to call `set_keeper` first, listing the valid indices. The\nremoved patterns are deleted from the project — history still\nhas them, so undo restores the whole stack. Returns\n`{\"removed_pattern_ids\":[...]}`. Undoable.\n\nExample: `{\"cmd\":\"clean_stack\",\"args\":{\"slot\":\"sl3f9k1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "slot": {
+            "description": "Id of the slot to clean.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slot"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "clean_stack"
+    },
+    {
+      "description": "Remove one alternative from a slot's stack.\n\n`slot`: id of an existing slot. `index`: the variant to remove,\n0 to `variants - 1`. Refused when it is the last one — a slot\nneeds at least one alternative; delete the clips instead\n(`delete_clips`). `active` stays on the same pattern when it\nsurvives, else clamps to the shrunken stack; `keeper` shifts\ndown, or clears when the keeper itself was removed. The removed\npattern is deleted from the project — history still has it.\nLinked clips share the slot, so every clip follows the fix-up at\nonce. Returns `{\"slot_id\",\"active\",\"keeper\",\"removed_pattern_id\"}`.\nUndoable.\n\nExample: `{\"cmd\":\"remove_alternative\",\"args\":{\"slot\":\"sl3f9k1\",\"index\":1}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "description": "Variant index to remove, 0 to `variants - 1`.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "slot": {
+            "description": "Id of the slot.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slot",
+          "index"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "remove_alternative"
+    },
+    {
       "description": "Add a named section to the ruler (Intro, Verse, Hook…).\n\n`name`: display name, 1–100 characters after trimming\nwhitespace. `start`/`end`: the section's range on the timeline\nin ticks, 0 ≤ start < end (PPQ 960, 4/4: 1 bar = 3840, one 16th\nstep = 240). Sections may overlap — they are labels on the\nruler, not regions that own clips. To loop a section pass its\n`start`/`end` to `set_loop`. Returns `{\"section_id\":\"<id>\"}`.\nUndoable.\n\nExample: `{\"cmd\":\"add_section\",\"args\":{\"name\":\"Verse\",\"start\":7680,\"end\":23040}}`",
       "input_schema": {
         "additionalProperties": false,
@@ -2471,6 +2616,33 @@
       },
       "kind": "query",
       "name": "get_pattern"
+    },
+    {
+      "description": "Read one slot's stack of alternatives.\n\nPass exactly one of `slot` / `clip` — both or neither errors.\n`slot`: id of an existing slot (a key of `get_context` →\n`project.slots`; an unknown id errors and lists the valid ones).\n`clip` resolves a pattern clip to its slot; an audio clip errors\n— audio clip alternatives are takes, read the clip's `takes` with\n`get_track` instead. Returns `{\"slot_id\",\"track\",\"active\",\n\"keeper\",\"clips\",\"variants\"}` — `clips` lists the ids of every\nclip playing this slot (linked clips share it, so a flip changes\nall of them), `variants` one entry per alternative\n`{\"index\",\"pattern_id\",\"name\",\"note_count\",\"length\",\"origin\"}` in\nstack order, where `length` is the pattern's `length_ticks`.\n\nExample: `{\"query\":\"get_slot\",\"args\":{\"slot\":\"sl3f9k1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "clip": {
+            "default": null,
+            "description": "Id of a pattern clip whose slot to read. Mutually exclusive\nwith `slot`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slot": {
+            "default": null,
+            "description": "Id of an existing slot. Mutually exclusive with `clip`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "get_slot"
     },
     {
       "description": "Read transport, loop/metronome, and audio-device state.\n\nReturns `{playing, playhead_ticks, loop_region, metronome,\naudio_device}`. `playing`/`playhead_ticks` and `audio_device` are\nruntime state (never saved or synced); `loop_region` (null or\n`{start,end}` in ticks) and `metronome` (`{enabled}`) are project\nfields.\n\nExample: `{\"query\":\"get_transport\",\"args\":{}}`",

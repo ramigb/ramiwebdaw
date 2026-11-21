@@ -714,6 +714,126 @@ pub enum Command {
         clip: String,
     },
 
+    /// Add an alternative to a slot's stack.
+    ///
+    /// `slot`: id of an existing slot (a key of `get_context` →
+    /// `project.slots`; an unknown id errors and lists the valid ones).
+    /// `from`: how the alternative is made — `"copy_active"` (default):
+    /// a fresh copy of the active pattern (new pattern id, new note ids
+    /// — always a copy, never a shared reference); `"empty"`: a blank
+    /// pattern with the active one's length and row setup, no notes;
+    /// `"pattern"`: a fresh copy of `pattern_id` (required for this
+    /// mode; any pattern in the project, not just this stack's).
+    /// Passing `pattern_id` with any other `from` errors. The new
+    /// pattern is appended to the stack and made active — linked clips
+    /// share a slot, so every clip on it starts playing the new
+    /// alternative. Returns `{"pattern_id":"<id>","index":<n>}` —
+    /// `index` is the new variant's 0-based position. Undoable —
+    /// pattern + slot update are one undo step.
+    ///
+    /// Example: `{"cmd":"add_alternative","args":{"slot":"sl3f9k1","from":"copy_active"}}`
+    AddAlternative {
+        /// Id of the slot to grow.
+        slot: String,
+        /// `"copy_active"` (default) | `"empty"` | `"pattern"`.
+        #[serde(default)]
+        from: Option<String>,
+        /// Source pattern id — required when `from` is `"pattern"`,
+        /// rejected otherwise.
+        #[serde(default)]
+        pattern_id: Option<String>,
+    },
+
+    /// Switch which alternative a slot's clips play.
+    ///
+    /// Pass exactly one of `slot` / `clip` — both or neither errors.
+    /// `clip` resolves a pattern clip to its slot; an audio clip errors
+    /// — audio clip alternatives are takes: `set_active_take` arrives
+    /// with recording (M7). Linked clips share a slot, so a flip changes
+    /// what EVERY clip on that slot plays, not just the one addressed.
+    /// `index`: the variant to activate, 0 to `variants - 1` (an
+    /// out-of-range index errors and states the valid range — read the
+    /// stack with `get_slot`). `quantize`: when the switch lands while
+    /// playing — `"now"`, `"beat"` or `"bar"` (default `"bar"`): the
+    /// document records the new active index right away and the engine
+    /// applies it at the next boundary, always in time. Returns
+    /// `{"slot_id","index","quantize"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_active_alternative","args":{"clip":"c3f9k1","index":1,"quantize":"bar"}}`
+    SetActiveAlternative {
+        /// Id of the slot to flip. Mutually exclusive with `clip`.
+        #[serde(default)]
+        slot: Option<String>,
+        /// Id of a pattern clip whose slot to flip. Mutually exclusive
+        /// with `slot`.
+        #[serde(default)]
+        clip: Option<String>,
+        /// Variant index to activate, 0 to `variants - 1`.
+        index: i64,
+        /// `"now"` | `"beat"` | `"bar"` (default) — when the switch
+        /// lands while playing.
+        #[serde(default)]
+        quantize: Option<String>,
+    },
+
+    /// Mark a slot's keeper — the alternative `clean_stack` preserves.
+    ///
+    /// `slot`: id of an existing slot. `index`: the variant to mark,
+    /// 0 to `variants - 1` (an out-of-range index errors and states the
+    /// valid range); `null` clears the keeper. Returns
+    /// `{"slot_id","keeper"}` — `keeper` is the marked index or null.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"set_keeper","args":{"slot":"sl3f9k1","index":2}}`
+    SetKeeper {
+        /// Id of the slot.
+        slot: String,
+        /// Variant index to mark, or `null` to clear the keeper.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_some"
+        )]
+        index: Option<Option<i64>>,
+    },
+
+    /// Collapse a slot's stack to its keeper only.
+    ///
+    /// `slot`: id of an existing slot. Keeps only the variant marked by
+    /// `set_keeper`: `variants` becomes `[keeper]`, `active` and
+    /// `keeper` become 0. With no keeper set the call errors and tells
+    /// you to call `set_keeper` first, listing the valid indices. The
+    /// removed patterns are deleted from the project — history still
+    /// has them, so undo restores the whole stack. Returns
+    /// `{"removed_pattern_ids":[...]}`. Undoable.
+    ///
+    /// Example: `{"cmd":"clean_stack","args":{"slot":"sl3f9k1"}}`
+    CleanStack {
+        /// Id of the slot to clean.
+        slot: String,
+    },
+
+    /// Remove one alternative from a slot's stack.
+    ///
+    /// `slot`: id of an existing slot. `index`: the variant to remove,
+    /// 0 to `variants - 1`. Refused when it is the last one — a slot
+    /// needs at least one alternative; delete the clips instead
+    /// (`delete_clips`). `active` stays on the same pattern when it
+    /// survives, else clamps to the shrunken stack; `keeper` shifts
+    /// down, or clears when the keeper itself was removed. The removed
+    /// pattern is deleted from the project — history still has it.
+    /// Linked clips share the slot, so every clip follows the fix-up at
+    /// once. Returns `{"slot_id","active","keeper","removed_pattern_id"}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"remove_alternative","args":{"slot":"sl3f9k1","index":1}}`
+    RemoveAlternative {
+        /// Id of the slot.
+        slot: String,
+        /// Variant index to remove, 0 to `variants - 1`.
+        index: i64,
+    },
+
     /// Add a named section to the ruler (Intro, Verse, Hook…).
     ///
     /// `name`: display name, 1–100 characters after trimming
@@ -1319,6 +1439,11 @@ impl Command {
             Command::DeleteClips { .. } => "delete_clips",
             Command::SetClipMuted { .. } => "set_clip_muted",
             Command::MakeSlotUnique { .. } => "make_slot_unique",
+            Command::AddAlternative { .. } => "add_alternative",
+            Command::SetActiveAlternative { .. } => "set_active_alternative",
+            Command::SetKeeper { .. } => "set_keeper",
+            Command::CleanStack { .. } => "clean_stack",
+            Command::RemoveAlternative { .. } => "remove_alternative",
             Command::AddSection { .. } => "add_section",
             Command::UpdateSection { .. } => "update_section",
             Command::RemoveSection { .. } => "remove_section",
@@ -1381,6 +1506,11 @@ impl Command {
                 | Command::DeleteClips { .. }
                 | Command::SetClipMuted { .. }
                 | Command::MakeSlotUnique { .. }
+                | Command::AddAlternative { .. }
+                | Command::SetActiveAlternative { .. }
+                | Command::SetKeeper { .. }
+                | Command::CleanStack { .. }
+                | Command::RemoveAlternative { .. }
                 | Command::AddSection { .. }
                 | Command::UpdateSection { .. }
                 | Command::RemoveSection { .. }
@@ -1507,6 +1637,31 @@ pub enum Query {
     GetPattern {
         /// Id of an existing pattern.
         pattern: String,
+    },
+
+    /// Read one slot's stack of alternatives.
+    ///
+    /// Pass exactly one of `slot` / `clip` — both or neither errors.
+    /// `slot`: id of an existing slot (a key of `get_context` →
+    /// `project.slots`; an unknown id errors and lists the valid ones).
+    /// `clip` resolves a pattern clip to its slot; an audio clip errors
+    /// — audio clip alternatives are takes, read the clip's `takes` with
+    /// `get_track` instead. Returns `{"slot_id","track","active",
+    /// "keeper","clips","variants"}` — `clips` lists the ids of every
+    /// clip playing this slot (linked clips share it, so a flip changes
+    /// all of them), `variants` one entry per alternative
+    /// `{"index","pattern_id","name","note_count","length","origin"}` in
+    /// stack order, where `length` is the pattern's `length_ticks`.
+    ///
+    /// Example: `{"query":"get_slot","args":{"slot":"sl3f9k1"}}`
+    GetSlot {
+        /// Id of an existing slot. Mutually exclusive with `clip`.
+        #[serde(default)]
+        slot: Option<String>,
+        /// Id of a pattern clip whose slot to read. Mutually exclusive
+        /// with `slot`.
+        #[serde(default)]
+        clip: Option<String>,
     },
 
     /// Read transport, loop/metronome, and audio-device state.
@@ -1749,6 +1904,7 @@ impl Query {
             Query::GetContext { .. } => "get_context",
             Query::GetTrack { .. } => "get_track",
             Query::GetPattern { .. } => "get_pattern",
+            Query::GetSlot { .. } => "get_slot",
             Query::GetTransport {} => "get_transport",
             Query::ListAudioDevices {} => "list_audio_devices",
             Query::ListLibraryFolders {} => "list_library_folders",
@@ -1986,6 +2142,43 @@ mod tests {
                 "make_slot_unique",
             ),
             (
+                Command::AddAlternative {
+                    slot: String::new(),
+                    from: None,
+                    pattern_id: None,
+                },
+                "add_alternative",
+            ),
+            (
+                Command::SetActiveAlternative {
+                    slot: None,
+                    clip: None,
+                    index: 0,
+                    quantize: None,
+                },
+                "set_active_alternative",
+            ),
+            (
+                Command::SetKeeper {
+                    slot: String::new(),
+                    index: None,
+                },
+                "set_keeper",
+            ),
+            (
+                Command::CleanStack {
+                    slot: String::new(),
+                },
+                "clean_stack",
+            ),
+            (
+                Command::RemoveAlternative {
+                    slot: String::new(),
+                    index: 0,
+                },
+                "remove_alternative",
+            ),
+            (
                 Command::AddSection {
                     name: String::new(),
                     start: 0,
@@ -2186,6 +2379,28 @@ mod tests {
             },
             Command::MakeSlotUnique {
                 clip: String::new(),
+            },
+            Command::AddAlternative {
+                slot: String::new(),
+                from: None,
+                pattern_id: None,
+            },
+            Command::SetActiveAlternative {
+                slot: None,
+                clip: None,
+                index: 0,
+                quantize: None,
+            },
+            Command::SetKeeper {
+                slot: String::new(),
+                index: None,
+            },
+            Command::CleanStack {
+                slot: String::new(),
+            },
+            Command::RemoveAlternative {
+                slot: String::new(),
+                index: 0,
             },
             Command::AddSection {
                 name: String::new(),
