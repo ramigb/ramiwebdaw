@@ -890,3 +890,10 @@
 {"ts":"2026-11-21T21:10:56.191Z","op":"set","id":"C-220","by":"orchestrator","cycle":33,"column":"done"}
 {"ts":"2026-11-21T21:10:56.193Z","op":"comment","id":"C-220","text":"ort load-dynamic only on Linux (target-cfg dep), static elsewhere; runtime_available() + skip in runtime test; fetch-models.sh installs pinned ORT 1.32 wheel dylib (sha256) into <data>/onnxruntime; verified: fresh fetch to /tmp exit 0, rerun ok, cargo test -p rdaw-ml on that dylib 7/7, clippy 0","by":"orchestrator","cycle":33}
 {"ts":"2026-11-21T21:13:08.132Z","op":"add","id":"C-221","title":"core: fill cap error says when the 4096 limit is crossed cumulatively (running total per section) and only suggests a shorter end when < s.end, else 'shorten/remove other sections'; fill test with two 2100-bar sections → invalid_args, no branch (critic M10 c33, core.rs:7028-7038)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M10","priority":"low","cycle":33}
+{"ts":"2026-11-21T21:19:55.466Z","op":"set","id":"C-209","by":"orchestrator","cycle":34,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T21:19:55.776Z","op":"set","id":"C-194","by":"orchestrator","cycle":34,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T21:23:14.292Z","op":"set","id":"C-194","by":"orchestrator","cycle":34,"column":"review"}
+{"ts":"2026-11-21T21:35:40.714Z","op":"set","id":"C-209","by":"orchestrator","cycle":34,"column":"done"}
+{"ts":"2026-11-21T21:35:40.717Z","op":"comment","id":"C-209","text":"Clap::{load,embed_audio,embed_text} + cosine; HF non-fusion log-mel (repeatpad, slaney); tokenizers fancy-regex; rank test kick 0.36/0.26 vs hats<=0.006, reverse hi-hat query","by":"orchestrator","cycle":34}
+{"ts":"2026-11-21T21:35:41.012Z","op":"set","id":"C-194","by":"orchestrator","cycle":34,"column":"done"}
+{"ts":"2026-11-21T21:35:41.014Z","op":"comment","id":"C-194","text":"ViewTabs docked tab row via show, F-key tooltips, aria-pressed from mirror; e2e Play locators exact","by":"orchestrator","cycle":34}

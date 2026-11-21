@@ -10,7 +10,7 @@ test("transport play → playhead moves → stop freezes it", async ({ page }) =
 
   const position = page.getByTestId("position");
   const playhead = page.getByTestId("playhead");
-  const playButton = page.getByRole("button", { name: "Play" });
+  const playButton = page.getByRole("button", { name: "Play", exact: true });
   const stopButton = page.getByRole("button", { name: "Stop" });
 
   const positionText = () => position.textContent();

@@ -21,6 +21,7 @@ import Browser from "./Browser";
 import InstrumentPanel from "./InstrumentPanel";
 import HistoryScrubber from "./HistoryScrubber";
 import BranchPicker from "./BranchPicker";
+import ViewTabs from "./ViewTabs";
 import { openPatternTarget, viewState } from "./openPattern";
 
 /**
@@ -243,10 +244,22 @@ export default function App(props: { transport?: Transport }) {
     el?.scrollIntoView?.({ block: "nearest" });
   };
 
+  // The F-keys and the docked view tabs share one path: `show` flips the
+  // core view state, then the view's root grabs focus — deferred too,
+  // since the view may still be re-rendering after the dispatch lands.
+  const showAndFocus = (
+    view: "playlist" | "steps" | "piano" | "mixer",
+    testid: string,
+  ) => {
+    showView(view);
+    focusTestId(testid);
+    setTimeout(() => focusTestId(testid), 0);
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
-    // F5/F6/F7 focus views through the `show` command — a view-only
+    // F5/F6/F7/F9 focus views through the `show` command — a view-only
     // action, so it also fires while an editable control has focus.
-    // F6 keeps its scroll-and-focus behaviour once Steps is back.
+    // The docked view tabs use the same `showAndFocus` path.
     if (
       event.key === "F5" &&
       !event.ctrlKey &&
@@ -254,8 +267,7 @@ export default function App(props: { transport?: Transport }) {
       !event.altKey
     ) {
       event.preventDefault();
-      showView("playlist");
-      setTimeout(() => focusTestId("playlist"), 0);
+      showAndFocus("playlist", "playlist");
       return;
     }
     if (
@@ -265,10 +277,7 @@ export default function App(props: { transport?: Transport }) {
       !event.altKey
     ) {
       event.preventDefault();
-      showView("steps");
-      focusTestId("step-sequencer");
-      // The steps view may still be re-rendering after `show`.
-      setTimeout(() => focusTestId("step-sequencer"), 0);
+      showAndFocus("steps", "step-sequencer");
       return;
     }
     if (
@@ -278,8 +287,7 @@ export default function App(props: { transport?: Transport }) {
       !event.altKey
     ) {
       event.preventDefault();
-      showView("piano");
-      setTimeout(() => focusTestId("piano-roll"), 0);
+      showAndFocus("piano", "piano-roll");
       return;
     }
     if (
@@ -289,8 +297,7 @@ export default function App(props: { transport?: Transport }) {
       !event.altKey
     ) {
       event.preventDefault();
-      showView("mixer");
-      setTimeout(() => focusTestId("mixer"), 0);
+      showAndFocus("mixer", "mixer");
       return;
     }
     // Space toggles play/stop unless an editable control (native typing) or
@@ -527,6 +534,7 @@ export default function App(props: { transport?: Transport }) {
         aria-label="Main view"
         data-readonly={previewing() || undefined}
       >
+        <ViewTabs context={context} onActivate={showAndFocus} />
         {viewState(context())?.view === "piano" ? (
           <PianoRoll transport={transport} context={context} />
         ) : viewState(context())?.view === "playlist" ? (

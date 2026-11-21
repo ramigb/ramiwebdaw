@@ -310,6 +310,16 @@ select:focus {
 .main-view {
   grid-area: main;
   display: flex;
+  flex-direction: column;
+}
+
+/* The docked view switcher at the top of the main area — the visible
+ * counterpart of the F5/F6/F7/F9 keys. Flat buttons; the active one is
+ * marked with aria-pressed, which the shared button rule paints accent. */
+.view-tabs {
+  display: flex;
+  gap: var(--space-1);
+  padding-bottom: var(--space-1);
 }
 
 /* Playlist (arrangement home view): bar ruler over one lane per track,
@@ -1264,7 +1274,7 @@ input[type="range"] {
 
 /* While a history preview is active the main view is visibly read-only;
  * the scrubber banner explains "Restore or go back to edit". */
-.main-view[data-readonly] > * {
+.main-view[data-readonly] > *:not(.view-tabs) {
   opacity: 0.55;
 }
 

@@ -399,7 +399,7 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
   // Stop playback, then leave the shared engine as found — fresh
   // default project so later specs see their clean slate.
   await page.getByRole("button", { name: "Stop" }).click();
-  await expect(page.getByRole("button", { name: "Play" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
   await expect
     .poll(() => getTransport(page).then((t) => t.playing))
     .toBe(false);

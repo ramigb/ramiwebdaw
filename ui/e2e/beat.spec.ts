@@ -137,7 +137,7 @@ test("click a basic beat → play → get_pattern matches", async ({ page }) => 
   expect(got).toEqual(want);
 
   await page.getByRole("button", { name: "Stop" }).click();
-  await expect(page.getByRole("button", { name: "Play" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
 
   // Leave the shared engine as found — fresh default project, empty undo
   // stack, playhead back at 0 — so later specs see their clean slate.

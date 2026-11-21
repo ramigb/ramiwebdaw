@@ -1,0 +1,53 @@
+/**
+ * The docked view switcher at the top of the main area — the visible
+ * counterpart of the F5/F6/F7/F9 keys, so no view switch is
+ * keyboard-only. Each tab activates through the same `show` path the
+ * keys use; the pressed tab is the get_context mirror's `view.view`,
+ * never a local signal. When no view is reported yet the mirror's
+ * fallback matches the main view's own default (Steps).
+ */
+import { For } from "solid-js";
+import { viewState } from "./openPattern";
+import type { ContextMirror } from "./store";
+
+type MainView = "playlist" | "steps" | "piano" | "mixer";
+
+const TABS: ReadonlyArray<{
+  view: MainView;
+  label: string;
+  keyHint: string;
+  /** data-testid of the view root that grabs focus on activation. */
+  focus: string;
+}> = [
+  { view: "playlist", label: "Playlist", keyHint: "F5", focus: "playlist" },
+  { view: "steps", label: "Steps", keyHint: "F6", focus: "step-sequencer" },
+  { view: "piano", label: "Piano", keyHint: "F7", focus: "piano-roll" },
+  { view: "mixer", label: "Mixer", keyHint: "F9", focus: "mixer" },
+];
+
+export default function ViewTabs(props: {
+  context: ContextMirror;
+  onActivate: (view: MainView, focusTestId: string) => void;
+}) {
+  const active = () => {
+    const view = viewState(props.context())?.view;
+    return TABS.some((tab) => tab.view === view) ? view : "steps";
+  };
+  return (
+    <div class="view-tabs" data-testid="view-tabs" aria-label="Views">
+      <For each={TABS}>
+        {(tab) => (
+          <button
+            type="button"
+            data-testid={`view-tab-${tab.view}`}
+            aria-pressed={active() === tab.view}
+            title={`${tab.label} (${tab.keyHint})`}
+            onClick={() => props.onActivate(tab.view, tab.focus)}
+          >
+            {tab.label}
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}

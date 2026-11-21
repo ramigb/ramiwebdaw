@@ -129,7 +129,7 @@ test("reverb send moves the Reverb return meter", async ({ page }) => {
     // IN THE UI: press Play — strips poll get_meters only while the
     // transport runs. Loop bar 1 too: the seeded clip is one bar, and
     // the kicks must keep sounding through the send raise below.
-    await page.getByRole("button", { name: "Play" }).click();
+    await page.getByRole("button", { name: "Play", exact: true }).click();
     await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
     const loop = page.getByRole("button", { name: "Loop" });
     await loop.click();
@@ -172,7 +172,7 @@ test("reverb send moves the Reverb return meter", async ({ page }) => {
 
     // IN THE UI: stop playback before handing the engine back.
     await page.getByRole("button", { name: "Stop" }).click();
-    await expect(page.getByRole("button", { name: "Play" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
   } finally {
     // Leave the shared engine as found — stopped, fresh default
     // project — so later specs see their clean slate.
