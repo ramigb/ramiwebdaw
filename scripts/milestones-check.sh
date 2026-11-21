@@ -453,8 +453,137 @@ check_M5() {
 
 # M6
 check_M6() {
-    echo "M6: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M6 engine switch tests =="
+    if cargo test -p rdaw-engine --test alt_switch 2>&1 | tee target/ms-M6-alt-switch.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M6-alt-switch.log \
+        alternative_switch_lands_on_next_bar \
+        alternative_switch_beat_quantum \
+        alternative_switch_lands_on_loop_wrap \
+        alternative_switch_no_discontinuity \
+        stop_applies_pending_switch || status=1
+
+    echo "== M6 dice tests =="
+    if cargo test -p rdaw-core --test dice 2>&1 | tee target/ms-M6-dice.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M6-dice.log \
+        dice_same_seed_identical \
+        dice_1000_seeds_in_key_inside_pattern_non_empty \
+        dice_strength_low_changes_fewer_notes_on_average \
+        dice_adds_active_alternative_with_dice_origin || status=1
+
+    echo "== M6 history core tests =="
+    if cargo test -p rdaw-core --test history 2>&1 | tee target/ms-M6-history.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M6-history.log \
+        preview_moment_shows_moment_and_keeps_live \
+        restore_moment_equals_moment_and_history_grows \
+        restore_moment_keeps_later_chat \
+        get_context_while_previewing_returns_moment \
+        doc_change_clears_preview_context || status=1
+
+    echo "== M6 history render tests =="
+    if cargo test -p rdaw-headless --test history_render 2>&1 | tee target/ms-M6-history-render.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M6-history-render.log \
+        preview_moment_renders_like_then || status=1
+
+    if cargo test -p rdaw-headless --test history_preview 2>&1 | tee target/ms-M6-history-preview.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M6-history-preview.log \
+        engine_gets_preview_snapshot_then_live_again || status=1
+
+    echo "== M6 branches tests =="
+    if cargo test -p rdaw-core --test branches 2>&1 | tee target/ms-M6-branches.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M6-branches.log \
+        fork_edit_both_merge_is_union \
+        branch_from_moment \
+        same_note_moved_on_both_branches_one_conflict \
+        same_change_both_sides_is_not_a_conflict \
+        delete_vs_edit_is_a_conflict || status=1
+
+    echo "== M6 stacks tests =="
+    if cargo test -p rdaw-core --test stacks 2>&1 | tee target/ms-M6-stacks.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M6-stacks.log \
+        set_active_alternative_by_clip_flips_linked_clips \
+        set_active_alternative_rejects_bad_index_with_range \
+        stack_ops_are_one_undo_step_each \
+        clean_stack_keeps_only_keeper_and_deletes_patterns \
+        clean_stack_without_keeper_is_a_clear_error || status=1
+
+    echo "== M6 audio-thread allocation tests =="
+    if cargo test -p rdaw-engine --test no_alloc 2>&1 | tee target/ms-M6-no-alloc.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M6-no-alloc.log \
+        process_never_allocates || status=1
+
+    echo "== M6 command/query parity tests =="
+    if cargo test -p rdaw-headless --test parity 2>&1 | tee target/ms-M6-parity.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M6-parity.log \
+        every_command_and_query_is_a_valid_tool || status=1
+
+    echo "== M6 agent vs headless =="
+    cargo build -q -p rdaw-headless || status=1
+    if (cd ui && node ../evals/turns.mjs) 2>&1 | tee target/ms-M6-turns.log; then
+        :
+    else
+        status=1
+    fi
+    if ! grep -Fqx "PASS another_bassline_adds_to_stack" target/ms-M6-turns.log; then
+        echo "MISSING PASS: another_bassline_adds_to_stack" >&2
+        status=1
+    fi
+
+    echo "== M6 Playwright explore story =="
+    if (cd ui && npm run e2e -- --grep "explore beat dice flip keep clean scrub restore") 2>&1 | tee target/ms-M6-playwright.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -Eiq "No tests found|(^|[^0-9])0 passed" target/ms-M6-playwright.log; then
+        echo "M6 Playwright found no passing explore story" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M7

@@ -537,3 +537,10 @@
 {"ts":"2026-11-21T03:55:59.473Z","op":"comment","id":"C-138","text":"get_context serializes the preview Project while previewing; 2 core tests; schema regenerated","by":"orchestrator","cycle":20}
 {"ts":"2026-11-21T04:06:54.647Z","op":"set","id":"C-137","by":"orchestrator","cycle":20,"column":"done"}
 {"ts":"2026-11-21T04:06:54.649Z","op":"comment","id":"C-137","text":"BranchPicker in top bar (lazy list_branches, create incl. from moment, switch, merge, conflict pick-one); fake.ts branches + 3-way note conflicts + preview-aware get_context; PianoRoll read-only while previewing","by":"orchestrator","cycle":20}
+{"ts":"2026-11-21T04:07:33.490Z","op":"set","id":"C-134","by":"orchestrator","cycle":20,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T04:07:33.781Z","op":"set","id":"C-135","by":"orchestrator","cycle":20,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-21T04:17:00.806Z","op":"add","id":"C-139","title":"M6-8d core: while previewing, get_pattern/get_track (and other per-entity read queries) read the preview Project, so a moment whose pattern was later deleted (clean_stack) shows in Steps instead of 'Loading…'; core test (needed by M6 done-when 'preview_moment read-only view'; found by C-134)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M6","assignee":"engineer","priority":"high","cycle":20}
+{"ts":"2026-11-21T04:17:45.461Z","op":"set","id":"C-134","by":"orchestrator","cycle":20,"column":"done"}
+{"ts":"2026-11-21T04:17:45.462Z","op":"comment","id":"C-134","text":"ui/e2e/explore.spec.ts: full M6 story on real headless, asserts core truth each step","by":"orchestrator","cycle":20}
+{"ts":"2026-11-21T04:17:45.765Z","op":"set","id":"C-135","by":"orchestrator","cycle":20,"column":"done"}
+{"ts":"2026-11-21T04:17:45.767Z","op":"comment","id":"C-135","text":"check_M6 filled; bash scripts/milestones-check.sh M6 → PASS (target/ms-c20-M6.log)","by":"orchestrator","cycle":20}
