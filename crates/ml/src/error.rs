@@ -66,6 +66,12 @@ pub enum MlError {
     },
     /// ONNX Runtime error (environment, session, or model load).
     Ort(String),
+    /// Embedding-index build failed in a way that is not I/O or cancel
+    /// (e.g. the background worker panicked).
+    Index {
+        /// What happened and what to do.
+        message: String,
+    },
 }
 
 impl fmt::Display for MlError {
@@ -110,6 +116,7 @@ impl fmt::Display for MlError {
                 write!(f, "tokenizer error on {}: {message}", path.display())
             }
             Self::Ort(message) => write!(f, "onnx runtime error: {message}"),
+            Self::Index { message } => write!(f, "index error: {message}"),
         }
     }
 }

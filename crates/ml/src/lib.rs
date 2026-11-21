@@ -4,6 +4,7 @@
 mod clap;
 mod download;
 mod error;
+mod index;
 mod manifest;
 mod runtime;
 
@@ -14,6 +15,9 @@ pub use clap::{cosine, Clap, EMBED_DIM};
 pub use clap::{log_mel_features, mel_filter_edges, pad_to_max_len, CLAP_FRAMES, CLAP_MELS};
 pub use download::{download_files, download_model, model_path, model_ready, FileOpener, Progress};
 pub use error::MlError;
+pub use index::{
+    index_dir, index_file_for, spawn_index, Embedder, FolderIndex, IndexJob, IndexProgress,
+};
 pub use manifest::{model, models, Model, ModelFile};
 pub use runtime::{runtime_available, session};
 
@@ -31,20 +35,23 @@ pub fn models_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("RDAW_MODELS_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
-    models_dir_default()
+    data_dir().join("models")
 }
 
+/// App data root shared by [`models_dir`] and [`index::index_dir`]:
+/// `%APPDATA%\ramiwebdaw` on Windows or `$XDG_DATA_HOME/ramiwebdaw`
+/// (defaulting `XDG_DATA_HOME` to `$HOME/.local/share`) elsewhere.
 #[cfg(windows)]
-fn models_dir_default() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()));
-    base.join("ramiwebdaw").join("models")
+    base.join("ramiwebdaw")
 }
 
 #[cfg(not(windows))]
-fn models_dir_default() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -53,7 +60,7 @@ fn models_dir_default() -> PathBuf {
                 .join(".local")
                 .join("share")
         });
-    base.join("ramiwebdaw").join("models")
+    base.join("ramiwebdaw")
 }
 
 #[cfg(test)]

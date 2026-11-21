@@ -178,3 +178,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c33 · M10 closed without a second critic pass · its only high (C-215) is fixed and covered by fill_rejects_huge_section_without_oom; med/low follow-ups C-216..C-218 stay open like M1-M9's
 2026-11-21 · c33 · accepted ort load-dynamic deviation (C-207) · static ORT prebuilt needs glibc ≥2.38, WSL has 2.31; follow-up C-220 makes it Linux-only and pins the dylib download so fresh machines/check.sh work
 2026-11-21 · c33 · narrow critic re-review of C-215: resolved, no new high (scores c33) → M10 close now matches the rule
+2026-11-21 · CLAP audio >10 s uses fixed offset 0 instead of HF rand_trunc · deterministic embeddings for the cache/index
+2026-11-21 · C-210 index stores f16 via the half crate (MIT/Apache) · card asks for f16 on disk; hand-rolled f16 rounding is error-prone

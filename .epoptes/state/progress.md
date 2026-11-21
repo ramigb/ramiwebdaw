@@ -99,3 +99,5 @@ One row per round, newest at the bottom.
 | c33 | 0h12m | C-215, C-208 | ok | fill tile cap; CLAP ONNX pinned + fetch-models.sh; M10 closed |
 | c33 | 0h20m | C-207, C-217 | ok | ml runtime + download_model (ort load-dynamic deviation); Fill branch msg |
 | c33 | 0h25m | C-220 | ok | ORT dynamic Linux-only, pinned dylib in fetch-models.sh |
+| c34 | 0h19m | C-209 C-194 | ok | CLAP encoders rank kicks; docked view tabs; e2e locators exact |
+| c34 | 0h29m | C-210 | ok | per-folder embedding index, 10k search 53 ms debug |

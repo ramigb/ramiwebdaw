@@ -9,6 +9,8 @@ description = "Local ML: ONNX runtime, model download/verify, CLAP, Demucs, Basi
 directml = ["ort/directml"]
 
 [dependencies]
+blake3 = "1.8"
+half = { version = "2.4", default-features = false }
 ort = "2.0.0-rc.15"
 rustfft = "6.4"
 serde = { version = "1.0", features = ["derive"] }

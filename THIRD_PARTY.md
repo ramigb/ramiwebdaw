@@ -18,7 +18,7 @@ date when adding dependencies or pinned model downloads.
 | tokio-tungstenite | 0.30 | MIT | crates/headless (WebSocket server for --ws, dev-only client for tests) |
 | futures-util | 0.3 | MIT OR Apache-2.0 | crates/headless (WebSocket stream/sink) |
 | rmcp | 3.11 | Apache-2.0 | crates/headless (MCP stdio server for --mcp-stdio) |
-| blake3 | 1.8 | CC0-1.0 OR Apache-2.0 | crates/core (content-addressed audio blob names in the media dir) |
+| blake3 | 1.8 | CC0-1.0 OR Apache-2.0 | crates/core (content-addressed audio blob names in the media dir), crates/ml (index file names + per-file content hashes) |
 | hound | 3.5.1 | Apache-2.0 | assets/kit/generate (writes kit WAVs), crates/engine (dev-only: test WAVs), crates/core (import_audio WAV decode), crates/ml (dev-only: CLAP rank test WAV decode) |
 | symphonia | 0.5.5 | MPL-2.0 | crates/core (MP3 decode in media.rs for import_audio / audio_peaks) |
 | rustfft | 6.4 | MIT OR Apache-2.0 | crates/analysis (FFT for onsets/key), crates/ml (CLAP log-mel STFT frontend) |
@@ -34,6 +34,7 @@ date when adding dependencies or pinned model downloads.
 | toml | 0.9 | MIT OR Apache-2.0 | crates/ml (models.toml manifest parsing) |
 | sha2 | 0.10 | MIT OR Apache-2.0 | crates/ml (SHA-256 verify of downloaded model files) |
 | ureq | 3.5 | MIT OR Apache-2.0 | crates/ml (blocking HTTPS downloads in download_model) |
+| half | 2.7 | MIT OR Apache-2.0 | crates/ml (f16 embedding storage in the on-disk index) |
 
 ## UI (npm)
 
