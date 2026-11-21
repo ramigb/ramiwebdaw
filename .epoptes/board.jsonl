@@ -603,3 +603,6 @@
 {"ts":"2026-11-21T05:19:29.374Z","op":"set","id":"C-150","by":"orchestrator","cycle":22,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-21T05:24:37.375Z","op":"comment","id":"C-150","text":"Part 2 done in c22: Normalize + Strip silence toolbar actions, fake.ts mirror (deterministic stand-in success). Part 3 = take picker, after C-148.","by":"orchestrator","cycle":22}
 {"ts":"2026-11-21T05:24:37.665Z","op":"set","id":"C-150","by":"orchestrator","cycle":22,"column":"todo"}
+{"ts":"2026-11-21T05:29:41.075Z","op":"set","id":"C-147","by":"orchestrator","cycle":22,"column":"review"}
+{"ts":"2026-11-21T05:34:27.298Z","op":"set","id":"C-147","by":"orchestrator","cycle":22,"column":"done"}
+{"ts":"2026-11-21T05:34:27.300Z","op":"comment","id":"C-147","text":"analyze_audio (core) + render_and_analyze (headless intercept, offline render) queries; gen-types dedupes shared interfaces","by":"orchestrator","cycle":22}

@@ -1961,6 +1961,18 @@ pub struct TickRange {
     pub end: u64,
 }
 
+/// A range in seconds for `analyze_audio`'s `range` arg:
+/// `[start_sec, end_sec)` into the analyzed material — the file for an
+/// audio id, the clip's played region for a clip id. `end_sec` must be
+/// > `start_sec`, both ≥ 0.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SecRange {
+    /// Start in seconds (inclusive), ≥ 0.
+    pub start_sec: f64,
+    /// End in seconds (exclusive), > `start_sec`.
+    pub end_sec: f64,
+}
+
 /// A read of project state, run via [`Core::query`](crate::Core::query).
 ///
 /// Queries never mutate the document and are never undoable.
@@ -2284,6 +2296,110 @@ pub enum Query {
         /// Number of `[min, max]` buckets, 1–4096.
         buckets: u32,
     },
+
+    /// Analyze imported audio or an audio clip — this is how you
+    /// "hear" what a file or clip sounds like without playing it.
+    ///
+    /// `source`: an audio id (a key of `get_context` →
+    /// `project.audio`) or an audio clip id (a `type:"audio_clip"`
+    /// clip). A clip analyzes its PLAYED region of the active take —
+    /// `src_offset_sec` .. + the clip's length in seconds at the
+    /// project tempo, with the clip's `gain_db` applied. An unknown
+    /// source errors and lists the valid audio ids and audio clip ids;
+    /// a pattern clip id errors saying so. `range`: optional
+    /// `{start_sec, end_sec}` in seconds into the analyzed material (0
+    /// = the start of the file, or the start of the clip's played
+    /// region); `end_sec` past the material's end clamps, a
+    /// `start_sec` at or past it errors naming the duration.
+    ///
+    /// `features`: which measurements to return — `"peak_db"`,
+    /// `"rms_db"`, `"lufs"`, `"silences"`, `"onsets"`, `"bpm"`,
+    /// `"bands"`, `"pitch"`, `"key"`, `"duration"`; an unknown name
+    /// errors and lists them all. Omit or pass `[]` for the default
+    /// set `["peak_db","rms_db","lufs","duration"]`. Optional
+    /// detector tunables: `threshold_db` — silence threshold in dBFS,
+    /// −120..0, default −50; `min_silence_ms` — shortest reported
+    /// silence in ms, 1–600000, default 200; `sensitivity` — onset
+    /// detection 0..1, default 0.5 (higher catches fainter hits).
+    ///
+    /// Returns `{"source","sample_rate", <features>}`. Levels are
+    /// dBFS/LUFS rounded to 0.1, times seconds to 0.001, `bpm` to 0.1.
+    /// `"bands"` is `{center_hz:[10],db:[10]}` (octave bands);
+    /// `"pitch"` is `{hz,note,midi,cents,confidence}` (note like
+    /// `"A4"`); `"key"` is `{root,scale,confidence}`; `"silences"` is
+    /// `[start,end]` second pairs, `"onsets"` is `[t]` seconds —
+    /// capped at 200/500 entries with a `"*_truncated":true` flag when
+    /// clipped. A measurement with no answer (silence, noise, too
+    /// short) is `null`, never NaN.
+    ///
+    /// Example: `{"query":"analyze_audio","args":{"source":"a3f9k1","features":["peak_db","silences","onsets","pitch"]}}`
+    AnalyzeAudio {
+        /// Audio id or audio clip id to analyze.
+        source: String,
+        /// Optional `{start_sec, end_sec}` slice in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+        /// Feature names; empty/omitted =
+        /// `["peak_db","rms_db","lufs","duration"]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        features: Option<Vec<String>>,
+        /// Silence threshold in dBFS, −120..0; default −50.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold_db: Option<f64>,
+        /// Shortest reported silence in ms, 1–600000; default 200.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_silence_ms: Option<f64>,
+        /// Onset sensitivity 0..1; default 0.5.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sensitivity: Option<f64>,
+    },
+
+    /// Offline-render the project (or a subset of tracks) and analyze
+    /// what it sounds like — the same engine code path as playback, so
+    /// the result is exactly what you would hear. Nothing is touched:
+    /// not the live engine, not the transport, not the document, not
+    /// undo history.
+    ///
+    /// `range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar
+    /// = 3840, one 16th step = 240), `end` > `start`; default `0` ..
+    /// the end of the last clip in the project (a project with no
+    /// clips errors — add one with `add_pattern_clip` or
+    /// `add_audio_clip`). The rendered span is capped at 600 s (10
+    /// min); a longer one errors asking for a narrower range.
+    /// `tracks`: optional list of track ids — only those play, their
+    /// doc mute/solo overridden for this render only (never written);
+    /// omit it to render the mix as the project is set. An empty list
+    /// and an unknown id both error (the latter lists the valid track
+    /// ids).
+    ///
+    /// `features`, `threshold_db`, `min_silence_ms`, `sensitivity`:
+    /// exactly like `analyze_audio`. Returns
+    /// `{"range","tracks","sample_rate", <features>}` with the same
+    /// compact JSON shape — a silent render reads `null` levels.
+    ///
+    /// Example: `{"query":"render_and_analyze","args":{"features":["onsets","peak_db","lufs"]}}`
+    RenderAndAnalyze {
+        /// Optional `{start, end}` tick range; default 0 .. last clip
+        /// end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<TickRange>,
+        /// Track ids to render; default all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracks: Option<Vec<String>>,
+        /// Feature names; empty/omitted =
+        /// `["peak_db","rms_db","lufs","duration"]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        features: Option<Vec<String>>,
+        /// Silence threshold in dBFS, −120..0; default −50.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold_db: Option<f64>,
+        /// Shortest reported silence in ms, 1–600000; default 200.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_silence_ms: Option<f64>,
+        /// Onset sensitivity 0..1; default 0.5.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sensitivity: Option<f64>,
+    },
 }
 
 impl Query {
@@ -2305,6 +2421,8 @@ impl Query {
             Query::ListInstrumentsAndPresets {} => "list_instruments_and_presets",
             Query::ListParamDescriptors { .. } => "list_param_descriptors",
             Query::AudioPeaks { .. } => "audio_peaks",
+            Query::AnalyzeAudio { .. } => "analyze_audio",
+            Query::RenderAndAnalyze { .. } => "render_and_analyze",
         }
     }
 }

@@ -248,6 +248,8 @@ mod tests {
                 "list_instruments_and_presets",
                 "list_param_descriptors",
                 "audio_peaks",
+                "analyze_audio",
+                "render_and_analyze",
             ]
         );
         for t in &tools {

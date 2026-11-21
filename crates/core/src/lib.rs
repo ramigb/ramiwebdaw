@@ -12,9 +12,10 @@ pub mod params;
 pub mod theory;
 
 pub use crate::core::{
-    AudioDeviceInfo, Core, CoreError, DispatchOk, PreviewSource, TransportState, ViewState,
+    analyze_features, AnalyzeOpts, AudioDeviceInfo, Core, CoreError, DispatchOk, PreviewSource,
+    TransportState, ViewState, ANALYZE_FEATURES,
 };
-pub use command::{Command, NewNote, NoteUpdate, Query, TickRange};
+pub use command::{Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
 pub use doc::{DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc};
 pub use model::{
     AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion,

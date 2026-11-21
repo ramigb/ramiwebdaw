@@ -25,7 +25,7 @@ use loro::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::command::{Command, NewNote, NoteUpdate, Query, TickRange};
+use crate::command::{Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
 use crate::conflict::{self, Conflict};
 use crate::dice;
 use crate::doc::{
@@ -105,6 +105,71 @@ const VIEW_NAMES: &[&str] = &["playlist", "steps", "piano", "mixer"];
 /// table every blob gets decoded into once (a smaller `buckets`
 /// request is derived from it by merging adjacent table entries).
 const PEAKS_MAX_BUCKETS: usize = 4096;
+
+/// Every feature name `analyze_audio`/`render_and_analyze` accept — an
+/// unknown one errors `invalid_args` citing this whole list.
+pub const ANALYZE_FEATURES: &[&str] = &[
+    "peak_db", "rms_db", "lufs", "silences", "onsets", "bpm", "bands", "pitch", "key", "duration",
+];
+
+/// The feature set an empty/omitted `features` arg runs.
+const ANALYZE_DEFAULT_FEATURES: &[&str] = &["peak_db", "rms_db", "lufs", "duration"];
+
+/// Max `silences` entries an analyze query returns (`silences_truncated`
+/// flags the rest).
+const SILENCES_CAP: usize = 200;
+/// Max `onsets` entries an analyze query returns (`onsets_truncated`
+/// flags the rest).
+const ONSETS_CAP: usize = 500;
+
+/// Options `analyze_audio`/`render_and_analyze` share — how the
+/// silence and onset detectors behave. Defaults match the doc comments
+/// on both queries; [`analyze_features`] validates the ranges so both
+/// call paths fail identically.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnalyzeOpts {
+    /// Silence threshold in dBFS — audio below it counts as silent
+    /// (`DB_FLOOR`..=0; default −50).
+    pub threshold_db: f64,
+    /// Shortest silence reported, in ms (1–600000; default 200).
+    pub min_silence_ms: f64,
+    /// Onset sensitivity 0..1 — higher catches fainter hits (default
+    /// 0.5, like [`rdaw_analysis::onsets`]' own examples).
+    pub sensitivity: f64,
+}
+
+impl Default for AnalyzeOpts {
+    fn default() -> Self {
+        Self {
+            threshold_db: -50.0,
+            min_silence_ms: 200.0,
+            sensitivity: 0.5,
+        }
+    }
+}
+
+impl AnalyzeOpts {
+    /// The defaults overridden by whichever query args are set — both
+    /// `analyze_audio` and `render_and_analyze` resolve their `Option`
+    /// args this exact way.
+    pub fn resolve(
+        threshold_db: Option<f64>,
+        min_silence_ms: Option<f64>,
+        sensitivity: Option<f64>,
+    ) -> Self {
+        let mut opts = Self::default();
+        if let Some(v) = threshold_db {
+            opts.threshold_db = v;
+        }
+        if let Some(v) = min_silence_ms {
+            opts.min_silence_ms = v;
+        }
+        if let Some(v) = sensitivity {
+            opts.sensitivity = v;
+        }
+        opts
+    }
+}
 
 /// Default `normalize_clips` target peak in dBFS — the product's
 /// "normalize" lands one dB below full scale (product §6.3).
@@ -734,6 +799,27 @@ impl Core {
                 self.list_param_descriptors(&track, pad.as_deref())
             }
             Query::AudioPeaks { audio, buckets } => self.audio_peaks(&audio, buckets),
+            Query::AnalyzeAudio {
+                source,
+                range,
+                features,
+                threshold_db,
+                min_silence_ms,
+                sensitivity,
+            } => self.analyze_audio(
+                &source,
+                range,
+                features.as_deref().unwrap_or(&[]),
+                AnalyzeOpts::resolve(threshold_db, min_silence_ms, sensitivity),
+            ),
+            // Rendering is the engine's job and core has no engine dep:
+            // the host (app, rdaw-headless) intercepts this query before
+            // it ever reaches here — see its dispatch. The error tells
+            // the caller where the tool really runs.
+            Query::RenderAndAnalyze { .. } => Err(CoreError::new(
+                "engine_required",
+                "render_and_analyze needs the engine's offline renderer — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
         }
     }
 
@@ -6520,6 +6606,89 @@ impl Core {
         }))
     }
 
+    /// `analyze_audio`: decode the source — an audio id's whole blob
+    /// (same `audio_not_synced`/`audio_decode` contract as
+    /// `audio_peaks`) or an audio clip's played region of its active
+    /// take via [`decode_played_region`](Self::decode_played_region)
+    /// with the clip's `gain_db` applied — then run
+    /// [`analyze_features`] over it (or over the `range` slice of it).
+    fn analyze_audio(
+        &self,
+        source: &str,
+        range: Option<SecRange>,
+        features: &[String],
+        opts: AnalyzeOpts,
+    ) -> Result<Value, CoreError> {
+        let project = self.doc.materialize().project;
+        let (mono, rate) = if let Some(file) = project.audio.get(source) {
+            let path = self.media_dir.join(&file.hash);
+            if !path.is_file() {
+                return Err(CoreError::new(
+                    "audio_not_synced",
+                    format!(
+                        "audio \"{source}\" (\"{}\") has not synced to this machine yet — its blob is still being fetched. Retry once sync finishes",
+                        file.name
+                    ),
+                ));
+            }
+            let (rate, channels, interleaved) = media::decode(&path).map_err(|e| {
+                CoreError::new(
+                    "audio_decode",
+                    format!("cannot decode audio \"{source}\": {e}"),
+                )
+            })?;
+            (
+                mixdown_channels(&interleaved, usize::from(channels.max(1))),
+                rate,
+            )
+        } else {
+            match find_clip(&project, source) {
+                Some((_, clip @ Clip::AudioClip { .. })) => {
+                    let Clip::AudioClip {
+                        id,
+                        takes,
+                        active,
+                        len,
+                        gain_db,
+                        ..
+                    } = clip
+                    else {
+                        unreachable!("matched AudioClip above")
+                    };
+                    let take = &takes[(*active).min(takes.len() - 1)];
+                    let (region, rate) = self.decode_played_region(&project, id, take, *len)?;
+                    let gain = 10f64.powf(f64::from(*gain_db) / 20.0) as f32;
+                    let mono = if (gain - 1.0).abs() > f32::EPSILON {
+                        region.iter().map(|s| s * gain).collect()
+                    } else {
+                        region
+                    };
+                    (mono, rate)
+                }
+                Some((_, Clip::PatternClip { .. })) => {
+                    return Err(invalid_args(format!(
+                        "clip \"{source}\" is a pattern clip — analyze_audio needs an audio id or an audio clip id. {}",
+                        analyze_sources(&project)
+                    )));
+                }
+                None => {
+                    return Err(invalid_args(format!(
+                        "unknown source \"{source}\". {}",
+                        analyze_sources(&project)
+                    )));
+                }
+            }
+        };
+        let (lo, hi) = match range {
+            Some(r) => sec_range_bounds(mono.len(), rate, r)?,
+            None => (0, mono.len()),
+        };
+        let mut out = analyze_features(&mono[lo..hi], rate, features, opts)?;
+        out["source"] = json!(source);
+        out["sample_rate"] = json!(rate);
+        Ok(out)
+    }
+
     /// `scale_notes`: validates root/scale (defaulting to the project
     /// key) and spells every in-scale MIDI note inside `low..=high`.
     fn scale_notes(
@@ -7781,6 +7950,213 @@ fn peak_table(mono: &[f32]) -> Vec<(f32, f32)> {
             (mn, mx)
         })
         .collect()
+}
+
+/// Rounds to `dec` decimals — keeps agent JSON compact.
+fn round_dec(v: f64, dec: u32) -> f64 {
+    let p = 10f64.powi(dec as i32);
+    (v * p).round() / p
+}
+
+/// A dB level as compact JSON: 0.1 precision, `null` at
+/// [`rdaw_analysis::DB_FLOOR`] or on any non-finite value — the wire
+/// never carries NaN/∞.
+fn db_json(db: f32) -> Value {
+    if db.is_finite() && db > rdaw_analysis::DB_FLOOR {
+        json!(round_dec(f64::from(db), 1))
+    } else {
+        Value::Null
+    }
+}
+
+/// The valid `analyze_audio` sources for error messages: the imported
+/// audio ids, then the audio clip ids grouped by track (creation
+/// guidance whichever side is empty).
+fn analyze_sources(project: &Project) -> String {
+    let audio = project
+        .audio
+        .values()
+        .map(|a| format!("{} (\"{}\")", a.id, a.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let audio = if audio.is_empty() {
+        "Audio ids: none — import a file first with import_audio: {\"path\":\"/abs/file.wav\"}"
+            .to_string()
+    } else {
+        format!("Audio ids: {audio}")
+    };
+    format!("{audio} · {}", audio_clip_groups(project))
+}
+
+/// `analyze_audio`'s `range` → a `[lo, hi)` sample window of the
+/// decoded material. `end_sec` past the end clamps to it; a
+/// `start_sec` at or past the end errors naming the duration so an
+/// LLM can fix the call.
+fn sec_range_bounds(len: usize, rate: u32, range: SecRange) -> Result<(usize, usize), CoreError> {
+    let dur = len as f64 / f64::from(rate);
+    if !range.start_sec.is_finite()
+        || !range.end_sec.is_finite()
+        || range.start_sec < 0.0
+        || range.end_sec <= range.start_sec
+    {
+        return Err(invalid_args(format!(
+            "range must satisfy 0 <= start_sec < end_sec (got start_sec {}, end_sec {})",
+            range.start_sec, range.end_sec
+        )));
+    }
+    if range.start_sec >= dur {
+        return Err(invalid_args(format!(
+            "range start_sec {} is at or past the source's {dur:.3} s duration — pass a start_sec inside it (0..{dur:.3})",
+            range.start_sec
+        )));
+    }
+    let lo = ((range.start_sec * f64::from(rate)).round() as usize).min(len);
+    let hi = ((range.end_sec * f64::from(rate)).round() as usize).min(len);
+    Ok((lo, hi))
+}
+
+/// Evaluate `features` on mono `mono` at `rate` Hz — the shared heart
+/// of `analyze_audio` and `render_and_analyze`, so both queries speak
+/// one vocabulary and one JSON shape. `features` naming an unknown
+/// measurement errors `invalid_args` listing [`ANALYZE_FEATURES`]; an
+/// empty slice runs [`ANALYZE_DEFAULT_FEATURES`]. `opts` out of range
+/// errors naming the valid bounds.
+///
+/// Compact JSON: dB/LUFS to 0.1, seconds to 0.001, bpm to 0.1, pitch
+/// `{hz,note,midi,cents,confidence}`, key `{root,scale,confidence}`,
+/// bands `{center_hz,db}`. Silence/noise answers are `null`, never
+/// NaN/∞.
+pub fn analyze_features(
+    mono: &[f32],
+    rate: u32,
+    features: &[String],
+    opts: AnalyzeOpts,
+) -> Result<Value, CoreError> {
+    if !opts.threshold_db.is_finite()
+        || !(f64::from(rdaw_analysis::DB_FLOOR)..=0.0).contains(&opts.threshold_db)
+    {
+        return Err(invalid_args(format!(
+            "threshold_db must be between {} and 0 dBFS (got {})",
+            rdaw_analysis::DB_FLOOR,
+            opts.threshold_db
+        )));
+    }
+    if !opts.min_silence_ms.is_finite() || !(1.0..=600_000.0).contains(&opts.min_silence_ms) {
+        return Err(invalid_args(format!(
+            "min_silence_ms must be between 1 and 600000 ms (got {})",
+            opts.min_silence_ms
+        )));
+    }
+    if !opts.sensitivity.is_finite() || !(0.0..=1.0).contains(&opts.sensitivity) {
+        return Err(invalid_args(format!(
+            "sensitivity must be between 0 and 1 (got {})",
+            opts.sensitivity
+        )));
+    }
+    let names: Vec<&str> = if features.is_empty() {
+        ANALYZE_DEFAULT_FEATURES.to_vec()
+    } else {
+        features.iter().map(String::as_str).collect()
+    };
+    for &f in &names {
+        if !ANALYZE_FEATURES.contains(&f) {
+            return Err(invalid_args(format!(
+                "unknown feature \"{f}\". Valid features: {}",
+                ANALYZE_FEATURES.join(", ")
+            )));
+        }
+    }
+    let mut out = serde_json::Map::new();
+    for f in names {
+        match f {
+            "peak_db" => {
+                out.insert("peak_db".into(), db_json(rdaw_analysis::peak_db(mono)));
+            }
+            "rms_db" => {
+                out.insert("rms_db".into(), db_json(rdaw_analysis::rms_db(mono)));
+            }
+            "lufs" => {
+                out.insert(
+                    "lufs".into(),
+                    db_json(rdaw_analysis::lufs_integrated(mono, rate)),
+                );
+            }
+            "duration" => {
+                out.insert(
+                    "duration".into(),
+                    json!(round_dec(rdaw_analysis::duration(mono.len(), rate), 3)),
+                );
+            }
+            "silences" => {
+                let sils = rdaw_analysis::silences(
+                    mono,
+                    rate,
+                    opts.threshold_db as f32,
+                    opts.min_silence_ms,
+                );
+                let arr: Vec<Value> = sils
+                    .iter()
+                    .take(SILENCES_CAP)
+                    .map(|&(a, b)| json!([round_dec(a, 3), round_dec(b, 3)]))
+                    .collect();
+                out.insert("silences".into(), Value::Array(arr));
+                if sils.len() > SILENCES_CAP {
+                    out.insert("silences_truncated".into(), Value::Bool(true));
+                }
+            }
+            "onsets" => {
+                let ons = rdaw_analysis::onsets(mono, rate, opts.sensitivity as f32);
+                let arr: Vec<Value> = ons
+                    .iter()
+                    .take(ONSETS_CAP)
+                    .map(|&t| json!(round_dec(t, 3)))
+                    .collect();
+                out.insert("onsets".into(), Value::Array(arr));
+                if ons.len() > ONSETS_CAP {
+                    out.insert("onsets_truncated".into(), Value::Bool(true));
+                }
+            }
+            "bpm" => {
+                let v = rdaw_analysis::bpm(mono, rate)
+                    .map_or(Value::Null, |b| json!(round_dec(f64::from(b), 1)));
+                out.insert("bpm".into(), v);
+            }
+            "bands" => {
+                let bands = rdaw_analysis::spectrum_bands(mono, rate);
+                out.insert(
+                    "bands".into(),
+                    json!({
+                        "center_hz": rdaw_analysis::BAND_CENTERS,
+                        "db": bands.iter().map(|&b| db_json(b)).collect::<Vec<_>>(),
+                    }),
+                );
+            }
+            "pitch" => {
+                let v = rdaw_analysis::pitch(mono, rate).map_or(Value::Null, |p| {
+                    json!({
+                        "hz": round_dec(p.hz, 2),
+                        "note": theory::note_name(p.note),
+                        "midi": round_dec(p.midi, 2),
+                        "cents": round_dec(p.cents, 1),
+                        "confidence": round_dec(p.confidence, 2),
+                    })
+                });
+                out.insert("pitch".into(), v);
+            }
+            "key" => {
+                let v = rdaw_analysis::key(mono, rate).map_or(Value::Null, |k| {
+                    json!({
+                        "root": theory::ROOT_NAMES[usize::from(k.root)],
+                        "scale": k.scale,
+                        "confidence": round_dec(k.confidence, 2),
+                    })
+                });
+                out.insert("key".into(), v);
+            }
+            _ => unreachable!("feature names validated above"),
+        }
+    }
+    Ok(Value::Object(out))
 }
 
 /// `open_project`'s branch half: reads `branches.json` +

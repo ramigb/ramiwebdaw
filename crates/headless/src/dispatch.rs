@@ -16,12 +16,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rdaw_core::{
-    AudioDeviceInfo, Command, Core, CoreError, DispatchOk, Origin, PreviewSource, Project, Query,
-    TransportState, BAR_TICKS, DEFAULT_VELOCITY, PPQ,
+    analyze_features, AnalyzeOpts, AudioDeviceInfo, Clip, Command, Core, CoreError, DispatchOk,
+    Origin, PreviewSource, Project, Query, TickRange, TransportState, BAR_TICKS, DEFAULT_VELOCITY,
+    PPQ,
 };
 use rdaw_engine::{
     audition, channel, compile_with_audio, decode_mono, kit_sample, wav_file, AudioBuffers,
-    AudioRenderer, ControlSendError, EngineHandle, EngineProject, NullOutput,
+    AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject, NullOutput,
 };
 use serde_json::{json, Value};
 
@@ -214,14 +215,25 @@ impl Dispatcher {
     /// Compile the current project for the engine at `sample_rate`,
     /// first decoding any `project.audio` entry not yet in the cache —
     /// all file I/O and WAV decode happens on THIS (dispatch) thread,
-    /// never the audio thread. `audio_path` returning `None` means the
-    /// blob has not synced to this machine yet: skipped (the clip
-    /// compiles silent) and retried on the next compile — it is NOT
-    /// remembered as failed. A real decode error lands in
-    /// `audio_decode_failed` so a bad file is not re-decoded on every
-    /// dispatch.
+    /// never the audio thread.
     fn compile_for_engine(&mut self, sample_rate: u32) -> EngineProject {
         let project = self.project_for_engine();
+        let audio = self.engine_audio(&project, sample_rate);
+        compile_with_audio(&project, sample_rate, &audio)
+    }
+
+    /// Decode every `project.audio` blob not already in the cache at
+    /// `sample_rate` and return the `(hash → mono buffer)` map
+    /// `compile_with_audio` wants — the decode half of
+    /// [`compile_for_engine`], factored so `render_and_analyze` can
+    /// compile a *modified* project through the same cache.
+    ///
+    /// `audio_path` returning `None` means the blob has not synced to
+    /// this machine yet: skipped (the clip compiles silent) and retried
+    /// on the next compile — it is NOT remembered as failed. A real
+    /// decode error lands in `audio_decode_failed` so a bad file is not
+    /// re-decoded on every dispatch.
+    fn engine_audio(&mut self, project: &Project, sample_rate: u32) -> AudioBuffers {
         for (id, file) in &project.audio {
             if self.audio_decode_failed.contains(&file.hash)
                 || self
@@ -243,13 +255,153 @@ impl Dispatcher {
                 }
             }
         }
-        let audio: AudioBuffers = self
-            .audio_buffers
+        self.audio_buffers
             .iter()
             .filter(|((_, sr), _)| *sr == sample_rate)
             .map(|((hash, _), buf)| (hash.clone(), Arc::clone(buf)))
+            .collect()
+    }
+
+    /// `render_and_analyze`: compile the project (with the `tracks`
+    /// override applied to a CLONE — never the doc), offline-render
+    /// `range` at 48 kHz through the same `Engine` code path as
+    /// playback, mix down to mono and hand it to core's
+    /// [`analyze_features`]. Everything below works on values: the
+    /// live engine, the transport and the document are never touched.
+    fn render_and_analyze(
+        &mut self,
+        range: Option<TickRange>,
+        tracks: Option<Vec<String>>,
+        features: Option<Vec<String>>,
+        threshold_db: Option<f64>,
+        min_silence_ms: Option<f64>,
+        sensitivity: Option<f64>,
+    ) -> Result<Value, CoreError> {
+        const RATE: u32 = 48_000;
+        /// Render cap — 10 minutes.
+        const MAX_SECS: f64 = 600.0;
+        /// Offline block size — immaterial to the output.
+        const BLOCK: usize = 512;
+
+        let project = self.project_for_engine();
+        // `tracks` becomes a mute/solo override on a cloned
+        // materialized project: the listed ids play, everything else
+        // is muted — for this render only. The doc and the live engine
+        // never see it.
+        let mut render = project;
+        if let Some(ids) = &tracks {
+            if ids.is_empty() {
+                return Err(CoreError::new(
+                    "invalid_args",
+                    "tracks must list at least one track id — omit \"tracks\" to analyze the whole mix",
+                ));
+            }
+            let missing: Vec<&str> = ids
+                .iter()
+                .map(String::as_str)
+                .filter(|id| !render.tracks.iter().any(|t| t.id == **id))
+                .collect();
+            if !missing.is_empty() {
+                let known = render
+                    .tracks
+                    .iter()
+                    .map(|t| format!("{} (\"{}\")", t.id, t.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(CoreError::new(
+                    "invalid_args",
+                    format!("unknown track ids {missing:?}. Existing tracks: {known}"),
+                ));
+            }
+            for t in &mut render.tracks {
+                t.mute = !ids.contains(&t.id);
+                t.solo = false;
+            }
+        }
+        // A range render is a linear pass over the timeline — never
+        // wrap on the loop region.
+        render.loop_region = None;
+
+        // The rendered tick span: the caller's `range`, else 0 .. the
+        // end of the last clip in the project.
+        let (start, end) = match range {
+            Some(TickRange { start, end }) if end > start => (start, end),
+            Some(TickRange { start, end }) => {
+                return Err(CoreError::new(
+                    "invalid_args",
+                    format!(
+                        "range.end must be > range.start (got {start}..{end}). One bar is 3840 ticks, one 16th step is 240"
+                    ),
+                ));
+            }
+            None => {
+                let end = render
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .map(clip_end)
+                    .max();
+                match end {
+                    Some(end) => (0, end),
+                    None => {
+                        return Err(CoreError::new(
+                            "invalid_args",
+                            "the project has no clips to render — place one first with add_pattern_clip or add_audio_clip",
+                        ));
+                    }
+                }
+            }
+        };
+        let span_secs = (end - start) as f64 * 60.0 / (render.tempo_bpm.max(1.0) * f64::from(PPQ));
+        if span_secs > MAX_SECS {
+            return Err(CoreError::new(
+                "invalid_args",
+                format!(
+                    "the range is {span_secs:.1} s — render_and_analyze caps at {MAX_SECS:.0} s (10 min). Pass a narrower range"
+                ),
+            ));
+        }
+
+        let audio = self.engine_audio(&render, RATE);
+        let ep = Arc::new(compile_with_audio(&render, RATE, &audio));
+        let start_frame = ep.tick_to_frame(start);
+        let end_frame = ep.tick_to_frame(end);
+        if end_frame <= start_frame {
+            return Err(CoreError::new(
+                "invalid_args",
+                format!("range {start}..{end} ticks is under one sample at {RATE} Hz — widen it"),
+            ));
+        }
+        // render_offline itself always starts at frame zero; a range
+        // render runs the same loop but seeks to `start` first so a
+        // mid-timeline span renders only its own frames.
+        let frames = (end_frame - start_frame) as usize;
+        let mut engine = Engine::new(RATE);
+        engine.set_project(ep);
+        engine.set_playhead(start);
+        engine.play();
+        let mut stereo = vec![0.0f32; frames * 2];
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(BLOCK);
+            engine.process(&mut stereo[done * 2..(done + n) * 2]);
+            done += n;
+        }
+        let mono: Vec<f32> = stereo
+            .chunks_exact(2)
+            .map(|c| (c[0] + c[1]) * 0.5)
             .collect();
-        compile_with_audio(&project, sample_rate, &audio)
+
+        let opts = AnalyzeOpts::resolve(threshold_db, min_silence_ms, sensitivity);
+        let mut out = analyze_features(&mono, RATE, features.as_deref().unwrap_or(&[]), opts)?;
+        out["range"] = json!({ "start": start, "end": end });
+        let rendered: Vec<&str> = match &tracks {
+            Some(ids) => ids.iter().map(String::as_str).collect(),
+            None => render.tracks.iter().map(|t| t.id.as_str()).collect(),
+        };
+        out["tracks"] = json!(rendered);
+        out["sample_rate"] = json!(RATE);
+        Ok(out)
     }
 
     /// The project the engine should play right now: the previewed
@@ -515,7 +667,29 @@ impl Dispatcher {
                 let wire = json!({"query": tool.name, "args": args});
                 let q: Query =
                     serde_json::from_value(wire).map_err(|e| self.bad_args(&self.tools[i], e))?;
-                let value = self.core.query(q)?;
+                // `render_and_analyze` needs the engine, which the
+                // document core deliberately does not know — its
+                // `query` answers `engine_required`. The dispatcher is
+                // the host that serves it, on values only: never the
+                // live engine, never the doc.
+                let value = match q {
+                    Query::RenderAndAnalyze {
+                        range,
+                        tracks,
+                        features,
+                        threshold_db,
+                        min_silence_ms,
+                        sensitivity,
+                    } => self.render_and_analyze(
+                        range,
+                        tracks,
+                        features,
+                        threshold_db,
+                        min_silence_ms,
+                        sensitivity,
+                    )?,
+                    other => self.core.query(other)?,
+                };
                 Ok(DispatchOk {
                     value,
                     changed: false,
@@ -676,6 +850,14 @@ impl Dispatcher {
     }
 }
 
+/// A clip's exclusive timeline end (`start + len`) — both clip kinds
+/// carry the same pair.
+fn clip_end(c: &Clip) -> u64 {
+    match c {
+        Clip::PatternClip { start, len, .. } | Clip::AudioClip { start, len, .. } => start + len,
+    }
+}
+
 /// A failed control send (full ring → renderer not draining) is
 /// retryable, never a panic: the command already committed on the core,
 /// so the message just tells the caller to run the same call again.
@@ -812,6 +994,8 @@ mod tests {
                 "list_instruments_and_presets",
                 "list_param_descriptors",
                 "audio_peaks",
+                "analyze_audio",
+                "render_and_analyze",
             ]
         );
         assert_eq!(tools[0].kind, ToolKind::Command);

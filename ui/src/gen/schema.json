@@ -2960,6 +2960,50 @@
     "title": "Command"
   },
   "Query": {
+    "$defs": {
+      "SecRange": {
+        "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+        "properties": {
+          "end_sec": {
+            "description": "End in seconds (exclusive), > `start_sec`.",
+            "format": "double",
+            "type": "number"
+          },
+          "start_sec": {
+            "description": "Start in seconds (inclusive), ≥ 0.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "start_sec",
+          "end_sec"
+        ],
+        "type": "object"
+      },
+      "TickRange": {
+        "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+        "properties": {
+          "end": {
+            "description": "Tick after the last visible one (exclusive), > `start`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start": {
+            "description": "First visible tick (inclusive), ≥ 0.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "type": "object"
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "A read of project state, run via [`Core::query`](crate::Core::query).\n\nQueries never mutate the document and are never undoable.\nWire format: `{\"query\":\"<snake_case name>\",\"args\":{...}}`.",
     "oneOf": [
@@ -3420,6 +3464,151 @@
           },
           "query": {
             "const": "audio_peaks",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Analyze imported audio or an audio clip — this is how you\n\"hear\" what a file or clip sounds like without playing it.\n\n`source`: an audio id (a key of `get_context` →\n`project.audio`) or an audio clip id (a `type:\"audio_clip\"`\nclip). A clip analyzes its PLAYED region of the active take —\n`src_offset_sec` .. + the clip's length in seconds at the\nproject tempo, with the clip's `gain_db` applied. An unknown\nsource errors and lists the valid audio ids and audio clip ids;\na pattern clip id errors saying so. `range`: optional\n`{start_sec, end_sec}` in seconds into the analyzed material (0\n= the start of the file, or the start of the clip's played\nregion); `end_sec` past the material's end clamps, a\n`start_sec` at or past it errors naming the duration.\n\n`features`: which measurements to return — `\"peak_db\"`,\n`\"rms_db\"`, `\"lufs\"`, `\"silences\"`, `\"onsets\"`, `\"bpm\"`,\n`\"bands\"`, `\"pitch\"`, `\"key\"`, `\"duration\"`; an unknown name\nerrors and lists them all. Omit or pass `[]` for the default\nset `[\"peak_db\",\"rms_db\",\"lufs\",\"duration\"]`. Optional\ndetector tunables: `threshold_db` — silence threshold in dBFS,\n−120..0, default −50; `min_silence_ms` — shortest reported\nsilence in ms, 1–600000, default 200; `sensitivity` — onset\ndetection 0..1, default 0.5 (higher catches fainter hits).\n\nReturns `{\"source\",\"sample_rate\", <features>}`. Levels are\ndBFS/LUFS rounded to 0.1, times seconds to 0.001, `bpm` to 0.1.\n`\"bands\"` is `{center_hz:[10],db:[10]}` (octave bands);\n`\"pitch\"` is `{hz,note,midi,cents,confidence}` (note like\n`\"A4\"`); `\"key\"` is `{root,scale,confidence}`; `\"silences\"` is\n`[start,end]` second pairs, `\"onsets\"` is `[t]` seconds —\ncapped at 200/500 entries with a `\"*_truncated\":true` flag when\nclipped. A measurement with no answer (silence, noise, too\nshort) is `null`, never NaN.\n\nExample: `{\"query\":\"analyze_audio\",\"args\":{\"source\":\"a3f9k1\",\"features\":[\"peak_db\",\"silences\",\"onsets\",\"pitch\"]}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "features": {
+                "description": "Feature names; empty/omitted =\n`[\"peak_db\",\"rms_db\",\"lufs\",\"duration\"]`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "min_silence_ms": {
+                "description": "Shortest reported silence in ms, 1–600000; default 200.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SecRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start_sec, end_sec}` slice in seconds."
+              },
+              "sensitivity": {
+                "description": "Onset sensitivity 0..1; default 0.5.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "source": {
+                "description": "Audio id or audio clip id to analyze.",
+                "type": "string"
+              },
+              "threshold_db": {
+                "description": "Silence threshold in dBFS, −120..0; default −50.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "type": "object"
+          },
+          "query": {
+            "const": "analyze_audio",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Offline-render the project (or a subset of tracks) and analyze\nwhat it sounds like — the same engine code path as playback, so\nthe result is exactly what you would hear. Nothing is touched:\nnot the live engine, not the transport, not the document, not\nundo history.\n\n`range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar\n= 3840, one 16th step = 240), `end` > `start`; default `0` ..\nthe end of the last clip in the project (a project with no\nclips errors — add one with `add_pattern_clip` or\n`add_audio_clip`). The rendered span is capped at 600 s (10\nmin); a longer one errors asking for a narrower range.\n`tracks`: optional list of track ids — only those play, their\ndoc mute/solo overridden for this render only (never written);\nomit it to render the mix as the project is set. An empty list\nand an unknown id both error (the latter lists the valid track\nids).\n\n`features`, `threshold_db`, `min_silence_ms`, `sensitivity`:\nexactly like `analyze_audio`. Returns\n`{\"range\",\"tracks\",\"sample_rate\", <features>}` with the same\ncompact JSON shape — a silent render reads `null` levels.\n\nExample: `{\"query\":\"render_and_analyze\",\"args\":{\"features\":[\"onsets\",\"peak_db\",\"lufs\"]}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "features": {
+                "description": "Feature names; empty/omitted =\n`[\"peak_db\",\"rms_db\",\"lufs\",\"duration\"]`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "min_silence_ms": {
+                "description": "Shortest reported silence in ms, 1–600000; default 200.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TickRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start, end}` tick range; default 0 .. last clip\nend."
+              },
+              "sensitivity": {
+                "description": "Onset sensitivity 0..1; default 0.5.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "threshold_db": {
+                "description": "Silence threshold in dBFS, −120..0; default −50.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "tracks": {
+                "description": "Track ids to render; default all.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "query": {
+            "const": "render_and_analyze",
             "type": "string"
           }
         },
