@@ -284,3 +284,372 @@ fn merge_carries_strip_changes() {
     let m = core.doc().materialize();
     assert!(m.warnings.is_empty(), "warnings: {:?}", m.warnings);
 }
+
+// --- C-187: the five mixer strip commands -------------------------------
+
+/// `strip` of the materialized track with `track_id` inside a
+/// get_context result.
+fn ctx_track_strip<'a>(ctx: &'a Value, track_id: &str) -> &'a Value {
+    &ctx["project"]["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .find(|t| t["id"] == json!(track_id))
+        .unwrap_or_else(|| panic!("track {track_id} in ctx"))["strip"]
+}
+
+/// `strip` of the materialized return bus with `return_id` inside a
+/// get_context result.
+fn ctx_return_strip<'a>(ctx: &'a Value, return_id: &str) -> &'a Value {
+    &ctx["project"]["returns"]
+        .as_array()
+        .expect("returns")
+        .iter()
+        .find(|r| r["id"] == json!(return_id))
+        .unwrap_or_else(|| panic!("return {return_id} in ctx"))["strip"]
+}
+
+#[test]
+fn set_track_volume_and_pan_roundtrip_and_undo() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+
+    let v = dispatch(
+        &mut core,
+        Command::SetTrackVolume {
+            track: track.clone(),
+            volume_db: -6.0,
+        },
+    );
+    assert_eq!(v, json!({ "track": track, "volume_db": -6.0 }));
+    assert_eq!(
+        ctx_track_strip(&context(&core), &track)["volume_db"],
+        json!(-6.0),
+        "volume_db round-trips through get_context"
+    );
+
+    let p = dispatch(
+        &mut core,
+        Command::SetTrackPan {
+            track: track.clone(),
+            pan: -0.5,
+        },
+    );
+    assert_eq!(p, json!({ "track": track, "pan": -0.5 }));
+    assert_eq!(ctx_track_strip(&context(&core), &track)["pan"], json!(-0.5));
+
+    // Same-value sets are no-ops (no undo step).
+    let ok = core
+        .dispatch(
+            Command::SetTrackPan {
+                track: track.clone(),
+                pan: -0.5,
+            },
+            user(),
+        )
+        .expect("same-value pan");
+    assert!(!ok.changed, "same-value set is a no-op");
+
+    // One undo per command restores each field.
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(ctx_track_strip(&context(&core), &track)["pan"], json!(0.0));
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(
+        ctx_track_strip(&context(&core), &track)["volume_db"],
+        json!(0.0)
+    );
+}
+
+#[test]
+fn volume_and_pan_address_master_and_returns() {
+    let mut core = Core::new();
+    let reverb = core.project().returns[0].id.clone();
+
+    dispatch(
+        &mut core,
+        Command::SetTrackVolume {
+            track: "master".to_string(),
+            volume_db: -3.0,
+        },
+    );
+    dispatch(
+        &mut core,
+        Command::SetTrackPan {
+            track: "master".to_string(),
+            pan: 0.25,
+        },
+    );
+    let ctx = context(&core);
+    assert_eq!(ctx["project"]["master"]["volume_db"], json!(-3.0));
+    assert_eq!(ctx["project"]["master"]["pan"], json!(0.25));
+    // The stock limiter survives scalar writes on the master strip.
+    assert_eq!(ctx["project"]["master"]["fx"][0]["kind"], json!("limiter"));
+
+    dispatch(
+        &mut core,
+        Command::SetTrackVolume {
+            track: reverb.clone(),
+            volume_db: -9.0,
+        },
+    );
+    dispatch(
+        &mut core,
+        Command::SetTrackPan {
+            track: reverb.clone(),
+            pan: 1.0,
+        },
+    );
+    let ctx = context(&core);
+    assert_eq!(ctx_return_strip(&ctx, &reverb)["volume_db"], json!(-9.0));
+    assert_eq!(ctx_return_strip(&ctx, &reverb)["pan"], json!(1.0));
+}
+
+#[test]
+fn volume_and_pan_errors_guide_the_call() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    let reverb = core.project().returns[0].id.clone();
+
+    let e = core
+        .dispatch(
+            Command::SetTrackVolume {
+                track: track.clone(),
+                volume_db: 12.0,
+            },
+            user(),
+        )
+        .expect_err("+12 is out of range");
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("-120"), "range stated: {}", e.message);
+    assert!(e.message.contains("6"), "range stated: {}", e.message);
+
+    let e = core
+        .dispatch(
+            Command::SetTrackPan {
+                track: track.clone(),
+                pan: -2.0,
+            },
+            user(),
+        )
+        .expect_err("-2 is out of range");
+    assert!(e.message.contains("-1"), "range stated: {}", e.message);
+
+    let e = core
+        .dispatch(
+            Command::SetTrackVolume {
+                track: "ghost".to_string(),
+                volume_db: -3.0,
+            },
+            user(),
+        )
+        .expect_err("unknown target");
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains(&track), "lists track ids: {}", e.message);
+    assert!(
+        e.message.contains(&reverb),
+        "lists return ids: {}",
+        e.message
+    );
+    assert!(e.message.contains("master"), "names master: {}", e.message);
+}
+
+#[test]
+fn set_send_sets_removes_and_undoes() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    let reverb = core.project().returns[0].id.clone();
+    let delay = core.project().returns[1].id.clone();
+
+    let v = dispatch(
+        &mut core,
+        Command::SetSend {
+            track: track.clone(),
+            return_id: reverb.clone(),
+            level_db: Some(-12.0),
+        },
+    );
+    assert_eq!(
+        v,
+        json!({ "track": track, "return_id": reverb, "level_db": -12.0 })
+    );
+    let ctx = context(&core);
+    assert_eq!(
+        ctx_track_strip(&ctx, &track)["sends"][&reverb],
+        json!(-12.0),
+        "the send round-trips through get_context"
+    );
+
+    // An unknown return errors listing the valid ids.
+    let e = core
+        .dispatch(
+            Command::SetSend {
+                track: track.clone(),
+                return_id: "ghost".to_string(),
+                level_db: Some(-6.0),
+            },
+            user(),
+        )
+        .expect_err("unknown return");
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains(&reverb), "lists returns: {}", e.message);
+    assert!(e.message.contains(&delay), "lists returns: {}", e.message);
+
+    // Only tracks send: returns and "master" error.
+    for src in [reverb.clone(), "master".to_string()] {
+        let e = core
+            .dispatch(
+                Command::SetSend {
+                    track: src.clone(),
+                    return_id: reverb.clone(),
+                    level_db: Some(-6.0),
+                },
+                user(),
+            )
+            .expect_err("non-track source");
+        assert!(e.message.contains(&track), "lists tracks: {}", e.message);
+    }
+
+    // Out-of-range level errors stating the range.
+    let e = core
+        .dispatch(
+            Command::SetSend {
+                track: track.clone(),
+                return_id: reverb.clone(),
+                level_db: Some(60.0),
+            },
+            user(),
+        )
+        .expect_err("+60 is out of range");
+    assert!(e.message.contains("-120"), "range stated: {}", e.message);
+
+    // null removes the send; one undo brings it back.
+    let v = dispatch(
+        &mut core,
+        Command::SetSend {
+            track: track.clone(),
+            return_id: reverb.clone(),
+            level_db: None,
+        },
+    );
+    assert_eq!(v["level_db"], Value::Null);
+    assert_eq!(ctx_track_strip(&context(&core), &track)["sends"], json!({}));
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(
+        ctx_track_strip(&context(&core), &track)["sends"][&reverb],
+        json!(-12.0)
+    );
+}
+
+#[test]
+fn add_and_remove_return_roundtrip_and_undo() {
+    let mut core = Core::new();
+    let before = core.project().returns.len();
+
+    let v = dispatch(
+        &mut core,
+        Command::AddReturn {
+            name: "Chamber".to_string(),
+        },
+    );
+    let rid = v["return_id"].as_str().expect("return_id").to_string();
+    let ctx = context(&core);
+    let returns = ctx["project"]["returns"].as_array().expect("returns");
+    assert_eq!(returns.len(), before + 1);
+    // The new bus is an empty strip.
+    let strip = ctx_return_strip(&ctx, &rid);
+    assert_eq!(strip["volume_db"], json!(0.0));
+    assert_eq!(strip["sends"], json!({}));
+    assert_eq!(strip["fx"], json!([]));
+
+    // An unknown return id errors listing the valid ones.
+    let e = core
+        .dispatch(
+            Command::RemoveReturn {
+                return_id: "ghost".to_string(),
+            },
+            user(),
+        )
+        .expect_err("unknown return");
+    assert!(e.message.contains(&rid), "lists returns: {}", e.message);
+
+    dispatch(
+        &mut core,
+        Command::RemoveReturn {
+            return_id: rid.clone(),
+        },
+    );
+    let ctx = context(&core);
+    let returns = ctx["project"]["returns"].as_array().expect("returns");
+    assert_eq!(returns.len(), before);
+    assert!(!returns.iter().any(|r| r["id"] == json!(rid)));
+
+    // One undo brings the bus back.
+    dispatch(&mut core, Command::Undo {});
+    let ctx = context(&core);
+    let returns = ctx["project"]["returns"].as_array().expect("returns");
+    assert_eq!(returns.len(), before + 1);
+    assert_eq!(returns[before]["name"], json!("Chamber"));
+}
+
+#[test]
+fn remove_return_drops_sends_and_undo_restores_all() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    dispatch(
+        &mut core,
+        Command::AddTrack {
+            kind: "audio".to_string(),
+            instrument_preset: None,
+            name: Some("Vox".to_string()),
+            index: None,
+        },
+    );
+    let vox = core.project().tracks[1].id.clone();
+    let reverb = core.project().returns[0].id.clone();
+    let returns_before = core.project().returns.len();
+
+    for (tr, db) in [(&track, -12.0), (&vox, -6.0)] {
+        dispatch(
+            &mut core,
+            Command::SetSend {
+                track: tr.clone(),
+                return_id: reverb.clone(),
+                level_db: Some(db),
+            },
+        );
+    }
+
+    dispatch(
+        &mut core,
+        Command::RemoveReturn {
+            return_id: reverb.clone(),
+        },
+    );
+    let ctx = context(&core);
+    assert_eq!(
+        ctx["project"]["returns"].as_array().expect("returns").len(),
+        returns_before - 1
+    );
+    for tr in [&track, &vox] {
+        assert_eq!(
+            ctx_track_strip(&ctx, tr)["sends"],
+            json!({}),
+            "send to the removed bus dropped"
+        );
+    }
+
+    // ONE undo restores the bus AND both sends — the drops shared the
+    // remove commit.
+    dispatch(&mut core, Command::Undo {});
+    let ctx = context(&core);
+    assert_eq!(
+        ctx["project"]["returns"].as_array().expect("returns").len(),
+        returns_before
+    );
+    assert_eq!(ctx["project"]["returns"][0]["id"], json!(reverb));
+    assert_eq!(
+        ctx_track_strip(&ctx, &track)["sends"][&reverb],
+        json!(-12.0)
+    );
+    assert_eq!(ctx_track_strip(&ctx, &vox)["sends"][&reverb], json!(-6.0));
+}

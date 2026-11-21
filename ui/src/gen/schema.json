@@ -2744,6 +2744,161 @@
         "type": "object"
       },
       {
+        "description": "Set a mixer strip's channel volume.\n\n`track`: which strip — a track id (a `project.tracks[].id` from\n`get_context`), a return-bus id (a `project.returns[].id`), or\nthe literal `\"master\"` for the master strip; an unknown value\nerrors and lists the track ids, the return ids and `\"master\"`.\n`volume_db`: volume in decibels, −120–+6 (−120 stands in for\n−inf, 0 = unity gain); an out-of-range or non-finite value\nerrors and states the range. Setting the current value is a\nno-op: `changed:false`, no undo step. Returns\n`{\"track\":\"<arg>\",\"volume_db\":<db>}`. Undoable.\n\nExample: `{\"cmd\":\"set_track_volume\",\"args\":{\"track\":\"t3f9k1\",\"volume_db\":-6}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "track": {
+                "description": "A track id, a return-bus id, or `\"master\"`.",
+                "type": "string"
+              },
+              "volume_db": {
+                "description": "Volume in dB, −120–+6.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "track",
+              "volume_db"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_track_volume",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set a mixer strip's stereo pan.\n\n`track`: which strip — same addressing as `set_track_volume`:\na track id, a return-bus id, or the literal `\"master\"`; an\nunknown value errors and lists the valid targets. `pan`:\nstereo position −1–1 (−1 hard left, 0 center, 1 hard right);\nan out-of-range or non-finite value errors and states the\nrange. Setting the current value is a no-op: `changed:false`,\nno undo step. Returns `{\"track\":\"<arg>\",\"pan\":<pan>}`. Undoable.\n\nExample: `{\"cmd\":\"set_track_pan\",\"args\":{\"track\":\"t3f9k1\",\"pan\":-0.25}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "pan": {
+                "description": "Stereo pan, −1–1 (0 = center).",
+                "format": "double",
+                "type": "number"
+              },
+              "track": {
+                "description": "A track id, a return-bus id, or `\"master\"`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "pan"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_track_pan",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Route a track into a return bus (send/return FX) or remove a\nsend.\n\n`track`: id of an existing track — only tracks send, so a\nreturn-bus id or `\"master\"` errors and lists the track ids, as\ndoes an unknown id. `return_id`: id of an existing return bus\n(a `project.returns[].id` — an unknown id errors and lists\nthem). `level_db`: send level in dB, −120–+6, or `null` to\nremove the send (an out-of-range or non-finite level errors and\nstates the range). Setting the level a send already has, or\nremoving one that does not exist, is a no-op: `changed:false`,\nno undo step. Returns\n`{\"track\":\"<id>\",\"return_id\":\"<id>\",\"level_db\":<db|null>}`.\nUndoable.\n\nExample: `{\"cmd\":\"set_send\",\"args\":{\"track\":\"t3f9k1\",\"return_id\":\"r4k2n9\",\"level_db\":-12}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "level_db": {
+                "description": "Send level in dB, −120–+6; `null` removes the send.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "return_id": {
+                "description": "Id of the return bus the track feeds.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of an existing track (only tracks send).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "return_id"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_send",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Add a return bus — a shared FX channel tracks feed with\n`set_send`.\n\n`name`: display name, 1–100 characters after trimming (names may\nrepeat; the returned id is what `set_send` keys on). The new bus\nis an empty strip: unity gain, centered, unmuted, no inserts.\nReturns `{\"return_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_return\",\"args\":{\"name\":\"Chamber\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "name": {
+                "description": "Display name, 1–100 characters after trimming.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "add_return",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Remove a return bus and every send feeding it.\n\n`return_id`: id of an existing return bus (a\n`project.returns[].id` from `get_context` — an unknown id\nerrors and lists the valid ones). Every send to it — from\ntracks, other returns and the master strip — drops inside the\nsame commit, so one undo step restores the bus AND the sends.\nReturns `{\"removed\":true}`. Undoable.\n\nExample: `{\"cmd\":\"remove_return\",\"args\":{\"return_id\":\"r4k2n9\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "return_id": {
+                "description": "Id of the return bus to remove.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "return_id"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "remove_return",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Start playback.\n\nRuntime state only: not saved, not synced to peers, NOT undoable.\nSets `playing` true (see `get_transport`); the playhead keeps its\nposition — use `set_playhead` to move it.\n\nExample: `{\"cmd\":\"play\",\"args\":{}}`",
         "properties": {
           "args": {

@@ -735,3 +735,7 @@
 {"ts":"2026-11-21T09:14:34.452Z","op":"comment","id":"C-174","text":"Slicer waveform flexes to strip width (ResizeObserver redraw); marker drag pointer capture + pointercancel commits nothing; vitest","by":"orchestrator","cycle":27}
 {"ts":"2026-11-21T09:14:34.756Z","op":"set","id":"C-175","by":"orchestrator","cycle":27,"column":"done"}
 {"ts":"2026-11-21T09:14:34.758Z","op":"comment","id":"C-175","text":"Strip/Effect/ReturnBus model in the doc; default 2 returns (Reverb, Delay) + master limiter -0.3; materialize clamps/drops; get_context shows strips; tests/mixer.rs","by":"orchestrator","cycle":27}
+{"ts":"2026-11-21T09:14:55.981Z","op":"set","id":"C-187","by":"orchestrator","cycle":27,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T09:21:18.143Z","op":"set","id":"C-187","by":"orchestrator","cycle":27,"column":"review"}
+{"ts":"2026-11-21T09:25:18.140Z","op":"set","id":"C-187","by":"orchestrator","cycle":27,"column":"done"}
+{"ts":"2026-11-21T09:25:18.142Z","op":"comment","id":"C-187","text":"set_track_volume/pan (track, master or return id), set_send (null removes), add_return, remove_return (drops sends); LLM-fixable errors; tests/mixer.rs 10 tests","by":"orchestrator","cycle":27}

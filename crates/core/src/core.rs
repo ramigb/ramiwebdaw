@@ -44,8 +44,9 @@ use crate::model::{
     NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
     PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
     PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    PPQ, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS, TEMPO_MAX, TEMPO_MIN,
-    TRACK_COLOR_COUNT,
+    PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT,
+    STEP_TICKS, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX,
+    TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -1136,6 +1137,17 @@ impl Core {
                 count,
             } => self.auto_slice(&track, method, sensitivity, count, &origin),
             Command::SlicerToKit { track } => self.slicer_to_kit(&track, &origin),
+            Command::SetTrackVolume { track, volume_db } => {
+                self.set_track_volume(&track, volume_db, &origin)
+            }
+            Command::SetTrackPan { track, pan } => self.set_track_pan(&track, pan, &origin),
+            Command::SetSend {
+                track,
+                return_id,
+                level_db,
+            } => self.set_send(&track, &return_id, level_db, &origin),
+            Command::AddReturn { name } => self.add_return(&name, &origin),
+            Command::RemoveReturn { return_id } => self.remove_return(&return_id, &origin),
             Command::Play {} => {
                 self.transport.playing = true;
                 Ok(DispatchOk {
@@ -3178,6 +3190,204 @@ impl Core {
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         self.set_audio_track_flag(track, "monitor", monitor, origin)
+    }
+
+    /// `set_track_volume`: resolves the strip (`"master"`, a track id
+    /// or a return-bus id), checks the dB range, then writes
+    /// `volume_db` on the strip map inside ONE commit. Same-value is a
+    /// no-op (`changed:false`).
+    fn set_track_volume(
+        &mut self,
+        track: &str,
+        volume_db: f64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        if !volume_db.is_finite()
+            || !(STRIP_VOLUME_MIN_DB..=STRIP_VOLUME_MAX_DB).contains(&volume_db)
+        {
+            return Err(invalid_args(format!(
+                "volume_db must be between {STRIP_VOLUME_MIN_DB} and {STRIP_VOLUME_MAX_DB} dB (got {volume_db}). Example: {{\"track\":\"{track}\",\"volume_db\":-6}}"
+            )));
+        }
+        if strip_of(&project, &target).volume_db == volume_db {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "volume_db": volume_db }),
+                changed: false,
+            });
+        }
+        let label = strip_label(&project, &target);
+        let master_seed = project.master.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Set volume of {label} to {volume_db} dB"),
+            move |root| strip_map(root, &target, &master_seed)?.insert("volume_db", volume_db),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "volume_db": volume_db }),
+            changed: true,
+        })
+    }
+
+    /// `set_track_pan`: same addressing and shape as
+    /// `set_track_volume`; writes `pan` (−1–1) on the strip map inside
+    /// ONE commit. Same-value is a no-op (`changed:false`).
+    fn set_track_pan(
+        &mut self,
+        track: &str,
+        pan: f64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        if !pan.is_finite() || !(STRIP_PAN_MIN..=STRIP_PAN_MAX).contains(&pan) {
+            return Err(invalid_args(format!(
+                "pan must be between {STRIP_PAN_MIN} and {STRIP_PAN_MAX} (got {pan}). Example: {{\"track\":\"{track}\",\"pan\":-0.25}}"
+            )));
+        }
+        if strip_of(&project, &target).pan == pan {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "pan": pan }),
+                changed: false,
+            });
+        }
+        let label = strip_label(&project, &target);
+        let master_seed = project.master.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Set pan of {label} to {pan}"),
+            move |root| strip_map(root, &target, &master_seed)?.insert("pan", pan),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "pan": pan }),
+            changed: true,
+        })
+    }
+
+    /// `set_send`: only tracks send — a return id or `"master"` errors
+    /// listing the track ids; an unknown track id lists every track, an
+    /// unknown `return_id` lists the valid returns. Writes or deletes
+    /// `level_db` in the track strip's `sends` map inside ONE commit.
+    /// Same-level set and removing an absent send are no-ops
+    /// (`changed:false`).
+    fn set_send(
+        &mut self,
+        track: &str,
+        return_id: &str,
+        level_db: Option<f64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = match project.tracks.iter().find(|t| t.id == track) {
+            Some(tr) => tr,
+            None if track == "master" || project.returns.iter().any(|r| r.id == track) => {
+                return Err(send_source_err(&project, track));
+            }
+            None => return Err(unknown_track_err(&project, track)),
+        };
+        let Some(bus) = project.returns.iter().find(|r| r.id == return_id) else {
+            return Err(unknown_return_err(&project, return_id));
+        };
+        if let Some(db) = level_db {
+            if !db.is_finite() || !(SEND_MIN_DB..=SEND_MAX_DB).contains(&db) {
+                return Err(invalid_args(format!(
+                    "level_db must be between {SEND_MIN_DB} and {SEND_MAX_DB} dB, or null to remove the send (got {db}). Example: {{\"track\":\"{track}\",\"return_id\":\"{return_id}\",\"level_db\":-12}}"
+                )));
+            }
+        }
+        if tr.strip.sends.get(return_id).copied() == level_db {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "return_id": return_id, "level_db": level_db }),
+                changed: false,
+            });
+        }
+        let name = tr.name.clone();
+        let ret = bus.name.clone();
+        let label = match level_db {
+            Some(db) => format!("Send track \"{name}\" to \"{ret}\" at {db} dB"),
+            None => format!("Remove send from \"{name}\" to \"{ret}\""),
+        };
+        let tid = track.to_string();
+        let rid = return_id.to_string();
+        self.commit(origin.clone(), &label, move |root| {
+            let sm = track_map(root, &tid)?.ensure_mergeable_map(K_STRIP)?;
+            match level_db {
+                Some(db) => sm.ensure_mergeable_map("sends")?.insert(&rid, db),
+                None => match sm.get("sends") {
+                    Some(ValueOrContainer::Container(Container::Map(sends))) => sends.delete(&rid),
+                    _ => Ok(()),
+                },
+            }
+        })?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "return_id": return_id, "level_db": level_db }),
+            changed: true,
+        })
+    }
+
+    /// `add_return`: validates the name, then appends
+    /// `{id, name, strip}` — an empty strip — to the `returns` movable
+    /// list inside ONE commit.
+    fn add_return(&mut self, name: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let name = check_name(name, "name")?;
+        let bus = ReturnBus {
+            id: self.next_id(),
+            name: name.clone(),
+            strip: Strip::default(),
+        };
+        let rid = bus.id.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Add return \"{name}\""),
+            move |root| {
+                let returns = root.ensure_mergeable_movable_list(K_RETURNS)?;
+                write_return_bus(&returns, &bus)
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "return_id": rid }),
+            changed: true,
+        })
+    }
+
+    /// `remove_return`: validates the id, then deletes the bus's
+    /// movable-list element AND every send pointing at it — from all
+    /// tracks, the other returns and the master strip — inside ONE
+    /// commit, so one undo step restores the lot.
+    fn remove_return(&mut self, return_id: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let bus = project
+            .returns
+            .iter()
+            .find(|r| r.id == return_id)
+            .ok_or_else(|| unknown_return_err(&project, return_id))?;
+        let name = bus.name.clone();
+        let rid = return_id.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Remove return \"{name}\""),
+            move |root| {
+                let returns = root.ensure_mergeable_movable_list(K_RETURNS)?;
+                for i in 0..returns.len() {
+                    let is_return = matches!(
+                        returns.get(i),
+                        Some(ValueOrContainer::Container(Container::Map(ref rm)))
+                            if matches!(rm.get("id"), Some(ValueOrContainer::Value(LoroValue::String(ref id))) if id.as_str() == rid)
+                    );
+                    if is_return {
+                        returns.delete(i, 1)?;
+                        break;
+                    }
+                }
+                drop_send_everywhere(root, &rid)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "removed": true }),
+            changed: true,
+        })
     }
 
     /// `start_recording`: runtime state only, never in the doc — the
@@ -8713,6 +8923,145 @@ fn seed_default_mixer(root: &LoroMap, buses: &[ReturnBus], master: &Strip) -> Lo
     write_strip(&mm, master, true)
 }
 
+/// Which strip `set_track_volume`/`set_track_pan` write: a track's, a
+/// return bus's, or the master strip.
+enum StripTarget {
+    /// `project.tracks[].strip` — the track's `strip` map.
+    Track(String),
+    /// `project.returns[].strip` — the bus's `strip` map.
+    Return(String),
+    /// `project.master` — the root `master` map itself.
+    Master,
+}
+
+/// Resolves the `track` arg of `set_track_volume`/`set_track_pan`:
+/// `"master"` → the master strip, a track id → that track's strip, a
+/// return-bus id → that bus's strip. Anything else errors listing the
+/// valid ids.
+fn resolve_strip_target(project: &Project, target: &str) -> Result<StripTarget, CoreError> {
+    if target == "master" {
+        return Ok(StripTarget::Master);
+    }
+    if project.tracks.iter().any(|t| t.id == target) {
+        return Ok(StripTarget::Track(target.to_string()));
+    }
+    if project.returns.iter().any(|r| r.id == target) {
+        return Ok(StripTarget::Return(target.to_string()));
+    }
+    Err(unknown_strip_err(project, target))
+}
+
+/// The materialized [`Strip`] a resolved [`StripTarget`] points at —
+/// the id was validated by `resolve_strip_target`.
+fn strip_of<'p>(project: &'p Project, target: &StripTarget) -> &'p Strip {
+    match target {
+        StripTarget::Master => &project.master,
+        StripTarget::Track(id) => project
+            .tracks
+            .iter()
+            .find(|t| &t.id == id)
+            .map(|t| &t.strip)
+            .expect("resolve_strip_target validated the track id"),
+        StripTarget::Return(id) => project
+            .returns
+            .iter()
+            .find(|r| &r.id == id)
+            .map(|r| &r.strip)
+            .expect("resolve_strip_target validated the return id"),
+    }
+}
+
+/// The commit-label name of a strip target: the track's or return's
+/// display name in quotes, or `master`.
+fn strip_label(project: &Project, target: &StripTarget) -> String {
+    match target {
+        StripTarget::Master => "master".to_string(),
+        StripTarget::Track(id) => project
+            .tracks
+            .iter()
+            .find(|t| &t.id == id)
+            .map_or_else(|| format!("track \"{id}\""), |t| format!("\"{}\"", t.name)),
+        StripTarget::Return(id) => project.returns.iter().find(|r| &r.id == id).map_or_else(
+            || format!("return \"{id}\""),
+            |r| format!("return \"{}\"", r.name),
+        ),
+    }
+}
+
+/// The strip [`LoroMap`] a [`StripTarget`] writes inside a commit — a
+/// track's or return bus's `strip` child, or the root `master` map.
+/// A track/return strip map absent in the doc (pre-M9 or hostile) is
+/// created and materializes to the same defaults plus the new key; a
+/// master map absent in the doc materializes the STOCK master, so it
+/// is seeded whole from `master_seed` first — a lone scalar write
+/// would otherwise drop its limiter.
+fn strip_map(root: &LoroMap, target: &StripTarget, master_seed: &Strip) -> LoroResult<LoroMap> {
+    match target {
+        StripTarget::Track(id) => track_map(root, id)?.ensure_mergeable_map(K_STRIP),
+        StripTarget::Return(id) => return_map(root, id)?.ensure_mergeable_map(K_STRIP),
+        StripTarget::Master => match root.get(K_MASTER) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => Ok(m),
+            _ => {
+                let m = root.ensure_mergeable_map(K_MASTER)?;
+                write_strip(&m, master_seed, true)?;
+                Ok(m)
+            }
+        },
+    }
+}
+
+/// The map of the return bus with `return_id` inside a commit — the
+/// `returns`-list counterpart of `track_map`. A missing bus errors
+/// (`ArgErr`): commands already validated the id.
+fn return_map(root: &LoroMap, return_id: &str) -> LoroResult<LoroMap> {
+    let returns = root.ensure_mergeable_movable_list(K_RETURNS)?;
+    for i in 0..returns.len() {
+        let Some(ValueOrContainer::Container(Container::Map(rm))) = returns.get(i) else {
+            continue;
+        };
+        let is_return = matches!(
+            rm.get("id"),
+            Some(ValueOrContainer::Value(LoroValue::String(ref id))) if id.as_str() == return_id
+        );
+        if is_return {
+            return Ok(rm);
+        }
+    }
+    Err(LoroError::ArgErr(
+        format!("return \"{return_id}\" is missing").into(),
+    ))
+}
+
+/// Deletes `return_id`'s key from the `sends` map of every strip —
+/// every track, every remaining return bus and the master strip.
+/// `remove_return` runs it inside the delete commit so no dangling
+/// send survives the bus and one undo restores the lot.
+fn drop_send_everywhere(root: &LoroMap, return_id: &str) -> LoroResult<()> {
+    let mut strips = Vec::new();
+    for key in [K_TRACKS, K_RETURNS] {
+        let ml = root.ensure_mergeable_movable_list(key)?;
+        for i in 0..ml.len() {
+            let Some(ValueOrContainer::Container(Container::Map(m))) = ml.get(i) else {
+                continue;
+            };
+            if let Some(ValueOrContainer::Container(Container::Map(sm))) = m.get(K_STRIP) {
+                strips.push(sm);
+            }
+        }
+    }
+    if let Some(ValueOrContainer::Container(Container::Map(mm))) = root.get(K_MASTER) {
+        strips.push(mm);
+    }
+    for sm in strips {
+        if let Some(ValueOrContainer::Container(Container::Map(sends))) = sm.get("sends") {
+            if sends.get(return_id).is_some() {
+                sends.delete(return_id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The synth's `params` [`LoroMap`] inside a commit, creating it when
 /// absent or wrong-typed (a synth written by `add_track`/
 /// `set_instrument` always has it; only a broken doc needs the repair).
@@ -9502,6 +9851,77 @@ fn unknown_track_err(project: &Project, track: &str) -> CoreError {
         )
     } else {
         format!("unknown track \"{track}\". Existing tracks: {known}")
+    })
+}
+
+/// `invalid_args` for `set_track_volume`/`set_track_pan`'s `track` arg
+/// when it is neither `"master"`, a track id nor a return-bus id:
+/// lists every valid target kind so the caller can fix the call.
+fn unknown_strip_err(project: &Project, target: &str) -> CoreError {
+    let tracks = project
+        .tracks
+        .iter()
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let returns = project
+        .returns
+        .iter()
+        .map(|r| format!("{} (\"{}\")", r.id, r.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let tracks = if tracks.is_empty() {
+        "none — create one with add_track: {\"kind\":\"instrument\"}".to_string()
+    } else {
+        tracks
+    };
+    let returns = if returns.is_empty() {
+        "none — create one with add_return: {\"name\":\"Reverb\"}".to_string()
+    } else {
+        returns
+    };
+    invalid_args(format!(
+        "unknown strip target \"{target}\" — pass a track id, \"master\", or a return-bus id. Tracks: {tracks}. Returns: {returns}. Master: \"master\". Example: {{\"track\":\"master\",\"volume_db\":-3}}"
+    ))
+}
+
+/// `invalid_args` for a return-bus id that is not in the materialized
+/// project (`set_send`/`remove_return`): lists every existing return
+/// id + name, or explains how to add one.
+fn unknown_return_err(project: &Project, return_id: &str) -> CoreError {
+    let known = project
+        .returns
+        .iter()
+        .map(|r| format!("{} (\"{}\")", r.id, r.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if known.is_empty() {
+        format!(
+            "unknown return \"{return_id}\": the project has no return buses. Add one with add_return: {{\"name\":\"Reverb\"}}"
+        )
+    } else {
+        format!("unknown return \"{return_id}\". Valid returns: {known}")
+    })
+}
+
+/// `invalid_args` for `set_send`'s `track` arg when it names the
+/// master strip or a return bus — only tracks send. Lists the track
+/// ids so the caller can fix the call.
+fn send_source_err(project: &Project, got: &str) -> CoreError {
+    let tracks = project
+        .tracks
+        .iter()
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if tracks.is_empty() {
+        format!(
+            "\"{got}\" is not a track — only tracks send (returns and the master receive). The project has no tracks; create one with add_track: {{\"kind\":\"instrument\"}}"
+        )
+    } else {
+        format!(
+            "\"{got}\" is not a track — only tracks send (returns and the master receive). Tracks: {tracks}"
+        )
     })
 }
 

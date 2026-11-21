@@ -1646,6 +1646,98 @@ pub enum Command {
         track: String,
     },
 
+    /// Set a mixer strip's channel volume.
+    ///
+    /// `track`: which strip — a track id (a `project.tracks[].id` from
+    /// `get_context`), a return-bus id (a `project.returns[].id`), or
+    /// the literal `"master"` for the master strip; an unknown value
+    /// errors and lists the track ids, the return ids and `"master"`.
+    /// `volume_db`: volume in decibels, −120–+6 (−120 stands in for
+    /// −inf, 0 = unity gain); an out-of-range or non-finite value
+    /// errors and states the range. Setting the current value is a
+    /// no-op: `changed:false`, no undo step. Returns
+    /// `{"track":"<arg>","volume_db":<db>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_track_volume","args":{"track":"t3f9k1","volume_db":-6}}`
+    SetTrackVolume {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Volume in dB, −120–+6.
+        volume_db: f64,
+    },
+
+    /// Set a mixer strip's stereo pan.
+    ///
+    /// `track`: which strip — same addressing as `set_track_volume`:
+    /// a track id, a return-bus id, or the literal `"master"`; an
+    /// unknown value errors and lists the valid targets. `pan`:
+    /// stereo position −1–1 (−1 hard left, 0 center, 1 hard right);
+    /// an out-of-range or non-finite value errors and states the
+    /// range. Setting the current value is a no-op: `changed:false`,
+    /// no undo step. Returns `{"track":"<arg>","pan":<pan>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_track_pan","args":{"track":"t3f9k1","pan":-0.25}}`
+    SetTrackPan {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Stereo pan, −1–1 (0 = center).
+        pan: f64,
+    },
+
+    /// Route a track into a return bus (send/return FX) or remove a
+    /// send.
+    ///
+    /// `track`: id of an existing track — only tracks send, so a
+    /// return-bus id or `"master"` errors and lists the track ids, as
+    /// does an unknown id. `return_id`: id of an existing return bus
+    /// (a `project.returns[].id` — an unknown id errors and lists
+    /// them). `level_db`: send level in dB, −120–+6, or `null` to
+    /// remove the send (an out-of-range or non-finite level errors and
+    /// states the range). Setting the level a send already has, or
+    /// removing one that does not exist, is a no-op: `changed:false`,
+    /// no undo step. Returns
+    /// `{"track":"<id>","return_id":"<id>","level_db":<db|null>}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"set_send","args":{"track":"t3f9k1","return_id":"r4k2n9","level_db":-12}}`
+    SetSend {
+        /// Id of an existing track (only tracks send).
+        track: String,
+        /// Id of the return bus the track feeds.
+        return_id: String,
+        /// Send level in dB, −120–+6; `null` removes the send.
+        level_db: Option<f64>,
+    },
+
+    /// Add a return bus — a shared FX channel tracks feed with
+    /// `set_send`.
+    ///
+    /// `name`: display name, 1–100 characters after trimming (names may
+    /// repeat; the returned id is what `set_send` keys on). The new bus
+    /// is an empty strip: unity gain, centered, unmuted, no inserts.
+    /// Returns `{"return_id":"<id>"}`. Undoable.
+    ///
+    /// Example: `{"cmd":"add_return","args":{"name":"Chamber"}}`
+    AddReturn {
+        /// Display name, 1–100 characters after trimming.
+        name: String,
+    },
+
+    /// Remove a return bus and every send feeding it.
+    ///
+    /// `return_id`: id of an existing return bus (a
+    /// `project.returns[].id` from `get_context` — an unknown id
+    /// errors and lists the valid ones). Every send to it — from
+    /// tracks, other returns and the master strip — drops inside the
+    /// same commit, so one undo step restores the bus AND the sends.
+    /// Returns `{"removed":true}`. Undoable.
+    ///
+    /// Example: `{"cmd":"remove_return","args":{"return_id":"r4k2n9"}}`
+    RemoveReturn {
+        /// Id of the return bus to remove.
+        return_id: String,
+    },
+
     /// Start playback.
     ///
     /// Runtime state only: not saved, not synced to peers, NOT undoable.
@@ -2075,6 +2167,11 @@ impl Command {
             Command::SetSliceMarkers { .. } => "set_slice_markers",
             Command::AutoSlice { .. } => "auto_slice",
             Command::SlicerToKit { .. } => "slicer_to_kit",
+            Command::SetTrackVolume { .. } => "set_track_volume",
+            Command::SetTrackPan { .. } => "set_track_pan",
+            Command::SetSend { .. } => "set_send",
+            Command::AddReturn { .. } => "add_return",
+            Command::RemoveReturn { .. } => "remove_return",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
             Command::StartRecording {} => "start_recording",
@@ -2160,6 +2257,11 @@ impl Command {
                 | Command::SetSliceMarkers { .. }
                 | Command::AutoSlice { .. }
                 | Command::SlicerToKit { .. }
+                | Command::SetTrackVolume { .. }
+                | Command::SetTrackPan { .. }
+                | Command::SetSend { .. }
+                | Command::AddReturn { .. }
+                | Command::RemoveReturn { .. }
                 | Command::ImportAudio { .. }
         )
     }
@@ -3081,6 +3183,40 @@ mod tests {
                     section: String::new(),
                 },
                 "remove_section",
+            ),
+            (
+                Command::SetTrackVolume {
+                    track: String::new(),
+                    volume_db: 0.0,
+                },
+                "set_track_volume",
+            ),
+            (
+                Command::SetTrackPan {
+                    track: String::new(),
+                    pan: 0.0,
+                },
+                "set_track_pan",
+            ),
+            (
+                Command::SetSend {
+                    track: String::new(),
+                    return_id: String::new(),
+                    level_db: None,
+                },
+                "set_send",
+            ),
+            (
+                Command::AddReturn {
+                    name: String::new(),
+                },
+                "add_return",
+            ),
+            (
+                Command::RemoveReturn {
+                    return_id: String::new(),
+                },
+                "remove_return",
             ),
             (Command::Play {}, "play"),
             (Command::Stop {}, "stop"),

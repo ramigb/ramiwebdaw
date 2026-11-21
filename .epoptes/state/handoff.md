@@ -3,7 +3,7 @@ M8 DONE this cycle (C-172 Slicer from UI, C-173 marker Delete, C-174 polish; mil
 Current milestone: M9 "Mixer + effects + automation" (docs/milestones.md:142). Done-when 0/8 pass (no DSP yet). M9-check section not filled.
 Done in M9: C-175 model only — Strip/Effect/ReturnBus in the doc (crates/core/src/model.rs, effects.rs, doc.rs), default 2 returns + master limiter -0.3, get_context shows strips, tests/mixer.rs. check.sh OK at 9f7d511 (target/check-c27b.log).
 Next 3 (in order, engineer cards are sequential: one cargo at a time):
-1. C-187 M9-1b strip commands — brief READY at .epoptes/run/briefs/C-187.md, just dispatch.
+1. (C-187 strip commands DONE in c27 round 3, check.sh OK target/check-c27c.log.) Next: C-176.
 2. C-176 M9-2 effect commands + list_effect_kinds + FULL effect param table (min/max/unit; C-175 only added defaults for reverb/delay/limiter in effects.rs) + sidechain cycle error.
 3. C-178 M9-4 engine per-track buses + strip graph + get_meters query (brief must say: add a Deviations line in architecture.md for get_meters). Then C-179..C-182 DSP cards, then UI C-183/C-184 (can pair with engine cards: vitest only).
 C-177 automation core can run anytime after C-176.
