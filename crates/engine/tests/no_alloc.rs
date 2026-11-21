@@ -464,6 +464,21 @@ fn busy_project() -> (Project, AudioBuffers) {
     core.dispatch(Command::SetMetronome { enabled: true }, user())
         .expect("set_metronome");
 
+    // C-178: a send into the seeded "Reverb" return — the guarded
+    // render then walks the post-insert/post-fader send → return →
+    // master route through the strip graph (2 returns + a send).
+    let first_track = core.project().tracks[0].id.clone();
+    let first_return = core.project().returns[0].id.clone();
+    core.dispatch(
+        Command::SetSend {
+            track: first_track,
+            return_id: first_return,
+            level_db: Some(0.0),
+        },
+        user(),
+    )
+    .expect("set_send");
+
     let project = core.project();
     let audio: AudioBuffers = project
         .audio

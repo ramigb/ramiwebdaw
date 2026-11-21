@@ -21,7 +21,7 @@
 //! Real-time rules hold throughout: fixed pool, scalar state, no
 //! allocation, locks, I/O or logging.
 
-use crate::compile::SynthPatch;
+use crate::compile::{SynthPatch, DIRECT_BUS};
 
 /// Fixed synth voice pool size. On overflow the oldest voice (lowest
 /// `seq`) is stolen — same policy as the sampler pool.
@@ -89,6 +89,9 @@ struct Pending {
     vel: f32,
     detune: f32,
     seq: u64,
+    /// The mixer bus the retriggered voice renders into (same track
+    /// → same bus; kept so `start` re-inits it, not 0).
+    bus: u32,
 }
 
 /// Phase increment for `key`+`detune` at `sample_rate`
@@ -286,6 +289,10 @@ pub(crate) struct SynthVoice {
     /// [`Pending`]); `pending_len` entries are live.
     pending: [Pending; MAX_PENDING],
     pending_len: u8,
+    /// The mixer bus this voice renders into — its track's bus index
+    /// ([`crate::compile::Mixer::buses`]); [`DIRECT_BUS`] bypasses the
+    /// graph.
+    bus: u32,
 }
 
 impl SynthVoice {
@@ -303,6 +310,7 @@ impl SynthVoice {
         detune: f32,
         sample_rate: u32,
         seq: u64,
+        bus: u32,
     ) {
         // Untrusted note fields: a hand-built EngineProject may carry
         // non-finite scalars — sanitize, never panic.
@@ -323,6 +331,7 @@ impl SynthVoice {
             glide_mul: 1.0,
             penv: 1.0,
             gain: patch.gain * vel,
+            bus,
             ..Self::default()
         };
         self.amp.start(
@@ -357,6 +366,7 @@ impl SynthVoice {
         detune: f32,
         sample_rate: u32,
         seq: u64,
+        bus: u32,
     ) {
         self.seq = seq;
         let held = if self.pending_len > 0 {
@@ -375,6 +385,7 @@ impl SynthVoice {
             vel,
             detune,
             seq,
+            bus,
         });
     }
 
@@ -417,6 +428,7 @@ impl SynthVoice {
                 p.detune,
                 sample_rate,
                 p.seq,
+                p.bus,
             );
             self.pending = pending;
             self.pending_len = pending_len;
@@ -585,6 +597,8 @@ impl SynthPool {
     /// a mono patch routes every note-on to that patch's one voice —
     /// legato handoff or in-place retrigger inside
     /// [`SynthVoice::mono_note_on`].
+    /// `bus` is the voice's mixer destination: a track-bus index into
+    /// the compiled [`crate::compile::Mixer`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn trigger(
         &mut self,
@@ -596,6 +610,7 @@ impl SynthPool {
         vel: f32,
         detune: f32,
         sample_rate: u32,
+        bus: u32,
     ) {
         let seq = self.seq;
         self.seq += 1;
@@ -605,7 +620,16 @@ impl SynthPool {
                 .iter()
                 .position(|v| v.active && v.patch_id == patch_id)
             {
-                self.voices[index].mono_note_on(delay, off, key, vel, detune, sample_rate, seq);
+                self.voices[index].mono_note_on(
+                    delay,
+                    off,
+                    key,
+                    vel,
+                    detune,
+                    sample_rate,
+                    seq,
+                    bus,
+                );
                 return;
             }
         }
@@ -631,19 +655,49 @@ impl SynthPool {
             detune,
             sample_rate,
             seq,
+            bus,
         );
     }
 
-    /// Sum every active voice for this output frame (mono — the caller
-    /// adds it to both channels).
-    pub(crate) fn render(&mut self) -> f32 {
-        let mut sum = 0.0f32;
+    /// Render `frames` frames of every active voice into its bus's
+    /// interleaved stereo buffer: `scratch` is the whole mixer scratch
+    /// (`bus * stride` is that bus's start, `stride = frames * 2`), and
+    /// [`DIRECT_BUS`] voices sum into `direct` — the bypass tap for
+    /// signals that skip the strip graph entirely. A bus index past the
+    /// scratch (untrusted — a hand-built project can carry anything)
+    /// renders into silence instead of panicking or leaking.
+    pub(crate) fn render_into(
+        &mut self,
+        scratch: &mut [f32],
+        stride: usize,
+        frames: usize,
+        direct: &mut [f32],
+    ) {
         for voice in &mut self.voices {
-            if voice.active {
-                sum += voice.render();
+            if !voice.active {
+                continue;
+            }
+            if voice.bus == DIRECT_BUS {
+                for stereo in direct.chunks_exact_mut(2) {
+                    let s = voice.render();
+                    stereo[0] += s;
+                    stereo[1] += s;
+                }
+                continue;
+            }
+            let base = voice.bus as usize * stride;
+            if base + frames * 2 > scratch.len() {
+                for _ in 0..frames {
+                    voice.render();
+                }
+                continue;
+            }
+            for stereo in scratch[base..base + stride].chunks_exact_mut(2) {
+                let s = voice.render();
+                stereo[0] += s;
+                stereo[1] += s;
             }
         }
-        sum
     }
 
     /// Silence every voice immediately (stop / seek).

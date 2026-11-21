@@ -82,3 +82,5 @@ One row per round, newest at the bottom.
 | c27 | 0h24m | C-172 C-173 C-19 | ok | Slicer from UI, marker Delete, M8 closed, M9 split |
 | c27 | 0h44m | C-175 C-174 | ok | mixer model in doc (returns, master limiter), slicer polish |
 | c27 | 0h54m | C-187 | ok | 5 mixer strip commands + regenerated ui/src/gen |
+| c28 | 0h22m | C-176 C-183 | ok | effect commands + sidechain cycle error; Mixer view strips/sends |
+| c28 | 0h45m | C-178 C-188 | ok | engine bus graph (post-fader sends); Mixer insert chains UI |

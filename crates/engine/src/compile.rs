@@ -6,11 +6,24 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use rdaw_core::{
-    Clip, Instrument, Pad, PadMode, Project, SamplerMode, TrackKind, CLIP_GAIN_MAX_DB,
-    CLIP_GAIN_MIN_DB, PPQ, SLICER_EDGE_MS,
+    Clip, EffectKind, Instrument, Pad, PadMode, Project, SamplerMode, Strip, TrackKind,
+    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS,
+    STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
 };
 
 use crate::{click, kit};
+
+/// `bus` tag for voices that bypass the mixer graph entirely —
+/// metronome clicks and preview/audition voices sum straight into the
+/// final output (input monitoring lands there too, one layer up in
+/// `AudioRenderer`), so a muted master never kills the click.
+pub const DIRECT_BUS: u32 = u32::MAX;
+
+/// Frames of stereo audio one mixer sub-chunk covers: `Engine::process`
+/// splits `out` into pieces of at most this many frames so the per-bus
+/// scratch is a fixed size no matter how large the callback's `out` is
+/// (see [`Mixer::scratch_len`]).
+pub const MIX_CHUNK_FRAMES: usize = 4096;
 
 /// One scheduled note-on: start `samples[sample]` at absolute `frame`.
 ///
@@ -90,6 +103,10 @@ pub struct Event {
     /// The curve an audio clip's fades follow; `Linear` for pattern
     /// events and fade-less clips.
     pub fade_curve: FadeCurve,
+    /// The mixer bus the voice renders into — an index into
+    /// [`Mixer::buses`], always a track bus (the event's `track_index`)
+    /// for compiled events. [`DIRECT_BUS`] bypasses the graph.
+    pub bus: u32,
 }
 
 /// The gain shape an audio clip's fades follow — compiled from the
@@ -154,6 +171,9 @@ pub struct SynthEvent {
     pub detune: f32,
     /// Index into [`EngineProject::synth_patches`].
     pub patch: u32,
+    /// The mixer bus the voice renders into — a track-bus index into
+    /// [`Mixer::buses`] (the event's `track_index`).
+    pub bus: u32,
 }
 
 /// An `Instrument::Synth` param map resolved to plain numbers plus the
@@ -217,9 +237,9 @@ pub struct SynthPatch {
 /// [`EngineProject::monitors`]).
 #[derive(Debug, Clone, Copy)]
 pub struct MonitorTrack {
-    /// Left-channel multiplier for the mono input — the same gain the
-    /// track's clips get on L (unity today: audio tracks carry no
-    /// per-track gain/pan field yet).
+    /// Left-channel multiplier for the mono input — unity: monitoring
+    /// bypasses the mixer graph ([`DIRECT_BUS`]), it does not run
+    /// through the track's strip.
     pub gain_l: f32,
     /// See [`Self::gain_l`].
     pub gain_r: f32,
@@ -236,6 +256,98 @@ pub struct LoopFrames {
     /// Wrap point (exclusive): the frame at which the playhead returns
     /// to `start`. Events and metronome beats at or past it never play.
     pub end: u64,
+}
+
+/// One compiled send: the post-insert, post-fader signal of its
+/// source bus is added into the target return bus's buffer scaled by
+/// `gain`, before the target's own strip runs — turning a track down
+/// also lowers what it sends.
+#[derive(Debug, Clone, Copy)]
+pub struct Send {
+    /// Target bus index inside [`Mixer::buses`] — always a return bus.
+    pub bus: u32,
+    /// Linear send gain from `sends[id]` dB; exact 0 at the −120 dB
+    /// floor ("off").
+    pub gain: f32,
+}
+
+/// One insert-FX slot on a compiled [`BusStrip`]: the kind, its
+/// materialized params, bypass flag and the sidechain source's bus
+/// index. `Engine::process` walks these through the `process_fx` hook —
+/// a passthrough until C-179..C-181 land the EQ/Reverb/Delay/
+/// Compressor/Limiter processors behind `kind`.
+#[derive(Debug, Clone)]
+pub struct FxSlot {
+    /// Which processor the slot runs; drives `process_fx`'s dispatch.
+    pub kind: EffectKind,
+    /// Param values by id, exactly as materialize validated them
+    /// (a hand-built `Strip` may carry anything — the DSP clamps).
+    pub params: BTreeMap<String, f64>,
+    /// Bypassed slots pass audio through untouched.
+    pub bypass: bool,
+    /// Compressor sidechain source: the source track's bus index (its
+    /// `project.tracks` position); `None` when the effect has no
+    /// sidechain or its id does not resolve to a track.
+    pub sidechain: Option<u32>,
+}
+
+/// One compiled mixer strip: fader/pan gains, sends and the insert
+/// chain, resolved to plain numbers/`u32` indices so the audio thread
+/// never looks up ids or re-validates.
+#[derive(Debug, Clone)]
+pub struct BusStrip {
+    /// Linear fader gain from `volume_db`; exact 0 at the −120 dB
+    /// floor ("off" — −inf), `db_to_lin` otherwise.
+    pub gain: f32,
+    /// Balance-law left multiplier `min(1, 1 − pan)` — 1.0 at center,
+    /// 0.0 panned hard right.
+    pub gain_l: f32,
+    /// Balance-law right multiplier `min(1, 1 + pan)` — 1.0 at center.
+    pub gain_r: f32,
+    /// Post-fader sends into return buses, resolved to bus indices.
+    pub sends: Vec<Send>,
+    /// Insert chain in signal order (`process_fx` — passthrough until
+    /// C-179..C-181).
+    pub fx: Vec<FxSlot>,
+    /// A muted bus routes nothing. Authoritative on returns/master;
+    /// on track buses it can only reinforce the compile-time
+    /// `Track.mute`/`solo` filter (a muted track compiles no events —
+    /// its bus stays silent anyway).
+    pub mute: bool,
+}
+
+/// The compiled strip graph `Engine::process` renders voices through
+/// (docs/architecture.md §4 "Graph order"): `buses[0..tracks]` are the
+/// project tracks in arrange order — a voice's `bus` tag indexes here —
+/// then the return buses in `project.returns` order, and
+/// `buses[tracks + returns]` — always present — is the master strip.
+///
+/// Per-sub-chunk audio lives in the engine's preallocated scratch, not
+/// here: [`Self::scratch_len`] is the `f32` count it needs.
+#[derive(Debug, Clone)]
+pub struct Mixer {
+    /// Per-bus strips in graph order (tracks, returns, master).
+    pub buses: Vec<BusStrip>,
+    /// How many leading `buses` are track buses — bus index ==
+    /// `project.tracks` index, matching every event's `bus` tag.
+    pub tracks: u32,
+    /// How many `buses` after the tracks are return buses.
+    pub returns: u32,
+}
+
+impl Mixer {
+    /// Index of the master bus inside [`Self::buses`].
+    pub fn master_index(&self) -> usize {
+        self.tracks as usize + self.returns as usize
+    }
+
+    /// `f32` samples of engine scratch this graph's buses need per
+    /// sub-chunk: `buses × 2 × MIX_CHUNK_FRAMES`, interleaved stereo.
+    /// The control side allocates this when it ships a project swap so
+    /// `Engine::process` never allocates.
+    pub fn scratch_len(&self) -> usize {
+        self.buses.len() * MIX_CHUNK_FRAMES * 2
+    }
 }
 
 /// A project frozen for playback: sorted events + shared sample buffers.
@@ -282,6 +394,10 @@ pub struct EngineProject {
     /// The live path mixes the chunk's mono input into the output once
     /// per entry.
     pub monitors: Vec<MonitorTrack>,
+    /// The compiled strip graph: one bus per `project.tracks` entry
+    /// (index = track index — every event's `bus` tag), one per
+    /// `project.returns` entry, and the master strip last.
+    pub mixer: Mixer,
 }
 
 impl EngineProject {
@@ -442,6 +558,79 @@ pub(crate) fn pad_params(
     }
 }
 
+/// Compile one `Strip` into a [`BusStrip`]: linear fader gain (a
+/// `volume_db` at the −120 dB floor compiles to exact 0 — "off"),
+/// balance-law pan (unity on both channels at center, so a default
+/// strip changes nothing), post-fader sends resolved to return-bus
+/// indices, and the insert chain as [`FxSlot`]s. `own_bus` is this
+/// strip's index inside [`Mixer::buses`] — a send to its own bus drops
+/// (a 1-frame feedback loop), as does a send or sidechain whose id
+/// does not resolve. Never panics: every untrusted scalar is clamped.
+fn compile_strip(
+    strip: &Strip,
+    own_bus: u32,
+    n_tracks: u32,
+    return_ids: &HashMap<&str, u32>,
+    track_ids: &HashMap<&str, u32>,
+) -> BusStrip {
+    let volume_db = clamp_finite(
+        strip.volume_db,
+        STRIP_VOLUME_MIN_DB,
+        STRIP_VOLUME_MAX_DB,
+        0.0,
+    );
+    // −120 dB stands in for −inf (docs/product.md §6.6): exact silence,
+    // not a 1e-6 residue.
+    let gain = if volume_db <= STRIP_VOLUME_MIN_DB {
+        0.0
+    } else {
+        db_to_lin(volume_db)
+    };
+    // Balance pan: the panned-to side stays full, the opposite side
+    // attenuates linearly — `pan` −1 → (1, 0), 0 → (1, 1), +1 → (0, 1).
+    let pan = clamp_finite(strip.pan, STRIP_PAN_MIN, STRIP_PAN_MAX, 0.0);
+    let gain_l = (1.0 - pan).min(1.0) as f32;
+    let gain_r = (1.0 + pan).min(1.0) as f32;
+    let sends = strip
+        .sends
+        .iter()
+        .filter_map(|(id, db)| {
+            let bus = n_tracks + *return_ids.get(id.as_str())?;
+            if bus == own_bus {
+                return None;
+            }
+            let db = clamp_finite(*db, SEND_MIN_DB, SEND_MAX_DB, SEND_MIN_DB);
+            let gain = if db <= SEND_MIN_DB {
+                0.0
+            } else {
+                db_to_lin(db)
+            };
+            Some(Send { bus, gain })
+        })
+        .collect();
+    let fx = strip
+        .fx
+        .iter()
+        .map(|e| FxSlot {
+            kind: e.kind,
+            params: e.params.clone(),
+            bypass: e.bypass,
+            sidechain: e
+                .sidechain
+                .as_deref()
+                .and_then(|id| track_ids.get(id).copied()),
+        })
+        .collect();
+    BusStrip {
+        gain,
+        gain_l,
+        gain_r,
+        sends,
+        fx,
+        mute: strip.mute,
+    }
+}
+
 /// Warp a pattern-relative start `t` (ticks) by a pattern's swing:
 /// inside each 8th-note cell of 480 ticks (measured from the pattern
 /// start) the map is piecewise-linear — `[0,240]→[0,240+d]` and
@@ -525,6 +714,11 @@ pub fn compile_with_audio(
         metronome_click: 0,
         metronome_accent_click: 0,
         monitors: Vec::new(),
+        mixer: Mixer {
+            buses: Vec::new(),
+            tracks: 0,
+            returns: 0,
+        },
     };
     // Ticks → frames with the same rounding every event uses, so the
     // wrap lands on exactly `round(end * spt)`. A loop with `end <=
@@ -820,6 +1014,7 @@ pub fn compile_with_audio(
                                 fade_in: 0,
                                 fade_out: 0,
                                 fade_curve: FadeCurve::Linear,
+                                bus: track_index as u32,
                             }
                         }
                         SamplerVoice::Melodic { sample, root, len } => Event {
@@ -851,6 +1046,7 @@ pub fn compile_with_audio(
                             fade_in: 0,
                             fade_out: 0,
                             fade_curve: FadeCurve::Linear,
+                            bus: track_index as u32,
                         },
                     };
                     ep.events.push(event);
@@ -864,7 +1060,7 @@ pub fn compile_with_audio(
     // the synth voice pool consumes. Every note produces an event —
     // a synth plays every key — and every event is gated (`off_frame`
     // is required, never `Option`).
-    for track in &project.tracks {
+    for (track_index, track) in project.tracks.iter().enumerate() {
         if track.mute || (any_solo && !track.solo) {
             continue;
         }
@@ -953,6 +1149,7 @@ pub fn compile_with_audio(
                         vel: note.vel as f32,
                         detune: note.detune,
                         patch,
+                        bus: track_index as u32,
                     });
                 }
             }
@@ -1079,9 +1276,53 @@ pub fn compile_with_audio(
                 fade_in: fade_in_frames,
                 fade_out: fade_out_frames,
                 fade_curve: FadeCurve::from_id(fade_curve),
+                bus: track_index as u32,
             });
         }
     }
+
+    // The strip graph: every `project.tracks` entry gets a bus (even a
+    // muted/soloed-out one — bus index must equal the track index every
+    // event carries), then `project.returns` in order, then master.
+    // Track mute/solo stay compile-time filters on events; return and
+    // master `mute` silence their bus inside `process`.
+    let n_tracks = project.tracks.len() as u32;
+    let track_ids: HashMap<&str, u32> = project
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.id.as_str(), i as u32))
+        .collect();
+    let return_ids: HashMap<&str, u32> = project
+        .returns
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id.as_str(), i as u32))
+        .collect();
+    ep.mixer.tracks = n_tracks;
+    ep.mixer.returns = project.returns.len() as u32;
+    ep.mixer.buses = project
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| compile_strip(&t.strip, i as u32, n_tracks, &return_ids, &track_ids))
+        .chain(project.returns.iter().enumerate().map(|(i, r)| {
+            compile_strip(
+                &r.strip,
+                n_tracks + i as u32,
+                n_tracks,
+                &return_ids,
+                &track_ids,
+            )
+        }))
+        .chain(std::iter::once(compile_strip(
+            &project.master,
+            n_tracks + ep.mixer.returns,
+            n_tracks,
+            &return_ids,
+            &track_ids,
+        )))
+        .collect();
 
     // Metronome clicks live in the same buffer table so they trigger
     // through the voice pool like any one-shot (synthesized once

@@ -152,3 +152,4 @@
 {"ts":"2026-11-21T13:11:35.945Z","run":"r1","cycle":null,"src":"user","type":"control","action":"resume"}
 {"ts":"2026-11-21T13:11:37.662Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":true,"job":null}
 {"ts":"2026-11-21T13:11:37.667Z","run":"r1","cycle":28,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-21T13:33:37.321Z","run":"r1","cycle":28,"src":"orchestrator","type":"round","n":2}

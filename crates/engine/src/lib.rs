@@ -23,8 +23,8 @@ pub mod cpal_out;
 
 pub use audio_file::decode_mono;
 pub use compile::{
-    compile, compile_with_audio, AudioBuffers, EngineProject, Event, LoopFrames, MonitorTrack,
-    SynthEvent, SynthPatch,
+    compile, compile_with_audio, AudioBuffers, BusStrip, EngineProject, Event, FxSlot, LoopFrames,
+    Mixer, MonitorTrack, Send, SynthEvent, SynthPatch, DIRECT_BUS, MIX_CHUNK_FRAMES,
 };
 pub use engine::{render_offline, render_offline_with_switch, Engine};
 pub use host::{

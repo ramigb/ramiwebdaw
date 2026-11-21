@@ -156,3 +156,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c28: effect param table (C-176): eq 12 params (hpf/lpf, low/high shelf, 2 peaks with q), compressor threshold/ratio/attack/release/makeup/knee, ranges in crates/core/src/effects.rs; set_effect_param rejects out-of-range (no clamp); materialize clamps.
 2026-11-21 · c28: sidechain cycle = compressor on track X with source S means X depends on S; only tracks are sources, so return/master compressors never close a cycle. Merged cycles broken at materialize on the later track (project order).
 2026-11-21 · c28: C-178 pan = balance law (center unity), metronome/previews/monitoring bypass the mixer graph (Deviation line in architecture.md).
+2026-11-21 · c28: sends are post-fader (inserts → vol/pan → sends) · DAW convention; C-178 brief's test wrongly implied pre-fader, fixed in fix1.

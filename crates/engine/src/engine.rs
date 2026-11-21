@@ -14,7 +14,9 @@ use std::sync::Arc;
 
 use rdaw_core::{BAR_TICKS, PPQ};
 
-use crate::compile::{EngineProject, Event, FadeCurve};
+use crate::compile::{
+    EngineProject, Event, FadeCurve, FxSlot, Mixer, DIRECT_BUS, MIX_CHUNK_FRAMES,
+};
 use crate::preview::Preview;
 use crate::synth::SynthPool;
 
@@ -130,6 +132,10 @@ struct Voice {
     fade_out: u32,
     /// The curve the fades follow.
     fade_curve: FadeCurve,
+    /// The mixer bus this voice renders into — a track-bus index into
+    /// [`Mixer::buses`] for compiled events. [`DIRECT_BUS`] bypasses
+    /// the strip graph (metronome clicks).
+    bus: u32,
     /// Monotonically increasing trigger stamp; lowest is stolen first.
     seq: u64,
 }
@@ -182,6 +188,92 @@ impl Voice {
         }
         level
     }
+
+    /// Render one output frame of this voice — sample fetch, envelope,
+    /// tail fade and clip fades — returning the stereo contribution
+    /// (`gain_l`/`gain_r` already applied). Advances all per-frame
+    /// state (`delay`, `off`, `pos`, `clip_pos`, the envelope stages);
+    /// the caller keeps calling until `active` clears. Identical math
+    /// to the pre-mixer per-frame loop — just relocated so a voice can
+    /// sum into its own bus.
+    fn render_frame(&mut self) -> (f32, f32) {
+        // Gated note-off: `off` counts down on the same base as
+        // `delay`, so it fires exactly on `off_frame`. One-shots have
+        // `off: None` — they ignore note-off entirely.
+        if self.off == Some(0) {
+            self.off = None;
+            if self.stage != Stage::Release {
+                // A clip with a real fade-out is already at gain 0
+                // here — the fade ended on the last frame before
+                // `off_frame`, so entering Release would reopen the
+                // envelope at full level and click. Without one, the
+                // release IS the anti-click fade (MIN_FADE).
+                if self.fade_out > 0 {
+                    self.active = false;
+                    return (0.0, 0.0);
+                }
+                let release = self.release;
+                self.begin_release(release);
+            }
+        } else if let Some(off) = &mut self.off {
+            *off -= 1;
+        }
+        if self.delay > 0 {
+            self.delay -= 1;
+            return (0.0, 0.0);
+        }
+        let i = self.pos as usize;
+        if i >= self.end as usize {
+            self.active = false;
+            return (0.0, 0.0);
+        }
+        let env = self.envelope();
+        let Some(buffer) = self.buffer.as_ref() else {
+            self.active = false;
+            return (0.0, 0.0);
+        };
+        let frac = self.pos - i as f32;
+        // Linear interpolation; at rate 1 pos is integral so the fast
+        // path reads the buffer verbatim.
+        let s = if frac == 0.0 {
+            buffer[i]
+        } else {
+            let next = if i + 1 < self.end as usize {
+                buffer[i + 1]
+            } else {
+                0.0
+            };
+            buffer[i] + (next - buffer[i]) * frac
+        };
+        // `tail` fades the last frames before a trimmed end so the
+        // stop never clicks; 0 (natural end) → gain 1.
+        let tail = if self.tail > 0 {
+            ((self.end as f32 - self.pos) / self.tail as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let mut g = env * tail;
+        // Audio-clip fades: the fade-in runs from the clip start
+        // (`clip_pos`), the fade-out lands on the last rendered frame —
+        // `off` counts the frames left before `off_frame`, so it ends
+        // the fade exactly at the (possibly loop-capped) clip end.
+        if self.fade_in > 0 && self.clip_pos < u64::from(self.fade_in) {
+            g *= self
+                .fade_curve
+                .gain(self.clip_pos as f32 / self.fade_in as f32);
+        }
+        if self.fade_out > 0 {
+            if let Some(off) = self.off {
+                if off < self.fade_out {
+                    g *= self.fade_curve.gain(off as f32 / self.fade_out as f32);
+                }
+            }
+        }
+        let s = s * g;
+        self.pos += self.rate;
+        self.clip_pos += 1;
+        (s * self.gain_l, s * self.gain_r)
+    }
 }
 
 /// Everything [`Engine::trigger`] needs to start a voice. Built on the
@@ -210,6 +302,9 @@ struct VoiceSpec {
     fade_in: u32,
     fade_out: u32,
     fade_curve: FadeCurve,
+    /// Mixer destination: the event's track-bus index, or
+    /// [`DIRECT_BUS`] for graph-bypassing signals (metronome, previews).
+    bus: u32,
 }
 
 impl VoiceSpec {
@@ -240,11 +335,13 @@ impl VoiceSpec {
             fade_in: event.fade_in,
             fade_out: event.fade_out,
             fade_curve: event.fade_curve,
+            bus: event.bus,
         }
     }
 
     /// A plain one-shot (metronome click): full buffer, flat envelope,
-    /// center pan, no choke, ignores note-off.
+    /// center pan, no choke, ignores note-off — and [`DIRECT_BUS`], so
+    /// the click lands straight in the output even with master muted.
     fn oneshot(gain: f32, delay: u32, buf_len: u32) -> Self {
         Self {
             delay,
@@ -264,6 +361,7 @@ impl VoiceSpec {
             fade_in: 0,
             fade_out: 0,
             fade_curve: FadeCurve::Linear,
+            bus: DIRECT_BUS,
         }
     }
 }
@@ -276,6 +374,9 @@ impl VoiceSpec {
 /// unrelated edit during the wait must not make the flip land early.
 struct PendingSwap {
     project: Arc<EngineProject>,
+    /// Mixer scratch preallocated off the audio thread for `project`'s
+    /// strip graph — adopted into `mixer_scratch` when the swap lands.
+    scratch: Vec<f32>,
     frame: u64,
 }
 
@@ -330,6 +431,15 @@ pub struct Engine {
     /// audio thread). Drained via [`Engine::take_retired`]; a second
     /// retire before the drain leaks instead of freeing.
     retired: Option<Arc<EngineProject>>,
+    /// Per-bus stereo scratch for the mixer graph, sized
+    /// `project.mixer.scratch_len()` (= buses × [`MIX_CHUNK_FRAMES`] ×
+    /// 2) — allocated off the audio thread and shipped with the
+    /// project swap; `process` only slices it.
+    mixer_scratch: Vec<f32>,
+    /// The scratch a project swap displaced — parked for the caller's
+    /// return ring, like [`Self::retired`]. Drained via
+    /// [`Engine::take_retired_scratch`].
+    retired_scratch: Option<Vec<f32>>,
 }
 
 impl Engine {
@@ -351,6 +461,8 @@ impl Engine {
             choke_frames: ((u64::from(sample_rate) * 5) / 1000).max(1) as u32,
             pending_swap: None,
             retired: None,
+            mixer_scratch: Vec::new(),
+            retired_scratch: None,
         }
     }
 
@@ -372,9 +484,34 @@ impl Engine {
     /// While a quantized swap is pending this only replaces the pending
     /// project — the switch frame is kept, the sounding project is not
     /// touched — and the return value is the displaced pending project.
+    ///
+    /// The mixer scratch is (re)allocated here — the direct-call path
+    /// (offline renders, tests) may allocate; the live audio path must
+    /// use [`set_project_with_scratch`](Self::set_project_with_scratch)
+    /// so `process`'s callers never allocate on the audio thread.
     pub fn set_project(&mut self, project: Arc<EngineProject>) -> Option<Arc<EngineProject>> {
+        let scratch = vec![0.0; project.mixer.scratch_len()];
+        self.set_project_with_scratch(project, scratch)
+    }
+
+    /// [`set_project`](Self::set_project) with caller-supplied mixer
+    /// scratch — sized `project.mixer.scratch_len()` — so the swap
+    /// stays allocation-free on the audio thread. The displaced
+    /// scratch leaves through
+    /// [`take_retired_scratch`](Self::take_retired_scratch) for the
+    /// return ring. A short scratch (untrusted caller) is honored
+    /// as-is: [`process`](Self::process) bounds-checks every bus
+    /// access and drops what doesn't fit.
+    pub fn set_project_with_scratch(
+        &mut self,
+        project: Arc<EngineProject>,
+        scratch: Vec<f32>,
+    ) -> Option<Arc<EngineProject>> {
         if let Some(p) = &mut self.pending_swap {
-            return Some(mem::replace(&mut p.project, project));
+            let old_scratch = mem::replace(&mut p.scratch, scratch);
+            let old_project = mem::replace(&mut p.project, project);
+            self.retire_scratch(old_scratch);
+            return Some(old_project);
         }
         self.playhead_frame = match &self.project {
             // Identical tempo map: the frame stays exactly where it is.
@@ -387,6 +524,8 @@ impl Engine {
         };
         let frame = self.playhead_frame;
         let old = self.project.replace(project);
+        let old_scratch = mem::replace(&mut self.mixer_scratch, scratch);
+        self.retire_scratch(old_scratch);
         self.seek_cursor(frame);
         // shortcut: an edit that moves a sounding audio clip lets the
         // old voice finish; re-chase on swap when M7 lands per-clip
@@ -419,18 +558,40 @@ impl Engine {
         project: Arc<EngineProject>,
         quantum_ticks: u64,
     ) -> Option<Arc<EngineProject>> {
+        let scratch = vec![0.0; project.mixer.scratch_len()];
+        self.set_project_quantized_with_scratch(project, scratch, quantum_ticks)
+    }
+
+    /// [`set_project_quantized`](Self::set_project_quantized) with
+    /// caller-supplied mixer scratch — the live audio path ships the
+    /// buffer off-thread so nothing allocates inside `process`.
+    pub fn set_project_quantized_with_scratch(
+        &mut self,
+        project: Arc<EngineProject>,
+        scratch: Vec<f32>,
+        quantum_ticks: u64,
+    ) -> Option<Arc<EngineProject>> {
         if !self.playing {
             // Stopped: swap immediately. A queued switch is moot — its
             // project leaves through the retire slot for the ring.
             if let Some(p) = self.pending_swap.take() {
                 self.retire(p.project);
+                self.retire_scratch(p.scratch);
             }
-            return self.set_project(project);
+            return self.set_project_with_scratch(project, scratch);
         }
         let frame = self.quantum_frame(quantum_ticks);
-        self.pending_swap
-            .replace(PendingSwap { project, frame })
-            .map(|p| p.project)
+        match self.pending_swap.replace(PendingSwap {
+            project,
+            scratch,
+            frame,
+        }) {
+            Some(p) => {
+                self.retire_scratch(p.scratch);
+                Some(p.project)
+            }
+            None => None,
+        }
     }
 
     /// The timeline frame — in the sounding project's frame units — at
@@ -445,6 +606,13 @@ impl Engine {
     /// `process` call by the live audio path.
     pub fn take_retired(&mut self) -> Option<Arc<EngineProject>> {
         self.retired.take()
+    }
+
+    /// Take the mixer scratch a swap displaced, so the caller can send
+    /// it home through the return ring — same drain discipline as
+    /// [`take_retired`](Self::take_retired).
+    pub fn take_retired_scratch(&mut self) -> Option<Vec<f32>> {
+        self.retired_scratch.take()
     }
 
     /// First frame at or after the playhead whose tick is a multiple
@@ -475,7 +643,7 @@ impl Engine {
             return;
         };
         self.playhead_frame = pos;
-        if let Some(old) = self.set_project(p.project) {
+        if let Some(old) = self.set_project_with_scratch(p.project, p.scratch) {
             self.retire(old);
         }
     }
@@ -488,6 +656,21 @@ impl Engine {
         match self.retired {
             None => self.retired = Some(project),
             Some(_) => mem::forget(project),
+        }
+    }
+
+    /// Park displaced mixer scratch for
+    /// [`take_retired_scratch`](Self::take_retired_scratch) — same
+    /// leak-instead-of-free policy as [`retire`](Self::retire). A
+    /// capacity-0 `Vec` owns no heap block, so dropping it right here
+    /// costs nothing and skips the ring round-trip.
+    fn retire_scratch(&mut self, scratch: Vec<f32>) {
+        if scratch.capacity() == 0 {
+            return;
+        }
+        match self.retired_scratch {
+            None => self.retired_scratch = Some(scratch),
+            Some(_) => mem::forget(scratch),
         }
     }
 
@@ -681,100 +864,75 @@ impl Engine {
             }
         }
 
-        // Mix transport and preview voices. The loop always runs —
-        // preview voices sound while stopped — but a stopped transport
-        // holds only inactive voices, so it costs one `active` check
-        // per voice per frame.
-        for stereo in out[..frames * 2].chunks_exact_mut(2) {
-            for voice in self.voices.iter_mut().chain(self.preview_voices.iter_mut()) {
-                if !voice.active {
-                    continue;
-                }
-                // Gated note-off: `off` counts down on the same base as
-                // `delay`, so it fires exactly on `off_frame`. One-shots
-                // have `off: None` — they ignore note-off entirely.
-                if voice.off == Some(0) {
-                    voice.off = None;
-                    if voice.stage != Stage::Release {
-                        // A clip with a real fade-out is already at
-                        // gain 0 here — the fade ended on the last
-                        // frame before `off_frame`, so entering Release
-                        // would reopen the envelope at full level and
-                        // click. Without one, the release IS the
-                        // anti-click fade (MIN_FADE).
-                        if voice.fade_out > 0 {
-                            voice.active = false;
-                            continue;
-                        }
-                        let release = voice.release;
-                        voice.begin_release(release);
-                    }
-                } else if let Some(off) = &mut voice.off {
-                    *off -= 1;
-                }
-                if voice.delay > 0 {
-                    voice.delay -= 1;
-                    continue;
-                }
-                let i = voice.pos as usize;
-                if i >= voice.end as usize {
-                    voice.active = false;
-                    continue;
-                }
-                let env = voice.envelope();
-                let Some(buffer) = voice.buffer.as_ref() else {
-                    voice.active = false;
-                    continue;
-                };
-                let frac = voice.pos - i as f32;
-                // Linear interpolation; at rate 1 pos is integral so the
-                // fast path reads the buffer verbatim.
-                let s = if frac == 0.0 {
-                    buffer[i]
-                } else {
-                    let next = if i + 1 < voice.end as usize {
-                        buffer[i + 1]
-                    } else {
-                        0.0
-                    };
-                    buffer[i] + (next - buffer[i]) * frac
-                };
-                // `tail` fades the last frames before a trimmed end so
-                // the stop never clicks; 0 (natural end) → gain 1.
-                let tail = if voice.tail > 0 {
-                    ((voice.end as f32 - voice.pos) / voice.tail as f32).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                let mut g = env * tail;
-                // Audio-clip fades: the fade-in runs from the clip
-                // start (`clip_pos`), the fade-out lands on the last
-                // rendered frame — `off` counts the frames left before
-                // `off_frame`, so it ends the fade exactly at the
-                // (possibly loop-capped) clip end.
-                if voice.fade_in > 0 && voice.clip_pos < u64::from(voice.fade_in) {
-                    g *= voice
-                        .fade_curve
-                        .gain(voice.clip_pos as f32 / voice.fade_in as f32);
-                }
-                if voice.fade_out > 0 {
-                    if let Some(off) = voice.off {
-                        if off < voice.fade_out {
-                            g *= voice.fade_curve.gain(off as f32 / voice.fade_out as f32);
-                        }
-                    }
-                }
-                let s = s * g;
-                stereo[0] += s * voice.gain_l;
-                stereo[1] += s * voice.gain_r;
-                voice.pos += voice.rate;
-                voice.clip_pos += 1;
+        // Mix transport and preview voices through the strip graph in
+        // sub-chunks of at most MIX_CHUNK_FRAMES so the bus scratch is
+        // a fixed size no matter how large `out` is. Voices tagged
+        // DIRECT_BUS — metronome clicks, previews (input monitoring is
+        // summed by the host one layer up) — bypass the graph and land
+        // straight in `out`, so a muted master never kills the click.
+        let mut done = 0usize;
+        while done < frames {
+            let n = (frames - done).min(MIX_CHUNK_FRAMES);
+            self.mix_chunk(&mut out[done * 2..(done + n) * 2], n);
+            done += n;
+        }
+    }
+
+    /// Mix `frames` frames of every sounding voice into `out` through
+    /// the compiled strip graph. Each voice's `bus` tag selects its
+    /// destination: a bus slice inside `mixer_scratch` for track
+    /// buses, `out` itself for [`DIRECT_BUS`]. An out-of-range tag
+    /// (untrusted — a hand-built project, or a voice surviving a swap
+    /// into a smaller graph) renders into silence, never panics and
+    /// never leaks into master.
+    fn mix_chunk(&mut self, out: &mut [f32], frames: usize) {
+        let stride = frames * 2;
+        let n_buses = match &self.project {
+            Some(p) => p.mixer.buses.len().min(self.mixer_scratch.len() / stride),
+            None => 0,
+        };
+        let scratch = &mut self.mixer_scratch[..n_buses * stride];
+        scratch.fill(0.0);
+        for voice in &mut self.voices {
+            if !voice.active {
+                continue;
             }
-            // Synth voices emit mono, panned center — same sample on
-            // both channels.
-            let s = self.synth.render();
-            stereo[0] += s;
-            stereo[1] += s;
+            if voice.bus == DIRECT_BUS {
+                for stereo in out.chunks_exact_mut(2) {
+                    let (l, r) = voice.render_frame();
+                    stereo[0] += l;
+                    stereo[1] += r;
+                }
+                continue;
+            }
+            let base = voice.bus as usize * stride;
+            if base + stride > scratch.len() {
+                for _ in 0..frames {
+                    voice.render_frame();
+                }
+                continue;
+            }
+            for stereo in scratch[base..base + stride].chunks_exact_mut(2) {
+                let (l, r) = voice.render_frame();
+                stereo[0] += l;
+                stereo[1] += r;
+            }
+        }
+        // Previews are graph-bypassing by definition — straight into
+        // `out` over whatever is playing, even while stopped.
+        for voice in &mut self.preview_voices {
+            if !voice.active {
+                continue;
+            }
+            for stereo in out.chunks_exact_mut(2) {
+                let (l, r) = voice.render_frame();
+                stereo[0] += l;
+                stereo[1] += r;
+            }
+        }
+        self.synth.render_into(scratch, stride, frames, out);
+        if let Some(project) = &self.project {
+            run_mixer(&project.mixer, scratch, stride, out);
         }
     }
 
@@ -840,6 +998,7 @@ impl Engine {
                         event.vel,
                         event.detune,
                         self.sample_rate,
+                        event.bus,
                     );
                 }
             }
@@ -935,6 +1094,7 @@ impl Engine {
                 fade_in: event.fade_in,
                 fade_out: event.fade_out,
                 fade_curve: event.fade_curve,
+                bus: event.bus,
             };
             self.trigger_audio(Arc::clone(buffer), spec);
         }
@@ -1114,6 +1274,7 @@ impl Engine {
             fade_in: spec.fade_in,
             fade_out: spec.fade_out,
             fade_curve: spec.fade_curve,
+            bus: spec.bus,
             seq: *seq,
         };
         *seq += 1;
@@ -1160,6 +1321,7 @@ impl Engine {
             fade_in: 0,
             fade_out: 0,
             fade_curve: FadeCurve::Linear,
+            bus: DIRECT_BUS,
         };
         Self::trigger_in(
             &mut self.preview_voices,
@@ -1194,6 +1356,112 @@ impl Engine {
         }
         self.synth.kill_all();
     }
+}
+
+/// Run one sub-chunk of the compiled strip graph — the
+/// docs/architecture.md §4 order, per bus in ascending index order:
+/// insert chain → post-fader sends → fader/pan into master → (master
+/// bus) master inserts → master fader/pan into `out`. Track buses run
+/// before return buses before master, so a return's own inserts and
+/// fader see every send already routed into it from lower-indexed
+/// buses; a send targeting an earlier bus is simply late by a
+/// sub-chunk — deterministic, never feedback. The master bus's own
+/// sends are not routed — a send leaving master would loop back
+/// through a return on a one-sub-chunk delay.
+///
+/// `scratch` holds each bus's interleaved stereo sub-chunk
+/// (`bus * stride`, `stride = frames * 2`); `n_buses` caps it to what
+/// fits so a short scratch can never panic.
+fn run_mixer(mixer: &Mixer, scratch: &mut [f32], stride: usize, out: &mut [f32]) {
+    let n_buses = mixer.buses.len().min(scratch.len() / stride.max(1));
+    let master = mixer.master_index();
+    if master >= n_buses {
+        return;
+    }
+    let scratch = &mut scratch[..n_buses * stride];
+
+    for (bus, strip) in mixer.buses.iter().enumerate().take(master) {
+        // Inserts run on this bus's accumulated signal — for a return
+        // bus that includes every send already routed into it (the
+        // passthrough `process_fx` walk until C-179..C-181).
+        for slot in &strip.fx {
+            process_fx(slot, &mut scratch[bus * stride..bus * stride + stride]);
+        }
+        if strip.mute {
+            continue;
+        }
+        let (gl, gr) = (strip.gain * strip.gain_l, strip.gain * strip.gain_r);
+        // Post-fader sends: the signal AFTER inserts and volume/pan,
+        // scaled by the send gain — turning a track down lowers what
+        // it sends.
+        for send in &strip.sends {
+            let target = send.bus as usize;
+            if target >= n_buses || target == bus || send.gain == 0.0 {
+                continue;
+            }
+            // Source and target bus slices are disjoint (self-sends
+            // were dropped at compile); `split_at_mut` keeps both
+            // borrows safe.
+            let (src, dst) = if target > bus {
+                let (a, b) = scratch.split_at_mut(target * stride);
+                (&a[bus * stride..bus * stride + stride], &mut b[..stride])
+            } else {
+                let (a, b) = scratch.split_at_mut(bus * stride);
+                (
+                    &b[..stride],
+                    &mut a[target * stride..target * stride + stride],
+                )
+            };
+            for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+                d[0] += s[0] * gl * send.gain;
+                d[1] += s[1] * gr * send.gain;
+            }
+        }
+        // Fader + balance pan into the master buffer; a muted bus
+        // routes nothing. Track mute/solo already filtered the events
+        // at compile time — this covers returns and reinforces a
+        // muted track strip.
+        let (buses, master_buf) = scratch.split_at_mut(master * stride);
+        for (d, s) in master_buf[..stride]
+            .chunks_exact_mut(2)
+            .zip(buses[bus * stride..bus * stride + stride].chunks_exact(2))
+        {
+            d[0] += s[0] * gl;
+            d[1] += s[1] * gr;
+        }
+    }
+    // Master inserts on the summed signal, then the master fader/pan
+    // into `out` — unless master is muted.
+    let strip = &mixer.buses[master];
+    for slot in &strip.fx {
+        process_fx(
+            slot,
+            &mut scratch[master * stride..master * stride + stride],
+        );
+    }
+    if strip.mute {
+        return;
+    }
+    let (gl, gr) = (strip.gain * strip.gain_l, strip.gain * strip.gain_r);
+    for (d, s) in out
+        .chunks_exact_mut(2)
+        .zip(scratch[master * stride..master * stride + stride].chunks_exact(2))
+    {
+        d[0] += s[0] * gl;
+        d[1] += s[1] * gr;
+    }
+}
+
+/// The insert-chain hook the FX processors land behind in
+/// C-179..C-181: `slot` carries the compiled kind/params/bypass/
+/// sidechain; `buf` is the bus's interleaved stereo sub-chunk,
+/// processed in place. Every slot is iterated — bypassed slots and
+/// all — so the walk order and slot data are exercised end-to-end
+/// today; the processors themselves are passthrough until their cards
+/// land. Sidechain reads will extend the signature when the
+/// compressor needs a foreign bus.
+fn process_fx(slot: &FxSlot, buf: &mut [f32]) {
+    let _ = (slot, buf);
 }
 
 /// Offline render: a fresh `Engine` plays `project` from tick 0 for
