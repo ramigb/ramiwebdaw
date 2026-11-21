@@ -1,8 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use rdaw_core::Core;
+use rdaw_engine::InputSource;
 use rdaw_headless::dispatch::{project_core, Dispatcher, OriginKind};
 use tokio::sync::Mutex;
 
@@ -10,7 +11,7 @@ const DEFAULT_WS_ADDR: &str = "127.0.0.1:8765";
 
 fn usage() -> &'static str {
     "Usage: rdaw-headless [--dump-schema [--out <dir>]]\n\
-     \x20      rdaw-headless [--project <dir>] (--ws [addr] | --mcp-stdio)\n\n\
+     \x20      rdaw-headless [--project <dir>] [--fake-input <wav>] (--ws [addr] | --mcp-stdio)\n\n\
      --dump-schema        write tools.json, schema.json and README.md\n\
      --out <dir>          output directory (default: <repo>/ui/src/gen)\n\
      --ws [addr]          serve the core over WebSocket+JSON for the UI and\n\
@@ -18,7 +19,10 @@ fn usage() -> &'static str {
      --mcp-stdio         serve the core as an MCP stdio server for agents\n\
      --project <dir>     open <dir>/project.loro when it exists, else start\n\
      \x20                   a new project that save_project writes into <dir>\n\
-     \x20                   (nothing is created on disk until save)"
+     \x20                   (nothing is created on disk until save)\n\
+     --fake-input <wav>  use <wav> as the recording input instead of a\n\
+     \x20                   live device: every recording replays it from\n\
+     \x20                   frame 0, then silence (tests/calibration)"
 }
 
 enum Mode {
@@ -41,6 +45,7 @@ async fn main() -> ExitCode {
     let mut ws: Option<String> = None;
     let mut mcp_stdio = false;
     let mut project: Option<PathBuf> = None;
+    let mut fake_input: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -67,6 +72,14 @@ async fn main() -> ExitCode {
                 ws = Some(addr);
             }
             "--mcp-stdio" => mcp_stdio = true,
+            "--fake-input" => {
+                i += 1;
+                let Some(wav) = args.get(i) else {
+                    eprintln!("error: --fake-input requires a .wav path\n{}", usage());
+                    return ExitCode::from(2);
+                };
+                fake_input = Some(wav.clone());
+            }
             "--project" => {
                 i += 1;
                 let Some(dir) = args.get(i) else {
@@ -158,6 +171,10 @@ async fn main() -> ExitCode {
         Mode::Ws(addr) => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::User);
             rdaw_headless::audio::start_audio(&mut dispatcher);
+            if let Err(e) = install_fake_input(&mut dispatcher, fake_input.as_deref()) {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
             let dispatcher = Arc::new(Mutex::new(dispatcher));
             match rdaw_headless::ws::serve(dispatcher, &addr).await {
                 // The accept loop never returns Ok.
@@ -171,6 +188,10 @@ async fn main() -> ExitCode {
         Mode::McpStdio => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::Agent);
             rdaw_headless::audio::start_audio(&mut dispatcher);
+            if let Err(e) = install_fake_input(&mut dispatcher, fake_input.as_deref()) {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
             let dispatcher = Arc::new(Mutex::new(dispatcher));
             match rdaw_headless::mcp::serve(dispatcher).await {
                 Ok(()) => ExitCode::SUCCESS,
@@ -182,4 +203,18 @@ async fn main() -> ExitCode {
         }
         Mode::Print => unreachable!("handled above"),
     }
+}
+
+/// `--fake-input <wav>`: decode the file mono at the engine rate and
+/// install it as the recording input — every capture replays it from
+/// frame 0, then silence (Playwright/calibration use). A no-op without
+/// the flag.
+fn install_fake_input(d: &mut Dispatcher, wav: Option<&str>) -> Result<(), String> {
+    let Some(wav) = wav else {
+        return Ok(());
+    };
+    let samples = rdaw_engine::decode_mono(Path::new(wav), rdaw_headless::audio::SAMPLE_RATE)
+        .map_err(|e| format!("cannot decode --fake-input \"{wav}\": {e}"))?;
+    d.set_input(InputSource::Buffer(Arc::from(samples.as_slice())))
+        .map_err(|e| format!("cannot install --fake-input \"{wav}\": {}", e.message))
 }

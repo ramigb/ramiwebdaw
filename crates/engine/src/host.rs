@@ -17,10 +17,13 @@
 
 use std::fmt;
 use std::mem;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use rdaw_core::CoreError;
 
 use crate::{Engine, EngineProject, Preview};
 
@@ -56,6 +59,20 @@ enum Control {
     /// Play `Preview` once through the preview voice — over the
     /// transport or while stopped.
     Preview(Preview),
+    /// Install the recorder's input source (replaces any current one).
+    SetInput(InputSource),
+    /// Begin capturing input: every rendered frame pushes one input
+    /// frame into this ring, starting with the very next block.
+    StartRecording {
+        /// Ring the audio thread pushes captured frames into (the
+        /// writer thread drains it into the WAV).
+        tx: rtrb::Producer<f32>,
+        /// Counters + flags shared with the writer and the handle.
+        shared: Arc<RecShared>,
+    },
+    /// End the running capture at this frame (no-op when none): the
+    /// audio thread acks through `RecShared` and retires the producer.
+    StopRecording,
 }
 
 /// Deallocation work the audio thread sends home: a project swapped
@@ -72,6 +89,12 @@ enum Garbage {
     Project(Arc<EngineProject>),
     /// A preview buffer a voice slot let go of.
     Buffer(Arc<[f32]>),
+    /// A recording ring producer retired on stop/replace — its drop
+    /// can free the ring, so it goes home like any other buffer.
+    RecProducer(rtrb::Producer<f32>),
+    /// An input source `set_input` replaced — a ring consumer's drop
+    /// can free the ring.
+    Input(InputSource),
 }
 
 /// Readouts the renderer publishes once per `render` call; the handle
@@ -124,12 +147,15 @@ pub fn channel(sample_rate: u32) -> (EngineHandle, AudioRenderer) {
     let handle = EngineHandle {
         side: Mutex::new(ControlSide { tx, retired }),
         shared: Arc::clone(&shared),
+        sample_rate,
     };
     let renderer = AudioRenderer {
         engine: Engine::new(sample_rate),
         rx,
         retire,
         shared,
+        input: None,
+        recording: None,
         scratch: vec![0.0; SCRATCH_FRAMES * 2],
     };
     (handle, renderer)
@@ -142,6 +168,9 @@ pub fn channel(sample_rate: u32) -> (EngineHandle, AudioRenderer) {
 pub struct EngineHandle {
     side: Mutex<ControlSide>,
     shared: Arc<Shared>,
+    /// Output sample rate [`channel`] was built for — the recorder's
+    /// ring size and WAV rate.
+    sample_rate: u32,
 }
 
 impl EngineHandle {
@@ -204,6 +233,168 @@ impl EngineHandle {
         self.shared.playing.load(Ordering::Relaxed)
     }
 
+    /// Output sample rate the channel was built for — also the rate
+    /// recordings are written at.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Install the input source the recorder captures from. Pulled in
+    /// strict lockstep with captured frames only while a recording is
+    /// armed — nothing drains it between takes, so a
+    /// [`InputSource::Buffer`] fake input always plays from frame 0.
+    /// A later live input (cpal) plugs in as [`InputSource::Ring`]:
+    /// its producer stays on the input thread. Replaces any current
+    /// input; the old one is freed on this thread.
+    pub fn set_input(&self, input: InputSource) -> Result<(), ControlSendError> {
+        self.send(Control::SetInput(input))
+    }
+
+    /// Begin recording the input into a mono 32-bit-float WAV at
+    /// `wav_path` (the engine's sample rate). This is CONTROL-THREAD
+    /// work: the recording ring (≥ 2 s) and the writer thread are
+    /// created here, then the producer crosses to the audio thread via
+    /// [`Control::StartRecording`] — capture starts on the first frame
+    /// after that message drains, and the playhead tick of that frame
+    /// is what [`RecordingReport::start_tick`] reports.
+    ///
+    /// Send `play` (or let the transport push send it) AFTER this call
+    /// so the drain applies recorder-then-play in order. Stop with
+    /// [`stop_recording`](Self::stop_recording); dropping the
+    /// [`Recording`] aborts honestly — the writer is always joined so
+    /// the file is never left torn.
+    pub fn start_recording(&self, wav_path: &Path) -> Result<Recording, CoreError> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: self.sample_rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let writer_file = hound::WavWriter::create(wav_path, spec).map_err(|e| {
+            CoreError::new(
+                "io",
+                format!(
+                    "cannot start recording: cannot create \"{}\": {e}",
+                    wav_path.display()
+                ),
+            )
+        })?;
+        // ≥ 2 s of mono at the engine rate (4 s — headroom so a slow
+        // writer thread does not cost audio-thread drops).
+        let ring_cap = (self.sample_rate as usize * 4).next_power_of_two();
+        let (tx, rx) = rtrb::RingBuffer::<f32>::new(ring_cap);
+        let shared = Arc::new(RecShared::new());
+        let writer = thread::spawn({
+            let shared = Arc::clone(&shared);
+            move || writer_main(rx, writer_file, shared)
+        });
+        if let Err(e) = self.send(Control::StartRecording {
+            tx,
+            shared: Arc::clone(&shared),
+        }) {
+            // The audio thread never took it: end the writer honestly
+            // so the (empty) file is still finalized.
+            shared.stopped.store(true, Ordering::Release);
+            let _ = writer.join();
+            return Err(CoreError::new(
+                "engine_busy",
+                format!("cannot start recording: {e}. Retry once the audio output is running"),
+            ));
+        }
+        Ok(Recording {
+            shared,
+            writer: Some(writer),
+            path: wav_path.to_path_buf(),
+        })
+    }
+
+    /// Send the stop for `rec` — the capture ends at the frame the
+    /// audio thread drains it — then wait (bounded) for the ack and
+    /// join the writer, so the returned file is complete.
+    ///
+    /// A timeout means the output stopped draining controls; the
+    /// writer is still finished (the partial take is finalized at
+    /// `rec.path()`) and the error says so — the file is never lost.
+    pub fn stop_recording(&self, rec: Recording) -> Result<RecordingReport, CoreError> {
+        self.request_recording_stop()?;
+        self.finish_recording(rec, STOP_ACK_TIMEOUT)
+    }
+
+    /// The send half of [`stop_recording`](Self::stop_recording):
+    /// queues `Control::StopRecording`. Split out so a test can render
+    /// the drain by hand before calling
+    /// [`finish_recording`](Self::finish_recording).
+    pub fn request_recording_stop(&self) -> Result<(), CoreError> {
+        self.send(Control::StopRecording).map_err(|e| {
+            CoreError::new(
+                "engine_busy",
+                format!("cannot stop the recording: {e}. Retry once the audio output is running"),
+            )
+        })
+    }
+
+    /// The wait + join half of [`stop_recording`](Self::stop_recording):
+    /// polls the audio thread's ack (total frames captured) up to
+    /// `timeout`, then joins the writer thread — the WAV at
+    /// [`Recording::path`] is complete when this returns. On timeout
+    /// the writer is still finished and the partial file kept; the
+    /// error explains the output stopped running.
+    pub fn finish_recording(
+        &self,
+        mut rec: Recording,
+        timeout: Duration,
+    ) -> Result<RecordingReport, CoreError> {
+        let deadline = Instant::now() + timeout;
+        let acked = loop {
+            if rec.shared.stopped.load(Ordering::Acquire) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        if !acked {
+            // Let the writer finish anyway: it drains what the ring
+            // holds and finalizes — the take is not lost.
+            rec.shared.stopped.store(true, Ordering::Release);
+        }
+        rec.join_writer();
+        if let Some(err) = rec.take_error() {
+            return Err(CoreError::new(
+                "io",
+                format!(
+                    "recording failed while writing \"{}\": {err}",
+                    rec.path.display()
+                ),
+            ));
+        }
+        if !acked {
+            return Err(CoreError::new(
+                "recording_did_not_stop",
+                format!(
+                    "recording did not stop: the audio output is not running — \
+                     the stop was not processed within {} s. The partial take was \
+                     still finalized at \"{}\"; start or restart the audio output \
+                     and retry the recording",
+                    timeout.as_secs(),
+                    rec.path.display()
+                ),
+            ));
+        }
+        let start_tick = match rec.shared.start_tick.load(Ordering::Relaxed) {
+            u64::MAX => None,
+            t => Some(t),
+        };
+        Ok(RecordingReport {
+            start_tick,
+            frames: rec.shared.captured.load(Ordering::Relaxed),
+            dropped_frames: rec.shared.dropped.load(Ordering::Relaxed),
+            path: rec.path.clone(),
+            sample_rate: self.sample_rate,
+        })
+    }
+
     /// Free what the audio thread retired: projects swapped out by
     /// `set_project` and buffers a replaced preview voice let go of
     /// (deallocation happens here, on the calling thread — never on
@@ -237,6 +428,204 @@ impl EngineHandle {
     }
 }
 
+/// How long [`EngineHandle::stop_recording`] waits for the audio
+/// thread's ack before reporting the take unfinished (~2 s).
+const STOP_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Where the recorder reads input frames, installed by
+/// [`EngineHandle::set_input`]. Pulled strictly in lockstep with
+/// captured frames — input frame k is read on the same rendered frame
+/// that becomes file frame k; a missing or exhausted source reads as
+/// silence. Input is only pulled while a capture is armed.
+///
+/// `Send` so it can cross the control ring; a replaced source is
+/// retired through the same return ring as projects (its drop may
+/// free a ring buffer, which must not happen on the audio thread).
+pub enum InputSource {
+    /// A live mono ring filled off-thread — a cpal input callback
+    /// later, a pre-filled fake input today: one `pop` per captured
+    /// frame, an empty ring reads silence.
+    Ring(rtrb::Consumer<f32>),
+    /// A fixed buffer (fake input): captured frame k reads `buf[k]`,
+    /// frames past the end read silence. Re-reads from frame 0 on
+    /// every recording.
+    Buffer(Arc<[f32]>),
+}
+
+/// Atomics the recorder's three threads share. The AUDIO thread writes
+/// `start_tick` (once, at the first captured frame), `dropped`
+/// (ring-full count) and the stop ack (`captured`, then `stopped` —
+/// in that order, so an `Acquire` read of `stopped` sees the count).
+/// The WRITER watches `stopped` and reports file errors via `error`.
+/// The HANDLE reads it all in `finish_recording`. The audio thread
+/// never touches `error` (a lock there would block it).
+#[derive(Default)]
+struct RecShared {
+    /// Playhead tick of the first captured frame (`u64::MAX` = not yet).
+    start_tick: AtomicU64,
+    /// Total frames pushed to the ring — written once by the audio
+    /// thread at stop (the ack payload), `Release`-ordered before
+    /// `stopped`.
+    captured: AtomicU64,
+    /// Frames the audio thread lost to a full ring (never blocks).
+    dropped: AtomicU64,
+    /// Capture is over: set by the audio thread when the stop drains,
+    /// or forced by the control side on timeout/abort so the writer
+    /// always finishes.
+    stopped: AtomicBool,
+    /// Writer-thread failure (create/write/finalize) for `stop` to
+    /// report — control/writer threads only.
+    error: Mutex<Option<String>>,
+}
+
+impl RecShared {
+    fn new() -> Self {
+        Self {
+            start_tick: AtomicU64::new(u64::MAX),
+            ..Self::default()
+        }
+    }
+
+    /// Record a writer-thread failure (first one wins).
+    fn fail(&self, err: String) {
+        let mut slot = self.error.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+    }
+}
+
+/// A running capture, the control-side half of
+/// [`EngineHandle::start_recording`]: shared counters plus the writer
+/// thread draining the recording ring into the WAV. Passed to
+/// [`EngineHandle::stop_recording`]. Dropping one aborts honestly —
+/// the writer is told to stop and joined, so the file at
+/// [`path`](Self::path) is always finalized, never torn.
+pub struct Recording {
+    shared: Arc<RecShared>,
+    writer: Option<JoinHandle<()>>,
+    /// The WAV the writer is filling.
+    path: PathBuf,
+}
+
+impl Recording {
+    /// The WAV path this take writes (the scratch the caller passed to
+    /// `start_recording`).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Input frames dropped on a full ring so far (0 normally — the
+    /// ring is sized for seconds of writer lag).
+    pub fn dropped_frames(&self) -> u64 {
+        self.shared.dropped.load(Ordering::Relaxed)
+    }
+
+    /// End the writer without an audio-side ack (drop, send failure,
+    /// engine teardown): force `stopped` and join so the file
+    /// finalizes. Idempotent.
+    fn abort(&mut self) {
+        self.shared.stopped.store(true, Ordering::Release);
+        self.join_writer();
+    }
+
+    fn join_writer(&mut self) {
+        if let Some(join) = self.writer.take() {
+            let _ = join.join();
+        }
+    }
+
+    fn take_error(&mut self) -> Option<String> {
+        self.shared
+            .error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+/// What a finished take reports back to the host.
+#[derive(Debug)]
+pub struct RecordingReport {
+    /// The engine-stamped playhead tick of file frame 0 — where the
+    /// take lands on the timeline (`None` when nothing was captured).
+    pub start_tick: Option<u64>,
+    /// Frames written into the WAV — the audio thread's stop ack.
+    pub frames: u64,
+    /// Input frames lost to a full recording ring (never blocks the
+    /// audio thread; 0 normally).
+    pub dropped_frames: u64,
+    /// The finalized WAV (the path `start_recording` was given).
+    pub path: PathBuf,
+    /// Engine output rate the file was written at.
+    pub sample_rate: u32,
+}
+
+/// The live capture on the audio side, installed by
+/// [`Control::StartRecording`]. `pulled` indexes the input (a `Buffer`
+/// replays from frame 0 each take); `frames` counts pushes that made
+/// the ring — equal while `dropped` stays 0.
+struct Capture {
+    /// Recording ring producer — pushed once per rendered frame.
+    tx: rtrb::Producer<f32>,
+    /// Counters/flags shared with the writer and the handle.
+    shared: Arc<RecShared>,
+    /// Whether `start_tick` was stamped already.
+    stamped: bool,
+    /// Input frames read so far (attempted, incl. dropped pushes).
+    pulled: u64,
+    /// Frames pushed into the ring so far — the file's length.
+    frames: u64,
+}
+
+/// The writer thread: drains the recording ring into the WAV until the
+/// audio thread (or a control-side abort) sets `stopped`, then a last
+/// drain catches pushes that raced the stop. Yields on an empty ring —
+/// the capture is bounded so a spin would burn a core for nothing.
+/// Write/finalize errors land in `shared.error` for `stop` to report.
+fn writer_main(
+    mut rx: rtrb::Consumer<f32>,
+    mut wav: hound::WavWriter<std::io::BufWriter<std::fs::File>>,
+    shared: Arc<RecShared>,
+) {
+    loop {
+        if !drain_recording_ring(&mut rx, &mut wav, &shared) {
+            break;
+        }
+        if shared.stopped.load(Ordering::Acquire) {
+            // Final drain — pushes that raced the stop store.
+            let _ = drain_recording_ring(&mut rx, &mut wav, &shared);
+            break;
+        }
+        thread::yield_now();
+    }
+    if let Err(e) = wav.finalize() {
+        shared.fail(format!("cannot finalize the recording: {e}"));
+    }
+}
+
+/// Pop every queued frame into the WAV. `false` on a write error
+/// (disk full etc. — the recording is dead, stop early).
+fn drain_recording_ring(
+    rx: &mut rtrb::Consumer<f32>,
+    wav: &mut hound::WavWriter<std::io::BufWriter<std::fs::File>>,
+    shared: &RecShared,
+) -> bool {
+    while let Ok(s) = rx.pop() {
+        if let Err(e) = wav.write_sample(s) {
+            shared.fail(format!("cannot write a recorded sample: {e}"));
+            return false;
+        }
+    }
+    true
+}
+
 /// The audio-thread half of [`channel`]. `Send` — move it onto whatever
 /// thread runs the audio callback ([`NullOutput`], or `cpal_out` under
 /// feature `audio-out`). `render` never allocates, locks, does I/O, or
@@ -246,6 +635,11 @@ pub struct AudioRenderer {
     rx: rtrb::Consumer<Control>,
     retire: rtrb::Producer<Garbage>,
     shared: Arc<Shared>,
+    /// The recorder's input source (`EngineHandle::set_input`) — pulled
+    /// only while a capture is armed, one frame per captured frame.
+    input: Option<InputSource>,
+    /// The running capture (`Control::StartRecording`), if any.
+    recording: Option<Capture>,
     /// Preallocated interleaved stereo scratch, `SCRATCH_FRAMES` frames.
     scratch: Vec<f32>,
 }
@@ -296,6 +690,9 @@ impl AudioRenderer {
                     self.retire_old(old);
                 }
                 Ok(Control::Preview(p)) => self.start_preview(p),
+                Ok(Control::SetInput(input)) => self.swap_input(input),
+                Ok(Control::StartRecording { tx, shared }) => self.begin_capture(tx, shared),
+                Ok(Control::StopRecording) => self.end_capture(),
                 Err(_) => break,
             }
         }
@@ -339,6 +736,88 @@ impl AudioRenderer {
         }
     }
 
+    /// Apply a queued input swap — the replaced source goes home
+    /// through the retire ring (dropping a ring consumer can free it).
+    fn swap_input(&mut self, input: InputSource) {
+        let Some(old) = self.input.replace(input) else {
+            return;
+        };
+        match self.retire.push(Garbage::Input(old)) {
+            Ok(()) => {}
+            // Bounded leak beats a deallocation on the audio thread.
+            Err(rtrb::PushError::Full(old)) => mem::forget(old),
+        }
+    }
+
+    /// Apply a queued capture start: arm the recorder from the very
+    /// next rendered frame. A capture already running is ended first —
+    /// acked and its producer retired — so its writer always finishes.
+    fn begin_capture(&mut self, tx: rtrb::Producer<f32>, shared: Arc<RecShared>) {
+        if self.recording.is_some() {
+            self.end_capture();
+        }
+        self.recording = Some(Capture {
+            tx,
+            shared,
+            stamped: false,
+            pulled: 0,
+            frames: 0,
+        });
+    }
+
+    /// Apply a queued capture stop: ack the total captured count
+    /// (`Release` before `stopped`, so the control side's `Acquire`
+    /// read of `stopped` sees it), then retire the producer — its
+    /// drop can free the ring, which never happens on this thread.
+    fn end_capture(&mut self) {
+        let Some(cap) = self.recording.take() else {
+            return;
+        };
+        cap.shared.captured.store(cap.frames, Ordering::Relaxed);
+        cap.shared.stopped.store(true, Ordering::Release);
+        match self.retire.push(Garbage::RecProducer(cap.tx)) {
+            Ok(()) => {}
+            // Bounded leak beats a deallocation on the audio thread.
+            Err(rtrb::PushError::Full(tx)) => mem::forget(tx),
+        }
+    }
+
+    /// Pull `frames` input frames into the armed capture — called once
+    /// per chunk BEFORE `engine.process`, so file frame k is read and
+    /// pushed in the same frame output frame k renders, and the
+    /// first captured frame stamps the pre-block playhead tick.
+    /// Real-time rules: ring pushes never block (a full ring counts a
+    /// drop, never waits), input reads are `pop`/index only, and the
+    /// retired producer leaves through the return ring.
+    fn capture_input(&mut self, frames: usize) {
+        let Some(cap) = &mut self.recording else {
+            return;
+        };
+        if !cap.stamped {
+            cap.shared
+                .start_tick
+                .store(self.engine.playhead_ticks(), Ordering::Relaxed);
+            cap.stamped = true;
+        }
+        for _ in 0..frames {
+            let sample = match self.input.as_mut() {
+                Some(InputSource::Ring(rx)) => rx.pop().unwrap_or(0.0),
+                Some(InputSource::Buffer(buf)) => {
+                    buf.get(cap.pulled as usize).copied().unwrap_or(0.0)
+                }
+                None => 0.0,
+            };
+            cap.pulled += 1;
+            match cap.tx.push(sample) {
+                Ok(()) => cap.frames += 1,
+                // Ring full: count the loss — never block the callback.
+                Err(rtrb::PushError::Full(_)) => {
+                    cap.shared.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
     /// Publish the readouts `EngineHandle` reads. Two relaxed stores
     /// per block — display values, not synchronization data.
     fn publish(&self) {
@@ -364,6 +843,9 @@ impl AudioRenderer {
             let mut done = 0;
             while done < frames {
                 let n = (frames - done).min(SCRATCH_FRAMES);
+                // Recording capture runs before `process`: file frame
+                // `done` pairs with output frame `done` of this chunk.
+                self.capture_input(n);
                 let scratch = &mut self.scratch[..n * 2];
                 self.engine.process(scratch);
                 let dst = &mut out[done * channels..(done + n) * channels];

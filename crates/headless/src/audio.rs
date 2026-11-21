@@ -25,7 +25,7 @@ use rdaw_engine::cpal_out::{default_output_device_name, list_output_devices, Cpa
 
 /// Sample rate every output channel is built for (the preferred device
 /// rate, docs/architecture.md §4).
-pub(crate) const SAMPLE_RATE: u32 = 48_000;
+pub const SAMPLE_RATE: u32 = 48_000;
 
 /// [`NullOutput`] block size in frames — the preferred device buffer
 /// size (256 frames ≈ 5.3 ms at 48 kHz).

@@ -8,11 +8,12 @@ description = "Audio engine: DSP, instruments, effects, mixer, transport, offlin
 [dependencies]
 rdaw-core = { version = "0.1.0", path = "../core" }
 rtrb = "0.4.1"
+# The recorder's writer thread writes takes as WAV via hound.
+hound = "3.5"
 # Optional: live audio output via cpal (feature `audio-out`).
 cpal = { version = "0.18.2", optional = true }
 
 [dev-dependencies]
-hound = "3.5"
 # warn_debug: count violations instead of aborting, so tests can assert
 # on violation_count() (the crate's documented check) rather than dying.
 assert_no_alloc = { workspace = true, features = ["warn_debug"] }

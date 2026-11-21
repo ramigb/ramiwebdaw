@@ -25,7 +25,10 @@ pub use compile::{
     SynthPatch,
 };
 pub use engine::{render_offline, render_offline_with_switch, Engine};
-pub use host::{channel, AudioRenderer, ControlSendError, EngineHandle, NullOutput};
+pub use host::{
+    channel, AudioRenderer, ControlSendError, EngineHandle, InputSource, NullOutput, Recording,
+    RecordingReport,
+};
 pub use preview::{audition, kit_sample, wav_file, Preview};
 
 /// Returns this crate's package name.

@@ -13,7 +13,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rdaw_core::{
     analyze_features, AnalyzeOpts, AudioDeviceInfo, Clip, Command, Core, CoreError, DispatchOk,
@@ -22,7 +24,8 @@ use rdaw_core::{
 };
 use rdaw_engine::{
     audition, channel, compile_with_audio, decode_mono, kit_sample, wav_file, AudioBuffers,
-    AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject, NullOutput,
+    AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject, InputSource, NullOutput,
+    Recording,
 };
 use serde_json::{json, Value};
 
@@ -161,6 +164,11 @@ pub struct Dispatcher {
     /// file is not re-decoded on every dispatch. A blob that is not on
     /// disk yet is NOT failed: it is retried on the next dispatch.
     audio_decode_failed: HashSet<String>,
+    /// The running engine capture (`start_recording` while an engine
+    /// is attached): the control-side session — writer thread + shared
+    /// counters — filling its own scratch WAV. `stop_recording` joins
+    /// the writer and lands the take; a swap/drop aborts it.
+    recording: Option<Recording>,
 }
 
 impl Dispatcher {
@@ -184,6 +192,7 @@ impl Dispatcher {
             output: None,
             audio_buffers: HashMap::new(),
             audio_decode_failed: HashSet::new(),
+            recording: None,
         }
     }
 
@@ -195,6 +204,10 @@ impl Dispatcher {
     /// attached engine the dispatcher is document-only and behaves
     /// exactly as before.
     pub fn attach_engine(&mut self, handle: EngineHandle, sample_rate: u32) {
+        // A capture belongs to the old channel's audio thread — it can
+        // never drain a stop now. Abort it (the writer still finalizes
+        // its scratch file) before the fresh engine takes over.
+        self.abort_recording();
         let project = self.compile_for_engine(sample_rate);
         // A fresh ring is never full; a send that still fails means the
         // renderer never ran, and the next dispatched call reports it as
@@ -428,6 +441,19 @@ impl Dispatcher {
         self.core.set_audio_devices(devices);
     }
 
+    /// Install the engine's recording input (`--fake-input`, or a live
+    /// input ring later): a capture pulls one input frame per recorded
+    /// frame. Errors when no engine is attached.
+    pub fn set_input(&mut self, input: InputSource) -> Result<(), CoreError> {
+        let Some(link) = self.engine.as_ref() else {
+            return Err(CoreError::new(
+                "engine_required",
+                "no audio engine is attached — recording input needs one",
+            ));
+        };
+        link.handle.set_input(input).map_err(engine_busy)
+    }
+
     /// Open an output on a fresh engine channel and attach its handle:
     /// `open` turns the audio-side [`AudioRenderer`] into a running
     /// [`Output`] (see [`audio::start_audio`]). The dispatcher keeps the
@@ -650,7 +676,13 @@ impl Dispatcher {
                 }
                 let origin = kind.origin(self.core.peer_id());
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
-                let ok = self.core.dispatch(cmd.clone(), origin)?;
+                let ok = self.core.dispatch(cmd.clone(), origin.clone())?;
+                // A StartRecording arms the engine's capture BEFORE
+                // push_to_engine sends `play` (the control ring drains
+                // them in order); a StopRecording joins the writer and
+                // lands the takes BEFORE push_to_engine swaps the
+                // recompiled project in.
+                let ok = self.drive_recorder(&cmd, ok, &origin)?;
                 self.push_to_engine(&cmd, &ok, before)?;
                 // preview_sample/audition_note: feed the engine's
                 // preview voice (a no-op for every other command and
@@ -854,6 +886,140 @@ impl Dispatcher {
         }
         CoreError::new("invalid_args", message)
     }
+
+    /// The engine-recorder half of `start_recording`/`stop_recording`,
+    /// run between the core dispatch and [`push_to_engine`]:
+    ///
+    /// - `start_recording` allocates the scratch WAV and arms the
+    ///   engine capture — BEFORE `push_to_engine` sends `play`, so the
+    ///   control ring drains recorder-then-play and the take's first
+    ///   captured frame is exactly the playhead at record start.
+    /// - `stop_recording` ends the capture at a known rendered frame,
+    ///   joins the writer (the WAV is complete), then lands the file
+    ///   on every armed track via [`Core::land_recording`] at the
+    ///   ENGINE-STAMPED tick — the core's `start_tick` lags a render
+    ///   when recording begins mid-playback. The reply gains
+    ///   `"landed"` and `"dropped_frames"`, and counts as changed so
+    ///   the new clips reach the engine.
+    ///
+    /// Without an attached engine both commands keep their
+    /// document-only behaviour exactly.
+    fn drive_recorder(
+        &mut self,
+        cmd: &Command,
+        mut ok: DispatchOk,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        match cmd {
+            Command::StartRecording {} => {
+                if self.engine.is_none() {
+                    return Ok(ok);
+                }
+                // Defensive: the core already rejects a second
+                // recording — an orphaned session still aborts its
+                // writer cleanly instead of leaking the thread.
+                self.abort_recording();
+                let wav = scratch_recording_path();
+                let session = self
+                    .engine
+                    .as_ref()
+                    .expect("checked above")
+                    .handle
+                    .start_recording(&wav)?;
+                self.recording = Some(session);
+                Ok(ok)
+            }
+            Command::StopRecording {} => {
+                if self.engine.is_none() {
+                    return Ok(ok);
+                }
+                let Some(recording) = self.recording.take() else {
+                    return Ok(ok);
+                };
+                let report = self
+                    .engine
+                    .as_ref()
+                    .expect("checked above")
+                    .handle
+                    .stop_recording(recording)?;
+                // The engine's stamp is authoritative — the core's
+                // `start_tick` is the last published playhead, stale
+                // when recording began while already playing.
+                let core_start = ok.value["start_tick"].as_u64().unwrap_or(0);
+                let land_tick = self.recording_land_tick(report.start_tick.unwrap_or(core_start));
+                let tracks: Vec<String> = ok.value["tracks"]
+                    .as_array()
+                    .map(|ts| {
+                        ts.iter()
+                            .filter_map(|t| t.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut landed = Vec::with_capacity(tracks.len());
+                for track in &tracks {
+                    // The same file per track is fine — hashing dedupes
+                    // it into one media blob.
+                    let r = self
+                        .core
+                        .land_recording(track, land_tick, &report.path, origin)?;
+                    landed.push(json!({
+                        "track": track,
+                        "clip": r.value["clip"],
+                        "take": r.value["take"],
+                        "audio": r.value["audio"],
+                    }));
+                }
+                // The scratch WAV is ours — land_recording hashed a
+                // copy into the media dir already.
+                let _ = std::fs::remove_file(&report.path);
+                ok.value["landed"] = json!(landed);
+                ok.value["dropped_frames"] = json!(report.dropped_frames);
+                // The landed clips must reach the engine: count as
+                // changed so push_to_engine swaps the recompiled
+                // project in.
+                ok.changed |= !landed.is_empty();
+                Ok(ok)
+            }
+            _ => Ok(ok),
+        }
+    }
+
+    /// The tick a finished take lands at — today exactly the
+    /// engine-stamped tick of its first captured frame (zero
+    /// compensation). C-149 subtracts the measured input-latency
+    /// offset here.
+    fn recording_land_tick(&self, engine_start_tick: u64) -> u64 {
+        engine_start_tick
+    }
+
+    /// End a running capture without landing it (engine swap, teardown):
+    /// dropping the [`Recording`] aborts its writer — the scratch WAV
+    /// still finalizes — and the scratch file is removed.
+    fn abort_recording(&mut self) {
+        let Some(recording) = self.recording.take() else {
+            return;
+        };
+        let wav = recording.path().to_path_buf();
+        drop(recording);
+        let _ = std::fs::remove_file(wav);
+    }
+}
+
+/// A unique scratch WAV path for the running take — the system temp
+/// dir, a file only this process owns (never a user source).
+/// `land_recording` hashes a copy into the media dir, then the scratch
+/// is deleted.
+fn scratch_recording_path() -> PathBuf {
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "rdaw-rec-{}-{nanos}-{}.wav",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ))
 }
 
 /// A clip's exclusive timeline end (`start + len`) — both clip kinds
@@ -1296,5 +1462,231 @@ mod tests {
             None,
             "the pending swap landed when the playhead crossed the bar"
         );
+    }
+
+    /// C-154: drive the renderer like an output backend until told to
+    /// stop — `stop_recording` blocks on the audio thread's ack, so the
+    /// tests that call it need a live render thread. Returns the quit
+    /// flag and the thread (join hands the renderer back).
+    fn spawn_renderer(
+        mut renderer: AudioRenderer,
+    ) -> (
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<AudioRenderer>,
+    ) {
+        let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&quit);
+        let join = std::thread::spawn(move || {
+            let mut buf = vec![0.0f32; 512];
+            while !flag.load(Ordering::Relaxed) {
+                renderer.render(&mut buf, 2);
+            }
+            renderer
+        });
+        (quit, join)
+    }
+
+    /// Poll `get_transport` until the engine's published playhead
+    /// passes `tick` (bounded — a stalled engine fails, never hangs).
+    fn wait_playhead(d: &mut Dispatcher, tick: u64) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let t = d.call("get_transport", json!({})).unwrap();
+            if t.value["playhead_ticks"].as_u64().unwrap_or(0) >= tick {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "playhead never reached {tick}: {t:?}"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// First frame where either stereo channel exceeds `threshold`.
+    fn onset_frame(stereo: &[f32], threshold: f32) -> Option<usize> {
+        stereo
+            .chunks_exact(2)
+            .position(|c| c[0].abs() > threshold || c[1].abs() > threshold)
+    }
+
+    /// The `AudioClip` fields of `track`'s clip `index` —
+    /// `(start, len, take count, active take)` (panics on a wrong
+    /// shape — the tests only ever land audio clips).
+    fn audio_clip(project: &Project, track: &str, index: usize) -> (u64, u64, usize, usize) {
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .expect("track exists");
+        match &tr.clips[index] {
+            Clip::AudioClip {
+                start,
+                len,
+                takes,
+                active,
+                ..
+            } => (*start, *len, takes.len(), *active),
+            other => panic!("expected an audio clip, got {other:?}"),
+        }
+    }
+
+    /// An armed audio track plus a fake input (silence with a
+    /// full-scale impulse at frame `impulse`) on a dispatcher with a
+    /// live engine at 120 BPM — the shared recording-test setup.
+    fn armed_track_with_fake_input(d: &mut Dispatcher, impulse: usize) -> String {
+        let track = d.call("add_track", json!({"kind": "audio"})).unwrap().value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        d.call("set_track_arm", json!({"track": track, "arm": true}))
+            .unwrap();
+        // 32 MB of zeros — a free-running render thread cannot reach
+        // the end inside a test.
+        let mut input = vec![0.0f32; 8_000_000];
+        input[impulse] = 1.0;
+        d.set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+            .unwrap();
+        track
+    }
+
+    /// C-154 end to end: a fake-input recording lands at the
+    /// engine-stamped tick — 120 BPM, playhead at bar 2 (frame
+    /// 96 000), impulse at input frame 4 800 → the clip starts at tick
+    /// 3 840 and the impulse renders at frame 100 800.
+    #[test]
+    fn fake_input_recording_lands_at_right_tick() {
+        let (handle, renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        d.attach_engine(handle, 48_000);
+        let (quit, render) = spawn_renderer(renderer);
+
+        let track = armed_track_with_fake_input(&mut d, 4_800);
+        d.call("set_playhead", json!({"ticks": 3840})).unwrap();
+
+        d.call("start_recording", json!({})).unwrap();
+        // ≥ 9 600 frames rendered (9 600 / 25 = 384 ticks at 120 BPM).
+        wait_playhead(&mut d, 3840 + 384);
+        let ok = d.call("stop_recording", json!({})).unwrap();
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+
+        assert_eq!(ok.value["dropped_frames"], json!(0), "{:?}", ok.value);
+        let landed = ok.value["landed"].as_array().unwrap();
+        assert_eq!(landed.len(), 1, "{:?}", ok.value);
+        assert_eq!(landed[0]["track"], json!(track));
+        assert_eq!(landed[0]["take"], json!(0));
+
+        // The clip landed exactly at the engine-stamped tick: bar 2.
+        let (start, _, takes, active) = audio_clip(&d.core.project(), &track, 0);
+        assert_eq!(start, 3_840, "clip starts where recording began");
+        assert_eq!((takes, active), (1, 0));
+
+        // Render the project: file frame 4 800 sounds at
+        // 96 000 + 4 800 — frame-exact.
+        let ep = d.compile_for_engine(48_000);
+        let out = rdaw_engine::render_offline(&ep, 48_000, 110_000, 512);
+        let onset = onset_frame(&out, 0.5).expect("the impulse sounds");
+        assert!(
+            (onset as i64 - 100_800).abs() <= 1,
+            "impulse onset at {onset}, expected 100 800 ±1"
+        );
+    }
+
+    /// C-154: starting a take while already playing lands at the
+    /// ENGINE-stamped tick — the core's `start_tick` is the last
+    /// published playhead (stale by up to a block), the clip must
+    /// start at or after it and the impulse still aligns frame-exact.
+    #[test]
+    fn recording_while_playing_stamps_engine_tick() {
+        let (handle, renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        d.attach_engine(handle, 48_000);
+        let (quit, render) = spawn_renderer(renderer);
+
+        let track = armed_track_with_fake_input(&mut d, 4_800);
+
+        d.call("play", json!({})).unwrap();
+        // Let some blocks render so the playhead is genuinely moving.
+        wait_playhead(&mut d, 1);
+        let ok = d.call("start_recording", json!({})).unwrap();
+        let core_start = ok.value["start_tick"].as_u64().unwrap();
+        // Capture starts at the engine stamp (≥ core_start, up to a
+        // drain delay later) — measure the ≥ 9 600-frame window from
+        // the playhead NOW, not from the stale core tick.
+        let now = d.call("get_transport", json!({})).unwrap().value["playhead_ticks"]
+            .as_u64()
+            .unwrap_or(core_start);
+        wait_playhead(&mut d, now + 768);
+        let ok = d.call("stop_recording", json!({})).unwrap();
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+
+        assert_eq!(ok.value["dropped_frames"], json!(0), "{:?}", ok.value);
+        let (clip_start, clip_len, takes, active) = audio_clip(&d.core.project(), &track, 0);
+        assert!(
+            clip_len > 4_800 / 25,
+            "the take must run past input frame 4 800 ({clip_len} ticks)"
+        );
+        assert_eq!((takes, active), (1, 0));
+        assert!(
+            clip_start >= core_start,
+            "engine-stamped {clip_start} cannot precede the published tick {core_start}"
+        );
+
+        // The stamp is the real start: the impulse lands exactly
+        // `clip_start`'s frame + 4 800.
+        let ep = d.compile_for_engine(48_000);
+        let expect = ep.tick_to_frame(clip_start) + 4_800;
+        let out = rdaw_engine::render_offline(&ep, 48_000, expect as usize + 10_000, 512);
+        let onset = onset_frame(&out, 0.5).expect("the impulse sounds");
+        assert!(
+            (onset as i64 - expect as i64).abs() <= 1,
+            "impulse onset at {onset}, expected {expect} ±1 (clip start {clip_start})"
+        );
+    }
+
+    /// C-154: recording twice over the same range stacks a second take
+    /// on the covering clip — one clip, two takes, the new one active.
+    #[test]
+    fn record_twice_gives_two_takes() {
+        let (handle, renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        d.attach_engine(handle, 48_000);
+        let (quit, render) = spawn_renderer(renderer);
+
+        let track = armed_track_with_fake_input(&mut d, 4_800);
+        d.call("set_playhead", json!({"ticks": 3840})).unwrap();
+
+        d.call("start_recording", json!({})).unwrap();
+        wait_playhead(&mut d, 3840 + 384);
+        let ok = d.call("stop_recording", json!({})).unwrap();
+        let clip_id = ok.value["landed"][0]["clip"].as_str().unwrap().to_string();
+
+        // Record the same range again — stop + seek back first so the
+        // stamp lands on 3 840 exactly (a rolling playhead would stamp
+        // a hair late, and a take only stacks when the recording
+        // covers the clip's start).
+        d.call("stop", json!({})).unwrap();
+        d.call("set_playhead", json!({"ticks": 3840})).unwrap();
+        d.call("start_recording", json!({})).unwrap();
+        wait_playhead(&mut d, 3840 + 384);
+        let ok = d.call("stop_recording", json!({})).unwrap();
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+
+        assert_eq!(ok.value["dropped_frames"], json!(0), "{:?}", ok.value);
+        assert_eq!(ok.value["landed"][0]["clip"], json!(clip_id));
+        assert_eq!(ok.value["landed"][0]["take"], json!(1));
+
+        let project = d.core.project();
+        let tr = project.tracks.iter().find(|t| t.id == track).unwrap();
+        assert_eq!(tr.clips.len(), 1, "still one clip");
+        let (start, _, takes, active) = audio_clip(&project, &track, 0);
+        assert_eq!(start, 3_840);
+        assert_eq!((takes, active), (2, 1), "two takes, the new one active");
     }
 }

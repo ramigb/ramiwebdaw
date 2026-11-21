@@ -616,3 +616,13 @@
 {"ts":"2026-11-21T05:48:56.650Z","op":"set","id":"C-148","by":"orchestrator","cycle":22,"column":"done"}
 {"ts":"2026-11-21T05:48:56.652Z","op":"comment","id":"C-148","text":"core recording: set_track_arm/monitor, set_active_take, start/stop_recording (transport), Core::land_recording + take stack (covers clip start → take, else new clip); 2-takes test","by":"orchestrator","cycle":22}
 {"ts":"2026-11-21T05:49:15.765Z","op":"add","id":"C-155","title":"M7 render_and_analyze: optional moment?|branch? args (architecture.md:121) rendering a history preview or another branch, never switching the live doc","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M7","assignee":"engineer","priority":"low","cycle":22}
+{"ts":"2026-11-21T05:54:09.233Z","op":"add","id":"C-156","title":"M7-7c engine: cpal microphone input stream (audio-out feature) feeding the engine input ring + input monitoring on armed+monitored audio tracks; needed for the M7 Windows check 'record your voice'","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M7","assignee":"engineer","cycle":23}
+{"ts":"2026-11-21T05:54:09.532Z","op":"add","id":"C-157","title":"M7-10b ui: Settings latency offset + Calibrate button (after C-149), fake.ts mirror; vitest","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M7","assignee":"frontend","cycle":23}
+{"ts":"2026-11-21T05:54:15.523Z","op":"set","id":"C-154","by":"orchestrator","cycle":23,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T05:54:15.810Z","op":"set","id":"C-151","by":"orchestrator","cycle":23,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T05:59:58.951Z","op":"set","id":"C-151","by":"orchestrator","cycle":23,"column":"review"}
+{"ts":"2026-11-21T06:00:18.074Z","op":"set","id":"C-151","by":"orchestrator","cycle":23,"column":"done"}
+{"ts":"2026-11-21T06:00:18.075Z","op":"comment","id":"C-151","text":"Arm/Monitor toggles on audio track headers; R + Rec start/stop audio recording while an audio track is armed (else piano); recording state from get_transport; fake.ts mirrors set_track_arm/monitor + start/stop_recording; 12 vitest","by":"orchestrator","cycle":23}
+{"ts":"2026-11-21T06:10:23.115Z","op":"set","id":"C-154","by":"orchestrator","cycle":23,"column":"review"}
+{"ts":"2026-11-21T06:14:28.439Z","op":"set","id":"C-154","by":"orchestrator","cycle":23,"column":"done"}
+{"ts":"2026-11-21T06:14:28.440Z","op":"comment","id":"C-154","text":"Engine recorder: InputSource (Buffer/Ring) + rtrb ring → writer thread → mono f32 WAV; stop acks + joins; headless lands each armed track at the engine-stamped tick; --fake-input flag; 5 engine + 3 headless tests (impulse frame-exact at bar 2, 2 takes end to end)","by":"orchestrator","cycle":23}

@@ -2661,7 +2661,7 @@
         "type": "object"
       },
       {
-        "description": "Stop the running recording.\n\nErrors when nothing is recording (`start_recording` first).\nClears `get_transport` → `recording`; playback keeps its state —\ncall `stop` to also halt playback. Returns\n`{\"start_tick\":<ticks>,\"tracks\":[<armed track ids>]}` — where the\ntake began and which tracks it covered, so the host knows where\nto land the recorded files. Runtime state only, NOT undoable.\n\nExample: `{\"cmd\":\"stop_recording\",\"args\":{}}`",
+        "description": "Stop the running recording.\n\nErrors when nothing is recording (`start_recording` first).\nClears `get_transport` → `recording`; playback keeps its state —\ncall `stop` to also halt playback. Returns\n`{\"start_tick\":<ticks>,\"tracks\":[<armed track ids>]}` — where the\ntake began and which tracks it covered, so the host knows where\nto land the recorded files.\n\nWhen the host has an engine recorder attached, the reply also\ncarries `\"landed\":[{\"track\",\"clip\",\"take\",\"audio\"}]` — one entry\nper armed track, the new take stacked on the clip it covers (or\na new clip at the engine-stamped start tick) — and\n`\"dropped_frames\":<n>`, input frames the recorder lost to\noverload (0 normally). Runtime state only, NOT undoable.\n\nExample: `{\"cmd\":\"stop_recording\",\"args\":{}}`",
         "properties": {
           "args": {
             "type": "object"

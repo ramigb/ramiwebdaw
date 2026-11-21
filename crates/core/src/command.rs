@@ -1567,7 +1567,14 @@ pub enum Command {
     /// call `stop` to also halt playback. Returns
     /// `{"start_tick":<ticks>,"tracks":[<armed track ids>]}` — where the
     /// take began and which tracks it covered, so the host knows where
-    /// to land the recorded files. Runtime state only, NOT undoable.
+    /// to land the recorded files.
+    ///
+    /// When the host has an engine recorder attached, the reply also
+    /// carries `"landed":[{"track","clip","take","audio"}]` — one entry
+    /// per armed track, the new take stacked on the clip it covers (or
+    /// a new clip at the engine-stamped start tick) — and
+    /// `"dropped_frames":<n>`, input frames the recorder lost to
+    /// overload (0 normally). Runtime state only, NOT undoable.
     ///
     /// Example: `{"cmd":"stop_recording","args":{}}`
     StopRecording {},

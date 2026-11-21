@@ -1,0 +1,217 @@
+//! C-154: the engine recorder — a fake input source → recording ring →
+//! writer thread → WAV, driven through the real `channel` control path
+//! (docs/milestones.md:127).
+//!
+//! `request_recording_stop`/`finish_recording` are split so these tests
+//! can drain the stop by hand and stay single-threaded: the combined
+//! `stop_recording` blocks on the audio thread's ack.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use rdaw_core::{Command, Core, Origin, Project};
+use rdaw_engine::{channel, compile, AudioRenderer, InputSource};
+
+const SR: u32 = 48_000;
+
+fn user() -> Origin {
+    Origin::User("test-user".to_string())
+}
+
+/// A minimal project at `bpm` — the playhead still advances because the
+/// engine schedules from the tempo map, not from events.
+fn project_at(bpm: f64) -> Project {
+    let mut core = Core::new();
+    core.dispatch(Command::SetTempo { bpm }, user())
+        .expect("set_tempo");
+    core.project()
+}
+
+/// Render exactly `frames` output frames through `renderer`, in blocks
+/// of at most 512.
+fn render_frames(renderer: &mut AudioRenderer, frames: usize) {
+    let mut buf = vec![0.0f32; 2 * 512];
+    let mut done = 0;
+    while done < frames {
+        let n = (frames - done).min(512);
+        renderer.render(&mut buf[..n * 2], 2);
+        done += n;
+    }
+}
+
+/// The WAV the writer thread produced: `(rate, mono f32 samples)`.
+fn read_wav(path: &std::path::Path) -> (u32, Vec<f32>) {
+    let mut reader = hound::WavReader::open(path).expect("open take");
+    let spec = reader.spec();
+    assert_eq!(spec.channels, 1, "takes are mono");
+    assert_eq!(spec.sample_format, hound::SampleFormat::Float);
+    assert_eq!(spec.bits_per_sample, 32);
+    let samples = reader
+        .samples::<f32>()
+        .collect::<Result<Vec<_>, _>>()
+        .expect("read take samples");
+    (spec.sample_rate, samples)
+}
+
+/// The recorder pulls the installed fake input in lockstep and the
+/// writer thread lands every frame bit-exact — nothing dropped, nothing
+/// resampled.
+#[test]
+fn recorder_captures_fake_input_bit_exact() {
+    let (handle, mut renderer) = channel(SR);
+    // A non-trivial pattern, distinct values per frame.
+    let input: Vec<f32> = (0..96_000)
+        .map(|i| ((i * 7919) % 4001) as f32 / 4000.0 - 0.5)
+        .collect();
+    handle
+        .set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+        .expect("set_input");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("take.wav");
+    let rec = handle.start_recording(&wav).expect("start_recording");
+
+    // The first render drains SetInput + StartRecording — every frame
+    // rendered from then on is captured.
+    render_frames(&mut renderer, 12_345);
+    handle.request_recording_stop().expect("request stop");
+    // This render drains the stop: capture ends BEFORE its first frame.
+    render_frames(&mut renderer, 512);
+    let report = handle
+        .finish_recording(rec, Duration::from_secs(2))
+        .expect("finish");
+
+    assert_eq!(
+        report.frames, 12_345,
+        "ack == frames rendered while recording"
+    );
+    assert_eq!(report.dropped_frames, 0, "no frames lost to the ring");
+    let (rate, samples) = read_wav(&wav);
+    assert_eq!(rate, SR);
+    assert_eq!(
+        samples,
+        &input[..12_345],
+        "the file holds the input frames bit-exact"
+    );
+}
+
+/// The audio thread stamps the playhead tick of the FIRST captured
+/// frame — where the take lands, not when the control call was made.
+#[test]
+fn stamps_playhead_at_first_captured_frame() {
+    let (handle, mut renderer) = channel(SR);
+    handle
+        .set_project(Arc::new(compile(&project_at(120.0), SR)))
+        .expect("set_project");
+    handle.set_playhead(3_840).expect("set_playhead");
+    // Stopped: the seek drains, the playhead parks at bar 2's frame.
+    render_frames(&mut renderer, 512);
+
+    let input = vec![0.0f32; 4_800];
+    handle
+        .set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+        .expect("set_input");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("take.wav");
+    let rec = handle.start_recording(&wav).expect("start_recording");
+    render_frames(&mut renderer, 512);
+    handle.request_recording_stop().expect("request stop");
+    render_frames(&mut renderer, 512);
+    let report = handle
+        .finish_recording(rec, Duration::from_secs(2))
+        .expect("finish");
+
+    // 120 BPM at 48 kHz: tick 3 840 is frame 96 000 — the first
+    // captured frame rendered from exactly there.
+    assert_eq!(report.start_tick, Some(3_840), "stamped at bar 2");
+    assert_eq!(report.frames, 512);
+}
+
+/// `stop_recording` (the combined send + wait + join path) blocks until
+/// the audio thread acks — so a live output thread must drive renders
+/// meanwhile. The ack equals the frames actually captured and the file
+/// holds exactly that many.
+#[test]
+fn stop_recording_acks_and_joins_the_writer() {
+    let (handle, renderer) = channel(SR);
+    // Large enough that the free-running render thread below can never
+    // reach its end in the test's few dozen ms.
+    let input = vec![0.25f32; 8_000_000];
+    handle
+        .set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+        .expect("set_input");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("take.wav");
+    let rec = handle.start_recording(&wav).expect("start_recording");
+
+    // Drive the audio side like an output backend until told to stop.
+    let quit = Arc::new(AtomicBool::new(false));
+    let render_quit = Arc::clone(&quit);
+    let render = thread::spawn(move || {
+        let mut renderer = renderer;
+        let mut buf = vec![0.0f32; 512];
+        while !render_quit.load(Ordering::Relaxed) {
+            renderer.render(&mut buf, 2);
+        }
+        renderer
+    });
+    // Let a few blocks through so capture is underway.
+    thread::sleep(Duration::from_millis(30));
+    let report = handle.stop_recording(rec).expect("stop_recording");
+    quit.store(true, Ordering::Relaxed);
+    render.join().expect("render thread");
+
+    let (rate, samples) = read_wav(&wav);
+    assert_eq!(rate, SR);
+    assert!(report.frames > 0, "some frames captured: {report:?}");
+    assert_eq!(
+        report.frames as usize,
+        samples.len(),
+        "the ack count is exactly what the writer wrote"
+    );
+    assert_eq!(report.dropped_frames, 0);
+    assert!(samples.iter().all(|&s| s == 0.25), "fake input captured");
+}
+
+/// Missing input records as silence — a take with no source installed
+/// still produces a full-length file of zeros.
+#[test]
+fn missing_input_records_silence() {
+    let (handle, mut renderer) = channel(SR);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("take.wav");
+    let rec = handle.start_recording(&wav).expect("start_recording");
+    render_frames(&mut renderer, 1_000);
+    handle.request_recording_stop().expect("request stop");
+    render_frames(&mut renderer, 512);
+    let report = handle
+        .finish_recording(rec, Duration::from_secs(2))
+        .expect("finish");
+
+    assert_eq!(report.frames, 1_000);
+    let (_, samples) = read_wav(&wav);
+    assert!(samples.iter().all(|&s| s == 0.0), "silence, not garbage");
+}
+
+/// Dropping a `Recording` without stopping aborts honestly: the writer
+/// is told to stop and joined — the file is finalized, not torn.
+#[test]
+fn dropped_recording_still_finalizes_the_file() {
+    let (handle, mut renderer) = channel(SR);
+    let input = vec![0.5f32; 96_000];
+    handle
+        .set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+        .expect("set_input");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("take.wav");
+    {
+        let _rec = handle.start_recording(&wav).expect("start_recording");
+        render_frames(&mut renderer, 700);
+    } // drop: aborts the writer, which drains + finalizes
+    let (rate, samples) = read_wav(&wav);
+    assert_eq!(rate, SR);
+    assert_eq!(samples.len(), 700);
+    assert!(samples.iter().all(|&s| s == 0.5));
+}
