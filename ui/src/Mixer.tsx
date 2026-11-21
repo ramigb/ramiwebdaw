@@ -393,6 +393,10 @@ export default function Mixer(props: {
   // get_transport mirror) gates the poll: `get_meters` runs ~every
   // 100 ms only while it reads true. A pending reply skips a tick so
   // polls never overlap; stop/unmount drops every strip to the floor.
+  // `isPlaying` is a memo: the mirror's state is a fresh object on every
+  // rAF reply while playing, and without the boolean dedupe this effect
+  // would re-run each frame — clearing the interval before it ever fires.
+  const isPlaying = createMemo(() => props.playing?.() === true);
   const [meters, setMeters] = createSignal<
     Record<string, readonly [number, number]>
   >({});
@@ -412,7 +416,7 @@ export default function Mixer(props: {
       });
   };
   createEffect(() => {
-    if (props.playing?.() !== true) {
+    if (!isPlaying()) {
       setMeters({});
       return;
     }

@@ -791,3 +791,10 @@
 {"ts":"2026-11-21T15:36:11.330Z","op":"comment","id":"C-184","text":"AutomationLane.tsx SVG editor (click add, drag move, dblclick/Delete remove, one set_automation_points per gesture); Playlist + lane picker; fake.ts mirrors 3 automation commands; vitest 402 pass","by":"orchestrator","cycle":30}
 {"ts":"2026-11-21T15:51:43.952Z","op":"set","id":"C-182","by":"orchestrator","cycle":30,"column":"done"}
 {"ts":"2026-11-21T15:51:43.958Z","op":"comment","id":"C-182","text":"automation playback: compiled lanes (volume/pan/send/fx/synth params) evaluated by song position per sub-chunk with per-sample linear ramps; LiveGraph retired via Garbage::Live; tests/automation.rs 5 tests; no_alloc extended","by":"orchestrator","cycle":30}
+{"ts":"2026-11-21T15:52:31.192Z","op":"set","id":"C-185","by":"orchestrator","cycle":30,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T15:52:31.490Z","op":"set","id":"C-186","by":"orchestrator","cycle":30,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-21T16:04:31.946Z","op":"comment","id":"C-185","text":"Worker found an app bug: Mixer meter poll interval restarted every rAF (props.playing tracked a per-frame transport object), so live meters never polled. Fix 1: createMemo on playing + regression vitest.","by":"orchestrator","cycle":30}
+{"ts":"2026-11-21T16:09:26.759Z","op":"set","id":"C-185","by":"orchestrator","cycle":30,"column":"done"}
+{"ts":"2026-11-21T16:09:26.761Z","op":"comment","id":"C-185","text":"e2e/mixer.spec.ts: UI raises Reverb send → Reverb return meter > -96 (with floor control); fixed live Mixer meter poll (createMemo on playing) + regression vitest","by":"orchestrator","cycle":30}
+{"ts":"2026-11-21T16:09:27.039Z","op":"set","id":"C-186","by":"orchestrator","cycle":30,"column":"done"}
+{"ts":"2026-11-21T16:09:27.041Z","op":"comment","id":"C-186","text":"check_M9 filled: core mixer, engine fx_eq_limiter/fx_delay_reverb/fx_compressor/automation, Playwright mixer.spec; passes (target/ms-M9-c30.log)","by":"orchestrator","cycle":30}

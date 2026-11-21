@@ -781,8 +781,75 @@ check_M8() {
 
 # M9
 check_M9() {
-    echo "M9: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M9 core mixer tests =="
+    if cargo test -p rdaw-core --test mixer 2>&1 | tee target/ms-M9-core-mixer.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M9-core-mixer.log \
+        sidechain_cycle_rejected_with_helpful_error \
+        materialize_breaks_merged_sidechain_cycles || status=1
+
+    echo "== M9 engine EQ and limiter tests =="
+    if cargo test -p rdaw-engine --test fx_eq_limiter 2>&1 | tee target/ms-M9-engine-eq-limiter.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M9-engine-eq-limiter.log \
+        eq_low_cut_attenuates_50hz_12db \
+        limiter_output_never_exceeds_ceiling || status=1
+
+    echo "== M9 engine delay and reverb tests =="
+    if cargo test -p rdaw-engine --test fx_delay_reverb 2>&1 | tee target/ms-M9-engine-delay-reverb.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M9-engine-delay-reverb.log \
+        delay_echo_at_synced_time \
+        reverb_tail_decays || status=1
+
+    echo "== M9 engine compressor tests =="
+    if cargo test -p rdaw-engine --test fx_compressor 2>&1 | tee target/ms-M9-engine-compressor.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M9-engine-compressor.log \
+        sidechain_ducks_target || status=1
+
+    echo "== M9 engine automation tests =="
+    if cargo test -p rdaw-engine --test automation 2>&1 | tee target/ms-M9-engine-automation.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M9-engine-automation.log \
+        volume_ramp_lowers_rms || status=1
+
+    echo "== M9 mixer UI story =="
+    if (cd ui && npx playwright test e2e/mixer.spec.ts) 2>&1 | tee target/ms-M9-pw.log; then
+        :
+    else
+        status=1
+    fi
+    if ! { grep -F "reverb send moves the Reverb return meter" target/ms-M9-pw.log | grep -Fq "✓" ||
+        grep -Eq '(^|[^0-9])1 passed' target/ms-M9-pw.log; }; then
+        echo "MISSING PASS: reverb send moves the Reverb return meter" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M10

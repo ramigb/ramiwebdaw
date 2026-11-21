@@ -162,3 +162,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · Mixer gets `playing` from App instead of polling get_transport · avoid 10 queries/s while stopped
 2026-11-21 · hero2 eval saves the project into its temp dir before import so the media blob path is known, then hashes it before/after · proves the real stored blob is untouched without a core change
 2026-11-21 · automation lanes are per track; targets = volume | pan | send{return_id} | instrument_param{param} | effect_param{effect,param} on that track; one lane per target; set_automation_points rejects (never clamps), materialize clamps · product.md §6.7 "per-track lanes"
+2026-11-21 · C-181 sidechain key = source track bus post-insert, pre-fader; Mixer.track_order topo-sorts sidechain sources first (cycles → index order, self-keyed) · "sources render first" from the card; consistent key regardless of bus index.
+2026-11-21 · C-184 automation lanes drawn as SVG, not canvas · jsdom can hit-test SVG points, so gestures get real vitest coverage.
+2026-11-21 · C-182 automation applies only while playing/rendering; gains ramp per-sample between the curve values at each sub-chunk's start and end (exact piecewise-linear tracking, no lag); fx params update per sub-chunk · meets "no zipper" without per-sample coefficient recompute.
+2026-11-21 · C-185 found live Mixer meters never polled (effect tracked a per-rAF transport object); fixed in Mixer.tsx with createMemo + regression vitest, inside C-185 · the done-when e2e could not pass otherwise; a real user-visible bug.

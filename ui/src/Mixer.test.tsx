@@ -702,4 +702,53 @@ describe("mixer meters", () => {
       vi.useRealTimers();
     }
   });
+
+  it("meter poll survives frequent transport updates", async () => {
+    const transport = new FakeTransport();
+    const track = await addClippedTrack(transport);
+    vi.useFakeTimers();
+    // The live app's accessor reads the transport mirror's `state()` —
+    // a FRESH object on every get_transport reply (~one per frame while
+    // playing). The poll's gate must dedupe the boolean, not the
+    // object: otherwise each reply re-ran the effect and cleared the
+    // 100 ms interval before it ever fired (e2e C-185 regression).
+    const [tview, setTview] = createSignal<{ playing: boolean }>({
+      playing: false,
+    });
+    const utils = render(() => {
+      const context = createMirror(transport);
+      return (
+        <Mixer
+          transport={transport}
+          context={context}
+          playing={() => tview().playing === true}
+        />
+      );
+    });
+    await vi.waitFor(() => utils.getByTestId("strip-master"));
+    const spy = vi.spyOn(transport, "query");
+    const meterCalls = () =>
+      spy.mock.calls.filter(
+        ([q]) => (q as { query?: string }).query === "get_meters",
+      );
+    try {
+      await dispatch(transport, { cmd: "play", args: {} });
+      setTview({ playing: true });
+      await vi.advanceTimersByTimeAsync(0); // let the effect start the poll
+
+      // ~500 ms of playback at ~60 fps — every "reply" is a new object.
+      for (let i = 0; i < 31; i++) {
+        setTview({ playing: true });
+        await vi.advanceTimersByTimeAsync(16);
+      }
+      expect(meterCalls().length).toBeGreaterThanOrEqual(3);
+      expect(
+        utils
+          .getByTestId(`strip-meter-${track}`)
+          .getAttribute("data-peak-db"),
+      ).toBe("-12.0");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
