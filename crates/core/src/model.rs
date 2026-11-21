@@ -112,6 +112,13 @@ pub const MASTER_LIMITER_CEILING_DB: f64 = -0.3;
 /// deterministic so every peer materializes the same strip from a doc
 /// that carries no master.
 pub const MASTER_LIMITER_ID: &str = "master-limiter";
+/// Maximum breakpoints on one automation lane —
+/// `set_automation_points` rejects more (commands never silently
+/// truncate) and materialize truncates with a warning.
+pub const AUTOMATION_POINTS_MAX: usize = 4096;
+/// Maximum automation lanes on one track (docs/product.md §6.7) —
+/// materialize truncates with a warning.
+pub const AUTOMATION_LANES_MAX: usize = 64;
 
 /// The most markers a slicer rooted at `root_key` can hold: slice i
 /// plays at `root_key + i`, which must stay ≤ 127.
@@ -336,6 +343,12 @@ pub struct Track {
     /// stay the source of truth; the strip's own mute/solo state is
     /// meaningful on returns and master only.
     pub strip: Strip,
+    /// Automation lanes on this track (docs/product.md §6.7) — at most
+    /// one lane per [`AutomationTarget`], at most
+    /// [`AUTOMATION_LANES_MAX`] lanes (materialize drops duplicates and
+    /// truncates).
+    #[serde(default)]
+    pub automation: Vec<AutomationLane>,
     /// Track muted.
     pub mute: bool,
     /// Track soloed.
@@ -915,4 +928,71 @@ pub struct ReturnBus {
     /// The bus's channel strip; its `mute`/`solo` are authoritative
     /// here (unlike on tracks).
     pub strip: Strip,
+}
+
+/// An automation lane: a linear breakpoint curve that drives one
+/// automatable parameter of its track over time (docs/product.md §6.7).
+/// Written by `add_automation_lane`/`set_automation_points`/
+/// `remove_automation_lane`; the engine reads it at playback time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationLane {
+    /// Unique lane id (short random string, stable across peers).
+    pub id: String,
+    /// What the lane drives — at most one lane per target per track.
+    pub target: AutomationTarget,
+    /// Breakpoints sorted by `ticks` (materialize sorts and dedupes —
+    /// `set_automation_points` rejects duplicates instead). The value
+    /// interpolates linearly between consecutive points; before the
+    /// first and after the last the outermost value holds. Each
+    /// `value` is in the target's native units and inside its range
+    /// (materialize clamps untrusted data).
+    pub points: Vec<AutomationPoint>,
+}
+
+/// What an [`AutomationLane`] drives — serde-tagged by `"kind"`
+/// (`"volume"`, `"pan"`, `"send"`, `"instrument_param"`,
+/// `"effect_param"`). Every target lives on the lane's own track;
+/// `send` resolves against `project.returns` by id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutomationTarget {
+    /// The track's strip volume in dB
+    /// ([`STRIP_VOLUME_MIN_DB`]..=[`STRIP_VOLUME_MAX_DB`]).
+    Volume,
+    /// The track's strip pan ([`STRIP_PAN_MIN`]..=[`STRIP_PAN_MAX`]).
+    Pan,
+    /// The send level into one return bus in dB
+    /// ([`SEND_MIN_DB`]..=[`SEND_MAX_DB`]).
+    Send {
+        /// The return bus the send feeds (a `project.returns[].id`).
+        return_id: String,
+    },
+    /// One numeric param of the track's instrument: a
+    /// [`crate::params::SYNTH_PARAMS`] id on a synth, or `"root"`
+    /// (0–127) on a melodic sampler. Kits, slicers and audio tracks
+    /// have no automatable instrument params.
+    InstrumentParam {
+        /// The param id — the valid ids depend on the instrument kind
+        /// (`list_param_descriptors` reports them).
+        param: String,
+    },
+    /// One param of an effect on the track's strip.
+    EffectParam {
+        /// The effect id (a `strip.fx[].id` on the same track).
+        effect: String,
+        /// A param id of that effect's kind (`list_effect_kinds`).
+        param: String,
+    },
+}
+
+/// One breakpoint of an [`AutomationLane`]: the target's value at a
+/// tick, linear to the next point.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AutomationPoint {
+    /// Position on the track timeline in ticks (PPQ 960, 4/4: 1 bar =
+    /// 3840, one 16th step = 240).
+    pub ticks: u64,
+    /// The target's value at `ticks` — in the target's native units
+    /// (dB for volume/send, −1–1 for pan, the param's units otherwise).
+    pub value: f64,
 }

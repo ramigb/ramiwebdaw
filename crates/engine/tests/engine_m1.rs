@@ -232,6 +232,7 @@ fn compile_skips_bad_refs_without_panic() {
         },
         clips: Vec::new(),
         strip: Strip::default(),
+        automation: vec![],
         mute: false,
         solo: false,
     });

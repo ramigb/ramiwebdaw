@@ -779,3 +779,6 @@
 {"ts":"2026-11-21T14:56:31.245Z","op":"comment","id":"C-190","text":"Mixer L/R peak bars poll get_meters every 100 ms while playing (App passes playing); data-testid strip-meter-<id> + data-peak-db; fake.ts get_meters","by":"orchestrator","cycle":29}
 {"ts":"2026-11-21T14:57:05.541Z","op":"set","id":"C-180","by":"orchestrator","cycle":29,"column":"done"}
 {"ts":"2026-11-21T14:57:05.543Z","op":"comment","id":"C-180","text":"tempo-synced Delay (4 s ring, ping-pong, LPF feedback, smoothed time) + 8-line FDN Reverb (RT60 gains, damping, predelay); offline tests + no_alloc","by":"orchestrator","cycle":29}
+{"ts":"2026-11-21T14:57:50.560Z","op":"set","id":"C-177","by":"orchestrator","cycle":29,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T15:17:28.236Z","op":"set","id":"C-177","by":"orchestrator","cycle":29,"column":"done"}
+{"ts":"2026-11-21T15:17:28.239Z","op":"comment","id":"C-177","text":"automation lanes: model + doc (validated materialize), add_automation_lane/set_automation_points/remove_automation_lane, dangling lanes dropped with their target; 12 core tests; regenerated ui/src/gen","by":"orchestrator","cycle":29}

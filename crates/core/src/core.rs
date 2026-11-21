@@ -30,19 +30,22 @@ use crate::conflict::{self, Conflict};
 use crate::dice;
 use crate::doc::{
     insert_forcing_op, key_value, DocError, Materialized, Moment, Origin, ProjectDoc,
-    CHAT_ORIGIN_PREFIX, K_AUDIO, K_CHAT, K_KEY, K_LOOP_REGION, K_MASTER, K_METRONOME, K_PATTERNS,
-    K_RETURNS, K_SECTIONS, K_SLOTS, K_STRIP, K_TRACKS, MERGE_ORIGIN_PREFIX,
+    CHAT_ORIGIN_PREFIX, K_AUDIO, K_AUTOMATION, K_CHAT, K_KEY, K_LOOP_REGION, K_MASTER, K_METRONOME,
+    K_PATTERNS, K_RETURNS, K_SECTIONS, K_SLOTS, K_STRIP, K_TRACKS, MERGE_ORIGIN_PREFIX,
     TRANSPORT_ORIGIN_PREFIX,
 };
-use crate::effects::{default_effect, effect_params, sidechain_edges, sidechain_path};
+use crate::effects::{
+    automation_target_range, default_effect, effect_params, sidechain_edges, sidechain_path,
+};
 use crate::media;
 use crate::model::{
-    slicer_max_markers, AudioFile, ChatRole, Clip, Effect, EffectKind, Instrument, Pad, PadMode,
-    Pattern, PatternOrigin, Project, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind,
-    TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB,
-    CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, FADE_CURVES, MELODIC_ROOT_DEFAULT,
-    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
-    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
+    slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget, ChatRole,
+    Clip, Effect, EffectKind, Instrument, Pad, PadMode, Pattern, PatternOrigin, Project, ReturnBus,
+    SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX,
+    AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
+    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, FADE_CURVES,
+    MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
+    PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
     PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
     PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT,
     STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB,
@@ -1214,6 +1217,17 @@ impl Core {
                 effect,
                 source,
             } => self.set_compressor_sidechain(&track, &effect, source.as_deref(), &origin),
+            Command::AddAutomationLane { track, target } => {
+                self.add_automation_lane(&track, &target, &origin)
+            }
+            Command::SetAutomationPoints {
+                track,
+                lane,
+                points,
+            } => self.set_automation_points(&track, &lane, points, &origin),
+            Command::RemoveAutomationLane { track, lane } => {
+                self.remove_automation_lane(&track, &lane, &origin)
+            }
             Command::Play {} => {
                 self.transport.playing = true;
                 Ok(DispatchOk {
@@ -3447,6 +3461,7 @@ impl Core {
                     }
                 }
                 drop_send_everywhere(root, &rid)?;
+                drop_send_lanes_everywhere(root, &rid)?;
                 Ok(())
             },
         )?;
@@ -3538,11 +3553,22 @@ impl Core {
             move |root| {
                 let list = fx_list(root, &target, &master_seed)?;
                 match fx_pos_of(&list, &eid) {
-                    Some(pos) => list.delete(pos, 1),
-                    None => Err(LoroError::ArgErr(
-                        format!("effect \"{eid}\" is missing").into(),
-                    )),
+                    Some(pos) => list.delete(pos, 1)?,
+                    None => {
+                        return Err(LoroError::ArgErr(
+                            format!("effect \"{eid}\" is missing").into(),
+                        ))
+                    }
                 }
+                // Lanes targeting the effect go with it — only tracks
+                // carry lanes, and one undo step restores both.
+                if let StripTarget::Track(tid) = &target {
+                    drop_automation_lanes_where(&track_map(root, tid)?, &|f| {
+                        f.get("kind").is_some_and(|k| k == "effect_param")
+                            && f.get("effect").is_some_and(|e| e == &eid)
+                    })?;
+                }
+                Ok(())
             },
         )?;
         Ok(DispatchOk {
@@ -3803,6 +3829,214 @@ impl Core {
         })?;
         Ok(DispatchOk {
             value: json!({ "track": track, "effect": effect, "source": source }),
+            changed: true,
+        })
+    }
+
+    /// `add_automation_lane`: only tracks carry lanes — `"master"` or a
+    /// return id errors like `set_send`'s source check; an unknown id
+    /// lists the tracks. The target must resolve on THAT track (a send
+    /// to an existing return, a param the instrument/effect actually
+    /// has — the error lists the valid targets) and a lane may not
+    /// duplicate an existing lane's target (the error names the lane).
+    /// Appends `{id, target, points:[]}` to the track's `automation`
+    /// movable list inside ONE commit.
+    fn add_automation_lane(
+        &mut self,
+        track: &str,
+        target: &AutomationTarget,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = match project.tracks.iter().find(|t| t.id == track) {
+            Some(tr) => tr,
+            None if track == "master" || project.returns.iter().any(|r| r.id == track) => {
+                return Err(automation_track_err(&project, track));
+            }
+            None => return Err(unknown_track_err(&project, track)),
+        };
+        let return_ids: HashSet<&str> = project.returns.iter().map(|r| r.id.as_str()).collect();
+        if automation_target_range(&tr.kind, &tr.strip, &return_ids, target).is_none() {
+            return Err(invalid_automation_target_err(&project, tr, target));
+        }
+        if let Some(existing) = tr.automation.iter().find(|l| l.target == *target) {
+            return Err(invalid_args(format!(
+                "track \"{track}\" already automates {} — lane \"{}\". Retarget that lane's points with set_automation_points, or remove it with remove_automation_lane: {{\"track\":\"{track}\",\"lane\":\"{}\"}}",
+                automation_target_desc(target),
+                existing.id,
+                existing.id
+            )));
+        }
+        if tr.automation.len() >= AUTOMATION_LANES_MAX {
+            return Err(invalid_args(format!(
+                "track \"{track}\" already has {AUTOMATION_LANES_MAX} automation lanes — the maximum. Remove one first with remove_automation_lane: {{\"track\":\"{track}\",\"lane\":\"<lane_id>\"}}. Its lanes: {}",
+                tr.automation
+                    .iter()
+                    .map(|l| format!("\"{}\" ({})", l.id, automation_target_desc(&l.target)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        let lane = AutomationLane {
+            id: self.next_id(),
+            target: target.clone(),
+            points: Vec::new(),
+        };
+        let lane_id = lane.id.clone();
+        let tid = track.to_string();
+        let tname = tr.name.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Add {} lane to \"{tname}\"", automation_target_desc(target)),
+            move |root| {
+                let tm = track_map(root, &tid)?;
+                let lanes = tm.ensure_mergeable_movable_list(K_AUTOMATION)?;
+                let lm = lanes.insert_container(lanes.len(), LoroMap::new())?;
+                write_automation_lane(&lm, &lane)
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "lane_id": lane_id }),
+            changed: true,
+        })
+    }
+
+    /// `set_automation_points`: validates the track (tracks only — a
+    /// return/master id errors like `add_automation_lane`), the lane id
+    /// (an unknown one lists the track's lanes), then the points: at
+    /// most [`AUTOMATION_POINTS_MAX`], sorted by `ticks` here, no
+    /// duplicate ticks, finite values inside the lane target's range
+    /// (rejected with the range — commands never clamp; materialize
+    /// clamps untrusted remote ops). Rewriting the same list is a
+    /// no-op (`changed:false`). The whole `points` value map is
+    /// replaced inside ONE commit — one gesture, one undo step.
+    fn set_automation_points(
+        &mut self,
+        track: &str,
+        lane: &str,
+        mut points: Vec<AutomationPoint>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = match project.tracks.iter().find(|t| t.id == track) {
+            Some(tr) => tr,
+            None if track == "master" || project.returns.iter().any(|r| r.id == track) => {
+                return Err(automation_track_err(&project, track));
+            }
+            None => return Err(unknown_track_err(&project, track)),
+        };
+        let Some(l) = tr.automation.iter().find(|l| l.id == lane) else {
+            return Err(unknown_lane_err(tr, lane));
+        };
+        if points.len() > AUTOMATION_POINTS_MAX {
+            return Err(invalid_args(format!(
+                "points has {} entries, above the {AUTOMATION_POINTS_MAX}-point lane cap — split the curve into fewer breakpoints. Example: {{\"track\":\"{track}\",\"lane\":\"{lane}\",\"points\":[{{\"ticks\":0,\"value\":0}},{{\"ticks\":3840,\"value\":-12}}]}}",
+                points.len()
+            )));
+        }
+        points.sort_by_key(|p| p.ticks);
+        if points.windows(2).any(|w| w[0].ticks == w[1].ticks) {
+            let dup = points
+                .windows(2)
+                .find(|w| w[0].ticks == w[1].ticks)
+                .map_or(0, |w| w[0].ticks);
+            return Err(invalid_args(format!(
+                "points has more than one breakpoint at tick {dup} — each ticks value may appear once (the last value would win in a remote merge, so the command asks for one). Fix the duplicate and retry"
+            )));
+        }
+        let return_ids: HashSet<&str> = project.returns.iter().map(|r| r.id.as_str()).collect();
+        let Some((min, max)) = automation_target_range(&tr.kind, &tr.strip, &return_ids, &l.target)
+        else {
+            // A materialized lane always resolves — its target was
+            // validated at materialize — so this is unreachable; fail
+            // cleanly instead of trusting that.
+            return Err(invalid_args(format!(
+                "lane \"{lane}\"'s target no longer exists on track \"{track}\" — remove it with remove_automation_lane and re-add it with add_automation_lane"
+            )));
+        };
+        for p in &points {
+            if p.ticks > i64::MAX as u64 {
+                return Err(invalid_args(format!(
+                    "ticks must be between 0 and {} (got {}) — the doc stores ticks as i64",
+                    i64::MAX,
+                    p.ticks
+                )));
+            }
+            if !p.value.is_finite() || !(min..=max).contains(&p.value) {
+                return Err(invalid_args(format!(
+                    "value for {} must be between {min} and {max} (got {} at tick {}). Example: {{\"track\":\"{track}\",\"lane\":\"{lane}\",\"points\":[{{\"ticks\":0,\"value\":{min}}},{{\"ticks\":3840,\"value\":{max}}}]}}",
+                    automation_target_desc(&l.target),
+                    p.value,
+                    p.ticks
+                )));
+            }
+        }
+        if l.points == points {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "lane": lane, "points": points.len() }),
+                changed: false,
+            });
+        }
+        let count = points.len();
+        let tid = track.to_string();
+        let lid = lane.to_string();
+        let tname = tr.name.clone();
+        self.commit(
+            origin.clone(),
+            &format!(
+                "Set {} lane points on \"{tname}\" ({count} breakpoints)",
+                automation_target_desc(&l.target)
+            ),
+            move |root| {
+                let lm = automation_lane_map(root, &tid, &lid)?;
+                lm.insert("points", automation_points_value(&points))
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "lane": lane, "points": count }),
+            changed: true,
+        })
+    }
+
+    /// `remove_automation_lane`: validates the track and lane (unknown
+    /// ids list the valid ones), then deletes the lane's movable-list
+    /// element inside ONE commit.
+    fn remove_automation_lane(
+        &mut self,
+        track: &str,
+        lane: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = match project.tracks.iter().find(|t| t.id == track) {
+            Some(tr) => tr,
+            None if track == "master" || project.returns.iter().any(|r| r.id == track) => {
+                return Err(automation_track_err(&project, track));
+            }
+            None => return Err(unknown_track_err(&project, track)),
+        };
+        let Some(l) = tr.automation.iter().find(|l| l.id == lane) else {
+            return Err(unknown_lane_err(tr, lane));
+        };
+        let desc = automation_target_desc(&l.target);
+        let tid = track.to_string();
+        let lid = lane.to_string();
+        let tname = tr.name.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Remove {desc} lane from \"{tname}\""),
+            move |root| {
+                let lanes = automation_lane_list(root, &tid)?;
+                match automation_lane_pos(&lanes, &lid) {
+                    Some(pos) => lanes.delete(pos, 1),
+                    None => Err(LoroError::ArgErr(
+                        format!("automation lane \"{lid}\" is missing").into(),
+                    )),
+                }
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "removed": true }),
             changed: true,
         })
     }
@@ -6810,6 +7044,14 @@ impl Core {
             _ => Vec::new(),
         };
         let tid = track.to_string();
+        // The instrument-param lanes that stay valid on the new body —
+        // automation targeting a param the instrument no longer has
+        // drops inside the same commit.
+        let keep_params: Vec<String> = match body {
+            PresetBody::Synth(_) => SYNTH_PARAMS.iter().map(|d| d.id.to_string()).collect(),
+            PresetBody::Melodic { .. } => vec!["root".to_string()],
+            _ => Vec::new(),
+        };
         self.commit(
             origin.clone(),
             &format!("Set instrument on \"{name}\" to {preset_name}"),
@@ -6819,7 +7061,14 @@ impl Core {
                 // the swap atomic; the old container stays in the
                 // oplog so one undo step restores it.
                 let im = tm.insert_container("instrument", LoroMap::new())?;
-                write_instrument_body(&im, body, &pads, slicer_audio.as_deref())
+                write_instrument_body(&im, body, &pads, slicer_audio.as_deref())?;
+                drop_automation_lanes_where(&tm, &|f| {
+                    f.get("kind").is_some_and(|k| k == "instrument_param")
+                        && !f
+                            .get("param")
+                            .is_some_and(|p| keep_params.iter().any(|id| id == p))
+                })?;
+                Ok(())
             },
         )?;
         let project = self.doc.materialize().project;
@@ -9373,6 +9622,60 @@ pub(crate) fn write_return_bus(returns: &LoroMovableList, bus: &ReturnBus) -> Lo
     write_strip(&sm, &bus.strip, true)
 }
 
+/// Writes one [`AutomationLane`] into a fresh map — the layout
+/// `doc::read_automation` materializes: `id` scalar, `target` a plain
+/// value map (a lane's target never changes), `points` a plain value
+/// list of `{ticks, value}` maps replaced wholesale by
+/// `set_automation_points`.
+fn write_automation_lane(lm: &LoroMap, lane: &AutomationLane) -> LoroResult<()> {
+    lm.insert("id", lane.id.clone())?;
+    lm.insert("target", automation_target_value(&lane.target))?;
+    lm.insert("points", automation_points_value(&lane.points))
+}
+
+/// An [`AutomationTarget`] as the plain `{"kind":…}` value map the doc
+/// stores (the same shape `add_automation_lane` takes on the wire).
+fn automation_target_value(target: &AutomationTarget) -> LoroValue {
+    let s = |v: &str| LoroValue::String(v.into());
+    let fields: Vec<(String, LoroValue)> = match target {
+        AutomationTarget::Volume => vec![("kind".to_string(), s("volume"))],
+        AutomationTarget::Pan => vec![("kind".to_string(), s("pan"))],
+        AutomationTarget::Send { return_id } => vec![
+            ("kind".to_string(), s("send")),
+            ("return_id".to_string(), s(return_id)),
+        ],
+        AutomationTarget::InstrumentParam { param } => vec![
+            ("kind".to_string(), s("instrument_param")),
+            ("param".to_string(), s(param)),
+        ],
+        AutomationTarget::EffectParam { effect, param } => vec![
+            ("kind".to_string(), s("effect_param")),
+            ("effect".to_string(), s(effect)),
+            ("param".to_string(), s(param)),
+        ],
+    };
+    LoroValue::Map(fields.into())
+}
+
+/// A lane's breakpoints as the plain `[{ticks, value}]` value list the
+/// doc stores — already sorted and validated by `set_automation_points`.
+fn automation_points_value(points: &[AutomationPoint]) -> LoroValue {
+    LoroValue::List(
+        points
+            .iter()
+            .map(|p| {
+                LoroValue::Map(
+                    vec![
+                        ("ticks".to_string(), LoroValue::I64(p.ticks as i64)),
+                        ("value".to_string(), LoroValue::Double(p.value)),
+                    ]
+                    .into(),
+                )
+            })
+            .collect(),
+    )
+}
+
 /// `seed_default_project`'s mixer write inside the Drums-track commit:
 /// `buses` onto the `returns` movable list and `master` as the root
 /// strip map — the doc's first state already carries the stock mixer.
@@ -9591,6 +9894,128 @@ fn effect_map(fx: &LoroMovableList, effect_id: &str) -> LoroResult<LoroMap> {
             _ => None,
         })
         .ok_or_else(|| LoroError::ArgErr(format!("effect \"{effect_id}\" is missing").into()))
+}
+
+/// The track's `automation` movable list inside a commit — the same
+/// container `add_automation_lane` creates.
+fn automation_lane_list(root: &LoroMap, track_id: &str) -> LoroResult<LoroMovableList> {
+    track_map(root, track_id)?.ensure_mergeable_movable_list(K_AUTOMATION)
+}
+
+/// The doc position of lane `id` in the `automation` list (first
+/// match) — how automation commands find their lane inside a commit
+/// without trusting a materialized index.
+fn automation_lane_pos(lanes: &LoroMovableList, lane_id: &str) -> Option<usize> {
+    (0..lanes.len()).find(|&i| {
+        matches!(
+            lanes.get(i),
+            Some(ValueOrContainer::Container(Container::Map(ref m)))
+                if matches!(m.get("id"), Some(ValueOrContainer::Value(LoroValue::String(ref id))) if id.as_str() == lane_id)
+        )
+    })
+}
+
+/// The [`LoroMap`] of lane `id` on track `track_id` inside a commit;
+/// `ArgErr` when absent (commands already validated both ids against
+/// the materialized track).
+fn automation_lane_map(root: &LoroMap, track_id: &str, lane_id: &str) -> LoroResult<LoroMap> {
+    let lanes = automation_lane_list(root, track_id)?;
+    automation_lane_pos(&lanes, lane_id)
+        .and_then(|i| lanes.get(i))
+        .and_then(|el| match el {
+            ValueOrContainer::Container(Container::Map(m)) => Some(m),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            LoroError::ArgErr(format!("automation lane \"{lane_id}\" is missing").into())
+        })
+}
+
+/// A lane map's `target` spec → its string fields — the write side's
+/// silent counterpart of `doc::read_target_fields`: reads both the
+/// plain value map commands write and a container map a remote peer
+/// could have produced. `None` when `target` is absent or not a map.
+fn automation_target_fields(lm: &LoroMap) -> Option<BTreeMap<String, String>> {
+    let mut fields = BTreeMap::new();
+    match lm.get("target") {
+        Some(ValueOrContainer::Value(LoroValue::Map(mv))) => {
+            for (k, v) in mv.iter() {
+                if let LoroValue::String(s) = v {
+                    fields.insert(k.clone(), s.to_string());
+                }
+            }
+        }
+        Some(ValueOrContainer::Container(Container::Map(cm))) => {
+            cm.for_each(|k, voc| {
+                if let ValueOrContainer::Value(LoroValue::String(s)) = &voc {
+                    fields.insert(k.to_string(), s.to_string());
+                }
+            });
+        }
+        _ => return None,
+    }
+    Some(fields)
+}
+
+/// Whether `el` is a lane map whose `target` fields satisfy `drop`.
+fn automation_lane_drops(
+    el: &Option<ValueOrContainer>,
+    drop: &dyn Fn(&BTreeMap<String, String>) -> bool,
+) -> bool {
+    let Some(ValueOrContainer::Container(Container::Map(lm))) = el else {
+        return false;
+    };
+    automation_target_fields(lm).is_some_and(|f| drop(&f))
+}
+
+/// Deletes every automation lane on track map `tm` whose `target`
+/// fields satisfy `drop` — `remove_effect` (the deleted effect's
+/// effect-param lanes), `remove_return` (send lanes to the deleted
+/// return, on every track) and `set_instrument` (instrument-param
+/// lanes the new body no longer has) run it inside their commit so a
+/// lane never survives a dangling target. Elements are visited
+/// back-to-front so `delete` does not shift the positions still to
+/// check; both the movable list commands write and a plain list a
+/// remote peer could have written are swept.
+fn drop_automation_lanes_where(
+    tm: &LoroMap,
+    drop: &dyn Fn(&BTreeMap<String, String>) -> bool,
+) -> LoroResult<()> {
+    match tm.get(K_AUTOMATION) {
+        Some(ValueOrContainer::Container(Container::MovableList(lanes))) => {
+            for i in (0..lanes.len()).rev() {
+                if automation_lane_drops(&lanes.get(i), drop) {
+                    lanes.delete(i, 1)?;
+                }
+            }
+        }
+        Some(ValueOrContainer::Container(Container::List(lanes))) => {
+            for i in (0..lanes.len()).rev() {
+                if automation_lane_drops(&lanes.get(i), drop) {
+                    lanes.delete(i, 1)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `remove_return`'s lane sweep — the lane counterpart of
+/// `drop_send_everywhere`: deletes every `send {return_id}` lane on
+/// every track inside the same commit.
+fn drop_send_lanes_everywhere(root: &LoroMap, return_id: &str) -> LoroResult<()> {
+    let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+    for i in 0..tracks.len() {
+        let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(i) else {
+            continue;
+        };
+        drop_automation_lanes_where(&tm, &|f| {
+            f.get("kind").is_some_and(|k| k == "send")
+                && f.get("return_id").is_some_and(|r| r == return_id)
+        })?;
+    }
+    Ok(())
 }
 
 /// `"e1 (reverb), e2 (delay)"` — a strip's fx chain for error lists.
@@ -10563,6 +10988,130 @@ fn send_source_err(project: &Project, got: &str) -> CoreError {
             "\"{got}\" is not a track — only tracks send (returns and the master receive). Tracks: {tracks}"
         )
     })
+}
+
+/// `invalid_args` for the automation commands' `track` arg when it
+/// names the master strip or a return bus — only tracks carry lanes.
+/// Lists the track ids, like `send_source_err`.
+fn automation_track_err(project: &Project, got: &str) -> CoreError {
+    let tracks = project
+        .tracks
+        .iter()
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if tracks.is_empty() {
+        format!(
+            "\"{got}\" is not a track — only tracks carry automation lanes. The project has no tracks; create one with add_track: {{\"kind\":\"instrument\"}}"
+        )
+    } else {
+        format!("\"{got}\" is not a track — only tracks carry automation lanes. Tracks: {tracks}")
+    })
+}
+
+/// `invalid_args` for a lane id not on `tr` — lists the track's lanes
+/// with their targets, or explains how to add the first one.
+fn unknown_lane_err(tr: &Track, lane: &str) -> CoreError {
+    let known = tr
+        .automation
+        .iter()
+        .map(|l| format!("\"{}\" ({})", l.id, automation_target_desc(&l.target)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if known.is_empty() {
+        format!(
+            "unknown automation lane \"{lane}\" on track \"{}\" — the track has no lanes. Add one with add_automation_lane: {{\"track\":\"{}\",\"target\":{{\"kind\":\"volume\"}}}}",
+            tr.id, tr.id
+        )
+    } else {
+        format!(
+            "unknown automation lane \"{lane}\" on track \"{}\". Its lanes: {known}",
+            tr.id
+        )
+    })
+}
+
+/// `invalid_args` for an `add_automation_lane` target that does not
+/// resolve on `tr` — echoes what was asked and lists every target that
+/// DOES resolve on that track.
+fn invalid_automation_target_err(
+    project: &Project,
+    tr: &Track,
+    target: &AutomationTarget,
+) -> CoreError {
+    invalid_args(format!(
+        "invalid automation target {} on track \"{}\" — it does not resolve there (a send needs a return id from get_context → returns, an instrument_param a param id the instrument has, an effect_param an effect id on the track's strip plus one of its param ids). Valid targets on this track: {}",
+        serde_json::to_string(target).unwrap_or_else(|_| "?".to_string()),
+        tr.id,
+        automation_targets_desc(project, tr)
+    ))
+}
+
+/// A lane target as a short human label for commit messages and error
+/// text: `volume`, `send "r4k2n9"`, `param "threshold_db" of effect
+/// "e4k2n9"`.
+fn automation_target_desc(target: &AutomationTarget) -> String {
+    match target {
+        AutomationTarget::Volume => "volume".to_string(),
+        AutomationTarget::Pan => "pan".to_string(),
+        AutomationTarget::Send { return_id } => format!("send \"{return_id}\""),
+        AutomationTarget::InstrumentParam { param } => {
+            format!("instrument param \"{param}\"")
+        }
+        AutomationTarget::EffectParam { effect, param } => {
+            format!("param \"{param}\" of effect \"{effect}\"")
+        }
+    }
+}
+
+/// Every automation target that resolves on `tr`, wire-shaped with
+/// ranges — `add_automation_lane`'s invalid-target error and an LLM
+/// recovering from one read the same list.
+fn automation_targets_desc(project: &Project, tr: &Track) -> String {
+    let mut out = vec![
+        "{\"kind\":\"volume\"} (−120–6 dB)".to_string(),
+        "{\"kind\":\"pan\"} (−1–1)".to_string(),
+    ];
+    for r in &project.returns {
+        out.push(format!(
+            "{{\"kind\":\"send\",\"return_id\":\"{}\"}} (−120–6 dB into \"{}\")",
+            r.id, r.name
+        ));
+    }
+    match &tr.kind {
+        TrackKind::Instrument {
+            instrument: Instrument::Synth { .. },
+        } => {
+            for d in SYNTH_PARAMS {
+                out.push(format!(
+                    "{{\"kind\":\"instrument_param\",\"param\":\"{}\"}} ({}–{})",
+                    d.id, d.min, d.max
+                ));
+            }
+        }
+        TrackKind::Instrument {
+            instrument:
+                Instrument::Sampler {
+                    mode: SamplerMode::Melodic { .. },
+                },
+        } => {
+            out.push("{\"kind\":\"instrument_param\",\"param\":\"root\"} (0–127)".to_string());
+        }
+        _ => {}
+    }
+    for fx in &tr.strip.fx {
+        for d in effect_params(fx.kind) {
+            out.push(format!(
+                "{{\"kind\":\"effect_param\",\"effect\":\"{}\",\"param\":\"{}\"}} ({} {}–{})",
+                fx.id,
+                d.id,
+                fx.kind.as_str(),
+                d.min,
+                d.max
+            ));
+        }
+    }
+    out.join(", ")
 }
 
 /// `invalid_args` for a pattern id that is not in the materialized

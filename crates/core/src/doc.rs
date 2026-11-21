@@ -68,8 +68,22 @@
 //! `"kind"` string (`"instrument"`|`"audio"`), `"instrument"` map
 //! (instrument tracks only, see below), `"arm"`/`"monitor"` bools
 //! (audio tracks only), `"clips"` `LoroList` of clip maps, `"strip"`
-//! map (mixer strip, see below; absent → defaults), `"mute"` bool,
+//! map (mixer strip, see below; absent → defaults), `"automation"`
+//! `LoroMovableList` of lane maps (absent → no lanes), `"mute"` bool,
 //! `"solo"` bool.
+//!
+//! Automation-lane map: `"id"` string, `"target"` plain value map
+//! `{"kind":"volume"|"pan"}` | `{"kind":"send","return_id":<id>}` |
+//! `{"kind":"instrument_param","param":<id>}` |
+//! `{"kind":"effect_param","effect":<id>,"param":<id>}` (a value, not a
+//! container — a lane's target never changes), `"points"` plain value
+//! list of `{ticks:i64 ≥ 0, value:f64}` maps in the target's units
+//! (always replaced wholesale by `set_automation_points`). A lane
+//! whose target does not resolve against its own track — a send to a
+//! return that did not materialize, an instrument/effect param that
+//! does not exist — drops at materialize, as do lanes past the first
+//! for one target; points sort by `ticks`, dedupe (last wins) and
+//! clamp to the target's range.
 //!
 //! Audio-file map (`project.audio.<id>`): `"id"` string (informational
 //! — the map key is canonical), `"hash"` string (exactly 64 lowercase
@@ -166,20 +180,22 @@ use loro::{
 };
 use serde::Deserialize;
 
-use crate::effects::{effect_params, sidechain_path};
+use crate::effects::{effect_params, instrument_param_range, sidechain_path};
 use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
-    slicer_max_markers, AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Effect, EffectKind,
-    Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin,
-    Project, ReturnBus, SamplerMode, Section, Slot, Strip, Take, Track, TrackKind, TrackRole,
-    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
-    DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
-    DEFAULT_TEMPO, DEFAULT_VELOCITY, FADE_CURVES, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
-    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
-    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
-    PATTERN_LEN_STEP, SCHEMA_VERSION, SEND_MAX_DB, SEND_MIN_DB, SLICER_ROOT_DEFAULT, STEP_TICKS,
-    STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
-    TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    slicer_max_markers, AudioDerivation, AudioFile, AutomationLane, AutomationPoint,
+    AutomationTarget, ChatMsg, ChatRole, Clip, Effect, EffectKind, Instrument, KeySignature,
+    LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project, ReturnBus,
+    SamplerMode, Section, Slot, Strip, Take, Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX,
+    AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
+    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE,
+    DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY, FADE_CURVES,
+    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
+    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
+    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
+    SCHEMA_VERSION, SEND_MAX_DB, SEND_MIN_DB, SLICER_ROOT_DEFAULT, STEP_TICKS, STRIP_FX_MAX,
+    STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN,
+    TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -213,6 +229,9 @@ pub(crate) const K_MASTER: &str = "master";
 /// The strip-map key on a track map and inside a return-bus map (the
 /// root's master strip is the [`K_MASTER`] map itself).
 pub(crate) const K_STRIP: &str = "strip";
+/// The track-map key of the `LoroMovableList` holding the track's
+/// automation lanes (docs/product.md §6.7).
+pub(crate) const K_AUTOMATION: &str = "automation";
 
 /// Prefix on the Loro commit origin for changes that live in the synced
 /// doc but must stay out of the undo stack — transport commands such as
@@ -1356,6 +1375,24 @@ fn vmap_i64(mv: &LoroMapValue, key: &str, ctx: &str, warnings: &mut Vec<String>)
     }
 }
 
+/// Numeric field inside a plain value map (automation breakpoints) —
+/// same pattern as [`opt_f64`]: accepts `I64` and `Double`, anything
+/// else warns and reads as missing.
+fn vmap_f64(mv: &LoroMapValue, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<f64> {
+    match mv.get(key) {
+        None | Some(LoroValue::Null) => None,
+        Some(LoroValue::I64(v)) => Some(*v as f64),
+        Some(LoroValue::Double(v)) => Some(*v),
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a number",
+                describe_value(other)
+            ));
+            None
+        }
+    }
+}
+
 /// Entity name: non-empty, at most [`NAME_MAX_CHARS`] chars (truncated with
 /// a warning), else `default`.
 fn entity_name(m: &LoroMap, ctx: &str, default: &str, warnings: &mut Vec<String>) -> String {
@@ -1753,6 +1790,9 @@ fn read_track(
         matches!(kind, TrackKind::Audio { .. }),
         media,
     );
+    // Lanes read after kind + strip: targets resolve against the
+    // materialized instrument, fx chain and return ids.
+    let automation = read_automation(m, &ctx, warnings, &kind, &strip, return_ids);
     Some(Track {
         id,
         name,
@@ -1761,6 +1801,7 @@ fn read_track(
         kind,
         clips,
         strip,
+        automation,
         mute,
         solo,
     })
@@ -2028,6 +2069,432 @@ fn read_effect(
         params,
         bypass,
         sidechain,
+    })
+}
+
+/// The `automation` list inside a track map → lanes. Entries that are
+/// not maps, lack an id, or carry an unknown/dangling target drop with
+/// a warning; duplicate lane ids drop, a second lane for an already
+/// taken target drops (at most one lane per target — remote merges can
+/// produce two), and the list truncates to [`AUTOMATION_LANES_MAX`].
+/// `kind`/`strip` are the track's already-materialized fields — a
+/// lane's target resolves against them and the materialized return ids.
+fn read_automation(
+    tm: &LoroMap,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+    kind: &TrackKind,
+    strip: &Strip,
+    return_ids: &HashSet<&str>,
+) -> Vec<AutomationLane> {
+    let mut lanes: Vec<AutomationLane> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    match tm.get(K_AUTOMATION) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {}
+        Some(ValueOrContainer::Container(Container::MovableList(ml))) => {
+            let mut pos = 0usize;
+            ml.for_each(|el| {
+                take_automation_lane(
+                    &el,
+                    pos,
+                    ctx,
+                    warnings,
+                    kind,
+                    strip,
+                    return_ids,
+                    &mut lanes,
+                    &mut seen_ids,
+                );
+                pos += 1;
+            });
+        }
+        // A plain list is not what commands write, but a remote peer
+        // could have produced one — read it rather than drop the lanes.
+        Some(ValueOrContainer::Container(Container::List(l))) => {
+            let mut pos = 0usize;
+            l.for_each(|el| {
+                take_automation_lane(
+                    &el,
+                    pos,
+                    ctx,
+                    warnings,
+                    kind,
+                    strip,
+                    return_ids,
+                    &mut lanes,
+                    &mut seen_ids,
+                );
+                pos += 1;
+            });
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{K_AUTOMATION} is {}, expected a list; using []",
+                describe(&other)
+            ));
+        }
+    }
+    if lanes.len() > AUTOMATION_LANES_MAX {
+        warnings.push(format!(
+            "{ctx}.{K_AUTOMATION} has {} lanes, above {AUTOMATION_LANES_MAX}; dropped the tail",
+            lanes.len()
+        ));
+        lanes.truncate(AUTOMATION_LANES_MAX);
+    }
+    lanes
+}
+
+/// Materialize one automation-list element into `lanes`: the element
+/// must be a lane map whose target resolves; duplicate lane ids and a
+/// second lane for an already automated target drop with a warning.
+#[allow(clippy::too_many_arguments)]
+fn take_automation_lane(
+    el: &ValueOrContainer,
+    pos: usize,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+    kind: &TrackKind,
+    strip: &Strip,
+    return_ids: &HashSet<&str>,
+    lanes: &mut Vec<AutomationLane>,
+    seen_ids: &mut HashSet<String>,
+) {
+    let Some(l) = read_automation_lane(el, pos, ctx, warnings, kind, strip, return_ids) else {
+        return;
+    };
+    if !seen_ids.insert(l.id.clone()) {
+        warnings.push(format!(
+            "{ctx}.{K_AUTOMATION}[{pos}] has duplicate lane id \"{}\"; dropped",
+            l.id
+        ));
+        return;
+    }
+    if lanes.iter().any(|other| other.target == l.target) {
+        warnings.push(format!(
+            "{ctx}.{K_AUTOMATION}[{pos}] lane \"{}\" duplicates a target already automated; dropped",
+            l.id
+        ));
+        return;
+    }
+    lanes.push(l);
+}
+
+/// One `automation` element map → [`AutomationLane`]; `None` + warning
+/// on any structural problem (not a map, no id) or a target that does
+/// not resolve against the track (`kind`/`strip`/`return_ids`).
+fn read_automation_lane(
+    el: &ValueOrContainer,
+    pos: usize,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+    kind: &TrackKind,
+    strip: &Strip,
+    return_ids: &HashSet<&str>,
+) -> Option<AutomationLane> {
+    let pos_ctx = format!("{ctx}.{K_AUTOMATION}[{pos}]");
+    let m = element_map(el, &pos_ctx, warnings)?;
+    let id = req_id(m, &pos_ctx, warnings)?;
+    let lctx = format!("automation lane \"{id}\"");
+    let (target, min, max) = read_automation_target(m, &lctx, warnings, kind, strip, return_ids)?;
+    let points = read_automation_points(m, &lctx, min, max, warnings);
+    Some(AutomationLane { id, target, points })
+}
+
+/// A lane's `target` map → its [`AutomationTarget`] plus the inclusive
+/// value range points clamp to; `None` + warning when the map is
+/// missing/malformed or the target dangles. The `kind` field selects
+/// the variant; each variant's extra fields are required strings.
+fn read_automation_target(
+    m: &LoroMap,
+    lctx: &str,
+    warnings: &mut Vec<String>,
+    kind: &TrackKind,
+    strip: &Strip,
+    return_ids: &HashSet<&str>,
+) -> Option<(AutomationTarget, f64, f64)> {
+    let fields = read_target_fields(m, lctx, warnings)?;
+    let missing = |key: &str, warnings: &mut Vec<String>| {
+        warnings.push(format!(
+            "{lctx}.target.{key} is missing, expected a string; dropped"
+        ));
+    };
+    let Some(tk) = fields.get("kind") else {
+        warnings.push(format!(
+            "{lctx}.target.kind is missing, expected one of volume|pan|send|instrument_param|effect_param; dropped"
+        ));
+        return None;
+    };
+    match tk.as_str() {
+        "volume" => Some((
+            AutomationTarget::Volume,
+            STRIP_VOLUME_MIN_DB,
+            STRIP_VOLUME_MAX_DB,
+        )),
+        "pan" => Some((AutomationTarget::Pan, STRIP_PAN_MIN, STRIP_PAN_MAX)),
+        "send" => {
+            let Some(rid) = fields.get("return_id") else {
+                missing("return_id", warnings);
+                return None;
+            };
+            if !return_ids.contains(rid.as_str()) {
+                warnings.push(format!(
+                    "{lctx} targets a send to \"{rid}\", which is not a return; dropped"
+                ));
+                return None;
+            }
+            Some((
+                AutomationTarget::Send {
+                    return_id: rid.clone(),
+                },
+                SEND_MIN_DB,
+                SEND_MAX_DB,
+            ))
+        }
+        "instrument_param" => {
+            let Some(p) = fields.get("param") else {
+                missing("param", warnings);
+                return None;
+            };
+            match instrument_param_range(kind, p) {
+                Some((min, max)) => Some((
+                    AutomationTarget::InstrumentParam { param: p.clone() },
+                    min,
+                    max,
+                )),
+                None => {
+                    warnings.push(format!(
+                        "{lctx} targets instrument param \"{p}\", which this instrument does not have; dropped"
+                    ));
+                    None
+                }
+            }
+        }
+        "effect_param" => {
+            let Some(e) = fields.get("effect") else {
+                missing("effect", warnings);
+                return None;
+            };
+            let Some(p) = fields.get("param") else {
+                missing("param", warnings);
+                return None;
+            };
+            let Some(fx) = strip.fx.iter().find(|fx| &fx.id == e) else {
+                warnings.push(format!(
+                    "{lctx} targets effect \"{e}\", which is not on the track's strip; dropped"
+                ));
+                return None;
+            };
+            let Some(d) = effect_params(fx.kind).iter().find(|d| d.id == p.as_str()) else {
+                warnings.push(format!(
+                    "{lctx} targets param \"{p}\", which {} \"{e}\" does not have; dropped",
+                    fx.kind.as_str()
+                ));
+                return None;
+            };
+            Some((
+                AutomationTarget::EffectParam {
+                    effect: e.clone(),
+                    param: p.clone(),
+                },
+                d.min,
+                d.max,
+            ))
+        }
+        other => {
+            warnings.push(format!(
+                "{lctx}.target.kind is \"{other}\", expected one of volume|pan|send|instrument_param|effect_param; dropped"
+            ));
+            None
+        }
+    }
+}
+
+/// The `target` spec of a lane map → its string fields. Commands write
+/// a plain value map; a remote peer could have written a container map
+/// — both read. Non-string fields drop with a warning; `None` +
+/// warning when `target` is absent or not a map.
+fn read_target_fields(
+    m: &LoroMap,
+    lctx: &str,
+    warnings: &mut Vec<String>,
+) -> Option<BTreeMap<String, String>> {
+    let mut fields = BTreeMap::new();
+    match m.get("target") {
+        Some(ValueOrContainer::Value(LoroValue::Map(mv))) => {
+            for (k, v) in mv.iter() {
+                match v {
+                    LoroValue::String(s) => {
+                        fields.insert(k.clone(), s.to_string());
+                    }
+                    other => warnings.push(format!(
+                        "{lctx}.target.{k} is {}, expected a string; dropped",
+                        describe_value(other)
+                    )),
+                }
+            }
+        }
+        Some(ValueOrContainer::Container(Container::Map(cm))) => {
+            cm.for_each(|k, voc| {
+                if let ValueOrContainer::Value(LoroValue::String(s)) = &voc {
+                    fields.insert(k.to_string(), s.to_string());
+                } else {
+                    warnings.push(format!(
+                        "{lctx}.target.{k} is {}, expected a string; dropped",
+                        describe(&voc)
+                    ));
+                }
+            });
+        }
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {
+            warnings.push(format!("{lctx}.target is missing, expected a map; dropped"));
+            return None;
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{lctx}.target is {}, expected a map; dropped",
+                describe(&other)
+            ));
+            return None;
+        }
+    }
+    Some(fields)
+}
+
+/// A lane's `points` list → sorted, deduped, clamped breakpoints.
+/// Commands write a plain value list; a container list reads the same
+/// way. A point missing `ticks`/`value` or with a non-finite value
+/// drops; a negative tick clamps to 0, an out-of-range value clamps to
+/// `min`..=`max`. Duplicate ticks keep the last occurrence; the list
+/// truncates to [`AUTOMATION_POINTS_MAX`].
+fn read_automation_points(
+    m: &LoroMap,
+    lctx: &str,
+    min: f64,
+    max: f64,
+    warnings: &mut Vec<String>,
+) -> Vec<AutomationPoint> {
+    let mut raw: Vec<AutomationPoint> = Vec::new();
+    match m.get("points") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {}
+        Some(ValueOrContainer::Value(LoroValue::List(list))) => {
+            for (i, v) in list.iter().enumerate() {
+                if let LoroValue::Map(mv) = v {
+                    let ticks = vmap_i64(mv, "ticks", &format!("{lctx}.points[{i}]"), warnings);
+                    let value = vmap_f64(mv, "value", &format!("{lctx}.points[{i}]"), warnings);
+                    if let Some(p) = read_automation_point(
+                        ticks,
+                        value,
+                        &format!("{lctx}.points[{i}]"),
+                        min,
+                        max,
+                        warnings,
+                    ) {
+                        raw.push(p);
+                    }
+                } else {
+                    warnings.push(format!(
+                        "{lctx}.points[{i}] is {}, expected a map; dropped",
+                        describe_value(v)
+                    ));
+                }
+            }
+        }
+        Some(ValueOrContainer::Container(Container::List(l))) => {
+            let mut i = 0usize;
+            l.for_each(|el| {
+                if let ValueOrContainer::Container(Container::Map(cm)) = el {
+                    let ticks = opt_i64(&cm, "ticks", &format!("{lctx}.points[{i}]"), warnings);
+                    let value = opt_f64(&cm, "value", &format!("{lctx}.points[{i}]"), warnings);
+                    if let Some(p) = read_automation_point(
+                        ticks,
+                        value,
+                        &format!("{lctx}.points[{i}]"),
+                        min,
+                        max,
+                        warnings,
+                    ) {
+                        raw.push(p);
+                    }
+                } else {
+                    warnings.push(format!(
+                        "{lctx}.points[{i}] is {}, expected a map; dropped",
+                        describe(&el)
+                    ));
+                }
+                i += 1;
+            });
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{lctx}.points is {}, expected a list; using []",
+                describe(&other)
+            ));
+        }
+    }
+    // Sort by ticks and dedupe: a later entry at the same tick wins
+    // (last write wins, like the map insert it resembles).
+    let mut by_tick: BTreeMap<u64, f64> = BTreeMap::new();
+    for p in raw {
+        if by_tick.insert(p.ticks, p.value).is_some() {
+            warnings.push(format!(
+                "{lctx}.points has more than one breakpoint at tick {}; keeping the last",
+                p.ticks
+            ));
+        }
+    }
+    let mut points: Vec<AutomationPoint> = by_tick
+        .into_iter()
+        .map(|(ticks, value)| AutomationPoint { ticks, value })
+        .collect();
+    if points.len() > AUTOMATION_POINTS_MAX {
+        warnings.push(format!(
+            "{lctx}.points has {} breakpoints, above {AUTOMATION_POINTS_MAX}; dropped the tail",
+            points.len()
+        ));
+        points.truncate(AUTOMATION_POINTS_MAX);
+    }
+    points
+}
+
+/// `(ticks, value)` as read from a point map → [`AutomationPoint`].
+/// Missing/invalid fields or a non-finite value drop the point; a
+/// negative tick clamps to 0, an out-of-range value clamps to
+/// `min`..=`max` — never a panic on untrusted data.
+fn read_automation_point(
+    ticks: Option<i64>,
+    value: Option<f64>,
+    pctx: &str,
+    min: f64,
+    max: f64,
+    warnings: &mut Vec<String>,
+) -> Option<AutomationPoint> {
+    let Some(t) = ticks else {
+        warnings.push(format!("{pctx}.ticks is missing or invalid; dropped"));
+        return None;
+    };
+    let Some(v) = value else {
+        warnings.push(format!("{pctx}.value is missing or invalid; dropped"));
+        return None;
+    };
+    let ticks = if t < 0 {
+        warnings.push(format!("{pctx}.ticks is {t}, below 0; clamped to 0"));
+        0
+    } else {
+        t as u64
+    };
+    if !v.is_finite() {
+        warnings.push(format!("{pctx}.value is {v}, not finite; dropped"));
+        return None;
+    }
+    let clamped = v.clamp(min, max);
+    if clamped != v {
+        warnings.push(format!(
+            "{pctx}.value is {v}, outside {min}–{max}; clamped to {clamped}"
+        ));
+    }
+    Some(AutomationPoint {
+        ticks,
+        value: clamped,
     })
 }
 

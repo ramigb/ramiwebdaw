@@ -1386,6 +1386,7 @@ mod tests {
                 muted: false,
             }],
             strip: Strip::default(),
+            automation: vec![],
             mute: false,
             solo: false,
         });

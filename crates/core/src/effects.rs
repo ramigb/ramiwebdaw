@@ -9,10 +9,14 @@
 //! it, materialize repairs against it, and `list_effect_kinds`
 //! describes it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use crate::model::{Effect, EffectKind, Track, MASTER_LIMITER_CEILING_DB};
-use crate::params::{ParamDesc, ParamKind};
+use crate::model::{
+    AutomationTarget, Effect, EffectKind, Instrument, SamplerMode, Strip, Track, TrackKind,
+    MASTER_LIMITER_CEILING_DB, SEND_MAX_DB, SEND_MIN_DB, STRIP_PAN_MAX, STRIP_PAN_MIN,
+    STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
+};
+use crate::params::{synth_param, ParamDesc, ParamKind};
 
 /// `eq`'s registered params — HPF/LPF plus low shelf, two peaks and a
 /// high shelf (docs/product.md §6.6).
@@ -354,6 +358,61 @@ pub fn default_effect(kind: EffectKind, id: impl Into<String>) -> Effect {
             .collect(),
         bypass: false,
         sidechain: None,
+    }
+}
+
+/// The inclusive value range `param` takes as an
+/// [`AutomationTarget::InstrumentParam`] on a track whose kind is
+/// `kind` — `None` for audio tracks, instruments with no numeric
+/// params (kits, slicers) and unknown param ids. A synth's params come
+/// from [`crate::params::SYNTH_PARAMS`]; a melodic sampler exposes
+/// `"root"` (0–127, the MIDI note the sample plays unpitched at —
+/// `"sample"` is a string ref, not automatable).
+pub fn instrument_param_range(kind: &TrackKind, param: &str) -> Option<(f64, f64)> {
+    match kind {
+        TrackKind::Instrument {
+            instrument: Instrument::Synth { .. },
+        } => synth_param(param).map(|d| (d.min, d.max)),
+        TrackKind::Instrument {
+            instrument:
+                Instrument::Sampler {
+                    mode: SamplerMode::Melodic { .. },
+                },
+        } => (param == "root").then_some((0.0, 127.0)),
+        _ => None,
+    }
+}
+
+/// The inclusive value range an [`AutomationTarget`] takes on a track
+/// with the given `kind` and `strip`, or `None` when the target is
+/// dangling (a `send` to a return id outside `return_ids`, an
+/// `instrument_param` the instrument does not have, an `effect_param`
+/// naming an effect or param not on the strip). This is the one
+/// resolver command validation (which rejects a bad target) and
+/// materialize (which drops a dangling lane) share.
+pub fn automation_target_range(
+    kind: &TrackKind,
+    strip: &Strip,
+    return_ids: &HashSet<&str>,
+    target: &AutomationTarget,
+) -> Option<(f64, f64)> {
+    match target {
+        AutomationTarget::Volume => Some((STRIP_VOLUME_MIN_DB, STRIP_VOLUME_MAX_DB)),
+        AutomationTarget::Pan => Some((STRIP_PAN_MIN, STRIP_PAN_MAX)),
+        AutomationTarget::Send { return_id } => return_ids
+            .contains(return_id.as_str())
+            .then_some((SEND_MIN_DB, SEND_MAX_DB)),
+        AutomationTarget::InstrumentParam { param } => instrument_param_range(kind, param),
+        AutomationTarget::EffectParam { effect, param } => strip
+            .fx
+            .iter()
+            .find(|fx| &fx.id == effect)
+            .and_then(|fx| {
+                effect_params(fx.kind)
+                    .iter()
+                    .find(|d| d.id == param.as_str())
+            })
+            .map(|d| (d.min, d.max)),
     }
 }
 

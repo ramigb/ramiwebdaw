@@ -76,6 +76,7 @@ fn project_with_strip(strip: Strip) -> Project {
             muted: false,
         }],
         strip,
+        automation: vec![],
         mute: false,
         solo: false,
     });

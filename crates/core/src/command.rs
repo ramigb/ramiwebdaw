@@ -13,7 +13,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::model::PadMode;
+use crate::model::{AutomationPoint, AutomationTarget, PadMode};
 
 /// `deserialize_with` for `Option<Option<T>>` command fields: plain
 /// serde maps a present `null` to `None`, merging it with "field
@@ -1879,6 +1879,88 @@ pub enum Command {
         source: Option<String>,
     },
 
+    /// Add an automation lane to a track — a linear breakpoint curve
+    /// that drives one of the track's automatable parameters
+    /// (docs/product.md §6.7).
+    ///
+    /// `track`: id of an existing track — only tracks carry lanes, so
+    /// a return-bus id or `"master"` errors and lists the track ids,
+    /// as does an unknown id. `target`: what the lane drives, on that
+    /// track:
+    /// - `{"kind":"volume"}` — strip volume, values in dB, −120–+6.
+    /// - `{"kind":"pan"}` — strip pan, values −1–1.
+    /// - `{"kind":"send","return_id":"<return id>"}` — the send level
+    ///   into that return bus, values in dB, −120–+6.
+    /// - `{"kind":"instrument_param","param":"<id>"}` — a numeric
+    ///   instrument param (a synth's `list_param_descriptors` ids, or
+    ///   `"root"` on a melodic sampler); values span the param's
+    ///   min–max. Kits, slicers and audio tracks have none.
+    /// - `{"kind":"effect_param","effect":"<effect id>","param":"<id>"}`
+    ///   — a param of an effect on the track's strip; values span the
+    ///   param's min–max (`list_effect_kinds`).
+    ///
+    /// An invalid target errors and lists the valid targets FOR THAT
+    /// track. At most one lane per target: a duplicate errors naming
+    /// the existing lane's id. The new lane starts empty — fill it
+    /// with `set_automation_points`. Removing the effect/return a lane
+    /// targets, or swapping the instrument so a param vanishes, drops
+    /// the lane with it. Returns `{"track":"<id>","lane_id":"<id>"}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"add_automation_lane","args":{"track":"t3f9k1","target":{"kind":"effect_param","effect":"e4k2n9","param":"threshold_db"}}}`
+    AddAutomationLane {
+        /// Id of an existing track (only tracks carry lanes).
+        track: String,
+        /// What the lane drives — see the variants above.
+        target: AutomationTarget,
+    },
+
+    /// Replace every breakpoint of an automation lane — one call is
+    /// the whole curve, so a drawn gesture commits as ONE undo step.
+    ///
+    /// `track`/`lane`: ids of the track and the lane
+    /// (`tracks[].automation[].id` from `get_context`); an unknown id
+    /// errors and lists the valid ones. `points`:
+    /// `[{"ticks":<u64>,"value":<f64>}, ...]` — `ticks` is a position
+    /// in ticks (PPQ 960, 1 bar = 3840, a 16th step = 240) and `value`
+    /// is in the lane target's native units (dB for volume/send,
+    /// −1–1 for pan, the param's units otherwise). The command sorts
+    /// points by `ticks`; duplicate ticks, non-finite values and
+    /// values outside the target's range are REJECTED with the range
+    /// (commands never clamp; materialize clamps untrusted remote
+    /// ops). At most 4096 points — the error says so. Setting the
+    /// points the lane already has is a no-op: `changed:false`, no
+    /// undo step. The curve interpolates linearly between points and
+    /// holds the outermost value before the first / after the last.
+    /// Returns `{"track":"<id>","lane":"<id>","points":<count>}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"set_automation_points","args":{"track":"t3f9k1","lane":"a8m3x2","points":[{"ticks":0,"value":0},{"ticks":3840,"value":-12}]}}`
+    SetAutomationPoints {
+        /// Id of the track carrying the lane.
+        track: String,
+        /// Id of the lane (`tracks[].automation[].id`).
+        lane: String,
+        /// The lane's whole breakpoint list.
+        points: Vec<AutomationPoint>,
+    },
+
+    /// Remove an automation lane from a track.
+    ///
+    /// `track`/`lane`: ids of the track and the lane
+    /// (`tracks[].automation[].id` from `get_context`); an unknown id
+    /// errors and lists the valid ones. Removing a lane never touches
+    /// the parameter it drove — the current static value stays.
+    /// Returns `{"track":"<id>","removed":true}`. Undoable.
+    ///
+    /// Example: `{"cmd":"remove_automation_lane","args":{"track":"t3f9k1","lane":"a8m3x2"}}`
+    RemoveAutomationLane {
+        /// Id of the track carrying the lane.
+        track: String,
+        /// Id of the lane to remove.
+        lane: String,
+    },
+
     /// Start playback.
     ///
     /// Runtime state only: not saved, not synced to peers, NOT undoable.
@@ -2319,6 +2401,9 @@ impl Command {
             Command::SetEffectBypass { .. } => "set_effect_bypass",
             Command::SetEffectParam { .. } => "set_effect_param",
             Command::SetCompressorSidechain { .. } => "set_compressor_sidechain",
+            Command::AddAutomationLane { .. } => "add_automation_lane",
+            Command::SetAutomationPoints { .. } => "set_automation_points",
+            Command::RemoveAutomationLane { .. } => "remove_automation_lane",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
             Command::StartRecording {} => "start_recording",
@@ -2415,6 +2500,9 @@ impl Command {
                 | Command::SetEffectBypass { .. }
                 | Command::SetEffectParam { .. }
                 | Command::SetCompressorSidechain { .. }
+                | Command::AddAutomationLane { .. }
+                | Command::SetAutomationPoints { .. }
+                | Command::RemoveAutomationLane { .. }
                 | Command::ImportAudio { .. }
         )
     }
