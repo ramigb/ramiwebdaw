@@ -80,3 +80,4 @@ One row per round, newest at the bottom.
 | c26 | 0h22m | C-170 | ok | hero 1 scripted plan + evals/hero1, PASS hero1 on headless |
 | c26 | 0h26m | C-171 | ok | check_M8 filled; milestones-check M8 exit 0 |
 | c27 | 0h24m | C-172 C-173 C-19 | ok | Slicer from UI, marker Delete, M8 closed, M9 split |
+| c27 | ~1h00m | C-175 C-174 | ok | mixer model in doc (returns, master limiter), slicer polish |
