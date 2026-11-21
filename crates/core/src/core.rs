@@ -391,6 +391,10 @@ pub struct Core {
     audio_device: Option<String>,
     /// Device list injected by the host via [`Core::set_audio_devices`].
     audio_devices: Vec<AudioDeviceInfo>,
+    /// Input-latency compensation in ms (`set_latency_offset` /
+    /// `run_latency_calibration`); runtime only, never in the doc.
+    /// The host skips this much captured audio when a take lands.
+    latency_offset_ms: f64,
     /// Local sample library folders (canonical paths); runtime only,
     /// never in the doc.
     library_folders: Vec<String>,
@@ -496,6 +500,7 @@ impl Core {
             view: ViewState::default(),
             audio_device: None,
             audio_devices: Vec::new(),
+            latency_offset_ms: 0.0,
             library_folders: Vec::new(),
             undo_labels: Vec::new(),
             redo_labels: Vec::new(),
@@ -792,6 +797,7 @@ impl Core {
             Query::ListAudioDevices {} => Ok(json!({
                 "devices": self.audio_devices,
                 "current": self.audio_device,
+                "latency_offset_ms": self.latency_offset_ms,
             })),
             Query::ListLibraryFolders {} => Ok(json!({
                 "folders": self.library_folders,
@@ -861,6 +867,8 @@ impl Core {
                 | Command::SetLoop { .. }
                 | Command::SetMetronome { .. }
                 | Command::SetAudioDevice { .. }
+                | Command::SetLatencyOffset { .. }
+                | Command::RunLatencyCalibration {}
                 | Command::Show { .. }
                 | Command::Select { .. }
         );
@@ -1134,6 +1142,16 @@ impl Core {
             Command::SetLoop { start, end, clear } => self.set_loop(start, end, clear, &origin),
             Command::SetMetronome { enabled } => self.set_metronome(enabled, &origin),
             Command::SetAudioDevice { id } => self.set_audio_device(id.as_deref()),
+            Command::SetLatencyOffset { ms } => self.set_latency_offset(ms),
+            // Loopback calibration drives the engine's recorder — the
+            // document core deliberately does not know it, like
+            // `render_and_analyze`. The host (app, rdaw-headless)
+            // intercepts the call before it reaches here; the error
+            // tells the caller where the tool really runs.
+            Command::RunLatencyCalibration {} => Err(CoreError::new(
+                "engine_required",
+                "run_latency_calibration needs the audio engine's recorder — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface, or set the offset directly with set_latency_offset",
+            )),
             Command::ImportAudio { path } => self.import_audio(&path, &origin),
             Command::AddLibraryFolder { path } => self.add_library_folder(&path),
             Command::RemoveLibraryFolder { path } => self.remove_library_folder(&path),
@@ -6355,6 +6373,32 @@ impl Core {
         })
     }
 
+    /// `set_latency_offset`: stores the input-latency compensation in
+    /// runtime state. The host reads it when arming a recording and
+    /// skips that much leading captured audio at write time, so the
+    /// take lands on the tick it was played at. Validated 0.0–500.0 ms
+    /// — beyond that the round trip is a hardware problem, not a
+    /// compensation.
+    fn set_latency_offset(&mut self, ms: f64) -> Result<DispatchOk, CoreError> {
+        if !ms.is_finite() || !(0.0..=500.0).contains(&ms) {
+            return Err(invalid_args(format!(
+                "ms must be between 0.0 and 500.0 milliseconds (got {ms}) — the input-latency compensation recordings apply. Example: {{\"ms\":10.0}}"
+            )));
+        }
+        self.latency_offset_ms = ms;
+        Ok(DispatchOk {
+            value: json!({ "latency_offset_ms": ms }),
+            changed: false,
+        })
+    }
+
+    /// The runtime input-latency compensation in ms — what the host
+    /// applies when a recording lands. Read-only: set it through the
+    /// `set_latency_offset`/`run_latency_calibration` commands.
+    pub fn latency_offset_ms(&self) -> f64 {
+        self.latency_offset_ms
+    }
+
     /// `add_library_folder`: the path must be an existing directory and
     /// is stored canonicalized, so adding the same folder twice is a
     /// no-op. Runtime state only — writes nothing to the doc.
@@ -10422,5 +10466,56 @@ mod tests {
         // Default limit (200) returns everything.
         let v = core.query(Query::GetChat { limit: None }).unwrap();
         assert_eq!(v["messages"].as_array().unwrap().len(), 5);
+    }
+
+    /// C-149: `set_latency_offset` validates 0.0–500.0 with a fixable
+    /// error and stores runtime state only.
+    #[test]
+    fn set_latency_offset_validates_and_stores() {
+        let mut core = Core::new();
+        for bad in [-0.1, 500.1, f64::NAN, f64::INFINITY] {
+            let e = dispatch(&mut core, Command::SetLatencyOffset { ms: bad }).unwrap_err();
+            assert_eq!(e.code, "invalid_args", "ms={bad}");
+            assert!(
+                e.message.contains("0.0 and 500.0"),
+                "ms={bad}: {}",
+                e.message
+            );
+        }
+
+        let ok = dispatch(&mut core, Command::SetLatencyOffset { ms: 10.0 }).unwrap();
+        assert!(!ok.changed, "runtime setting, not a doc change");
+        assert_eq!(ok.value, json!({ "latency_offset_ms": 10.0 }));
+        assert_eq!(core.latency_offset_ms(), 10.0);
+    }
+
+    /// C-149: the offset is reported by the audio-settings query and
+    /// never enters the undo history.
+    #[test]
+    fn latency_offset_shows_in_list_audio_devices_not_undo() {
+        let mut core = Core::new();
+        dispatch(&mut core, Command::SetLatencyOffset { ms: 12.5 }).unwrap();
+
+        let v = core.query(Query::ListAudioDevices {}).unwrap();
+        assert_eq!(v["latency_offset_ms"], json!(12.5));
+
+        // Runtime-only: nothing recorded, nothing to undo.
+        let h = core.query(Query::UndoHistory { limit: None }).unwrap();
+        assert_eq!(h["can_undo"], json!(false), "{h}");
+        assert!(h["undo"].as_array().unwrap().is_empty(), "{h}");
+        assert_eq!(core.undo_count(), 0);
+    }
+
+    /// C-149: a document-only core answers `engine_required` for
+    /// `run_latency_calibration` — the host intercepts it like
+    /// `render_and_analyze`.
+    #[test]
+    fn run_latency_calibration_needs_an_engine() {
+        let mut core = Core::new();
+        let e = dispatch(&mut core, Command::RunLatencyCalibration {}).unwrap_err();
+        assert_eq!(e.code, "engine_required");
+        assert!(e.message.contains("set_latency_offset"), "{}", e.message);
+        // The failure changed nothing: offset still default.
+        assert_eq!(core.latency_offset_ms(), 0.0);
     }
 }

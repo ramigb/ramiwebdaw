@@ -22,7 +22,12 @@ fn usage() -> &'static str {
      \x20                   (nothing is created on disk until save)\n\
      --fake-input <wav>  use <wav> as the recording input instead of a\n\
      \x20                   live device: every recording replays it from\n\
-     \x20                   frame 0, then silence (tests/calibration)"
+     \x20                   frame 0, then silence (tests/calibration)\n\
+     --fake-loopback-ms <ms>\n\
+     \x20                  use a fake loopback as the recording input: the\n\
+     \x20                  engine's own output fed back, delayed <ms>\n\
+     \x20                  (latency-compensation tests; exclusive with\n\
+     \x20                  --fake-input)"
 }
 
 enum Mode {
@@ -46,6 +51,7 @@ async fn main() -> ExitCode {
     let mut mcp_stdio = false;
     let mut project: Option<PathBuf> = None;
     let mut fake_input: Option<String> = None;
+    let mut fake_loopback_ms: Option<f64> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -79,6 +85,20 @@ async fn main() -> ExitCode {
                     return ExitCode::from(2);
                 };
                 fake_input = Some(wav.clone());
+            }
+            "--fake-loopback-ms" => {
+                i += 1;
+                let parsed = args.get(i).map(|s| s.parse::<f64>());
+                match parsed {
+                    Some(Ok(ms)) if ms.is_finite() && ms >= 0.0 => fake_loopback_ms = Some(ms),
+                    _ => {
+                        eprintln!(
+                            "error: --fake-loopback-ms requires a non-negative number of milliseconds\n{}",
+                            usage()
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
             }
             "--project" => {
                 i += 1;
@@ -131,6 +151,13 @@ async fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    if fake_input.is_some() && fake_loopback_ms.is_some() {
+        eprintln!(
+            "error: --fake-input and --fake-loopback-ms are mutually exclusive\n{}",
+            usage()
+        );
+        return ExitCode::from(2);
+    }
 
     let mode = match (ws, mcp_stdio) {
         (Some(addr), false) => Mode::Ws(addr),
@@ -171,7 +198,8 @@ async fn main() -> ExitCode {
         Mode::Ws(addr) => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::User);
             rdaw_headless::audio::start_audio(&mut dispatcher);
-            if let Err(e) = install_fake_input(&mut dispatcher, fake_input.as_deref()) {
+            if let Err(e) = install_input(&mut dispatcher, fake_input.as_deref(), fake_loopback_ms)
+            {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
@@ -188,7 +216,8 @@ async fn main() -> ExitCode {
         Mode::McpStdio => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::Agent);
             rdaw_headless::audio::start_audio(&mut dispatcher);
-            if let Err(e) = install_fake_input(&mut dispatcher, fake_input.as_deref()) {
+            if let Err(e) = install_input(&mut dispatcher, fake_input.as_deref(), fake_loopback_ms)
+            {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
@@ -207,14 +236,26 @@ async fn main() -> ExitCode {
 
 /// `--fake-input <wav>`: decode the file mono at the engine rate and
 /// install it as the recording input — every capture replays it from
-/// frame 0, then silence (Playwright/calibration use). A no-op without
-/// the flag.
-fn install_fake_input(d: &mut Dispatcher, wav: Option<&str>) -> Result<(), String> {
-    let Some(wav) = wav else {
+/// frame 0, then silence (Playwright/calibration use).
+/// `--fake-loopback-ms <ms>`: install the engine's fake loopback
+/// instead — the output fed back as input, delayed `ms` (latency
+/// calibration and compensation tests). A no-op without either flag.
+fn install_input(
+    d: &mut Dispatcher,
+    wav: Option<&str>,
+    loopback_ms: Option<f64>,
+) -> Result<(), String> {
+    let rate = rdaw_headless::audio::SAMPLE_RATE;
+    let input = if let Some(ms) = loopback_ms {
+        let delay = (ms * f64::from(rate) / 1000.0).round() as u64;
+        InputSource::Loopback(rdaw_engine::LoopbackLine::new(delay))
+    } else if let Some(wav) = wav {
+        let samples = rdaw_engine::decode_mono(Path::new(wav), rate)
+            .map_err(|e| format!("cannot decode --fake-input \"{wav}\": {e}"))?;
+        InputSource::Buffer(Arc::from(samples.as_slice()))
+    } else {
         return Ok(());
     };
-    let samples = rdaw_engine::decode_mono(Path::new(wav), rdaw_headless::audio::SAMPLE_RATE)
-        .map_err(|e| format!("cannot decode --fake-input \"{wav}\": {e}"))?;
-    d.set_input(InputSource::Buffer(Arc::from(samples.as_slice())))
-        .map_err(|e| format!("cannot install --fake-input \"{wav}\": {}", e.message))
+    d.set_input(input)
+        .map_err(|e| format!("cannot install the recording input: {}", e.message))
 }

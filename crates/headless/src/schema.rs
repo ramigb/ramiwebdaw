@@ -230,6 +230,8 @@ mod tests {
                 "set_loop",
                 "set_metronome",
                 "set_audio_device",
+                "set_latency_offset",
+                "run_latency_calibration",
                 "import_audio",
                 "add_library_folder",
                 "remove_library_folder",

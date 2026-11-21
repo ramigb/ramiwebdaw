@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use rdaw_core::{Command, Core, Origin, Project};
-use rdaw_engine::{channel, compile, AudioRenderer, InputSource};
+use rdaw_engine::{channel, compile, AudioRenderer, InputSource, LoopbackLine, Preview};
 
 const SR: u32 = 48_000;
 
@@ -71,7 +71,7 @@ fn recorder_captures_fake_input_bit_exact() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let wav = dir.path().join("take.wav");
-    let rec = handle.start_recording(&wav).expect("start_recording");
+    let rec = handle.start_recording(&wav, 0).expect("start_recording");
 
     // The first render drains SetInput + StartRecording — every frame
     // rendered from then on is captured.
@@ -115,7 +115,7 @@ fn stamps_playhead_at_first_captured_frame() {
         .expect("set_input");
     let dir = tempfile::tempdir().expect("tempdir");
     let wav = dir.path().join("take.wav");
-    let rec = handle.start_recording(&wav).expect("start_recording");
+    let rec = handle.start_recording(&wav, 0).expect("start_recording");
     render_frames(&mut renderer, 512);
     handle.request_recording_stop().expect("request stop");
     render_frames(&mut renderer, 512);
@@ -144,7 +144,7 @@ fn stop_recording_acks_and_joins_the_writer() {
         .expect("set_input");
     let dir = tempfile::tempdir().expect("tempdir");
     let wav = dir.path().join("take.wav");
-    let rec = handle.start_recording(&wav).expect("start_recording");
+    let rec = handle.start_recording(&wav, 0).expect("start_recording");
 
     // Drive the audio side like an output backend until told to stop.
     let quit = Arc::new(AtomicBool::new(false));
@@ -182,7 +182,7 @@ fn missing_input_records_silence() {
     let (handle, mut renderer) = channel(SR);
     let dir = tempfile::tempdir().expect("tempdir");
     let wav = dir.path().join("take.wav");
-    let rec = handle.start_recording(&wav).expect("start_recording");
+    let rec = handle.start_recording(&wav, 0).expect("start_recording");
     render_frames(&mut renderer, 1_000);
     handle.request_recording_stop().expect("request stop");
     render_frames(&mut renderer, 512);
@@ -207,11 +207,99 @@ fn dropped_recording_still_finalizes_the_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let wav = dir.path().join("take.wav");
     {
-        let _rec = handle.start_recording(&wav).expect("start_recording");
+        let _rec = handle.start_recording(&wav, 0).expect("start_recording");
         render_frames(&mut renderer, 700);
     } // drop: aborts the writer, which drains + finalizes
     let (rate, samples) = read_wav(&wav);
     assert_eq!(rate, SR);
     assert_eq!(samples.len(), 700);
     assert!(samples.iter().all(|&s| s == 0.5));
+}
+
+/// A single full-scale impulse through the preview voice — the
+/// calibration click.
+fn click() -> Preview {
+    Preview {
+        buffer: Arc::from(&[1.0f32][..]),
+        gain: 1.0,
+        pan_l: 1.0,
+        pan_r: 1.0,
+        rate: 1.0,
+        start: 0,
+        end: 1,
+        attack: 0,
+        decay: 0,
+        sustain: 1.0,
+        release: 0,
+    }
+}
+
+/// C-149: `InputSource::Loopback` feeds the engine's own output back
+/// as input delayed exactly `delay` frames — a click on output frame 0
+/// comes back on captured frame `delay`.
+#[test]
+fn loopback_returns_output_delayed_exactly() {
+    let (handle, mut renderer) = channel(SR);
+    let delay = 480u64;
+    handle
+        .set_input(InputSource::Loopback(LoopbackLine::new(delay)))
+        .expect("set_input");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("take.wav");
+    // start_calibration bundles capture + click into one control: the
+    // click fires on captured frame 0, the loopback returns it `delay`
+    // frames in.
+    let rec = handle.start_calibration(&wav, click()).expect("start");
+    render_frames(&mut renderer, 4_800);
+    handle.request_recording_stop().expect("request stop");
+    render_frames(&mut renderer, 512);
+    let report = handle
+        .finish_recording(rec, Duration::from_secs(2))
+        .expect("finish");
+
+    assert_eq!(report.frames, 4_800);
+    let (_, samples) = read_wav(&wav);
+    let onset = samples
+        .iter()
+        .position(|s| s.abs() > 0.5)
+        .expect("the click came back through the loopback");
+    assert_eq!(onset, delay as usize, "delayed exactly {delay} frames");
+    assert!(
+        samples[..delay as usize].iter().all(|&s| s == 0.0),
+        "silence before the delayed click"
+    );
+}
+
+/// C-149: `start_recording`'s `skip` discards the first D captured
+/// frames — with a loopback delayed by exactly D the take's file
+/// frame 0 is the click itself (latency compensation at write time).
+#[test]
+fn skip_frames_compensates_loopback_delay() {
+    let (handle, mut renderer) = channel(SR);
+    let delay = 480u64;
+    handle
+        .set_input(InputSource::Loopback(LoopbackLine::new(delay)))
+        .expect("set_input");
+    // Queued before the first render, preview and capture drain in
+    // the same pass: the click lands on output/captured frame 0.
+    handle.preview(click()).expect("preview");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("take.wav");
+    let rec = handle
+        .start_recording(&wav, delay)
+        .expect("start_recording");
+    render_frames(&mut renderer, 4_800);
+    handle.request_recording_stop().expect("request stop");
+    render_frames(&mut renderer, 512);
+    let report = handle
+        .finish_recording(rec, Duration::from_secs(2))
+        .expect("finish");
+
+    // 4 800 rendered − 480 skipped = 4 320 file frames.
+    assert_eq!(report.frames, 4_800 - delay);
+    let (_, samples) = read_wav(&wav);
+    assert_eq!(samples.len(), 4_800 - delay as usize);
+    assert_eq!(samples[0], 1.0, "the skipped take starts on the click");
 }

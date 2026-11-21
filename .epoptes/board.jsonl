@@ -626,3 +626,11 @@
 {"ts":"2026-11-21T06:10:23.115Z","op":"set","id":"C-154","by":"orchestrator","cycle":23,"column":"review"}
 {"ts":"2026-11-21T06:14:28.439Z","op":"set","id":"C-154","by":"orchestrator","cycle":23,"column":"done"}
 {"ts":"2026-11-21T06:14:28.440Z","op":"comment","id":"C-154","text":"Engine recorder: InputSource (Buffer/Ring) + rtrb ring → writer thread → mono f32 WAV; stop acks + joins; headless lands each armed track at the engine-stamped tick; --fake-input flag; 5 engine + 3 headless tests (impulse frame-exact at bar 2, 2 takes end to end)","by":"orchestrator","cycle":23}
+{"ts":"2026-11-21T06:14:35.674Z","op":"set","id":"C-149","by":"orchestrator","cycle":23,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T06:14:35.975Z","op":"set","id":"C-150","by":"orchestrator","cycle":23,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T06:18:21.687Z","op":"set","id":"C-150","by":"orchestrator","cycle":23,"column":"review"}
+{"ts":"2026-11-21T06:18:32.139Z","op":"set","id":"C-150","by":"orchestrator","cycle":23,"column":"done"}
+{"ts":"2026-11-21T06:18:32.140Z","op":"comment","id":"C-150","text":"Part 3: take picker (<select> Active take) for one selected audio clip with ≥2 takes + 'take k/n' badge; fake.ts set_active_take mirror (errors, no-op, undo) + test-only seedTake; 7 vitest. All 3 parts done.","by":"orchestrator","cycle":23}
+{"ts":"2026-11-21T06:23:44.804Z","op":"set","id":"C-149","by":"orchestrator","cycle":23,"column":"review"}
+{"ts":"2026-11-21T06:27:35.633Z","op":"set","id":"C-149","by":"orchestrator","cycle":23,"column":"done"}
+{"ts":"2026-11-21T06:27:35.635Z","op":"comment","id":"C-149","text":"set_latency_offset (0–500 ms, runtime, in list_audio_devices) + run_latency_calibration (headless: click on first captured frame, onset → offset); writer skips D frames; engine Loopback input; tests: calibration measures 480-frame loopback, compensated take at 96000±48 vs 96480 uncompensated","by":"orchestrator","cycle":23}

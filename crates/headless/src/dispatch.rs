@@ -15,7 +15,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rdaw_core::{
     analyze_features, AnalyzeOpts, AudioDeviceInfo, Clip, Command, Core, CoreError, DispatchOk,
@@ -25,7 +26,7 @@ use rdaw_core::{
 use rdaw_engine::{
     audition, channel, compile_with_audio, decode_mono, kit_sample, wav_file, AudioBuffers,
     AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject, InputSource, NullOutput,
-    Recording,
+    Preview, Recording,
 };
 use serde_json::{json, Value};
 
@@ -675,6 +676,18 @@ impl Dispatcher {
                     }
                 }
                 let origin = kind.origin(self.core.peer_id());
+                // `run_latency_calibration` drives the engine's recorder,
+                // which the document core deliberately does not know —
+                // its `dispatch` answers `engine_required`. With an
+                // engine attached the dispatcher serves it here,
+                // like `render_and_analyze` for queries.
+                if matches!(cmd, Command::RunLatencyCalibration {}) && self.engine.is_some() {
+                    let value = self.run_latency_calibration(&origin)?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: false,
+                    });
+                }
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin.clone())?;
                 // A StartRecording arms the engine's capture BEFORE
@@ -920,12 +933,15 @@ impl Dispatcher {
                 // writer cleanly instead of leaking the thread.
                 self.abort_recording();
                 let wav = scratch_recording_path();
-                let session = self
-                    .engine
-                    .as_ref()
-                    .expect("checked above")
-                    .handle
-                    .start_recording(&wav)?;
+                // Latency compensation (C-149): the input arrives
+                // `latency_offset_ms` late, so the writer discards
+                // that many leading captured frames — fixed at arm
+                // time, frame-exact (no ms→tick rounding) and never a
+                // negative start tick.
+                let link = self.engine.as_ref().expect("checked above");
+                let skip = (self.core.latency_offset_ms() * f64::from(link.sample_rate) / 1000.0)
+                    .round() as u64;
+                let session = link.handle.start_recording(&wav, skip)?;
                 self.recording = Some(session);
                 Ok(ok)
             }
@@ -984,12 +1000,121 @@ impl Dispatcher {
         }
     }
 
-    /// The tick a finished take lands at — today exactly the
-    /// engine-stamped tick of its first captured frame (zero
-    /// compensation). C-149 subtracts the measured input-latency
-    /// offset here.
+    /// The tick a finished take lands at — exactly the engine-stamped
+    /// tick of its first captured frame. Latency compensation does NOT
+    /// move this tick: `start_recording` already discarded the
+    /// offset's worth of leading captured frames at write time (the
+    /// input's own lateness), so the file's frame 0 is the input as of
+    /// the stamped tick (C-149).
     fn recording_land_tick(&self, engine_start_tick: u64) -> u64 {
         engine_start_tick
+    }
+
+    /// `run_latency_calibration` with an attached engine: measure the
+    /// input pipeline's round-trip by capturing the engine's own
+    /// click through the installed input, then set the offset through
+    /// the same core command a manual `set_latency_offset` uses.
+    ///
+    /// A running playback is paused for the measurement (music would
+    /// swamp the click's onset detection) and resumed afterwards — the
+    /// transport ends in the state it started. A user recording in
+    /// progress is refused, never clobbered.
+    fn run_latency_calibration(&mut self, origin: &Origin) -> Result<Value, CoreError> {
+        if self.recording.is_some() {
+            return Err(CoreError::new(
+                "recording_in_progress",
+                "a recording is in progress — stop it with stop_recording, then run_latency_calibration",
+            ));
+        }
+        let Some(link) = self.engine.as_ref() else {
+            return Err(CoreError::new(
+                "engine_required",
+                "run_latency_calibration needs the audio engine's recorder — no engine is attached",
+            ));
+        };
+        let sample_rate = link.sample_rate;
+        let was_playing = link.playing;
+        if was_playing {
+            link.handle.stop().map_err(engine_busy)?;
+        }
+        let result = self.calibrate_capture(sample_rate, origin);
+        // Whatever happened, hand the transport back the way it was.
+        if was_playing {
+            if let Some(link) = self.engine.as_ref() {
+                let _ = link.handle.play();
+            }
+        }
+        result
+    }
+
+    /// The capture + measure half of [`run_latency_calibration`]:
+    /// arm a capture that fires one impulse through the preview voice
+    /// on its first frame (output frame 0 == captured frame 0 — the
+    /// click is bundled into the start control so nothing can drain
+    /// between them), wait for ~500 ms of input, then find the
+    /// click's onset in the captured file.
+    fn calibrate_capture(&mut self, sample_rate: u32, origin: &Origin) -> Result<Value, CoreError> {
+        /// How much input to capture — covers the full 500 ms offset
+        /// range with a little headroom.
+        const CAPTURE_MS: f64 = 600.0;
+        /// Onset threshold on |sample| — the click is full-scale.
+        const ONSET: f32 = 0.5;
+
+        let wav = scratch_recording_path();
+        let report = {
+            let link = self.engine.as_ref().expect("engine checked");
+            let rec = link.handle.start_calibration(&wav, calibration_click())?;
+            link.handle.collect_garbage();
+            // Wait for enough captured frames; a stalled output fails
+            // rather than hanging.
+            let target = (f64::from(sample_rate) * CAPTURE_MS / 1000.0) as u64;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while rec.captured_frames() < target {
+                if Instant::now() >= deadline {
+                    drop(rec); // aborts honestly — the file still finalizes
+                    let _ = std::fs::remove_file(&wav);
+                    return Err(CoreError::new(
+                        "engine_busy",
+                        "calibration captured nothing for 10 s: the audio output is not rendering — check the output device with list_audio_devices, then retry",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            link.handle.stop_recording(rec)?
+        };
+
+        let samples = decode_mono(&report.path, report.sample_rate).map_err(|e| {
+            CoreError::new(
+                "io",
+                format!(
+                    "cannot read the calibration capture \"{}\": {e}",
+                    report.path.display()
+                ),
+            )
+        })?;
+        let _ = std::fs::remove_file(&report.path);
+        let Some(delay_frames) = samples.iter().position(|s| s.abs() > ONSET) else {
+            return Err(CoreError::new(
+                "calibration_no_onset",
+                "no click came back: check the input device and that the output is looped back into it; set the offset manually with set_latency_offset",
+            ));
+        };
+        let offset_ms = delay_frames as f64 * 1000.0 / f64::from(report.sample_rate);
+        if offset_ms > 500.0 {
+            return Err(CoreError::new(
+                "calibration_no_onset",
+                format!(
+                    "the measured round trip is {offset_ms:.1} ms, beyond set_latency_offset's 500.0 ms maximum — check the input device and that the output is looped back into it; the offset was left unchanged"
+                ),
+            ));
+        }
+        // Same command a manual setting uses — one state, one path.
+        self.core
+            .dispatch(Command::SetLatencyOffset { ms: offset_ms }, origin.clone())?;
+        Ok(json!({
+            "offset_ms": offset_ms,
+            "delay_frames": delay_frames,
+        }))
     }
 
     /// End a running capture without landing it (engine swap, teardown):
@@ -1002,6 +1127,25 @@ impl Dispatcher {
         let wav = recording.path().to_path_buf();
         drop(recording);
         let _ = std::fs::remove_file(wav);
+    }
+}
+
+/// The loopback-calibration click: one full-scale impulse played flat
+/// through the preview voice on captured frame 0 (the same one-shot
+/// shape `preview_sample` uses — public fields, no envelope).
+fn calibration_click() -> Preview {
+    Preview {
+        buffer: Arc::from(&[1.0f32][..]),
+        gain: 1.0,
+        pan_l: 1.0,
+        pan_r: 1.0,
+        rate: 1.0,
+        start: 0,
+        end: 1,
+        attack: 0,
+        decay: 0,
+        sustain: 1.0,
+        release: 0,
     }
 }
 
@@ -1060,6 +1204,7 @@ pub fn project_core(dir: &Path) -> Result<Core, CoreError> {
 
 #[cfg(test)]
 mod tests {
+    use rdaw_engine::LoopbackLine;
     use serde_json::json;
 
     use super::*;
@@ -1148,6 +1293,8 @@ mod tests {
                 "set_loop",
                 "set_metronome",
                 "set_audio_device",
+                "set_latency_offset",
+                "run_latency_calibration",
                 "import_audio",
                 "add_library_folder",
                 "remove_library_folder",
@@ -1688,5 +1835,131 @@ mod tests {
         let (start, _, takes, active) = audio_clip(&project, &track, 0);
         assert_eq!(start, 3_840);
         assert_eq!((takes, active), (2, 1), "two takes, the new one active");
+    }
+
+    /// C-149: `run_latency_calibration` measures the fake loopback's
+    /// delay — 480 frames = 10 ms at 48 kHz — and sets it through the
+    /// same `set_latency_offset` state a manual call uses.
+    #[test]
+    fn calibration_measures_fake_loopback() {
+        let (handle, renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.attach_engine(handle, 48_000);
+        d.set_input(InputSource::Loopback(LoopbackLine::new(480)))
+            .unwrap();
+        let (quit, render) = spawn_renderer(renderer);
+
+        let ok = d.call("run_latency_calibration", json!({})).unwrap();
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+
+        let offset = ok.value["offset_ms"].as_f64().unwrap();
+        let delay = ok.value["delay_frames"].as_u64().unwrap();
+        assert!((offset - 10.0).abs() <= 0.5, "offset {offset} ≈ 10 ms");
+        assert!((delay as i64 - 480).abs() <= 24, "delay {delay} ≈ 480");
+
+        // The measured offset went through the same state a manual
+        // set_latency_offset writes.
+        let devices = d.call("list_audio_devices", json!({})).unwrap();
+        assert_eq!(devices.value["latency_offset_ms"], json!(offset));
+        // Nothing landed, transport untouched.
+        let t = d.call("get_transport", json!({})).unwrap();
+        assert_eq!(t.value["playing"], json!(false));
+        assert!(d.core.project().audio.is_empty(), "no clip was recorded");
+    }
+
+    /// The shared body of `compensated_loopback_recording_lands_aligned`:
+    /// 120 BPM, an audio clip with a single impulse at bar 2 (frame
+    /// 96 000) on track A, a 480-frame fake loopback as the input, an
+    /// armed track B, play+record from tick 0 past bar 2 — then an
+    /// offline render of track B alone. Returns the frame the landed
+    /// take's impulse sounds at. With `calibrate` the offset is
+    /// measured first; without it the offset stays 0.
+    fn loopback_take_onset(calibrate: bool) -> usize {
+        const DELAY: u64 = 480;
+        /// Impulse clip position: bar 2 = frame 96 000 at 120 BPM.
+        const BAR2_TICKS: u64 = 3_840;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let wav = dir.path().join("impulse.wav");
+        write_wav16(&wav, 48_000, &[32_767i16]);
+
+        let (handle, renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        d.attach_engine(handle, 48_000);
+        let (quit, render) = spawn_renderer(renderer);
+
+        // Track A: the impulse clip at bar 2.
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let track_a = d.call("add_track", json!({"kind": "audio"})).unwrap().value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        d.call(
+            "add_audio_clip",
+            json!({"track": track_a, "audio": audio, "start": BAR2_TICKS}),
+        )
+        .unwrap();
+
+        // The delayed loopback is the recording input.
+        d.set_input(InputSource::Loopback(LoopbackLine::new(DELAY)))
+            .unwrap();
+        if calibrate {
+            d.call("run_latency_calibration", json!({})).unwrap();
+        }
+
+        // Track B armed; record from tick 0 past bar 2.
+        let track_b = d.call("add_track", json!({"kind": "audio"})).unwrap().value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        d.call("set_track_arm", json!({"track": track_b, "arm": true}))
+            .unwrap();
+        d.call("start_recording", json!({})).unwrap();
+        wait_playhead(&mut d, BAR2_TICKS + 768);
+        d.call("stop_recording", json!({})).unwrap();
+        d.call("stop", json!({})).unwrap();
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+
+        // Render track B alone: the take's impulse must sit on top of
+        // where the source impulse plays (frame 96 000) when
+        // compensated.
+        let mut render = d.core.project();
+        for t in &mut render.tracks {
+            t.mute = t.id != track_b;
+        }
+        let audio = d.engine_audio(&render, 48_000);
+        let ep = rdaw_engine::compile_with_audio(&render, 48_000, &audio);
+        let out = rdaw_engine::render_offline(&ep, 48_000, 110_000, 512);
+        onset_frame(&out, 0.5)
+            .unwrap_or_else(|| panic!("the landed take has an impulse (calibrate={calibrate})"))
+    }
+
+    /// C-149 end to end: a recording of the project's own output
+    /// through the delayed loopback lands aligned once the measured
+    /// offset compensates — and ~480 frames late without it (the
+    /// compensation does something). docs/milestones.md M7 done-when:
+    /// "a fake-input recording lands at the right tick after
+    /// compensation".
+    #[test]
+    fn compensated_loopback_recording_lands_aligned() {
+        let aligned = loopback_take_onset(true);
+        assert!(
+            (aligned as i64 - 96_000).abs() <= 48,
+            "compensated take's impulse at {aligned}, expected 96 000 ±48"
+        );
+        let late = loopback_take_onset(false);
+        assert!(
+            (late as i64 - 96_480).abs() <= 48,
+            "uncompensated take's impulse at {late}, expected 96 480 ±48"
+        );
     }
 }

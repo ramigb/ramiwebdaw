@@ -69,6 +69,16 @@ enum Control {
         tx: rtrb::Producer<f32>,
         /// Counters + flags shared with the writer and the handle.
         shared: Arc<RecShared>,
+        /// Latency compensation: discard this many leading captured
+        /// frames (the input is known to arrive that late, so they are
+        /// pre-record-start garbage). Fixed at arm time; 0 = keep all.
+        skip: u64,
+        /// Fire this preview on the FIRST captured frame — the
+        /// loopback-calibration click (`None` for normal takes).
+        /// Bundled into the same control message so capture-start and
+        /// the click always land in ONE drain pass: captured frame 0
+        /// pairs with output frame 0 exactly.
+        on_start: Option<Preview>,
     },
     /// End the running capture at this frame (no-op when none): the
     /// audio thread acks through `RecShared` and retires the producer.
@@ -258,12 +268,50 @@ impl EngineHandle {
     /// after that message drains, and the playhead tick of that frame
     /// is what [`RecordingReport::start_tick`] reports.
     ///
+    /// `skip_frames` is the input-latency compensation: the first that
+    /// many captured frames are discarded before they reach the ring,
+    /// so the file's frame 0 is the input as of `skip_frames` into the
+    /// take — a recording of the project's own output delayed by
+    /// `skip_frames` (e.g. a loopback) lands aligned. Recording audio
+    /// is new data, so discarding captures never touches a source.
+    ///
     /// Send `play` (or let the transport push send it) AFTER this call
     /// so the drain applies recorder-then-play in order. Stop with
     /// [`stop_recording`](Self::stop_recording); dropping the
     /// [`Recording`] aborts honestly — the writer is always joined so
     /// the file is never left torn.
-    pub fn start_recording(&self, wav_path: &Path) -> Result<Recording, CoreError> {
+    pub fn start_recording(
+        &self,
+        wav_path: &Path,
+        skip_frames: u64,
+    ) -> Result<Recording, CoreError> {
+        self.spawn_recording(wav_path, skip_frames, None)
+    }
+
+    /// `run_latency_calibration`'s capture: like
+    /// [`start_recording`](Self::start_recording) but `click` is fired
+    /// through the preview voice on the FIRST captured frame — bundled
+    /// into the same control message so both apply in one drain pass
+    /// (capture frame 0 pairs with output frame 0 exactly; a separate
+    /// `preview` send could drain a block later). With a loopback
+    /// input the click returns `delay` frames in, which is the
+    /// measured round trip.
+    pub fn start_calibration(
+        &self,
+        wav_path: &Path,
+        click: Preview,
+    ) -> Result<Recording, CoreError> {
+        self.spawn_recording(wav_path, 0, Some(click))
+    }
+
+    /// The shared body of [`start_recording`](Self::start_recording)
+    /// and [`start_calibration`](Self::start_calibration).
+    fn spawn_recording(
+        &self,
+        wav_path: &Path,
+        skip: u64,
+        on_start: Option<Preview>,
+    ) -> Result<Recording, CoreError> {
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: self.sample_rate,
@@ -291,6 +339,8 @@ impl EngineHandle {
         if let Err(e) = self.send(Control::StartRecording {
             tx,
             shared: Arc::clone(&shared),
+            skip,
+            on_start,
         }) {
             // The audio thread never took it: end the writer honestly
             // so the (empty) file is still finalized.
@@ -450,22 +500,89 @@ pub enum InputSource {
     /// frames past the end read silence. Re-reads from frame 0 on
     /// every recording.
     Buffer(Arc<[f32]>),
+    /// Fake loopback (C-149): the engine's own mono output mix fed
+    /// back as input, delayed by [`LoopbackLine::delay_frames`]. A
+    /// stand-in for real round-trip latency — what
+    /// `run_latency_calibration` measures on test rigs. The delay
+    /// line is allocated on the CONTROL side ([`LoopbackLine::new`])
+    /// and only indexed on the audio thread.
+    Loopback(LoopbackLine),
+}
+
+/// The [`InputSource::Loopback`] delay line: a ring of mono output
+/// frames the audio thread `feed`s after each `process` chunk and a
+/// capture reads `delay` frames behind. Allocation happens in
+/// [`LoopbackLine::new`] on the control side; the audio side only
+/// indexes — no allocation, locks, I/O or logging.
+///
+/// Exact at any delay ≥ 0: the capture trails its own chunk, so a
+/// read never asks for output that has not been rendered.
+pub struct LoopbackLine {
+    /// Ring of fed mono output frames, newest at `fed - 1`.
+    line: Vec<f32>,
+    /// Mono output frames fed since install — also the next ring
+    /// write index (`fed % line.len()`).
+    fed: u64,
+    /// Frames of feedback delay.
+    delay: u64,
+}
+
+impl LoopbackLine {
+    /// A loopback of `delay_frames`: the ring holds the delay plus one
+    /// scratch block of headroom, allocated here on the control side.
+    pub fn new(delay_frames: u64) -> Self {
+        Self {
+            line: vec![0.0; delay_frames as usize + SCRATCH_FRAMES],
+            fed: 0,
+            delay: delay_frames,
+        }
+    }
+
+    /// The feedback delay in frames this line applies.
+    pub fn delay_frames(&self) -> u64 {
+        self.delay
+    }
+
+    /// Audio thread: push one chunk of stereo output as mono `(L+R)/2`.
+    fn feed(&mut self, stereo: &[f32]) {
+        let cap = self.line.len();
+        for pair in stereo.chunks_exact(2) {
+            self.line[(self.fed as usize) % cap] = (pair[0] + pair[1]) * 0.5;
+            self.fed += 1;
+        }
+    }
+
+    /// Audio thread: the input value paired with output frame
+    /// `base + k` (`base` = the chunk's first fed index) — the output
+    /// frame `delay` behind it, silence before the line's frame 0.
+    /// `base + k` is always < `fed` (the capture trails its own
+    /// chunk), so the delayed read is always inside the ring's live
+    /// window.
+    fn delayed(&self, base: u64, k: u64) -> f32 {
+        let out = base + k;
+        if out < self.delay {
+            return 0.0;
+        }
+        self.line[((out - self.delay) as usize) % self.line.len()]
+    }
 }
 
 /// Atomics the recorder's three threads share. The AUDIO thread writes
 /// `start_tick` (once, at the first captured frame), `dropped`
-/// (ring-full count) and the stop ack (`captured`, then `stopped` —
-/// in that order, so an `Acquire` read of `stopped` sees the count).
-/// The WRITER watches `stopped` and reports file errors via `error`.
-/// The HANDLE reads it all in `finish_recording`. The audio thread
-/// never touches `error` (a lock there would block it).
+/// (ring-full count), the running `captured` count (per captured
+/// chunk — the calibration poll watches it live) and the stop ack
+/// (a final `captured`, then `stopped` — in that order, so an
+/// `Acquire` read of `stopped` sees the total). The WRITER watches
+/// `stopped` and reports file errors via `error`. The HANDLE reads it
+/// all in `finish_recording`. The audio thread never touches `error`
+/// (a lock there would block it).
 #[derive(Default)]
 struct RecShared {
     /// Playhead tick of the first captured frame (`u64::MAX` = not yet).
     start_tick: AtomicU64,
-    /// Total frames pushed to the ring — written once by the audio
-    /// thread at stop (the ack payload), `Release`-ordered before
-    /// `stopped`.
+    /// Frames pushed to the ring — updated by the audio thread after
+    /// every captured chunk (the live count `captured_frames` reads),
+    /// with a final `Release`-ordered store at stop before `stopped`.
     captured: AtomicU64,
     /// Frames the audio thread lost to a full ring (never blocks).
     dropped: AtomicU64,
@@ -519,6 +636,12 @@ impl Recording {
     /// ring is sized for seconds of writer lag).
     pub fn dropped_frames(&self) -> u64 {
         self.shared.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Frames written toward the WAV so far — the live count the
+    /// calibration poll watches (it never grows past the stop ack).
+    pub fn captured_frames(&self) -> u64 {
+        self.shared.captured.load(Ordering::Relaxed)
     }
 
     /// End the writer without an audio-side ack (drop, send failure,
@@ -578,7 +701,11 @@ struct Capture {
     shared: Arc<RecShared>,
     /// Whether `start_tick` was stamped already.
     stamped: bool,
-    /// Input frames read so far (attempted, incl. dropped pushes).
+    /// Leading pulled frames to discard before pushing (the
+    /// input-latency compensation, fixed at arm time).
+    skip: u64,
+    /// Input frames read so far (attempted, incl. skipped and dropped
+    /// pushes).
     pulled: u64,
     /// Frames pushed into the ring so far — the file's length.
     frames: u64,
@@ -691,7 +818,12 @@ impl AudioRenderer {
                 }
                 Ok(Control::Preview(p)) => self.start_preview(p),
                 Ok(Control::SetInput(input)) => self.swap_input(input),
-                Ok(Control::StartRecording { tx, shared }) => self.begin_capture(tx, shared),
+                Ok(Control::StartRecording {
+                    tx,
+                    shared,
+                    skip,
+                    on_start,
+                }) => self.begin_capture(tx, shared, skip, on_start),
                 Ok(Control::StopRecording) => self.end_capture(),
                 Err(_) => break,
             }
@@ -750,9 +882,18 @@ impl AudioRenderer {
     }
 
     /// Apply a queued capture start: arm the recorder from the very
-    /// next rendered frame. A capture already running is ended first —
-    /// acked and its producer retired — so its writer always finishes.
-    fn begin_capture(&mut self, tx: rtrb::Producer<f32>, shared: Arc<RecShared>) {
+    /// next rendered frame — `on_start` (the calibration click) fires
+    /// on that same frame, which is what makes captured frame 0 pair
+    /// with output frame 0 exactly. A capture already running is
+    /// ended first — acked and its producer retired — so its writer
+    /// always finishes.
+    fn begin_capture(
+        &mut self,
+        tx: rtrb::Producer<f32>,
+        shared: Arc<RecShared>,
+        skip: u64,
+        on_start: Option<Preview>,
+    ) {
         if self.recording.is_some() {
             self.end_capture();
         }
@@ -760,9 +901,13 @@ impl AudioRenderer {
             tx,
             shared,
             stamped: false,
+            skip,
             pulled: 0,
             frames: 0,
         });
+        if let Some(click) = on_start {
+            self.start_preview(click);
+        }
     }
 
     /// Apply a queued capture stop: ack the total captured count
@@ -782,14 +927,10 @@ impl AudioRenderer {
         }
     }
 
-    /// Pull `frames` input frames into the armed capture — called once
-    /// per chunk BEFORE `engine.process`, so file frame k is read and
-    /// pushed in the same frame output frame k renders, and the
-    /// first captured frame stamps the pre-block playhead tick.
-    /// Real-time rules: ring pushes never block (a full ring counts a
-    /// drop, never waits), input reads are `pop`/index only, and the
-    /// retired producer leaves through the return ring.
-    fn capture_input(&mut self, frames: usize) {
+    /// Stamp the armed capture's `start_tick` — called once per chunk
+    /// BEFORE `engine.process`, so the first captured frame records
+    /// the pre-block playhead tick (the take's landing tick).
+    fn stamp_capture(&mut self) {
         let Some(cap) = &mut self.recording else {
             return;
         };
@@ -799,15 +940,38 @@ impl AudioRenderer {
                 .store(self.engine.playhead_ticks(), Ordering::Relaxed);
             cap.stamped = true;
         }
-        for _ in 0..frames {
+    }
+
+    /// Pull `frames` input frames into the armed capture — called once
+    /// per chunk AFTER `engine.process` (and the loopback feed), so
+    /// captured frame k pairs with output frame k of the same chunk.
+    /// The first `skip` pulled frames are discarded at write time
+    /// (input-latency compensation: they are pre-record garbage);
+    /// every later frame is pushed into the ring.
+    /// Real-time rules: ring pushes never block (a full ring counts a
+    /// drop, never waits), input reads are `pop`/index only, and the
+    /// retired producer leaves through the return ring.
+    fn capture_input(&mut self, frames: usize) {
+        let Some(cap) = &mut self.recording else {
+            return;
+        };
+        for k in 0..frames {
             let sample = match self.input.as_mut() {
                 Some(InputSource::Ring(rx)) => rx.pop().unwrap_or(0.0),
                 Some(InputSource::Buffer(buf)) => {
                     buf.get(cap.pulled as usize).copied().unwrap_or(0.0)
                 }
+                Some(InputSource::Loopback(line)) => {
+                    line.delayed(line.fed - frames as u64, k as u64)
+                }
                 None => 0.0,
             };
             cap.pulled += 1;
+            // Latency skip: the leading `skip` pulled frames never
+            // reach the file.
+            if cap.pulled <= cap.skip {
+                continue;
+            }
             match cap.tx.push(sample) {
                 Ok(()) => cap.frames += 1,
                 // Ring full: count the loss — never block the callback.
@@ -816,6 +980,8 @@ impl AudioRenderer {
                 }
             }
         }
+        // Publish the live count — the calibration poll watches it.
+        cap.shared.captured.store(cap.frames, Ordering::Relaxed);
     }
 
     /// Publish the readouts `EngineHandle` reads. Two relaxed stores
@@ -843,33 +1009,47 @@ impl AudioRenderer {
             let mut done = 0;
             while done < frames {
                 let n = (frames - done).min(SCRATCH_FRAMES);
-                // Recording capture runs before `process`: file frame
-                // `done` pairs with output frame `done` of this chunk.
-                self.capture_input(n);
-                let scratch = &mut self.scratch[..n * 2];
-                self.engine.process(scratch);
-                let dst = &mut out[done * channels..(done + n) * channels];
-                match channels {
-                    1 => {
-                        for (d, s) in dst.iter_mut().zip(scratch.chunks_exact(2)) {
-                            *d = convert((s[0] + s[1]) * 0.5);
-                        }
+                // The capture stamp must precede `process` — it is the
+                // pre-block playhead tick.
+                self.stamp_capture();
+                {
+                    let scratch = &mut self.scratch[..n * 2];
+                    self.engine.process(scratch);
+                    // The loopback input reads this chunk's output
+                    // `delay` frames behind, so it is fed right after
+                    // it renders — before the capture pulls.
+                    if let Some(InputSource::Loopback(line)) = self.input.as_mut() {
+                        line.feed(scratch);
                     }
-                    2 => {
-                        for (d, &s) in dst.iter_mut().zip(scratch.iter()) {
-                            *d = convert(s);
+                    let dst = &mut out[done * channels..(done + n) * channels];
+                    match channels {
+                        1 => {
+                            for (d, s) in dst.iter_mut().zip(scratch.chunks_exact(2)) {
+                                *d = convert((s[0] + s[1]) * 0.5);
+                            }
                         }
-                    }
-                    _ => {
-                        for (d, s) in dst.chunks_exact_mut(channels).zip(scratch.chunks_exact(2)) {
-                            d[0] = convert(s[0]);
-                            d[1] = convert(s[1]);
-                            for extra in &mut d[2..] {
-                                *extra = T::default();
+                        2 => {
+                            for (d, &s) in dst.iter_mut().zip(scratch.iter()) {
+                                *d = convert(s);
+                            }
+                        }
+                        _ => {
+                            for (d, s) in
+                                dst.chunks_exact_mut(channels).zip(scratch.chunks_exact(2))
+                            {
+                                d[0] = convert(s[0]);
+                                d[1] = convert(s[1]);
+                                for extra in &mut d[2..] {
+                                    *extra = T::default();
+                                }
                             }
                         }
                     }
                 }
+                // Capture pulls AFTER the chunk rendered (and fed the
+                // loopback line): captured frame `done` pairs with
+                // output frame `done` of this chunk.
+                self.capture_input(n);
                 // A quantized switch may have swapped mid-block: its
                 // retired project goes home through the same ring.
                 let retired = self.engine.take_retired();

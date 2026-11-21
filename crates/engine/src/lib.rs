@@ -26,8 +26,8 @@ pub use compile::{
 };
 pub use engine::{render_offline, render_offline_with_switch, Engine};
 pub use host::{
-    channel, AudioRenderer, ControlSendError, EngineHandle, InputSource, NullOutput, Recording,
-    RecordingReport,
+    channel, AudioRenderer, ControlSendError, EngineHandle, InputSource, LoopbackLine, NullOutput,
+    Recording, RecordingReport,
 };
 pub use preview::{audition, kit_sample, wav_file, Preview};
 

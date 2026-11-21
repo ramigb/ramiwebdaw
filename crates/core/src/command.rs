@@ -1639,6 +1639,42 @@ pub enum Command {
         id: Option<String>,
     },
 
+    /// Set the input-latency compensation applied when a recording
+    /// lands.
+    ///
+    /// `ms`: how late the input pipeline delivers audio, in
+    /// milliseconds, 0.0–500.0 (run `run_latency_calibration` to
+    /// measure it on real hardware). While recording, that many ms of
+    /// leading captured audio are discarded at write time so the take
+    /// lands on the tick it was actually played at — a recording of
+    /// the project's own output through a loopback lands aligned with
+    /// the timeline. Runtime setting: not saved in the project, NOT
+    /// undoable. Read back via `list_audio_devices` →
+    /// `latency_offset_ms`. Returns `{"latency_offset_ms":<ms>}`.
+    ///
+    /// Example: `{"cmd":"set_latency_offset","args":{"ms":10.0}}`
+    SetLatencyOffset {
+        /// Input latency in milliseconds, 0.0–500.0.
+        ms: f64,
+    },
+
+    /// Measure the input latency by playing a click and recording it
+    /// back, then apply it like `set_latency_offset`.
+    ///
+    /// The host plays one click into the output, captures ~500 ms of
+    /// input, finds the click's onset and sets the offset to the
+    /// measured delay — the same state `set_latency_offset` writes,
+    /// reported by `list_audio_devices` → `latency_offset_ms`. The
+    /// input device must carry the output back (a real loopback
+    /// cable, or the loopback test input); nothing is recorded onto
+    /// tracks and the transport is left as it was. Returns
+    /// `{"offset_ms":<ms>,"delay_frames":<frames>}`. Needs a running
+    /// audio engine — a document-only core answers `engine_required`.
+    /// Runtime only, NOT undoable.
+    ///
+    /// Example: `{"cmd":"run_latency_calibration","args":{}}`
+    RunLatencyCalibration {},
+
     /// Import a WAV or MP3 file into the project's audio media.
     ///
     /// `path`: a `.wav` or `.mp3` file on this machine. The source is
@@ -1927,6 +1963,8 @@ impl Command {
             Command::SetLoop { .. } => "set_loop",
             Command::SetMetronome { .. } => "set_metronome",
             Command::SetAudioDevice { .. } => "set_audio_device",
+            Command::SetLatencyOffset { .. } => "set_latency_offset",
+            Command::RunLatencyCalibration {} => "run_latency_calibration",
             Command::ImportAudio { .. } => "import_audio",
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
@@ -2173,12 +2211,16 @@ pub enum Query {
     /// Example: `{"query":"get_transport","args":{}}`
     GetTransport {},
 
-    /// List the audio output devices the host reported.
+    /// List the audio output devices the host reported, plus the
+    /// recording latency settings.
     ///
-    /// Returns `{"devices":[{"id","name","is_default"}...],"current"}` —
-    /// `current` is the selected device id, or null when the system
-    /// default is in use. The host injects the device list; until it
-    /// does, `devices` is empty and `current` is null.
+    /// Returns `{"devices":[{"id","name","is_default"}...],"current",
+    /// "latency_offset_ms"}` — `current` is the selected device id, or
+    /// null when the system default is in use; `latency_offset_ms` is
+    /// the input-latency compensation recordings apply (set by
+    /// `set_latency_offset`/`run_latency_calibration`, 0.0 by
+    /// default). The host injects the device list; until it does,
+    /// `devices` is empty and `current` is null.
     ///
     /// Example: `{"query":"list_audio_devices","args":{}}`
     ListAudioDevices {},
@@ -2919,6 +2961,8 @@ mod tests {
             ),
             (Command::SetMetronome { enabled: false }, "set_metronome"),
             (Command::SetAudioDevice { id: None }, "set_audio_device"),
+            (Command::SetLatencyOffset { ms: 0.0 }, "set_latency_offset"),
+            (Command::RunLatencyCalibration {}, "run_latency_calibration"),
             (
                 Command::ImportAudio {
                     path: String::new(),
@@ -3212,6 +3256,8 @@ mod tests {
             },
             Command::SetMetronome { enabled: true },
             Command::SetAudioDevice { id: None },
+            Command::SetLatencyOffset { ms: 0.0 },
+            Command::RunLatencyCalibration {},
             Command::AddLibraryFolder {
                 path: String::new(),
             },
