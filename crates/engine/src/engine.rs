@@ -1033,6 +1033,7 @@ impl Engine {
                 stride,
                 out,
                 self.sample_rate,
+                project.tempo_bpm,
                 &self.meters,
             );
         }
@@ -1475,11 +1476,13 @@ impl Engine {
 /// (`bus * stride`, `stride = frames * 2`); `n_buses` caps it to what
 /// fits so a short scratch can never panic. `fx_states` holds the
 /// per-slot DSP state — a state list that runs short (untrusted,
-/// hand-built) leaves those slots passthrough. `meters` gets each
-/// bus's post-fader absolute peak the moment its block is final —
-/// inside the same pass that sums it downstream, so metering adds no
-/// extra walk over the buffer. A muted strip feeds nothing and
-/// reports nothing.
+/// hand-built) leaves those slots passthrough. `tempo_bpm` is the
+/// compiled project tempo — the synced delay resolves its time
+/// against it. `meters` gets each bus's post-fader absolute peak the
+/// moment its block is final — inside the same pass that sums it
+/// downstream, so metering adds no extra walk over the buffer. A
+/// muted strip feeds nothing and reports nothing.
+#[allow(clippy::too_many_arguments)]
 fn run_mixer(
     mixer: &Mixer,
     fx_states: &mut FxStates,
@@ -1487,6 +1490,7 @@ fn run_mixer(
     stride: usize,
     out: &mut [f32],
     sample_rate: u32,
+    tempo_bpm: f64,
     meters: &SharedMeters,
 ) {
     let n_buses = mixer.buses.len().min(scratch.len() / stride.max(1));
@@ -1504,6 +1508,7 @@ fn run_mixer(
             fx_states.buses.get_mut(bus),
             &mut scratch[bus * stride..bus * stride + stride],
             sample_rate,
+            tempo_bpm,
         );
         if strip.mute {
             continue;
@@ -1562,6 +1567,7 @@ fn run_mixer(
         fx_states.buses.get_mut(master),
         &mut scratch[master * stride..master * stride + stride],
         sample_rate,
+        tempo_bpm,
     );
     if strip.mute {
         return;
@@ -1586,21 +1592,23 @@ fn run_mixer(
 /// `states` the matching preallocated [`FxState`] list (a short or
 /// absent list — untrusted — leaves those slots passthrough). Every
 /// slot is iterated, bypassed ones included — DSP lives in
-/// [`crate::fx`]; reverb/delay/compressor stay passthrough until
-/// C-180/C-181. Sidechain reads will extend the signature when the
-/// compressor needs a foreign bus.
+/// [`crate::fx`]; the compressor stays passthrough until C-181.
+/// `tempo_bpm` feeds the synced delay's time resolution. Sidechain
+/// reads will extend the signature when the compressor needs a
+/// foreign bus.
 fn run_fx_slots(
     strip: &crate::compile::BusStrip,
     states: Option<&mut Vec<crate::fx::FxState>>,
     buf: &mut [f32],
     sample_rate: u32,
+    tempo_bpm: f64,
 ) {
     let mut states = states;
     for (s, slot) in strip.fx.iter().enumerate() {
         let state = states
             .as_deref_mut()
             .and_then(|bus_states| bus_states.get_mut(s));
-        process_fx(slot, state, buf, sample_rate);
+        process_fx(slot, state, buf, sample_rate, tempo_bpm);
     }
 }
 

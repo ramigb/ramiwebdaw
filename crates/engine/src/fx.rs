@@ -1,8 +1,9 @@
 //! Insert-effect DSP and the per-slot real-time state
 //! [`Engine::process`](crate::Engine::process) walks behind
 //! [`process_fx`] — C-179 lands the RBJ-cookbook EQ and a
-//! zero-latency peak limiter; reverb, delay and compressor slots
-//! stay passthrough until their own cards.
+//! zero-latency peak limiter; C-180 lands the tempo-synced stereo
+//! delay and the 8-line FDN reverb; the compressor slot stays
+//! passthrough until its own card.
 //!
 //! Audio-thread rules for everything on this page: no allocation, no
 //! locks, no I/O, no logging. Slot state is preallocated OFF the
@@ -542,10 +543,438 @@ impl LimiterState {
     }
 }
 
+/// Delay line cap: 4 s at the build rate. The effective delay —
+/// synced (`time_div` beats × 60/BPM) or free (`time_ms`) — clamps
+/// into this buffer, so a long division at a slow tempo lands under
+/// the requested musical time (documented on the slot's doc comment,
+/// [`process_fx`]).
+const MAX_DELAY_S: f64 = 4.0;
+
+/// Delay-time glide: the smoothed read offset eases toward its target
+/// with this time constant, so a tempo or `time_*` param change
+/// slews the tap (tape-style) instead of jumping it — a jump would
+/// repeat or skip a slice of the line, i.e. a click.
+const DELAY_TIME_SMOOTH_MS: f64 = 30.0;
+
+/// `delay`'s params clamped per [`param`]. `PartialEq` drives the
+/// derived-coefficient refresh — like [`EqParams`], the feedback
+/// filter coefficient and gains rebuild only on an actual change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DelayParams {
+    /// Int switch: ≥ 0.5 means the delay follows `time_div` × tempo.
+    sync: f64,
+    time_ms: f64,
+    /// Synced delay in beats (0.75 = a dotted 8th).
+    time_div: f64,
+    /// Loop gain, registered ≤ 0.95 — always < 1, so the line can
+    /// never build without bound.
+    feedback: f64,
+    /// Int switch: ≥ 0.5 crosses the feedback between channels.
+    ping_pong: f64,
+    /// One-pole low-pass on the feedback signal.
+    filter_hz: f64,
+    mix: f64,
+}
+
+impl DelayParams {
+    fn read(params: &BTreeMap<String, f64>) -> Self {
+        let p = |id: &str| param(params, EffectKind::Delay, id);
+        Self {
+            sync: p("sync"),
+            time_ms: p("time_ms"),
+            time_div: p("time_div"),
+            feedback: p("feedback"),
+            ping_pong: p("ping_pong"),
+            filter_hz: p("filter_hz"),
+            mix: p("mix"),
+        }
+    }
+}
+
+/// Live `delay` slot state: one interleaved-stereo ring buffer,
+/// preallocated for [`MAX_DELAY_S`] at construction, with a smoothed
+/// fractional read offset, a one-pole feedback filter per channel and
+/// an optional cross-coupled (ping-pong) write-back.
+///
+/// The dry side passes at `1 − mix` with zero added latency; the wet
+/// side is the delayed tap only.
+#[derive(Debug)]
+pub struct DelayState {
+    /// Interleaved stereo ring, `frames * 2` samples.
+    line: Vec<f32>,
+    /// Frame capacity of `line` — `⌈fs·MAX_DELAY_S⌉ + 2`, the
+    /// interpolation guard included.
+    frames: usize,
+    /// Write position in frames.
+    write: usize,
+    /// Smoothed read offset in frames; NaN until the first `process`
+    /// call snaps it to the target — a fresh state starts AT its
+    /// delay time, no glide-in.
+    delay: f32,
+    /// One-pole feedback filter state, left/right.
+    lp_l: f32,
+    lp_r: f32,
+    /// Derived per-block coefficients from `cached`.
+    a_lp: f32,
+    fb: f32,
+    mix: f32,
+    /// The clamped params the coefficients were derived from.
+    cached: DelayParams,
+    /// Per-frame delay-time smoothing step `1 − e^{−1/(τ·fs)}`.
+    smooth: f32,
+    /// Output rate the state was built for — delay/filter math.
+    fs: f64,
+}
+
+impl DelayState {
+    /// Fresh state for `params` at `sample_rate` — allocates the
+    /// ring buffer; called by [`FxStates::for_mixer`] off the audio
+    /// thread.
+    fn new(params: &BTreeMap<String, f64>, sample_rate: u32) -> Self {
+        let fs = f64::from(sample_rate);
+        let frames = (fs * MAX_DELAY_S).ceil() as usize + 2;
+        let p = DelayParams::read(params);
+        let mut state = Self {
+            line: vec![0.0; frames * 2],
+            frames,
+            write: 0,
+            delay: f32::NAN,
+            lp_l: 0.0,
+            lp_r: 0.0,
+            a_lp: 1.0,
+            fb: 0.0,
+            mix: 0.0,
+            cached: p,
+            smooth: 1.0 - (-1.0 / (DELAY_TIME_SMOOTH_MS * fs / 1000.0)).exp() as f32,
+            fs,
+        };
+        state.retarget(&p);
+        state
+    }
+
+    /// Refresh the filter coefficient and gains from `p` — never
+    /// allocates. The delay *time* is not cached: it is resolved
+    /// per block from `p` and the live tempo, and the read offset
+    /// glides to it through `self.smooth`.
+    fn retarget(&mut self, p: &DelayParams) {
+        self.a_lp = (1.0 - (-2.0 * PI * edge_hz(p.filter_hz, self.fs) / self.fs).exp()) as f32;
+        self.fb = p.feedback.clamp(0.0, 0.95) as f32;
+        self.mix = p.mix as f32;
+    }
+
+    /// The requested delay in frames: `time_div` beats against the
+    /// compiled tempo when `sync` is on, else `time_ms`; clamped to
+    /// `[1, frames − 2]` so the interpolated read always stays inside
+    /// the ring and never touches the write slot.
+    fn target_frames(&self, p: &DelayParams, tempo_bpm: f64) -> f32 {
+        let bpm = tempo_bpm.max(1.0);
+        let secs = if p.sync >= 0.5 {
+            p.time_div * 60.0 / bpm
+        } else {
+            p.time_ms / 1000.0
+        };
+        (secs * self.fs).clamp(1.0, (self.frames - 2) as f64) as f32
+    }
+
+    /// Process the interleaved stereo sub-chunk in place.
+    ///
+    /// `tempo_bpm` is the sounding project's compiled tempo — a tempo
+    /// swap retargets the tap through `self.smooth`, click-free.
+    /// `bypass` passes audio untouched but keeps pumping the line on
+    /// silence, so a captured tail drains instead of freezing (and
+    /// stale audio can never resurface on re-engage).
+    fn process(
+        &mut self,
+        buf: &mut [f32],
+        params: &BTreeMap<String, f64>,
+        tempo_bpm: f64,
+        bypass: bool,
+    ) {
+        let p = DelayParams::read(params);
+        if p != self.cached {
+            self.retarget(&p);
+            self.cached = p;
+        }
+        let target = self.target_frames(&p, tempo_bpm);
+        if !self.delay.is_finite() {
+            self.delay = target;
+        }
+        let n = self.frames as f32;
+        let pp = p.ping_pong >= 0.5;
+        let m = self.mix;
+        for f in buf.chunks_exact_mut(2) {
+            self.delay += (target - self.delay) * self.smooth;
+            // Fractional read `delay` frames behind the write slot,
+            // linear-interpolated so the smoothed offset never steps.
+            let mut rp = (self.write as f32 - self.delay) % n;
+            if rp < 0.0 {
+                rp += n;
+            }
+            let i = rp as usize;
+            let fr = rp - i as f32;
+            let j = if i + 1 == self.frames { 0 } else { i + 1 };
+            let out_l = self.line[i * 2] + (self.line[j * 2] - self.line[i * 2]) * fr;
+            let out_r = self.line[i * 2 + 1] + (self.line[j * 2 + 1] - self.line[i * 2 + 1]) * fr;
+            self.lp_l = ftz(self.lp_l + self.a_lp * (out_l - self.lp_l));
+            self.lp_r = ftz(self.lp_r + self.a_lp * (out_r - self.lp_r));
+            let (in_l, in_r) = if bypass { (0.0, 0.0) } else { (f[0], f[1]) };
+            let (w_l, w_r) = if pp {
+                // Ping-pong: mono-summed input enters only the left
+                // line and each channel's filtered tap feeds the
+                // OTHER line — echoes alternate L → R → L.
+                let mono = (in_l + in_r) * 0.5;
+                (mono + self.fb * self.lp_r, self.fb * self.lp_l)
+            } else {
+                (in_l + self.fb * self.lp_l, in_r + self.fb * self.lp_r)
+            };
+            self.line[self.write * 2] = ftz(w_l);
+            self.line[self.write * 2 + 1] = ftz(w_r);
+            self.write += 1;
+            if self.write == self.frames {
+                self.write = 0;
+            }
+            if !bypass {
+                f[0] = f[0] * (1.0 - m) + out_l * m;
+                f[1] = f[1] * (1.0 - m) + out_r * m;
+            }
+        }
+    }
+}
+
+/// Reverb FDN line count.
+const FDN_LINES: usize = 8;
+
+/// Line lengths in milliseconds at `size` = 1.0, spread so their
+/// ratios stay incommensurate; the active length scales by
+/// `0.5 + 0.5·size`, so the preallocated capacity is the size-1
+/// length (plus interpolation-free guard room).
+const FDN_BASE_MS: [f64; FDN_LINES] = [29.7, 33.7, 38.9, 43.5, 49.0, 55.2, 61.6, 69.0];
+
+/// Pre-delay cap in milliseconds — matches `predelay_ms`'s
+/// registered max; the line is sized to it at construction.
+const PREDELAY_MAX_MS: f64 = 250.0;
+
+/// Input gain into each FDN line: the eight summed loops stay
+/// comfortably bounded at `decay_s` = 20 s (`g → 1`) while a send
+/// return still hears a solid wet level.
+const FDN_IN_GAIN: f32 = 0.25;
+
+/// Per-channel output scale on the four-line sums — halves the
+/// worst-case build-up again for the max-params bound.
+const FDN_OUT_GAIN: f32 = 0.5;
+
+/// `reverb`'s params clamped per [`param`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ReverbParams {
+    /// Line-length scale (0..1); mapped through `0.5 + 0.5·size`.
+    size: f64,
+    /// RT60 — seconds for the tail to fall 60 dB.
+    decay_s: f64,
+    /// High-frequency absorption in the loops (0 = none).
+    damping: f64,
+    predelay_ms: f64,
+    mix: f64,
+}
+
+impl ReverbParams {
+    fn read(params: &BTreeMap<String, f64>) -> Self {
+        let p = |id: &str| param(params, EffectKind::Reverb, id);
+        Self {
+            size: p("size"),
+            decay_s: p("decay_s"),
+            damping: p("damping"),
+            predelay_ms: p("predelay_ms"),
+            mix: p("mix"),
+        }
+    }
+}
+
+/// Live `reverb` slot state: a feedback-delay-network with
+/// [`FDN_LINES`] mutually-incommensurate delay lines mixed by a
+/// normalized 8×8 Hadamard matrix, per-line RT60 loop gain
+/// (`g_i = 10^(−3·L_i/(fs·decay_s))`, always < 1), a damping
+/// one-pole and a 20 Hz DC blocker inside each loop, and a mono
+/// pre-delay — all preallocated at construction. The dry side
+/// passes at `1 − mix` with zero added latency.
+#[derive(Debug)]
+pub struct ReverbState {
+    /// All eight lines in one flat allocation; line `i` occupies
+    /// `[offs[i], offs[i] + caps[i])`.
+    lines: Vec<f32>,
+    offs: [usize; FDN_LINES],
+    /// Per-line capacity — the size-1 lengths at the build rate.
+    caps: [usize; FDN_LINES],
+    /// Active length per line after the `size` scaling, `≤ caps`.
+    lens: [usize; FDN_LINES],
+    /// Read/write position per line (`< lens[i]`); the slot is both
+    /// — read the oldest sample, overwrite it, advance.
+    pos: [usize; FDN_LINES],
+    /// Per-line loop gain from `decay_s`.
+    gains: [f32; FDN_LINES],
+    /// Damping one-pole state per line.
+    damp_z: [f32; FDN_LINES],
+    /// DC-blocker estimate per line (~20 Hz), inside the loop so a
+    /// DC component can never accumulate.
+    dc_z: [f32; FDN_LINES],
+    /// Damping coefficient: 1 at damping 0 (no filtering), 0.1 at 1.
+    damp_a: f32,
+    /// DC-blocker coefficient `2π·20/fs` (clamped < 1).
+    dc_a: f32,
+    /// Mono pre-delay ring, `pred_cap` samples.
+    pred: Vec<f32>,
+    pred_cap: usize,
+    pred_pos: usize,
+    /// Current pre-delay in samples, `≤ pred_cap`.
+    pred_len: usize,
+    mix: f32,
+    /// The clamped params the derived state was built from.
+    cached: ReverbParams,
+    /// Output rate the state was built for — length/gain math.
+    fs: f64,
+}
+
+impl ReverbState {
+    /// Fresh state for `params` at `sample_rate` — allocates the
+    /// lines; called by [`FxStates::for_mixer`] off the audio thread.
+    fn new(params: &BTreeMap<String, f64>, sample_rate: u32) -> Self {
+        let fs = f64::from(sample_rate);
+        let mut caps = [0usize; FDN_LINES];
+        let mut offs = [0usize; FDN_LINES];
+        let mut total = 0usize;
+        for (i, ms) in FDN_BASE_MS.iter().enumerate() {
+            offs[i] = total;
+            caps[i] = (ms * fs / 1000.0).ceil() as usize + 2;
+            total += caps[i];
+        }
+        let p = ReverbParams::read(params);
+        let mut state = Self {
+            lines: vec![0.0; total],
+            offs,
+            caps,
+            lens: [1; FDN_LINES],
+            pos: [0; FDN_LINES],
+            gains: [0.0; FDN_LINES],
+            damp_z: [0.0; FDN_LINES],
+            dc_z: [0.0; FDN_LINES],
+            damp_a: 1.0,
+            dc_a: (2.0 * PI * 20.0 / fs).min(0.999) as f32,
+            pred: vec![0.0; (PREDELAY_MAX_MS * fs / 1000.0).ceil() as usize + 2],
+            pred_cap: (PREDELAY_MAX_MS * fs / 1000.0).ceil() as usize + 2,
+            pred_pos: 0,
+            pred_len: 0,
+            mix: 0.0,
+            cached: p,
+            fs,
+        };
+        state.retarget(&p);
+        state
+    }
+
+    /// Re-derive line lengths, loop gains, the damping coefficient
+    /// and the pre-delay from `p` — never allocates. A shrunk line
+    /// wraps its position into the new length; content outside it
+    /// simply stops circulating.
+    fn retarget(&mut self, p: &ReverbParams) {
+        let scale = 0.5 + 0.5 * p.size;
+        for i in 0..FDN_LINES {
+            let len = ((self.caps[i] as f64 - 2.0) * scale).round().max(1.0) as usize;
+            let len = len.min(self.caps[i]);
+            self.lens[i] = len;
+            self.pos[i] %= len;
+            // RT60 loop gain: `g` such that the line's output falls
+            // 60 dB over `decay_s` — strictly < 1 for any len ≥ 1.
+            self.gains[i] = 10f64.powf(-3.0 * len as f64 / (self.fs * p.decay_s.max(1e-3))) as f32;
+        }
+        self.damp_a = (1.0 - 0.9 * p.damping) as f32;
+        self.pred_len =
+            ((p.predelay_ms * self.fs / 1000.0).round() as usize).min(self.pred_cap - 1);
+        self.mix = p.mix as f32;
+    }
+
+    /// Process the interleaved stereo sub-chunk in place. `bypass`
+    /// passes audio untouched while the network drains on silence —
+    /// like [`DelayState::process`], a frozen tail can never resurface.
+    fn process(&mut self, buf: &mut [f32], params: &BTreeMap<String, f64>, bypass: bool) {
+        let p = ReverbParams::read(params);
+        if p != self.cached {
+            self.retarget(&p);
+            self.cached = p;
+        }
+        let m = self.mix;
+        for f in buf.chunks_exact_mut(2) {
+            // FDN input is mono: the stereo pair sums to one source.
+            let x = if bypass { 0.0 } else { (f[0] + f[1]) * 0.5 };
+            self.pred[self.pred_pos] = x;
+            let rd = (self.pred_pos + self.pred_cap - self.pred_len) % self.pred_cap;
+            let pd = self.pred[rd];
+            self.pred_pos += 1;
+            if self.pred_pos == self.pred_cap {
+                self.pred_pos = 0;
+            }
+            // Tap the oldest sample of each line, then feed the
+            // Hadamard-mixed, damped, DC-blocked, RT60-gained
+            // signal back in — every loop gain < 1, so the network
+            // is stable for every param in range.
+            let mut tap = [0.0f32; FDN_LINES];
+            for ((t, &off), &pos) in tap.iter_mut().zip(&self.offs).zip(&self.pos) {
+                *t = self.lines[off + pos];
+            }
+            let mut v = tap;
+            hadamard8(&mut v);
+            // Indexed on purpose: the loop walks six parallel
+            // fixed-size arrays at once — a zip tuple is less
+            // readable here.
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..FDN_LINES {
+                self.damp_z[i] = ftz(self.damp_z[i] + self.damp_a * (v[i] - self.damp_z[i]));
+                let w = pd * FDN_IN_GAIN + self.gains[i] * self.damp_z[i];
+                self.dc_z[i] = ftz(self.dc_z[i] + self.dc_a * (w - self.dc_z[i]));
+                self.lines[self.offs[i] + self.pos[i]] = ftz(w - self.dc_z[i]);
+                self.pos[i] += 1;
+                if self.pos[i] == self.lens[i] {
+                    self.pos[i] = 0;
+                }
+            }
+            if !bypass {
+                // Alternate lines to L/R for a decorrelated stereo
+                // image from the mono network input.
+                let wet_l = (tap[0] + tap[2] + tap[4] + tap[6]) * FDN_OUT_GAIN;
+                let wet_r = (tap[1] + tap[3] + tap[5] + tap[7]) * FDN_OUT_GAIN;
+                f[0] = f[0] * (1.0 - m) + wet_l * m;
+                f[1] = f[1] * (1.0 - m) + wet_r * m;
+            }
+        }
+    }
+}
+
+/// In-place normalized 8-point Walsh-Hadamard transform (`v ← H·v/√8`):
+/// a unitary feedback matrix, so the FDN's loop gain is bounded by the
+/// per-line `g_i` alone — never amplified by the mixing.
+#[inline]
+fn hadamard8(v: &mut [f32; FDN_LINES]) {
+    let mut s = 1;
+    while s < FDN_LINES {
+        let mut i = 0;
+        while i < FDN_LINES {
+            for j in i..i + s {
+                let (a, b) = (v[j], v[j + s]);
+                v[j] = a + b;
+                v[j + s] = a - b;
+            }
+            i += 2 * s;
+        }
+        s *= 2;
+    }
+    for x in v.iter_mut() {
+        *x *= std::f32::consts::FRAC_1_SQRT_2 * 0.5; // 1/√8
+    }
+}
+
 /// One insert slot's mutable DSP state — allocated off the audio
 /// thread by [`FxStates::for_mixer`] and carried across project swaps
-/// by [`FxStates::carry_from`]. Variants for kinds whose processors
-/// have not landed yet are placeholders: those slots passthrough.
+/// by [`FxStates::carry_from`]. The variant for the kind whose
+/// processor has not landed yet (compressor) is a placeholder: that
+/// slot passes audio through.
 // Inline rather than boxed: the states are preallocated once per
 // project, and the audio path prefers one flat block over a second
 // heap hop per slot.
@@ -554,10 +983,10 @@ impl LimiterState {
 pub enum FxState {
     /// [`EqState`] for `EffectKind::Eq`.
     Eq(EqState),
-    /// Reverb — lands in a later card; passthrough today.
-    Reverb,
-    /// Delay — lands in a later card; passthrough today.
-    Delay,
+    /// [`ReverbState`] for `EffectKind::Reverb` — FDN.
+    Reverb(ReverbState),
+    /// [`DelayState`] for `EffectKind::Delay` — tempo-synced.
+    Delay(DelayState),
     /// Compressor — lands in a later card; passthrough today.
     Compressor,
     /// [`LimiterState`] for `EffectKind::Limiter` — zero-latency.
@@ -569,8 +998,8 @@ impl FxState {
     fn new(slot: &FxSlot, sample_rate: u32) -> Self {
         match slot.kind {
             EffectKind::Eq => Self::Eq(EqState::new(&slot.params, sample_rate)),
-            EffectKind::Reverb => Self::Reverb,
-            EffectKind::Delay => Self::Delay,
+            EffectKind::Reverb => Self::Reverb(ReverbState::new(&slot.params, sample_rate)),
+            EffectKind::Delay => Self::Delay(DelayState::new(&slot.params, sample_rate)),
             EffectKind::Compressor => Self::Compressor,
             EffectKind::Limiter => Self::Limiter(LimiterState::new(&slot.params, sample_rate)),
         }
@@ -665,16 +1094,25 @@ impl FxStates {
 /// One insert slot over a bus sub-chunk, in place. `state` is the
 /// slot's preallocated [`FxState`] — `None` (a hand-built
 /// [`FxStates`] that ran short) is plain passthrough, and so is a
-/// state whose variant does not match the slot's kind. Slots of
-/// kinds with no DSP yet (reverb, delay, compressor — C-180/181)
-/// passthrough too. Bypassed slots pass audio untouched; the limiter
-/// still feeds its detector so re-engaging does not snap from a
-/// stale envelope.
+/// state whose variant does not match the slot's kind. Compressor
+/// slots (no DSP yet — C-181) passthrough too. Bypassed slots pass
+/// audio untouched; the limiter still feeds its detector and the
+/// delay/reverb keep draining their lines, so re-engaging never
+/// snaps from stale state.
 ///
 /// `sample_rate` is the output rate the state was built for (a
 /// mismatched hand-built `FxStates` still works — coefficients simply
-/// track the slot's own build rate).
-pub fn process_fx(slot: &FxSlot, state: Option<&mut FxState>, buf: &mut [f32], sample_rate: u32) {
+/// track the slot's own build rate). `tempo_bpm` is the sounding
+/// project's compiled tempo — the synced delay resolves its time
+/// against it every block, and an untrusted non-finite value is
+/// clamped away by the DSP.
+pub fn process_fx(
+    slot: &FxSlot,
+    state: Option<&mut FxState>,
+    buf: &mut [f32],
+    sample_rate: u32,
+    tempo_bpm: f64,
+) {
     let Some(state) = state else {
         return;
     };
@@ -683,6 +1121,12 @@ pub fn process_fx(slot: &FxSlot, state: Option<&mut FxState>, buf: &mut [f32], s
             if !slot.bypass {
                 eq.process(buf, &slot.params);
             }
+        }
+        (EffectKind::Reverb, FxState::Reverb(reverb)) => {
+            reverb.process(buf, &slot.params, slot.bypass);
+        }
+        (EffectKind::Delay, FxState::Delay(delay)) => {
+            delay.process(buf, &slot.params, tempo_bpm, slot.bypass);
         }
         (EffectKind::Limiter, FxState::Limiter(limiter)) => {
             limiter.process(buf, &slot.params, f64::from(sample_rate), slot.bypass);

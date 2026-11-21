@@ -274,8 +274,8 @@ pub struct Send {
 /// One insert-FX slot on a compiled [`BusStrip`]: the effect id, the
 /// kind, its materialized params, bypass flag and the sidechain
 /// source's bus index. `Engine::process` walks these through the
-/// `process_fx` hook — the C-179 EQ/Limiter DSP plus passthrough
-/// placeholders until C-180/C-181 land Reverb/Delay/Compressor.
+/// `process_fx` hook — the C-179 EQ/Limiter and C-180 Reverb/Delay
+/// DSP plus a passthrough placeholder until C-181 lands Compressor.
 #[derive(Debug, Clone)]
 pub struct FxSlot {
     /// The doc's `Effect::id` — the key [`crate::fx::FxStates`]
@@ -309,8 +309,8 @@ pub struct BusStrip {
     pub gain_r: f32,
     /// Post-fader sends into return buses, resolved to bus indices.
     pub sends: Vec<Send>,
-    /// Insert chain in signal order (`process_fx` — passthrough until
-    /// C-179..C-181).
+    /// Insert chain in signal order (`process_fx` — compressor
+    /// passthrough until C-181).
     pub fx: Vec<FxSlot>,
     /// A muted bus routes nothing. Authoritative on returns/master;
     /// on track buses it can only reinforce the compile-time

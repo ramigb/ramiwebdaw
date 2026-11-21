@@ -777,3 +777,5 @@
 {"ts":"2026-11-21T14:48:18.060Z","op":"set","id":"C-190","by":"orchestrator","cycle":29,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-21T14:56:31.243Z","op":"set","id":"C-190","by":"orchestrator","cycle":29,"column":"done"}
 {"ts":"2026-11-21T14:56:31.245Z","op":"comment","id":"C-190","text":"Mixer L/R peak bars poll get_meters every 100 ms while playing (App passes playing); data-testid strip-meter-<id> + data-peak-db; fake.ts get_meters","by":"orchestrator","cycle":29}
+{"ts":"2026-11-21T14:57:05.541Z","op":"set","id":"C-180","by":"orchestrator","cycle":29,"column":"done"}
+{"ts":"2026-11-21T14:57:05.543Z","op":"comment","id":"C-180","text":"tempo-synced Delay (4 s ring, ping-pong, LPF feedback, smoothed time) + 8-line FDN Reverb (RT60 gains, damping, predelay); offline tests + no_alloc","by":"orchestrator","cycle":29}
