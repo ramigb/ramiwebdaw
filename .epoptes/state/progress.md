@@ -86,3 +86,5 @@ One row per round, newest at the bottom.
 | c28 | 0h45m | C-178 C-188 | ok | engine bus graph (post-fader sends); Mixer insert chains UI |
 | c28 | 1h40m | C-179 | ok | EQ + zero-latency limiter DSP; 1 fix round (look-ahead broke timing) |
 | c29 | 0h40m | C-189 C-161 | ok | get_meters peak meters; hero2 checks stored blob untouched |
+| c29 | 0h30m | C-190 C-180 | ok | Mixer meter bars; Delay + FDN Reverb DSP (1 fix round UI) |
+| c29 | 0h55m | C-177 | ok | automation lanes core: model, doc, 3 commands |

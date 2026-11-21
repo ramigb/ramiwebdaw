@@ -1,14 +1,14 @@
-# Handoff (end of cycle 28)
-Current milestone: M9 "Mixer + effects + automation" (docs/milestones.md:142). Done-when: 3/8 pass (sidechain cycle error: core tests/mixer.rs; EQ low-cut + limiter ≤ ceiling: engine tests/fx_eq_limiter.rs). M9-check (C-186) not filled.
-Done in c28: C-176 effect commands + list_effect_kinds + param table (crates/core/src/effects.rs); C-183 Mixer view (F9, ui/src/Mixer.tsx); C-188 insert chains UI; C-178 engine bus graph (compile.rs Mixer/BusStrip/Send/FxSlot, engine.rs run_mixer + process_fx passthrough hook, MIX_CHUNK_FRAMES=4096 scratch, DIRECT_BUS for metronome/previews/monitor; tests/mixer_graph.rs). Sends are POST-fader.
-Next (engineer cards are sequential: one cargo at a time; pair each with a vitest-only frontend card):
-1. C-189 per-strip peak meters + get_meters (C-179 EQ+limiter DONE c28: engine fx.rs, zero-latency limiter — Deviation logged).
-2. Then C-190 meters UI (frontend), then C-185 Playwright reverb send + meter.
-3. C-180 Delay + Reverb, C-181 Compressor + sidechain (sidechain sources render first: compile must order buses), C-177 automation core, C-182 automation playback, C-184 automation UI, C-186 M9-check.
+# Handoff (end of cycle 29)
+Current milestone: M9 "Mixer + effects + automation" (docs/milestones.md:142). Done-when: 5/8 pass (sidechain cycle error: core tests/mixer.rs; EQ low-cut + limiter: engine tests/fx_eq_limiter.rs; delay synced time + reverb decays: engine tests/fx_delay_reverb.rs). Left: sidechain ducks (C-181), volume ramp lowers RMS (C-182), Playwright reverb send + meter moves (C-185). M9-check (C-186) not filled.
+Done in c29: C-189 get_meters (engine meters.rs, peak since last read, floor -96); C-190 Mixer meter bars (data-testid strip-meter-<id>, data-peak-db; App passes playing); C-180 Delay + FDN Reverb (process_fx takes tempo_bpm); C-177 automation lanes core (Track.automation, 3 commands, gen regenerated); C-161 hero2 eval hashes the stored blob.
+check.sh c29 (after all 5 cards): OK (target/check-c29.log).
+Next (one cargo task per round; pair with a vitest-only frontend card):
+1. C-181 Compressor + sidechain (engineer) ∥ C-184 automation lanes UI in Playlist (frontend, vitest only; gen already has the 3 commands; fake.ts must mirror them + get_context tracks[].automation).
+2. C-182 automation playback (engineer) ∥ —; then C-185 Playwright mixer.spec (reverb send → Reverb return meter data-peak-db rises above -96).
+3. C-186 M9-check, then critic review M9.
 Gotchas:
-- Struct literals of Track/Project live in engine tests (compile.rs ~1114, tests/engine_m1.rs, tests/mixer_graph.rs): model changes need `cargo check -p rdaw-engine --all-targets`.
-- Devin's shell refuses `> target/...` redirects: it runs plainly and reports exit codes. Always rerun acceptance yourself.
-- Devin can't run gen-schema/check.sh/fmt: orchestrator does cargo fmt --all, bash scripts/gen-schema.sh, check.sh (~20 min incl. Playwright). Use Monitor/background for check.sh.
+- Track struct literals live in engine tests/src: model changes need `cargo check -p rdaw-engine --all-targets`.
+- Devin's shell refuses `> target/...` redirects; always rerun acceptance yourself.
+- Devin can't run gen-schema/check.sh/fmt: orchestrator runs cargo fmt --all, bash scripts/gen-schema.sh, check.sh (~20 min, background it).
 - Playwright specs share one headless: end every spec with end_tx + new_project.
-- Board says MILESTONE=M1 because old M1-M7 med/low follow-up cards are open; current work is M9.
-Open med/low follow-ups M1–M7 (not blocking): C-45..C-49, C-66, C-69, C-93, C-94, C-96, C-97, C-99, C-100, C-111, C-113, C-121, C-123, C-140, C-141, C-155, C-159..C-162.
+- Board says MILESTONE=M1 because old M1-M7 med/low follow-ups are open; current work is M9.

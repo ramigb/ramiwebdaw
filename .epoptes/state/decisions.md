@@ -158,3 +158,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c28: C-178 pan = balance law (center unity), metronome/previews/monitoring bypass the mixer graph (Deviation line in architecture.md).
 2026-11-21 · c28: sends are post-fader (inserts → vol/pan → sends) · DAW convention; C-178 brief's test wrongly implied pre-fader, fixed in fix1.
 2026-11-21 · c28: Phase 0 limiter is zero-latency (instant-attack peak limiter + hard clamp at ceiling), no look-ahead · a 5 ms look-ahead without engine latency compensation shifted all mixed audio vs the metronome and broke recording alignment; look-ahead + PDC is later work. Logged in architecture Deviations.
+2026-11-21 · get_meters = peak-since-last-read polled by the UI (atomics, 256-bus cap, floor -96 dB), not a pushed event stream · simplest lock-free design; architecture.md never specified meters
+2026-11-21 · Mixer gets `playing` from App instead of polling get_transport · avoid 10 queries/s while stopped
+2026-11-21 · hero2 eval saves the project into its temp dir before import so the media blob path is known, then hashes it before/after · proves the real stored blob is untouched without a core change
+2026-11-21 · automation lanes are per track; targets = volume | pan | send{return_id} | instrument_param{param} | effect_param{effect,param} on that track; one lane per target; set_automation_points rejects (never clamps), materialize clamps · product.md §6.7 "per-track lanes"
