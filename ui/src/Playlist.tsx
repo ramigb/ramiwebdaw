@@ -1259,17 +1259,28 @@ export default function Playlist(props: {
 
   // §6.14: ONE fill_from_curve — the new arrangement lands in a NEW
   // branch the core names, leaving the live one untouched — then ONE
-  // switch_branch to it so the user hears the result. Both go through
-  // `run`, so either failure lands on the playlist-error line.
+  // switch_branch to it so the user hears the result. The fill goes
+  // through `run`; the switch is dispatched directly so its failure can
+  // name the branch it just created (the fill already landed — only
+  // the jump failed) and point at the branch picker.
   const fillFromCurve = () => {
     if (fillUnavailableReason() !== null) return;
     run({ cmd: "fill_from_curve", args: {} }, (r) => {
-      const branch = (r.value as { branch_id?: unknown } | null)?.branch_id;
+      const v = r.value as { branch_id?: unknown; name?: unknown } | null;
+      const branch = v?.branch_id;
       if (typeof branch !== "string") {
         setError("fill_from_curve returned no branch id");
         return;
       }
-      run({ cmd: "switch_branch", args: { branch } });
+      const name = typeof v?.name === "string" ? v.name : branch;
+      const switchFailed = (message: string) =>
+        setError(
+          `Created ${name}; switching to it failed: ${message}. Switch to it from the branch picker.`,
+        );
+      props.transport.dispatch({ cmd: "switch_branch", args: { branch } }).then(
+        (r) => (r.ok ? setError(null) : switchFailed(r.error.message)),
+        (e) => switchFailed(e instanceof Error ? e.message : String(e)),
+      );
     });
   };
 

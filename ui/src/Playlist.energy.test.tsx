@@ -309,4 +309,68 @@ describe("playlist Fill from curve button", () => {
     );
     expect(fillCalls()).toHaveLength(1);
   });
+
+  it("fill switch failure names the created branch", async () => {
+    const dispatched: Command[] = [];
+    const transport: Transport = {
+      dispatch: (c) => {
+        dispatched.push(c);
+        if (c.cmd === "fill_from_curve") {
+          return Promise.resolve({
+            ok: true,
+            value: { branch_id: "b1", name: "fill-3", sections: [] },
+            changed: false,
+          });
+        }
+        if (c.cmd === "switch_branch") {
+          return Promise.resolve({
+            ok: false,
+            error: {
+              code: "tx_open",
+              message: "a transaction is still open",
+            },
+          });
+        }
+        return Promise.resolve({ ok: true, value: {}, changed: false });
+      },
+      query: () => Promise.reject(new Error("no queries in this test")),
+      onChange: () => () => {},
+    };
+    // Sections + a curve, not previewing → Fill is enabled.
+    const ctx: ProjectContext = {
+      project: {
+        name: "T",
+        tempo_bpm: 120,
+        schema_version: 1,
+        sections: [{ id: "s1", name: "Intro", start: 0, end: 15360 }],
+        energy: [{ tick: 0, value: 0.5 }],
+      },
+      can_undo: false,
+      can_redo: false,
+      project_path: null,
+      open_tx_label: null,
+      warnings: [],
+    };
+    const { getByTestId } = render(() => (
+      <Playlist transport={transport} context={() => ctx} />
+    ));
+
+    const btn = getByTestId("energy-fill") as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    fireEvent.click(btn);
+
+    // The branch was made — only the jump failed, so the error line
+    // names it and points at the branch picker.
+    await waitFor(() => getByTestId("playlist-error"));
+    const error = getByTestId("playlist-error").textContent ?? "";
+    expect(error).toContain("Created fill-3");
+    expect(error).toContain("branch picker");
+
+    expect(dispatched.filter((c) => c.cmd === "fill_from_curve")).toHaveLength(
+      1,
+    );
+    const switches = dispatched.filter((c) => c.cmd === "switch_branch");
+    expect(switches).toHaveLength(1);
+    expect((switches[0].args as { branch: string }).branch).toBe("b1");
+  });
 });

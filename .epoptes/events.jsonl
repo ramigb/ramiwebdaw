@@ -181,3 +181,5 @@
 {"ts":"2026-11-21T20:46:14.460Z","run":"r1","cycle":32,"src":"runner","type":"cycle.end","exit":"ok","duration_s":2208,"cost_usd":3.875643,"turns":83}
 {"ts":"2026-11-21T20:46:14.461Z","run":"r1","cycle":32,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-21T20:46:29.472Z","run":"r1","cycle":33,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-21T20:58:06.144Z","run":"r1","cycle":33,"src":"orchestrator","type":"milestone","active_s":82112,"text":"M10: energy curve lane + fill_from_curve arranges a new branch by section energy (capped, LLM-fixable), Fill button, hero 5 plan; check.sh OK, M10 PASS"}
+{"ts":"2026-11-21T20:58:15.795Z","run":"r1","cycle":33,"src":"orchestrator","type":"round","n":2}
