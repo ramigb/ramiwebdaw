@@ -13,8 +13,10 @@
  * `delete_clips`, M → `set_clip_muted`; selection itself is view-local.
  * A clip whose slot holds more than one alternative shows a stack
  * badge; clicking it docks the StackPopover under the clip, `[`/`]`
- * flip the selected clip's slot via `set_active_alternative`, and
- * Ctrl+Shift+D copies the active alternative via `add_alternative`.
+ * flip the selected clip's slot via `set_active_alternative`,
+ * Ctrl+Shift+D copies the active alternative via `add_alternative`,
+ * and Shift+D rolls a seeded variation via `dice` at the popover's
+ * strength slider setting.
  * Dragging on the ruler previews the loop region and commits ONE
  * `set_loop` on release; double-clicking an empty lane spot places a
  * pattern clip through `add_pattern_clip` (creating a pattern first
@@ -298,6 +300,9 @@ export default function Playlist(props: {
   // The clip whose stack popover is open (anchored under the clip's
   // left edge); null = closed. A deleted clip un-renders it.
   const [stackFor, setStackFor] = createSignal<string | null>(null);
+  // Dice strength 0.1–0.9 — the popover slider and Shift+D share it;
+  // view-local, never project state.
+  const [diceStrength, setDiceStrength] = createSignal(0.5);
 
   const tracks = createMemo<TrackView[]>(() => {
     const list = props.context()?.project.tracks;
@@ -940,6 +945,18 @@ export default function Playlist(props: {
     });
   };
 
+  /** Shift+D: roll a seeded variation of the selected clip's slot —
+   * the roll lands on top of the stack, made active; the popover's
+   * strength slider sets how wild it is. */
+  const diceStack = () => {
+    const slotId = selectedStackSlot();
+    if (slotId === undefined) return;
+    run({
+      cmd: "dice",
+      args: { slot: slotId, strength: diceStrength() },
+    });
+  };
+
   /** Ctrl+D: copies land right after the selection (default delta)
    * and stay linked to the same slots; the copies become selected. */
   const duplicateSelection = () => {
@@ -1038,6 +1055,19 @@ export default function Playlist(props: {
       e.preventDefault();
       e.stopPropagation();
       duplicateAsAlternative();
+      return;
+    }
+    if (
+      e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      e.key.toLowerCase() === "d"
+    ) {
+      if (selectedStackSlot() === undefined) return;
+      e.preventDefault();
+      e.stopPropagation();
+      diceStack();
       return;
     }
     if (
@@ -1607,6 +1637,8 @@ export default function Playlist(props: {
                         context={props.context}
                         slotId={clip().slot ?? ""}
                         leftPx={clip().start / TICKS_PER_PX}
+                        diceStrength={diceStrength}
+                        onDiceStrength={setDiceStrength}
                         onClose={() => setStackFor(null)}
                         onError={setError}
                       />

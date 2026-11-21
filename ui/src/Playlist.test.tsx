@@ -1428,4 +1428,58 @@ describe("playlist stacks", () => {
       expect(getByTestId(`playlist-clip-${clip}-stack`).textContent).toBe("3"),
     );
   });
+
+  it("Shift+D dices the selected clip's slot", async () => {
+    const transport = new FakeTransport();
+    const { clip, slot, pattern } = await seedStack(transport, 2);
+    await dispatch(transport, {
+      cmd: "add_notes",
+      args: {
+        pattern,
+        notes: [
+          { key: 36, start: 0, len: 240 },
+          { key: 38, start: 960, len: 240 },
+        ],
+      },
+    });
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    const before = (await slotVariants(transport, slot)).variants.length;
+    fireEvent.keyDown(getByTestId("playlist"), { key: "D", shiftKey: true });
+
+    // Exactly one dice dispatch — not the copy or clip-duplicate paths.
+    const dice = callsOf(spy, "dice");
+    expect(dice).toHaveLength(1);
+    expect(dice[0][0]).toEqual({
+      cmd: "dice",
+      args: { slot, strength: 0.5 },
+    });
+    expect(callsOf(spy, "add_alternative")).toHaveLength(0);
+    expect(callsOf(spy, "duplicate_clips")).toHaveLength(0);
+    // The roll lands on top of the stack — the mirror grew it to 3.
+    await waitFor(async () =>
+      expect((await slotVariants(transport, slot)).variants).toHaveLength(
+        before + 1,
+      ),
+    );
+    await waitFor(() =>
+      expect(getByTestId(`playlist-clip-${clip}-stack`).textContent).toBe("3"),
+    );
+  });
+
+  it("Shift+D without a selection dispatches nothing", async () => {
+    const transport = new FakeTransport();
+    await seedStack(transport, 2);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.keyDown(getByTestId("playlist"), { key: "D", shiftKey: true });
+    expect(callsOf(spy, "dice")).toHaveLength(0);
+  });
 });

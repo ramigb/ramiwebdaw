@@ -24,7 +24,7 @@ const TRACK_COLOR_COUNT = 12;
 const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -456,7 +456,15 @@ interface FakePattern {
   swing: number;
   row_lengths: Record<string, number>;
   notes: FakeNote[];
-  origin: { type: "manual" };
+  origin:
+    | { type: "manual" }
+    | {
+        type: "dice";
+        parent: string;
+        seed: number;
+        strength: number;
+        focus: string;
+      };
 }
 
 /** A track's instrument, like `Instrument` in crates/core/src/model.rs. */
@@ -901,6 +909,41 @@ const melodicParamDescriptors = (): Record<string, unknown>[] => [
     default: MELODIC_ROOT_DEFAULT,
   },
 ];
+
+/** mulberry32 — the tiny PRNG behind the fake's `dice` stub: same seed
+ * → same stream, so a roll is reproducible by its seed alone. */
+const mulberry32 = (seed: number): (() => number) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+/** dice::fingerprint — the note fields the fake's dice may change,
+ * vel rounded to 1/1000 like the core. Ids are ignored. */
+const diceFingerprint = (n: FakeNote): string =>
+  `${n.key}:${n.start}:${n.len}:${Math.round(n.vel * 1000)}`;
+
+/** dice::changed_notes — multiset symmetric-difference count of two
+ * note lists' fingerprints (a moved note counts twice). */
+const diceChangedNotes = (before: FakeNote[], after: FakeNote[]): number => {
+  const counts = new Map<string, number>();
+  for (const n of before) {
+    const f = diceFingerprint(n);
+    counts.set(f, (counts.get(f) ?? 0) + 1);
+  }
+  for (const n of after) {
+    const f = diceFingerprint(n);
+    counts.set(f, (counts.get(f) ?? 0) - 1);
+  }
+  let total = 0;
+  for (const c of counts.values()) total += Math.abs(c);
+  return total;
+};
 
 export class FakeTransport implements Transport {
   private project: Snapshot = {
@@ -2725,6 +2768,119 @@ export class FakeTransport implements Transport {
         this.commit();
         sl.active = index;
         return ok({ slot_id: sl.id, index, quantize: q }, true);
+      }
+      case "dice": {
+        const slot = this.project.slots[args.slot as string];
+        if (slot === undefined) {
+          return err("invalid_args", this.unknownSlotMessage(args.slot));
+        }
+        const strength = args.strength;
+        if (
+          typeof strength !== "number" ||
+          !Number.isFinite(strength) ||
+          strength < 0 ||
+          strength > 1
+        ) {
+          return err(
+            "invalid_args",
+            `strength must be between 0 and 1 (got ${JSON.stringify(args.strength)}). 0.1 is subtle, 0.9 is wild. Example: {"slot":"${slot.id}","strength":0.5}`,
+          );
+        }
+        const focus =
+          args.focus === undefined || args.focus === null ? "all" : args.focus;
+        if (
+          focus !== "rhythm" &&
+          focus !== "pitch" &&
+          focus !== "velocity" &&
+          focus !== "all"
+        ) {
+          return err(
+            "invalid_args",
+            `unknown focus ${JSON.stringify(args.focus)}. Valid values: "rhythm", "pitch", "velocity", "all" (default "all"). Example: {"slot":"${slot.id}","strength":${strength},"focus":"all"}`,
+          );
+        }
+        const activePid = slot.variants[slot.active];
+        const activePat =
+          activePid !== undefined
+            ? this.project.patterns[activePid]
+            : undefined;
+        if (activePat === undefined) {
+          return err("invalid_args", this.unknownPatternMessage(activePid));
+        }
+        if (activePat.notes.length === 0) {
+          return err(
+            "invalid_args",
+            `pattern "${activePat.id}" (slot "${slot.id}") has no notes — dice needs notes to vary; add notes first (add_notes / toggle_step)`,
+          );
+        }
+        let seed: number;
+        if (args.seed === undefined || args.seed === null) {
+          // An omitted seed derives from the id counter — deterministic
+          // per call, distinct across calls, like the core.
+          seed = this.idCounter;
+        } else if (
+          typeof args.seed === "number" &&
+          Number.isInteger(args.seed) &&
+          args.seed >= 0
+        ) {
+          seed = args.seed;
+        } else {
+          return err(
+            "invalid_args",
+            `seed must be a non-negative integer (got ${JSON.stringify(args.seed)}) — omit it to derive one; the used seed is always returned`,
+          );
+        }
+        // The stub mutator: a seeded per-note pass of pitch steps,
+        // start nudges and velocity humanize, each touching ~strength
+        // of the notes. The real drum/melodic pipelines live in the
+        // core's dice.rs — what the fake mirrors is the contract:
+        // seeded determinism, stack append + activate, one undo step.
+        const rand = mulberry32(seed);
+        const may = (fam: "rhythm" | "pitch" | "velocity") =>
+          focus === "all" || focus === fam;
+        const newPat = clone(activePat);
+        newPat.id = this.nextId();
+        newPat.notes = newPat.notes.map((n) => {
+          const m = { ...n, id: this.nextId() };
+          if (may("pitch") && rand() < strength) {
+            m.key = Math.min(
+              127,
+              Math.max(
+                0,
+                m.key + (rand() < 0.5 ? -1 : 1) * (1 + Math.floor(rand() * 2)),
+              ),
+            );
+          }
+          if (may("rhythm") && rand() < strength * 0.5) {
+            const room = Math.max(0, newPat.length_ticks - m.len);
+            m.start = Math.min(
+              room,
+              Math.max(0, m.start + (rand() < 0.5 ? -STEP_TICKS : STEP_TICKS)),
+            );
+          }
+          if (may("velocity") && rand() < strength) {
+            const v = m.vel + (rand() * 2 - 1) * 0.4 * strength;
+            m.vel = Math.round(Math.min(1, Math.max(0.05, v)) * 1000) / 1000;
+          }
+          return m;
+        });
+        const changed = diceChangedNotes(activePat.notes, newPat.notes);
+        newPat.origin = {
+          type: "dice",
+          parent: activePat.id,
+          seed,
+          strength,
+          focus,
+        };
+        const index = slot.variants.length;
+        this.commit();
+        this.project.patterns[newPat.id] = newPat;
+        slot.variants.push(newPat.id);
+        slot.active = index;
+        return ok(
+          { pattern_id: newPat.id, index, seed, changed_notes: changed },
+          true,
+        );
       }
       case "set_keeper": {
         const slot = this.project.slots[args.slot as string];
