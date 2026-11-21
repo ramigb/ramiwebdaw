@@ -845,3 +845,9 @@
 {"ts":"2026-11-21T20:34:26.202Z","op":"comment","id":"C-206","text":"Fill button in energy lane header → one fill_from_curve + switch_branch, disabled with reasons; fake.ts mirrors fill_from_curve; +6 vitest","by":"orchestrator","cycle":32}
 {"ts":"2026-11-21T20:34:26.476Z","op":"set","id":"C-203","by":"orchestrator","cycle":32,"column":"done"}
 {"ts":"2026-11-21T20:34:26.478Z","op":"comment","id":"C-203","text":"hero5 scripted plan (get_context full → fill_from_curve), evals/hero5 fixture/check/eval, turns.mjs PASS hero5, scripted eval pass","by":"orchestrator","cycle":32}
+{"ts":"2026-11-21T20:35:00.591Z","op":"set","id":"C-204","by":"orchestrator","cycle":32,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T20:35:00.887Z","op":"set","id":"C-205","by":"orchestrator","cycle":32,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-21T20:41:50.788Z","op":"set","id":"C-204","by":"orchestrator","cycle":32,"column":"done"}
+{"ts":"2026-11-21T20:41:50.790Z","op":"comment","id":"C-204","text":"ui/e2e/energy.spec.ts: draw curve by pointer, Fill, new branch Hook thicker, original untouched; all 11 specs pass","by":"orchestrator","cycle":32}
+{"ts":"2026-11-21T20:41:51.071Z","op":"set","id":"C-205","by":"orchestrator","cycle":32,"column":"done"}
+{"ts":"2026-11-21T20:41:51.073Z","op":"comment","id":"C-205","text":"check_M10: spectrogram, view_spectrogram, energy, fill, PASS hero5, hero5 scripted eval, energy Playwright story; M10 PASS (target/ms-M10-c32.log)","by":"orchestrator","cycle":32}

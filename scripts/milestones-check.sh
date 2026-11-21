@@ -854,8 +854,105 @@ check_M9() {
 
 # M10
 check_M10() {
-    echo "M10: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M10 analysis spectrogram tests =="
+    if cargo test -p rdaw-analysis --test spectrogram 2>&1 | tee target/ms-M10-analysis-spectrogram.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M10-analysis-spectrogram.log \
+        spectrogram_png_has_requested_size \
+        spectrogram_axes_are_drawn \
+        spectrogram_bright_band_at_sine || status=1
+
+    echo "== M10 headless view_spectrogram tests =="
+    if cargo test -p rdaw-headless --test view_spectrogram 2>&1 | tee target/ms-M10-headless-view-spectrogram.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M10-headless-view-spectrogram.log \
+        view_spectrogram_mix_render_bars_axis \
+        mcp_view_spectrogram_returns_image_content || status=1
+
+    echo "== M10 core energy tests =="
+    if cargo test -p rdaw-core --test energy 2>&1 | tee target/ms-M10-core-energy.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M10-core-energy.log \
+        set_energy_points_roundtrips_sorted || status=1
+
+    echo "== M10 core fill tests =="
+    if cargo test -p rdaw-core --test fill 2>&1 | tee target/ms-M10-core-fill.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M10-core-fill.log \
+        fill_high_energy_sections_have_more_active_roles \
+        fill_always_creates_a_new_branch || status=1
+
+    echo "== M10 hero 5 scripted plan build =="
+    if cargo build -q -p rdaw-headless 2>&1 | tee target/ms-M10-headless-build.log; then
+        :
+    else
+        status=1
+    fi
+    echo "== M10 hero 5 scripted plan =="
+    if (cd ui && node ../evals/turns.mjs) 2>&1 | tee target/ms-M10-turns.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -qx 'PASS hero5' target/ms-M10-turns.log; then
+        :
+    else
+        echo "MISSING PASS: hero 5 scripted plan" >&2
+        status=1
+    fi
+
+    echo "== M10 hero 5 scripted eval =="
+    if test -f evals/hero5/eval.ts; then
+        :
+    else
+        echo "MISSING PASS: hero 5 eval file" >&2
+        status=1
+    fi
+    if (cd ui && npm run eval -- --eval hero5 --provider scripted --model hero5) 2>&1 | tee target/ms-M10-eval.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -F '"eval":"hero5"' target/ms-M10-eval.log | grep -Fq '"pass":true'; then
+        :
+    else
+        echo "MISSING PASS: hero 5 scripted eval" >&2
+        status=1
+    fi
+
+    echo "== M10 energy Playwright story =="
+    if (cd ui && npx playwright test e2e/energy.spec.ts) 2>&1 | tee target/ms-M10-pw.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -F 'energy curve → Fill → new branch thickens the Hook (live engine)' target/ms-M10-pw.log | grep -Fq '✓'; then
+        :
+    else
+        echo "MISSING PASS: energy Fill Playwright story" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M11
