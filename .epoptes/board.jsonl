@@ -766,3 +766,10 @@
 {"ts":"2026-11-21T14:36:11.187Z","op":"set","id":"C-179","by":"orchestrator","cycle":28,"column":"review"}
 {"ts":"2026-11-21T14:36:11.490Z","op":"set","id":"C-179","by":"orchestrator","cycle":28,"column":"done"}
 {"ts":"2026-11-21T14:36:11.492Z","op":"comment","id":"C-179","text":"EQ (RBJ HPF/shelves/peaks/LPF) + zero-latency limiter in engine fx.rs; FX state prealloc + carried across swaps by effect id; done-when EQ low-cut ≥12 dB + limiter ≤ ceiling pass; check.sh OK target/check-c28c.log","by":"orchestrator","cycle":28}
+{"ts":"2026-11-21T14:38:38.591Z","op":"set","id":"C-189","by":"orchestrator","cycle":29,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T14:38:38.884Z","op":"set","id":"C-161","by":"orchestrator","cycle":29,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T14:42:18.388Z","op":"set","id":"C-161","by":"orchestrator","cycle":29,"column":"review"}
+{"ts":"2026-11-21T14:47:23.410Z","op":"set","id":"C-189","by":"orchestrator","cycle":29,"column":"done"}
+{"ts":"2026-11-21T14:47:23.412Z","op":"comment","id":"C-189","text":"lock-free per-strip peak meters (engine meters.rs, 256-bus cap) + get_meters query (floor -96 dB); regenerated ui/src/gen","by":"orchestrator","cycle":29}
+{"ts":"2026-11-21T14:47:23.730Z","op":"set","id":"C-161","by":"orchestrator","cycle":29,"column":"done"}
+{"ts":"2026-11-21T14:47:23.732Z","op":"comment","id":"C-161","text":"hero2 eval saves the project first and hashes the stored media blob before/after; unit cases for blob change/vanish","by":"orchestrator","cycle":29}

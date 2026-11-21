@@ -1,8 +1,9 @@
 /**
  * The hero-2 checker (evals/hero2/check.ts): a hand-made good reply
  * set — 3 clips at the burst onsets, −1 dBFS peaks, ≥5 ms fades, an
- * unchanged source — passes; too few clips, a −3 dB clip and a 2 ms
- * fade each fail with a readable reason.
+ * unchanged source — passes; too few clips, a −3 dB clip, a 2 ms
+ * fade, a changed stored blob and a vanished blob each fail with a
+ * readable reason.
  */
 import { describe, expect, it } from "vitest";
 import { checkHero2 } from "../../../evals/hero2/check";
@@ -120,5 +121,36 @@ describe("checkHero2", () => {
     });
     expect(result.pass).toBe(false);
     expect(result.failures.join("\n")).toMatch(/source WAV.*non-destructive/);
+  });
+
+  it("fails when the stored blob's bytes changed, naming its path", () => {
+    const clips = goodClips();
+    const result = checkHero2({
+      context: goodContext(clips),
+      analyses: goodAnalyses(clips.map((c) => c.id)),
+      source: {
+        ...goodSource,
+        blobBefore: "sha256:blob",
+        blobAfter: "sha256:other",
+        blobPath: "/tmp/proj/audio/ab12",
+      },
+    });
+    expect(result.pass).toBe(false);
+    expect(result.failures.join("\n")).toMatch(
+      /stored media blob "\/tmp\/proj\/audio\/ab12".*changed or vanished/,
+    );
+  });
+
+  it("fails when the stored blob vanished after the turn", () => {
+    const clips = goodClips();
+    const result = checkHero2({
+      context: goodContext(clips),
+      analyses: goodAnalyses(clips.map((c) => c.id)),
+      source: { ...goodSource, blobBefore: "sha256:blob" },
+    });
+    expect(result.pass).toBe(false);
+    expect(result.failures.join("\n")).toMatch(
+      /stored media blob.*changed or vanished/,
+    );
   });
 });

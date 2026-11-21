@@ -2,9 +2,9 @@
  * Deterministic checker for hero prompt 2 — "Cut the silence and
  * normalize my vocal take" (docs/product.md §7.2). Pure: no I/O — the
  * eval hands it a reply set: the `get_context` snapshot, one
- * `analyze_audio` reply per audio clip, and the source file's digests
- * before/after the turn. Tests hand it fixtures. Every failure is a
- * readable sentence.
+ * `analyze_audio` reply per audio clip, and the digests of both the
+ * fixture WAV and the stored media-dir blob before/after the turn.
+ * Tests hand it fixtures. Every failure is a readable sentence.
  *
  * Pass criteria: the take is exactly 3 audio clips (one per burst);
  * every clip peaks at −1 dBFS ±0.1 — measured with `analyze_audio` on
@@ -12,7 +12,8 @@
  * `gain_db` applied (see `analyze_audio` in core.rs); every clip's
  * fade_in/fade_out is ≥ 5 ms at the project tempo (PPQ 960); clip
  * starts sit within pad_ms + 5 ms of the burst onsets (nothing moved
- * in time); and the source file's bytes are untouched.
+ * in time); and both the fixture WAV's and the stored blob's bytes are
+ * untouched — the blob is the file the engine actually plays.
  */
 import {
   BURST_COUNT,
@@ -83,7 +84,20 @@ export function audioClips(context: unknown): ClipInfo[] {
 export interface Hero2Replies {
   context?: unknown;
   analyses?: Record<string, unknown>;
-  source?: { before: unknown; after: unknown };
+  /**
+   * Non-destructive bytes check. `before`/`after` are the fixture
+   * WAV's digests; `blobBefore`/`blobAfter` are the digests of the
+   * media-dir blob `import_audio` stored — the file the engine plays.
+   * `blobPath` names that blob in the failure. A `blobBefore` with no
+   * matching `blobAfter` (the blob went missing) fails too.
+   */
+  source?: {
+    before: unknown;
+    after: unknown;
+    blobBefore?: unknown;
+    blobAfter?: unknown;
+    blobPath?: unknown;
+  };
 }
 
 function checkPeak(id: string, rep: Obj | null, failures: string[]): void {
@@ -172,14 +186,23 @@ export function checkHero2(replies: Hero2Replies): CheckResult {
     }
   }
 
-  if (
-    replies.source !== undefined &&
-    replies.source.before !== replies.source.after
-  ) {
-    failures.push(
-      "the source WAV's bytes changed during the turn — strip/normalize " +
-        "must be non-destructive: cuts and gain live on the clips, never the file",
-    );
+  if (replies.source !== undefined) {
+    const s = replies.source;
+    if (s.before !== s.after) {
+      failures.push(
+        "the source WAV's bytes changed during the turn — strip/normalize " +
+          "must be non-destructive: cuts and gain live on the clips, never the file",
+      );
+    }
+    if (s.blobBefore !== undefined && s.blobBefore !== s.blobAfter) {
+      const at = str(s.blobPath);
+      failures.push(
+        `the stored media blob${at === null ? "" : ` "${at}"`} the ` +
+          "engine plays changed or vanished during the turn — " +
+          "non-destructive audio means that file stays byte-identical: " +
+          "cuts and gain live on the clips, never the file",
+      );
+    }
   }
 
   return { pass: failures.length === 0, failures };
