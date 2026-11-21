@@ -8,6 +8,8 @@ Next 3:
 - C-147 M7-6 headless analyze_audio + render_and_analyze (touches dispatch.rs: don't pair with C-121).
 Parallel frontend idea while engineer cards run: C-150 (M7-9 UI) can start with set_clip_gain/set_clip_fades now (they're in ui/src/gen), but normalize/strip/take need C-146/C-148 first: maybe wait.
 Gotchas:
+- C-146 must fix: split_clip copies fade_in AND fade_out to both halves (core.rs ~3591-3678); left keeps fade_in, right keeps fade_out; trim_clip must clamp fades to the new len. Core test for each.
+- M8 (C-18): onsets fire on hard note-offs (C-144 test uses a 25 ms release); auto_slice on chopped breaks will hit it.
 - fake.ts has a hard-coded command list (line ~27); new commands are not yet mirrored there (set_clip_gain/fades) → C-150 does it. check.sh still passes without it.
 - Devin can't redirect to target/: briefs say "run without it"; orchestrator re-verifies (vitest is light enough to run alongside a cargo worker).
 - After every command change: cargo fmt --all, bash scripts/gen-schema.sh, check.sh (~10 min).
