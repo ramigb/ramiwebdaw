@@ -177,3 +177,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c33 · CLAP for M11: Xenova/clap-htsat-unfused int8-quantized ONNX (audio 34 MB + text 127 MB) pinned to rev c28f288, not fp32 (619 MB) · 7 GB RAM box and smaller download; Apache-2.0; quality check is C-209's kick-vs-hat ranking test
 2026-11-21 · c33 · M10 closed without a second critic pass · its only high (C-215) is fixed and covered by fill_rejects_huge_section_without_oom; med/low follow-ups C-216..C-218 stay open like M1-M9's
 2026-11-21 · c33 · accepted ort load-dynamic deviation (C-207) · static ORT prebuilt needs glibc ≥2.38, WSL has 2.31; follow-up C-220 makes it Linux-only and pins the dylib download so fresh machines/check.sh work
+2026-11-21 · c33 · narrow critic re-review of C-215: resolved, no new high (scores c33) → M10 close now matches the rule

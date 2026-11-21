@@ -1,5 +1,5 @@
 # Handoff (end of cycle 33)
-M10 CLOSED (milestone event + Telegram sent). Current: M11 (local AI runtime + vibe search). M11 done-when items: none filled in milestones-check yet; foundations in.
+M10 CLOSED (milestone event + Telegram sent; narrow critic re-review c33: resolved, no high). check.sh OK on HEAD after all c33 cards: target/check-c33b.log. Current: M11 (local AI runtime + vibe search). M11 done-when items: none filled in milestones-check yet; foundations in.
 Done in c33: C-215 fill tile cap (check.sh OK target/check-c33.log, M10 PASS); C-208 models.toml (CLAP int8 ONNX, rev c28f288, 7 files, SHA-256); C-207 crates/ml (manifest, download_model w/ progress/cancel/verify/atomic rename, ort session, MlError, models_dir); C-217 Fill switch-failure msg; C-220 ort load-dynamic Linux-only + pinned ORT 1.32 dylib in fetch-models.sh.
 Models + ORT are installed at ~/.local/share/ramiwebdaw/{models,onnxruntime} (fetch-models.sh, idempotent).
 Next:

@@ -57,3 +57,7 @@ date when adding dependencies or pinned model downloads.
 | ai | 7.0.177 | Apache-2.0 | ui/src/agent (LLM providers / tool loop) |
 | zod | 4.6.7 | MIT | ui/src/agent (LLM providers / tool loop) |
 | CLAP HTSAT-unfused (Xenova ONNX export of laion/clap-htsat-unfused) | rev c28f288 | Apache-2.0 | crates/ml (vibe search audio/text embeddings; downloaded on demand by download_model / scripts/fetch-models.sh, not bundled) |
+| rustls | 0.23 | Apache-2.0 OR ISC OR MIT | crates/ml (TLS for ureq model downloads) |
+| ring | 0.17 | Apache-2.0 AND ISC | crates/ml (crypto backend for rustls) |
+| rustls-webpki / untrusted | 0.103 / 0.9 | ISC | crates/ml (certificate verification for rustls) |
+| webpki-roots | 1.0 | CDLA-Permissive-2.0 | crates/ml (Mozilla root certificates for model downloads) |
