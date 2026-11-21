@@ -45,6 +45,10 @@ enum Control {
     /// Swap the compiled project (keeps the playhead tick — the
     /// renderer re-seeks under the new tempo map).
     SetProject(Arc<EngineProject>),
+    /// Swap the compiled project on the next `u64`-tick boundary
+    /// (bar/beat) once the playhead reaches it — the engine picks and
+    /// splits at the exact frame inside `process`.
+    SetProjectQuantized(Arc<EngineProject>, u64),
     Play,
     Stop,
     /// Move the playhead to `tick` (PPQ 960).
@@ -150,6 +154,20 @@ impl EngineHandle {
         self.send(Control::SetProject(project))
     }
 
+    /// Queue a quantized project swap (C-126): while playing, the new
+    /// project takes over on the first frame at or after the playhead
+    /// whose tick is a multiple of `quantum_ticks` (bar = 3 840,
+    /// beat = 960 at PPQ 960, 4/4), or on the loop start when the loop
+    /// wraps first. Stopped, it swaps immediately like
+    /// [`set_project`](Self::set_project).
+    pub fn set_project_quantized(
+        &self,
+        project: Arc<EngineProject>,
+        quantum_ticks: u64,
+    ) -> Result<(), ControlSendError> {
+        self.send(Control::SetProjectQuantized(project, quantum_ticks))
+    }
+
     /// Start (or resume) playback at the current playhead.
     pub fn play(&self) -> Result<(), ControlSendError> {
         self.send(Control::Play)
@@ -238,6 +256,12 @@ impl AudioRenderer {
         self.engine.sample_rate()
     }
 
+    /// The timeline frame a pending quantized swap lands on (`None`
+    /// when no swap is queued) — diagnostic/test surface for C-126.
+    pub fn pending_switch_frame(&self) -> Option<u64> {
+        self.engine.pending_switch_frame()
+    }
+
     /// Render into interleaved f32 `out` with `channels` channels
     /// (`out.len() = frames * channels`). Channel mapping: 1 = stereo
     /// mid mix, 2 = copy, >2 = L/R into the first two and silence in
@@ -267,6 +291,10 @@ impl AudioRenderer {
                 Ok(Control::Stop) => self.engine.stop(),
                 Ok(Control::SetPlayhead(tick)) => self.engine.set_playhead(tick),
                 Ok(Control::SetProject(project)) => self.swap_project(project),
+                Ok(Control::SetProjectQuantized(project, quantum)) => {
+                    let old = self.engine.set_project_quantized(project, quantum);
+                    self.retire_old(old);
+                }
                 Ok(Control::Preview(p)) => self.start_preview(p),
                 Err(_) => break,
             }
@@ -278,7 +306,15 @@ impl AudioRenderer {
     /// tick on a tempo change) and lets voices ring; the retired
     /// project goes home through the return ring.
     fn swap_project(&mut self, project: Arc<EngineProject>) {
-        let Some(old) = self.engine.set_project(project) else {
+        let old = self.engine.set_project(project);
+        self.retire_old(old);
+    }
+
+    /// Send a swapped-out project home through the return ring (the
+    /// control thread frees it); a full ring leaks instead of
+    /// deallocating on the audio thread.
+    fn retire_old(&mut self, old: Option<Arc<EngineProject>>) {
+        let Some(old) = old else {
             return;
         };
         match self.retire.push(Garbage::Project(old)) {
@@ -352,6 +388,10 @@ impl AudioRenderer {
                         }
                     }
                 }
+                // A quantized switch may have swapped mid-block: its
+                // retired project goes home through the same ring.
+                let retired = self.engine.take_retired();
+                self.retire_old(retired);
                 done += n;
             }
             for tail in &mut out[frames * channels..] {

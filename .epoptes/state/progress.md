@@ -52,3 +52,4 @@ One row per round, newest at the bottom.
 | c17 | 0h14m | C-108, C-112 | ok | Tauri audio drop + 8-bar arrangement Playwright story; M4/M5 gates tightened |
 | c17 | 0h22m | C-120 | ok | MP3 gapless: onset 1109 → 4 frames; M5 done (critic 9/9/9/8/8) |
 | c17 | 0h26m | C-16 | ok | M6 expanded into 11 cards C-125..C-135 |
+| c18 | 0h11m | C-125 C-124 | ok | stack commands + get_slot in core; snap Deviation line |

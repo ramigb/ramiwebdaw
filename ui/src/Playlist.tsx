@@ -11,6 +11,10 @@
  * on release: a body drag → `move_clips`, an edge drag → `trim_clip`,
  * Alt+click → `split_clip`, Ctrl+D → `duplicate_clips`, Del →
  * `delete_clips`, M → `set_clip_muted`; selection itself is view-local.
+ * A clip whose slot holds more than one alternative shows a stack
+ * badge; clicking it docks the StackPopover under the clip, `[`/`]`
+ * flip the selected clip's slot via `set_active_alternative`, and
+ * Ctrl+Shift+D copies the active alternative via `add_alternative`.
  * Dragging on the ruler previews the loop region and commits ONE
  * `set_loop` on release; double-clicking an empty lane spot places a
  * pattern clip through `add_pattern_clip` (creating a pattern first
@@ -34,6 +38,8 @@ import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
 import { dropAudioFiles } from "./audioDrop";
+import { flipIndex } from "./keyboard";
+import StackPopover from "./StackPopover";
 
 /** Timeline scale: one bar renders PX_PER_BAR wide (40 px per beat). */
 const PX_PER_BAR = 96;
@@ -289,6 +295,9 @@ export default function Playlist(props: {
   const [renamingSection, setRenamingSection] = createSignal<string | null>(
     null,
   );
+  // The clip whose stack popover is open (anchored under the clip's
+  // left edge); null = closed. A deleted clip un-renders it.
+  const [stackFor, setStackFor] = createSignal<string | null>(null);
 
   const tracks = createMemo<TrackView[]>(() => {
     const list = props.context()?.project.tracks;
@@ -413,6 +422,14 @@ export default function Playlist(props: {
   });
   const isLinked = (clip: ClipView) =>
     clip.slot !== undefined && (slotUse().get(clip.slot) ?? 0) > 1;
+
+  /** How many alternatives the clip's slot holds — the stack badge
+   * shows this when it is more than one. */
+  const stackCount = (clip: ClipView): number => {
+    if (clip.slot === undefined) return 0;
+    const v = slots()[clip.slot]?.variants;
+    return Array.isArray(v) ? v.length : 0;
+  };
 
   const selClips = createMemo(() =>
     allClips().filter((c) => selected().has(c.id)),
@@ -886,6 +903,43 @@ export default function Playlist(props: {
     window.addEventListener("mouseup", up);
   };
 
+  /** The slot [ ] and Ctrl+Shift+D act on: the first selected pattern
+   * clip's slot (timeline order). Audio clips have no slot; an empty
+   * or audio-only selection gives undefined → no dispatch. */
+  const selectedStackSlot = (): string | undefined =>
+    selClips().find((c) => c.kind === "pattern" && c.slot !== undefined)?.slot;
+
+  /** [ / ]: flip the selected clip's slot to the previous / next
+   * alternative, wrapping around; lands on the next bar while
+   * playing. A single-alternative slot has nowhere to flip to. */
+  const flipStack = (dir: -1 | 1) => {
+    const slotId = selectedStackSlot();
+    if (slotId === undefined) return;
+    const s = slots()[slotId];
+    const n = Array.isArray(s?.variants) ? s.variants.length : 0;
+    const index = flipIndex(
+      typeof s?.active === "number" ? s.active : 0,
+      dir,
+      n,
+    );
+    if (index === null) return;
+    run({
+      cmd: "set_active_alternative",
+      args: { slot: slotId, index, quantize: "bar" },
+    });
+  };
+
+  /** Ctrl+Shift+D: copy the slot's active alternative as a new one —
+   * made active so it can be edited by hand right away. */
+  const duplicateAsAlternative = () => {
+    const slotId = selectedStackSlot();
+    if (slotId === undefined) return;
+    run({
+      cmd: "add_alternative",
+      args: { slot: slotId, from: "copy_active" },
+    });
+  };
+
   /** Ctrl+D: copies land right after the selection (default delta)
    * and stay linked to the same slots; the copies become selected. */
   const duplicateSelection = () => {
@@ -979,10 +1033,33 @@ export default function Playlist(props: {
       deleteSelection();
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
+      if (selectedStackSlot() === undefined) return;
+      e.preventDefault();
+      e.stopPropagation();
+      duplicateAsAlternative();
+      return;
+    }
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === "d"
+    ) {
       e.preventDefault();
       e.stopPropagation();
       duplicateSelection();
+      return;
+    }
+    if (
+      (e.key === "[" || e.key === "]") &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
+      if (selectedStackSlot() === undefined) return;
+      e.preventDefault();
+      e.stopPropagation();
+      flipStack(e.key === "]" ? 1 : -1);
       return;
     }
     if (
@@ -1470,6 +1547,28 @@ export default function Playlist(props: {
                               ⇄
                             </span>
                           </Show>
+                          <Show when={stackCount(clip) > 1}>
+                            <button
+                              type="button"
+                              class="pl-clip-stack"
+                              data-stack-badge
+                              data-testid={`playlist-clip-${clip.id}-stack`}
+                              title={`${stackCount(clip)} alternatives — click to list them; flip with [ and ].`}
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                rootEl?.focus();
+                                setSelected(new Set([clip.id]));
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setStackFor(
+                                  stackFor() === clip.id ? null : clip.id,
+                                );
+                              }}
+                            >
+                              {stackCount(clip)}
+                            </button>
+                          </Show>
                           <For each={loopMarks(shown())}>
                             {(mark) => (
                               <span
@@ -1494,6 +1593,25 @@ export default function Playlist(props: {
                       );
                     }}
                   </For>
+                  <Show
+                    when={track.clips.find(
+                      (c) =>
+                        c.id === stackFor() &&
+                        c.kind === "pattern" &&
+                        c.slot !== undefined,
+                    )}
+                  >
+                    {(clip) => (
+                      <StackPopover
+                        transport={props.transport}
+                        context={props.context}
+                        slotId={clip().slot ?? ""}
+                        leftPx={clip().start / TICKS_PER_PX}
+                        onClose={() => setStackFor(null)}
+                        onError={setError}
+                      />
+                    )}
+                  </Show>
                 </div>
               </div>
             )}

@@ -491,3 +491,11 @@
 {"ts":"2026-11-21T02:24:58.407Z","op":"comment","id":"C-125","text":"5 stack commands + get_slot query in core, 10 tests in crates/core/tests/stacks.rs, schema regen, check.sh green","by":"orchestrator","cycle":18}
 {"ts":"2026-11-21T02:24:58.696Z","op":"set","id":"C-124","by":"orchestrator","cycle":18,"column":"done"}
 {"ts":"2026-11-21T02:24:58.698Z","op":"comment","id":"C-124","text":"Deviations line: Playlist snap mode is a UI view preference","by":"orchestrator","cycle":18}
+{"ts":"2026-11-21T02:25:04.242Z","op":"set","id":"C-126","by":"orchestrator","cycle":18,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T02:25:04.630Z","op":"set","id":"C-131","by":"orchestrator","cycle":18,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T02:30:55.920Z","op":"set","id":"C-131","by":"orchestrator","cycle":18,"column":"review"}
+{"ts":"2026-11-21T02:39:30.125Z","op":"set","id":"C-126","by":"orchestrator","cycle":18,"column":"review"}
+{"ts":"2026-11-21T02:42:45.902Z","op":"set","id":"C-126","by":"orchestrator","cycle":18,"column":"done"}
+{"ts":"2026-11-21T02:42:45.903Z","op":"comment","id":"C-126","text":"engine set_project_quantized: swap on exact bar/beat sample, loop-aware, stop/seek flush; 8 alt_switch tests + headless test; no_alloc green","by":"orchestrator","cycle":18}
+{"ts":"2026-11-21T02:42:46.178Z","op":"set","id":"C-131","by":"orchestrator","cycle":18,"column":"done"}
+{"ts":"2026-11-21T02:42:46.179Z","op":"comment","id":"C-131","text":"fake.ts stack commands + get_slot; stack badge, StackPopover, [ ] flip, Ctrl+Shift+D; 8+ vitest","by":"orchestrator","cycle":18}

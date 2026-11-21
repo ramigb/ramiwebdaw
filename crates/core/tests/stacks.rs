@@ -288,8 +288,13 @@ fn set_active_alternative_by_clip_flips_linked_clips() {
     assert_eq!(v["slot_id"], json!(slot));
     assert_eq!(v["index"], json!(1));
     assert_eq!(v["quantize"], json!("bar"), "default quantize");
-    // The switch intent is kept for the engine bridge (C-126).
-    assert_eq!(core.last_switch(), Some(&(slot.clone(), "bar".to_string())));
+    // The switch intent is kept for the engine bridge (C-126) —
+    // taking it clears it.
+    assert_eq!(
+        core.take_last_switch(),
+        Some((slot.clone(), "bar".to_string()))
+    );
+    assert_eq!(core.take_last_switch(), None);
 
     // Both linked clips resolve to the new variant — they share the slot.
     let project = core.project();

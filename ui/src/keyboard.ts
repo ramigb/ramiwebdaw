@@ -81,6 +81,21 @@ export function shiftOctave(base: number, dir: -1 | 1): number {
   return Math.min(108, Math.max(0, base + dir * 12));
 }
 
+/**
+ * Wrap-around variant index for `[` / `]` stack flips: `dir` −1 steps
+ * to the previous alternative, +1 to the next. `null` for a stack too
+ * small to flip (or a bogus count) — the caller dispatches nothing.
+ */
+export function flipIndex(
+  active: number,
+  dir: -1 | 1,
+  count: number,
+): number | null {
+  if (!Number.isInteger(count) || count < 2) return null;
+  const a = Number.isInteger(active) ? active : 0;
+  return (((a + dir) % count) + count) % count;
+}
+
 const NOTE_NAMES = [
   "C",
   "C#",

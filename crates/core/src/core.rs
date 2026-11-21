@@ -455,12 +455,12 @@ impl Core {
         self.transport
     }
 
-    /// The most recent `set_active_alternative` intent as
-    /// `(slot_id, quantize)` — runtime state for the engine bridge
-    /// (C-126), never in the doc. `None` until the first switch
-    /// request; not cleared by undo.
-    pub fn last_switch(&self) -> Option<&(String, String)> {
-        self.last_switch.as_ref()
+    /// Takes the most recent `set_active_alternative` intent as
+    /// `(slot_id, quantize)`, clearing it — runtime state for the
+    /// engine bridge (C-126), never in the doc. `None` until the
+    /// first switch request; not cleared by undo.
+    pub fn take_last_switch(&mut self) -> Option<(String, String)> {
+        self.last_switch.take()
     }
 
     /// The runtime view state (focused view, target, range, selection)

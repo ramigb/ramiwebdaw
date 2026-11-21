@@ -24,9 +24,9 @@ const TRACK_COLOR_COUNT = 12;
 const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
+  "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -1025,6 +1025,9 @@ export class FakeTransport implements Transport {
       }
       return Promise.resolve({ pattern: clone(pattern) });
     }
+    if (name === "get_slot") {
+      return Promise.resolve().then(() => this.getSlot(args));
+    }
     if (name === "get_transport") {
       return Promise.resolve({
         playing: this.playing,
@@ -1181,7 +1184,10 @@ export class FakeTransport implements Transport {
    * (start, then end, then id). */
   private sortSections(): void {
     this.project.sections.sort(
-      (a, b) => a.start - b.start || a.end - b.end || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      (a, b) =>
+        a.start - b.start ||
+        a.end - b.end ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     );
   }
 
@@ -1209,6 +1215,51 @@ export class FakeTransport implements Transport {
    * unknown slots land here too, same as the core. */
   private wrongTrackSlotMessage(trackId: string, slot: string): string {
     return `slot "${slot}" does not belong to track "${trackId}". ${this.trackSlotList(trackId)}`;
+  }
+
+  /** `unknown_slot_err`: a slot id that is not a key of `project.slots`
+   * — lists every slot id + its track, or how to create one. */
+  private unknownSlotMessage(id: unknown): string {
+    const known = Object.values(this.project.slots)
+      .map((s) => `${s.id} (track "${s.track}")`)
+      .join(", ");
+    return known === ""
+      ? `unknown slot ${JSON.stringify(id)}: the project has no slots yet. Create one first with create_pattern: {"track":"<track_id>"}`
+      : `unknown slot ${JSON.stringify(id)}. Existing slots: ${known}`;
+  }
+
+  /** `resolve_slot`: the slot a `slot`/`clip` argument pair points at —
+   * exactly one must be given; a pattern clip resolves to its slot, an
+   * audio clip's alternatives are takes, not slot variants. */
+  private resolveSlot(slot: unknown, clip: unknown): FakeSlot | DispatchResult {
+    const hasSlot = slot !== undefined && slot !== null;
+    const hasClip = clip !== undefined && clip !== null;
+    if (hasSlot === hasClip) {
+      return err(
+        "invalid_args",
+        'pass exactly one of slot or clip. Example: {"slot":"<slot_id>"} or {"clip":"<clip_id>"}',
+      );
+    }
+    if (hasClip) {
+      const hit = this.resolveClip(clip);
+      if (!("clip" in hit)) return hit;
+      if (hit.clip.type !== "pattern_clip") {
+        return err(
+          "invalid_args",
+          "audio clip alternatives are takes, not slot variants — set_active_take arrives with recording (M7). Pass a pattern clip or a slot id",
+        );
+      }
+      const s = this.project.slots[hit.clip.slot];
+      if (s === undefined) {
+        return err(
+          "invalid_args",
+          `clip "${hit.clip.id}" references slot "${hit.clip.slot}", which is not in the project`,
+        );
+      }
+      return s;
+    }
+    const s = this.project.slots[slot as string];
+    return s ?? err("invalid_args", this.unknownSlotMessage(slot));
   }
 
   /** `default_clip_len`: the passed pattern's length, else the slot's
@@ -1333,7 +1384,8 @@ export class FakeTransport implements Transport {
     }
     const kits = this.project.tracks
       .filter(
-        (t) => t.kind.type === "instrument" && isKitInstrument(t.kind.instrument),
+        (t) =>
+          t.kind.type === "instrument" && isKitInstrument(t.kind.instrument),
       )
       .map((t) => `${t.id} ("${t.name}")`)
       .join(", ");
@@ -1538,7 +1590,10 @@ export class FakeTransport implements Transport {
           // An audio track takes no instrument_preset and defaults to
           // the name "Audio" and role "other", like core's
           // add_audio_track.
-          if (args.instrument_preset !== undefined && args.instrument_preset !== null) {
+          if (
+            args.instrument_preset !== undefined &&
+            args.instrument_preset !== null
+          ) {
             return err(
               "invalid_args",
               `instrument_preset ${JSON.stringify(args.instrument_preset)} does not apply to audio tracks — omit it. Valid presets (${presetIdList()}) are for kind "instrument". Example: {"kind":"audio"}`,
@@ -1783,10 +1838,7 @@ export class FakeTransport implements Transport {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
         if (found.kind.type !== "instrument") {
-          return err(
-            "invalid_args",
-            this.notInstrumentTrackMessage(found),
-          );
+          return err("invalid_args", this.notInstrumentTrackMessage(found));
         }
         const track = found.id;
         const length =
@@ -2226,9 +2278,7 @@ export class FakeTransport implements Transport {
           len = Math.max(
             1,
             Math.round(
-              (file.frames / file.sample_rate) *
-                this.project.tempo_bpm *
-                16, // 960 ticks/beat ÷ 60 s/min
+              (file.frames / file.sample_rate) * this.project.tempo_bpm * 16, // 960 ticks/beat ÷ 60 s/min
             ),
           );
         } else if (
@@ -2583,6 +2633,224 @@ export class FakeTransport implements Transport {
           true,
         );
       }
+      case "add_alternative": {
+        const slot = this.project.slots[args.slot as string];
+        if (slot === undefined) {
+          return err("invalid_args", this.unknownSlotMessage(args.slot));
+        }
+        const activePid = slot.variants[slot.active];
+        const activePat =
+          activePid !== undefined
+            ? this.project.patterns[activePid]
+            : undefined;
+        if (activePat === undefined) {
+          return err("invalid_args", this.unknownPatternMessage(activePid));
+        }
+        const from =
+          args.from === undefined || args.from === null
+            ? "copy_active"
+            : args.from;
+        const hasPatternId =
+          args.pattern_id !== undefined && args.pattern_id !== null;
+        // Always a fresh copy with new pattern + note ids — never a
+        // shared reference — whatever `from` mode built it.
+        let newPat: FakePattern;
+        if (from === "copy_active" || from === "empty") {
+          if (hasPatternId) {
+            return err(
+              "invalid_args",
+              `pattern_id ${JSON.stringify(args.pattern_id)} is only used with from "pattern" (got from ${JSON.stringify(from)}). Drop it or pass from "pattern"`,
+            );
+          }
+          newPat = clone(activePat);
+          if (from === "empty") newPat.notes = [];
+        } else if (from === "pattern") {
+          if (!hasPatternId) {
+            return err(
+              "invalid_args",
+              'from "pattern" needs pattern_id — any pattern in the project (a key of get_context → project.patterns). Example: {"slot":"<slot_id>","from":"pattern","pattern_id":"<pattern_id>"}',
+            );
+          }
+          const src = this.project.patterns[args.pattern_id as string];
+          if (src === undefined) {
+            return err(
+              "invalid_args",
+              this.unknownPatternMessage(args.pattern_id),
+            );
+          }
+          newPat = clone(src);
+        } else {
+          return err(
+            "invalid_args",
+            `unknown from ${JSON.stringify(from)}. Valid modes: "copy_active" (default), "empty", "pattern". Example: {"slot":"${slot.id}","from":"copy_active"}`,
+          );
+        }
+        newPat.id = this.nextId();
+        newPat.notes = newPat.notes.map((n) => ({ ...n, id: this.nextId() }));
+        const index = slot.variants.length;
+        this.commit();
+        this.project.patterns[newPat.id] = newPat;
+        slot.variants.push(newPat.id);
+        slot.active = index;
+        return ok({ pattern_id: newPat.id, index }, true);
+      }
+      case "set_active_alternative": {
+        const sl = this.resolveSlot(args.slot, args.clip);
+        if (!("variants" in sl)) return sl;
+        const n = sl.variants.length;
+        const index = args.index;
+        if (
+          typeof index !== "number" ||
+          !Number.isInteger(index) ||
+          index < 0 ||
+          index >= n
+        ) {
+          return err(
+            "invalid_args",
+            `index must be between 0 and ${n - 1} (slot "${sl.id}" has ${n} alternatives; got ${JSON.stringify(args.index)}). Read the stack with get_slot: {"slot":"${sl.id}"}`,
+          );
+        }
+        const q = args.quantize === undefined ? "bar" : args.quantize;
+        if (q !== "now" && q !== "beat" && q !== "bar") {
+          return err(
+            "invalid_args",
+            `unknown quantize ${JSON.stringify(args.quantize)}. Valid values: "now", "beat", "bar" (default "bar")`,
+          );
+        }
+        // The intent is recorded even when the index is already active:
+        // the engine bridge consumes it the same way either way.
+        if (sl.active === index) {
+          return ok({ slot_id: sl.id, index, quantize: q }, false);
+        }
+        this.commit();
+        sl.active = index;
+        return ok({ slot_id: sl.id, index, quantize: q }, true);
+      }
+      case "set_keeper": {
+        const slot = this.project.slots[args.slot as string];
+        if (slot === undefined) {
+          return err("invalid_args", this.unknownSlotMessage(args.slot));
+        }
+        const n = slot.variants.length;
+        if (args.index === undefined) {
+          return err(
+            "invalid_args",
+            `pass "index": the variant to mark (0–${n - 1}) or null to clear the keeper. Example: {"slot":"${slot.id}","index":0}`,
+          );
+        }
+        let keeper: number | null;
+        if (args.index === null) {
+          keeper = null;
+        } else if (
+          typeof args.index === "number" &&
+          Number.isInteger(args.index) &&
+          args.index >= 0 &&
+          args.index < n
+        ) {
+          keeper = args.index;
+        } else {
+          return err(
+            "invalid_args",
+            `index must be between 0 and ${n - 1} (slot "${slot.id}" has ${n} alternatives; got ${JSON.stringify(args.index)}), or null to clear the keeper`,
+          );
+        }
+        if (keeper === slot.keeper) {
+          return ok({ slot_id: slot.id, keeper }, false);
+        }
+        this.commit();
+        slot.keeper = keeper;
+        return ok({ slot_id: slot.id, keeper }, true);
+      }
+      case "clean_stack": {
+        const slot = this.project.slots[args.slot as string];
+        if (slot === undefined) {
+          return err("invalid_args", this.unknownSlotMessage(args.slot));
+        }
+        if (slot.keeper === null || slot.variants[slot.keeper] === undefined) {
+          return err(
+            "invalid_args",
+            `slot "${slot.id}" has no keeper set — call set_keeper first with one of the valid indices 0–${slot.variants.length - 1}. Example: {"slot":"${slot.id}","index":${slot.active}}`,
+          );
+        }
+        const keptPid = slot.variants[slot.keeper];
+        // Patterns another slot also references are removed from this
+        // stack but not deleted from the patterns map.
+        const stillUsed = new Set(
+          Object.values(this.project.slots)
+            .filter((s) => s.id !== slot.id)
+            .flatMap((s) => s.variants),
+        );
+        const removed = slot.variants.filter((_, i) => i !== slot.keeper);
+        const dropPatterns = removed.filter((p) => !stillUsed.has(p));
+        this.commit();
+        slot.variants = [keptPid];
+        slot.active = 0;
+        slot.keeper = 0;
+        for (const pid of dropPatterns) delete this.project.patterns[pid];
+        return ok({ removed_pattern_ids: removed }, true);
+      }
+      case "remove_alternative": {
+        const slot = this.project.slots[args.slot as string];
+        if (slot === undefined) {
+          return err("invalid_args", this.unknownSlotMessage(args.slot));
+        }
+        const n = slot.variants.length;
+        if (n === 1) {
+          return err(
+            "invalid_args",
+            "a slot needs at least one alternative — remove_alternative cannot take the last one; delete the clips instead with delete_clips",
+          );
+        }
+        const index = args.index;
+        if (
+          typeof index !== "number" ||
+          !Number.isInteger(index) ||
+          index < 0 ||
+          index >= n
+        ) {
+          return err(
+            "invalid_args",
+            `index must be between 0 and ${n - 1} (slot "${slot.id}" has ${n} alternatives; got ${JSON.stringify(args.index)}). Read the stack with get_slot: {"slot":"${slot.id}"}`,
+          );
+        }
+        const removedPid = slot.variants[index] as string;
+        const newLen = n - 1;
+        // Stay on the same pattern when it survives the removal (its
+        // index shifts down when the removed variant was before it),
+        // otherwise clamp to the shrunken stack.
+        const newActive =
+          slot.active > index
+            ? slot.active - 1
+            : slot.active === index
+              ? Math.min(index, newLen - 1)
+              : slot.active;
+        const newKeeper =
+          slot.keeper === null
+            ? null
+            : slot.keeper === index
+              ? null
+              : slot.keeper > index
+                ? slot.keeper - 1
+                : slot.keeper;
+        // Drop the pattern only when no other slot still references it.
+        const stillUsed = Object.values(this.project.slots).some(
+          (s) => s.id !== slot.id && s.variants.includes(removedPid),
+        );
+        this.commit();
+        slot.variants.splice(index, 1);
+        slot.active = newActive;
+        slot.keeper = newKeeper;
+        if (!stillUsed) delete this.project.patterns[removedPid];
+        return ok(
+          {
+            slot_id: slot.id,
+            active: newActive,
+            keeper: newKeeper,
+            removed_pattern_id: removedPid,
+          },
+          true,
+        );
+      }
       case "add_section": {
         const name = checkName(args.name, "name");
         if (isErr(name)) return name;
@@ -2675,9 +2943,7 @@ export class FakeTransport implements Transport {
         return ok({ section_id: section.id }, true);
       }
       case "remove_section": {
-        const i = this.project.sections.findIndex(
-          (s) => s.id === args.section,
-        );
+        const i = this.project.sections.findIndex((s) => s.id === args.section);
         if (i < 0) {
           return err("invalid_args", this.unknownSectionMessage(args.section));
         }
@@ -2731,10 +2997,7 @@ export class FakeTransport implements Transport {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
         if (track.kind.type !== "instrument") {
-          return err(
-            "invalid_args",
-            this.notInstrumentTrackMessage(track),
-          );
+          return err("invalid_args", this.notInstrumentTrackMessage(track));
         }
         const preset = INSTRUMENT_PRESETS.find((p) => p.id === args.preset);
         if (preset === undefined) {
@@ -2756,10 +3019,7 @@ export class FakeTransport implements Transport {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
         if (track.kind.type !== "instrument") {
-          return err(
-            "invalid_args",
-            this.notInstrumentTrackMessage(track),
-          );
+          return err("invalid_args", this.notInstrumentTrackMessage(track));
         }
         const instrument = track.kind.instrument;
         const param = args.param;
@@ -3218,6 +3478,55 @@ export class FakeTransport implements Transport {
           `unknown command ${JSON.stringify(cmd.cmd)}. Valid commands: ${COMMANDS}`,
         );
     }
+  }
+
+  /**
+   * `get_slot`, mirroring core: one slot's stack plus the ids of every
+   * clip playing it (linked clips share a slot, so a flip changes all
+   * of them). Throws on invalid args (queries reject).
+   */
+  private getSlot(args: Record<string, unknown>): unknown {
+    const resolved = this.resolveSlot(args.slot, args.clip);
+    if (!("variants" in resolved)) {
+      const failure = resolved as {
+        ok: false;
+        error: { message: string };
+      };
+      throw new Error(failure.error.message);
+    }
+    const sl = resolved;
+    const clips = this.project.tracks
+      .flatMap((t) => t.clips)
+      .filter((c) => c.type === "pattern_clip" && c.slot === sl.id)
+      .map((c) => c.id);
+    const variants = sl.variants.map((pid, i) => {
+      const p = this.project.patterns[pid];
+      return p === undefined
+        ? {
+            index: i,
+            pattern_id: pid,
+            name: null,
+            note_count: 0,
+            length: 0,
+            origin: null,
+          }
+        : {
+            index: i,
+            pattern_id: pid,
+            name: p.name,
+            note_count: p.notes.length,
+            length: p.length_ticks,
+            origin: p.origin,
+          };
+    });
+    return {
+      slot_id: sl.id,
+      track: sl.track,
+      active: sl.active,
+      keeper: sl.keeper,
+      clips,
+      variants,
+    };
   }
 
   /**

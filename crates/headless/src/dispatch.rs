@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use rdaw_core::{
     AudioDeviceInfo, Command, Core, CoreError, DispatchOk, Origin, PreviewSource, Query,
-    TransportState, DEFAULT_VELOCITY,
+    TransportState, BAR_TICKS, DEFAULT_VELOCITY, PPQ,
 };
 use rdaw_engine::{
     audition, channel, compile_with_audio, decode_mono, kit_sample, wav_file, AudioBuffers,
@@ -487,7 +487,7 @@ impl Dispatcher {
                 let origin = kind.origin(self.core.peer_id());
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin)?;
-                self.push_to_engine(&ok, before)?;
+                self.push_to_engine(&cmd, &ok, before)?;
                 // preview_sample/audition_note: feed the engine's
                 // preview voice (a no-op for every other command and
                 // when no engine is attached).
@@ -538,8 +538,15 @@ impl Dispatcher {
     /// play/stop. Order is project first, then playhead, then play — so
     /// `new_project`/`open_project`/undo (changed plus a transport reset
     /// or an untouched transport) land coherently on a playing engine.
+    ///
+    /// `set_active_alternative` additionally records its `quantize`
+    /// intent in the core (`take_last_switch`): while playing, `"bar"`
+    /// and `"beat"` route the swap through the engine's quantized path
+    /// so it lands exactly on the next boundary; `"now"` — and any
+    /// switch while stopped — stays an immediate `set_project`.
     fn push_to_engine(
         &mut self,
+        cmd: &Command,
         ok: &DispatchOk,
         before: Option<TransportState>,
     ) -> Result<(), CoreError> {
@@ -548,11 +555,24 @@ impl Dispatcher {
         };
         let before = before.unwrap_or_default();
         if ok.changed {
-            let project = self.compile_for_engine(sample_rate);
+            // Consume the switch intent right after the command that
+            // recorded it — a stale intent can never leak into an
+            // unrelated command's swap.
+            let quantum = matches!(cmd, Command::SetActiveAlternative { .. })
+                .then(|| self.core.take_last_switch())
+                .flatten()
+                .and_then(|(_, q)| match q.as_str() {
+                    "bar" => Some(BAR_TICKS),
+                    "beat" => Some(u64::from(PPQ)),
+                    _ => None,
+                });
+            let project = Arc::new(self.compile_for_engine(sample_rate));
             let link = self.engine.as_mut().expect("checked above");
-            link.handle
-                .set_project(Arc::new(project))
-                .map_err(engine_busy)?;
+            let sent = match quantum {
+                Some(ticks) if link.playing => link.handle.set_project_quantized(project, ticks),
+                _ => link.handle.set_project(project),
+            };
+            sent.map_err(engine_busy)?;
             link.handle.collect_garbage();
         }
         let link = self.engine.as_mut().expect("checked above");
@@ -986,5 +1006,73 @@ mod tests {
         assert_eq!(t.value["playing"], json!(false));
         // The engine really stopped: the published playhead never moved.
         assert_eq!(t.value["playhead_ticks"], json!(0), "{t:?}");
+    }
+
+    /// C-126: `set_active_alternative` with `quantize:"bar"` on a
+    /// playing engine takes the quantized path — the renderer carries
+    /// a pending swap aimed at the next bar's frame — while
+    /// `quantize:"now"` takes the plain immediate swap.
+    #[test]
+    fn alternative_switch_quantizes_while_playing() {
+        let (handle, mut renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        // 120 BPM: one bar is exactly 96 000 frames.
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        d.attach_engine(handle, 48_000);
+        let mut buf = vec![0.0f32; 512];
+
+        let track = d
+            .call("add_track", json!({"kind": "instrument"}))
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let r = d.call("create_pattern", json!({"track": track})).unwrap();
+        let slot = r.value["slot_id"].as_str().unwrap().to_string();
+        d.call("add_alternative", json!({"slot": slot, "from": "empty"}))
+            .unwrap();
+
+        d.call("play", json!({})).unwrap();
+        renderer.render(&mut buf, 2);
+
+        // "now": the plain swap — never leaves a pending frame.
+        d.call(
+            "set_active_alternative",
+            json!({"slot": slot, "index": 1, "quantize": "now"}),
+        )
+        .unwrap();
+        renderer.render(&mut buf, 2);
+        assert_eq!(
+            renderer.pending_switch_frame(),
+            None,
+            "\"now\" swaps immediately, nothing queued"
+        );
+
+        // "bar": the swap queues for the next bar (the playhead sits
+        // inside bar 1, so the boundary is the 96 000th frame) and the
+        // pending swap clears once the playhead crosses it.
+        d.call(
+            "set_active_alternative",
+            json!({"slot": slot, "index": 0, "quantize": "bar"}),
+        )
+        .unwrap();
+        renderer.render(&mut buf, 2);
+        assert_eq!(
+            renderer.pending_switch_frame(),
+            Some(96_000),
+            "\"bar\" queues the swap on the next bar's frame"
+        );
+        for _ in 0..500 {
+            if renderer.pending_switch_frame().is_none() {
+                break;
+            }
+            renderer.render(&mut buf, 2);
+        }
+        assert_eq!(
+            renderer.pending_switch_frame(),
+            None,
+            "the pending swap landed when the playhead crossed the bar"
+        );
     }
 }

@@ -83,9 +83,7 @@ describe("FakeTransport", () => {
 });
 
 const cmd = (t: FakeTransport, name: string, args: Record<string, unknown>) =>
-  t.dispatch({ cmd: name, args } as Parameters<
-    FakeTransport["dispatch"]
-  >[0]);
+  t.dispatch({ cmd: name, args } as Parameters<FakeTransport["dispatch"]>[0]);
 
 describe("FakeTransport sections + audio", () => {
   it("add_section validates its range and name like core", async () => {
@@ -393,5 +391,367 @@ describe("FakeTransport sections + audio", () => {
         args: { audio: "nope", buckets: 8 },
       }),
     ).rejects.toThrow(/nope.*a\.wav/);
+  });
+});
+
+describe("FakeTransport stacks", () => {
+  /** A track with one pattern clip: returns ids + the slot it plays. */
+  const seed = async (t: FakeTransport) => {
+    const tr = await cmd(t, "add_track", { kind: "instrument" });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const pat = await cmd(t, "create_pattern", { track });
+    if (!pat.ok) throw new Error(pat.error.message);
+    const { pattern_id, slot_id } = pat.value as {
+      pattern_id: string;
+      slot_id: string;
+    };
+    const clip = await cmd(t, "add_pattern_clip", {
+      track,
+      slot: slot_id,
+      start: 0,
+    });
+    if (!clip.ok) throw new Error(clip.error.message);
+    const clip_id = (clip.value as { clip_id: string }).clip_id;
+    return { track, pattern_id, slot_id, clip_id };
+  };
+
+  const slotOf = async (t: FakeTransport, slot: string) => {
+    const ctx = (await t.query({ query: "get_context", args: {} })) as {
+      project: {
+        slots: Record<
+          string,
+          { variants: string[]; active: number; keeper: number | null }
+        >;
+        patterns: Record<string, { id: string; notes: { id: string }[] }>;
+      };
+    };
+    return { slot: ctx.project.slots[slot], patterns: ctx.project.patterns };
+  };
+
+  it("add_alternative copy_active appends a copy and activates it", async () => {
+    const t = new FakeTransport();
+    const { pattern_id, slot_id } = await seed(t);
+    await cmd(t, "add_notes", {
+      pattern: pattern_id,
+      notes: [{ key: 36, start: 0, len: 240 }],
+    });
+
+    const r = await cmd(t, "add_alternative", {
+      slot: slot_id,
+      from: "copy_active",
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const v = r.value as { pattern_id: string; index: number };
+    expect(v.index).toBe(1);
+    expect(v.pattern_id).not.toBe(pattern_id);
+
+    const { slot, patterns } = await slotOf(t, slot_id);
+    expect(slot.variants).toEqual([pattern_id, v.pattern_id]);
+    expect(slot.active).toBe(1);
+    // Always a copy: the note survives with a fresh id, never shared.
+    expect(patterns[v.pattern_id].notes).toHaveLength(1);
+    expect(patterns[v.pattern_id].notes[0].id).not.toBe(
+      patterns[pattern_id].notes[0].id,
+    );
+
+    // One undo step reverts the pattern + slot update together.
+    await cmd(t, "undo", {});
+    const back = await slotOf(t, slot_id);
+    expect(back.slot.variants).toEqual([pattern_id]);
+    expect(back.patterns[v.pattern_id]).toBeUndefined();
+  });
+
+  it("set_active_alternative resolves a clip to its slot, validates index and quantize", async () => {
+    const t = new FakeTransport();
+    const { slot_id, clip_id } = await seed(t);
+    await cmd(t, "add_alternative", { slot: slot_id, from: "empty" });
+    // add_alternative made the new variant active; flip back by clip.
+    const r = await cmd(t, "set_active_alternative", {
+      clip: clip_id,
+      index: 0,
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: { slot_id, index: 0, quantize: "bar" },
+      changed: true,
+    });
+    // Re-activating the same index is a no-op (no undo step).
+    const again = await cmd(t, "set_active_alternative", {
+      slot: slot_id,
+      index: 0,
+    });
+    expect(again).toEqual({
+      ok: true,
+      value: { slot_id, index: 0, quantize: "bar" },
+      changed: false,
+    });
+
+    const badIndex = await cmd(t, "set_active_alternative", {
+      slot: slot_id,
+      index: 5,
+    });
+    expect(badIndex.ok).toBe(false);
+    if (!badIndex.ok) {
+      expect(badIndex.error.message).toContain("between 0 and 1");
+      expect(badIndex.error.message).toContain("get_slot");
+    }
+    const badQ = await cmd(t, "set_active_alternative", {
+      slot: slot_id,
+      index: 0,
+      quantize: "whenever",
+    });
+    expect(badQ.ok).toBe(false);
+    if (!badQ.ok) {
+      expect(badQ.error.message).toContain("unknown quantize");
+    }
+    // Both slot and clip is rejected like the core.
+    const both = await cmd(t, "set_active_alternative", {
+      slot: slot_id,
+      clip: clip_id,
+      index: 0,
+    });
+    expect(both.ok).toBe(false);
+    if (!both.ok) {
+      expect(both.error.message).toContain("exactly one of slot or clip");
+    }
+  });
+
+  it("an audio clip resolves to the takes error", async () => {
+    const t = new FakeTransport();
+    const tr = await cmd(t, "add_track", { kind: "audio" });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const audio = t.seedAudio({
+      name: "a.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    const clip = await cmd(t, "add_audio_clip", {
+      track,
+      audio,
+      start: 0,
+    });
+    if (!clip.ok) throw new Error(clip.error.message);
+    const clip_id = (clip.value as { clip_id: string }).clip_id;
+
+    const r = await cmd(t, "set_active_alternative", {
+      clip: clip_id,
+      index: 0,
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.message).toContain("takes");
+    }
+    await expect(
+      t.query({ query: "get_slot", args: { clip: clip_id } }),
+    ).rejects.toThrow(/takes/);
+  });
+
+  it("clean_stack without keeper is an error naming set_keeper", async () => {
+    const t = new FakeTransport();
+    const { slot_id } = await seed(t);
+    await cmd(t, "add_alternative", { slot: slot_id, from: "empty" });
+    await cmd(t, "add_alternative", { slot: slot_id, from: "empty" });
+
+    const bad = await cmd(t, "clean_stack", { slot: slot_id });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.code).toBe("invalid_args");
+      expect(bad.error.message).toContain("set_keeper");
+      expect(bad.error.message).toContain("0–2");
+    }
+
+    // Mark keeper #2, then clean: variants collapse to it, the
+    // dropped patterns leave the project, and it is one undo step.
+    const keep = await cmd(t, "set_keeper", { slot: slot_id, index: 1 });
+    expect(keep).toEqual({
+      ok: true,
+      value: { slot_id, keeper: 1 },
+      changed: true,
+    });
+    const before = await slotOf(t, slot_id);
+    const keptPid = before.slot.variants[1];
+    const removedPids = before.slot.variants.filter((_, i) => i !== 1);
+
+    const clean = await cmd(t, "clean_stack", { slot: slot_id });
+    expect(clean).toEqual({
+      ok: true,
+      value: { removed_pattern_ids: removedPids },
+      changed: true,
+    });
+    const after = await slotOf(t, slot_id);
+    expect(after.slot.variants).toEqual([keptPid]);
+    expect(after.slot.active).toBe(0);
+    expect(after.slot.keeper).toBe(0);
+    for (const pid of removedPids) {
+      expect(after.patterns[pid]).toBeUndefined();
+    }
+
+    await cmd(t, "undo", {});
+    const back = await slotOf(t, slot_id);
+    expect(back.slot.variants).toHaveLength(3);
+    expect(back.patterns[removedPids[0]]).toBeDefined();
+  });
+
+  it("set_keeper marks and clears the keeper", async () => {
+    const t = new FakeTransport();
+    const { slot_id } = await seed(t);
+    await cmd(t, "add_alternative", { slot: slot_id, from: "empty" });
+
+    const r = await cmd(t, "set_keeper", { slot: slot_id, index: 0 });
+    expect(r).toEqual({
+      ok: true,
+      value: { slot_id, keeper: 0 },
+      changed: true,
+    });
+    const cleared = await cmd(t, "set_keeper", { slot: slot_id, index: null });
+    expect(cleared).toEqual({
+      ok: true,
+      value: { slot_id, keeper: null },
+      changed: true,
+    });
+    const missing = await cmd(t, "set_keeper", { slot: slot_id });
+    expect(missing.ok).toBe(false);
+    const outOfRange = await cmd(t, "set_keeper", { slot: slot_id, index: 9 });
+    expect(outOfRange.ok).toBe(false);
+    if (!outOfRange.ok) {
+      expect(outOfRange.error.message).toContain("between 0 and 1");
+    }
+  });
+
+  it("remove_alternative refuses the last alternative", async () => {
+    const t = new FakeTransport();
+    const { slot_id, pattern_id } = await seed(t);
+    const r = await cmd(t, "remove_alternative", { slot: slot_id, index: 0 });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.message).toContain("at least one alternative");
+      expect(r.error.message).toContain("delete_clips");
+    }
+    const { slot } = await slotOf(t, slot_id);
+    expect(slot.variants).toEqual([pattern_id]);
+  });
+
+  it("remove_alternative fixes active and keeper like core", async () => {
+    const t = new FakeTransport();
+    const { slot_id } = await seed(t);
+    await cmd(t, "add_alternative", { slot: slot_id, from: "empty" }); // index 1
+    await cmd(t, "add_alternative", { slot: slot_id, from: "empty" }); // index 2, active
+    await cmd(t, "set_keeper", { slot: slot_id, index: 2 });
+
+    // Remove a variant before active: active and keeper shift down.
+    const r1 = await cmd(t, "remove_alternative", {
+      slot: slot_id,
+      index: 0,
+    });
+    expect(r1.ok).toBe(true);
+    if (!r1.ok) return;
+    const v1 = r1.value as {
+      active: number;
+      keeper: number | null;
+      removed_pattern_id: string;
+    };
+    expect(v1.active).toBe(1);
+    expect(v1.keeper).toBe(1);
+    const { slot: s1, patterns: p1 } = await slotOf(t, slot_id);
+    expect(s1.variants).toHaveLength(2);
+    expect(p1[v1.removed_pattern_id]).toBeUndefined();
+
+    // Remove the keeper: it clears.
+    const r2 = await cmd(t, "remove_alternative", {
+      slot: slot_id,
+      index: 1,
+    });
+    expect(r2.ok).toBe(true);
+    if (!r2.ok) return;
+    const v2 = r2.value as { active: number; keeper: number | null };
+    expect(v2.keeper).toBeNull();
+    // The active variant was the one removed — clamped to the
+    // shrunken stack's last index.
+    expect(v2.active).toBe(0);
+  });
+
+  it("get_slot lists variants and clips", async () => {
+    const t = new FakeTransport();
+    const { track, slot_id, pattern_id, clip_id } = await seed(t);
+    await cmd(t, "add_notes", {
+      pattern: pattern_id,
+      notes: [
+        { key: 36, start: 0, len: 240 },
+        { key: 38, start: 480, len: 240 },
+      ],
+    });
+    const alt = await cmd(t, "add_alternative", {
+      slot: slot_id,
+      from: "copy_active",
+    });
+    if (!alt.ok) throw new Error(alt.error.message);
+    const altPid = (alt.value as { pattern_id: string }).pattern_id;
+    // A linked clip shares the slot — both ids land in `clips`.
+    const second = await cmd(t, "add_pattern_clip", {
+      track,
+      slot: slot_id,
+      start: 3840,
+    });
+    if (!second.ok) throw new Error(second.error.message);
+    const clip2 = (second.value as { clip_id: string }).clip_id;
+
+    const reply = (await t.query({
+      query: "get_slot",
+      args: { slot: slot_id },
+    })) as {
+      slot_id: string;
+      track: string;
+      active: number;
+      keeper: number | null;
+      clips: string[];
+      variants: {
+        index: number;
+        pattern_id: string;
+        name: string;
+        note_count: number;
+        length: number;
+        origin: { type: string };
+      }[];
+    };
+    expect(reply.slot_id).toBe(slot_id);
+    expect(reply.active).toBe(1);
+    expect(reply.keeper).toBeNull();
+    expect(reply.clips).toEqual([clip_id, clip2]);
+    expect(reply.variants).toEqual([
+      {
+        index: 0,
+        pattern_id,
+        name: "Pattern 1",
+        note_count: 2,
+        length: 3840,
+        origin: { type: "manual" },
+      },
+      {
+        index: 1,
+        pattern_id: altPid,
+        name: "Pattern 1",
+        note_count: 2,
+        length: 3840,
+        origin: { type: "manual" },
+      },
+    ]);
+
+    // The clip form resolves to the same slot.
+    const viaClip = (await t.query({
+      query: "get_slot",
+      args: { clip: clip_id },
+    })) as { slot_id: string };
+    expect(viaClip.slot_id).toBe(slot_id);
+    // Neither is an error.
+    await expect(t.query({ query: "get_slot", args: {} })).rejects.toThrow(
+      /exactly one of slot or clip/,
+    );
+    await expect(
+      t.query({ query: "get_slot", args: { slot: "nope" } }),
+    ).rejects.toThrow(/unknown slot/);
   });
 });

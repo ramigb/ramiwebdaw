@@ -24,7 +24,7 @@ pub use compile::{
     compile, compile_with_audio, AudioBuffers, EngineProject, Event, LoopFrames, SynthEvent,
     SynthPatch,
 };
-pub use engine::{render_offline, Engine};
+pub use engine::{render_offline, render_offline_with_switch, Engine};
 pub use host::{channel, AudioRenderer, ControlSendError, EngineHandle, NullOutput};
 pub use preview::{audition, kit_sample, wav_file, Preview};
 

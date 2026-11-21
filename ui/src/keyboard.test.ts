@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_BASE,
+  flipIndex,
   noteForCode,
   OCTAVE_DOWN_CODE,
   OCTAVE_UP_CODE,
@@ -65,5 +66,23 @@ describe("octave shift codes", () => {
   it("uses Minus/Equal", () => {
     expect(OCTAVE_DOWN_CODE).toBe("Minus");
     expect(OCTAVE_UP_CODE).toBe("Equal");
+  });
+});
+
+describe("flipIndex", () => {
+  it("steps to the next and previous alternative", () => {
+    expect(flipIndex(0, 1, 3)).toBe(1);
+    expect(flipIndex(1, -1, 3)).toBe(0);
+  });
+
+  it("wraps around both ends of the stack", () => {
+    expect(flipIndex(2, 1, 3)).toBe(0);
+    expect(flipIndex(0, -1, 3)).toBe(2);
+  });
+
+  it("returns null for a stack with one or no variant", () => {
+    expect(flipIndex(0, 1, 1)).toBeNull();
+    expect(flipIndex(0, -1, 1)).toBeNull();
+    expect(flipIndex(0, 1, 0)).toBeNull();
   });
 });

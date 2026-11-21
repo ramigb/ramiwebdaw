@@ -893,9 +893,7 @@ describe("playlist sections lane", () => {
 
     // Double-click the name → inline field → Enter commits ONE
     // update_section.
-    fireEvent.dblClick(
-      block.querySelector(".pl-section-name") as HTMLElement,
-    );
+    fireEvent.dblClick(block.querySelector(".pl-section-name") as HTMLElement);
     const input = getByTestId(
       `playlist-section-${sectionId}-rename`,
     ) as HTMLInputElement;
@@ -1186,5 +1184,248 @@ describe("playlist audio clip waveforms", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(queryByTestId(`playlist-wave-${clip}`)).toBeNull();
     expect(getByTestId(`playlist-clip-${clip}`)).toBeTruthy();
+  });
+});
+
+/** A track with one pattern clip whose slot holds `variants`
+ * alternatives (variant 0 active). */
+const seedStack = async (transport: FakeTransport, variants: number) => {
+  const { track_id } = await dispatch(transport, {
+    cmd: "add_track",
+    args: { kind: "instrument" },
+  });
+  const { pattern_id, slot_id } = await dispatch(transport, {
+    cmd: "create_pattern",
+    args: { track: track_id },
+  });
+  for (let i = 0; i < variants - 1; i++) {
+    await dispatch(transport, {
+      cmd: "add_alternative",
+      args: { slot: slot_id, from: "empty" },
+    });
+  }
+  // Flip back to variant 0 so tests start from a known active index.
+  await dispatch(transport, {
+    cmd: "set_active_alternative",
+    args: { slot: slot_id, index: 0 },
+  });
+  const { clip_id } = await dispatch(transport, {
+    cmd: "add_pattern_clip",
+    args: { track: track_id, slot: slot_id, start: 0 },
+  });
+  return {
+    track: track_id as string,
+    pattern: pattern_id as string,
+    slot: slot_id as string,
+    clip: clip_id as string,
+  };
+};
+
+const slotVariants = async (transport: FakeTransport, slot: string) =>
+  (await transport.query({ query: "get_slot", args: { slot } })) as {
+    active: number;
+    variants: unknown[];
+  };
+
+describe("playlist stacks", () => {
+  it("stack badge shows the alternative count", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedStack(transport, 3);
+    const { clip: single } = await seedClip(transport);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+
+    const badge = getByTestId(`playlist-clip-${clip}-stack`);
+    expect(badge.textContent).toBe("3");
+    // A one-alternative slot shows no badge.
+    expect(queryByTestId(`playlist-clip-${single}-stack`)).toBeNull();
+
+    // Clicking it opens the docked popover listing every alternative.
+    fireEvent.click(badge);
+    await waitFor(() => getByTestId("stack-popover"));
+    const slotId = getByTestId(`playlist-clip-${clip}`).getAttribute(
+      "data-slot",
+    );
+    expect(getByTestId("stack-popover").getAttribute("data-slot")).toBe(slotId);
+    for (const i of [0, 1, 2]) {
+      expect(getByTestId(`stack-variant-${i}`)).toBeTruthy();
+    }
+
+    // Clicking the badge again closes it; reopening + Escape closes
+    // it too.
+    fireEvent.click(badge);
+    await waitFor(() => expect(queryByTestId("stack-popover")).toBeNull());
+    fireEvent.click(badge);
+    await waitFor(() => getByTestId("stack-popover"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(queryByTestId("stack-popover")).toBeNull());
+  });
+
+  it("] flips to the next alternative via set_active_alternative", async () => {
+    const transport = new FakeTransport();
+    const { clip, slot } = await seedStack(transport, 2);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    fireEvent.keyDown(getByTestId("playlist"), { key: "]" });
+
+    const flips = () => callsOf(spy, "set_active_alternative");
+    expect(flips()).toHaveLength(1);
+    expect(flips()[0][0]).toEqual({
+      cmd: "set_active_alternative",
+      args: { slot, index: 1, quantize: "bar" },
+    });
+    // The mirror drives the next flip: ] again wraps around to 0,
+    // [ steps back to 1.
+    await waitFor(async () =>
+      expect((await slotVariants(transport, slot)).active).toBe(1),
+    );
+    fireEvent.keyDown(getByTestId("playlist"), { key: "]" });
+    expect(flips()[1][0]).toEqual({
+      cmd: "set_active_alternative",
+      args: { slot, index: 0, quantize: "bar" },
+    });
+    await waitFor(async () =>
+      expect((await slotVariants(transport, slot)).active).toBe(0),
+    );
+    fireEvent.keyDown(getByTestId("playlist"), { key: "[" });
+    expect(flips()[2][0]).toEqual({
+      cmd: "set_active_alternative",
+      args: { slot, index: 1, quantize: "bar" },
+    });
+  });
+
+  it("[ and ] dispatch nothing with no selection or one alternative", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedStack(transport, 1);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // Nothing selected → no dispatch.
+    fireEvent.keyDown(getByTestId("playlist"), { key: "]" });
+    expect(callsOf(spy, "set_active_alternative")).toHaveLength(0);
+
+    // A single-alternative slot has nowhere to flip to.
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    fireEvent.keyDown(getByTestId("playlist"), { key: "]" });
+    fireEvent.keyDown(getByTestId("playlist"), { key: "[" });
+    expect(callsOf(spy, "set_active_alternative")).toHaveLength(0);
+  });
+
+  it("keep then clean stack leaves one alternative", async () => {
+    const transport = new FakeTransport();
+    const { clip, slot } = await seedStack(transport, 3);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId(`playlist-clip-${clip}-stack`));
+    await waitFor(() => getByTestId("stack-popover"));
+    // No keeper yet — Clean is disabled rather than erroring.
+    expect((getByTestId("stack-clean") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    fireEvent.click(getByTestId("stack-keep-1"));
+    expect(callsOf(spy, "set_keeper")[0][0]).toEqual({
+      cmd: "set_keeper",
+      args: { slot, index: 1 },
+    });
+    await waitFor(() =>
+      expect((getByTestId("stack-clean") as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+    expect(getByTestId("stack-variant-1").hasAttribute("data-keeper")).toBe(
+      true,
+    );
+
+    fireEvent.click(getByTestId("stack-clean"));
+    expect(callsOf(spy, "clean_stack")[0][0]).toEqual({
+      cmd: "clean_stack",
+      args: { slot },
+    });
+    // The stack collapsed to the keeper: one variant, the popover
+    // closed itself and the badge is gone.
+    await waitFor(async () =>
+      expect((await slotVariants(transport, slot)).variants).toHaveLength(1),
+    );
+    await waitFor(() => {
+      expect(queryByTestId("stack-popover")).toBeNull();
+      expect(queryByTestId(`playlist-clip-${clip}-stack`)).toBeNull();
+    });
+  });
+
+  it("the popover flips a variant and removes one through dispatch", async () => {
+    const transport = new FakeTransport();
+    const { clip, slot } = await seedStack(transport, 2);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId(`playlist-clip-${clip}-stack`));
+    await waitFor(() => getByTestId("stack-popover"));
+    expect(getByTestId("stack-variant-0").hasAttribute("data-active")).toBe(
+      true,
+    );
+
+    fireEvent.click(
+      getByTestId("stack-variant-1").querySelector(
+        ".stack-flip",
+      ) as HTMLElement,
+    );
+    expect(callsOf(spy, "set_active_alternative")[0][0]).toEqual({
+      cmd: "set_active_alternative",
+      args: { slot, index: 1, quantize: "bar" },
+    });
+    await waitFor(() =>
+      expect(getByTestId("stack-variant-1").hasAttribute("data-active")).toBe(
+        true,
+      ),
+    );
+
+    fireEvent.click(getByTestId("stack-remove-1"));
+    expect(callsOf(spy, "remove_alternative")[0][0]).toEqual({
+      cmd: "remove_alternative",
+      args: { slot, index: 1 },
+    });
+    await waitFor(() => expect(queryByTestId("stack-variant-1")).toBeNull());
+  });
+
+  it("Ctrl+Shift+D adds an alternative", async () => {
+    const transport = new FakeTransport();
+    const { clip, slot } = await seedStack(transport, 2);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+    fireEvent.keyDown(getByTestId("playlist"), {
+      key: "D",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+
+    const adds = callsOf(spy, "add_alternative");
+    expect(adds).toHaveLength(1);
+    expect(adds[0][0]).toEqual({
+      cmd: "add_alternative",
+      args: { slot, from: "copy_active" },
+    });
+    // Ctrl+Shift+D grows the stack, it does not duplicate the clip.
+    expect(callsOf(spy, "duplicate_clips")).toHaveLength(0);
+    // The badge now counts 3 — the mirror drove the update.
+    await waitFor(() =>
+      expect(getByTestId(`playlist-clip-${clip}-stack`).textContent).toBe("3"),
+    );
   });
 });

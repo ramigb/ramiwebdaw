@@ -9,6 +9,7 @@
 //! user audio buffers stay alive through the host's decode-cache
 //! invariant — see [`crate::compile::AudioBuffers`]).
 
+use std::mem;
 use std::sync::Arc;
 
 use rdaw_core::{BAR_TICKS, PPQ};
@@ -240,6 +241,17 @@ impl VoiceSpec {
     }
 }
 
+/// A project swap queued to land on a quantized boundary (C-126):
+/// the engine flips inside `process` the moment the playhead reaches
+/// `frame` — measured in the CURRENT project's frame units — or on
+/// the loop start when the loop wraps first. While it is pending,
+/// [`Engine::set_project`] updates the content but keeps `frame`: an
+/// unrelated edit during the wait must not make the flip land early.
+struct PendingSwap {
+    project: Arc<EngineProject>,
+    frame: u64,
+}
+
 /// Plays one `EngineProject` into interleaved stereo f32, block by block.
 ///
 /// Single-threaded by contract: `set_project`/`set_playhead` are plain
@@ -284,6 +296,13 @@ pub struct Engine {
     /// long enough to kill a voice without a click, short enough to
     /// feel like a cut.
     choke_frames: u32,
+    /// Quantized swap waiting on its boundary, if any.
+    pending_swap: Option<PendingSwap>,
+    /// A project retired by a swap inside `process` — parked here for
+    /// the caller's return ring (deallocation must not happen on the
+    /// audio thread). Drained via [`Engine::take_retired`]; a second
+    /// retire before the drain leaks instead of freeing.
+    retired: Option<Arc<EngineProject>>,
 }
 
 impl Engine {
@@ -303,6 +322,8 @@ impl Engine {
             preview_voices: std::array::from_fn(|_| Voice::default()),
             seq: 0,
             choke_frames: ((u64::from(sample_rate) * 5) / 1000).max(1) as u32,
+            pending_swap: None,
+            retired: None,
         }
     }
 
@@ -320,7 +341,14 @@ impl Engine {
     /// The caller — not the engine — decides where it is dropped: the
     /// audio path hands it to a return ring so the control thread frees
     /// it, keeping deallocation out of `process`.
+    ///
+    /// While a quantized swap is pending this only replaces the pending
+    /// project — the switch frame is kept, the sounding project is not
+    /// touched — and the return value is the displaced pending project.
     pub fn set_project(&mut self, project: Arc<EngineProject>) -> Option<Arc<EngineProject>> {
+        if let Some(p) = &mut self.pending_swap {
+            return Some(mem::replace(&mut p.project, project));
+        }
         self.playhead_frame = match &self.project {
             // Identical tempo map: the frame stays exactly where it is.
             Some(old) if old.samples_per_tick == project.samples_per_tick => self.playhead_frame,
@@ -339,6 +367,103 @@ impl Engine {
         old
     }
 
+    /// Queue a quantized project swap (C-126): while playing, the new
+    /// project takes over on the first frame at or after the playhead
+    /// whose tick is a multiple of `quantum_ticks` (bar = 3 840,
+    /// beat = 960 at PPQ 960, 4/4) — or on the loop start when the
+    /// loop wraps first. Inside `process` the block is split exactly
+    /// there: events up to the frame come from the old project, an
+    /// event exactly on it comes from the new one, and sounding
+    /// voices finish untouched.
+    ///
+    /// Stopped (or a `quantum_ticks` boundary already reached), this
+    /// is a plain [`set_project`](Self::set_project). Calling it again
+    /// while a swap is pending replaces the pending project and
+    /// re-targets the boundary from the current playhead; the
+    /// displaced pending project is returned for the caller's return
+    /// ring (`None` when nothing was pending). A pending swap never
+    /// survives a transport jump: [`stop`](Self::stop) and
+    /// [`set_playhead`](Self::set_playhead) apply it at once — the
+    /// document already names the new variant active, and the
+    /// quantize only exists to keep a continuously rolling timeline
+    /// in time.
+    pub fn set_project_quantized(
+        &mut self,
+        project: Arc<EngineProject>,
+        quantum_ticks: u64,
+    ) -> Option<Arc<EngineProject>> {
+        if !self.playing {
+            // Stopped: swap immediately. A queued switch is moot — its
+            // project leaves through the retire slot for the ring.
+            if let Some(p) = self.pending_swap.take() {
+                self.retire(p.project);
+            }
+            return self.set_project(project);
+        }
+        let frame = self.quantum_frame(quantum_ticks);
+        self.pending_swap
+            .replace(PendingSwap { project, frame })
+            .map(|p| p.project)
+    }
+
+    /// The timeline frame — in the sounding project's frame units — at
+    /// which the pending quantized swap lands (`None` when no swap is
+    /// queued). Diagnostic/test surface.
+    pub fn pending_switch_frame(&self) -> Option<u64> {
+        self.pending_swap.as_ref().map(|p| p.frame)
+    }
+
+    /// Take the project a swap inside `process` retired, so the caller
+    /// can send it home through the return ring. Drained once per
+    /// `process` call by the live audio path.
+    pub fn take_retired(&mut self) -> Option<Arc<EngineProject>> {
+        self.retired.take()
+    }
+
+    /// First frame at or after the playhead whose tick is a multiple
+    /// of `quantum_ticks`, in the sounding project's frame units. The
+    /// epsilon (a millionth of a tick, far under a frame) keeps a
+    /// playhead sitting numerically a hair over a boundary on that
+    /// boundary — the swap then lands on the next block instead of
+    /// waiting a whole extra quantum.
+    fn quantum_frame(&self, quantum_ticks: u64) -> u64 {
+        let Some(project) = &self.project else {
+            return self.playhead_frame;
+        };
+        if quantum_ticks == 0 {
+            return self.playhead_frame;
+        }
+        let tick = self.playhead_frame as f64 / project.samples_per_tick;
+        let next = ((tick - 1e-6) / quantum_ticks as f64).ceil().max(0.0) as u64 * quantum_ticks;
+        project.tick_to_frame(next).max(self.playhead_frame)
+    }
+
+    /// Flip to the pending project at timeline position `pos` (in the
+    /// old project's frame units): [`set_project`](Self::set_project)
+    /// remaps the playhead through a tempo change and re-seeks the
+    /// event cursor; the retired project parks in `retired` for the
+    /// return ring.
+    fn apply_pending(&mut self, pos: u64) {
+        let Some(p) = self.pending_swap.take() else {
+            return;
+        };
+        self.playhead_frame = pos;
+        if let Some(old) = self.set_project(p.project) {
+            self.retire(old);
+        }
+    }
+
+    /// Park a swapped-out `Arc` for [`take_retired`](Self::take_retired).
+    /// If the slot is still occupied (the caller skipped a drain) the
+    /// newcomer leaks — bounded, and better than freeing on the audio
+    /// thread.
+    fn retire(&mut self, project: Arc<EngineProject>) {
+        match self.retired {
+            None => self.retired = Some(project),
+            Some(_) => mem::forget(project),
+        }
+    }
+
     /// Start playback at the current playhead. A stopped→playing edge
     /// chases audio clips spanning the playhead (starting stopped
     /// mid-clip sounds it from the matching source position, not the
@@ -354,8 +479,12 @@ impl Engine {
     }
 
     /// Stop playback and silence all voices. The playhead stays put;
-    /// `play` resumes from here.
+    /// `play` resumes from here. A pending quantized swap applies
+    /// first, at the current position: the document already names the
+    /// new alternative active, so a stopped engine must not keep the
+    /// old one armed for the next `play`.
     pub fn stop(&mut self) {
+        self.apply_pending(self.playhead_frame);
         self.playing = false;
         self.kill_voices();
     }
@@ -365,7 +494,13 @@ impl Engine {
     /// playing, an audio clip the new position lands inside restarts
     /// mid-source (chase); while stopped nothing is armed — `play`
     /// chases then.
+    ///
+    /// A pending quantized swap applies first: quantize only matters
+    /// while the timeline runs continuously, so the seek computes
+    /// frames under the NEW project's tempo map and never hears the
+    /// stale variant after a jump.
     pub fn set_playhead(&mut self, tick: u64) {
+        self.apply_pending(self.playhead_frame);
         self.playhead_tick = tick;
         if let Some(project) = &self.project {
             self.playhead_frame = project.tick_to_frame(tick);
@@ -424,6 +559,9 @@ impl Engine {
         }
         if self.playing {
             if let Some(project) = self.project.as_ref().map(Arc::clone) {
+                // `project` tracks the sounding snapshot — a pending
+                // quantized swap replaces it mid-block.
+                let mut project = project;
                 // Schedule everything that starts within this block.
                 // `pos` is the timeline frame of the next unwritten
                 // output frame; `written` counts output frames already
@@ -431,14 +569,33 @@ impl Engine {
                 let mut pos = self.playhead_frame;
                 let mut written = 0u64;
                 while written < frames as u64 {
+                    // The playhead stands at/past a pending switch
+                    // frame: flip before scheduling anything more —
+                    // an event exactly on the frame comes from the
+                    // NEW project.
+                    if self.pending_swap.as_ref().is_some_and(|p| pos >= p.frame) {
+                        self.apply_pending(pos);
+                        if let Some(p) = self.project.as_ref().map(Arc::clone) {
+                            project = p;
+                        }
+                        // `apply_pending` remapped the playhead into
+                        // the new project's frame units (tempo change).
+                        pos = self.playhead_frame;
+                        continue;
+                    }
                     let remaining = frames as u64 - written;
                     // A playhead below the wrap point caps the segment
                     // at `loop.end`; `pos >= end` never caps (the
-                    // play-on-past convention above).
-                    let seg_end = match project.loop_region {
+                    // play-on-past convention above). A pending switch
+                    // caps it at its frame too — whichever comes first
+                    // splits the block there.
+                    let mut seg_end = match project.loop_region {
                         Some(l) if pos < l.end => (pos + remaining).min(l.end),
                         _ => pos + remaining,
                     };
+                    if let Some(p) = &self.pending_swap {
+                        seg_end = seg_end.min(p.frame);
+                    }
                     self.schedule_events(&project, pos, seg_end, written);
                     self.schedule_synth_events(&project, pos, seg_end, written);
                     self.schedule_audio_events(&project, pos, seg_end, written);
@@ -448,12 +605,25 @@ impl Engine {
                     written += seg_end - pos;
                     if let Some(l) = project.loop_region {
                         if seg_end == l.end {
-                            pos = l.start;
-                            self.seek_cursor(l.start);
-                            // A clip spanning the wrap keeps playing
-                            // across it — the chase starts it
-                            // mid-source at the loop start.
-                            self.chase_audio(&project, l.start, written as u32);
+                            if self.pending_swap.is_some() {
+                                // The loop wraps before the switch
+                                // frame: the flip lands on the loop
+                                // start, on the NEW project's own
+                                // mapping of `l.start`.
+                                self.apply_pending(l.start);
+                                if let Some(p) = self.project.as_ref().map(Arc::clone) {
+                                    project = p;
+                                }
+                                pos = self.playhead_frame;
+                                self.chase_audio(&project, pos, written as u32);
+                            } else {
+                                pos = l.start;
+                                self.seek_cursor(l.start);
+                                // A clip spanning the wrap keeps playing
+                                // across it — the chase starts it
+                                // mid-source at the loop start.
+                                self.chase_audio(&project, l.start, written as u32);
+                            }
                             continue;
                         }
                     }
@@ -957,6 +1127,41 @@ pub fn render_offline(
     let block = block_frames.max(1);
     let mut done = 0;
     while done < frames {
+        let n = (frames - done).min(block);
+        engine.process(&mut out[done * 2..(done + n) * 2]);
+        done += n;
+    }
+    out
+}
+
+/// [`render_offline`] with a quantized alternative switch (C-126):
+/// plays `project_a` from tick 0 and calls
+/// [`Engine::set_project_quantized`] with `project_b` at the first
+/// block boundary at or after `request_frame` — so a test can request
+/// the switch at an arbitrary mid-bar position. The engine picks the
+/// real switch frame from `quantum_ticks` exactly like the live path.
+/// `request_frame` past the end of the render never sends the request.
+pub fn render_offline_with_switch(
+    project_a: &EngineProject,
+    project_b: &EngineProject,
+    request_frame: u64,
+    quantum_ticks: u64,
+    sample_rate: u32,
+    frames: usize,
+    block_frames: usize,
+) -> Vec<f32> {
+    let mut engine = Engine::new(sample_rate);
+    engine.set_project(Arc::new(project_a.clone()));
+    engine.play();
+    let mut out = vec![0.0f32; frames * 2];
+    let block = block_frames.max(1);
+    let mut done = 0;
+    let mut sent = false;
+    while done < frames {
+        if !sent && done as u64 >= request_frame {
+            engine.set_project_quantized(Arc::new(project_b.clone()), quantum_ticks);
+            sent = true;
+        }
         let n = (frames - done).min(block);
         engine.process(&mut out[done * 2..(done + n) * 2]);
         done += n;

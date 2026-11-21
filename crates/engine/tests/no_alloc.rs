@@ -16,7 +16,7 @@ use std::sync::Arc;
 use assert_no_alloc::{assert_no_alloc, reset_violation_count, violation_count, AllocDisabler};
 use rdaw_core::{
     Command, Core, Instrument, NewNote, Origin, PadMode, Project, SamplerMode, TrackKind,
-    STEP_TICKS,
+    BAR_TICKS, STEP_TICKS,
 };
 use rdaw_engine::{
     channel, compile_with_audio, decode_mono, kit_sample, AudioBuffers, Engine, Preview,
@@ -552,13 +552,30 @@ fn renderer_never_allocates() {
             1 => handle.play().expect("play"),
             10 => handle.set_playhead(120).expect("set_playhead"),
             20 => handle.set_project(Arc::clone(&spares[0])).expect("swap 1"),
+            // C-126: a quantized swap — the engine picks the switch
+            // point inside `process` (the one-step loop wraps long
+            // before the next bar, so it lands on the loop start) and
+            // the retired project leaves through the return ring.
+            22 => handle
+                .set_project_quantized(Arc::clone(&spares[0]), BAR_TICKS)
+                .expect("quantized swap"),
             30 => {
                 for p in previews.by_ref() {
                     handle.preview(p).expect("preview");
                 }
             }
             40 => handle.set_project(Arc::clone(&spares[1])).expect("swap 2"),
-            50 => handle.stop().expect("stop"),
+            // C-126: a seek and a stop each flush a pending swap inside
+            // the guarded render — the retired project still leaves
+            // through the return ring.
+            45 => handle
+                .set_project_quantized(Arc::clone(&spares[0]), BAR_TICKS)
+                .expect("quantized swap"),
+            46 => handle.set_playhead(0).expect("seek with pending"),
+            48 => handle
+                .set_project_quantized(Arc::clone(&spares[1]), BAR_TICKS)
+                .expect("quantized swap"),
+            50 => handle.stop().expect("stop with pending"),
             _ => {}
         }
         let ch = channel_counts[i % channel_counts.len()];
