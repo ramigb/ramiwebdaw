@@ -649,6 +649,20 @@ select:focus {
   z-index: 1;
 }
 
+/* The take badge: an audio clip holds more than one take — "take k/n"
+ * names the playing one; the toolbar's take picker switches it. */
+.pl-clip-take {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  padding: 0 3px;
+  color: var(--accent);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  pointer-events: none;
+  z-index: 1;
+}
+
 /* The stack badge: the clip's slot holds more than one alternative —
  * the count is a button that opens the stack popover under the clip. */
 .pl-clip-stack {

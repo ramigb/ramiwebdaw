@@ -1493,3 +1493,178 @@ describe("FakeTransport arm/monitor + recording", () => {
     }
   });
 });
+
+describe("FakeTransport set_active_take", () => {
+  /** An audio track with one audio clip plus `extra` seeded takes on
+   * top — the stack a re-record lands (each seedTake activates the
+   * new take, like core's land_recording). */
+  const seedStackedClip = async (t: FakeTransport, extra: number) => {
+    const tr = await cmd(t, "add_track", { kind: "audio" });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const a1 = t.seedAudio({
+      name: "one.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    const made = await cmd(t, "add_audio_clip", {
+      track,
+      audio: a1,
+      start: 0,
+      len: 3840,
+    });
+    if (!made.ok) throw new Error(made.error.message);
+    const clip = (made.value as { clip_id: string }).clip_id;
+    const a2 = t.seedAudio({
+      name: "two.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 22050,
+    });
+    for (let i = 0; i < extra; i++) t.seedTake(clip, i === 0 ? a2 : a1);
+    return { track, clip, audios: [a1, a2] };
+  };
+
+  /** One instrument track with one pattern clip — the wrong-kind id. */
+  const seedPatternClip = async (t: FakeTransport) => {
+    const tr = await cmd(t, "add_track", { kind: "instrument" });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const pat = await cmd(t, "create_pattern", { track });
+    if (!pat.ok) throw new Error(pat.error.message);
+    const { slot_id } = pat.value as { slot_id: string };
+    const made = await cmd(t, "add_pattern_clip", {
+      track,
+      slot: slot_id,
+      start: 0,
+    });
+    if (!made.ok) throw new Error(made.error.message);
+    return (made.value as { clip_id: string }).clip_id;
+  };
+
+  const clipOf = async (t: FakeTransport, clip: string) => {
+    const ctx = (await t.query({ query: "get_context", args: {} })) as {
+      project: {
+        tracks: {
+          clips: {
+            id: string;
+            active?: number;
+            takes?: unknown[];
+            audio?: string;
+          }[];
+        }[];
+      };
+    };
+    for (const track of ctx.project.tracks) {
+      const c = track.clips.find((c) => c.id === clip);
+      if (c !== undefined) return c;
+    }
+    throw new Error(`clip ${clip} not in context`);
+  };
+
+  it("switches the active take, no-ops on a repeat pick, and undoes", async () => {
+    const t = new FakeTransport();
+    const { clip, audios } = await seedStackedClip(t, 1);
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    // The seeded re-record activated the new take; the context
+    // flattens its audio id onto the clip.
+    let c = await clipOf(t, clip);
+    expect(c.takes).toHaveLength(2);
+    expect(c.active).toBe(1);
+    expect(c.audio).toBe(audios[1]);
+
+    const r = await cmd(t, "set_active_take", { clip, take: 0 });
+    expect(r).toEqual({
+      ok: true,
+      value: { clip_id: clip, take: 0 },
+      changed: true,
+    });
+    expect(fired).toBe(1);
+    c = await clipOf(t, clip);
+    expect(c.active).toBe(0);
+    expect(c.audio).toBe(audios[0]);
+
+    // Picking the already-active take is a no-op: changed:false, no
+    // undo step, no onChange.
+    const noop = await cmd(t, "set_active_take", { clip, take: 0 });
+    expect(noop).toEqual({
+      ok: true,
+      value: { clip_id: clip, take: 0 },
+      changed: false,
+    });
+    expect(fired).toBe(1);
+
+    // One undo step returns to take 1 — the no-op added nothing.
+    const u = await cmd(t, "undo", {});
+    expect(u.ok).toBe(true);
+    expect((await clipOf(t, clip)).active).toBe(1);
+  });
+
+  it("names the valid range and take count on an out-of-range take", async () => {
+    const t = new FakeTransport();
+    const { clip } = await seedStackedClip(t, 1);
+
+    const over = await cmd(t, "set_active_take", { clip, take: 2 });
+    expect(over.ok).toBe(false);
+    if (!over.ok) {
+      expect(over.error.code).toBe("invalid_args");
+      expect(over.error.message).toContain("out of range");
+      expect(over.error.message).toContain(clip);
+      expect(over.error.message).toContain("2 takes");
+      expect(over.error.message).toContain("0 to 1");
+    }
+  });
+
+  it("a one-take clip accepts only take 0 and reports '1 take'", async () => {
+    const t = new FakeTransport();
+    const { clip } = await seedStackedClip(t, 0);
+
+    const r = await cmd(t, "set_active_take", { clip, take: 0 });
+    expect(r).toEqual({
+      ok: true,
+      value: { clip_id: clip, take: 0 },
+      changed: false,
+    });
+
+    const over = await cmd(t, "set_active_take", { clip, take: 1 });
+    expect(over.ok).toBe(false);
+    if (!over.ok) {
+      expect(over.error.message).toContain("1 take");
+      expect(over.error.message).toContain("0 to 0");
+    }
+  });
+
+  it("rejects a malformed take like serde's u32, an unknown id lists the audio clip ids, a pattern clip says audio only", async () => {
+    const t = new FakeTransport();
+    const { clip } = await seedStackedClip(t, 1);
+    const pclip = await seedPatternClip(t);
+
+    for (const take of [-1, 0.5, "1", undefined]) {
+      const bad = await cmd(t, "set_active_take", { clip, take });
+      expect(bad.ok).toBe(false);
+      if (!bad.ok) {
+        expect(bad.error.code).toBe("invalid_args");
+        expect(bad.error.message).toContain("non-negative integer");
+      }
+    }
+
+    // An unknown clip id lists the valid audio clip ids by track.
+    const nope = await cmd(t, "set_active_take", { clip: "id999", take: 0 });
+    expect(nope.ok).toBe(false);
+    if (!nope.ok) {
+      expect(nope.error.message).toContain("id999");
+      expect(nope.error.message).toContain(clip);
+    }
+
+    // A pattern clip errors saying the command needs an audio clip.
+    const wrong = await cmd(t, "set_active_take", { clip: pclip, take: 0 });
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) {
+      expect(wrong.error.message).toContain("pattern clip");
+      expect(wrong.error.message).toContain("audio clips only");
+    }
+  });
+});

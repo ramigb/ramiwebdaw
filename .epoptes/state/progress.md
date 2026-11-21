@@ -67,3 +67,4 @@ One row per round, newest at the bottom.
 | c22 | 0h22m | C-145 C-150(1) C-146 | ok | YIN pitch+key; clip gain/fades UI; normalize/strip/delete_range |
 | c22 | 0h38m | C-147 C-150(2) | ok | analyze_audio + render_and_analyze; normalize/strip UI; gen-types dedupe |
 | c22 | 0h58m | C-148 C-29 | ok | core recording + take stack (1 fix round); parity lint test |
+| c23 | 0h25m | C-154 C-151 | ok | engine recorder + fake input, takes end to end; arm/monitor/R UI |

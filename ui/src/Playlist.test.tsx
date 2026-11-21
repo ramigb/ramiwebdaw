@@ -1247,6 +1247,169 @@ describe("playlist clip gain + fades", () => {
   });
 });
 
+describe("playlist take picker", () => {
+  const selectClip = (
+    utils: { getByTestId: (id: string) => HTMLElement },
+    clip: string,
+    opts: { shiftKey?: boolean } = {},
+  ) => {
+    fireEvent.mouseDown(utils.getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+      shiftKey: opts.shiftKey ?? false,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+  };
+
+  it("hides for a one-take clip, shows for two takes, and the clip labels 'take k/n'", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const { clip: patternClip } = await seedClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId, queryByTestId } = utils;
+
+    // A pattern clip is no take target — the whole props group hides.
+    selectClip(utils, patternClip);
+    expect(queryByTestId("clip-take")).toBeNull();
+
+    // One take is no choice: the clip renders without the picker or
+    // the take label.
+    selectClip(utils, clip);
+    await waitFor(() => getByTestId("clip-gain"));
+    expect(queryByTestId("clip-take")).toBeNull();
+    expect(queryByTestId(`playlist-clip-${clip}-take`)).toBeNull();
+
+    // A re-record stacks a second take — the picker docks in and the
+    // clip marks which one plays.
+    transport.seedTake(clip);
+    await waitFor(() => getByTestId("clip-take"));
+    const picker = getByTestId("clip-take") as HTMLSelectElement;
+    expect(picker.getAttribute("aria-label")).toBe("Active take");
+    expect([...picker.options].map((o) => o.textContent)).toEqual([
+      "Take 1",
+      "Take 2",
+    ]);
+    // The seeded take is active, like a landed re-record.
+    expect(picker.value).toBe("1");
+    expect(getByTestId(`playlist-clip-${clip}-take`).textContent).toBe(
+      "take 2/2",
+    );
+  });
+
+  it("hides for a take-less clip mirror and a multi-clip selection", async () => {
+    const transport = new FakeTransport();
+    const ctx: ProjectContext = {
+      project: {
+        name: "t",
+        tempo_bpm: 120,
+        schema_version: 1,
+        tracks: [
+          {
+            id: "t1",
+            name: "Audio",
+            kind: { type: "audio", arm: false, monitor: false },
+            clips: [
+              {
+                type: "audio_clip",
+                id: "c1",
+                takes: [],
+                active: 0,
+                start: 0,
+                len: BAR,
+                gain_db: 0,
+                fade_in: 0,
+                fade_out: 0,
+                fade_curve: "linear",
+                muted: false,
+              },
+              {
+                type: "audio_clip",
+                id: "c2",
+                takes: [
+                  { audio: "a1", src_offset_sec: 0 },
+                  { audio: "a1", src_offset_sec: 0 },
+                ],
+                active: 0,
+                start: 2 * BAR,
+                len: BAR,
+                gain_db: 0,
+                fade_in: 0,
+                fade_out: 0,
+                fade_curve: "linear",
+                muted: false,
+              },
+            ],
+          },
+        ],
+        audio: {},
+      },
+      can_undo: false,
+      can_redo: false,
+      project_path: null,
+      open_tx_label: null,
+      warnings: [],
+    };
+    const utils = render(() => (
+      <Playlist transport={transport} context={() => ctx} />
+    ));
+    const { getByTestId, queryByTestId } = utils;
+
+    // Zero takes renders a clip but no picker or take label.
+    selectClip(utils, "c1");
+    await waitFor(() => getByTestId("clip-gain"));
+    expect(queryByTestId("clip-take")).toBeNull();
+    expect(queryByTestId("playlist-clip-c1-take")).toBeNull();
+
+    // A two-take clip shows it; adding a second clip to the selection
+    // hides the whole single-clip group.
+    selectClip(utils, "c2");
+    await waitFor(() => getByTestId("clip-take"));
+    expect(getByTestId("playlist-clip-c2-take").textContent).toBe("take 1/2");
+    selectClip(utils, "c1", { shiftKey: true });
+    expect(queryByTestId("clip-take")).toBeNull();
+  });
+
+  it("picking a take dispatches one set_active_take; the mirror updates the picker and the clip label", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const retake = transport.seedAudio({
+      name: "retake.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    transport.seedTake(clip, retake);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId } = utils;
+    selectClip(utils, clip);
+    await waitFor(() => getByTestId("clip-take"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // Take 2 plays retake.wav — the name follows the active take.
+    expect(getByTestId(`playlist-clip-${clip}`).textContent).toContain(
+      "retake.wav",
+    );
+    fireEvent.change(getByTestId("clip-take"), { target: { value: "0" } });
+    const picks = callsOf(spy, "set_active_take");
+    expect(picks).toHaveLength(1);
+    expect(picks[0][0]).toEqual({
+      cmd: "set_active_take",
+      args: { clip, take: 0 },
+    });
+
+    // The mirror drives the picker, the badge and the file name.
+    await waitFor(() => {
+      expect((getByTestId("clip-take") as HTMLSelectElement).value).toBe("0");
+      expect(getByTestId(`playlist-clip-${clip}-take`).textContent).toBe(
+        "take 1/2",
+      );
+      expect(getByTestId(`playlist-clip-${clip}`).textContent).toContain(
+        "amen.wav",
+      );
+    });
+  });
+});
+
 describe("playlist normalize + strip silence", () => {
   const clickClip = (
     utils: { getByTestId: (id: string) => HTMLElement },

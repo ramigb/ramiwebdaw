@@ -46,7 +46,7 @@ const STRIP_FADE_MS = 5;
 const STRIP_FADE_MAX_MS = 5000;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -1420,6 +1420,31 @@ export class FakeTransport implements Transport {
     };
     this.emit();
     return id;
+  }
+
+  /**
+   * Test-only seeding helper: pushes one more take onto an audio
+   * clip's take stack and activates it — what a re-record over the
+   * clip's range lands in the core (the stack grows by one, `active`
+   * moves to the new take). `audio` is an imported audio id from
+   * `seedAudio` (the clip's current take's file by default). Returns
+   * the new take's index. Not a wire command, not undoable.
+   */
+  seedTake(clipId: string, audio?: string): number {
+    const hit = this.findClip(clipId);
+    if (hit === null || hit.clip.type !== "audio_clip") {
+      throw new Error(`seedTake: "${clipId}" is not an audio clip`);
+    }
+    const aid = audio ?? hit.clip.takes[hit.clip.active]?.audio;
+    if (aid === undefined || this.project.audio[aid] === undefined) {
+      throw new Error(
+        `seedTake: unknown audio ${JSON.stringify(aid)} — seed one with seedAudio first`,
+      );
+    }
+    hit.clip.takes.push({ audio: aid, src_offset_sec: 0 });
+    hit.clip.active = hit.clip.takes.length - 1;
+    this.emit();
+    return hit.clip.active;
   }
 
   private nextId(): string {
@@ -3619,6 +3644,37 @@ export class FakeTransport implements Transport {
           true,
         );
       }
+      case "set_active_take": {
+        // Serde rejects a non-u32 `take` before the handler in core —
+        // the shape check runs before clip resolution here too.
+        const take = args.take;
+        if (
+          typeof take !== "number" ||
+          !Number.isInteger(take) ||
+          take < 0
+        ) {
+          return err(
+            "invalid_args",
+            `take must be a non-negative integer (got ${JSON.stringify(args.take)}). Example: {"clip":"<clip_id>","take":1}`,
+          );
+        }
+        const hit = this.resolveAudioClip(args.clip);
+        if (!("clip" in hit)) return hit;
+        const { clip } = hit;
+        const n = clip.takes.length;
+        if (take >= n) {
+          return err(
+            "invalid_args",
+            `take ${take} is out of range for clip "${clip.id}": the clip has ${n} take${n === 1 ? "" : "s"}, valid take is 0 to ${n - 1}`,
+          );
+        }
+        if (clip.active === take) {
+          return ok({ clip_id: clip.id, take }, false);
+        }
+        this.commit();
+        clip.active = take;
+        return ok({ clip_id: clip.id, take }, true);
+      }
       case "add_section": {
         const name = checkName(args.name, "name");
         if (isErr(name)) return name;
@@ -5376,6 +5432,8 @@ export class FakeTransport implements Transport {
         return `Set clip gain: ${args.gain_db} dB`;
       case "set_clip_fades":
         return "Set clip fades";
+      case "set_active_take":
+        return `Set clip "${args.clip}" active take to ${args.take}`;
       case "strip_silence":
         return "Strip silence";
       case "add_section":

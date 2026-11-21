@@ -27,7 +27,11 @@
  * is a view-local setting applied to every gesture. Selecting exactly
  * one audio clip docks its gain (dB) and fade-in/out (ms) + curve
  * fields into the toolbar; each field commits ONE `set_clip_gain` /
- * `set_clip_fades` on change. A selection holding at least one audio
+ * `set_clip_fades` on change. A selected audio clip holding two or
+ * more takes also docks a take picker committing ONE
+ * `set_active_take`, and the clip box labels its take stack "take
+ * k/n" — re-records over the same range pile up there. A selection
+ * holding at least one audio
  * clip also docks the Normalize and Strip silence controls into the
  * toolbar: Normalize commits ONE `normalize_clips`, Strip silence ONE
  * `strip_silence` with its threshold/min-silence/pad/fade fields —
@@ -111,6 +115,12 @@ interface ClipView {
   /** The active take's source offset into the file, in seconds
    * (audio clips only). */
   srcOffsetSec?: number;
+  /** How many takes the clip's take stack holds (audio clips only) —
+   * a re-record over the clip's range appends one. */
+  takes?: number;
+  /** Index into the take stack of the take that plays (audio clips
+   * only) — `set_active_take` moves it. */
+  activeTake?: number;
   start: number;
   len: number;
   /** Ticks into the pattern loop where playback begins (default 0). */
@@ -220,6 +230,13 @@ function parseClips(track: unknown): ClipView[] {
           kind: "audio" as const,
           audio,
           srcOffsetSec,
+          takes: takes.length,
+          // Materialize clamps an out-of-range `active` to 0; the view
+          // mirrors that instead of trusting the index.
+          activeTake:
+            takes.length === 0
+              ? 0
+              : Math.min(Math.max(0, active), takes.length - 1),
           offset: 0,
           gainDb,
           fadeIn: fadeTicks(o.fade_in),
@@ -587,6 +604,27 @@ export default function Playlist(props: {
       undefined,
       { input: el, mirror: () => selAudioClip()?.fadeCurve ?? "linear" },
     );
+  };
+
+  // The take picker commits ONE set_active_take on change — picking
+  // the already-active take dispatches nothing (the core would report
+  // changed:false anyway).
+  const commitTake = (el: HTMLSelectElement) => {
+    const clip = selAudioClip();
+    if (clip === undefined) return;
+    const take = Number(el.value);
+    if (
+      !Number.isInteger(take) ||
+      take < 0 ||
+      take === (clip.activeTake ?? 0)
+    ) {
+      el.value = String(clip.activeTake ?? 0);
+      return;
+    }
+    run({ cmd: "set_active_take", args: { clip: clip.id, take } }, undefined, {
+      input: el,
+      mirror: () => String(selAudioClip()?.activeTake ?? 0),
+    });
   };
 
   // Normalize / Strip silence fields: uncontrolled inputs holding
@@ -1513,6 +1551,27 @@ export default function Playlist(props: {
                   </For>
                 </select>
               </label>
+              <Show when={(clip().takes ?? 0) >= 2}>
+                <label class="pl-field">
+                  Take
+                  <select
+                    data-testid="clip-take"
+                    aria-label="Active take"
+                    value={String(clip().activeTake ?? 0)}
+                    title="Which take of this clip plays — recording over the same range stacks a new take here."
+                    onChange={(e) => commitTake(e.currentTarget)}
+                  >
+                    <For
+                      each={Array.from(
+                        { length: clip().takes ?? 0 },
+                        (_, i) => i,
+                      )}
+                    >
+                      {(i) => <option value={i}>Take {i + 1}</option>}
+                    </For>
+                  </select>
+                </label>
+              </Show>
             </span>
           )}
         </Show>
@@ -2055,6 +2114,19 @@ export default function Playlist(props: {
                             >
                               {stackCount(clip)}
                             </button>
+                          </Show>
+                          <Show
+                            when={
+                              clip.kind === "audio" && (clip.takes ?? 0) >= 2
+                            }
+                          >
+                            <span
+                              class="pl-clip-take"
+                              data-testid={`playlist-clip-${clip.id}-take`}
+                              title={`${clip.takes} takes stacked — take ${(clip.activeTake ?? 0) + 1} of ${clip.takes} plays; pick another in the toolbar.`}
+                            >
+                              take {(clip.activeTake ?? 0) + 1}/{clip.takes}
+                            </span>
                           </Show>
                           <For each={loopMarks(shown())}>
                             {(mark) => (
