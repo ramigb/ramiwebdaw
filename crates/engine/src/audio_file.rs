@@ -19,6 +19,20 @@ pub fn decode_mono(path: &Path, target_sr: u32) -> Result<Vec<f32>, String> {
     Ok(resample_linear(&mono, src_rate, target_sr))
 }
 
+/// Decode `path` like [`decode_mono`] but only the first `max_secs`
+/// seconds of the source: [`rdaw_core::media::decode_prefix`] bounds
+/// the read at `ceil(max_secs * source_rate)` frames — so indexing a
+/// long recording never buffers its whole body — then the same
+/// mixdown + linear resample applies, yielding ≈ `max_secs` at
+/// `target_sr` (a touch more while the resampler interpolates).
+/// Embedding jobs use this for CLAP's 10 s window.
+pub fn decode_mono_prefix(path: &Path, target_sr: u32, max_secs: f64) -> Result<Vec<f32>, String> {
+    let (src_rate, channels, interleaved) = rdaw_core::media::decode_prefix(path, max_secs)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mono = mixdown_mono(&interleaved, usize::from(channels.max(1)));
+    Ok(resample_linear(&mono, src_rate, target_sr))
+}
+
 /// Average interleaved channels to mono (single-channel input is
 /// returned untouched).
 pub(crate) fn mixdown_mono(raw: &[f32], channels: usize) -> Vec<f32> {

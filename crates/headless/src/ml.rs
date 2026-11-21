@@ -15,15 +15,19 @@ use std::sync::{Arc, Mutex};
 
 use rdaw_core::core::sample_kind;
 use rdaw_core::CoreError;
-use rdaw_engine::decode_mono;
+use rdaw_engine::decode_mono_prefix;
 use rdaw_ml::{
     index_file_for, model_ready, spawn_index, Clap, Embedder, FolderIndex, IndexJob, IndexProgress,
-    MlError, EMBED_DIM,
+    MlError, EMBED_DIM, MAX_SAMPLES,
 };
 use serde_json::{json, Value};
 
 /// CLAP embeds mono 48 kHz audio (see [`Clap::embed_audio`]).
 const EMBED_RATE: u32 = 48_000;
+/// The model only ever sees its first [`MAX_SAMPLES`] of a 48 kHz
+/// clip, so indexing decodes that window and no more — a long
+/// recording can't allocate its whole length.
+const CLAP_WINDOW_SECS: f64 = MAX_SAMPLES as f64 / EMBED_RATE as f64;
 /// The model whose readiness gates library-folder indexing.
 const INDEX_MODEL: &str = "clap";
 /// `search_samples`' default result cap — mirrors core's
@@ -452,12 +456,9 @@ impl Embedder for ClapEmbedder {
         if self.clap.is_none() {
             self.clap = Some(Clap::load_audio(&self.dir)?);
         }
-        let mono =
-            decode_mono(path, EMBED_RATE).map_err(|message| MlError::InvalidInput { message })?;
-        // shortcut: CLAP only sees the first 10 s, but decode is still
-        // full-file — upgrade to a bounded decode for long files.
-        let first = &mono[..mono.len().min(10 * EMBED_RATE as usize)];
-        self.clap.as_mut().expect("loaded above").embed_audio(first)
+        let mono = decode_mono_prefix(path, EMBED_RATE, CLAP_WINDOW_SECS)
+            .map_err(|message| MlError::InvalidInput { message })?;
+        self.clap.as_mut().expect("loaded above").embed_audio(&mono)
     }
 }
 

@@ -55,6 +55,7 @@ pub fn probe(path: &Path) -> Result<AudioInfo, String> {
                 fs::File::open(path)
                     .map_err(|e| format!("cannot read \"{}\": {e}", path.display()))?,
                 false,
+                None,
             )?;
             Ok(AudioInfo {
                 sample_rate: rate,
@@ -70,16 +71,40 @@ pub fn probe(path: &Path) -> Result<AudioInfo, String> {
 /// own. A whole file can be large; callers that only need metadata use
 /// [`probe`].
 pub fn decode(path: &Path) -> Result<(u32, u16, Vec<f32>), String> {
+    decode_limited(path, None)
+}
+
+/// Decodes `path` like [`decode`] but reads only the first `max_secs`
+/// seconds of audio — `ceil(max_secs * sample_rate)` frames per
+/// channel — so a caller that only needs a clip's head (CLAP embeds
+/// the first 10 s) never buffers the body of a long recording. Files
+/// shorter than `max_secs` decode whole. The result is always a
+/// prefix of what [`decode`] returns: same rate, channels and leading
+/// samples.
+pub fn decode_prefix(path: &Path, max_secs: f64) -> Result<(u32, u16, Vec<f32>), String> {
+    if !max_secs.is_finite() || max_secs <= 0.0 {
+        return Err(format!(
+            "max_secs must be a positive number of seconds, got {max_secs}"
+        ));
+    }
+    decode_limited(path, Some(max_secs))
+}
+
+/// The shared body of [`decode`] (`max_secs` `None`) and
+/// [`decode_prefix`]: a frame cap in seconds of source audio.
+fn decode_limited(path: &Path, max_secs: Option<f64>) -> Result<(u32, u16, Vec<f32>), String> {
     check_size(path)?;
     match sniff_file(path)? {
         Container::Wav => decode_wav(
             fs::File::open(path).map_err(|e| format!("cannot read \"{}\": {e}", path.display()))?,
+            max_secs,
         ),
         Container::Other => {
             let (rate, channels, _, samples) = decode_symphonia(
                 fs::File::open(path)
                     .map_err(|e| format!("cannot read \"{}\": {e}", path.display()))?,
                 true,
+                max_secs,
             )?;
             Ok((rate, channels, samples))
         }
@@ -90,8 +115,8 @@ pub fn decode(path: &Path) -> Result<(u32, u16, Vec<f32>), String> {
 /// treats a file — content-sniffed, never by name.
 pub fn decode_bytes(bytes: &[u8]) -> Result<(u32, u16, Vec<f32>), String> {
     match sniff_bytes(bytes) {
-        Container::Wav => decode_wav(io::Cursor::new(bytes)),
-        Container::Other => decode_symphonia(io::Cursor::new(bytes.to_vec()), true)
+        Container::Wav => decode_wav(io::Cursor::new(bytes), None),
+        Container::Other => decode_symphonia(io::Cursor::new(bytes.to_vec()), true, None)
             .map(|(rate, channels, _, samples)| (rate, channels, samples)),
     }
 }
@@ -153,19 +178,26 @@ fn probe_wav(path: &Path) -> Result<AudioInfo, String> {
     })
 }
 
-/// Full WAV decode → interleaved f32: int 8/16/24/32 scaled by bit
-/// depth, float verbatim. Corrupt sample data mid-file is an error,
+/// WAV decode → interleaved f32: int 8/16/24/32 scaled by bit
+/// depth, float verbatim. `max_secs` caps the read at
+/// `ceil(max_secs * sample_rate)` frames ([`decode_prefix`]); `None`
+/// decodes the whole file. Corrupt sample data mid-file is an error,
 /// not silently skipped.
-fn decode_wav<R: Read>(r: R) -> Result<(u32, u16, Vec<f32>), String> {
+fn decode_wav<R: Read>(r: R, max_secs: Option<f64>) -> Result<(u32, u16, Vec<f32>), String> {
     let mut reader =
         hound::WavReader::new(r).map_err(|e| format!("not a readable WAV ({e}); {FORMATS}"))?;
     let spec = reader.spec();
     if spec.sample_rate == 0 || spec.channels == 0 {
         return Err(format!("the WAV header is invalid; {FORMATS}"));
     }
+    let take = max_secs.map_or(usize::MAX, |s| {
+        let samples = (s * f64::from(spec.sample_rate)).ceil() as u64;
+        usize::try_from(samples.saturating_mul(u64::from(spec.channels))).unwrap_or(usize::MAX)
+    });
     let raw: Vec<f32> = match spec.sample_format {
         hound::SampleFormat::Float => reader
             .samples::<f32>()
+            .take(take)
             .collect::<Result<_, _>>()
             .map_err(|e| format!("the WAV sample data is corrupt: {e}"))?,
         hound::SampleFormat::Int => {
@@ -178,6 +210,7 @@ fn decode_wav<R: Read>(r: R) -> Result<(u32, u16, Vec<f32>), String> {
             let scale = 1.0f32 / (1u64 << (spec.bits_per_sample - 1)) as f32;
             reader
                 .samples::<i32>()
+                .take(take)
                 .collect::<Result<Vec<i32>, _>>()
                 .map_err(|e| format!("the WAV sample data is corrupt: {e}"))?
                 .into_iter()
@@ -199,6 +232,12 @@ fn decode_wav<R: Read>(r: R) -> Result<(u32, u16, Vec<f32>), String> {
 /// `catch_unwind` so a decoder bug on hostile bytes can never take the
 /// process down.
 ///
+/// `max_secs` caps the walk at `ceil(max_secs * rate)` decoded frames
+/// ([`decode_prefix`]): once enough packets are decoded the loop stops
+/// pulling them, and the last packet is trimmed so the returned
+/// samples are exactly the requested prefix. `None` decodes to the
+/// end of the stream.
+///
 /// `enable_gapless` is on so MP3 encoder delay and end padding are
 /// removed: when a Xing/LAME tag is present the demuxer stamps each
 /// packet with `trim_start`/`trim_end`, and symphonia's MP3 decoder
@@ -208,6 +247,7 @@ fn decode_wav<R: Read>(r: R) -> Result<(u32, u16, Vec<f32>), String> {
 fn decode_symphonia<S: MediaSource + 'static>(
     src: S,
     collect: bool,
+    max_secs: Option<f64>,
 ) -> Result<(u32, u16, u64, Vec<f32>), String> {
     let mss = MediaSourceStream::new(Box::new(src), Default::default());
     let probed = symphonia::default::get_probe()
@@ -236,6 +276,7 @@ fn decode_symphonia<S: MediaSource + 'static>(
         let mut rate = 0u32;
         let mut channels = 0usize;
         let mut frames = 0u64;
+        let mut frame_cap = u64::MAX;
         let mut samples: Vec<f32> = Vec::new();
         loop {
             let packet = match format.next_packet() {
@@ -263,17 +304,26 @@ fn decode_symphonia<S: MediaSource + 'static>(
             if rate == 0 {
                 rate = spec.rate;
                 channels = ch;
+                frame_cap = max_secs
+                    .map(|s| (s * f64::from(rate)).ceil() as u64)
+                    .unwrap_or(u64::MAX);
             } else if spec.rate != rate || ch != channels {
                 // Mid-stream format change: keep the first stream's
                 // spec so the output stays uniform.
                 continue;
             }
             let n = decoded.frames() as u64;
-            frames += n;
-            if collect {
+            // The cap lands mid-packet: keep only the prefix frames so
+            // `frames`/`samples` are exactly what was asked for.
+            let keep = frame_cap.saturating_sub(frames).min(n);
+            frames += keep;
+            if collect && keep > 0 {
                 let mut buf = SampleBuffer::<f32>::new(n, spec);
                 buf.copy_interleaved_ref(decoded);
-                samples.extend_from_slice(buf.samples());
+                samples.extend_from_slice(&buf.samples()[..keep as usize * ch]);
+            }
+            if frames >= frame_cap {
+                break;
             }
         }
         if frames == 0 {
@@ -284,4 +334,84 @@ fn decode_symphonia<S: MediaSource + 'static>(
     result
         .unwrap_or_else(|_| Err("the audio decoder crashed on this file".to_string()))
         .map(|(rate, channels, frames, samples)| (rate, channels as u16, frames, samples))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `secs`-long stereo 48 kHz 16-bit WAV (different tones per
+    /// channel so the interleave is visible) written into `dir`.
+    fn write_long_wav(dir: &Path, secs: u32) -> std::path::PathBuf {
+        let path = dir.join("long.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..secs * spec.sample_rate {
+            let l = (f64::from(i) * 0.05).sin() * 0.5;
+            let r = (f64::from(i) * 0.013).cos() * 0.5;
+            w.write_sample((l * f64::from(i16::MAX)) as i16).unwrap();
+            w.write_sample((r * f64::from(i16::MAX)) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+        path
+    }
+
+    /// C-223: `decode_prefix` reads exactly `ceil(max_secs * rate)`
+    /// frames — the first 10 s of a 30 s WAV, samples identical to the
+    /// full decode's head — and a cap past the end decodes whole.
+    #[test]
+    fn decode_prefix_wav_is_exact_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = write_long_wav(dir.path(), 30);
+
+        let (rate, channels, full) = decode(&wav).unwrap();
+        assert_eq!((rate, channels), (48_000, 2));
+        assert_eq!(full.len(), 30 * 48_000 * 2);
+
+        let (prate, pchannels, prefix) = decode_prefix(&wav, 10.0).unwrap();
+        assert_eq!((prate, pchannels), (rate, channels));
+        assert_eq!(prefix.len(), 10 * 48_000 * 2, "exactly 10 s × 2 ch");
+        assert_eq!(
+            prefix.as_slice(),
+            &full[..prefix.len()],
+            "prefix of the full decode"
+        );
+
+        let (_, _, whole) = decode_prefix(&wav, 60.0).unwrap();
+        assert_eq!(whole, full, "cap past the end decodes the whole file");
+
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let e = decode_prefix(&wav, bad).unwrap_err();
+            assert!(e.contains("max_secs"), "names the bad arg: {e}");
+        }
+    }
+
+    /// C-223: the same bound on the symphonia path — the committed 1 s
+    /// 44.1 kHz MP3 fixture caps at exactly `ceil(0.5 * 44100)` frames
+    /// (the packet the cap lands in is trimmed), matches the full
+    /// decode's head, and a 10 s cap over a 1 s file is unchanged.
+    #[test]
+    fn decode_prefix_mp3_is_exact_prefix() {
+        let mp3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.mp3");
+        let (rate, channels, full) = decode(&mp3).unwrap();
+        assert_eq!(rate, 44_100);
+        assert_eq!(channels, 1);
+
+        let want = (0.5f64 * f64::from(rate)).ceil() as usize * usize::from(channels);
+        let (_, _, prefix) = decode_prefix(&mp3, 0.5).unwrap();
+        assert_eq!(prefix.len(), want);
+        assert_eq!(
+            prefix.as_slice(),
+            &full[..want],
+            "prefix of the full decode"
+        );
+
+        let (_, _, whole) = decode_prefix(&mp3, 10.0).unwrap();
+        assert_eq!(whole, full, "cap past the end decodes the whole file");
+    }
 }

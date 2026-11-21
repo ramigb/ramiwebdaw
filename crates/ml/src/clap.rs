@@ -48,8 +48,10 @@ pub const EMBED_DIM: usize = 512;
 
 const SAMPLE_RATE: usize = 48_000;
 /// Target clip length: 10 s @ 48 kHz (`nb_max_samples` in
-/// preprocessor_config.json).
-const MAX_SAMPLES: usize = 480_000;
+/// preprocessor_config.json). Public (doc-hidden) so decode callers
+/// can bound the read to the window the model actually embeds.
+#[doc(hidden)]
+pub const MAX_SAMPLES: usize = 480_000;
 const N_FFT: usize = 1024;
 const HOP: usize = 480;
 const N_BINS: usize = N_FFT / 2 + 1; // 513

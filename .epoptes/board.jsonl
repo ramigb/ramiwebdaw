@@ -921,3 +921,9 @@
 {"ts":"2026-11-21T22:29:07.230Z","op":"set","id":"C-222","by":"orchestrator","cycle":35,"column":"review"}
 {"ts":"2026-11-21T22:36:58.979Z","op":"set","id":"C-222","by":"orchestrator","cycle":35,"column":"done"}
 {"ts":"2026-11-21T22:36:58.982Z","op":"comment","id":"C-222","text":"Dispatcher serves search_samples vibe/both from folder indexes (TextClap cached + preloaded, Clap load_audio/load_text split), merge/dedupe/vibe_status, model-missing error names download_model clap; real-model test kick #1; schema regenerated","by":"orchestrator","cycle":35}
+{"ts":"2026-11-21T22:37:51.465Z","op":"set","id":"C-223","by":"orchestrator","cycle":35,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T22:37:51.773Z","op":"set","id":"C-213","by":"orchestrator","cycle":35,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T22:44:15.512Z","op":"set","id":"C-213","by":"orchestrator","cycle":35,"column":"review"}
+{"ts":"2026-11-21T22:44:20.476Z","op":"set","id":"C-223","by":"orchestrator","cycle":35,"column":"review"}
+{"ts":"2026-11-21T22:51:32.459Z","op":"set","id":"C-223","by":"orchestrator","cycle":35,"column":"done"}
+{"ts":"2026-11-21T22:51:32.462Z","op":"comment","id":"C-223","text":"media::decode_prefix + engine decode_mono_prefix; ClapEmbedder decodes only the 10 s CLAP window; 4 new tests","by":"orchestrator","cycle":35}

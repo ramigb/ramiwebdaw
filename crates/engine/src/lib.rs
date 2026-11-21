@@ -23,7 +23,7 @@ pub mod cpal_in;
 #[cfg(feature = "audio-out")]
 pub mod cpal_out;
 
-pub use audio_file::decode_mono;
+pub use audio_file::{decode_mono, decode_mono_prefix};
 pub use compile::{
     compile, compile_with_audio, AudioBuffers, AutoLane, AutoTarget, BusStrip, EngineProject,
     Event, FxSlot, LoopFrames, Mixer, MonitorTrack, Send, SynthEvent, SynthField, SynthPatch,
