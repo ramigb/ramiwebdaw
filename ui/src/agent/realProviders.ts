@@ -25,7 +25,25 @@ export interface ProviderInfo {
   suggestedModels: string[];
   /** Model id used when the caller does not pick one. */
   defaultModel?: string;
+  /**
+   * Whether the given model id can see images — `view_spectrogram` sends
+   * its PNG as image content when this returns true, otherwise the model
+   * gets a note pointing at `analyze_audio`. The hosted providers'
+   * current models are all multimodal (`() => true`); servers we cannot
+   * probe (openai-compatible, scripted plans) use {@link VISION_MODEL_HINT},
+   * where a false negative just means the agent reads the audio instead
+   * of looking at a picture.
+   */
+  vision?: (model: string) => boolean;
 }
+
+/**
+ * Cheap image-capability heuristic for providers we cannot probe for
+ * model metadata (openai-compatible servers like LM Studio/Ollama, and
+ * scripted test plans). Matches ids such as `…-vision`, `llava-…`,
+ * `qwen2-vl`, `InternVL-…`, `gemma-3-…`. Deliberately simple.
+ */
+export const VISION_MODEL_HINT = /vision|vl|llava|gemma-3|qwen.*vl/i;
 
 /** Providers that call real APIs — the full list minus "scripted". */
 export const REAL_PROVIDERS: ProviderInfo[] = [
@@ -40,6 +58,7 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
       "claude-haiku-5-5",
     ],
     defaultModel: "claude-sonnet-5-5",
+    vision: () => true, // Current Claude models are all multimodal.
   },
   {
     id: "openai",
@@ -47,6 +66,7 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     needsKey: true,
     needsBaseUrl: false,
     suggestedModels: [],
+    vision: () => true, // Current GPT models are multimodal.
   },
   {
     id: "google",
@@ -54,6 +74,7 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     needsKey: true,
     needsBaseUrl: false,
     suggestedModels: [],
+    vision: () => true, // Current Gemini models are multimodal.
   },
   {
     id: "openai_compatible",
@@ -61,6 +82,9 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     needsKey: false,
     needsBaseUrl: true,
     suggestedModels: [],
+    // A local server cannot be probed for model capabilities — trust an
+    // obvious vision hint in the model id, assume text-only otherwise.
+    vision: (model) => VISION_MODEL_HINT.test(model),
   },
 ];
 

@@ -116,6 +116,10 @@ pub const MASTER_LIMITER_ID: &str = "master-limiter";
 /// `set_automation_points` rejects more (commands never silently
 /// truncate) and materialize truncates with a warning.
 pub const AUTOMATION_POINTS_MAX: usize = 4096;
+/// Maximum breakpoints on the project's energy curve —
+/// `set_energy_points` rejects more (commands never silently
+/// truncate) and materialize truncates with a warning.
+pub const ENERGY_POINTS_MAX: usize = 512;
 /// Maximum automation lanes on one track (docs/product.md §6.7) —
 /// materialize truncates with a warning.
 pub const AUTOMATION_LANES_MAX: usize = 64;
@@ -126,9 +130,9 @@ pub fn slicer_max_markers(root_key: u8) -> usize {
     SLICER_MAX_MARKERS.min(128usize.saturating_sub(root_key as usize))
 }
 
-/// A materialized RamiWebDAW project (M1–M5 subset of §3.1: header
-/// fields, sections, tracks, patterns, slots, loop region, metronome,
-/// chat).
+/// A materialized RamiWebDAW project (§3.1: header
+/// fields, sections, the energy curve, tracks, patterns, slots, loop
+/// region, metronome, chat).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     /// Document schema version; see [`SCHEMA_VERSION`].
@@ -144,6 +148,12 @@ pub struct Project {
     /// `start`. Sections may overlap — they are labels, not regions
     /// that own clips.
     pub sections: Vec<Section>,
+    /// The project's energy curve: breakpoints sorted by `tick`, values
+    /// in 0..=1 (0 = sparse, 1 = everything playing). Read with
+    /// [`energy_at`]/[`mean_energy`] — piecewise-linear between points,
+    /// the end values held flat outside the curve's range.
+    #[serde(default)]
+    pub energy: Vec<EnergyPoint>,
     /// Tracks in arrange order (the doc's `MovableList` order).
     pub tracks: Vec<Track>,
     /// Patterns keyed by pattern id.
@@ -179,6 +189,7 @@ impl Default for Project {
             tempo_bpm: DEFAULT_TEMPO,
             key: KeySignature::default(),
             sections: Vec::new(),
+            energy: Vec::new(),
             tracks: Vec::new(),
             patterns: BTreeMap::new(),
             slots: BTreeMap::new(),
@@ -305,6 +316,84 @@ pub struct Section {
     pub start: u64,
     /// Tick after the last section tick (exclusive), always > `start`.
     pub end: u64,
+}
+
+/// One breakpoint of the project's energy curve (see
+/// [`Project::energy`]): the value at `tick`, linear to the next point.
+/// Validity invariants (kept by `set_energy_points` and materialize):
+/// sorted by `tick`, unique ticks, `value` in 0..=1, at most
+/// [`ENERGY_POINTS_MAX`] points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EnergyPoint {
+    /// Position on the song timeline in ticks (PPQ 960, 4/4: 1 bar =
+    /// 3840, one 16th step = 240).
+    pub tick: u64,
+    /// Energy at `tick`, 0..=1: 0 = sparse (little playing), 1 = full
+    /// (everything playing).
+    pub value: f32,
+}
+
+/// The energy curve's value at `tick`: piecewise-linear between
+/// breakpoints, the first point's value held flat before it and the
+/// last point's after it, `0.0` on an empty curve.
+///
+/// `points` must be sorted by `tick` — materialized [`Project::energy`]
+/// always is.
+pub fn energy_at(points: &[EnergyPoint], tick: u64) -> f32 {
+    match points {
+        [] => return 0.0,
+        [p] => return p.value,
+        _ => {}
+    }
+    if tick <= points[0].tick {
+        return points[0].value;
+    }
+    let last = &points[points.len() - 1];
+    if tick >= last.tick {
+        return last.value;
+    }
+    let i = match points.binary_search_by_key(&tick, |p| p.tick) {
+        Ok(i) => return points[i].value,
+        Err(i) => i,
+    };
+    let (a, b) = (points[i - 1], points[i]);
+    let t = (tick - a.tick) as f32 / (b.tick - a.tick) as f32;
+    a.value + (b.value - a.value) * t
+}
+
+/// The exact average of the energy curve over `start..end` (ticks) —
+/// the curve is piecewise-linear, so each segment's trapezoid is exact
+/// (this is an integral, not a sampled mean). `end <= start` reads the
+/// point value at `start`; an empty curve is `0.0`. `fill_from_curve`
+/// uses this per section.
+///
+/// `points` must be sorted by `tick` — materialized [`Project::energy`]
+/// always is.
+pub fn mean_energy(points: &[EnergyPoint], start: u64, end: u64) -> f32 {
+    if points.is_empty() {
+        return 0.0;
+    }
+    if end <= start {
+        return energy_at(points, start);
+    }
+    // Knots: the range edges plus every breakpoint strictly inside —
+    // the curve is linear on each knot span.
+    let mut knots: Vec<u64> = Vec::with_capacity(points.len() + 2);
+    knots.push(start);
+    knots.extend(
+        points
+            .iter()
+            .map(|p| p.tick)
+            .filter(|&t| t > start && t < end),
+    );
+    knots.push(end);
+    let mut area = 0.0_f64;
+    for w in knots.windows(2) {
+        let (t0, t1) = (w[0], w[1]);
+        let (v0, v1) = (energy_at(points, t0) as f64, energy_at(points, t1) as f64);
+        area += (v0 + v1) * 0.5 * (t1 - t0) as f64;
+    }
+    (area / (end - start) as f64) as f32
 }
 
 /// A loop region in ticks; `end` is always strictly greater than `start`.

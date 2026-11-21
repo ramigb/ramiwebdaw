@@ -47,6 +47,11 @@ export interface RunTurnOptions {
   maxToolCalls?: number;
   /** Tool definitions; defaults to the generated `gen/tools.json`. */
   toolsJson?: ToolsJson;
+  /**
+   * Whether the model can see image content — drives `view_spectrogram`
+   * (PNG image part vs. a note to use `analyze_audio`).
+   */
+  vision?: boolean;
 }
 
 const errorMessage = (e: unknown): string =>
@@ -63,6 +68,49 @@ const dispatchAgent = (
 const toolCallsSoFar = (steps: ReadonlyArray<StepResult<ToolSet>>): number =>
   steps.reduce((n, s) => n + s.toolCalls.length, 0);
 
+const SPECTROGRAM_IMAGE_PLACEHOLDER =
+  "[spectrogram image omitted from history]";
+
+/** The part variants that can carry the spectrogram's PNG bytes. */
+const isImagePart = (part: { type: string }): boolean =>
+  part.type === "file" || part.type.startsWith("image-");
+
+/**
+ * History hygiene: a `view_spectrogram` image is only useful while the
+ * turn that produced it is running. On the next turn the image part in
+ * any past `view_spectrogram` tool result becomes a short text
+ * placeholder — the model still sees that a spectrogram was rendered,
+ * but megabytes of base64 are not re-sent every turn. The current turn's
+ * images are untouched: they are generated after this runs, and the
+ * sanitized messages are also what the returned history keeps.
+ */
+const stripSpectrogramImages = (history: ModelMessage[]): ModelMessage[] =>
+  history.map((m) => {
+    if (m.role !== "tool") return m;
+    const content = m.content.map((part) => {
+      if (
+        part.type !== "tool-result" ||
+        part.toolName !== "view_spectrogram" ||
+        part.output.type !== "content" ||
+        !part.output.value.some(isImagePart)
+      ) {
+        return part;
+      }
+      return {
+        ...part,
+        output: {
+          type: "content" as const,
+          value: part.output.value.map((p) =>
+            isImagePart(p)
+              ? { type: "text" as const, text: SPECTROGRAM_IMAGE_PLACEHOLDER }
+              : p,
+          ),
+        },
+      };
+    });
+    return { ...m, content };
+  });
+
 export async function runTurn(
   options: RunTurnOptions,
 ): Promise<ModelMessage[]> {
@@ -76,6 +124,7 @@ export async function runTurn(
     onEvent,
     maxToolCalls = DEFAULT_MAX_TOOL_CALLS,
     toolsJson = toolsJsonData as ToolsJson,
+    vision = false,
   } = options;
 
   // 1. Context injection: the project snapshot rides at the top of the
@@ -94,7 +143,7 @@ export async function runTurn(
       ? prompt
       : `<context>\n${JSON.stringify(context)}\n</context>\n\n${prompt}`;
   const messages: ModelMessage[] = [
-    ...history,
+    ...stripSpectrogramImages(history),
     { role: "user", content: userText },
   ];
 
@@ -124,6 +173,7 @@ export async function runTurn(
   const pending = new Set<Promise<unknown>>();
   let toolCalls = 0;
   const tools = buildTools(toolsJson, transport, {
+    vision,
     refuse: () =>
       ++toolCalls > maxToolCalls
         ? `This turn is limited to ${maxToolCalls} tool calls and the limit was reached. Stop calling tools and summarize what was done.`

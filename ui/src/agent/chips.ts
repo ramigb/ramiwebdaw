@@ -143,6 +143,14 @@ export function chipText(
     }
     case "preview_sample":
       return "Previewed a sample";
+    case "view_spectrogram": {
+      // Never stringify the result: it carries png_base64.
+      const r = obj(result);
+      const source = str(a.source) ?? str(r.source) ?? "mix";
+      const w = num(r.width) ?? num(a.width);
+      const h = num(r.height) ?? num(a.height);
+      return `Spectrogram ${source}${w !== null && h !== null ? ` ${w}×${h}` : ""}`;
+    }
     case "audition_note": {
       const key = num(a.key);
       return key === null ? "Auditioned a note" : `Auditioned key ${key}`;

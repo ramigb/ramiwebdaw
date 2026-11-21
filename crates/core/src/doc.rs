@@ -19,6 +19,11 @@
 //! - `"sections"`: `LoroMap` section-id → section map (mergeable root
 //!   child): named ranges on the ruler. Materialize returns them sorted
 //!   by `start`.
+//! - `"energy"`: `LoroMap` tick-as-decimal-string → `f64` 0–1
+//!   (mergeable root child): the project's energy curve breakpoints.
+//!   `set_energy_points` rewrites the curve wholesale. Materialize
+//!   drops non-numeric keys and non-finite values, clamps to 0–1,
+//!   sorts by tick and caps at [`ENERGY_POINTS_MAX`] points.
 //! - `"patterns"`: `LoroMap` pattern-id → pattern map (mergeable root child).
 //! - `"slots"`: `LoroMap` slot-id → slot map (mergeable root child).
 //! - `"loop_region"`: plain value map `{start: i64, end: i64}` in ticks,
@@ -184,18 +189,18 @@ use crate::effects::{effect_params, instrument_param_range, sidechain_path};
 use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
     slicer_max_markers, AudioDerivation, AudioFile, AutomationLane, AutomationPoint,
-    AutomationTarget, ChatMsg, ChatRole, Clip, Effect, EffectKind, Instrument, KeySignature,
-    LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project, ReturnBus,
-    SamplerMode, Section, Slot, Strip, Take, Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX,
-    AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
-    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE,
-    DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY, FADE_CURVES,
-    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
-    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    SCHEMA_VERSION, SEND_MAX_DB, SEND_MIN_DB, SLICER_ROOT_DEFAULT, STEP_TICKS, STRIP_FX_MAX,
-    STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN,
-    TRACK_COLOR_COUNT,
+    AutomationTarget, ChatMsg, ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument,
+    KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project,
+    ReturnBus, SamplerMode, Section, Slot, Strip, Take, Track, TrackKind, TrackRole,
+    AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
+    CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT,
+    DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY,
+    ENERGY_POINTS_MAX, FADE_CURVES, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
+    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, SCHEMA_VERSION, SEND_MAX_DB, SEND_MIN_DB, SLICER_ROOT_DEFAULT, STEP_TICKS,
+    STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
+    TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -210,6 +215,9 @@ pub(crate) const K_PATTERNS: &str = "patterns";
 pub(crate) const K_SLOTS: &str = "slots";
 /// Root key of the `LoroMap` section-id → section (named ruler ranges).
 pub(crate) const K_SECTIONS: &str = "sections";
+/// Root key of the `LoroMap` tick-as-decimal-string → `f64` holding the
+/// project's energy curve breakpoints (see [`crate::model::EnergyPoint`]).
+pub(crate) const K_ENERGY: &str = "energy";
 /// Root key of the `LoroMap` audio-id → audio file (imported media
 /// metadata; the blob bytes live under the media dir named by `hash`).
 pub(crate) const K_AUDIO: &str = "audio";
@@ -820,6 +828,7 @@ impl ProjectDoc {
         project.metronome = read_metronome(&root, &mut warnings);
         project.chat = read_chat(&root, &mut warnings);
         project.sections = read_sections(&root, &mut warnings);
+        project.energy = read_energy(&root, &mut warnings);
         project.audio = read_audio(&root, &mut warnings);
 
         // Returns and master before tracks: send levels inside strips
@@ -3741,6 +3750,73 @@ fn read_section(key: &str, el: &ValueOrContainer, warnings: &mut Vec<String>) ->
             None
         }
     }
+}
+
+/// `energy` root key (a `LoroMap` tick-as-decimal-string → `f64`) →
+/// `Vec<EnergyPoint>` sorted by tick. Untrusted: keys that do not parse
+/// as a `u64` and values that are not finite numbers drop with a
+/// warning; finite out-of-range values clamp to 0..=1; past
+/// [`ENERGY_POINTS_MAX`] points the lowest ticks win. Never panics.
+fn read_energy(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<EnergyPoint> {
+    let em = match root.get(K_ENERGY) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return Vec::new(),
+        Some(ValueOrContainer::Container(Container::Map(em))) => em,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_ENERGY} is {}, expected a map; using []",
+                describe(&other)
+            ));
+            return Vec::new();
+        }
+    };
+    let mut points = Vec::new();
+    em.for_each(|key, el| {
+        let ctx = format!("energy point \"{key}\"");
+        let tick = match key.parse::<u64>() {
+            Ok(t) => t,
+            Err(_) => {
+                warnings.push(format!(
+                    "{ctx} key is not a decimal tick (0–{}); dropped",
+                    u64::MAX
+                ));
+                return;
+            }
+        };
+        let value = match &el {
+            ValueOrContainer::Value(LoroValue::Double(v)) if v.is_finite() => *v,
+            ValueOrContainer::Value(LoroValue::I64(v)) => *v as f64,
+            ValueOrContainer::Value(LoroValue::Double(v)) => {
+                warnings.push(format!("{ctx} is a non-finite number ({v}); dropped"));
+                return;
+            }
+            other => {
+                warnings.push(format!(
+                    "{ctx} is {}, expected a number 0–1; dropped",
+                    describe(other)
+                ));
+                return;
+            }
+        };
+        let clamped = value.clamp(0.0, 1.0) as f32;
+        if clamped as f64 != value {
+            warnings.push(format!(
+                "{ctx} is {value}, outside 0–1; clamped to {clamped}"
+            ));
+        }
+        points.push(EnergyPoint {
+            tick,
+            value: clamped,
+        });
+    });
+    points.sort_by_key(|p| p.tick);
+    if points.len() > ENERGY_POINTS_MAX {
+        warnings.push(format!(
+            "project.{K_ENERGY} has {} points, above {ENERGY_POINTS_MAX}; truncated",
+            points.len()
+        ));
+        points.truncate(ENERGY_POINTS_MAX);
+    }
+    points
 }
 
 /// `audio` root key (a `LoroMap` audio-id → audio-file map): imported

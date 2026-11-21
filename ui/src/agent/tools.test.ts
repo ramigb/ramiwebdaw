@@ -9,6 +9,7 @@ import type {
   Transport,
 } from "../transport/transport";
 import { TransportError } from "../transport/transport";
+import { chipText } from "./chips";
 import {
   buildTools,
   isToolError,
@@ -86,6 +87,36 @@ const callTool = (tools: ToolSet, name: string, input: unknown) => {
   if (!t?.execute) throw new Error(`no execute on ${name}`);
   return Promise.resolve(
     t.execute(input, { toolCallId: "tc1", messages: [], context: undefined }),
+  );
+};
+
+/** Pretend PNG bytes — the tests never decode it. */
+const PNG_B64 = "U0VDUkVULVBORy1CWVRFUw==";
+
+/** The `view_spectrogram` query result shape from gen/tools.json. */
+const spectrogramReply = {
+  mime: "image/png",
+  png_base64: PNG_B64,
+  width: 1024,
+  height: 512,
+  x_axis: "bars",
+  source: "mix",
+  y_ticks_hz: [50, 100, 200, 500, 1000, 2000, 5000, 10000],
+  caption: "Mix spectrogram, bars 1–2",
+};
+
+/** Run a tool's `toModelOutput` on a finished execute() result. */
+const modelOutput = (tools: ToolSet, name: string, output: unknown) => {
+  const t = tools[name] as unknown as {
+    toModelOutput?: (a: {
+      toolCallId: string;
+      input: unknown;
+      output: unknown;
+    }) => Promise<unknown> | unknown;
+  };
+  if (!t?.toModelOutput) throw new Error(`no toModelOutput on ${name}`);
+  return Promise.resolve(
+    t.toModelOutput({ toolCallId: "tc1", input: {}, output }),
   );
 };
 
@@ -202,5 +233,80 @@ describe("buildTools", () => {
     expect(results).toEqual([true]);
     expect(tracked).toHaveLength(1);
     await expect(tracked[0]).resolves.toEqual({ track_id: "t9" });
+  });
+});
+
+describe("view_spectrogram", () => {
+  it("sends an image part to a vision model", async () => {
+    const t = new StubTransport();
+    t.queryReply = spectrogramReply;
+    const tools = buildTools(realToolsJson, t, { vision: true });
+    const result = await callTool(tools, "view_spectrogram", {
+      source: "mix",
+    });
+    expect(t.queries).toEqual([
+      { query: "view_spectrogram", args: { source: "mix" } },
+    ]);
+    const out = (await modelOutput(tools, "view_spectrogram", result)) as {
+      type: string;
+      value: Array<Record<string, unknown>>;
+    };
+    expect(out.type).toBe("content");
+    const text = out.value.find((p) => p.type === "text") as
+      { text: string } | undefined;
+    const file = out.value.find((p) => p.type === "file");
+    // The metadata text part carries the JSON minus the base64.
+    expect(text?.text).toContain('"caption"');
+    expect(text?.text).toContain('"width":1024');
+    expect(text?.text).not.toContain(PNG_B64);
+    expect(text?.text).not.toContain("png_base64");
+    // The PNG rides as image content with its media type.
+    expect(file).toMatchObject({
+      mediaType: "image/png",
+      data: { type: "data", data: PNG_B64 },
+    });
+    // Error results stay ordinary JSON tool results.
+    const err = {
+      error: { code: "engine_required", message: "needs the engine" },
+    };
+    const errOut = (await modelOutput(tools, "view_spectrogram", err)) as {
+      type: string;
+      value: unknown;
+    };
+    expect(errOut.type).toBe("json");
+    expect(errOut.value).toEqual(err);
+  });
+
+  it("gives a text-only model the analyze_audio note", async () => {
+    const t = new StubTransport();
+    t.queryReply = spectrogramReply;
+    const tools = buildTools(realToolsJson, t, { vision: false });
+    const result = (await callTool(tools, "view_spectrogram", {
+      source: "mix",
+    })) as { note?: string };
+    // The render is skipped entirely — the transport was never asked.
+    expect(t.queries).toHaveLength(0);
+    expect(result.note).toContain("analyze_audio");
+    expect(result.note).toContain("render_and_analyze");
+    expect(isToolError(result)).toBe(false);
+    // No image conversion is wired up for a model that cannot see.
+    const spec = tools.view_spectrogram as unknown as {
+      toModelOutput?: unknown;
+    };
+    expect(spec.toModelOutput).toBeUndefined();
+  });
+
+  it("chip never contains base64", () => {
+    const callChip = chipText("view_spectrogram", { source: "mix" });
+    const resultChip = chipText(
+      "view_spectrogram",
+      { source: "mix" },
+      spectrogramReply,
+    );
+    for (const chip of [callChip, resultChip]) {
+      expect(chip).not.toContain(PNG_B64);
+      expect(chip).not.toContain("png_base64");
+    }
+    expect(resultChip).toBe("Spectrogram mix 1024×512");
   });
 });

@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use loro::{
-    CommitOptions, Container, LoroDoc, LoroError, LoroList, LoroMap, LoroMovableList, LoroResult,
-    LoroValue, UndoManager, ValueOrContainer,
+    CommitOptions, Container, ContainerTrait, LoroDoc, LoroError, LoroList, LoroMap,
+    LoroMovableList, LoroResult, LoroValue, UndoManager, ValueOrContainer,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -30,9 +30,9 @@ use crate::conflict::{self, Conflict};
 use crate::dice;
 use crate::doc::{
     insert_forcing_op, key_value, DocError, Materialized, Moment, Origin, ProjectDoc,
-    CHAT_ORIGIN_PREFIX, K_AUDIO, K_AUTOMATION, K_CHAT, K_KEY, K_LOOP_REGION, K_MASTER, K_METRONOME,
-    K_PATTERNS, K_RETURNS, K_SECTIONS, K_SLOTS, K_STRIP, K_TRACKS, MERGE_ORIGIN_PREFIX,
-    TRANSPORT_ORIGIN_PREFIX,
+    CHAT_ORIGIN_PREFIX, K_AUDIO, K_AUTOMATION, K_CHAT, K_ENERGY, K_KEY, K_LOOP_REGION, K_MASTER,
+    K_METRONOME, K_PATTERNS, K_RETURNS, K_SECTIONS, K_SLOTS, K_STRIP, K_TRACKS,
+    MERGE_ORIGIN_PREFIX, TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::effects::{
     automation_target_range, default_effect, effect_params, sidechain_edges, sidechain_path,
@@ -40,16 +40,17 @@ use crate::effects::{
 use crate::media;
 use crate::model::{
     slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget, ChatRole,
-    Clip, Effect, EffectKind, Instrument, Pad, PadMode, Pattern, PatternOrigin, Project, ReturnBus,
-    SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX,
-    AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
-    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, FADE_CURVES,
-    MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
-    PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT,
-    STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB,
-    STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    Clip, Effect, EffectKind, EnergyPoint, Instrument, Pad, PadMode, Pattern, PatternOrigin,
+    Project, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole,
+    AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
+    CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY,
+    ENERGY_POINTS_MAX, FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
+    PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN,
+    PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX,
+    PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS,
+    SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX,
+    STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN,
+    TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -1092,6 +1093,7 @@ impl Core {
                 end,
             } => self.update_section(&section, name.as_deref(), start, end, &origin),
             Command::RemoveSection { section } => self.remove_section(&section, &origin),
+            Command::SetEnergyPoints { points } => self.set_energy_points(points, &origin),
             Command::AddPad {
                 track,
                 key,
@@ -6782,6 +6784,98 @@ impl Core {
         })?;
         Ok(DispatchOk {
             value: json!({ "removed": true }),
+            changed: true,
+        })
+    }
+
+    /// `set_energy_points`: validates the curve — at most
+    /// [`ENERGY_POINTS_MAX`] points, finite 0–1 values, no duplicate
+    /// ticks — then REPLACES the whole [`K_ENERGY`] map inside ONE
+    /// commit (one undo step): keys not in the new set are deleted, the
+    /// rest upserted. Rewriting the same curve is a no-op
+    /// (`changed:false`). Unsorted input is fine — it is sorted here.
+    /// Errors index into the caller's `points` order (checked before
+    /// sorting) so an LLM can fix the exact entry it sent.
+    fn set_energy_points(
+        &mut self,
+        mut points: Vec<EnergyPoint>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if points.len() > ENERGY_POINTS_MAX {
+            return Err(invalid_args(format!(
+                "points has {} entries, above the {ENERGY_POINTS_MAX}-point curve cap — describe the curve with fewer breakpoints. Example: {{\"points\":[{{\"tick\":0,\"value\":0.2}},{{\"tick\":15360,\"value\":0.9}}]}}",
+                points.len()
+            )));
+        }
+        for (i, p) in points.iter().enumerate() {
+            if p.tick > i64::MAX as u64 {
+                return Err(invalid_args(format!(
+                    "tick at index {i} must be ≤ {} (got {}). One bar is 3840 ticks, one step is 240",
+                    i64::MAX,
+                    p.tick
+                )));
+            }
+            if !p.value.is_finite() || !(0.0..=1.0).contains(&p.value) {
+                return Err(invalid_args(format!(
+                    "value at index {i} must be a finite number 0–1 (got {}). 0 = sparse, 1 = everything playing. Example: {{\"points\":[{{\"tick\":0,\"value\":0.2}},{{\"tick\":3840,\"value\":1.0}}]}}",
+                    p.value
+                )));
+            }
+        }
+        points.sort_by_key(|p| p.tick);
+        if let Some(dup) = points
+            .windows(2)
+            .find(|w| w[0].tick == w[1].tick)
+            .map(|w| w[0].tick)
+        {
+            return Err(invalid_args(format!(
+                "points has more than one breakpoint at tick {dup} — each tick may appear once (the map key is the tick, so a duplicate is ambiguous). Fix the duplicate and retry"
+            )));
+        }
+        if self.doc.materialize().project.energy == points {
+            return Ok(DispatchOk {
+                value: json!({ "points": points.len() }),
+                changed: false,
+            });
+        }
+        let count = points.len();
+        self.commit(
+            origin.clone(),
+            &format!("Set energy curve ({count} points)"),
+            move |root| {
+                // A foreign occupant at the key — a scalar or a container
+                // that is not the mergeable map `set_energy_points` writes —
+                // would make `ensure_mergeable_map` fail, so it is deleted
+                // first (a wrong-kind mergeable child needs no help: the
+                // ensure swaps its marker).
+                let foreign = match root.get(K_ENERGY) {
+                    None | Some(ValueOrContainer::Value(LoroValue::Null)) => false,
+                    Some(ValueOrContainer::Container(c)) => {
+                        !(matches!(c, Container::Map(_)) && c.id().is_mergeable())
+                    }
+                    Some(_) => true,
+                };
+                if foreign {
+                    root.delete(K_ENERGY)?;
+                }
+                let em = root.ensure_mergeable_map(K_ENERGY)?;
+                let want: HashSet<String> = points.iter().map(|p| p.tick.to_string()).collect();
+                let stale: Vec<String> = em
+                    .keys()
+                    .map(|k| k.to_string())
+                    .filter(|k| !want.contains(k))
+                    .collect();
+                for k in stale {
+                    em.delete(&k)?;
+                }
+                for p in &points {
+                    em.insert(&p.tick.to_string(), p.value as f64)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "points": count }),
             changed: true,
         })
     }

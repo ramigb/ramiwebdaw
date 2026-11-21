@@ -460,4 +460,65 @@ describe("runTurn", () => {
     });
     expect(events.at(-1)).toEqual({ type: "done", stopped: false });
   });
+
+  it("old spectrogram images are stripped from history", async () => {
+    const t = new RecordingTransport();
+    // A previous turn's history, as returned by runTurn: the tool result
+    // still carries the PNG image part.
+    const history: ModelMessage[] = [
+      { role: "user", content: "what does the mix look like" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "c1",
+            toolName: "view_spectrogram",
+            input: { source: "mix" },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "c1",
+            toolName: "view_spectrogram",
+            output: {
+              type: "content",
+              value: [
+                { type: "text", text: '{"caption":"Mix spectrogram"}' },
+                {
+                  type: "file",
+                  mediaType: "image/png",
+                  data: { type: "data", data: "SPECTROGRAM_PNG_BASE64" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      { role: "assistant", content: "The kick sits near 60 Hz." },
+    ];
+    const model = scriptedModel([stepResult(...textOut("ok"), fin())]);
+    const returned = await runTurn({
+      transport: t,
+      model: model as unknown as LanguageModel,
+      system: "sys",
+      history,
+      prompt: "and again",
+    });
+
+    // The prompt sent to the model has a text placeholder, not the PNG.
+    const sent = JSON.stringify(model.doStreamCalls[0].prompt);
+    expect(sent).not.toContain("SPECTROGRAM_PNG_BASE64");
+    expect(sent).toContain("[spectrogram image omitted from history]");
+    // The rest of the old exchange survives intact.
+    expect(sent).toContain("Mix spectrogram");
+    expect(sent).toContain("The kick sits near 60 Hz.");
+    // The returned history keeps the stripped copy — the image is gone
+    // for good, not just hidden from this one call.
+    expect(JSON.stringify(returned)).not.toContain("SPECTROGRAM_PNG_BASE64");
+  });
 });

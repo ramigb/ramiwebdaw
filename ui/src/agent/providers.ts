@@ -16,6 +16,7 @@ import type { LanguageModel } from "ai";
 import {
   createRealModel,
   REAL_PROVIDERS,
+  VISION_MODEL_HINT,
   type CreateModelOptions,
   type ProviderInfo,
 } from "./realProviders";
@@ -34,6 +35,8 @@ export const PROVIDERS: ProviderInfo[] = [
       return Object.keys(SCRIPTED_PLANS);
     },
     defaultModel: "demo",
+    // Scripted plans are text-only unless the plan name says otherwise.
+    vision: (model) => VISION_MODEL_HINT.test(model),
   },
 ];
 

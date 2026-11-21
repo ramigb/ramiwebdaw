@@ -10,7 +10,7 @@
  * Loop-owned commands (transactions, undo, project switching, chat) are
  * hidden from the model; `runTurn` dispatches them itself.
  */
-import { jsonSchema, tool, type ToolSet } from "ai";
+import { jsonSchema, tool, type JSONValue, type Tool, type ToolSet } from "ai";
 import type { Command, Query, Transport } from "../transport/transport";
 import { TransportError } from "../transport/transport";
 import { chipText } from "./chips";
@@ -60,6 +60,15 @@ export interface ToolResultInfo {
 
 export interface ToolHooks {
   /**
+   * Whether the target model accepts image content; only
+   * `view_spectrogram` consults it. When true the PNG goes to the model
+   * as an image content part; when false the transport call is skipped
+   * entirely (rendering a picture a blind model cannot see is wasted
+   * work) and the tool returns a note pointing at `analyze_audio` /
+   * `render_and_analyze` instead.
+   */
+  vision?: boolean;
+  /**
    * Gate checked before each tool execution. Return a refusal message to
    * reject the call — the model receives it as an error result — or
    * null/undefined to let it run. Used by the turn loop for the
@@ -103,6 +112,51 @@ const normalizeError = (e: unknown): ToolErrorResult =>
       ? toolError("transport", e.message)
       : toolError("transport", String(e));
 
+const SPECTROGRAM_TOOL = "view_spectrogram";
+
+/**
+ * What a text-only model gets for `view_spectrogram`: a pointer to the
+ * audio-analysis tools, never the image it could not see anyway.
+ */
+const SPECTROGRAM_NO_VISION_RESULT = {
+  note: "This model can't see images. Use analyze_audio (spectrum_bands, onsets, pitch …) or render_and_analyze to inspect the audio instead.",
+};
+
+/**
+ * `view_spectrogram` output for a vision model: the PNG goes as an image
+ * content part and the JSON metadata (caption, width, height, x_axis,
+ * y_ticks_hz, source, mime) as text — minus `png_base64`, so the base64
+ * never lands in plain text. Anything that is not a spectrogram payload
+ * (error results, unexpected replies) stays an ordinary JSON tool result.
+ */
+const spectrogramModelOutput: NonNullable<Tool["toModelOutput"]> = ({
+  output,
+}) => {
+  const o =
+    typeof output === "object" && output !== null
+      ? (output as Record<string, unknown>)
+      : {};
+  const png =
+    typeof o.png_base64 === "string" && o.png_base64 !== ""
+      ? o.png_base64
+      : null;
+  if (png === null) {
+    return { type: "json", value: (output ?? null) as JSONValue };
+  }
+  const { png_base64: _png, ...meta } = o;
+  return {
+    type: "content",
+    value: [
+      { type: "text", text: JSON.stringify(meta) },
+      {
+        type: "file",
+        mediaType: typeof o.mime === "string" ? o.mime : "image/png",
+        data: { type: "data", data: png },
+      },
+    ],
+  };
+};
+
 async function runTool(
   def: ToolDef,
   transport: Transport,
@@ -135,9 +189,15 @@ export function buildTools(
   const tools: ToolSet = {};
   for (const def of toolsJson.tools) {
     if (HIDDEN_TOOLS.has(def.name)) continue;
+    const spectrogram = def.name === SPECTROGRAM_TOOL;
     tools[def.name] = tool({
       description: def.description,
       inputSchema: jsonSchema(def.input_schema),
+      // Only a vision model gets the image conversion — a text-only model
+      // has no content channel that could carry the PNG.
+      ...(spectrogram && hooks.vision === true
+        ? { toModelOutput: spectrogramModelOutput }
+        : {}),
       execute: (input, { toolCallId }) => {
         hooks.onCall?.({
           id: toolCallId,
@@ -151,6 +211,17 @@ export function buildTools(
           hooks.onResult?.({
             id: toolCallId,
             ok: false,
+            chip: chipText(def.name, input, result),
+          });
+          return result;
+        }
+        if (spectrogram && hooks.vision !== true) {
+          // Skip the transport call: rendering a PNG for a model that
+          // cannot see it is wasted work — return the note instead.
+          const result = SPECTROGRAM_NO_VISION_RESULT;
+          hooks.onResult?.({
+            id: toolCallId,
+            ok: true,
             chip: chipText(def.name, input, result),
           });
           return result;

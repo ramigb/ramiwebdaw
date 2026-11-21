@@ -825,3 +825,11 @@
 {"ts":"2026-11-21T16:34:21.191Z","op":"set","id":"C-198","by":"orchestrator","cycle":31,"column":"review"}
 {"ts":"2026-11-21T16:34:21.554Z","op":"set","id":"C-198","by":"orchestrator","cycle":31,"column":"done"}
 {"ts":"2026-11-21T16:34:21.557Z","op":"comment","id":"C-198","text":"view_spectrogram query: core audio/clip, headless track/mix render, MCP image content; 9 tests; gen regenerated","by":"orchestrator","cycle":31}
+{"ts":"2026-11-21T16:34:48.317Z","op":"set","id":"C-199","by":"orchestrator","cycle":31,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T16:34:48.638Z","op":"set","id":"C-201","by":"orchestrator","cycle":31,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T20:12:47.114Z","op":"add","id":"C-206","title":"M10-6b ui: Fill from curve button in the energy lane header (fill_from_curve → switch_branch, shows per-section active roles); fake.ts mirrors fill_from_curve; vitest (after C-200 + C-202)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M10","assignee":"frontend","cycle":32}
+{"ts":"2026-11-21T20:12:47.410Z","op":"comment","id":"C-202","text":"Split c32: this card is the energy lane + fake set_energy_points only; the Fill button moved to its own card so it can start after C-200 lands fill_from_curve in gen.","by":"orchestrator","cycle":32}
+{"ts":"2026-11-21T20:15:14.799Z","op":"set","id":"C-199","by":"orchestrator","cycle":32,"column":"done"}
+{"ts":"2026-11-21T20:15:14.802Z","op":"comment","id":"C-199","text":"energy curve in Loro doc, set_energy_points (validated, capped, undoable), in get_context; crates/core/tests/energy.rs 5 tests; verified c32 check","by":"orchestrator","cycle":32}
+{"ts":"2026-11-21T20:15:15.127Z","op":"set","id":"C-201","by":"orchestrator","cycle":32,"column":"done"}
+{"ts":"2026-11-21T20:15:15.129Z","op":"comment","id":"C-201","text":"view_spectrogram image parts to vision models (provider vision flag), analyze_audio note otherwise, chip, old images dropped from history; vitest; verified c32 check","by":"orchestrator","cycle":32}

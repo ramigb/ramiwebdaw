@@ -34,6 +34,24 @@ describe("PROVIDERS", () => {
     // The scripted picker's suggestions are the registered plan names.
     expect(providerById("scripted")?.suggestedModels).toContain("demo");
   });
+
+  it("flags vision support: anthropic/openai/google true, openai-compatible and scripted by model id", () => {
+    // The hosted providers' current models are all multimodal.
+    expect(providerById("anthropic")?.vision?.("claude-sonnet-5-5")).toBe(true);
+    expect(providerById("openai")?.vision?.("gpt-x")).toBe(true);
+    expect(providerById("google")?.vision?.("gemini-x")).toBe(true);
+    // A local server cannot be probed: default text-only, obvious vision
+    // hints count.
+    const local = providerById("openai_compatible");
+    expect(local?.vision?.("llama-3")).toBe(false);
+    expect(local?.vision?.("qwen2.5-7b-instruct")).toBe(false);
+    expect(local?.vision?.("llava-v1.6-34b")).toBe(true);
+    expect(local?.vision?.("qwen2-vl-7b")).toBe(true);
+    expect(local?.vision?.("gemma-3-12b-it")).toBe(true);
+    // Scripted plans are text-only unless the plan name hints otherwise.
+    expect(providerById("scripted")?.vision?.("demo")).toBe(false);
+    expect(providerById("scripted")?.vision?.("spectrogram-vision")).toBe(true);
+  });
 });
 
 describe("createModel", () => {

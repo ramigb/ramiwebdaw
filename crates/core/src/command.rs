@@ -13,7 +13,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::model::{AutomationPoint, AutomationTarget, PadMode};
+use crate::model::{AutomationPoint, AutomationTarget, EnergyPoint, PadMode};
 
 /// `deserialize_with` for `Option<Option<T>>` command fields: plain
 /// serde maps a present `null` to `None`, merging it with "field
@@ -1319,6 +1319,30 @@ pub enum Command {
         section: String,
     },
 
+    /// Replace the project's energy curve (the lane under the ruler
+    /// that says how much is playing over the song).
+    ///
+    /// `points`: the curve's breakpoints — each `{"tick":<u64>,
+    /// "value":<0..1>}`. `tick` is a position on the song timeline in
+    /// ticks (PPQ 960, 4/4: 1 bar = 3840, one 16th step = 240).
+    /// `value` is energy 0–1: 0 = sparse (little playing), 1 = full
+    /// (everything playing). The curve is piecewise-linear between
+    /// points and holds the first/last value flat outside their range.
+    /// Pass the points in any order — they are stored sorted by tick —
+    /// but each tick may appear once, each value must be a finite
+    /// 0–1, and the curve is capped at 512 points (an out-of-range
+    /// value errors naming its index and value, a duplicate names the
+    /// tick). This call REPLACES the whole curve: an empty `points`
+    /// list clears it. `fill_from_curve` reads the mean energy of each
+    /// section to decide how many tracks play there. Returns
+    /// `{"points":<count>}`. Undoable — one history step.
+    ///
+    /// Example: `{"cmd":"set_energy_points","args":{"points":[{"tick":0,"value":0.2},{"tick":15360,"value":0.9},{"tick":30720,"value":0.4}]}}`
+    SetEnergyPoints {
+        /// The curve's breakpoints; an empty list clears the curve.
+        points: Vec<EnergyPoint>,
+    },
+
     /// Add a pad to a kit-sampler track.
     ///
     /// `track`: id of a track whose instrument is a kit sampler (a
@@ -2382,6 +2406,7 @@ impl Command {
             Command::AddSection { .. } => "add_section",
             Command::UpdateSection { .. } => "update_section",
             Command::RemoveSection { .. } => "remove_section",
+            Command::SetEnergyPoints { .. } => "set_energy_points",
             Command::AddPad { .. } => "add_pad",
             Command::UpdatePad { .. } => "update_pad",
             Command::RemovePad { .. } => "remove_pad",
@@ -2481,6 +2506,7 @@ impl Command {
                 | Command::AddSection { .. }
                 | Command::UpdateSection { .. }
                 | Command::RemoveSection { .. }
+                | Command::SetEnergyPoints { .. }
                 | Command::AddPad { .. }
                 | Command::UpdatePad { .. }
                 | Command::RemovePad { .. }
@@ -3518,6 +3544,10 @@ mod tests {
                 "remove_section",
             ),
             (
+                Command::SetEnergyPoints { points: vec![] },
+                "set_energy_points",
+            ),
+            (
                 Command::SetTrackVolume {
                     track: String::new(),
                     volume_db: 0.0,
@@ -3814,6 +3844,7 @@ mod tests {
             Command::RemoveSection {
                 section: String::new(),
             },
+            Command::SetEnergyPoints { points: vec![] },
             Command::ImportAudio {
                 path: String::new(),
             },

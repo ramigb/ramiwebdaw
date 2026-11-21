@@ -24,6 +24,7 @@ import { runTurn, type AgentEvent } from "./agent/loop";
 import {
   createRealModel,
   REAL_PROVIDERS,
+  VISION_MODEL_HINT,
   type ProviderInfo,
 } from "./agent/realProviders";
 import systemPrompt from "./agent/system.md?raw";
@@ -141,6 +142,8 @@ export default function AgentPanel(props: {
           needsBaseUrl: false,
           suggestedModels: Object.keys(m.SCRIPTED_PLANS),
           defaultModel: "demo",
+          // Plans are text-only unless the plan name carries a vision hint.
+          vision: (modelId) => VISION_MODEL_HINT.test(modelId),
         },
         make: (modelId) => {
           const plan = m.SCRIPTED_PLANS[modelId];
@@ -314,6 +317,9 @@ export default function AgentPanel(props: {
         }
       };
       try {
+        const i = info();
+        const visionModelId =
+          model() === "" ? (i?.defaultModel ?? "") : model();
         await runTurn({
           transport: props.transport,
           model: lm,
@@ -322,6 +328,7 @@ export default function AgentPanel(props: {
           prompt: text,
           signal: ac.signal,
           onEvent,
+          vision: i?.vision?.(visionModelId) ?? false,
         });
       } finally {
         abort = undefined;

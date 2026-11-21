@@ -127,6 +127,27 @@
           }
         ]
       },
+      "EnergyPoint": {
+        "description": "One breakpoint of the project's energy curve (see\n[`Project::energy`]): the value at `tick`, linear to the next point.\nValidity invariants (kept by `set_energy_points` and materialize):\nsorted by `tick`, unique ticks, `value` in 0..=1, at most\n[`ENERGY_POINTS_MAX`] points.",
+        "properties": {
+          "tick": {
+            "description": "Position on the song timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "value": {
+            "description": "Energy at `tick`, 0..=1: 0 = sparse (little playing), 1 = full\n(everything playing).",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tick",
+          "value"
+        ],
+        "type": "object"
+      },
       "NewNote": {
         "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
         "properties": {
@@ -2336,6 +2357,35 @@
           },
           "cmd": {
             "const": "remove_section",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Replace the project's energy curve (the lane under the ruler\nthat says how much is playing over the song).\n\n`points`: the curve's breakpoints — each `{\"tick\":<u64>,\n\"value\":<0..1>}`. `tick` is a position on the song timeline in\nticks (PPQ 960, 4/4: 1 bar = 3840, one 16th step = 240).\n`value` is energy 0–1: 0 = sparse (little playing), 1 = full\n(everything playing). The curve is piecewise-linear between\npoints and holds the first/last value flat outside their range.\nPass the points in any order — they are stored sorted by tick —\nbut each tick may appear once, each value must be a finite\n0–1, and the curve is capped at 512 points (an out-of-range\nvalue errors naming its index and value, a duplicate names the\ntick). This call REPLACES the whole curve: an empty `points`\nlist clears it. `fill_from_curve` reads the mean energy of each\nsection to decide how many tracks play there. Returns\n`{\"points\":<count>}`. Undoable — one history step.\n\nExample: `{\"cmd\":\"set_energy_points\",\"args\":{\"points\":[{\"tick\":0,\"value\":0.2},{\"tick\":15360,\"value\":0.9},{\"tick\":30720,\"value\":0.4}]}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "points": {
+                "description": "The curve's breakpoints; an empty list clears the curve.",
+                "items": {
+                  "$ref": "#/$defs/EnergyPoint"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "points"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_energy_points",
             "type": "string"
           }
         },

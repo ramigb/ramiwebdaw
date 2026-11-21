@@ -1438,6 +1438,7 @@ mod tests {
                 "add_section",
                 "update_section",
                 "remove_section",
+                "set_energy_points",
                 "add_pad",
                 "update_pad",
                 "remove_pad",
