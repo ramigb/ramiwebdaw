@@ -192,3 +192,5 @@
 {"ts":"2026-11-21T22:08:10.156Z","run":"r1","cycle":34,"src":"runner","type":"cycle.end","exit":"ok","duration_s":3055,"cost_usd":4.143634200000001,"turns":8}
 {"ts":"2026-11-21T22:08:10.159Z","run":"r1","cycle":34,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-21T22:08:25.192Z","run":"r1","cycle":35,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-21T22:37:40.227Z","run":"r1","cycle":35,"src":"user","type":"control","action":"pause"}
+{"ts":"2026-11-21T22:37:52.216Z","run":"r1","cycle":35,"src":"orchestrator","type":"round","n":2}
