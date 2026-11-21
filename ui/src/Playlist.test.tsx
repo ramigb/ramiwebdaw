@@ -1059,6 +1059,131 @@ describe("playlist audio clips", () => {
   });
 });
 
+describe("playlist clip gain + fades", () => {
+  const selectClip = (
+    utils: { getByTestId: (id: string) => HTMLElement },
+    clip: string,
+  ) => {
+    fireEvent.mouseDown(utils.getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+  };
+
+  it("the controls hide with no selection or a pattern clip and show for one audio clip", async () => {
+    const transport = new FakeTransport();
+    const { clip: patternClip } = await seedClip(transport);
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId, queryByTestId } = utils;
+
+    // Nothing selected → the fields stay out of the toolbar.
+    expect(queryByTestId("clip-gain")).toBeNull();
+
+    // A pattern clip is no gain/fade target either.
+    selectClip(utils, patternClip);
+    expect(queryByTestId("clip-gain")).toBeNull();
+
+    // Exactly one audio clip → the docked fields mirror its values.
+    selectClip(utils, clip);
+    await waitFor(() => getByTestId("clip-gain"));
+    expect((getByTestId("clip-gain") as HTMLInputElement).value).toBe("0");
+    expect((getByTestId("clip-fade-in") as HTMLInputElement).value).toBe("0");
+    expect((getByTestId("clip-fade-out") as HTMLInputElement).value).toBe("0");
+    expect((getByTestId("clip-fade-curve") as HTMLSelectElement).value).toBe(
+      "linear",
+    );
+  });
+
+  it("changing the gain field dispatches exactly one set_clip_gain", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId } = utils;
+    selectClip(utils, clip);
+    await waitFor(() => getByTestId("clip-gain"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // Typing alone commits nothing — the change event does.
+    fireEvent.input(getByTestId("clip-gain"), { target: { value: "-6" } });
+    expect(callsOf(spy, "set_clip_gain")).toHaveLength(0);
+
+    fireEvent.change(getByTestId("clip-gain"), { target: { value: "-6" } });
+    const gains = callsOf(spy, "set_clip_gain");
+    expect(gains).toHaveLength(1);
+    expect(gains[0][0]).toEqual({
+      cmd: "set_clip_gain",
+      args: { clip, gain_db: -6 },
+    });
+    // The mirror drives the field back.
+    await waitFor(() =>
+      expect((getByTestId("clip-gain") as HTMLInputElement).value).toBe("-6"),
+    );
+  });
+
+  it("the fade-in field commits one set_clip_fades in ticks at the current tempo", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId } = utils;
+    selectClip(utils, clip);
+    await waitFor(() => getByTestId("clip-fade-in"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // 250 ms at the fake's 90 bpm → ceil(250/1000 · 90/60 · 960) = 360 ticks.
+    fireEvent.change(getByTestId("clip-fade-in"), { target: { value: "250" } });
+    const fades = callsOf(spy, "set_clip_fades");
+    expect(fades).toHaveLength(1);
+    expect(fades[0][0]).toEqual({
+      cmd: "set_clip_fades",
+      args: { clip, fade_in: 360 },
+    });
+    // 360 ticks shows back as exactly 250 ms at 90 bpm.
+    await waitFor(() =>
+      expect((getByTestId("clip-fade-in") as HTMLInputElement).value).toBe(
+        "250",
+      ),
+    );
+  });
+
+  it("the fade-out field and the curve select each commit one set_clip_fades", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId } = utils;
+    selectClip(utils, clip);
+    await waitFor(() => getByTestId("clip-fade-curve"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.change(getByTestId("clip-fade-out"), {
+      target: { value: "125" },
+    });
+    let fades = callsOf(spy, "set_clip_fades");
+    expect(fades).toHaveLength(1);
+    // 125 ms at 90 bpm → ceil(180) = 180 ticks.
+    expect(fades[0][0]).toEqual({
+      cmd: "set_clip_fades",
+      args: { clip, fade_out: 180 },
+    });
+
+    fireEvent.change(getByTestId("clip-fade-curve"), {
+      target: { value: "equal_power" },
+    });
+    fades = callsOf(spy, "set_clip_fades");
+    expect(fades).toHaveLength(2);
+    expect(fades[1][0]).toEqual({
+      cmd: "set_clip_fades",
+      args: { clip, curve: "equal_power" },
+    });
+    await waitFor(() =>
+      expect(
+        (getByTestId("clip-fade-curve") as HTMLSelectElement).value,
+      ).toBe("equal_power"),
+    );
+  });
+});
+
 describe("playlist audio clip waveforms", () => {
   it("audio clip draws a waveform from audio_peaks — fetched once per audio id", async () => {
     const transport = new FakeTransport();

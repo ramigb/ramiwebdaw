@@ -592,3 +592,7 @@
 {"ts":"2026-11-21T05:02:12.002Z","op":"set","id":"C-145","by":"orchestrator","cycle":22,"column":"review"}
 {"ts":"2026-11-21T05:02:24.584Z","op":"set","id":"C-145","by":"orchestrator","cycle":22,"column":"done"}
 {"ts":"2026-11-21T05:02:24.586Z","op":"comment","id":"C-145","text":"pitch (YIN, median f0) + pitch_track + key (chroma + Krumhansl); 7 truth tests, worst 0.36 cents","by":"orchestrator","cycle":22}
+{"ts":"2026-11-21T05:03:17.263Z","op":"set","id":"C-146","by":"orchestrator","cycle":22,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T05:03:25.561Z","op":"set","id":"C-150","by":"orchestrator","cycle":22,"column":"review"}
+{"ts":"2026-11-21T05:03:47.575Z","op":"comment","id":"C-150","text":"Part 1 done in c22: gain + fade-in/out + curve controls in .pl-toolbar for one selected audio clip, fake.ts mirrors set_clip_gain/set_clip_fades. Part 2 (normalize, strip silence, take picker) waits on C-146/C-148.","by":"orchestrator","cycle":22}
+{"ts":"2026-11-21T05:03:47.881Z","op":"set","id":"C-150","by":"orchestrator","cycle":22,"column":"todo"}

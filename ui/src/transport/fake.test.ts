@@ -394,6 +394,209 @@ describe("FakeTransport sections + audio", () => {
   });
 });
 
+describe("FakeTransport clip gain + fades", () => {
+  /** An audio track with one 1-bar audio clip; returns {track, clip}. */
+  const seedAudioClip = async (t: FakeTransport) => {
+    const tr = await cmd(t, "add_track", { kind: "audio" });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const audio = t.seedAudio({
+      name: "a.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    const made = await cmd(t, "add_audio_clip", {
+      track,
+      audio,
+      start: 0,
+      len: 3840,
+    });
+    if (!made.ok) throw new Error(made.error.message);
+    return { track, clip: (made.value as { clip_id: string }).clip_id };
+  };
+
+  /** One instrument track with one pattern clip — the wrong-kind id. */
+  const seedPatternClip = async (t: FakeTransport) => {
+    const tr = await cmd(t, "add_track", { kind: "instrument" });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const pat = await cmd(t, "create_pattern", { track });
+    if (!pat.ok) throw new Error(pat.error.message);
+    const { slot_id } = pat.value as { slot_id: string };
+    const made = await cmd(t, "add_pattern_clip", {
+      track,
+      slot: slot_id,
+      start: 0,
+    });
+    if (!made.ok) throw new Error(made.error.message);
+    return (made.value as { clip_id: string }).clip_id;
+  };
+
+  const clipOf = async (t: FakeTransport, track: string, clip: string) => {
+    const ctx = (await t.query({ query: "get_track", args: { track } })) as {
+      track: { clips: Record<string, unknown>[] };
+    };
+    return ctx.track.clips.find((c) => c.id === clip)!;
+  };
+
+  it("set_clip_gain writes gain_db, names the dB range on out-of-range, lists audio ids, and undoes", async () => {
+    const t = new FakeTransport();
+    const { track, clip } = await seedAudioClip(t);
+    const pclip = await seedPatternClip(t);
+
+    const r = await cmd(t, "set_clip_gain", { clip, gain_db: -6 });
+    expect(r).toEqual({
+      ok: true,
+      value: { clip_id: clip, gain_db: -6 },
+      changed: true,
+    });
+    expect((await clipOf(t, track, clip)).gain_db).toBe(-6);
+
+    // Same value → changed:false, no undo step (like set_tempo).
+    const noop = await cmd(t, "set_clip_gain", { clip, gain_db: -6 });
+    expect(noop).toEqual({
+      ok: true,
+      value: { clip_id: clip, gain_db: -6 },
+      changed: false,
+    });
+
+    // One undo step restores the previous gain.
+    const u = await cmd(t, "undo", {});
+    expect(u.ok).toBe(true);
+    expect((await clipOf(t, track, clip)).gain_db).toBe(0);
+    await cmd(t, "set_clip_gain", { clip, gain_db: -6 });
+
+    // Out of range errors and names the −60..24 dB bounds.
+    for (const gain_db of [-61, 25, Number.NaN]) {
+      const bad = await cmd(t, "set_clip_gain", { clip, gain_db });
+      expect(bad.ok).toBe(false);
+      if (!bad.ok) {
+        expect(bad.error.code).toBe("invalid_args");
+        expect(bad.error.message).toContain("-60");
+        expect(bad.error.message).toContain("24");
+      }
+    }
+
+    // An unknown id lists the valid audio clip ids.
+    const nope = await cmd(t, "set_clip_gain", { clip: "id999", gain_db: 0 });
+    expect(nope.ok).toBe(false);
+    if (!nope.ok) {
+      expect(nope.error.message).toContain("id999");
+      expect(nope.error.message).toContain(clip);
+    }
+
+    // A pattern clip errors saying the command needs an audio clip.
+    const wrong = await cmd(t, "set_clip_gain", { clip: pclip, gain_db: 0 });
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) {
+      expect(wrong.error.message).toContain("pattern clip");
+      expect(wrong.error.message).toContain("audio clips only");
+    }
+  });
+
+  it("set_clip_fades merges omitted fields, enforces the len bound, validates curve/ids, and undoes", async () => {
+    const t = new FakeTransport();
+    const { track, clip } = await seedAudioClip(t);
+    const pclip = await seedPatternClip(t);
+
+    // All three fields omitted is an error with an example.
+    const none = await cmd(t, "set_clip_fades", { clip });
+    expect(none.ok).toBe(false);
+    if (!none.ok) {
+      expect(none.error.code).toBe("invalid_args");
+      expect(none.error.message).toContain("fade_in");
+    }
+
+    const r = await cmd(t, "set_clip_fades", {
+      clip,
+      fade_in: 48,
+      curve: "equal_power",
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: {
+        clip_id: clip,
+        fade_in: 48,
+        fade_out: 0,
+        curve: "equal_power",
+      },
+      changed: true,
+    });
+    let c = await clipOf(t, track, clip);
+    expect(c.fade_in).toBe(48);
+    expect(c.fade_out).toBe(0);
+    expect(c.fade_curve).toBe("equal_power");
+
+    // An omitted field keeps its current value — fade_in stays 48.
+    const r2 = await cmd(t, "set_clip_fades", { clip, fade_out: 96 });
+    expect(r2).toEqual({
+      ok: true,
+      value: {
+        clip_id: clip,
+        fade_in: 48,
+        fade_out: 96,
+        curve: "equal_power",
+      },
+      changed: true,
+    });
+
+    // Same values → changed:false, no undo step.
+    const noop = await cmd(t, "set_clip_fades", {
+      clip,
+      fade_in: 48,
+      fade_out: 96,
+      curve: "equal_power",
+    });
+    expect(noop.ok).toBe(true);
+    if (noop.ok) expect(noop.changed).toBe(false);
+
+    // One undo step reverts the fade_out write only.
+    await cmd(t, "undo", {});
+    c = await clipOf(t, track, clip);
+    expect(c.fade_out).toBe(0);
+    expect(c.fade_in).toBe(48);
+    await cmd(t, "set_clip_fades", { clip, fade_out: 96 });
+
+    // fade_in + fade_out must not exceed the clip's len (3840): the
+    // merged 3840 + 96 = 3936 errors and names the maximum.
+    const over = await cmd(t, "set_clip_fades", { clip, fade_in: 3840 });
+    expect(over.ok).toBe(false);
+    if (!over.ok) {
+      expect(over.error.message).toContain("3840");
+      expect(over.error.message).toContain("3936");
+    }
+
+    // An unknown curve id lists the three valid ones.
+    const badCurve = await cmd(t, "set_clip_fades", { clip, curve: "sine" });
+    expect(badCurve.ok).toBe(false);
+    if (!badCurve.ok) {
+      expect(badCurve.error.message).toContain("sine");
+      for (const id of ["linear", "equal_power", "exponential"]) {
+        expect(badCurve.error.message).toContain(id);
+      }
+    }
+
+    // An unknown id lists the valid audio clip ids; a pattern clip
+    // errors saying the command applies to audio clips only.
+    const nope = await cmd(t, "set_clip_fades", { clip: "id999", fade_in: 1 });
+    expect(nope.ok).toBe(false);
+    if (!nope.ok) {
+      expect(nope.error.message).toContain("id999");
+      expect(nope.error.message).toContain(clip);
+    }
+    const wrong = await cmd(t, "set_clip_fades", {
+      clip: pclip,
+      fade_in: 48,
+    });
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) {
+      expect(wrong.error.message).toContain("pattern clip");
+      expect(wrong.error.message).toContain("audio clips only");
+    }
+  });
+});
+
 describe("FakeTransport stacks", () => {
   /** A track with one pattern clip: returns ids + the slot it plays. */
   const seed = async (t: FakeTransport) => {

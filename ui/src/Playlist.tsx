@@ -24,7 +24,10 @@
  * Steps via `show`. Audio clips draw the slice of the file's waveform
  * they play — peaks come from the `audio_peaks` query, fetched once
  * per audio id into a module-level view cache. Snap (bar/beat/step/off)
- * is a view-local setting applied to every gesture.
+ * is a view-local setting applied to every gesture. Selecting exactly
+ * one audio clip docks its gain (dB) and fade-in/out (ms) + curve
+ * fields into the toolbar; each field commits ONE `set_clip_gain` /
+ * `set_clip_fades` on change.
  */
 import {
   createEffect,
@@ -58,6 +61,15 @@ const DRAG_PX = 4;
 const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 /** Palette indexes 0–11 for the inline color row. */
 const PALETTE = Array.from({ length: TRACK_COLOR_COUNT }, (_, i) => i);
+/** `FADE_CURVES` in crates/core/src/model.rs — the fade curve select's
+ * options, in order. */
+const FADE_CURVES = ["linear", "equal_power", "exponential"];
+/** `CLIP_GAIN_MIN_DB`/`CLIP_GAIN_MAX_DB` in model.rs — the gain
+ * field's bounds. */
+const CLIP_GAIN_MIN_DB = -60;
+const CLIP_GAIN_MAX_DB = 24;
+/** PPQ — ticks per beat, for the fade fields' ms↔ticks conversion. */
+const PPQ = 960;
 
 type SnapMode = "bar" | "beat" | "step" | "off";
 const SNAP_TICKS: Record<Exclude<SnapMode, "off">, number> = {
@@ -84,6 +96,12 @@ interface ClipView {
   len: number;
   /** Ticks into the pattern loop where playback begins (default 0). */
   offset: number;
+  /** Clip gain in dB (audio clips only; −60..=24, default 0). */
+  gainDb?: number;
+  /** Fade lengths in ticks and the curve id (audio clips only). */
+  fadeIn?: number;
+  fadeOut?: number;
+  fadeCurve?: string;
   muted: boolean;
 }
 
@@ -164,6 +182,16 @@ function parseClips(track: unknown): ClipView[] {
       const off = o.src_offset_sec ?? takeFields?.src_offset_sec;
       const srcOffsetSec =
         typeof off === "number" && Number.isFinite(off) && off >= 0 ? off : 0;
+      const gainDb =
+        typeof o.gain_db === "number" && Number.isFinite(o.gain_db)
+          ? o.gain_db
+          : 0;
+      const fadeTicks = (v: unknown) =>
+        typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0;
+      const fadeCurve =
+        typeof o.fade_curve === "string" && FADE_CURVES.includes(o.fade_curve)
+          ? o.fade_curve
+          : "linear";
       return [
         {
           ...base,
@@ -171,6 +199,10 @@ function parseClips(track: unknown): ClipView[] {
           audio,
           srcOffsetSec,
           offset: 0,
+          gainDb,
+          fadeIn: fadeTicks(o.fade_in),
+          fadeOut: fadeTicks(o.fade_out),
+          fadeCurve,
         },
       ];
     }
@@ -447,6 +479,85 @@ export default function Playlist(props: {
     return s.length === 1 && isLinked(s[0]) ? s[0] : undefined;
   };
 
+  /** The clip the toolbar's gain/fade controls edit: exactly one
+   * selected clip, and only when it is an audio clip. */
+  const selAudioClip = () => {
+    const s = selClips();
+    return s.length === 1 && s[0].kind === "audio" ? s[0] : undefined;
+  };
+
+  /** Fade ticks → whole milliseconds at the current tempo — what the
+   * fade fields display. */
+  const fadeTicksToMs = (ticks: number): number =>
+    Math.round((ticks * 60000) / (PPQ * tempo()));
+
+  /** Fade milliseconds → ticks at the current tempo, rounding up so a
+   * sub-tick entry still counts as one tick. */
+  const fadeMsToTicks = (ms: number): number =>
+    Math.ceil((ms / 1000) * (tempo() / 60) * PPQ);
+
+  // The clip fields commit ONE command on `change` (Enter, click-away,
+  // or the field's commit — typing is a local preview, never a
+  // dispatch), the same gesture rule the drag previews follow. A
+  // commit that lands no real change snaps the field back to the
+  // mirror and dispatches nothing; a failed dispatch reverts it too.
+  const commitGain = (el: HTMLInputElement) => {
+    const clip = selAudioClip();
+    if (clip === undefined) return;
+    const cur = clip.gainDb ?? 0;
+    const db = Number(el.value);
+    if (el.value.trim() === "" || !Number.isFinite(db) || db === cur) {
+      el.value = String(cur);
+      return;
+    }
+    run({ cmd: "set_clip_gain", args: { clip: clip.id, gain_db: db } }, undefined, {
+      input: el,
+      mirror: () => String(selAudioClip()?.gainDb ?? 0),
+    });
+  };
+
+  const commitFade = (el: HTMLInputElement, field: "fade_in" | "fade_out") => {
+    const clip = selAudioClip();
+    if (clip === undefined) return;
+    const curTicks = () =>
+      field === "fade_in"
+        ? (selAudioClip()?.fadeIn ?? 0)
+        : (selAudioClip()?.fadeOut ?? 0);
+    const shown = () => String(fadeTicksToMs(curTicks()));
+    const ms = Number(el.value);
+    if (el.value.trim() === "" || !Number.isFinite(ms) || ms < 0) {
+      el.value = shown();
+      return;
+    }
+    const ticks = fadeMsToTicks(ms);
+    const cur =
+      field === "fade_in" ? (clip.fadeIn ?? 0) : (clip.fadeOut ?? 0);
+    if (ticks === cur) {
+      el.value = shown();
+      return;
+    }
+    const args =
+      field === "fade_in"
+        ? { clip: clip.id, fade_in: ticks }
+        : { clip: clip.id, fade_out: ticks };
+    run({ cmd: "set_clip_fades", args }, undefined, {
+      input: el,
+      mirror: shown,
+    });
+  };
+
+  const commitFadeCurve = (el: HTMLSelectElement) => {
+    const clip = selAudioClip();
+    if (clip === undefined) return;
+    const curve = el.value;
+    if (curve === clip.fadeCurve) return;
+    run(
+      { cmd: "set_clip_fades", args: { clip: clip.id, curve } },
+      undefined,
+      { input: el, mirror: () => selAudioClip()?.fadeCurve ?? "linear" },
+    );
+  };
+
   /** The slot's active pattern id (what a linked clip plays). */
   const slotPattern = (slotId: string): string | undefined => {
     const s = slots()[slotId];
@@ -547,8 +658,16 @@ export default function Playlist(props: {
   const run = (
     cmd: Command,
     after?: (r: { ok: true; value: unknown }) => void,
+    revert?: {
+      input: HTMLInputElement | HTMLSelectElement;
+      mirror: () => string;
+    },
   ) => {
-    if (readOnly() && !READONLY_OK.has(cmd.cmd)) return;
+    // A field edit while read-only snaps back to the mirror value.
+    if (readOnly() && !READONLY_OK.has(cmd.cmd)) {
+      if (revert) revert.input.value = revert.mirror();
+      return;
+    }
     props.transport.dispatch(cmd).then(
       (r) => {
         if (r.ok) {
@@ -556,10 +675,12 @@ export default function Playlist(props: {
           if (after) after(r);
         } else {
           setError(r.error.message);
+          if (revert) revert.input.value = revert.mirror();
         }
       },
       (e) => {
         setError(e instanceof Error ? e.message : String(e));
+        if (revert) revert.input.value = revert.mirror();
       },
     );
   };
@@ -1198,6 +1319,65 @@ export default function Playlist(props: {
             Make unique
           </button>
         </span>
+        <Show when={selAudioClip()}>
+          {(clip) => (
+            <span class="pl-clip-props" data-testid="clip-props">
+              <label class="pl-field">
+                Gain
+                <input
+                  type="number"
+                  data-testid="clip-gain"
+                  min={CLIP_GAIN_MIN_DB}
+                  max={CLIP_GAIN_MAX_DB}
+                  step={0.5}
+                  value={clip().gainDb ?? 0}
+                  title="Clip gain in dB (−60 to +24; 0 is unity) — Enter or click away to apply."
+                  onChange={(e) => commitGain(e.currentTarget)}
+                />
+                dB
+              </label>
+              <label class="pl-field">
+                Fade in
+                <input
+                  type="number"
+                  data-testid="clip-fade-in"
+                  min={0}
+                  step={1}
+                  value={fadeTicksToMs(clip().fadeIn ?? 0)}
+                  title="Fade-in length in milliseconds, from the clip start — Enter or click away to apply."
+                  onChange={(e) => commitFade(e.currentTarget, "fade_in")}
+                />
+                ms
+              </label>
+              <label class="pl-field">
+                out
+                <input
+                  type="number"
+                  data-testid="clip-fade-out"
+                  min={0}
+                  step={1}
+                  value={fadeTicksToMs(clip().fadeOut ?? 0)}
+                  title="Fade-out length in milliseconds, ending at the clip end — Enter or click away to apply."
+                  onChange={(e) => commitFade(e.currentTarget, "fade_out")}
+                />
+                ms
+              </label>
+              <label class="pl-field">
+                Curve
+                <select
+                  data-testid="clip-fade-curve"
+                  value={clip().fadeCurve ?? "linear"}
+                  title="The shape both fades follow: linear, equal power, or exponential."
+                  onChange={(e) => commitFadeCurve(e.currentTarget)}
+                >
+                  <For each={FADE_CURVES}>
+                    {(c) => <option value={c}>{c.replace("_", " ")}</option>}
+                  </For>
+                </select>
+              </label>
+            </span>
+          )}
+        </Show>
         <Show when={error() !== null}>
           <p class="field-error" data-testid="playlist-error" role="alert">
             {error()}

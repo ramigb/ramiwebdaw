@@ -572,6 +572,14 @@ select:focus {
   gap: 2px;
 }
 
+/* The selected audio clip's gain/fade fields — docked inline in the
+ * toolbar, shown only while exactly one audio clip is selected. */
+.pl-clip-props {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
 .pl-lane-clips {
   position: relative;
   flex: 1;

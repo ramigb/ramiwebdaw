@@ -22,9 +22,17 @@ const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 /** `TrackRole::ALL` — the roles `set_track_role` accepts, in order. */
 const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
+/** `CLIP_GAIN_MIN_DB`/`CLIP_GAIN_MAX_DB` in crates/core/src/model.rs —
+ * the dB range `set_clip_gain` accepts. */
+const CLIP_GAIN_MIN_DB = -60;
+const CLIP_GAIN_MAX_DB = 24;
+/** `FADE_CURVES`/`DEFAULT_FADE_CURVE` in model.rs — the curve ids
+ * `set_clip_fades` accepts, in order, and the one clips start with. */
+const FADE_CURVES = ["linear", "equal_power", "exponential"];
+const DEFAULT_FADE_CURVE = "linear";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -1629,6 +1637,46 @@ export class FakeTransport implements Transport {
     return out;
   }
 
+  /** `audio_clip_groups`: the valid AUDIO clip ids per track for error
+   * messages — `set_clip_gain`/`set_clip_fades` apply to them only. */
+  private audioClipGroups(): string {
+    const groups = this.project.tracks
+      .filter((t) => t.clips.some((c) => c.type === "audio_clip"))
+      .map(
+        (t) =>
+          `track "${t.id}" ("${t.name}"): ${t.clips
+            .filter((c) => c.type === "audio_clip")
+            .map((c) => c.id)
+            .join(", ")}`,
+      )
+      .join(" · ");
+    return groups === ""
+      ? 'the project has no audio clips; place one with add_audio_clip: {"track":"<audio_track_id>","audio":"<audio_id>","start":0}'
+      : `Audio clips by track: ${groups}`;
+  }
+
+  /** `resolve_audio_clip`: one clip id to `(track, clip)` for the
+   * audio-clip-only commands — an unknown id lists the valid audio clip
+   * ids, a pattern clip errors saying so. */
+  private resolveAudioClip(
+    id: unknown,
+  ): { track: FakeTrack; clip: FakeAudioClip } | DispatchResult {
+    const hit = this.findClip(id);
+    if (hit === null) {
+      return err(
+        "invalid_args",
+        `unknown audio clip id ${JSON.stringify(id)}. ${this.audioClipGroups()}`,
+      );
+    }
+    if (hit.clip.type !== "audio_clip") {
+      return err(
+        "invalid_args",
+        `clip ${JSON.stringify(id)} is a pattern clip — this command applies to audio clips only. ${this.audioClipGroups()}`,
+      );
+    }
+    return { track: hit.track, clip: hit.clip };
+  }
+
   /** `clip_pattern_len`: the clip's slot's active variant's length —
    * the loop `offset` wraps into; null when it doesn't resolve or the
    * clip is an audio clip (audio clips have no slot). */
@@ -2630,7 +2678,7 @@ export class FakeTransport implements Transport {
           gain_db: 0,
           fade_in: 0,
           fade_out: 0,
-          fade_curve: "linear",
+          fade_curve: DEFAULT_FADE_CURVE,
           muted: false,
         });
         return ok({ clip_id }, true);
@@ -2908,6 +2956,100 @@ export class FakeTransport implements Transport {
         this.commit();
         for (const c of clips) c.muted = muted;
         return ok({ updated: need.length, muted }, true);
+      }
+      case "set_clip_gain": {
+        const gain = args.gain_db;
+        // The range check comes before clip resolution, like core.
+        if (
+          typeof gain !== "number" ||
+          !Number.isFinite(gain) ||
+          gain < CLIP_GAIN_MIN_DB ||
+          gain > CLIP_GAIN_MAX_DB
+        ) {
+          return err(
+            "invalid_args",
+            `gain_db must be between ${CLIP_GAIN_MIN_DB} and ${CLIP_GAIN_MAX_DB} dB (got ${JSON.stringify(args.gain_db)}). Example: {"clip":"<clip_id>","gain_db":-6.0}`,
+          );
+        }
+        const hit = this.resolveAudioClip(args.clip);
+        if (!("clip" in hit)) return hit;
+        const { clip } = hit;
+        if (clip.gain_db === gain) {
+          return ok({ clip_id: clip.id, gain_db: gain }, false);
+        }
+        this.commit();
+        clip.gain_db = gain;
+        return ok({ clip_id: clip.id, gain_db: gain }, true);
+      }
+      case "set_clip_fades": {
+        const hasIn = args.fade_in !== undefined && args.fade_in !== null;
+        const hasOut = args.fade_out !== undefined && args.fade_out !== null;
+        const hasCurve = args.curve !== undefined && args.curve !== null;
+        if (!hasIn && !hasOut && !hasCurve) {
+          return err(
+            "invalid_args",
+            'set_clip_fades needs at least one of "fade_in", "fade_out" or "curve". Example: {"clip":"<clip_id>","fade_in":48,"fade_out":96,"curve":"equal_power"}',
+          );
+        }
+        // Serde rejects non-u64 fades before the handler in core.
+        const fadeTicks = (v: unknown) =>
+          typeof v === "number" && Number.isInteger(v) && v >= 0;
+        if (
+          (hasIn && !fadeTicks(args.fade_in)) ||
+          (hasOut && !fadeTicks(args.fade_out))
+        ) {
+          return err(
+            "invalid_args",
+            `fade_in/fade_out must be integers ≥ 0 ticks (got fade_in ${JSON.stringify(args.fade_in)}, fade_out ${JSON.stringify(args.fade_out)}). One bar is 3840, one step is 240`,
+          );
+        }
+        if (hasCurve && !FADE_CURVES.includes(args.curve as string)) {
+          return err(
+            "invalid_args",
+            `unknown fade curve ${JSON.stringify(args.curve)}. Valid curves: ${FADE_CURVES.join(", ")}`,
+          );
+        }
+        const hit = this.resolveAudioClip(args.clip);
+        if (!("clip" in hit)) return hit;
+        const { clip } = hit;
+        // Omitted fields keep their current values, like core.
+        const newIn = hasIn ? (args.fade_in as number) : clip.fade_in;
+        const newOut = hasOut ? (args.fade_out as number) : clip.fade_out;
+        const newCurve = hasCurve ? (args.curve as string) : clip.fade_curve;
+        if (newIn + newOut > clip.len) {
+          return err(
+            "invalid_args",
+            `fade_in + fade_out must be at most the clip's len ${clip.len} ticks (got ${newIn} + ${newOut} = ${newIn + newOut}); the maximum total fade for clip "${clip.id}" is ${clip.len} ticks`,
+          );
+        }
+        if (
+          newIn === clip.fade_in &&
+          newOut === clip.fade_out &&
+          newCurve === clip.fade_curve
+        ) {
+          return ok(
+            {
+              clip_id: clip.id,
+              fade_in: newIn,
+              fade_out: newOut,
+              curve: newCurve,
+            },
+            false,
+          );
+        }
+        this.commit();
+        clip.fade_in = newIn;
+        clip.fade_out = newOut;
+        clip.fade_curve = newCurve;
+        return ok(
+          {
+            clip_id: clip.id,
+            fade_in: newIn,
+            fade_out: newOut,
+            curve: newCurve,
+          },
+          true,
+        );
       }
       case "make_slot_unique": {
         const hit = this.resolveClip(args.clip);
@@ -4993,6 +5135,10 @@ export class FakeTransport implements Transport {
         return "Add pattern clip";
       case "add_audio_clip":
         return "Add audio clip";
+      case "set_clip_gain":
+        return `Set clip gain: ${args.gain_db} dB`;
+      case "set_clip_fades":
+        return "Set clip fades";
       case "add_section":
         return `Add section: ${args.name}`;
       case "undo":
