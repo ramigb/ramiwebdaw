@@ -535,3 +535,5 @@
 {"ts":"2026-11-21T03:54:25.653Z","op":"set","id":"C-137","by":"orchestrator","cycle":20,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-21T03:55:59.471Z","op":"set","id":"C-138","by":"orchestrator","cycle":20,"column":"done"}
 {"ts":"2026-11-21T03:55:59.473Z","op":"comment","id":"C-138","text":"get_context serializes the preview Project while previewing; 2 core tests; schema regenerated","by":"orchestrator","cycle":20}
+{"ts":"2026-11-21T04:06:54.647Z","op":"set","id":"C-137","by":"orchestrator","cycle":20,"column":"done"}
+{"ts":"2026-11-21T04:06:54.649Z","op":"comment","id":"C-137","text":"BranchPicker in top bar (lazy list_branches, create incl. from moment, switch, merge, conflict pick-one); fake.ts branches + 3-way note conflicts + preview-aware get_context; PianoRoll read-only while previewing","by":"orchestrator","cycle":20}

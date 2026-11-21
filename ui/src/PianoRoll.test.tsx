@@ -522,4 +522,51 @@ describe("Piano view", () => {
     fireEvent.keyDown(window, { key: "F6" });
     await waitFor(() => getByTestId("step-36-2"));
   });
+
+  it("a note drag while previewing a moment dispatches nothing", async () => {
+    const transport = new FakeTransport();
+    const { patternId } = await seedProject(transport);
+    await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 36, start: 0, len: 240 }],
+      },
+    });
+    let mirror!: ReturnType<typeof createMirror>;
+    const Harness = () => {
+      const context = createMirror(transport);
+      mirror = context;
+      return <PianoRoll transport={transport} context={context} />;
+    };
+    const { getByTestId } = render(() => <Harness />);
+    await waitFor(() => getByTestId("piano-canvas"));
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(1),
+    );
+
+    // Preview the add_notes moment — its snapshot still holds the
+    // pattern, so the roll renders read-only instead of going empty.
+    // preview_moment replies changed:false → manual mirror refresh.
+    await transport.dispatch({
+      cmd: "preview_moment",
+      args: { moment: "2@fake" },
+    });
+    mirror.refresh();
+    await waitFor(() => expect(mirror()?.previewing).toBe("2@fake"));
+
+    const spy = vi.spyOn(transport, "dispatch");
+    const canvas = getByTestId("piano-canvas");
+    const y = yForKey(36);
+    pointer(canvas, "pointerdown", { clientX: 5, clientY: y });
+    pointer(canvas, "pointermove", { clientX: 45, clientY: y });
+    pointer(canvas, "pointerup", { clientX: 45, clientY: y });
+
+    await new Promise((r) => setTimeout(r, 20));
+    for (const cmd of ["add_notes", "update_notes", "remove_notes"]) {
+      expect(calls(spy, cmd)).toHaveLength(0);
+    }
+    // The preview is still active: the ignored gesture never committed.
+    expect(mirror()?.previewing).toBe("2@fake");
+  });
 });

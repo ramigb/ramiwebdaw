@@ -24,7 +24,7 @@ const TRACK_COLOR_COUNT = 12;
 const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -39,6 +39,8 @@ const HISTORY_DEFAULT_LIMIT = 50;
 const HISTORY_MAX_LIMIT = 1000;
 /** `preview_moment`/`restore_moment` errors name this many newest ids. */
 const HISTORY_ERROR_ID_COUNT = 5;
+/** `create_branch`'s name bound, like core's BRANCH_NAME_MAX_CHARS. */
+const BRANCH_NAME_MAX_CHARS = 64;
 
 /** Canonical sharp spellings by pitch class, like theory::ROOT_NAMES. */
 const ROOT_NAMES = [
@@ -594,6 +596,162 @@ interface FakeHistoryEntry {
   snapshot: Snapshot;
 }
 
+/**
+ * A named project fork — core's `branches` entry plus its stored doc.
+ * While a branch is live its project/history stay in the class fields
+ * and these two fields are stale; `switch_branch` swaps them in/out.
+ * `baseSnapshot` is `merge_branch`'s three-way conflict base.
+ */
+interface FakeBranch {
+  id: string;
+  name: string;
+  snapshot: Snapshot;
+  /** The branch's doc history — the moments it shares with its parent
+   * plus its own, oldest first (like `this.history` when live). */
+  history: FakeHistoryEntry[];
+  /** `list_branches`' `base` — the fork point's history ids. */
+  base: string[];
+  /** The project at the fork point — `merge_branch`'s conflict base. */
+  baseSnapshot: Snapshot;
+}
+
+/**
+ * One open merge conflict, like `Conflict` in conflict.rs — runtime
+ * state only, never in a snapshot. `pattern` and `branch` are the
+ * write-back payload `resolve_conflict` needs; the public JSON
+ * (`get_context`/`merge_branch`) omits them.
+ */
+interface FakeConflict {
+  id: string;
+  /** The merge-target (`into`) branch id the pick is written to. */
+  branch: string;
+  entity: "note";
+  entity_id: string;
+  kind: "edit" | "delete_vs_edit";
+  fields: string[];
+  ours: FakeNote | null;
+  theirs: FakeNote | null;
+  merged: FakeNote | null;
+  /** Pattern the note lives in — the resolve write target. */
+  pattern: string;
+}
+
+/** Note fields the merge's three-way diff compares, like `note_fields`. */
+const NOTE_FIELDS = ["detune", "key", "len", "start", "vel"] as const;
+
+/** Structural equality for the fake's JSON-only project values. */
+const same = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+/** The `get_context`/`merge_branch` conflict shape, like
+ * `Conflict::to_json` — `branch`/`pattern` stay internal. */
+const conflictJson = (c: FakeConflict): Record<string, unknown> => ({
+  id: c.id,
+  entity: c.entity,
+  entity_id: c.entity_id,
+  kind: c.kind,
+  fields: [...c.fields],
+  ours: clone(c.ours),
+  theirs: clone(c.theirs),
+  merged: clone(c.merged),
+});
+
+/**
+ * `merge_branch`'s three-way entity merge (non-note): every field ours
+ * left at the base value takes theirs' value; a field ours moved keeps
+ * ours — a real clash favors ours silently. Notes go through
+ * `mergeNotes` instead so their clashes surface as conflicts.
+ */
+const mergeFields = <T extends object>(
+  base: T | undefined,
+  ours: T,
+  theirs: T,
+): T => {
+  const out = clone(ours);
+  for (const k of Object.keys(theirs) as (keyof T & string)[]) {
+    if (k === "id") continue;
+    if (same(ours[k], base?.[k])) out[k] = clone(theirs[k]);
+  }
+  return out;
+};
+
+/**
+ * Id-keyed union of two entity lists against a base list: order comes
+ * from ours (theirs-only entities append in theirs' order), entities on
+ * both sides field-merge, and an entity one side deleted stays only
+ * when the other side changed it from base. `merge` may replace the
+ * default `mergeFields` (patterns use it to merge notes inside).
+ */
+const mergeIdUnion = <T extends { id: string }>(
+  base: T[],
+  ours: T[],
+  theirs: T[],
+  merge: (base: T | undefined, ours: T, theirs: T) => T = mergeFields,
+): T[] => {
+  const bmap = new Map(base.map((e) => [e.id, e]));
+  const tmap = new Map(theirs.map((e) => [e.id, e]));
+  const out: T[] = [];
+  for (const o of ours) {
+    const t = tmap.get(o.id);
+    const b = bmap.get(o.id);
+    if (t === undefined) {
+      // Theirs lacks it: an ours-side add stays; a base entity ours
+      // left untouched follows the delete; ours' own edit survives.
+      if (b === undefined || !same(o, b)) out.push(clone(o));
+      continue;
+    }
+    out.push(merge(b, o, t));
+  }
+  for (const t of theirs) {
+    if (ours.some((o) => o.id === t.id)) continue;
+    const b = bmap.get(t.id);
+    // Ours deleted it: a base entity theirs left untouched stays
+    // deleted; theirs' own edit survives.
+    if (b !== undefined && same(t, b)) continue;
+    out.push(clone(t));
+  }
+  return out;
+};
+
+/** `mergeIdUnion` for `Record`-keyed collections (slots, audio). */
+const mergeMapUnion = <T extends { id: string }>(
+  base: Record<string, T>,
+  ours: Record<string, T>,
+  theirs: Record<string, T>,
+): Record<string, T> =>
+  Object.fromEntries(
+    mergeIdUnion(
+      Object.values(base),
+      Object.values(ours),
+      Object.values(theirs),
+    ).map((e): [string, T] => [e.id, e]),
+  );
+
+/**
+ * `changed_entity_count`: scalars plus each added/removed/changed
+ * track, section, pattern, slot and audio file — a changed note rides
+ * inside its pattern's diff, like core.
+ */
+const changedEntityCount = (before: Snapshot, after: Snapshot): number => {
+  const mapDiff = (b: { id: string }[], a: { id: string }[]): number => {
+    const bm = new Map(b.map((e) => [e.id, e]));
+    let n = 0;
+    for (const e of a) if (!same(bm.get(e.id), e)) n++;
+    for (const e of b) if (!a.some((x) => x.id === e.id)) n++;
+    return n;
+  };
+  let n = 0;
+  if (before.name !== after.name) n++;
+  if (before.tempo_bpm !== after.tempo_bpm) n++;
+  if (!same(before.key, after.key)) n++;
+  n += mapDiff(before.tracks, after.tracks);
+  n += mapDiff(before.sections, after.sections);
+  n += mapDiff(Object.values(before.patterns), Object.values(after.patterns));
+  n += mapDiff(Object.values(before.slots), Object.values(after.slots));
+  n += mapDiff(Object.values(before.audio), Object.values(after.audio));
+  return n;
+};
+
 /** Runtime view state, like core's `ViewState`: never undoable. */
 interface FakeView {
   view: string;
@@ -1010,6 +1168,15 @@ export class FakeTransport implements Transport {
   private pendingLabel: string | null = null;
   /** The `preview_moment` id being previewed; null = live project. */
   private previewing: string | null = null;
+  // Named project forks (M6 branches). "main" always exists; the live
+  // branch's project/history stay in the class fields — a branch entry's
+  // own snapshot/history are only meaningful while it is not live, and
+  // `switch_branch` swaps them in/out. Conflicts are runtime state —
+  // switch clears them, a merge replaces them.
+  private branches = new Map<string, FakeBranch>();
+  private currentBranch = "main";
+  private conflicts: FakeConflict[] = [];
+  private conflictSeq = 0;
 
   constructor(
     opts: { devices?: FakeAudioDevice[]; library?: FakeLibrary } = {},
@@ -1019,6 +1186,14 @@ export class FakeTransport implements Transport {
     this.libraryFiles = [...(opts.library?.files ?? [])];
     this.libraryDirs =
       opts.library?.dirs === undefined ? null : new Set(opts.library.dirs);
+    this.branches.set("main", {
+      id: "main",
+      name: "main",
+      snapshot: clone(this.project),
+      history: [],
+      base: [],
+      baseSnapshot: clone(this.project),
+    });
   }
 
   // `opts` (dispatch origin) only feeds the chat message's origin label:
@@ -1043,10 +1218,18 @@ export class FakeTransport implements Transport {
     const name = isWire(q, "query") ? q.query : undefined;
     const args = isWire(q, "query") ? (q.args ?? {}) : {};
     if (name === "get_context") {
+      // While a `preview_moment` is active the context's project is
+      // the moment's snapshot, like core; branch/view/undo/conflicts
+      // stay live runtime state.
+      const previewed =
+        this.previewing === null
+          ? undefined
+          : this.history.find((e) => e.id === this.previewing)?.snapshot;
+      const shown = previewed ?? this.project;
       // Like core's context(): audio files report a derived `seconds`,
       // and audio clips carry the active take's audio id and source
       // offset as flat fields next to the full `takes` list.
-      const tracks = clone(this.project.tracks);
+      const tracks = clone(shown.tracks);
       for (const t of tracks) {
         for (const c of t.clips) {
           if (c.type !== "audio_clip") continue;
@@ -1058,7 +1241,7 @@ export class FakeTransport implements Transport {
           }
         }
       }
-      const audio = clone(this.project.audio);
+      const audio = clone(shown.audio);
       for (const a of Object.values(audio)) {
         if (a.sample_rate > 0) {
           (a as { seconds?: number }).seconds =
@@ -1067,14 +1250,14 @@ export class FakeTransport implements Transport {
       }
       return Promise.resolve({
         project: {
-          name: this.project.name,
-          tempo_bpm: this.project.tempo_bpm,
-          key: { ...this.project.key },
+          name: shown.name,
+          tempo_bpm: shown.tempo_bpm,
+          key: { ...shown.key },
           schema_version: SCHEMA_VERSION,
-          sections: clone(this.project.sections),
+          sections: clone(shown.sections),
           tracks,
-          patterns: clone(this.project.patterns),
-          slots: clone(this.project.slots),
+          patterns: clone(shown.patterns),
+          slots: clone(shown.slots),
           audio,
           loop_region: this.loopRegion && { ...this.loopRegion },
           metronome: { ...this.metronome },
@@ -1085,6 +1268,11 @@ export class FakeTransport implements Transport {
         project_path: null,
         open_tx_label: this.openTx,
         previewing: this.previewing,
+        branch: {
+          id: this.currentBranch,
+          name: this.branches.get(this.currentBranch)?.name ?? null,
+        },
+        conflicts: this.conflicts.map(conflictJson),
         warnings: [],
       });
     }
@@ -3687,6 +3875,243 @@ export class FakeTransport implements Transport {
         this.previewing = null;
         return ok({ restored: entry.id, label: entry.message }, true);
       }
+      case "create_branch": {
+        // Fork the live project (or a history moment) into a named
+        // branch entry — the live project is untouched, so NOT
+        // undoable and no history entry, like core.
+        const name = typeof args.name === "string" ? args.name.trim() : "";
+        const nameLen = [...name].length;
+        if (nameLen === 0 || nameLen > BRANCH_NAME_MAX_CHARS) {
+          return err(
+            "invalid_args",
+            `branch name must be 1–${BRANCH_NAME_MAX_CHARS} characters (got ${nameLen}). Example: {"name":"idea-2"}`,
+          );
+        }
+        if (
+          name === "." ||
+          name === ".." ||
+          [...name].some(
+            (c) => c === "/" || c === "\\" || c < " " || c === "\x7f",
+          )
+        ) {
+          return err(
+            "invalid_args",
+            `branch name ${JSON.stringify(name)} must not be a path — no "/", "\\", control characters, "." or "..". Pick a plain name like "idea-2"`,
+          );
+        }
+        if ([...this.branches.values()].some((b) => b.name === name)) {
+          return err(
+            "invalid_args",
+            `branch name ${JSON.stringify(name)} already exists. Existing names: ${this.branchNames().join(", ")}. Pick a different name`,
+          );
+        }
+        let snapshot: Snapshot;
+        let history: FakeHistoryEntry[];
+        let base: string[];
+        if (args.from_moment !== undefined && args.from_moment !== null) {
+          const at = this.history.findIndex((e) => e.id === args.from_moment);
+          if (at === -1) {
+            return err(
+              "invalid_args",
+              `unknown history moment ${JSON.stringify(args.from_moment)} — call list_history for the valid ids ({"cmd":"list_history","args":{}}). Newest: ${this.recentMomentIds()}`,
+            );
+          }
+          snapshot = clone(this.history[at].snapshot);
+          history = clone(this.history.slice(0, at + 1));
+          base = [this.history[at].id];
+        } else {
+          snapshot = clone(this.project);
+          history = clone(this.history);
+          base =
+            this.history.length > 0
+              ? [this.history[this.history.length - 1].id]
+              : [];
+        }
+        const id = this.nextId();
+        this.branches.set(id, {
+          id,
+          name,
+          snapshot,
+          history,
+          base,
+          baseSnapshot: clone(snapshot),
+        });
+        return ok({ branch_id: id, name }, false);
+      }
+      case "switch_branch": {
+        const tx = this.requireNoTx("switch_branch");
+        if (tx !== null) return tx;
+        const id = this.resolveBranch(args.branch);
+        if (isErr(id)) return id;
+        if (id === this.currentBranch) {
+          const name = this.branches.get(id)?.name ?? id;
+          return ok({ current: id, name, already_current: true }, false);
+        }
+        // The outgoing branch stores the live state; the target's
+        // stored state becomes live (the docs swap, never copy).
+        const outgoing = this.branches.get(this.currentBranch);
+        if (outgoing !== undefined) {
+          outgoing.snapshot = clone(this.project);
+          outgoing.history = this.history;
+        }
+        const target = this.branches.get(id);
+        if (target === undefined) {
+          // Unreachable after resolveBranch — kept as a guard, never a panic.
+          return err(
+            "invalid_args",
+            `unknown branch ${JSON.stringify(args.branch)} — pass a branch id or name from list_branches ({"cmd":"list_branches","args":{}}). Valid: ${this.branchList()}`,
+          );
+        }
+        this.project = clone(target.snapshot);
+        this.history = target.history;
+        this.currentBranch = id;
+        // A fresh undo stack binds to the new branch; a preview from
+        // the old doc and its open conflicts go stale.
+        this.undoStack = [];
+        this.redoStack = [];
+        this.previewing = null;
+        this.conflicts = [];
+        return ok({ current: id, name: target.name }, true);
+      }
+      case "list_branches": {
+        const branches = [...this.branches.values()].map((b) => {
+          const { history } = this.branchState(b.id);
+          return {
+            id: b.id,
+            name: b.name,
+            base: [...b.base],
+            heads:
+              history.length > 0 ? [history[history.length - 1].id] : [],
+          };
+        });
+        return ok({ current: this.currentBranch, branches }, false);
+      }
+      case "merge_branch": {
+        // Union the two branches' projects three-way (fork base →
+        // ours/theirs): entities on either side survive, a note both
+        // sides moved differently becomes an open conflict, and one
+        // "Merge <from> into <into>" moment lands on `into`.
+        const tx = this.requireNoTx("merge_branch");
+        if (tx !== null) return tx;
+        const fromId = this.resolveBranch(args.from);
+        if (isErr(fromId)) return fromId;
+        const intoId =
+          args.into === undefined || args.into === null
+            ? this.currentBranch
+            : this.resolveBranch(args.into);
+        if (isErr(intoId)) return intoId;
+        if (fromId === intoId) {
+          return err(
+            "invalid_args",
+            `cannot merge branch "${fromId}" into itself. Merge a different branch: pick \`from\` and \`into\` from list_branches — valid: ${this.branchList()}`,
+          );
+        }
+        const into = this.branchState(intoId);
+        const before = clone(into.snapshot);
+        const base = this.mergeBase(fromId, intoId);
+        const { merged, conflicts } = this.mergeSnapshots(
+          base ?? into.snapshot,
+          into.snapshot,
+          this.branchState(fromId).snapshot,
+          intoId,
+        );
+        const count = changedEntityCount(before, merged);
+        // Earlier conflicts went stale with this merge — the new pass
+        // replaces them (they are runtime state, never doc data).
+        this.conflicts = conflicts;
+        const fromName = this.branches.get(fromId)?.name ?? fromId;
+        const intoName = this.branches.get(intoId)?.name ?? intoId;
+        const message = `Merge ${fromName} into ${intoName}`;
+        if (intoId === this.currentBranch) {
+          // Live merge: one undoable commit — the dispatch post-commit
+          // hook records the "Merge ..." moment and clears any preview.
+          this.commit();
+          this.pendingLabel = message;
+          this.project = merged;
+        } else {
+          // A background branch has no undo stack — the merge moment
+          // lands on its stored history like core's imported ops do.
+          const b = this.branches.get(intoId);
+          if (b !== undefined) b.snapshot = merged;
+          into.history.push(this.makeMoment(message, merged, opts));
+        }
+        return ok(
+          {
+            merged: true,
+            from: fromId,
+            into: intoId,
+            changed_entities: count,
+            conflicts: conflicts.map(conflictJson),
+          },
+          intoId === this.currentBranch,
+        );
+      }
+      case "resolve_conflict": {
+        const tx = this.requireNoTx("resolve_conflict");
+        if (tx !== null) return tx;
+        const pick = args.pick;
+        if (pick !== "ours" && pick !== "theirs") {
+          return err(
+            "invalid_args",
+            `unknown pick ${JSON.stringify(pick)}. Valid picks: "ours" (the merge-target branch's value) or "theirs" (the merged-in branch's value). Example: {"conflict_id":${JSON.stringify(args.conflict_id)},"pick":"theirs"}`,
+          );
+        }
+        const idx = this.conflicts.findIndex(
+          (c) => c.id === args.conflict_id,
+        );
+        if (idx === -1) {
+          const open = this.conflicts.map((c) => c.id).join(", ");
+          return err(
+            "invalid_args",
+            open === ""
+              ? `unknown conflict ${JSON.stringify(args.conflict_id)} — there are no open conflicts (merge_branch reports them and switch_branch clears them)`
+              : `unknown conflict ${JSON.stringify(args.conflict_id)}. Open conflicts: ${open} (see get_context → conflicts or merge_branch's returned "conflicts")`,
+          );
+        }
+        const c = this.conflicts[idx];
+        const onLive = c.branch === this.currentBranch;
+        const message = `Resolve conflict: ${c.entity} ${c.entity_id}`;
+        // Live conflicts go through the normal commit path — one
+        // undoable history entry; a background branch's resolve lands
+        // on its stored doc like a merge's imported ops do.
+        const target = this.branchState(c.branch);
+        const notes = target.snapshot.patterns[c.pattern]?.notes;
+        const side = pick === "ours" ? c.ours : c.theirs;
+        const at =
+          notes === undefined ? -1 : notes.findIndex((n) => n.id === c.entity_id);
+        // A pick that changes nothing still consumes the conflict —
+        // no commit, no history entry, changed:false (like core).
+        const wouldChange =
+          side === null
+            ? at !== -1
+            : at === -1 || !same(notes?.[at], side);
+        if (onLive && wouldChange) this.commit();
+        if (notes !== undefined) {
+          if (side === null) {
+            if (at !== -1) notes.splice(at, 1);
+          } else if (at === -1) {
+            notes.push(clone(side));
+          } else {
+            notes[at] = clone(side);
+          }
+        }
+        this.conflicts.splice(idx, 1);
+        const value = {
+          resolved: c.id,
+          pick,
+          entity: c.entity,
+          entity_id: c.entity_id,
+          open_conflicts: this.conflicts.length,
+        };
+        if (onLive) {
+          if (wouldChange) this.pendingLabel = message;
+          return ok(value, wouldChange);
+        }
+        target.history.push(
+          this.makeMoment(message, target.snapshot, opts),
+        );
+        return ok(value, false);
+      }
       case "add_chat_message": {
         const role = args.role;
         if (role !== "user" && role !== "assistant") {
@@ -4108,17 +4533,295 @@ export class FakeTransport implements Transport {
     this.commitCount++;
   }
 
-  /** Append a history moment for the project as it is right now. */
-  private recordMoment(message: string, opts?: DispatchOptions): void {
-    this.history.push({
+  /** Build a history moment for `snapshot` (ids stay unique across
+   * branches — one counter per transport, like one oplog prefix). */
+  private makeMoment(
+    message: string,
+    snapshot: Snapshot,
+    opts?: DispatchOptions,
+  ): FakeHistoryEntry {
+    const entry = {
       id: `${this.historyCounter}@fake`,
       origin: `${opts?.origin ?? "user"}:fake`,
       message,
       timestamp: Math.floor(Date.now() / 1000),
       peer: "fake",
-      snapshot: clone(this.project),
-    });
+      snapshot: clone(snapshot),
+    };
     this.historyCounter++;
+    return entry;
+  }
+
+  /** Append a history moment for the project as it is right now. */
+  private recordMoment(message: string, opts?: DispatchOptions): void {
+    this.history.push(this.makeMoment(message, this.project, opts));
+  }
+
+  /** Commands that would corrupt or split an open transaction are
+   * refused with a pointer to `end_tx`, like core's `require_no_tx`. */
+  private requireNoTx(cmd: string): DispatchResult | null {
+    if (this.openTx === null) return null;
+    return err(
+      "tx_open",
+      `${cmd} cannot run while transaction "${this.openTx}" is open. Call end_tx first: {"cmd":"end_tx","args":{}}`,
+    );
+  }
+
+  /** `resolve_branch`: a branch arg is an id or a name (id wins);
+   * unknown values error listing every valid `id ("name")` pair. */
+  private resolveBranch(branch: unknown): string | DispatchResult {
+    if (typeof branch === "string") {
+      if (this.branches.has(branch)) return branch;
+      const byName = [...this.branches.values()].find(
+        (b) => b.name === branch,
+      );
+      if (byName !== undefined) return byName.id;
+    }
+    return err(
+      "invalid_args",
+      `unknown branch ${JSON.stringify(branch)} — pass a branch id or name from list_branches ({"cmd":"list_branches","args":{}}). Valid: ${this.branchList()}`,
+    );
+  }
+
+  /** The live-or-stored `{snapshot, history}` pair behind a branch id —
+   * the class fields for the current branch, the entry's for the rest.
+   * Mutating the returned objects writes through to that branch. */
+  private branchState(id: string): {
+    snapshot: Snapshot;
+    history: FakeHistoryEntry[];
+  } {
+    if (id === this.currentBranch) {
+      return { snapshot: this.project, history: this.history };
+    }
+    const b = this.branches.get(id);
+    return {
+      snapshot: b?.snapshot ?? this.project,
+      history: b?.history ?? [],
+    };
+  }
+
+  /** `merge_base`: the project at the last history moment both
+   * branches share — a linear doc's common ancestor is its shared
+   * moment prefix, the fake's version of the vv intersection. Falls
+   * back to `from`'s recorded fork snapshot, then `into`'s, like
+   * core's stored-frontier fallbacks. */
+  private mergeBase(fromId: string, intoId: string): Snapshot | undefined {
+    const fromHist = this.branchState(fromId).history;
+    const intoHist = this.branchState(intoId).history;
+    let base: Snapshot | undefined;
+    const n = Math.min(fromHist.length, intoHist.length);
+    for (let i = 0; i < n; i++) {
+      if (fromHist[i].id !== intoHist[i].id) break;
+      base = intoHist[i].snapshot;
+    }
+    return (
+      base ??
+      this.branches.get(fromId)?.baseSnapshot ??
+      this.branches.get(intoId)?.baseSnapshot
+    );
+  }
+
+  /** Every branch as `id ("name")`, for error messages. */
+  private branchList(): string {
+    return [...this.branches.values()]
+      .map((b) => `${b.id} ("${b.name}")`)
+      .join(", ");
+  }
+
+  /** Every branch name quoted, for the duplicate-name error. */
+  private branchNames(): string[] {
+    return [...this.branches.values()].map((b) => `"${b.name}"`);
+  }
+
+  /** One `cf<n>` conflict row for `merge_branch`'s semantic pass. */
+  private noteConflict(
+    intoId: string,
+    patternId: string,
+    ours: FakeNote | null,
+    theirs: FakeNote | null,
+    merged: FakeNote | null,
+    fields: string[],
+  ): FakeConflict {
+    this.conflictSeq++;
+    const n = ours ?? theirs;
+    return {
+      id: `cf${this.conflictSeq}`,
+      branch: intoId,
+      entity: "note",
+      entity_id: n?.id ?? "",
+      kind: ours !== null && theirs !== null ? "edit" : "delete_vs_edit",
+      fields: [...fields].sort(),
+      ours: clone(ours),
+      theirs: clone(theirs),
+      merged: clone(merged),
+      pattern: patternId,
+    };
+  }
+
+  /**
+   * The fake's `merge_doc_states` + `conflict::detect`: a three-way
+   * union of `ours` (the merge target) and `theirs` (merged in) against
+   * the fork `base`. Entity collections union by id; notes diff
+   * field-wise so a both-sides move surfaces as a conflict whose
+   * `merged` value is ours.
+   */
+  private mergeSnapshots(
+    base: Snapshot,
+    ours: Snapshot,
+    theirs: Snapshot,
+    intoId: string,
+  ): { merged: Snapshot; conflicts: FakeConflict[] } {
+    const conflicts: FakeConflict[] = [];
+    const pick = <T,>(b: T, o: T, t: T): T =>
+      same(o, b) ? clone(t) : clone(o);
+    const merged: Snapshot = {
+      name: pick(base.name, ours.name, theirs.name),
+      tempo_bpm: pick(base.tempo_bpm, ours.tempo_bpm, theirs.tempo_bpm),
+      key: pick(base.key, ours.key, theirs.key),
+      sections: mergeIdUnion(base.sections, ours.sections, theirs.sections),
+      tracks: mergeIdUnion(
+        base.tracks,
+        ours.tracks,
+        theirs.tracks,
+        (b, o, t) => ({
+          ...mergeFields(b, o, t),
+          clips: mergeIdUnion(b?.clips ?? [], o.clips, t.clips),
+        }),
+      ),
+      patterns: this.mergePatterns(
+        base.patterns,
+        ours.patterns,
+        theirs.patterns,
+        intoId,
+        conflicts,
+      ),
+      slots: mergeMapUnion(base.slots, ours.slots, theirs.slots),
+      audio: mergeMapUnion(base.audio, ours.audio, theirs.audio),
+    };
+    return { merged, conflicts };
+  }
+
+  /** Pattern map union: scalar fields field-merge; `notes` unions
+   * through `mergeNotes` so clashing moves become conflicts. */
+  private mergePatterns(
+    base: Record<string, FakePattern>,
+    ours: Record<string, FakePattern>,
+    theirs: Record<string, FakePattern>,
+    intoId: string,
+    conflicts: FakeConflict[],
+  ): Record<string, FakePattern> {
+    const out: Record<string, FakePattern> = {};
+    for (const [k, o] of Object.entries(ours)) {
+      const t = theirs[k];
+      const b = base[k];
+      if (t === undefined) {
+        if (b === undefined || !same(o, b)) out[k] = clone(o);
+        continue;
+      }
+      const m = mergeFields(b, o, t);
+      m.notes = this.mergeNotes(k, b?.notes ?? [], o.notes, t.notes, intoId, conflicts);
+      out[k] = m;
+    }
+    for (const [k, t] of Object.entries(theirs)) {
+      if (k in ours) continue;
+      const b = base[k];
+      if (b !== undefined && same(t, b)) continue;
+      out[k] = clone(t);
+    }
+    return out;
+  }
+
+  /**
+   * Note union inside one pattern, the entity the fake reports
+   * conflicts for: a note both sides moved differently from base →
+   * `edit` conflict (merged = ours); a delete racing an edit →
+   * `delete_vs_edit` (merged = the surviving edit). Otherwise the
+   * field-wise three-way merge or the one side that moved wins.
+   */
+  private mergeNotes(
+    patternId: string,
+    base: FakeNote[],
+    ours: FakeNote[],
+    theirs: FakeNote[],
+    intoId: string,
+    conflicts: FakeConflict[],
+  ): FakeNote[] {
+    const bmap = new Map(base.map((n) => [n.id, n]));
+    const tmap = new Map(theirs.map((n) => [n.id, n]));
+    const out: FakeNote[] = [];
+    const clashing = (o: FakeNote, t: FakeNote, b?: FakeNote) =>
+      NOTE_FIELDS.filter(
+        (f) =>
+          !same(o[f], t[f]) &&
+          (b === undefined || (!same(o[f], b[f]) && !same(t[f], b[f]))),
+      );
+    for (const o of ours) {
+      const t = tmap.get(o.id);
+      const b = bmap.get(o.id);
+      if (t === undefined) {
+        if (b === undefined) {
+          out.push(clone(o));
+          continue;
+        }
+        // Theirs deleted it: drop when ours kept the base value, else
+        // the delete races ours' edit — conflict, ours survives.
+        if (same(o, b)) continue;
+        conflicts.push(
+          this.noteConflict(
+            intoId,
+            patternId,
+            o,
+            null,
+            o,
+            NOTE_FIELDS.filter((f) => !same(o[f], b[f])),
+          ),
+        );
+        out.push(clone(o));
+        continue;
+      }
+      if (same(o, t)) {
+        out.push(clone(o));
+        continue;
+      }
+      if (b !== undefined && same(o, b)) {
+        out.push(clone(t));
+        continue;
+      }
+      if (b !== undefined && same(t, b)) {
+        out.push(clone(o));
+        continue;
+      }
+      // Both sides changed it differently (or an id collided on add):
+      // clashing fields conflict, the rest field-merge — merged = ours.
+      const fields = clashing(o, t, b);
+      if (fields.length > 0) {
+        conflicts.push(this.noteConflict(intoId, patternId, o, t, o, fields));
+        out.push(clone(o));
+      } else {
+        out.push(mergeFields(b, o, t));
+      }
+    }
+    for (const t of theirs) {
+      if (ours.some((o) => o.id === t.id)) continue;
+      const b = bmap.get(t.id);
+      // Ours deleted it: drop when theirs kept the base value; a race
+      // with theirs' edit is a conflict — theirs survives.
+      if (b !== undefined && same(t, b)) continue;
+      if (b !== undefined) {
+        conflicts.push(
+          this.noteConflict(
+            intoId,
+            patternId,
+            null,
+            t,
+            t,
+            NOTE_FIELDS.filter((f) => !same(t[f], b[f])),
+          ),
+        );
+      }
+      out.push(clone(t));
+    }
+    return out;
   }
 
   /** The `id (label)` list `preview_moment`/`restore_moment` errors end

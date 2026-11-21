@@ -307,10 +307,17 @@ export default function PianoRoll(props: {
     );
   };
 
+  // While a history preview is active (get_context's `previewing`) the
+  // roll is read-only: edit gestures dispatch nothing — the scrubber's
+  // banner explains "Restore or go back to edit". Selection stays
+  // UI-local; every write goes through `run`.
+  const readOnly = () => props.context()?.previewing != null;
+
   const run = (
     cmd: Command,
     after?: (r: { ok: true; value: unknown }) => void,
   ) => {
+    if (readOnly()) return;
     props.transport.dispatch(cmd).then(
       (r) => {
         if (r.ok) {

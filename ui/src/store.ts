@@ -140,6 +140,23 @@ export interface ContextTrack {
   clips?: ContextClip[];
 }
 
+/**
+ * An open merge conflict in `get_context → conflicts` (`merge_branch`
+ * reports them; `resolve_conflict` consumes them). `ours`/`theirs`/
+ * `merged` are the entity values on each side — shape depends on
+ * `entity` (a note object for `"note"`).
+ */
+export interface ContextConflict {
+  id: string;
+  entity: string;
+  entity_id: string;
+  kind: string;
+  fields: string[];
+  ours: unknown;
+  theirs: unknown;
+  merged: unknown;
+}
+
 /** Shape of the `get_context` reply (crates/core/src/core.rs `context()`). */
 export interface ProjectContext {
   project: {
@@ -168,6 +185,11 @@ export interface ProjectContext {
   /** The `preview_moment` id being previewed, or null/absent when the
    * live project is shown. While set, edit views are read-only. */
   previewing?: string | null;
+  /** The live branch — `list_branches` carries the full list. */
+  branch?: { id: string; name: string | null };
+  /** Open merge conflicts from the last `merge_branch` — runtime
+   * state, `[]` when none. */
+  conflicts?: ContextConflict[];
   warnings: unknown[];
 }
 

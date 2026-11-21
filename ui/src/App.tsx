@@ -19,6 +19,7 @@ import Playlist from "./Playlist";
 import Browser from "./Browser";
 import InstrumentPanel from "./InstrumentPanel";
 import HistoryScrubber from "./HistoryScrubber";
+import BranchPicker from "./BranchPicker";
 import { openPatternTarget, viewState } from "./openPattern";
 
 /**
@@ -428,6 +429,7 @@ export default function App(props: { transport?: Transport }) {
           </p>
         )}
         <div class="transport-spacer" />
+        <BranchPicker transport={transport} context={context} />
         <button
           type="button"
           aria-label="Settings"

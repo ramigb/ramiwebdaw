@@ -140,12 +140,17 @@ describe("history scrubber", () => {
       cmd: "create_pattern",
       args: { track: track_id },
     });
+    // A third commit after the pattern so the previewed moment —
+    // index 1 of 3, "Create pattern" — is one whose snapshot already
+    // holds it: get_context serves the moment's snapshot while
+    // previewing, so the step grid renders (read-only) from it.
+    await dispatch(transport, { cmd: "set_tempo", args: { bpm: 140 } });
     const { getByTestId, findByTestId } = renderApp(transport);
-    await waitForMoments(getByTestId, 2);
+    await waitForMoments(getByTestId, 3);
     await findByTestId("step-grid");
 
     fireEvent.click(getByTestId("history-canvas"), {
-      clientX: xForIndex(1, 2),
+      clientX: xForIndex(1, 3),
     });
     await waitFor(() => getByTestId("preview-banner"));
 
