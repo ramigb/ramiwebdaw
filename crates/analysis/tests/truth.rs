@@ -2,7 +2,8 @@
 //! correct answer is known analytically, with a stated tolerance.
 
 use rdaw_analysis::{
-    duration, lufs_integrated, peak_db, peaks, rms_db, silences, spectrum_bands, DB_FLOOR,
+    bpm, duration, lufs_integrated, onset_strength, onsets, peak_db, peaks, rms_db, silences,
+    spectrum_bands, DB_FLOOR,
 };
 use std::f32::consts::PI;
 
@@ -26,6 +27,54 @@ fn noise_floor(len: usize) -> Vec<f32> {
             1e-4 * ((h >> 8) as f32 / 8_388_608.0 - 1.0)
         })
         .collect()
+}
+
+/// Deterministic weyl noise at `amp` linear (−70 dB ≈ 3.16e-4).
+fn noise_at(len: usize, amp: f32) -> Vec<f32> {
+    (0..len)
+        .map(|i| {
+            let h = (i as u32).wrapping_mul(2_654_435_761);
+            amp * ((h >> 8) as f32 / 8_388_608.0 - 1.0)
+        })
+        .collect()
+}
+
+/// A decaying noise burst added into `x` at sample `t0`: `dur_s`
+/// seconds long, exponentially decaying with `tau_s`. `seed`
+/// decorrelates the weyl noise between bursts.
+fn add_burst(x: &mut [f32], t0: usize, amp: f32, dur_s: f64, tau_s: f64, seed: u32) {
+    let dur = (dur_s * f64::from(RATE)) as usize;
+    for i in 0..dur {
+        if t0 + i >= x.len() {
+            break;
+        }
+        let h = (i as u32).wrapping_mul(747_796_405).wrapping_add(seed);
+        let n = (h >> 8) as f32 / 8_388_608.0 - 1.0;
+        x[t0 + i] += amp * n * (-(i as f64) / (tau_s * f64::from(RATE))).exp() as f32;
+    }
+}
+
+/// Min |got − truth| per truth, and every reported onset within
+/// `tol` of some truth (no extras). Returns the worst error in ms.
+fn check_onsets(got: &[f64], truths: &[f64], tol: f64) -> f64 {
+    let mut worst = 0.0f64;
+    for &t in truths {
+        let err = got.iter().map(|&g| (g - t).abs()).fold(f64::MAX, f64::min);
+        worst = worst.max(err);
+        assert!(
+            err <= tol,
+            "no onset within {} ms of {t:.4}s, got {got:?}",
+            tol * 1000.0
+        );
+    }
+    for &g in got {
+        let err = truths
+            .iter()
+            .map(|&t| (g - t).abs())
+            .fold(f64::MAX, f64::min);
+        assert!(err <= tol, "extra onset at {g:.4}s, got {got:?}");
+    }
+    worst * 1000.0
 }
 
 #[test]
@@ -176,4 +225,191 @@ fn analysis_never_panics_on_empty_and_nan() {
     assert_eq!(peaks(&empty, 8), vec![(0.0, 0.0); 8]);
     assert!(silences(&empty, RATE, -60.0, 0.0).is_empty());
     assert!(spectrum_bands(&empty, RATE).iter().all(|&b| b == DB_FLOOR));
+}
+
+#[test]
+fn onsets_click_train_within_5ms() {
+    // 5 ms decaying noise bursts at known random-ish times on a
+    // −70 dB noise floor: every truth onset matched ±5 ms, no extras.
+    let truths = [0.5, 1.113, 1.742, 2.31, 3.077];
+    let mut x = noise_at(4 * RATE as usize, 3.16e-4);
+    for (i, &t) in truths.iter().enumerate() {
+        add_burst(
+            &mut x,
+            (t * RATE as f64) as usize,
+            0.6,
+            0.005,
+            0.0015,
+            i as u32,
+        );
+    }
+    let got = onsets(&x, RATE, 0.5);
+    let worst = check_onsets(&got, &truths, 0.005);
+    eprintln!(
+        "click train: {} onsets, worst error {worst:.2} ms",
+        got.len()
+    );
+}
+
+#[test]
+fn onsets_tone_bursts_within_5ms() {
+    // 440 Hz bursts (amp 0.4) with 10 ms raised-cosine attacks at
+    // known starts, 200 ms long with a 25 ms release, on a −70 dB
+    // floor. (A hard cut would itself be a broadband transient.)
+    let starts = [0.417, 1.033, 1.891, 2.606];
+    let mut x = noise_at((3.4 * RATE as f64) as usize, 3.16e-4);
+    for &t in &starts {
+        let t0 = (t * RATE as f64) as usize;
+        let dur = (0.2 * RATE as f64) as usize;
+        let atk = (0.01 * RATE as f64) as usize;
+        let rel = (0.025 * RATE as f64) as usize;
+        for (i, s) in x[t0..t0 + dur].iter_mut().enumerate() {
+            let a = if i < atk {
+                0.5 - 0.5 * (PI * i as f32 / atk as f32).cos()
+            } else {
+                1.0
+            };
+            let r = if dur - i <= rel {
+                0.5 - 0.5 * (PI * (dur - i) as f32 / rel as f32).cos()
+            } else {
+                1.0
+            };
+            *s += a * r * 0.4 * (2.0 * PI * 440.0 * i as f32 / RATE as f32).sin();
+        }
+    }
+    let got = onsets(&x, RATE, 0.5);
+    let worst = check_onsets(&got, &starts, 0.005);
+    eprintln!(
+        "tone bursts: {} onsets, worst error {worst:.2} ms",
+        got.len()
+    );
+}
+
+#[test]
+fn onsets_drum_like_mix() {
+    // Kick-like 60 Hz decaying sines at 0.5 s intervals interleaved
+    // with hat-like noise bursts, on a −70 dB floor. ≥95% of truth
+    // onsets matched within ±5 ms.
+    let kicks = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0];
+    let hats = [0.75, 1.25, 1.75, 2.25, 2.75, 3.25];
+    let mut x = noise_at((3.9 * RATE as f64) as usize, 3.16e-4);
+    for &t in &kicks {
+        let t0 = (t * RATE as f64) as usize;
+        let dur = (0.25 * RATE as f64) as usize;
+        for (i, s) in x[t0..t0 + dur].iter_mut().enumerate() {
+            let g = (-(i as f64) / (0.06 * RATE as f64)).exp() as f32;
+            *s += g * 0.8 * (2.0 * PI * 60.0 * i as f32 / RATE as f32).sin();
+        }
+    }
+    for (i, &t) in hats.iter().enumerate() {
+        add_burst(
+            &mut x,
+            (t * RATE as f64) as usize,
+            0.25,
+            0.04,
+            0.005,
+            100 + i as u32,
+        );
+    }
+    let mut truths: Vec<f64> = kicks.iter().chain(hats.iter()).copied().collect();
+    truths.sort_by(f64::total_cmp);
+    let got = onsets(&x, RATE, 0.5);
+    let matched = truths
+        .iter()
+        .filter(|&&t| got.iter().any(|&g| (g - t).abs() <= 0.005))
+        .count();
+    let worst = truths
+        .iter()
+        .map(|&t| got.iter().map(|&g| (g - t).abs()).fold(f64::MAX, f64::min))
+        .fold(0.0f64, f64::max);
+    eprintln!(
+        "drum mix: {matched}/{} matched, worst error {:.2} ms",
+        truths.len(),
+        worst * 1000.0
+    );
+    assert!(
+        matched as f64 >= 0.95 * truths.len() as f64,
+        "{matched}/{} truth onsets matched, got {got:?}",
+        truths.len()
+    );
+    let extras = got
+        .iter()
+        .filter(|&&g| truths.iter().all(|&t| (g - t).abs() > 0.005))
+        .count();
+    assert!(
+        extras * 20 <= truths.len(),
+        "{extras} extra onsets (>5%), got {got:?}"
+    );
+}
+
+/// Click track: 5 ms noise bursts every `bpm` interval for `secs`.
+fn click_track(bpm: f64, secs: f64) -> Vec<f32> {
+    let mut x = noise_at((secs * RATE as f64) as usize, 3.16e-4);
+    let mut t = 0.25;
+    let mut i = 0u32;
+    while t < secs - 0.1 {
+        add_burst(&mut x, (t * RATE as f64) as usize, 0.7, 0.005, 0.0015, i);
+        t += 60.0 / bpm;
+        i += 1;
+    }
+    x
+}
+
+#[test]
+fn bpm_click_train_120() {
+    let x = click_track(120.0, 9.0);
+    let b = bpm(&x, RATE).expect("tempo");
+    eprintln!("click 120: got {b:.2} BPM, error {:.2}", (b - 120.0).abs());
+    assert!((b - 120.0).abs() <= 1.0, "expected ≈120 BPM, got {b}");
+}
+
+#[test]
+fn bpm_click_train_93() {
+    let x = click_track(93.0, 10.0);
+    let b = bpm(&x, RATE).expect("tempo");
+    eprintln!("click 93: got {b:.2} BPM, error {:.2}", (b - 93.0).abs());
+    assert!((b - 93.0).abs() <= 1.0, "expected ≈93 BPM, got {b}");
+}
+
+#[test]
+fn bpm_click_train_174_within_1() {
+    let x = click_track(174.0, 9.5);
+    let b = bpm(&x, RATE).expect("tempo");
+    eprintln!("click 174: got {b:.2} BPM, error {:.2}", (b - 174.0).abs());
+    assert!((b - 174.0).abs() <= 1.0, "expected ≈174 BPM, got {b}");
+}
+
+#[test]
+fn bpm_none_on_silence() {
+    assert_eq!(bpm(&vec![0.0; 9 * RATE as usize], RATE), None);
+    // Too short (< ~4 s) also returns None even with content.
+    assert_eq!(bpm(&sine(440.0, 0.5, 1.0, RATE), RATE), None);
+    assert_eq!(bpm(&[], RATE), None);
+    assert_eq!(bpm(&vec![0.0; RATE as usize], 0), None);
+}
+
+#[test]
+fn onsets_empty_and_nan_safe() {
+    let empty: Vec<f32> = Vec::new();
+    let nan = vec![f32::NAN; 10_000];
+    let tiny = vec![0.0f32; 10];
+    let weird = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5, -0.5];
+    for x in [
+        empty.as_slice(),
+        nan.as_slice(),
+        tiny.as_slice(),
+        weird.as_slice(),
+    ] {
+        let _ = onsets(x, RATE, 0.5);
+        let _ = onsets(x, 0, 0.5);
+        let _ = onsets(x, RATE, -1.0);
+        let _ = onsets(x, RATE, 2.0);
+        let _ = onset_strength(x, RATE);
+        let _ = onset_strength(x, 0);
+        let _ = bpm(x, RATE);
+    }
+    assert!(onsets(&empty, RATE, 0.5).is_empty());
+    assert!(onsets(&nan, RATE, 0.5).is_empty());
+    assert!(onset_strength(&empty, RATE).0.is_empty());
+    assert!(onset_strength(&empty, 0).1 <= 0.0);
 }

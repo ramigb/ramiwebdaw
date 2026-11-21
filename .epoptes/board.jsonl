@@ -579,3 +579,11 @@
 {"ts":"2026-11-21T04:45:25.676Z","op":"comment","id":"C-143","text":"analysis: peak_db, rms_db, peaks, duration, lufs_integrated (BS.1770-4), silences, spectrum_bands + 8 truth tests","by":"orchestrator","cycle":21}
 {"ts":"2026-11-21T04:45:25.978Z","op":"set","id":"C-114","by":"orchestrator","cycle":21,"column":"done"}
 {"ts":"2026-11-21T04:45:25.980Z","op":"comment","id":"C-114","text":"piano roll Delete/Duplicate toolbar buttons (same handlers as keys) + 3 vitest","by":"orchestrator","cycle":21}
+{"ts":"2026-11-21T04:45:32.742Z","op":"set","id":"C-144","by":"orchestrator","cycle":21,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T04:45:33.035Z","op":"set","id":"C-122","by":"orchestrator","cycle":21,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T04:49:16.938Z","op":"set","id":"C-122","by":"orchestrator","cycle":21,"column":"review"}
+{"ts":"2026-11-21T04:49:28.896Z","op":"set","id":"C-122","by":"orchestrator","cycle":21,"column":"done"}
+{"ts":"2026-11-21T04:49:28.897Z","op":"comment","id":"C-122","text":"vitest for the Tauri drop path: audio lane → clip on that track, instrument lane → new audio track, unlisten on cleanup","by":"orchestrator","cycle":21}
+{"ts":"2026-11-21T04:50:58.949Z","op":"set","id":"C-144","by":"orchestrator","cycle":21,"column":"review"}
+{"ts":"2026-11-21T04:54:52.593Z","op":"set","id":"C-144","by":"orchestrator","cycle":21,"column":"done"}
+{"ts":"2026-11-21T04:54:52.595Z","op":"comment","id":"C-144","text":"analysis onsets (spectral flux, worst err 1 ms) + bpm (autocorr, ±0.01 on 93/120/174) + rustfft; truth tests","by":"orchestrator","cycle":21}

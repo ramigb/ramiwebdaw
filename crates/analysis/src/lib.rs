@@ -5,18 +5,22 @@
 //! [`DB_FLOOR`] or an empty vec, never a panic. NaN and ±∞ samples
 //! count as 0.
 //!
-//! Later milestones add onsets, pitch, key, bpm and spectrograms on
-//! top of these primitives.
+//! Later milestones add pitch, key and spectrograms on top of these
+//! primitives.
 
 mod bands;
 mod biquad;
+mod bpm;
 mod levels;
 mod lufs;
+mod onsets;
 mod silences;
 
 pub use bands::{spectrum_bands, BAND_CENTERS};
+pub use bpm::bpm;
 pub use levels::{duration, peak_db, peaks, rms_db};
 pub use lufs::lufs_integrated;
+pub use onsets::{onset_strength, onsets};
 pub use silences::silences;
 
 /// Level returned when a measurement has no finite answer — empty or

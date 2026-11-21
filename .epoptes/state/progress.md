@@ -62,3 +62,5 @@ One row per round, newest at the bottom.
 | c20 | 0h22m | C-134 C-135 | ok | M6 Playwright explore story on real headless; check_M6 PASS |
 | c20 | 0h31m | C-139 + M6 critic | ok | entity queries read the preview; critic: no high fixes; M6 done |
 | c21 | 0h14m | C-142 C-65 | ok | clip gain+fades commands/engine; Steps pad strip; M7 split into 12 cards |
+| c21 | 0h20m | C-143 C-114 | ok | analysis levels/LUFS/silences/bands; piano toolbar buttons |
+| c21 | 0h29m | C-144 C-122 | ok | onsets+bpm truth tests; Tauri drop vitest |

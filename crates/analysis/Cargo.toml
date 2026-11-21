@@ -4,3 +4,6 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 description = "Audio analysis: peaks, rms, lufs, silences, onsets, pitch, key, bpm, spectrogram"
+
+[dependencies]
+rustfft = "6.4"

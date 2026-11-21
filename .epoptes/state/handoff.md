@@ -1,14 +1,15 @@
-# Handoff (end of cycle 20)
-M6 "Explore" DONE: 5/5 done-when items have passing tests; `bash scripts/milestones-check.sh M6` PASS (target/ms-c20-M6.log); check.sh green (target/check-c20e.log); critic M6: no high fixes, scores 9/9/9/8/8.
-Done this cycle: C-138 (get_context = previewed moment), C-137 (BranchPicker + fake.ts branches/conflicts, PianoRoll gate), C-134 (ui/e2e/explore.spec.ts), C-135 (check_M6), C-139 (get_track/get_pattern/get_slot/get_transport read the preview).
-Current milestone now: M7 "Recording + audio editing + analysis" — only its plan card C-17 exists.
+# Handoff (end of cycle 21)
+Current milestone: M7 "Recording + audio editing + analysis" (split into C-142..C-153 this cycle).
+M7 done-when: 0/4 fully pass yet. Progress: LUFS truth (C-143) + onsets ±5 ms / BPM ±1 truth (C-144) tests exist and pass; YIN ±10 cents (C-145) not built; hero 2, recording tick, 2 takes not built.
+Done this cycle: C-142 (set_clip_gain -60..+24, set_clip_fades, engine renders gain + fades), C-143 (analysis levels/LUFS/silences/bands), C-144 (onsets + bpm, rustfft), plus C-65 (Steps pad strip), C-114 (piano toolbar buttons), C-122 (Tauri drop vitest).
 Next 3:
-- C-17 M7-plan: read docs/milestones.md M7 (~line 121) + the architecture/product sections it names; add 5–12 cards. Note: split_clip and trim_clip already exist (M5); check core command.rs before carding them. Analysis truth tests need fixtures (tone-burst; hero 2 scripted plan).
-- C-140 (med) M6 e2e: assert engine plays the previewed snapshot + ] flip is bar-quantized; drop the Steps workaround.
-- C-141 (low) branch id charset + save_branches no-expect + 2 small test asserts.
+- C-145 M7-4 analysis pitch (YIN) + key (engineer; crates/analysis only, follow C-143/C-144 module style; rustfft already in).
+- C-146 M7-5 core normalize_clips + strip_silence + delete_range: core gains dep on rdaw-analysis (log in docs/architecture.md Deviations + crate graph). strip_silence = split clips with src_offset_sec, no new audio; fades ms→ticks rounded UP (PPQ 960) so ≥ 5 ms at any tempo; gain range is now -60..+24.
+- C-147 M7-6 headless analyze_audio + render_and_analyze (touches dispatch.rs: don't pair with C-121).
+Parallel frontend idea while engineer cards run: C-150 (M7-9 UI) can start with set_clip_gain/set_clip_fades now (they're in ui/src/gen), but normalize/strip/take need C-146/C-148 first: maybe wait.
 Gotchas:
-- Read queries answer from the preview while previewing (Core::view_project). e2e/tests that read the LIVE doc mid-preview must exit the preview first.
-- BranchPicker dispatches list_branches only when its panel opens (dispatch-count tests elsewhere broke when it fetched on every refresh).
-- Devin sandboxes refuse redirects to ../target, cargo fmt --all, gen-schema, bash -n: orchestrator runs fmt + gen-schema + check.sh (~10 min).
-- After every command change: cargo fmt --all, bash scripts/gen-schema.sh, check.sh.
-Open critic cards (not blocking): C-121 (med), C-122/C-123 (low), C-140 (med), C-141 (low).
+- fake.ts has a hard-coded command list (line ~27); new commands are not yet mirrored there (set_clip_gain/fades) → C-150 does it. check.sh still passes without it.
+- Devin can't redirect to target/: briefs say "run without it"; orchestrator re-verifies (vitest is light enough to run alongside a cargo worker).
+- After every command change: cargo fmt --all, bash scripts/gen-schema.sh, check.sh (~10 min).
+- Decisions this cycle (decisions.md): take-stack rule = overlap → new take; spectrogram stays in M10.
+Open non-M7 cards (not blocking): C-121 (med), C-123/C-141 (low), C-140 (med), plus older M1–M5 med/low.

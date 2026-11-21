@@ -21,6 +21,7 @@ date when adding dependencies or pinned model downloads.
 | blake3 | 1.8 | CC0-1.0 OR Apache-2.0 | crates/core (content-addressed audio blob names in the media dir) |
 | hound | 3.5.1 | Apache-2.0 | assets/kit/generate (writes kit WAVs), crates/engine (dev-only: test WAVs), crates/core (import_audio WAV decode) |
 | symphonia | 0.5.5 | MPL-2.0 | crates/core (MP3 decode in media.rs for import_audio / audio_peaks) |
+| rustfft | 6.4 | MIT OR Apache-2.0 | crates/analysis (FFT for onsets/key) |
 | rtrb | 0.4.1 | MIT OR Apache-2.0 | crates/engine (lock-free SPSC control + retired-project rings) |
 | cpal | 0.18.2 | Apache-2.0 | crates/engine (optional `audio-out`: live device output; ASIO not enabled) |
 | assert_no_alloc | 1.1.2 | BSD-1-Clause | crates/engine (dev-only: no-alloc test of process()) |
