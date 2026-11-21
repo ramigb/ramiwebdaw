@@ -254,6 +254,7 @@ mod tests {
                 "import_audio",
                 "add_library_folder",
                 "remove_library_folder",
+                "download_model",
                 "preview_sample",
                 "audition_note",
                 "add_chat_message",
@@ -279,6 +280,7 @@ mod tests {
                 "analyze_audio",
                 "render_and_analyze",
                 "view_spectrogram",
+                "ml_status",
             ]
         );
         for t in &tools {

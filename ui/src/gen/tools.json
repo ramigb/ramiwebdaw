@@ -5030,6 +5030,24 @@
       "name": "remove_library_folder"
     },
     {
+      "description": "Download an AI model (e.g. CLAP, which powers vibe search) to\nthis machine.\n\n`name`: a model from the manifest — `\"clap\"` is currently the\nonly one; an unknown name errors and lists the valid names.\nFiles are fetched into the app data dir and SHA-256-verified\nbefore use; a model whose files are all on disk is already\nready.\n\nThe fetch runs in the background and the call returns at once:\n`{\"status\":\"downloading\"}` when a fetch started or is already\nrunning (a second call never spawns a second download — poll\nprogress with `ml_status` → `models[]`), or `{\"status\":\"ready\"}`\nwhen nothing needed fetching. When the CLAP download finishes,\nthe host starts indexing the library folders in the background.\nRuntime only: not saved in the project, NOT undoable. Served by\nthe host (the app or `rdaw-headless`) — a document-only core\nanswers `engine_required`.\n\nExample: `{\"cmd\":\"download_model\",\"args\":{\"name\":\"clap\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Model name from the manifest — `\"clap\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "download_model"
+    },
+    {
       "description": "Hear a sample once through the engine's preview voice — mixed\nover whatever is playing, also while stopped. Runtime only: no\ndocument write, NOT undoable, never synced.\n\nPass exactly one of `sample` or `path`:\n- `sample`: a `\"kit:<name>\"` starter-kit ref — the same refs\n  `add_pad` accepts (an unknown ref errors and lists them).\n- `path`: an absolute file path as returned by a\n  `search_samples` folder hit (`results[].path`). It must\n  canonicalize to a file under a folder in\n  `list_library_folders`; any other path errors and lists the\n  folders — arbitrary paths are never read. Only `.wav` files\n  preview for now: other extensions error \"preview supports\n  .wav until the M7 decoder; use a kit sample or a .wav\".\n\n`gain_db`: preview loudness, −60–12 dB, default 0. A new\npreview cuts the one still sounding. With no audio engine\nattached (document-only host, no output) the call still\nvalidates and returns `{\"previewing\":\"<name>\"}` — there is\nsimply nothing to play through. Returns\n`{\"previewing\":\"<name>\"}` — the kit sample name or the file\nstem.\n\nExample: `{\"cmd\":\"preview_sample\",\"args\":{\"sample\":\"kit:snare\"}}`",
       "input_schema": {
         "additionalProperties": false,
@@ -6173,6 +6191,16 @@
       },
       "kind": "query",
       "name": "view_spectrogram"
+    },
+    {
+      "description": "ML status: ONNX runtime, model downloads, and per-folder\nindexing progress. Always instant — never waits on a download\nor index job.\n\nReturns `{\"runtime_available\",\"models\",\"indexing\"}`:\n- `runtime_available`: whether the ONNX runtime loaded on this\n  machine (`false` → run `scripts/fetch-models.sh`; ML features\n  stay off, everything else works).\n- `models`: one entry per manifest model —\n  `{\"name\",\"ready\",\"downloading\",\"bytes_done\",\"bytes_total\",\n  \"error\"?}`. `ready` means every file is on disk and verified;\n  `downloading` plus the byte counters track a `download_model`\n  fetch; `error` carries the last failure.\n- `indexing`: one entry per library folder —\n  `{\"folder\",\"state\",\"done\",\"total\",\"failed\",\"error\"?}` where\n  `state` is `\"idle\"` (waiting for the CLAP model),\n  `\"indexing\"`, `\"ready\"`, `\"error\"` or `\"cancelled\"`, and\n  `done`/`total`/`failed` count audio files.\n\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"query\":\"ml_status\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "ml_status"
     }
   ],
   "version": 1

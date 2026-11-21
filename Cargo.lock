@@ -2291,6 +2291,8 @@ dependencies = [
  "rdaw-analysis",
  "rdaw-core",
  "rdaw-engine",
+ "rdaw-kit-gen",
+ "rdaw-ml",
  "rmcp",
  "schemars",
  "serde_json",

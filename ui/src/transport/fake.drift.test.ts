@@ -32,6 +32,10 @@ const FAKE_UNSUPPORTED: Record<string, string> = {
     "offline render through the real engine — engine-side only",
   view_spectrogram:
     "STFT + PNG of real audio or an offline render — engine-side only",
+  download_model:
+    "fetches model files over the network + kicks background indexing — host-side job the fake does not model",
+  ml_status:
+    "reports ONNX runtime, download and background indexing state — host-side only",
 };
 
 const UNKNOWN_COMMAND_CODE = "unknown_command";

@@ -32,6 +32,7 @@ use rdaw_engine::{
 use serde_json::{json, Value};
 
 use crate::audio::{self, Output};
+use crate::ml;
 use crate::schema::tools_json;
 
 /// Whether a tool mutates state (a `Command`) or only reads (a `Query`).
@@ -193,6 +194,11 @@ pub struct Dispatcher {
     /// counters — filling its own scratch WAV. `stop_recording` joins
     /// the writer and lands the take; a swap/drop aborts it.
     recording: Option<Recording>,
+    /// ML state: model downloads and per-folder index jobs running on
+    /// worker threads. `download_model`/`ml_status` are served from
+    /// here (never reaching the document core), and
+    /// `add/remove_library_folder` reconcile jobs after they commit.
+    ml: Arc<std::sync::Mutex<ml::MlState>>,
 }
 
 impl Dispatcher {
@@ -200,12 +206,23 @@ impl Dispatcher {
     /// opened dir, which `core` also remembers); `origin` picks the
     /// `user:`/`agent:` tag for commits.
     pub fn new(core: Core, save_dir: Option<PathBuf>, origin: OriginKind) -> Self {
+        Self::new_ml(core, save_dir, origin, ml::MlDirs::default())
+    }
+
+    /// [`Dispatcher::new`] with explicit model/index dirs — tests
+    /// point them at tempdirs so nothing touches the real app-data
+    /// dirs.
+    fn new_ml(core: Core, save_dir: Option<PathBuf>, origin: OriginKind, dirs: ml::MlDirs) -> Self {
         let tools = tool_list();
         let by_name = tools
             .iter()
             .enumerate()
             .map(|(i, t)| (t.name.clone(), i))
             .collect();
+        let ml = ml::shared(dirs);
+        // Folders already on the core (e.g. host-injected before
+        // creation) start indexing right away when the model is ready.
+        ml::sync_folders(&ml, core.library_folders());
         Dispatcher {
             core,
             tools,
@@ -219,7 +236,15 @@ impl Dispatcher {
             audio_buffers: HashMap::new(),
             audio_decode_failed: HashSet::new(),
             recording: None,
+            ml,
         }
+    }
+
+    /// The finished embedding index for a canonical library `folder`,
+    /// once its background job lands — `None` while idle, indexing or
+    /// failed. `search_samples`' vibe mode (C-222) reads these.
+    pub fn ml_index(&self, folder: &Path) -> Option<Arc<rdaw_ml::FolderIndex>> {
+        ml::folder_index(&self.ml, folder)
     }
 
     /// Attach a live engine (the [`EngineHandle`] half of
@@ -799,6 +824,18 @@ impl Dispatcher {
                         changed: false,
                     });
                 }
+                // `download_model` is also a host job — a background
+                // fetch plus the index kick when it lands — served
+                // here like the calibration but unconditionally (it
+                // needs no engine). The document core answers
+                // `engine_required` if the variant ever reaches it.
+                if let Command::DownloadModel { name } = &cmd {
+                    let value = ml::download_model(&self.ml, name)?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: false,
+                    });
+                }
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin.clone())?;
                 // A StartRecording arms the engine's capture BEFORE
@@ -812,6 +849,15 @@ impl Dispatcher {
                 // preview voice (a no-op for every other command and
                 // when no engine is attached).
                 self.push_preview(&cmd)?;
+                // Library folder set changed: reconcile index jobs —
+                // spawn for added folders, cancel+dropped for removed
+                // ones (cheap: never waits on a job).
+                if matches!(
+                    cmd,
+                    Command::AddLibraryFolder { .. } | Command::RemoveLibraryFolder { .. }
+                ) {
+                    ml::sync_folders(&self.ml, self.core.library_folders());
+                }
                 // A successful device selection reopens the live output
                 // on that device. A failed open still committed (and the
                 // selection reset to null): the error reports the
@@ -873,6 +919,15 @@ impl Dispatcher {
                     Query::GetMeters {} => {
                         self.sync_meters_from_engine();
                         self.core.query(Query::GetMeters {})?
+                    }
+                    // `ml_status` is host state — model downloads and
+                    // folder index jobs the document core never sees
+                    // (it would answer `engine_required`). Served
+                    // here, instantly. The folder sync rides along so
+                    // host-injected folder lists reconcile too.
+                    Query::MlStatus {} => {
+                        ml::sync_folders(&self.ml, self.core.library_folders());
+                        ml::status(&self.ml)
                     }
                     other => self.core.query(other)?,
                 };
@@ -1475,6 +1530,7 @@ mod tests {
                 "import_audio",
                 "add_library_folder",
                 "remove_library_folder",
+                "download_model",
                 "preview_sample",
                 "audition_note",
                 "add_chat_message",
@@ -1500,6 +1556,7 @@ mod tests {
                 "analyze_audio",
                 "render_and_analyze",
                 "view_spectrogram",
+                "ml_status",
             ]
         );
         assert_eq!(tools[0].kind, ToolKind::Command);
@@ -2207,5 +2264,142 @@ mod tests {
             (late as i64 - 96_480).abs() <= 48,
             "uncompensated take's impulse at {late}, expected 96 480 ±48"
         );
+    }
+
+    /// C-211: an unknown model name errors listing the manifest
+    /// models — validated before anything is spawned.
+    #[test]
+    fn download_model_rejects_unknown_names() {
+        let mut d = dispatcher();
+        let e = d
+            .call("download_model", json!({"name": "bogus"}))
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("clap"), "{}", e.message);
+    }
+
+    /// C-211: with no model on disk, `ml_status` still answers
+    /// instantly with the documented shape — the folder sits `idle`.
+    /// The dispatcher gets explicit tempdir dirs so nothing touches
+    /// the real app-data dirs.
+    #[test]
+    fn ml_status_reports_shape_without_model() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let samples = tmp.path().join("samples");
+        std::fs::create_dir_all(&samples).unwrap();
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: tmp.path().join("models"),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        d.call(
+            "add_library_folder",
+            json!({"path": samples.to_string_lossy()}),
+        )
+        .unwrap();
+        let v = d.call("ml_status", json!({})).unwrap().value;
+        assert!(v["runtime_available"].is_boolean(), "{v:?}");
+        let models = v["models"].as_array().expect("models array");
+        let clap = models
+            .iter()
+            .find(|m| m["name"] == "clap")
+            .expect("a clap entry");
+        assert_eq!(clap["ready"], json!(false), "{clap:?}");
+        assert_eq!(clap["downloading"], json!(false), "{clap:?}");
+        let indexing = v["indexing"].as_array().expect("indexing array");
+        assert_eq!(indexing.len(), 1, "{v:?}");
+        let canon = samples
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(indexing[0]["folder"], json!(canon));
+        assert_eq!(indexing[0]["state"], json!("idle"));
+        assert_eq!(indexing[0]["done"], json!(0));
+        assert_eq!(indexing[0]["total"], json!(0));
+        assert_eq!(indexing[0]["failed"], json!(0));
+
+        // Removing the folder drops its indexing entry.
+        d.call("remove_library_folder", json!({"path": canon}))
+            .unwrap();
+        let v = d.call("ml_status", json!({})).unwrap().value;
+        assert_eq!(v["indexing"].as_array().unwrap().len(), 0, "{v:?}");
+    }
+
+    /// C-211 end to end on the real CLAP model (skipped with a warning
+    /// when the ONNX runtime or the model files are missing — like
+    /// `crates/ml/tests/runtime.rs`): a tempdir library folder holding
+    /// the generated kit indexes in the background to `ready` with all
+    /// 12 files, while a dispatch during indexing stays instant.
+    #[test]
+    fn library_folder_indexes_in_background() {
+        if !rdaw_ml::runtime_available() {
+            eprintln!(
+                "warning: skipping library_folder_indexes_in_background: ONNX Runtime not found, run scripts/fetch-models.sh"
+            );
+            return;
+        }
+        if !rdaw_ml::model_ready("clap", &rdaw_ml::models_dir()) {
+            eprintln!(
+                "warning: clap model not downloaded — run scripts/fetch-models.sh; skipping library_folder_indexes_in_background"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let kit = tmp.path().join("kit");
+        rdaw_kit_gen::generate(&kit).expect("kit generated");
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: rdaw_ml::models_dir(),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        let canon = kit.canonicalize().unwrap().to_string_lossy().into_owned();
+        d.call("add_library_folder", json!({"path": kit.to_string_lossy()}))
+            .unwrap();
+
+        // While indexing runs, a dispatch still returns at once.
+        let t0 = Instant::now();
+        d.call("get_context", json!({})).unwrap();
+        assert!(
+            t0.elapsed() < Duration::from_millis(50),
+            "get_context blocked for {:?} during indexing",
+            t0.elapsed()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let entry = loop {
+            let v = d.call("ml_status", json!({})).unwrap().value;
+            let e = v["indexing"][0].clone();
+            if e["state"] == "ready" || e["state"] == "error" {
+                break e;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "folder never finished indexing: {v:?}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(entry["state"], json!("ready"), "{entry:?}");
+        assert_eq!(entry["done"], json!(12), "{entry:?}");
+        assert_eq!(entry["failed"], json!(0), "{entry:?}");
+        assert!(
+            d.ml_index(Path::new(&canon)).is_some(),
+            "the finished index is kept for search"
+        );
+
+        // Removing the folder drops its indexing entry (a running job
+        // would be cancelled first).
+        d.call("remove_library_folder", json!({"path": canon}))
+            .unwrap();
+        let v = d.call("ml_status", json!({})).unwrap().value;
+        assert_eq!(v["indexing"].as_array().unwrap().len(), 0, "{v:?}");
     }
 }

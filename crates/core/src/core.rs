@@ -904,6 +904,14 @@ impl Core {
                 width,
                 height,
             } => self.view_spectrogram(source.as_deref(), range, sec_range, width, height),
+            // Model/index status is host state (download progress,
+            // index jobs) — the document core does not track it. The
+            // host intercepts this query before it reaches here, like
+            // `render_and_analyze`; the error says where it runs.
+            Query::MlStatus {} => Err(CoreError::new(
+                "engine_required",
+                "ml_status needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
         }
     }
 
@@ -925,6 +933,7 @@ impl Core {
                 | Command::SetAudioDevice { .. }
                 | Command::SetLatencyOffset { .. }
                 | Command::RunLatencyCalibration {}
+                | Command::DownloadModel { .. }
                 | Command::Show { .. }
                 | Command::Select { .. }
         );
@@ -1279,6 +1288,15 @@ impl Core {
             Command::ImportAudio { path } => self.import_audio(&path, &origin),
             Command::AddLibraryFolder { path } => self.add_library_folder(&path),
             Command::RemoveLibraryFolder { path } => self.remove_library_folder(&path),
+            // Model download + background indexing are host jobs — the
+            // document core has no network or worker threads of its
+            // own (like `render_and_analyze`). The host (app,
+            // rdaw-headless) intercepts the call before it reaches
+            // here; the error tells the caller where the tool runs.
+            Command::DownloadModel { .. } => Err(CoreError::new(
+                "engine_required",
+                "download_model needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
             Command::PreviewSample {
                 sample,
                 path,
@@ -13363,5 +13381,25 @@ mod tests {
         assert!(e.message.contains("set_latency_offset"), "{}", e.message);
         // The failure changed nothing: offset still default.
         assert_eq!(core.latency_offset_ms(), 0.0);
+    }
+
+    /// C-211: a document-only core answers `engine_required` for
+    /// `download_model` and `ml_status` — model files and index jobs
+    /// are host state, intercepted like `render_and_analyze`.
+    #[test]
+    fn ml_commands_need_a_host() {
+        let mut core = Core::new();
+        let e = dispatch(
+            &mut core,
+            Command::DownloadModel {
+                name: "clap".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "engine_required");
+        assert!(e.message.contains("headless"), "{}", e.message);
+        let e = core.query(Query::MlStatus {}).unwrap_err();
+        assert_eq!(e.code, "engine_required");
+        assert!(e.message.contains("headless"), "{}", e.message);
     }
 }

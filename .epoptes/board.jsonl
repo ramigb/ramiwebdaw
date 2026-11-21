@@ -902,3 +902,6 @@
 {"ts":"2026-11-21T21:36:45.837Z","op":"comment","id":"C-211","text":"Split c34: C-211 = download_model command + ml_status query + background indexing; search_samples vibe/both moved to the M11-5b card.","by":"orchestrator","cycle":34}
 {"ts":"2026-11-21T21:45:47.450Z","op":"set","id":"C-210","by":"orchestrator","cycle":34,"column":"done"}
 {"ts":"2026-11-21T21:45:47.453Z","op":"comment","id":"C-210","text":"FolderIndex (blake3 → f16[512] .ridx in index_dir, .part+rename, corrupt→rebuild), brute-force search 53ms debug/4.5ms release on 10k, spawn_index with progress+cancel, Embedder trait","by":"orchestrator","cycle":34}
+{"ts":"2026-11-21T21:45:53.719Z","op":"set","id":"C-211","by":"orchestrator","cycle":34,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T21:58:13.641Z","op":"set","id":"C-211","by":"orchestrator","cycle":34,"column":"done"}
+{"ts":"2026-11-21T21:58:13.643Z","op":"comment","id":"C-211","text":"download_model command (bg thread, idempotent) + ml_status query; headless MlState indexes library folders in background via spawn_index + ClapEmbedder; real-model kit test done=12 failed=0, dispatch <50ms while indexing","by":"orchestrator","cycle":34}

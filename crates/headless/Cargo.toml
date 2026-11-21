@@ -11,6 +11,8 @@ rdaw-core = { version = "0.1.0", path = "../core" }
 rdaw-engine = { version = "0.1.0", path = "../engine" }
 # Pure analysis fns (spectrogram_png) for view_spectrogram renders.
 rdaw-analysis = { path = "../analysis" }
+# Model download + embedding index for download_model / ml_status.
+rdaw-ml = { version = "0.1.0", path = "../ml" }
 futures-util = "0.3"
 rmcp = { version = "3.11", default-features = false, features = [
     "server",
@@ -22,6 +24,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"]
 tokio-tungstenite = "0.30"
 
 [dev-dependencies]
+rdaw-kit-gen = { path = "../../assets/kit/generate" }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "process", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["connect"] }

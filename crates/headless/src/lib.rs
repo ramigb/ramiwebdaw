@@ -5,10 +5,13 @@
 //! - [`dispatch`] is the shared tool surface both transports serve.
 //! - [`ws`] is `--ws`, the UI/Playwright transport.
 //! - [`mcp`] is `--mcp-stdio`, the agent transport.
+//! - `ml` is host-side model download + background indexing
+//!   (`download_model`/`ml_status`).
 
 pub mod audio;
 pub mod dispatch;
 pub mod mcp;
+pub(crate) mod ml;
 pub mod schema;
 pub mod ws;
 

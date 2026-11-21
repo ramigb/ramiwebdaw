@@ -2229,6 +2229,31 @@ pub enum Command {
         path: String,
     },
 
+    /// Download an AI model (e.g. CLAP, which powers vibe search) to
+    /// this machine.
+    ///
+    /// `name`: a model from the manifest — `"clap"` is currently the
+    /// only one; an unknown name errors and lists the valid names.
+    /// Files are fetched into the app data dir and SHA-256-verified
+    /// before use; a model whose files are all on disk is already
+    /// ready.
+    ///
+    /// The fetch runs in the background and the call returns at once:
+    /// `{"status":"downloading"}` when a fetch started or is already
+    /// running (a second call never spawns a second download — poll
+    /// progress with `ml_status` → `models[]`), or `{"status":"ready"}`
+    /// when nothing needed fetching. When the CLAP download finishes,
+    /// the host starts indexing the library folders in the background.
+    /// Runtime only: not saved in the project, NOT undoable. Served by
+    /// the host (the app or `rdaw-headless`) — a document-only core
+    /// answers `engine_required`.
+    ///
+    /// Example: `{"cmd":"download_model","args":{"name":"clap"}}`
+    DownloadModel {
+        /// Model name from the manifest — `"clap"`.
+        name: String,
+    },
+
     /// Hear a sample once through the engine's preview voice — mixed
     /// over whatever is playing, also while stopped. Runtime only: no
     /// document write, NOT undoable, never synced.
@@ -2485,6 +2510,7 @@ impl Command {
             Command::ImportAudio { .. } => "import_audio",
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
+            Command::DownloadModel { .. } => "download_model",
             Command::PreviewSample { .. } => "preview_sample",
             Command::AuditionNote { .. } => "audition_note",
             Command::AddChatMessage { .. } => "add_chat_message",
@@ -3176,6 +3202,31 @@ pub enum Query {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<u32>,
     },
+
+    /// ML status: ONNX runtime, model downloads, and per-folder
+    /// indexing progress. Always instant — never waits on a download
+    /// or index job.
+    ///
+    /// Returns `{"runtime_available","models","indexing"}`:
+    /// - `runtime_available`: whether the ONNX runtime loaded on this
+    ///   machine (`false` → run `scripts/fetch-models.sh`; ML features
+    ///   stay off, everything else works).
+    /// - `models`: one entry per manifest model —
+    ///   `{"name","ready","downloading","bytes_done","bytes_total",
+    ///   "error"?}`. `ready` means every file is on disk and verified;
+    ///   `downloading` plus the byte counters track a `download_model`
+    ///   fetch; `error` carries the last failure.
+    /// - `indexing`: one entry per library folder —
+    ///   `{"folder","state","done","total","failed","error"?}` where
+    ///   `state` is `"idle"` (waiting for the CLAP model),
+    ///   `"indexing"`, `"ready"`, `"error"` or `"cancelled"`, and
+    ///   `done`/`total`/`failed` count audio files.
+    ///
+    /// Served by the host (the app or `rdaw-headless`) — a
+    /// document-only core answers `engine_required`.
+    ///
+    /// Example: `{"query":"ml_status","args":{}}`
+    MlStatus {},
 }
 
 impl Query {
@@ -3202,6 +3253,7 @@ impl Query {
             Query::AnalyzeAudio { .. } => "analyze_audio",
             Query::RenderAndAnalyze { .. } => "render_and_analyze",
             Query::ViewSpectrogram { .. } => "view_spectrogram",
+            Query::MlStatus {} => "ml_status",
         }
     }
 }
@@ -3667,6 +3719,12 @@ mod tests {
                 "remove_library_folder",
             ),
             (
+                Command::DownloadModel {
+                    name: String::new(),
+                },
+                "download_model",
+            ),
+            (
                 Command::PreviewSample {
                     sample: None,
                     path: None,
@@ -3953,6 +4011,9 @@ mod tests {
             },
             Command::RemoveLibraryFolder {
                 path: String::new(),
+            },
+            Command::DownloadModel {
+                name: String::new(),
             },
             Command::PreviewSample {
                 sample: None,
