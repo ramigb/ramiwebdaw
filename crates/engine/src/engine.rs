@@ -12,9 +12,12 @@
 use std::mem;
 use std::sync::Arc;
 
-use rdaw_core::{BAR_TICKS, PPQ};
+use rdaw_core::{effect_params, BAR_TICKS, PPQ};
 
-use crate::compile::{EngineProject, Event, FadeCurve, Mixer, DIRECT_BUS, MIX_CHUNK_FRAMES};
+use crate::compile::{
+    balance_gains, fader_gain, send_gain, AutoTarget, EngineProject, Event, FadeCurve, Mixer,
+    SynthPatch, DIRECT_BUS, MIX_CHUNK_FRAMES,
+};
 use crate::fx::{process_fx, FxStates};
 use crate::meters::SharedMeters;
 use crate::preview::Preview;
@@ -382,7 +385,125 @@ struct PendingSwap {
     /// over slots that kept their effect id + kind) when the swap
     /// lands.
     fx: FxStates,
+    /// The project's mutable strip-graph copy (automation's write
+    /// target), cloned off the audio thread like `scratch`/`fx`.
+    live: LiveGraph,
     frame: u64,
+}
+
+/// The audio thread's mutable copy of everything automation writes:
+/// the whole strip graph (`project.mixer` cloned — lane-evaluated
+/// fader/pan/send values land in its `gain*`/`prev_gain*` fields and
+/// effect params in `FxSlot.params`) plus the synth patches
+/// instrument-param lanes retarget.
+///
+/// Cloning is a deep allocation, so a `LiveGraph` is built on the
+/// control side and shipped with every project swap — exactly like
+/// the mixer scratch and [`FxStates`]; the displaced copy leaves
+/// through [`Engine::take_retired_live`].
+///
+/// Automation only ever applies while the transport rolls: lanes are
+/// evaluated per sub-chunk inside [`Engine::process`]'s playing
+/// branch. Stopped, the live copy keeps its last (or compiled static)
+/// values but nothing is audible — `stop` kills every voice and
+/// previews bypass the graph — so the compiled statics effectively
+/// apply; the first rolling sub-chunk re-evaluates from position
+/// anyway.
+#[derive(Debug)]
+pub struct LiveGraph {
+    /// The strip graph automation writes into — bus order identical
+    /// to [`Mixer`]'s. `run_mixer` reads this, never the shared
+    /// `Arc<EngineProject>` copy.
+    pub mixer: Mixer,
+    /// Synth patches instrument-param lanes retarget — same index
+    /// space as `EngineProject::synth_patches`; `schedule_synth_events`
+    /// triggers voices from this copy so a patch-param lane reaches
+    /// new notes too.
+    pub patches: Vec<SynthPatch>,
+}
+
+impl LiveGraph {
+    /// The mutable copy of `project`'s automatable graph — a deep
+    /// clone; call control-side (it rides the swap bundle), never
+    /// inside `process`.
+    pub fn for_project(project: &EngineProject) -> Self {
+        Self {
+            mixer: project.mixer.clone(),
+            patches: project.synth_patches.clone(),
+        }
+    }
+
+    /// `true` when nothing heap-backed is held — a default/empty
+    /// graph drops without touching an allocation, so it needs no
+    /// retire-ring round-trip.
+    fn is_empty(&self) -> bool {
+        self.mixer.buses.is_empty() && self.patches.is_empty()
+    }
+}
+
+impl Default for LiveGraph {
+    fn default() -> Self {
+        Self {
+            mixer: Mixer {
+                buses: Vec::new(),
+                tracks: 0,
+                returns: 0,
+                track_order: Vec::new(),
+            },
+            patches: Vec::new(),
+        }
+    }
+}
+
+/// Segment-map capacity: `(output offset, timeline frame)` pairs
+/// recorded per `process` block. 32 covers a block wrapping ~30
+/// loops or holding several mid-block swaps; a pathological block
+/// with more (a sub-block-length loop) just degrades the tail's lane
+/// evaluation to a linear extrapolation — never a panic.
+const SEG_MAP_CAP: usize = 32;
+
+/// One recorded mapping point: output offset `out` of this block
+/// corresponds to timeline frame `pos`.
+#[derive(Debug, Default, Clone, Copy)]
+struct Seg {
+    out: u64,
+    pos: u64,
+}
+
+/// The output-offset → timeline-frame map `process` records while
+/// scheduling (a fixed array — the audio thread never allocates).
+/// Automation uses it to evaluate lanes at each mixer sub-chunk's
+/// true timeline positions, so seeks, loop wraps and mid-block swaps
+/// resolve to the correct curve point by position — never by
+/// accumulating state.
+#[derive(Debug, Default)]
+struct SegMap {
+    segs: [Seg; SEG_MAP_CAP],
+    len: usize,
+}
+
+impl SegMap {
+    fn push(&mut self, out: u64, pos: u64) {
+        if self.len < SEG_MAP_CAP {
+            self.segs[self.len] = Seg { out, pos };
+            self.len += 1;
+        }
+    }
+
+    /// The timeline frame output offset `out` falls on: the last
+    /// recorded segment at or before it plus the covered distance —
+    /// a tail beyond the recorded map (capacity overflow) merely
+    /// extrapolates the last segment.
+    fn timeline(&self, out: u64) -> u64 {
+        let mut pos = 0;
+        for s in &self.segs[..self.len] {
+            if s.out > out {
+                break;
+            }
+            pos = s.pos + (out - s.out);
+        }
+        pos
+    }
 }
 
 /// Plays one `EngineProject` into interleaved stereo f32, block by block.
@@ -452,6 +573,20 @@ pub struct Engine {
     /// state of slots that survive the swap with the same effect id +
     /// kind.
     fx_states: FxStates,
+    /// The mutable copy of the sounding project's strip graph +
+    /// synth patches automation writes into every playing sub-chunk
+    /// (`run_mixer` reads `live.mixer`, `schedule_synth_events`
+    /// triggers from `live.patches`). Shipped with each swap like
+    /// the scratch — the `Arc`'d project stays pristine.
+    live: LiveGraph,
+    /// The live graph a project swap displaced — parked for the
+    /// caller's return ring, like [`Self::retired_fx`]. Drained via
+    /// [`Engine::take_retired_live`].
+    retired_live: Option<LiveGraph>,
+    /// This block's output-offset → timeline-frame map, recorded in
+    /// the scheduling pass so the mix pass can evaluate automation
+    /// lanes at true positions across seeks/wraps/swaps.
+    segs: SegMap,
     /// The FX state a project swap displaced (after carry-over) —
     /// parked for the caller's return ring, like
     /// [`Self::retired_scratch`]. Drained via
@@ -488,6 +623,9 @@ impl Engine {
             retired_scratch: None,
             fx_states: FxStates::default(),
             retired_fx: None,
+            live: LiveGraph::default(),
+            retired_live: None,
+            segs: SegMap::default(),
             meters: Arc::new(SharedMeters::new()),
         }
     }
@@ -519,19 +657,22 @@ impl Engine {
     pub fn set_project(&mut self, project: Arc<EngineProject>) -> Option<Arc<EngineProject>> {
         let scratch = vec![0.0; project.mixer.scratch_len()];
         let fx = FxStates::for_mixer(&project.mixer, self.sample_rate);
-        self.set_project_with_scratch(project, scratch, fx)
+        let live = LiveGraph::for_project(&project);
+        self.set_project_with_scratch(project, scratch, fx, live)
     }
 
     /// [`set_project`](Self::set_project) with caller-supplied mixer
-    /// scratch — sized `project.mixer.scratch_len()` — and per-slot
-    /// FX state ([`FxStates::for_mixer`]) so the swap stays
-    /// allocation-free on the audio thread. A slot that kept its
-    /// effect id + kind keeps its DSP state across the swap
+    /// scratch — sized `project.mixer.scratch_len()` — per-slot
+    /// FX state ([`FxStates::for_mixer`]) and the project's live
+    /// strip-graph copy ([`LiveGraph::for_project`]) so the swap
+    /// stays allocation-free on the audio thread. A slot that kept
+    /// its effect id + kind keeps its DSP state across the swap
     /// ([`FxStates::carry_from`]) — a param-only edit does not click;
-    /// the displaced scratch and leftover FX state leave through
+    /// the displaced scratch, FX state and live graph leave through
     /// [`take_retired_scratch`](Self::take_retired_scratch) /
-    /// [`take_retired_fx`](Self::take_retired_fx) for the return ring.
-    /// A short scratch (untrusted caller) is honored as-is:
+    /// [`take_retired_fx`](Self::take_retired_fx) /
+    /// [`take_retired_live`](Self::take_retired_live) for the return
+    /// ring. A short scratch (untrusted caller) is honored as-is:
     /// [`process`](Self::process) bounds-checks every bus access and
     /// drops what doesn't fit.
     pub fn set_project_with_scratch(
@@ -539,6 +680,7 @@ impl Engine {
         project: Arc<EngineProject>,
         scratch: Vec<f32>,
         fx: FxStates,
+        live: LiveGraph,
     ) -> Option<Arc<EngineProject>> {
         if let Some(p) = &mut self.pending_swap {
             let old_scratch = mem::replace(&mut p.scratch, scratch);
@@ -548,9 +690,11 @@ impl Engine {
             // displaced pending project had banked — the live slots
             // take over when the swap actually lands.
             p.fx.carry_from(&project.mixer, &p.project.mixer, &mut old_fx);
+            let old_live = mem::replace(&mut p.live, live);
             let old_project = mem::replace(&mut p.project, project);
             self.retire_scratch(old_scratch);
             self.retire_fx(old_fx);
+            self.retire_live(old_live);
             return Some(old_project);
         }
         self.playhead_frame = match &self.project {
@@ -572,6 +716,8 @@ impl Engine {
                 .carry_from(&new.mixer, &old_project.mixer, &mut old_fx);
         }
         self.retire_fx(old_fx);
+        let old_live = mem::replace(&mut self.live, live);
+        self.retire_live(old_live);
         self.seek_cursor(frame);
         // shortcut: an edit that moves a sounding audio clip lets the
         // old voice finish; re-chase on swap when M7 lands per-clip
@@ -606,18 +752,20 @@ impl Engine {
     ) -> Option<Arc<EngineProject>> {
         let scratch = vec![0.0; project.mixer.scratch_len()];
         let fx = FxStates::for_mixer(&project.mixer, self.sample_rate);
-        self.set_project_quantized_with_scratch(project, scratch, fx, quantum_ticks)
+        let live = LiveGraph::for_project(&project);
+        self.set_project_quantized_with_scratch(project, scratch, fx, live, quantum_ticks)
     }
 
     /// [`set_project_quantized`](Self::set_project_quantized) with
-    /// caller-supplied mixer scratch and FX state — the live audio
-    /// path ships both off-thread so nothing allocates inside
-    /// `process`.
+    /// caller-supplied mixer scratch, FX state and live graph — the
+    /// live audio path ships all three off-thread so nothing
+    /// allocates inside `process`.
     pub fn set_project_quantized_with_scratch(
         &mut self,
         project: Arc<EngineProject>,
         scratch: Vec<f32>,
         fx: FxStates,
+        live: LiveGraph,
         quantum_ticks: u64,
     ) -> Option<Arc<EngineProject>> {
         if !self.playing {
@@ -627,19 +775,22 @@ impl Engine {
                 self.retire(p.project);
                 self.retire_scratch(p.scratch);
                 self.retire_fx(p.fx);
+                self.retire_live(p.live);
             }
-            return self.set_project_with_scratch(project, scratch, fx);
+            return self.set_project_with_scratch(project, scratch, fx, live);
         }
         let frame = self.quantum_frame(quantum_ticks);
         match self.pending_swap.replace(PendingSwap {
             project,
             scratch,
             fx,
+            live,
             frame,
         }) {
             Some(p) => {
                 self.retire_scratch(p.scratch);
                 self.retire_fx(p.fx);
+                self.retire_live(p.live);
                 Some(p.project)
             }
             None => None,
@@ -675,6 +826,13 @@ impl Engine {
         self.retired_fx.take()
     }
 
+    /// Take the live strip-graph copy a swap displaced, so the
+    /// caller can send it home through the return ring — same drain
+    /// discipline as [`take_retired_fx`](Self::take_retired_fx).
+    pub fn take_retired_live(&mut self) -> Option<LiveGraph> {
+        self.retired_live.take()
+    }
+
     /// First frame at or after the playhead whose tick is a multiple
     /// of `quantum_ticks`, in the sounding project's frame units. The
     /// epsilon (a millionth of a tick, far under a frame) keeps a
@@ -703,7 +861,7 @@ impl Engine {
             return;
         };
         self.playhead_frame = pos;
-        if let Some(old) = self.set_project_with_scratch(p.project, p.scratch, p.fx) {
+        if let Some(old) = self.set_project_with_scratch(p.project, p.scratch, p.fx, p.live) {
             self.retire(old);
         }
     }
@@ -746,6 +904,20 @@ impl Engine {
         match self.retired_fx {
             None => self.retired_fx = Some(fx),
             Some(_) => mem::forget(fx),
+        }
+    }
+
+    /// Park a displaced live graph for
+    /// [`take_retired_live`](Self::take_retired_live) — same
+    /// leak-instead-of-free policy as [`retire_fx`](Self::retire_fx);
+    /// an empty [`LiveGraph`] owns no heap block and drops right here.
+    fn retire_live(&mut self, live: LiveGraph) {
+        if live.is_empty() {
+            return;
+        }
+        match self.retired_live {
+            None => self.retired_live = Some(live),
+            Some(_) => mem::forget(live),
         }
     }
 
@@ -881,6 +1053,7 @@ impl Engine {
         if frames == 0 {
             return;
         }
+        self.segs.len = 0;
         if self.playing {
             if let Some(project) = self.project.as_ref().map(Arc::clone) {
                 // `project` tracks the sounding snapshot — a pending
@@ -907,6 +1080,12 @@ impl Engine {
                         pos = self.playhead_frame;
                         continue;
                     }
+                    // Record this segment's output→timeline mapping so
+                    // the mix pass can evaluate automation lanes at
+                    // true positions — a wrap or swap above restarted
+                    // `pos`, and this entry is what makes that jump
+                    // visible downstream.
+                    self.segs.push(written, pos);
                     let remaining = frames as u64 - written;
                     // A playhead below the wrap point caps the segment
                     // at `loop.end`; `pos >= end` never caps (the
@@ -964,11 +1143,87 @@ impl Engine {
         // DIRECT_BUS — metronome clicks, previews (input monitoring is
         // summed by the host one layer up) — bypass the graph and land
         // straight in `out`, so a muted master never kills the click.
+        // Each sub-chunk's timeline bounds come from the recorded
+        // segment map — automation lanes evaluate there, so a wrap
+        // or seek resolves by position, never by accumulation.
         let mut done = 0usize;
         while done < frames {
             let n = (frames - done).min(MIX_CHUNK_FRAMES);
-            self.mix_chunk(&mut out[done * 2..(done + n) * 2], n);
+            let tl0 = self.segs.timeline(done as u64);
+            let tl1 = self.segs.timeline((done + n) as u64);
+            self.mix_chunk(&mut out[done * 2..(done + n) * 2], n, tl0, tl1);
             done += n;
+        }
+    }
+
+    /// Evaluate every automation lane at this sub-chunk's timeline
+    /// bounds `[f0, f1)` (absolute output frames of the sounding
+    /// project — already past the segment map, so a loop wrap or a
+    /// `set_playhead` jump resolves to the right curve point by
+    /// position) and write the result into the live strip graph:
+    /// `prev_*` gets the value at `f0`, the `gain*` targets and
+    /// `Send.gain` the value at `f1` — `run_bus` then slides
+    /// `prev_*` → target per sample, a piecewise-linear ramp at
+    /// sub-chunk granularity (≤ ~85 ms at 48 kHz, ~10 ms at a
+    /// 512-frame callback) with no zipper and no added smoothing
+    /// state; a jump simply evals the new position and snaps.
+    /// Effect params are written per sub-chunk (`BTreeMap::get_mut`
+    /// — never allocates; the compile-filled defaults guarantee the
+    /// key exists) — the DSP's own retarget smoothing (the EQ's ~2 ms
+    /// coefficient ease) covers the step. Synth patch params write
+    /// the live patch copy AND the pool's sounding voices.
+    ///
+    /// Only called while playing — stopped, the strips keep their
+    /// last (or static) values, which is unobservable: `stop` killed
+    /// every voice and previews bypass the graph, so the compiled
+    /// statics effectively apply (see [`LiveGraph`]).
+    fn apply_lanes(&mut self, f0: u64, f1: u64) {
+        let sample_rate = self.sample_rate;
+        let Self { live, synth, .. } = self;
+        for strip in &mut live.mixer.buses {
+            if strip.lanes.is_empty() {
+                continue;
+            }
+            for li in 0..strip.lanes.len() {
+                let (target, v0, v1) = {
+                    let lane = &strip.lanes[li];
+                    (lane.target, lane.eval(f0), lane.eval(f1))
+                };
+                match target {
+                    AutoTarget::Volume => {
+                        strip.prev_gain = fader_gain(v0);
+                        strip.gain = fader_gain(v1);
+                    }
+                    AutoTarget::Pan => {
+                        (strip.prev_gain_l, strip.prev_gain_r) = balance_gains(v0);
+                        (strip.gain_l, strip.gain_r) = balance_gains(v1);
+                    }
+                    AutoTarget::Send { send } => {
+                        if let Some(s) = strip.sends.get_mut(send as usize) {
+                            s.prev_gain = send_gain(v0);
+                            s.gain = send_gain(v1);
+                        }
+                    }
+                    AutoTarget::FxParam { slot, param } => {
+                        // Untrusted indices (a hand-built project) —
+                        // every access stays bounds-checked, never a
+                        // panic; a missing key simply writes nothing.
+                        if let Some(slot) = strip.fx.get_mut(slot as usize) {
+                            if let Some(desc) = effect_params(slot.kind).get(param as usize) {
+                                if let Some(v) = slot.params.get_mut(desc.id) {
+                                    *v = v1;
+                                }
+                            }
+                        }
+                    }
+                    AutoTarget::SynthParam { patch, field } => {
+                        if let Some(p) = live.patches.get_mut(patch as usize) {
+                            field.apply(p, v1, sample_rate);
+                        }
+                        synth.set_patch_param(patch, field, v1, sample_rate);
+                    }
+                }
+            }
         }
     }
 
@@ -978,8 +1233,12 @@ impl Engine {
     /// buses, `out` itself for [`DIRECT_BUS`]. An out-of-range tag
     /// (untrusted — a hand-built project, or a voice surviving a swap
     /// into a smaller graph) renders into silence, never panics and
-    /// never leaks into master.
-    fn mix_chunk(&mut self, out: &mut [f32], frames: usize) {
+    /// never leaks into master. `tl0`/`tl1` are this sub-chunk's
+    /// timeline bounds for [`Self::apply_lanes`].
+    fn mix_chunk(&mut self, out: &mut [f32], frames: usize, tl0: u64, tl1: u64) {
+        if self.playing {
+            self.apply_lanes(tl0, tl1);
+        }
         let stride = frames * 2;
         let n_buses = match &self.project {
             Some(p) => p.mixer.buses.len().min(self.mixer_scratch.len() / stride),
@@ -1027,7 +1286,7 @@ impl Engine {
         self.synth.render_into(scratch, stride, frames, out);
         if let Some(project) = &self.project {
             run_mixer(
-                &project.mixer,
+                &self.live.mixer,
                 &mut self.fx_states,
                 scratch,
                 stride,
@@ -1083,7 +1342,11 @@ impl Engine {
         while self.synth_cursor < events.len() && events[self.synth_cursor].frame < seg_end {
             let event = &events[self.synth_cursor];
             if event.frame >= seg_start {
-                if let Some(patch) = project.synth_patches.get(event.patch as usize) {
+                // `live.patches` — the same index space as
+                // `project.synth_patches`, but instrument-param
+                // automation lands here so a new note triggers on
+                // the lane's current value.
+                if let Some(patch) = self.live.patches.get(event.patch as usize) {
                     let delay = (written + (event.frame - seg_start)) as u32;
                     // `off` counts down on the same base as `delay`,
                     // reaching 0 exactly on `off_frame`'s output frame.
@@ -1615,12 +1878,14 @@ fn run_mixer(
     if strip.mute {
         return;
     }
-    let (gl, gr) = (strip.gain * strip.gain_l, strip.gain * strip.gain_r);
+    let inv_n = 1.0 / (stride / 2).max(1) as f32;
     let mut peak = (0.0f32, 0.0f32);
-    for (d, s) in out
+    for (i, (d, s)) in out
         .chunks_exact_mut(2)
         .zip(scratch[master * stride..master * stride + stride].chunks_exact(2))
+        .enumerate()
     {
+        let (gl, gr) = fader_at(strip, i, inv_n);
         let (l, r) = (s[0] * gl, s[1] * gr);
         peak.0 = peak.0.max(l.abs());
         peak.1 = peak.1.max(r.abs());
@@ -1628,6 +1893,22 @@ fn run_mixer(
         d[1] += r;
     }
     meters.report(master, peak.0, peak.1);
+}
+
+/// The strip's applied stereo fader `(gl, gr)` at output frame `i` of
+/// the sub-chunk: a linear ramp from the `prev_*` triple (the
+/// lane-evaluated value at the sub-chunk's first frame) to the `gain*`
+/// triple (the value at its end) — `t` reaches 1.0 on the last frame
+/// so the chunk lands exactly on the evaluation. When no lane drives
+/// the strip `prev_* == gain*` and this degenerates to the constant
+/// it always was — bit-identical.
+#[inline]
+fn fader_at(strip: &crate::compile::BusStrip, i: usize, inv_n: f32) -> (f32, f32) {
+    let t = (i + 1) as f32 * inv_n;
+    let g = strip.prev_gain + (strip.gain - strip.prev_gain) * t;
+    let l = strip.prev_gain_l + (strip.gain_l - strip.prev_gain_l) * t;
+    let r = strip.prev_gain_r + (strip.gain_r - strip.prev_gain_r) * t;
+    (g * l, g * r)
 }
 
 /// Run one non-master strip over its accumulated bus sub-chunk:
@@ -1675,13 +1956,19 @@ fn run_bus(
     if strip.mute {
         return;
     }
-    let (gl, gr) = (strip.gain * strip.gain_l, strip.gain * strip.gain_r);
+    let inv_n = 1.0 / (stride / 2).max(1) as f32;
     // Post-fader sends: the signal AFTER inserts and volume/pan,
     // scaled by the send gain — turning a track down lowers what
     // it sends.
     for send in &strip.sends {
         let target = send.bus as usize;
-        if target * stride + stride > scratch.len() || target == bus || send.gain == 0.0 {
+        // A send silent at both ramp ends carries nothing; either
+        // end nonzero keeps it — a lane ramping up from 0 still has
+        // somewhere to go.
+        if target * stride + stride > scratch.len()
+            || target == bus
+            || (send.gain == 0.0 && send.prev_gain == 0.0)
+        {
             continue;
         }
         // Source and target bus slices are disjoint (self-sends
@@ -1697,9 +1984,12 @@ fn run_bus(
                 &mut a[target * stride..target * stride + stride],
             )
         };
-        for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
-            d[0] += s[0] * gl * send.gain;
-            d[1] += s[1] * gr * send.gain;
+        let sg_step = (send.gain - send.prev_gain) * inv_n;
+        for (i, (d, s)) in dst.chunks_exact_mut(2).zip(src.chunks_exact(2)).enumerate() {
+            let (gl, gr) = fader_at(strip, i, inv_n);
+            let sg = send.prev_gain + sg_step * (i + 1) as f32;
+            d[0] += s[0] * gl * sg;
+            d[1] += s[1] * gr * sg;
         }
     }
     // Fader + balance pan into the master buffer; a muted bus
@@ -1709,10 +1999,12 @@ fn run_bus(
     // post-fader signal (its absolute peak over the sub-chunk).
     let (buses, master_buf) = scratch.split_at_mut(master * stride);
     let mut peak = (0.0f32, 0.0f32);
-    for (d, s) in master_buf[..stride]
+    for (i, (d, s)) in master_buf[..stride]
         .chunks_exact_mut(2)
         .zip(buses[bus * stride..bus * stride + stride].chunks_exact(2))
+        .enumerate()
     {
+        let (gl, gr) = fader_at(strip, i, inv_n);
         let (l, r) = (s[0] * gl, s[1] * gr);
         peak.0 = peak.0.max(l.abs());
         peak.1 = peak.1.max(r.abs());

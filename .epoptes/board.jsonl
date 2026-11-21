@@ -789,3 +789,5 @@
 {"ts":"2026-11-21T15:35:42.704Z","op":"set","id":"C-182","by":"orchestrator","cycle":30,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-21T15:36:11.328Z","op":"set","id":"C-184","by":"orchestrator","cycle":30,"column":"done"}
 {"ts":"2026-11-21T15:36:11.330Z","op":"comment","id":"C-184","text":"AutomationLane.tsx SVG editor (click add, drag move, dblclick/Delete remove, one set_automation_points per gesture); Playlist + lane picker; fake.ts mirrors 3 automation commands; vitest 402 pass","by":"orchestrator","cycle":30}
+{"ts":"2026-11-21T15:51:43.952Z","op":"set","id":"C-182","by":"orchestrator","cycle":30,"column":"done"}
+{"ts":"2026-11-21T15:51:43.958Z","op":"comment","id":"C-182","text":"automation playback: compiled lanes (volume/pan/send/fx/synth params) evaluated by song position per sub-chunk with per-sample linear ramps; LiveGraph retired via Garbage::Live; tests/automation.rs 5 tests; no_alloc extended","by":"orchestrator","cycle":30}

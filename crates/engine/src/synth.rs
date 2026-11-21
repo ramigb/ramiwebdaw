@@ -21,7 +21,7 @@
 //! Real-time rules hold throughout: fixed pool, scalar state, no
 //! allocation, locks, I/O or logging.
 
-use crate::compile::{SynthPatch, DIRECT_BUS};
+use crate::compile::{SynthField, SynthPatch, DIRECT_BUS};
 
 /// Fixed synth voice pool size. On overflow the oldest voice (lowest
 /// `seq`) is stolen — same policy as the sampler pool.
@@ -283,8 +283,12 @@ pub(crate) struct SynthVoice {
     ic2: f32,
     /// Linear voice gain: `patch.gain` (dB→lin) × note velocity. A
     /// legato handoff keeps the first note's level — this is not
-    /// retouched until a real retrigger.
+    /// retouched until a real retrigger, except a `gain_db`
+    /// automation lane re-applies `patch.gain` through [`vel`].
     gain: f32,
+    /// The triggering note's velocity — kept so a `gain_db` lane can
+    /// rescale `gain` (`patch.gain × vel`) on the sounding voice.
+    vel: f32,
     /// Same-block mono note-ons waiting for their frame (see
     /// [`Pending`]); `pending_len` entries are live.
     pending: [Pending; MAX_PENDING],
@@ -331,6 +335,7 @@ impl SynthVoice {
             glide_mul: 1.0,
             penv: 1.0,
             gain: patch.gain * vel,
+            vel,
             bus,
             ..Self::default()
         };
@@ -696,6 +701,33 @@ impl SynthPool {
                 let s = voice.render();
                 stereo[0] += s;
                 stereo[1] += s;
+            }
+        }
+    }
+
+    /// Retarget one [`SynthField`] on every active voice playing
+    /// patch `patch` — the sounding half of an instrument-param
+    /// automation lane (new triggers read the engine's live patch
+    /// copy; this reaches voices already on the clock). Params the
+    /// DSP reads per sample — cutoff, resonance, filter-env amount,
+    /// drive, wave, the pitch env — move the running voice;
+    /// envelope stage lengths baked into `amp`/`filt` at trigger
+    /// apply from its next retrigger. `gain_db` rescales the
+    /// voice's applied gain now (`patch.gain × vel`). Per-lane,
+    /// per-sub-chunk, allocation-free.
+    pub(crate) fn set_patch_param(
+        &mut self,
+        patch: u32,
+        field: SynthField,
+        v: f64,
+        sample_rate: u32,
+    ) {
+        for voice in &mut self.voices {
+            if voice.active && voice.patch_id == patch {
+                field.apply(&mut voice.patch, v, sample_rate);
+                if matches!(field, SynthField::GainDb) {
+                    voice.gain = voice.patch.gain * voice.vel;
+                }
             }
         }
     }

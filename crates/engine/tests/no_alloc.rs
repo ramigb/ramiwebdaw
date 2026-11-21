@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use assert_no_alloc::{assert_no_alloc, reset_violation_count, violation_count, AllocDisabler};
 use rdaw_core::{
-    Command, Core, Instrument, NewNote, Origin, PadMode, Project, SamplerMode, TrackKind,
-    BAR_TICKS, STEP_TICKS,
+    AutomationPoint, AutomationTarget, Command, Core, Instrument, NewNote, Origin, PadMode,
+    Project, SamplerMode, TrackKind, BAR_TICKS, STEP_TICKS,
 };
 use rdaw_engine::{
     channel, compile_with_audio, decode_mono, kit_sample, AudioBuffers, Engine, InputSource,
@@ -500,13 +500,77 @@ fn busy_project() -> (Project, AudioBuffers) {
     core.dispatch(
         Command::SetEffectParam {
             track: first_track.clone(),
-            effect: eq,
+            effect: eq.clone(),
             param: "hpf_hz".to_string(),
             value: 300.0,
         },
         user(),
     )
     .expect("set_effect_param hpf");
+
+    // C-182: a volume lane + an effect-param lane on the first track —
+    // every guarded render evaluates both lanes per sub-chunk and
+    // writes them into the live strip (fader ramp endpoints, in-place
+    // `params` write) — the apply path must stay allocation-free.
+    let r = core
+        .dispatch(
+            Command::AddAutomationLane {
+                track: first_track.clone(),
+                target: AutomationTarget::Volume,
+            },
+            user(),
+        )
+        .expect("add_automation_lane volume");
+    let vol_lane = r.value["lane_id"].as_str().expect("lane_id").to_string();
+    core.dispatch(
+        Command::SetAutomationPoints {
+            track: first_track.clone(),
+            lane: vol_lane,
+            points: vec![
+                AutomationPoint {
+                    ticks: 0,
+                    value: 0.0,
+                },
+                AutomationPoint {
+                    ticks: STEP_TICKS,
+                    value: -12.0,
+                },
+            ],
+        },
+        user(),
+    )
+    .expect("set_automation_points volume");
+    let r = core
+        .dispatch(
+            Command::AddAutomationLane {
+                track: first_track.clone(),
+                target: AutomationTarget::EffectParam {
+                    effect: eq,
+                    param: "hpf_hz".to_string(),
+                },
+            },
+            user(),
+        )
+        .expect("add_automation_lane hpf");
+    let hpf_lane = r.value["lane_id"].as_str().expect("lane_id").to_string();
+    core.dispatch(
+        Command::SetAutomationPoints {
+            track: first_track.clone(),
+            lane: hpf_lane,
+            points: vec![
+                AutomationPoint {
+                    ticks: 0,
+                    value: 20.0,
+                },
+                AutomationPoint {
+                    ticks: STEP_TICKS,
+                    value: 2000.0,
+                },
+            ],
+        },
+        user(),
+    )
+    .expect("set_automation_points hpf");
 
     // C-180: a delay insert on the same track — the guarded render
     // walks the smoothed fractional tap + feedback filter, and the

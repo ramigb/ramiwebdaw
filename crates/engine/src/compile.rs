@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use rdaw_core::{
-    Clip, EffectKind, Instrument, Pad, PadMode, Project, SamplerMode, Strip, TrackKind,
-    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS,
-    STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
+    effect_params, AutomationTarget, Clip, EffectKind, Instrument, Pad, PadMode, Project,
+    SamplerMode, Strip, TrackKind, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, PPQ, SEND_MAX_DB,
+    SEND_MIN_DB, SLICER_EDGE_MS, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB,
+    STRIP_VOLUME_MIN_DB,
 };
 
 use crate::{click, kit};
@@ -267,8 +268,14 @@ pub struct Send {
     /// Target bus index inside [`Mixer::buses`] — always a return bus.
     pub bus: u32,
     /// Linear send gain from `sends[id]` dB; exact 0 at the −120 dB
-    /// floor ("off").
+    /// floor ("off"). When a send-level lane drives this send it is
+    /// the value the lane evaluated at the sub-chunk's END — the ramp
+    /// target [`crate::engine`]'s `run_bus` slides toward.
     pub gain: f32,
+    /// The send gain the current sub-chunk's ramp starts from — the
+    /// lane-evaluated value at its first frame; equal to `gain`
+    /// whenever the send is not automated.
+    pub prev_gain: f32,
 }
 
 /// One insert-FX slot on a compiled [`BusStrip`]: the effect id, the
@@ -300,13 +307,28 @@ pub struct FxSlot {
 #[derive(Debug, Clone)]
 pub struct BusStrip {
     /// Linear fader gain from `volume_db`; exact 0 at the −120 dB
-    /// floor ("off" — −inf), `db_to_lin` otherwise.
+    /// floor ("off" — −inf), `db_to_lin` otherwise. On the engine's
+    /// live copy this is the value a volume lane evaluated at the
+    /// sub-chunk's END — the ramp target `run_bus` slides toward from
+    /// `prev_gain` (equal to `prev_gain` whenever no volume lane
+    /// drives the strip).
     pub gain: f32,
     /// Balance-law left multiplier `min(1, 1 − pan)` — 1.0 at center,
-    /// 0.0 panned hard right.
+    /// 0.0 panned hard right. Like `gain`, the sub-chunk-END value
+    /// when a pan lane drives the strip.
     pub gain_l: f32,
     /// Balance-law right multiplier `min(1, 1 + pan)` — 1.0 at center.
+    /// See [`Self::gain_l`].
     pub gain_r: f32,
+    /// The fader gain the current sub-chunk's ramp starts from — the
+    /// lane-evaluated value at its first frame; equal to `gain`
+    /// whenever the strip is not volume-automated, so an unautomated
+    /// strip's ramp is the constant it always was.
+    pub prev_gain: f32,
+    /// See [`Self::prev_gain`] — the pan lane's left multiplier.
+    pub prev_gain_l: f32,
+    /// See [`Self::prev_gain`] — the pan lane's right multiplier.
+    pub prev_gain_r: f32,
     /// Post-fader sends into return buses, resolved to bus indices.
     pub sends: Vec<Send>,
     /// Insert chain in signal order (`process_fx`).
@@ -316,6 +338,204 @@ pub struct BusStrip {
     /// `Track.mute`/`solo` filter (a muted track compiles no events —
     /// its bus stays silent anyway).
     pub mute: bool,
+    /// The track's compiled automation lanes ([`AutoLane`]) —
+    /// `Track::automation` resolved to plain indices and breakpoint
+    /// frames. Always empty on return and master strips (lanes only
+    /// exist on tracks).
+    pub lanes: Vec<AutoLane>,
+}
+
+/// One compiled automation lane: a `Track::automation` breakpoint
+/// curve with its [`AutomationTarget`] resolved to plain indices — a
+/// send's position inside [`BusStrip::sends`], an effect's slot index
+/// plus its param's descriptor index, a synth patch index plus its
+/// [`SynthField`] — so the audio thread never looks up ids or
+/// re-validates. Lanes whose target does not resolve at compile (a
+/// dead send/effect/param reference, an instrument param the
+/// instrument does not have) are dropped with the lane — never a
+/// panic.
+///
+/// Points are stored as `(absolute output frame, value in the
+/// target's native units)` sorted by frame — native units (dB, pan
+/// −1–1, the param's units) because the model's interpolation
+/// contract is linear in native units; the unit transform
+/// (dB → linear gain, pan → balance law, ms → frames) happens where
+/// the value is applied.
+#[derive(Debug, Clone)]
+pub struct AutoLane {
+    /// What the lane drives, resolved to indices.
+    pub target: AutoTarget,
+    /// `(frame, value)` breakpoints sorted by frame, always non-empty
+    /// (a lane with no points is dropped at compile).
+    pub points: Vec<(u64, f64)>,
+}
+
+impl AutoLane {
+    /// The lane's value at absolute output `frame`: linear between
+    /// consecutive breakpoints, the outermost value held before the
+    /// first and after the last — the `AutomationLane` contract in
+    /// core model.rs. Equal-frame duplicates (a hand-built lane, or
+    /// two ticks rounding to one frame) take the later point's value.
+    pub fn eval(&self, frame: u64) -> f64 {
+        let pts = &self.points;
+        let i = pts.partition_point(|p| p.0 <= frame);
+        if i == 0 {
+            pts[0].1
+        } else if i >= pts.len() {
+            pts[pts.len() - 1].1
+        } else {
+            let (t0, v0) = pts[i - 1];
+            let (t1, v1) = pts[i];
+            if t1 == t0 {
+                v1
+            } else {
+                let x = (frame - t0) as f64 / (t1 - t0) as f64;
+                v0 + (v1 - v0) * x
+            }
+        }
+    }
+}
+
+/// What a compiled [`AutoLane`] drives — every id resolved to a plain
+/// index at compile time so the audio thread only ever reads numbers.
+/// `Copy` so a lane's eval + apply inside `Engine::process` never
+/// touches the heap.
+#[derive(Debug, Clone, Copy)]
+pub enum AutoTarget {
+    /// The strip's fader: lane value in dB → `gain`/`prev_gain`.
+    Volume,
+    /// The strip's balance pan: lane value −1–1 → the
+    /// `gain_l`/`gain_r` and `prev_gain_l`/`prev_gain_r` pairs.
+    Pan,
+    /// One send's level in dB: `send` is the index into
+    /// [`BusStrip::sends`].
+    Send {
+        /// Index into the lane's strip's `sends` vec.
+        send: u32,
+    },
+    /// One param of one insert slot in native param units: `slot`
+    /// indexes `BusStrip::fx`, `param` indexes
+    /// [`effect_params`](rdaw_core::effect_params)`(slot.kind)` — the
+    /// descriptor table is what maps the index back to the
+    /// `FxSlot.params` key at apply time.
+    FxParam {
+        /// Index into the lane's strip's `fx` vec.
+        slot: u32,
+        /// Index into the slot kind's `effect_params` table.
+        param: u8,
+    },
+    /// One param of the track's synth patch in native param units:
+    /// `patch` indexes `EngineProject::synth_patches`, `field` the
+    /// [`SynthPatch`] field the param resolves to.
+    SynthParam {
+        /// Index into `EngineProject::synth_patches` (and the engine's
+        /// live copy).
+        patch: u32,
+        /// The patch field this param id drives.
+        field: SynthField,
+    },
+}
+
+/// A [`SYNTH_PARAMS`](rdaw_core::SYNTH_PARAMS) id resolved to the
+/// [`SynthPatch`] field `synth_patch` would derive from it, so an
+/// instrument-param lane writes numbers, not string lookups.
+#[derive(Debug, Clone, Copy)]
+pub enum SynthField {
+    /// `wave` → `patch.wave`.
+    Wave,
+    /// `gain_db` → `patch.gain` (dB → linear).
+    GainDb,
+    /// `cutoff_hz` → `patch.cutoff_hz`.
+    CutoffHz,
+    /// `resonance` → `patch.resonance`.
+    Resonance,
+    /// `filter_env_oct` → `patch.filter_env_oct`.
+    FilterEnvOct,
+    /// `amp_attack_ms` → `patch.amp_attack` (ms → frames).
+    AmpAttackMs,
+    /// `amp_decay_ms` → `patch.amp_decay`.
+    AmpDecayMs,
+    /// `amp_sustain` → `patch.amp_sustain`.
+    AmpSustain,
+    /// `amp_release_ms` → `patch.amp_release`.
+    AmpReleaseMs,
+    /// `filt_attack_ms` → `patch.filt_attack`.
+    FiltAttackMs,
+    /// `filt_decay_ms` → `patch.filt_decay`.
+    FiltDecayMs,
+    /// `filt_sustain` → `patch.filt_sustain`.
+    FiltSustain,
+    /// `filt_release_ms` → `patch.filt_release`.
+    FiltReleaseMs,
+    /// `pitch_env_semis` → `patch.pitch_env_semis`.
+    PitchEnvSemis,
+    /// `pitch_env_decay_ms` → `patch.pitch_env_coeff` (ms → exp coef).
+    PitchEnvDecayMs,
+    /// `drive` → `patch.drive`.
+    Drive,
+    /// `mono` → `patch.mono`.
+    Mono,
+    /// `glide_ms` → `patch.glide_frames`.
+    GlideMs,
+}
+
+impl SynthField {
+    /// Write a lane-evaluated value — in the param's native units
+    /// (dB, ms, Hz, …) and already clamped to its descriptor range —
+    /// into `patch`'s matching field, applying the same unit
+    /// transforms [`synth_patch`] does at compile time.
+    pub(crate) fn apply(&self, patch: &mut SynthPatch, v: f64, sample_rate: u32) {
+        match self {
+            Self::Wave => patch.wave = v.round().clamp(0.0, 2.0) as u8,
+            Self::GainDb => patch.gain = db_to_lin(v),
+            Self::CutoffHz => patch.cutoff_hz = v as f32,
+            Self::Resonance => patch.resonance = v as f32,
+            Self::FilterEnvOct => patch.filter_env_oct = v as f32,
+            Self::AmpAttackMs => patch.amp_attack = ms_to_frames(v, 5_000.0, sample_rate),
+            Self::AmpDecayMs => patch.amp_decay = ms_to_frames(v, 10_000.0, sample_rate),
+            Self::AmpSustain => patch.amp_sustain = v as f32,
+            Self::AmpReleaseMs => patch.amp_release = ms_to_frames(v, 10_000.0, sample_rate),
+            Self::FiltAttackMs => patch.filt_attack = ms_to_frames(v, 5_000.0, sample_rate),
+            Self::FiltDecayMs => patch.filt_decay = ms_to_frames(v, 10_000.0, sample_rate),
+            Self::FiltSustain => patch.filt_sustain = v as f32,
+            Self::FiltReleaseMs => patch.filt_release = ms_to_frames(v, 10_000.0, sample_rate),
+            Self::PitchEnvSemis => patch.pitch_env_semis = v as f32,
+            Self::PitchEnvDecayMs => {
+                let frames = f64::from(ms_to_frames(v, 2_000.0, sample_rate)).max(1.0);
+                patch.pitch_env_coeff = (-1.0 / frames).exp();
+            }
+            Self::Drive => patch.drive = v as f32,
+            Self::Mono => patch.mono = v >= 0.5,
+            Self::GlideMs => patch.glide_frames = ms_to_frames(v, 2_000.0, sample_rate),
+        }
+    }
+}
+
+/// A [`SYNTH_PARAMS`](rdaw_core::SYNTH_PARAMS) id → its
+/// [`SynthField`]; `None` for an id the registry does not know —
+/// the lane is dropped, never a panic.
+fn synth_field(param: &str) -> Option<SynthField> {
+    Some(match param {
+        "wave" => SynthField::Wave,
+        "gain_db" => SynthField::GainDb,
+        "cutoff_hz" => SynthField::CutoffHz,
+        "resonance" => SynthField::Resonance,
+        "filter_env_oct" => SynthField::FilterEnvOct,
+        "amp_attack_ms" => SynthField::AmpAttackMs,
+        "amp_decay_ms" => SynthField::AmpDecayMs,
+        "amp_sustain" => SynthField::AmpSustain,
+        "amp_release_ms" => SynthField::AmpReleaseMs,
+        "filt_attack_ms" => SynthField::FiltAttackMs,
+        "filt_decay_ms" => SynthField::FiltDecayMs,
+        "filt_sustain" => SynthField::FiltSustain,
+        "filt_release_ms" => SynthField::FiltReleaseMs,
+        "pitch_env_semis" => SynthField::PitchEnvSemis,
+        "pitch_env_decay_ms" => SynthField::PitchEnvDecayMs,
+        "drive" => SynthField::Drive,
+        "mono" => SynthField::Mono,
+        "glide_ms" => SynthField::GlideMs,
+        _ => return None,
+    })
 }
 
 /// The compiled strip graph `Engine::process` renders voices through
@@ -441,7 +661,7 @@ fn clamp_finite(v: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
 }
 
 /// Pad time in ms → output frames, rounded; non-finite → 0.
-fn ms_to_frames(ms: f64, max_ms: f64, sample_rate: u32) -> u32 {
+pub(crate) fn ms_to_frames(ms: f64, max_ms: f64, sample_rate: u32) -> u32 {
     let ms = clamp_finite(ms, 0.0, max_ms, 0.0);
     (ms * f64::from(sample_rate) / 1000.0)
         .round()
@@ -568,6 +788,36 @@ pub(crate) fn pad_params(
     }
 }
 
+/// Strip volume dB → linear fader gain: −120 dB stands in for −inf
+/// (docs/product.md §6.6) — exact silence, not a 1e-6 residue —
+/// `db_to_lin` otherwise. Shared by [`compile_strip`] and the engine's
+/// volume/send automation apply.
+pub(crate) fn fader_gain(db: f64) -> f32 {
+    if db <= STRIP_VOLUME_MIN_DB {
+        0.0
+    } else {
+        db_to_lin(db)
+    }
+}
+
+/// Send level dB → linear send gain — the same −120 dB floor as the
+/// fader. Shared by [`compile_strip`] and the send automation apply.
+pub(crate) fn send_gain(db: f64) -> f32 {
+    if db <= SEND_MIN_DB {
+        0.0
+    } else {
+        db_to_lin(db)
+    }
+}
+
+/// Balance pan −1–1 → `(gain_l, gain_r)`: the panned-to side stays
+/// full, the opposite side attenuates linearly — `pan` −1 → (1, 0),
+/// 0 → (1, 1), +1 → (0, 1). Shared by [`compile_strip`] and the pan
+/// automation apply.
+pub(crate) fn balance_gains(pan: f64) -> (f32, f32) {
+    ((1.0 - pan).min(1.0) as f32, (1.0 + pan).min(1.0) as f32)
+}
+
 /// Compile one `Strip` into a [`BusStrip`]: linear fader gain (a
 /// `volume_db` at the −120 dB floor compiles to exact 0 — "off"),
 /// balance-law pan (unity on both channels at center, so a default
@@ -589,18 +839,9 @@ fn compile_strip(
         STRIP_VOLUME_MAX_DB,
         0.0,
     );
-    // −120 dB stands in for −inf (docs/product.md §6.6): exact silence,
-    // not a 1e-6 residue.
-    let gain = if volume_db <= STRIP_VOLUME_MIN_DB {
-        0.0
-    } else {
-        db_to_lin(volume_db)
-    };
-    // Balance pan: the panned-to side stays full, the opposite side
-    // attenuates linearly — `pan` −1 → (1, 0), 0 → (1, 1), +1 → (0, 1).
+    let gain = fader_gain(volume_db);
     let pan = clamp_finite(strip.pan, STRIP_PAN_MIN, STRIP_PAN_MAX, 0.0);
-    let gain_l = (1.0 - pan).min(1.0) as f32;
-    let gain_r = (1.0 + pan).min(1.0) as f32;
+    let (gain_l, gain_r) = balance_gains(pan);
     let sends = strip
         .sends
         .iter()
@@ -610,36 +851,110 @@ fn compile_strip(
                 return None;
             }
             let db = clamp_finite(*db, SEND_MIN_DB, SEND_MAX_DB, SEND_MIN_DB);
-            let gain = if db <= SEND_MIN_DB {
-                0.0
-            } else {
-                db_to_lin(db)
-            };
-            Some(Send { bus, gain })
+            let gain = send_gain(db);
+            Some(Send {
+                bus,
+                gain,
+                prev_gain: gain,
+            })
         })
         .collect();
     let fx = strip
         .fx
         .iter()
-        .map(|e| FxSlot {
-            effect_id: e.id.clone(),
-            kind: e.kind,
-            params: e.params.clone(),
-            bypass: e.bypass,
-            sidechain: e
-                .sidechain
-                .as_deref()
-                .and_then(|id| track_ids.get(id).copied()),
+        .map(|e| {
+            // Fill every declared param id at its default: a `get_mut`
+            // on the engine's live copy — an effect-param lane write —
+            // can then never miss (or allocate) on the audio thread.
+            let mut params = e.params.clone();
+            for d in effect_params(e.kind) {
+                params.entry(d.id.to_string()).or_insert(d.default);
+            }
+            FxSlot {
+                effect_id: e.id.clone(),
+                kind: e.kind,
+                params,
+                bypass: e.bypass,
+                sidechain: e
+                    .sidechain
+                    .as_deref()
+                    .and_then(|id| track_ids.get(id).copied()),
+            }
         })
         .collect();
     BusStrip {
         gain,
         gain_l,
         gain_r,
+        prev_gain: gain,
+        prev_gain_l: gain_l,
+        prev_gain_r: gain_r,
         sends,
         fx,
         mute: strip.mute,
+        lanes: Vec::new(),
     }
+}
+
+/// Compile one `AutomationLane` onto `strip`'s bus: resolve the target
+/// to plain indices and convert each point to `(frame, clamped native
+/// value)`. `None` — the lane drops — when the target does not resolve
+/// (a send/effect/param id that doesn't exist, an instrument param the
+/// instrument does not have — a melodic sampler's `"root"` included,
+/// whose baked event rates cannot retune live), or when the lane has
+/// no points. Never panics: values are clamped into the target's
+/// range, non-finite → the range minimum.
+#[allow(clippy::too_many_arguments)]
+fn compile_lane(
+    lane: &rdaw_core::AutomationLane,
+    track_index: u32,
+    n_tracks: u32,
+    strip: &BusStrip,
+    return_ids: &HashMap<&str, u32>,
+    synth_patch_of: &HashMap<u32, u32>,
+    samples_per_tick: f64,
+) -> Option<AutoLane> {
+    if lane.points.is_empty() {
+        return None;
+    }
+    let (target, range) = match &lane.target {
+        AutomationTarget::Volume => (
+            AutoTarget::Volume,
+            (STRIP_VOLUME_MIN_DB, STRIP_VOLUME_MAX_DB),
+        ),
+        AutomationTarget::Pan => (AutoTarget::Pan, (STRIP_PAN_MIN, STRIP_PAN_MAX)),
+        AutomationTarget::Send { return_id } => {
+            let bus = n_tracks + *return_ids.get(return_id.as_str())?;
+            let send = strip.sends.iter().position(|s| s.bus == bus)? as u32;
+            (AutoTarget::Send { send }, (SEND_MIN_DB, SEND_MAX_DB))
+        }
+        AutomationTarget::EffectParam { effect, param } => {
+            let slot = strip.fx.iter().position(|s| s.effect_id == *effect)? as u32;
+            let descs = effect_params(strip.fx[slot as usize].kind);
+            let pidx = descs.iter().position(|d| d.id == param.as_str())? as u8;
+            let d = &descs[pidx as usize];
+            (AutoTarget::FxParam { slot, param: pidx }, (d.min, d.max))
+        }
+        AutomationTarget::InstrumentParam { param } => {
+            let patch = *synth_patch_of.get(&track_index)?;
+            let field = synth_field(param)?;
+            let d = rdaw_core::synth_param(param)?;
+            (AutoTarget::SynthParam { patch, field }, (d.min, d.max))
+        }
+    };
+    // Materialize sorts; a hand-built Project may not — sort so eval's
+    // partition_point sees order, then ticks → frames through the same
+    // rounding every event uses.
+    let mut points: Vec<(u64, f64)> = lane
+        .points
+        .iter()
+        .map(|p| (p.ticks, clamp_finite(p.value, range.0, range.1, range.0)))
+        .collect();
+    points.sort_by_key(|p| p.0);
+    for p in &mut points {
+        p.0 = (p.0 as f64 * samples_per_tick).round() as u64;
+    }
+    Some(AutoLane { target, points })
 }
 
 /// The track-bus render order [`Mixer::track_order`]: a stable
@@ -791,6 +1106,10 @@ pub fn compile_with_audio(
     // slicer slices and audio clips referencing the same file share
     // one buffer.
     let mut audio_indices: HashMap<&str, u32> = HashMap::new();
+    // Track index → `synth_patches` index, filled in the synth pass:
+    // what an instrument-param automation lane resolves its `patch`
+    // index through.
+    let mut synth_patch_of: HashMap<u32, u32> = HashMap::new();
 
     for (track_index, track) in project.tracks.iter().enumerate() {
         if track.mute || (any_solo && !track.solo) {
@@ -1126,6 +1445,7 @@ pub fn compile_with_audio(
         };
         let patch = ep.synth_patches.len() as u32;
         ep.synth_patches.push(synth_patch(params, sample_rate));
+        synth_patch_of.insert(track_index as u32, patch);
 
         for clip in &track.clips {
             // Audio clips produce no sound on an instrument track —
@@ -1377,6 +1697,36 @@ pub fn compile_with_audio(
         )))
         .collect();
     ep.mixer.track_order = track_render_order(&ep.mixer.buses, n_tracks);
+
+    // Automation lanes: each `Track::automation` lane compiles onto
+    // its track's bus with the target resolved to plain indices —
+    // the strips exist now, so send positions and effect slots are
+    // findable; `synth_patch_of` maps instrument params to patches.
+    // Anything that doesn't resolve drops with the lane (never a
+    // panic — a hand-built Project can carry dangling lanes).
+    let spt = ep.samples_per_tick;
+    for (track_index, track) in project.tracks.iter().enumerate() {
+        if track.automation.is_empty() {
+            continue;
+        }
+        let strip = &ep.mixer.buses[track_index];
+        let lanes = track
+            .automation
+            .iter()
+            .filter_map(|lane| {
+                compile_lane(
+                    lane,
+                    track_index as u32,
+                    n_tracks,
+                    strip,
+                    &return_ids,
+                    &synth_patch_of,
+                    spt,
+                )
+            })
+            .collect();
+        ep.mixer.buses[track_index].lanes = lanes;
+    }
 
     // Metronome clicks live in the same buffer table so they trigger
     // through the voice pool like any one-shot (synthesized once
