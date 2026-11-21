@@ -1,16 +1,20 @@
 /**
  * The docked left Browser panel (never a floating window): Instruments,
- * Starter kit, Your folders, and a name search over `search_samples`
- * (mode `"name"` — the vibe modes need the local CLAP model and error
- * until it ships).
+ * Starter kit, Your folders, and a `search_samples` box with a
+ * Name/Vibe/Both mode switch. The vibe modes need the local CLAP
+ * model — while it or the folder index is still warming up the panel
+ * polls `ml_status` (~1 s, only while a model downloads or a folder
+ * indexes) and shows a one-line indexing readout; a search whose reply
+ * says `vibe_status: "indexing"` re-runs when indexing finishes.
  *
  * The panel only reads through `query` and writes through `dispatch`:
  * `list_library_folders`/`add_library_folder` for the folder list,
  * `search_samples` for both the kit listing and live search,
- * `list_instruments_and_presets` for the Instruments section (clicking
- * a preset dispatches `add_track` with `instrument_preset`), and
- * `preview_sample` when a kit or folder hit is clicked. Replies
- * are untrusted and parsed defensively, like the step sequencer.
+ * `ml_status` for download/index progress, `list_instruments_and_presets`
+ * for the Instruments section (clicking a preset dispatches `add_track`
+ * with `instrument_preset`), and `preview_sample` when a kit or folder
+ * hit is clicked. Replies are untrusted and parsed defensively, like
+ * the step sequencer.
  *
  * There is no list-kit query, so the Starter kit section is filled by a
  * broad name search (one query per vowel covers every bundled sample);
@@ -27,6 +31,29 @@ import type { Transport } from "./transport";
 export const SAMPLE_DRAG_MIME = "application/x-rdaw-sample";
 
 const SEARCH_DEBOUNCE_MS = 150;
+/** `ml_status` poll interval — the chain only runs while a model is
+ * downloading or a folder is indexing, then stops. */
+const ML_POLL_MS = 1000;
+
+/** The `search_samples` modes the switch offers, in order. */
+type SearchMode = "name" | "vibe" | "both";
+const SEARCH_MODES: { id: SearchMode; label: string; tip: string }[] = [
+  {
+    id: "name",
+    label: "Name",
+    tip: "Match words against sample file names.",
+  },
+  {
+    id: "vibe",
+    label: "Vibe",
+    tip: "Match the vibe of the words using the local CLAP model — download it in Settings first.",
+  },
+  {
+    id: "both",
+    label: "Both",
+    tip: "Name matches plus vibe matches, deduplicated — needs the CLAP model from Settings.",
+  },
+];
 
 /** One parsed `search_samples` result. */
 interface SampleHit {
@@ -79,7 +106,9 @@ interface PresetRow {
 
 /** `list_instruments_and_presets` reply → presets grouped by kind
  * (untrusted: keep only well-formed entries). */
-function parsePresets(reply: unknown): { kind: string; presets: PresetRow[] }[] {
+function parsePresets(
+  reply: unknown,
+): { kind: string; presets: PresetRow[] }[] {
   const instruments = (reply as { instruments?: unknown })?.instruments;
   if (!Array.isArray(instruments)) return [];
   return instruments.flatMap((i) => {
@@ -108,6 +137,79 @@ function kitRef(hit: SampleHit): string | null {
     : null;
 }
 
+/** One `ml_status` indexing entry the readout can print. */
+interface MlIndexingEntry {
+  folder: string;
+  state: string;
+  done: number;
+  total: number;
+}
+
+/** `ml_status` → what the panel needs (untrusted: keep only
+ * well-formed entries). `busy` keeps the poll chain alive — a
+ * downloading model or an indexing folder. */
+function parseMlStatus(reply: unknown): {
+  busy: boolean;
+  indexing: MlIndexingEntry[];
+} {
+  const v = reply as { models?: unknown; indexing?: unknown } | null;
+  const models = Array.isArray(v?.models) ? v.models : [];
+  const downloading = models.some(
+    (m) =>
+      typeof m === "object" &&
+      m !== null &&
+      (m as { downloading?: unknown }).downloading === true,
+  );
+  const indexing = (Array.isArray(v?.indexing) ? v.indexing : []).flatMap(
+    (e) => {
+      const x = e as {
+        folder?: unknown;
+        state?: unknown;
+        done?: unknown;
+        total?: unknown;
+      } | null;
+      if (
+        x === null ||
+        typeof x.folder !== "string" ||
+        typeof x.state !== "string"
+      ) {
+        return [];
+      }
+      return [
+        {
+          folder: x.folder,
+          state: x.state,
+          done:
+            typeof x.done === "number" && Number.isFinite(x.done) ? x.done : 0,
+          total:
+            typeof x.total === "number" && Number.isFinite(x.total)
+              ? x.total
+              : 0,
+        },
+      ];
+    },
+  );
+  return {
+    busy: downloading || indexing.some((e) => e.state === "indexing"),
+    indexing,
+  };
+}
+
+/** A `search_samples` reply's `vibe_status`, or null when absent. */
+function vibeStatus(reply: unknown): string | null {
+  const s = (reply as { vibe_status?: unknown } | null)?.vibe_status;
+  return typeof s === "string" ? s : null;
+}
+
+/** A folder path's last segment for the one-line indexing readout. */
+function shortFolderName(folder: string): string {
+  const trimmed = folder.replace(/[\\/]+$/, "");
+  const base = trimmed.slice(
+    Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1,
+  );
+  return base === "" ? folder : base;
+}
+
 export default function Browser(props: { transport: Transport }) {
   const [kit, setKit] = createSignal<SampleHit[]>([]);
   const [kitLoaded, setKitLoaded] = createSignal(false);
@@ -117,6 +219,11 @@ export default function Browser(props: { transport: Transport }) {
   const [hits, setHits] = createSignal<SampleHit[] | null>(null);
   const [searchError, setSearchError] = createSignal<string | null>(null);
   const [previewError, setPreviewError] = createSignal<string | null>(null);
+  // `mode` and `searchText` are view state only — the query they shape
+  // always goes through the transport.
+  const [mode, setMode] = createSignal<SearchMode>("name");
+  const [searchText, setSearchText] = createSignal("");
+  const [indexingLines, setIndexingLines] = createSignal<string[]>([]);
   const [instruments, setInstruments] = createSignal<
     { kind: string; presets: PresetRow[] }[]
   >([]);
@@ -165,6 +272,7 @@ export default function Browser(props: { transport: Transport }) {
   onMount(() => {
     loadKit();
     refreshFolders();
+    kickMlPoll();
     props.transport
       .query({ query: "list_instruments_and_presets", args: {} })
       .then(
@@ -175,12 +283,39 @@ export default function Browser(props: { transport: Transport }) {
       );
   });
 
-  // Name search, debounced ~150 ms; an empty box ends the search and
-  // the Starter kit section comes back.
+  // Debounced ~150 ms; an empty box ends the search and the Starter
+  // kit section comes back. `searchText` mirrors the box so a mode
+  // flip or a finished index job can re-run the current query.
   let timer: ReturnType<typeof setTimeout> | undefined;
   let searchSeq = 0;
+  const runSearch = (q: string) => {
+    const mine = ++searchSeq;
+    props.transport
+      .query({
+        query: "search_samples",
+        args: { query: q, mode: mode(), limit: 50 },
+      })
+      .then(
+        (v) => {
+          if (mine !== searchSeq) return;
+          setHits(parseHits(v));
+          setSearchError(null);
+          // Vibe hits may be missing while the folder index warms up —
+          // watch ml_status and re-run once it reports ready.
+          if (vibeStatus(v) === "indexing") {
+            vibeAwaitingIndex = true;
+            kickMlPoll();
+          }
+        },
+        (e) => {
+          if (mine !== searchSeq) return;
+          setSearchError(e instanceof Error ? e.message : String(e));
+        },
+      );
+  };
   const onSearchInput = (value: string) => {
     if (timer !== undefined) clearTimeout(timer);
+    setSearchText(value);
     const q = value.trim();
     if (q === "") {
       searchSeq++;
@@ -188,28 +323,77 @@ export default function Browser(props: { transport: Transport }) {
       setSearchError(null);
       return;
     }
-    const mine = ++searchSeq;
-    timer = setTimeout(() => {
-      props.transport
-        .query({
-          query: "search_samples",
-          args: { query: q, mode: "name", limit: 50 },
-        })
-        .then(
-          (v) => {
-            if (mine !== searchSeq) return;
-            setHits(parseHits(v));
-            setSearchError(null);
-          },
-          (e) => {
-            if (mine !== searchSeq) return;
-            setSearchError(e instanceof Error ? e.message : String(e));
-          },
-        );
-    }, SEARCH_DEBOUNCE_MS);
+    timer = setTimeout(() => runSearch(q), SEARCH_DEBOUNCE_MS);
   };
+
+  // The mode switch is view state only; flipping it with a live query
+  // re-runs the search at once (no debounce on a click).
+  const pickMode = (m: SearchMode) => {
+    if (m === mode()) return;
+    setMode(m);
+    const q = searchText().trim();
+    if (q === "") {
+      setSearchError(null);
+      return;
+    }
+    runSearch(q);
+  };
+
+  // `ml_status` is runtime host state, never a doc change — the only
+  // way to learn an index job finished is to poll. The chain runs ~1 s
+  // apart and only while something is actually busy (a model
+  // downloading or a folder indexing); one kick on mount (and after
+  // adding a folder) decides whether there is anything to watch.
+  let mlTimer: ReturnType<typeof setTimeout> | undefined;
+  let mlPolling = false;
+  let mlBusy = false;
+  let vibeAwaitingIndex = false;
+  let disposed = false;
+  const pollMlStatus = () => {
+    props.transport.query({ query: "ml_status", args: {} }).then(
+      (v) => {
+        if (disposed) return;
+        const st = parseMlStatus(v);
+        setIndexingLines(
+          st.indexing
+            .filter((e) => e.state === "indexing")
+            .map(
+              (e) =>
+                `Indexing ${e.done}/${e.total} · ${shortFolderName(e.folder)}`,
+            ),
+        );
+        const wasBusy = mlBusy;
+        mlBusy = st.busy;
+        if (st.busy) {
+          mlTimer = setTimeout(pollMlStatus, ML_POLL_MS);
+          return;
+        }
+        mlPolling = false;
+        mlTimer = undefined;
+        if (wasBusy && vibeAwaitingIndex) {
+          vibeAwaitingIndex = false;
+          const q = searchText().trim();
+          if (mode() !== "name" && q !== "") runSearch(q);
+        }
+      },
+      () => {
+        // A failed poll stops the chain rather than guessing; the
+        // readout keeps its last value.
+        mlPolling = false;
+        mlTimer = undefined;
+      },
+    );
+  };
+  const kickMlPoll = () => {
+    if (mlPolling || disposed) return;
+    mlPolling = true;
+    pollMlStatus();
+  };
+
   onCleanup(() => {
+    disposed = true;
     if (timer !== undefined) clearTimeout(timer);
+    if (mlTimer !== undefined) clearTimeout(mlTimer);
   });
 
   const addFolder = () => {
@@ -222,6 +406,9 @@ export default function Browser(props: { transport: Transport }) {
           setFolderError(null);
           setFolderPath("");
           refreshFolders();
+          // A new folder may start indexing — one ml_status check
+          // finds out whether there is a job to watch.
+          kickMlPoll();
         } else {
           setFolderError(r.error.message);
         }
@@ -314,9 +501,39 @@ export default function Browser(props: { transport: Transport }) {
         data-testid="browser-search"
         type="text"
         placeholder="Search samples…"
-        title="Search the starter kit and your folders by sample name."
+        title="Search the starter kit and your folders — by name, vibe, or both."
         onInput={(e) => onSearchInput(e.currentTarget.value)}
       />
+      <div
+        class="browser-modes"
+        role="radiogroup"
+        aria-label="Search mode"
+        data-testid="browser-search-mode"
+      >
+        <For each={SEARCH_MODES}>
+          {(m) => (
+            <label class="browser-mode" title={m.tip}>
+              <input
+                type="radio"
+                name="browser-search-mode"
+                checked={mode() === m.id}
+                onChange={() => pickMode(m.id)}
+              />
+              {m.label}
+            </label>
+          )}
+        </For>
+      </div>
+      <Show when={indexingLines().length > 0}>
+        <p
+          class="browser-note"
+          role="status"
+          aria-label="Indexing progress"
+          data-testid="browser-indexing"
+        >
+          {indexingLines().join(" · ")}
+        </p>
+      </Show>
       <Show when={searchError() !== null}>
         <p class="field-error" data-testid="browser-search-error" role="alert">
           {searchError()}
@@ -357,11 +574,7 @@ export default function Browser(props: { transport: Transport }) {
           <p class="browser-note">No instruments found.</p>
         </Show>
         <Show when={trackError() !== null}>
-          <p
-            class="field-error"
-            data-testid="browser-track-error"
-            role="alert"
-          >
+          <p class="field-error" data-testid="browser-track-error" role="alert">
             {trackError()}
           </p>
         </Show>

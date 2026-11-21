@@ -4,8 +4,11 @@
  * picked with `set_audio_device` (id null = the system default); M7 adds
  * the recording latency offset from the same query, committed with
  * `set_latency_offset` once on Enter/blur, and a `run_latency_calibration`
- * loopback button. The reply is re-queried after every dispatch — the
- * core is truth, never a UI-local copy.
+ * loopback button. M11 adds the AI models row: `ml_status` reports each
+ * manifest model's state and `download_model` fetches it — the panel
+ * polls `ml_status` (~1 s) only while a download is in flight. Replies
+ * are re-queried after every dispatch — the core is truth, never a
+ * UI-local copy.
  */
 import {
   createEffect,
@@ -16,11 +19,65 @@ import {
 } from "solid-js";
 import type { Transport } from "./transport";
 
+/** `ml_status` poll interval while a model download is in flight. */
+const ML_POLL_MS = 1000;
+
 /** One entry of the `list_audio_devices` reply's `devices` array. */
 interface AudioDeviceInfo {
   id: string;
   name: string;
   is_default: boolean;
+}
+
+/** One `ml_status` model row, parsed for display. */
+interface ModelInfo {
+  name: string;
+  ready: boolean;
+  downloading: boolean;
+  bytesDone: number;
+  bytesTotal: number;
+  error: string | null;
+}
+
+/** `ml_status` → what the row shows (untrusted: keep only well-formed
+ * model entries; a missing `runtime_available` reads as present so an
+ * older host does not wrongly disable the button). */
+function parseMlStatus(reply: unknown): {
+  runtimeAvailable: boolean;
+  models: ModelInfo[];
+} {
+  const v = reply as {
+    runtime_available?: unknown;
+    models?: unknown;
+  } | null;
+  const models = (Array.isArray(v?.models) ? v.models : []).flatMap((m) => {
+    const x = m as {
+      name?: unknown;
+      ready?: unknown;
+      downloading?: unknown;
+      bytes_done?: unknown;
+      bytes_total?: unknown;
+      error?: unknown;
+    } | null;
+    if (x === null || typeof x.name !== "string") return [];
+    return [
+      {
+        name: x.name,
+        ready: x.ready === true,
+        downloading: x.downloading === true,
+        bytesDone:
+          typeof x.bytes_done === "number" && Number.isFinite(x.bytes_done)
+            ? x.bytes_done
+            : 0,
+        bytesTotal:
+          typeof x.bytes_total === "number" && Number.isFinite(x.bytes_total)
+            ? x.bytes_total
+            : 0,
+        error: typeof x.error === "string" ? x.error : null,
+      },
+    ];
+  });
+  return { runtimeAvailable: v?.runtime_available !== false, models };
 }
 
 export default function SettingsPanel(props: {
@@ -36,6 +93,10 @@ export default function SettingsPanel(props: {
   const [calibrating, setCalibrating] = createSignal(false);
   const [measured, setMeasured] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  const [models, setModels] = createSignal<ModelInfo[]>([]);
+  const [runtimeAvailable, setRuntimeAvailable] = createSignal(true);
+  // In-flight guard so one click dispatches `download_model` once.
+  const [downloadPending, setDownloadPending] = createSignal(false);
 
   const refresh = () => {
     props.transport.query({ query: "list_audio_devices", args: {} }).then(
@@ -70,15 +131,47 @@ export default function SettingsPanel(props: {
     );
   };
 
+  // `ml_status` is runtime host state — poll it ~1 s apart, but only
+  // while open and a download is actually in flight; each reply
+  // decides whether the chain continues.
+  let mlTimer: ReturnType<typeof setTimeout> | undefined;
+  let mlDisposed = false;
+  const refreshMl = () => {
+    props.transport.query({ query: "ml_status", args: {} }).then(
+      (v) => {
+        if (mlDisposed) return;
+        const st = parseMlStatus(v);
+        setRuntimeAvailable(st.runtimeAvailable);
+        setModels(st.models);
+        if (props.open() && st.models.some((m) => m.downloading)) {
+          mlTimer = setTimeout(refreshMl, ML_POLL_MS);
+        } else {
+          mlTimer = undefined;
+        }
+      },
+      () => {
+        // A failed poll stops the chain; the row keeps its last value.
+        mlTimer = undefined;
+      },
+    );
+  };
+
   // Refresh whenever the panel is opened, and on core changes while open.
   createEffect(() => {
-    if (props.open()) refresh();
+    if (props.open()) {
+      refresh();
+      refreshMl();
+    }
   });
   onCleanup(
     props.transport.onChange(() => {
       if (props.open()) refresh();
     }),
   );
+  onCleanup(() => {
+    mlDisposed = true;
+    if (mlTimer !== undefined) clearTimeout(mlTimer);
+  });
 
   const pick = (id: string | null) => {
     props.transport
@@ -133,6 +226,47 @@ export default function SettingsPanel(props: {
           setError(r.error.message);
         }
       });
+  };
+
+  /** First manifest model that still needs fetching — the button's
+   * target (an errored model is retryable, so it counts too). */
+  const modelToFetch = () => models().find((m) => !m.ready && !m.downloading);
+  const downloadDisabled = () =>
+    !runtimeAvailable() ||
+    downloadPending() ||
+    models().length === 0 ||
+    models().some((m) => m.downloading) ||
+    modelToFetch() === undefined;
+
+  const downloadModels = () => {
+    const m = modelToFetch();
+    if (m === undefined) return;
+    setDownloadPending(true);
+    props.transport
+      .dispatch({ cmd: "download_model", args: { name: m.name } })
+      .then((r) => {
+        setDownloadPending(false);
+        if (r.ok) {
+          setError(null);
+          refreshMl();
+        } else {
+          setError(r.error.message);
+        }
+      });
+  };
+
+  /** The row's one-word status: a live download shows whole-percent
+   * progress, a finished one says Ready, a failed one shows the
+   * host's error text. */
+  const modelStatusText = (m: ModelInfo): string => {
+    if (m.downloading) {
+      const pct =
+        m.bytesTotal > 0 ? Math.floor((m.bytesDone / m.bytesTotal) * 100) : 0;
+      return `Downloading ${pct}%`;
+    }
+    if (m.ready) return "Ready";
+    if (m.error !== null) return m.error;
+    return "Not downloaded";
   };
 
   return (
@@ -190,6 +324,30 @@ export default function SettingsPanel(props: {
       >
         {calibrating() ? "Calibrating…" : "Calibrate"}
       </button>
+      <span class="settings-field" data-testid="ai-models">
+        AI models
+        <For each={models()}>
+          {(m) => (
+            <span class="settings-note" data-testid={`model-status-${m.name}`}>
+              {m.name}: {modelStatusText(m)}
+            </span>
+          )}
+        </For>
+        <button
+          type="button"
+          data-testid="download-models"
+          title="Download the local AI models (e.g. CLAP, which powers vibe search) onto this machine."
+          disabled={downloadDisabled()}
+          onClick={downloadModels}
+        >
+          Download AI models
+        </button>
+      </span>
+      {!runtimeAvailable() && (
+        <p class="settings-note" data-testid="ml-runtime-missing">
+          ONNX runtime missing: run scripts/fetch-models.sh
+        </p>
+      )}
       {devices().length === 0 && (
         <p class="settings-note" data-testid="audio-devices-empty">
           No devices reported

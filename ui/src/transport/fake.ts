@@ -88,9 +88,9 @@ const ENERGY_POINTS_MAX = 512;
 const TICKS_I64_MAX = 9223372036854775807;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, preview_sample, audition_note, add_chat_message, show, select";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, preview_sample, audition_note, add_chat_message, show, select";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks";
+  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -204,6 +204,11 @@ const SAMPLE_KINDS = [
 ];
 const SEARCH_DEFAULT_LIMIT = 50;
 const SEARCH_MAX_LIMIT = 200;
+/** The fake's model manifest (the host's models.toml stand-in):
+ * `clap` powers vibe search. `FAKE_MODEL_BYTES` is the fixed size
+ * `ml_status` reports once the instant fake download lands. */
+const FAKE_MODELS = ["clap"];
+const FAKE_MODEL_BYTES = 409600;
 const VIEW_NAMES = ["playlist", "steps", "piano", "mixer"];
 const AUDIO_EXTS = new Set(["wav", "aif", "aiff", "flac", "mp3", "ogg"]);
 const CHAT_TEXT_MAX_CHARS = 20000;
@@ -1968,6 +1973,9 @@ export class FakeTransport implements Transport {
   private libraryFolders: string[];
   private libraryFiles: string[];
   private libraryDirs: Set<string> | null;
+  /** Models `download_model` has "fetched" — the fake's download and
+   * the folder indexing it kicks both finish inside the call. */
+  private readyModels = new Set<string>();
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
   // Labels mirroring the snapshot stacks (core's `undo_labels`/
@@ -2235,6 +2243,9 @@ export class FakeTransport implements Transport {
     }
     if (name === "audio_peaks") {
       return Promise.resolve().then(() => this.audioPeaks(args));
+    }
+    if (name === "ml_status") {
+      return Promise.resolve().then(() => this.mlStatus());
     }
     return Promise.reject(
       new Error(
@@ -6345,6 +6356,24 @@ export class FakeTransport implements Transport {
         this.libraryFolders.splice(i, 1);
         return ok({ folders: [...this.libraryFolders] }, false);
       }
+      // `download_model` is a host-side job in core: fetch + verify the
+      // model files in the background, then index the library folders.
+      // The fake has no network or background jobs — the download and
+      // the indexing it kicks both finish inside the call, so the
+      // model is ready by the next ml_status. Runtime only: nothing is
+      // written to the doc, changed:false like add_library_folder.
+      case "download_model": {
+        const name = args.name;
+        if (typeof name !== "string" || !FAKE_MODELS.includes(name)) {
+          return err(
+            "invalid_args",
+            `unknown model ${JSON.stringify(name)}. Available: ${FAKE_MODELS.join(", ")}`,
+          );
+        }
+        const wasReady = this.readyModels.has(name);
+        this.readyModels.add(name);
+        return ok({ status: wasReady ? "ready" : "downloading" }, false);
+      }
       // Runtime-only preview commands: they validate like the core but
       // change nothing (changed:false), matching the real preview voice.
       case "preview_sample": {
@@ -7278,10 +7307,14 @@ export class FakeTransport implements Transport {
   }
 
   /**
-   * `search_samples` in `"name"` mode, mirroring core: every query
-   * token must hit a name (exact token, prefix either way, or
-   * substring); ties go kit before folder, then shorter name, then
-   * alphabetical. Throws on invalid args (queries reject the promise).
+   * `search_samples`, mirroring core: every query token must hit a
+   * name (exact token, prefix either way, or substring); ties go kit
+   * before folder, then shorter name, then alphabetical. The vibe
+   * modes need the fake CLAP model (`download_model {"name":"clap"}`)
+   * and error like the headless host until it is "downloaded"; after
+   * that they answer in contract shape but with no vibe hits — the
+   * fake cannot embed audio. Throws on invalid args (queries reject
+   * the promise).
    */
   private searchSamples(args: Record<string, unknown>): unknown {
     const queryTokens = nameTokens(
@@ -7293,14 +7326,14 @@ export class FakeTransport implements Transport {
       );
     }
     const mode = args.mode ?? "name";
-    if (mode === "vibe" || mode === "both") {
+    if (mode !== "name" && mode !== "vibe" && mode !== "both") {
       throw new Error(
-        'vibe search needs the local CLAP model, not available yet; use mode "name"',
+        `unknown mode ${JSON.stringify(mode)}. Valid modes: "name" (default), "vibe", "both" — vibe/both need the local CLAP model (download_model {"name":"clap"})`,
       );
     }
-    if (mode !== "name") {
+    if ((mode === "vibe" || mode === "both") && !this.modelReady("clap")) {
       throw new Error(
-        `unknown mode ${JSON.stringify(mode)}. Valid modes: "name" (default), "vibe", "both" — vibe/both need the local CLAP model, not available yet; use mode "name"`,
+        'model "clap" is not downloaded. Run download_model {"name":"clap"} or scripts/fetch-models.sh',
       );
     }
     const kind = args.kind;
@@ -7368,7 +7401,58 @@ export class FakeTransport implements Transport {
         a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
     );
     const total = hits.length;
-    return { results: hits.slice(0, limit).map((h) => h.value), total };
+    if (mode === "vibe") {
+      // The fake cannot embed audio: a pure vibe search matches
+      // nothing, but the reply keeps the contract's shape.
+      return { results: [], total: 0, vibe_status: "ready" };
+    }
+    const results = hits.slice(0, limit).map((h) => h.value);
+    if (mode === "both") {
+      // Name hits plus vibe hits deduped by path in core; the fake has
+      // no vibe hits to merge, so both = the name results.
+      return { results, total, vibe_status: "ready" };
+    }
+    return { results, total };
+  }
+
+  /**
+   * `ml_status` stand-in: `runtime_available` is always true (there is
+   * no ONNX runtime to fail loading in a test double). `models` is one
+   * entry per manifest model — a `download_model` dispatch marks it
+   * ready at once with `bytes_done = bytes_total` (the fake's fetch
+   * completes inside the call). `indexing` is one entry per library
+   * folder: `"idle"` with zero counts while the CLAP model is missing
+   * (the headless host reports a no-job folder the same way), `"ready"`
+   * after it lands, with `done = total` = the folder's audio file count.
+   */
+  private mlStatus(): unknown {
+    const models = FAKE_MODELS.map((name) => {
+      const ready = this.readyModels.has(name);
+      return {
+        name,
+        ready,
+        downloading: false,
+        bytes_done: ready ? FAKE_MODEL_BYTES : 0,
+        bytes_total: ready ? FAKE_MODEL_BYTES : 0,
+      };
+    });
+    const indexed = this.modelReady("clap");
+    const files = this.folderAudioFiles();
+    const indexing = this.libraryFolders.map((folder) => {
+      const prefix = folder.endsWith("/") ? folder : `${folder}/`;
+      const total = files.filter(
+        (f) => f.path === folder || f.path.startsWith(prefix),
+      ).length;
+      return indexed
+        ? { folder, state: "ready", done: total, total, failed: 0 }
+        : { folder, state: "idle", done: 0, total: 0, failed: 0 };
+    });
+    return { runtime_available: true, models, indexing };
+  }
+
+  /** Whether a manifest model's files are "on disk" in the fake. */
+  private modelReady(name: string): boolean {
+    return this.readyModels.has(name);
   }
 
   /**

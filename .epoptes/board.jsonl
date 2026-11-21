@@ -914,3 +914,7 @@
 {"ts":"2026-11-21T22:15:01.151Z","op":"set","id":"C-224","by":"orchestrator","cycle":35,"column":"review"}
 {"ts":"2026-11-21T22:18:15.002Z","op":"set","id":"C-224","by":"orchestrator","cycle":35,"column":"done"}
 {"ts":"2026-11-21T22:18:15.004Z","op":"comment","id":"C-224","text":"rdaw-ml optional default feature 'ml' (ml_stub.rs answers engine_required without it); M1 Windows check builds headless --no-default-features; milestones-check M1 PASS again","by":"orchestrator","cycle":35}
+{"ts":"2026-11-21T22:18:49.638Z","op":"set","id":"C-222","by":"orchestrator","cycle":35,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T22:18:57.190Z","op":"set","id":"C-212","by":"orchestrator","cycle":35,"column":"review"}
+{"ts":"2026-11-21T22:19:27.795Z","op":"set","id":"C-212","by":"orchestrator","cycle":35,"column":"done"}
+{"ts":"2026-11-21T22:19:27.797Z","op":"comment","id":"C-212","text":"Browser Name/Vibe/Both switch + 'Indexing progress' status line (polls ml_status only while busy); Settings AI models row + Download button; fake.ts download_model/ml_status/vibe; drift allowlist trimmed; 7 new vitest","by":"orchestrator","cycle":35}

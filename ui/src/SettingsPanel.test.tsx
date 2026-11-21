@@ -153,3 +153,92 @@ describe("settings latency offset", () => {
     expect(queryByTestId("latency-measured")).toBeNull();
   });
 });
+
+/** A transport whose `ml_status` reply is fixed by the test. */
+const stubMl = (ml: unknown): Transport => ({
+  dispatch: () => Promise.resolve({ ok: true, value: {}, changed: false }),
+  query: (q) =>
+    (q as { query?: string }).query === "ml_status"
+      ? Promise.resolve(ml)
+      : Promise.resolve({ devices: [], current: null, latency_offset_ms: 0 }),
+  onChange: () => () => {},
+});
+
+describe("settings AI models", () => {
+  it("Download AI models dispatches download_model once and the row turns Ready", async () => {
+    const transport = new FakeTransport();
+    const { getByTestId } = renderPanel(transport);
+    const button = (await waitFor(() =>
+      getByTestId("download-models"),
+    )) as HTMLButtonElement;
+    await waitFor(() =>
+      expect(getByTestId("model-status-clap").textContent).toContain(
+        "Not downloaded",
+      ),
+    );
+    expect(button.disabled).toBe(false);
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(getByTestId("model-status-clap").textContent).toContain("Ready"),
+    );
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "download_model",
+      ),
+    ).toEqual([[{ cmd: "download_model", args: { name: "clap" } }]]);
+    await waitFor(() => expect(button.disabled).toBe(true));
+  });
+
+  it("shows Downloading % and disables the button while a fetch is in flight", async () => {
+    const transport = stubMl({
+      runtime_available: true,
+      models: [
+        {
+          name: "clap",
+          ready: false,
+          downloading: true,
+          bytes_done: 34,
+          bytes_total: 100,
+        },
+      ],
+      indexing: [],
+    });
+    const { getByTestId } = renderPanel(transport);
+    await waitFor(() =>
+      expect(getByTestId("model-status-clap").textContent).toContain(
+        "Downloading 34%",
+      ),
+    );
+    expect((getByTestId("download-models") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("shows the ONNX-missing hint and keeps the button disabled when runtime_available is false", async () => {
+    const transport = stubMl({
+      runtime_available: false,
+      models: [
+        {
+          name: "clap",
+          ready: false,
+          downloading: false,
+          bytes_done: 0,
+          bytes_total: 100,
+        },
+      ],
+      indexing: [],
+    });
+    const { getByTestId } = renderPanel(transport);
+    await waitFor(() =>
+      expect(getByTestId("ml-runtime-missing").textContent).toBe(
+        "ONNX runtime missing: run scripts/fetch-models.sh",
+      ),
+    );
+    expect((getByTestId("download-models") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+});

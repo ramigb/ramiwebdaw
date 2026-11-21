@@ -3648,3 +3648,142 @@ describe("FakeTransport fill_from_curve mirrors core", () => {
     expect(drumIds).toContain(v1.sections[0].active_tracks[0]);
   });
 });
+
+interface MlStatusReply {
+  runtime_available: boolean;
+  models: {
+    name: string;
+    ready: boolean;
+    downloading: boolean;
+    bytes_done: number;
+    bytes_total: number;
+    error?: string;
+  }[];
+  indexing: {
+    folder: string;
+    state: string;
+    done: number;
+    total: number;
+    failed: number;
+    error?: string;
+  }[];
+}
+
+const mlStatus = (t: FakeTransport) =>
+  t.query({ query: "ml_status", args: {} }) as Promise<MlStatusReply>;
+
+const ML_LIBRARY = {
+  folders: ["/samples/drums"],
+  files: ["/samples/drums/deep_kick_01.wav", "/samples/drums/notes.txt"],
+};
+
+describe("FakeTransport ML (download_model / ml_status)", () => {
+  it("ml_status reports the runtime flag, the manifest and per-folder indexing", async () => {
+    const t = new FakeTransport({ library: ML_LIBRARY });
+    const s = await mlStatus(t);
+    expect(s.runtime_available).toBe(true);
+    expect(s.models).toHaveLength(1);
+    const m = s.models[0];
+    expect(m.name).toBe("clap");
+    expect(m.ready).toBe(false);
+    expect(m.downloading).toBe(false);
+    // No download entry yet: zero counters like the headless host.
+    expect(m.bytes_done).toBe(0);
+    expect(m.bytes_total).toBe(0);
+    // One audio file under the folder; indexing waits on the model,
+    // so an idle entry reports zero counts like the headless host.
+    expect(s.indexing).toEqual([
+      {
+        folder: "/samples/drums",
+        state: "idle",
+        done: 0,
+        total: 0,
+        failed: 0,
+      },
+    ]);
+  });
+
+  it("download_model validates the name, then flips the model to ready", async () => {
+    const t = new FakeTransport({ library: ML_LIBRARY });
+    const bad = await cmd(t, "download_model", { name: "bert" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.code).toBe("invalid_args");
+      expect(bad.error.message).toContain("clap");
+    }
+
+    const r = await cmd(t, "download_model", { name: "clap" });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect((r.value as { status: string }).status).toBe("downloading");
+    }
+    // A second call finds nothing left to fetch.
+    const again = await cmd(t, "download_model", { name: "clap" });
+    expect(again.ok).toBe(true);
+    if (again.ok) {
+      expect((again.value as { status: string }).status).toBe("ready");
+    }
+
+    // The fake's fetch + indexing finish inside the call.
+    const s = await mlStatus(t);
+    expect(s.models[0].ready).toBe(true);
+    expect(s.models[0].downloading).toBe(false);
+    expect(s.models[0].bytes_done).toBe(s.models[0].bytes_total);
+    expect(s.indexing[0]).toMatchObject({
+      folder: "/samples/drums",
+      state: "ready",
+      done: 1,
+      total: 1,
+    });
+  });
+
+  it("search_samples vibe/both error before the CLAP download, then answer in contract shape", async () => {
+    const t = new FakeTransport({ library: ML_LIBRARY });
+    await expect(
+      t.query({
+        query: "search_samples",
+        args: { query: "kick", mode: "vibe" },
+      }),
+    ).rejects.toThrow('download_model {"name":"clap"}');
+    await expect(
+      t.query({
+        query: "search_samples",
+        args: { query: "kick", mode: "both" },
+      }),
+    ).rejects.toThrow('download_model {"name":"clap"}');
+
+    await cmd(t, "download_model", { name: "clap" });
+
+    // The fake cannot embed audio: vibe alone matches nothing but the
+    // reply keeps the contract's shape.
+    const vibe = (await t.query({
+      query: "search_samples",
+      args: { query: "kick", mode: "vibe" },
+    })) as { results: unknown[]; total: number; vibe_status: string };
+    expect(vibe.results).toEqual([]);
+    expect(vibe.total).toBe(0);
+    expect(vibe.vibe_status).toBe("ready");
+
+    // `both` = the name results plus (here zero) vibe hits.
+    const both = (await t.query({
+      query: "search_samples",
+      args: { query: "kick", mode: "both" },
+    })) as {
+      results: { name: string; source: string }[];
+      total: number;
+      vibe_status: string;
+    };
+    expect(both.vibe_status).toBe("ready");
+    const names = both.results.map((r) => `${r.source}:${r.name}`);
+    expect(names).toContain("kit:kick");
+    expect(names).toContain("folder:deep_kick_01");
+
+    // An unknown mode still lists the valid ones.
+    await expect(
+      t.query({
+        query: "search_samples",
+        args: { query: "kick", mode: "smell" },
+      }),
+    ).rejects.toThrow('"vibe"');
+  });
+});
