@@ -965,8 +965,98 @@ check_M10() {
 
 # M11
 check_M11() {
-    echo "M11: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M11 fetch models (sha256 verified, idempotent) =="
+    if bash scripts/fetch-models.sh 2>&1 | tee target/ms-M11-fetch.log; then
+        :
+    else
+        status=1
+    fi
+
+    echo "== M11 model download tests =="
+    if cargo test -p rdaw-ml --test download 2>&1 | tee target/ms-M11-download.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M11-download.log \
+        bad_hash_rejected_and_no_final_file \
+        good_file_verified_and_renamed \
+        cancel_leaves_no_partial || status=1
+
+    echo "== M11 CLAP rank test =="
+    if cargo test -p rdaw-ml --test clap -- --nocapture 2>&1 | tee target/ms-M11-clap.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M11-clap.log \
+        clap_text_kick_drum_ranks_kicks_above_hats_and_pads || status=1
+    if ! grep -q "CLAP_RANK_TEST_RAN" target/ms-M11-clap.log; then
+        echo "MISSING PASS: CLAP rank test did not run" >&2
+        status=1
+    fi
+    if grep -q "warning: skipping" target/ms-M11-clap.log; then
+        echo "MISSING PASS: CLAP rank test skipped (run scripts/fetch-models.sh)" >&2
+        status=1
+    fi
+
+    echo "== M11 index search speed test =="
+    if cargo test --release -p rdaw-ml --test index index_search_10k_under_100ms -- --nocapture 2>&1 | tee target/ms-M11-index.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M11-index.log \
+        index_search_10k_under_100ms || status=1
+    local search_ms
+    search_ms=$(awk '/search over 10_000 embeddings took/ {print $(NF-1)}' target/ms-M11-index.log | tail -n 1)
+    if [ -n "$search_ms" ] &&
+        awk -v ms="$search_ms" 'BEGIN {exit !(ms ~ /^[0-9]+(\.[0-9]+)?$/ && ms + 0 < 100)}'; then
+        :
+    else
+        echo "MISSING PASS: search over 10k embeddings under 100 ms (measured: ${search_ms:-none})" >&2
+        status=1
+    fi
+
+    echo "== M11 vibe search headless tests =="
+    if cargo test -p rdaw-headless --lib search_samples_vibe -- --nocapture 2>&1 | tee target/ms-M11-vibe.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M11-vibe.log \
+        search_samples_vibe_ranks_kicks \
+        search_samples_vibe_needs_the_model || status=1
+    if ! grep -Fq 'vibe "kick drum" top hits:' target/ms-M11-vibe.log; then
+        echo "MISSING PASS: vibe search printed no top hits" >&2
+        status=1
+    fi
+    if grep -q "warning: skipping" target/ms-M11-vibe.log; then
+        echo "MISSING PASS: vibe search test skipped (run scripts/fetch-models.sh)" >&2
+        status=1
+    fi
+
+    echo "== M11 indexing Playwright story =="
+    if (cd ui && npx playwright test e2e/indexing.spec.ts) 2>&1 | tee target/ms-M11-pw.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -F "ui stays responsive while indexing a library folder" target/ms-M11-pw.log | grep -Fq "✓"; then
+        :
+    else
+        echo "MISSING PASS: indexing Playwright story" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M12

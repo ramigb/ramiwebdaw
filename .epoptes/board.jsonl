@@ -929,3 +929,7 @@
 {"ts":"2026-11-21T22:51:32.462Z","op":"comment","id":"C-223","text":"media::decode_prefix + engine decode_mono_prefix; ClapEmbedder decodes only the 10 s CLAP window; 4 new tests","by":"orchestrator","cycle":35}
 {"ts":"2026-11-21T22:51:32.806Z","op":"set","id":"C-213","by":"orchestrator","cycle":35,"column":"done"}
 {"ts":"2026-11-21T22:51:32.809Z","op":"comment","id":"C-213","text":"e2e/indexing.spec.ts: 1440-file temp folder indexing; name search <2 s, tab switches <1 s, get_context <250 ms, vibe search no error, still indexing after; passes in check.sh","by":"orchestrator","cycle":35}
+{"ts":"2026-11-21T22:52:04.755Z","op":"set","id":"C-214","by":"orchestrator","cycle":35,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T22:54:12.915Z","op":"set","id":"C-214","by":"orchestrator","cycle":35,"column":"review"}
+{"ts":"2026-11-21T22:57:03.267Z","op":"set","id":"C-214","by":"orchestrator","cycle":35,"column":"done"}
+{"ts":"2026-11-21T22:57:03.269Z","op":"comment","id":"C-214","text":"check_M11: fetch-models, download/clap/index(--release, ms<100)/vibe tests with no-skip proof, indexing Playwright ✓; M11 PASS","by":"orchestrator","cycle":35}
