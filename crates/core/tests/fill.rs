@@ -455,3 +455,142 @@ fn fill_is_deterministic_for_a_seed() {
         "the intro leader must be one of the drums tracks: {lead}"
     );
 }
+
+/// C-215 (critic M10 high): a gigantic section must fail BEFORE the
+/// branch fork — `invalid_args` naming the section, its bar length and
+/// the 4096-tile cap, suggesting `update_section` — and must leave no
+/// branch behind (the old code forked first, then looped one `Clip`
+/// per tile until OOM). The section spans [0, i64::MAX), so the
+/// track's only clip starts AT i64::MAX — `add_pattern_clip`'s own
+/// upper bound — i.e. NOT inside the section, forcing a tile plan.
+#[test]
+fn fill_rejects_huge_section_without_oom() {
+    let mut core = Core::new_empty();
+    let track = ok(
+        &mut core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .expect("track_id")
+        .to_string();
+    let pat = ok(
+        &mut core,
+        Command::CreatePattern {
+            track: track.clone(),
+            name: None,
+            length_ticks: None,
+        },
+    );
+    ok(
+        &mut core,
+        Command::AddPatternClip {
+            track: track.clone(),
+            slot: Some(pat["slot_id"].as_str().expect("slot_id").to_string()),
+            pattern: None,
+            start: i64::MAX as u64,
+            len: Some(BAR_TICKS),
+        },
+    );
+    let section_id = ok(
+        &mut core,
+        Command::AddSection {
+            name: "Huge".to_string(),
+            start: 0,
+            end: i64::MAX as u64,
+        },
+    )["section_id"]
+        .as_str()
+        .expect("section_id")
+        .to_string();
+    ok(
+        &mut core,
+        Command::SetEnergyPoints {
+            points: vec![EnergyPoint {
+                tick: 0,
+                value: 1.0,
+            }],
+        },
+    );
+
+    let branches_before = branches(&mut core)["branches"]
+        .as_array()
+        .expect("branches")
+        .len();
+    let e = err(
+        &mut core,
+        Command::FillFromCurve {
+            seed: None,
+            name: None,
+        },
+    );
+    assert!(e.contains("update_section"), "names the fix: {e}");
+    assert!(e.contains(&section_id), "names the section id: {e}");
+    assert!(e.contains("Huge"), "names the section: {e}");
+    assert!(e.contains("4096"), "names the tile limit: {e}");
+    assert_eq!(
+        branches(&mut core)["branches"]
+            .as_array()
+            .expect("branches")
+            .len(),
+        branches_before,
+        "a rejected fill must not create a branch"
+    );
+}
+
+/// C-215 boundary: a section needing EXACTLY the 4096-tile cap still
+/// fills (the check is `>`, not `>=`) — one track, a clip at bar 1,
+/// and a 4096-bar section starting at bar 2 so the clip tiles it.
+#[test]
+fn fill_at_cap_boundary_ok() {
+    let mut core = Core::new_empty();
+    let track = add_track_with_role(&mut core, "drums");
+    ok(
+        &mut core,
+        Command::AddSection {
+            name: "Cap".to_string(),
+            start: BAR_TICKS,
+            end: BAR_TICKS + 4096 * BAR_TICKS,
+        },
+    );
+    ok(
+        &mut core,
+        Command::SetEnergyPoints {
+            points: vec![EnergyPoint {
+                tick: 0,
+                value: 1.0,
+            }],
+        },
+    );
+
+    let r = ok(
+        &mut core,
+        Command::FillFromCurve {
+            seed: None,
+            name: None,
+        },
+    );
+    assert_eq!(r["sections"][0]["active_tracks"], json!([track.clone()]));
+    let branch = r["branch_id"].as_str().expect("branch_id").to_string();
+    ok(&mut core, Command::SwitchBranch { branch });
+    let project = core.project();
+    let s = section(&project, "Cap");
+    let t = project
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .expect("track");
+    let tiles = t
+        .clips
+        .iter()
+        .filter(|c| {
+            let (st, m) = clip_pos_muted(c);
+            s.start <= st && st < s.end && !m
+        })
+        .count();
+    assert_eq!(tiles, 4096, "the section should be fully tiled");
+}

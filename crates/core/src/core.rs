@@ -42,7 +42,7 @@ use crate::model::{
     mean_energy, slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget,
     ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument, Pad, PadMode, Pattern,
     PatternOrigin, Project, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole,
-    AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
+    AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, BAR_TICKS, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
     CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY,
     ENERGY_POINTS_MAX, FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
     PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN,
@@ -6891,6 +6891,11 @@ impl Core {
         })
     }
 
+    /// Cap on the tiled clip copies one `fill_from_curve` may plan,
+    /// checked BEFORE the branch fork so a gigantic section errors
+    /// fast instead of allocating a `Clip` per tile.
+    const FILL_TILES_MAX: u64 = 4096;
+
     /// `fill_from_curve`: arranges the song into a NEW branch so each
     /// section's active-track count follows the energy curve — the
     /// live doc is untouched (like `create_branch`, `changed:false`).
@@ -6968,17 +6973,18 @@ impl Core {
             }
             i = j;
         }
-        // The branch: a fork of the live doc (new peer id, shared
-        // media dir) whose doc gets the fill commit, then registers
-        // exactly like create_branch — the live doc is untouched.
-        let mut branch_core = self.fork();
         let n = candidates.len();
+        // Planning pass — runs BEFORE the fork: a `Clip` per tile is
+        // real allocation, so the tile count is capped here, while
+        // rejecting a gigantic section is still cheap.
         // Clip id → muted, keyed so overlapping sections settle on the
         // LAST one's verdict (sections are start-sorted). BTreeMap for
         // a deterministic write order.
         let mut mutes: BTreeMap<String, bool> = BTreeMap::new();
-        // (track id, new clip) tiled copies, in section×candidate order.
-        let mut adds: Vec<(String, Clip)> = Vec::new();
+        // (candidate, its template clip, span to tile) jobs in
+        // section×candidate order — `adds` keeps its old order.
+        let mut tilings: Vec<(&Track, &Clip, u64, u64)> = Vec::new();
+        let mut tile_total = 0u64;
         let mut sections_report: Vec<Value> = Vec::with_capacity(project.sections.len());
         for s in &project.sections {
             let m = mean_energy(&project.energy, s.start, s.end);
@@ -7008,13 +7014,30 @@ impl Core {
                         .min_by_key(|c| (clip_start(c), clip_id(c)))
                         .expect("candidate tracks have at least one clip");
                     let tlen = clip_len(template);
-                    let mut pos = s.start;
-                    while pos < s.end {
-                        let len = tlen.min(s.end - pos);
-                        let new_id = branch_core.next_id();
-                        adds.push((t.id.clone(), clip_tiled(template, new_id, pos, len)));
-                        pos += len;
+                    // A 0-len clip can't come from the clip commands,
+                    // but remote ops are untrusted — skip the track
+                    // rather than tile copies that could never advance
+                    // `pos` (a forever-loop) nor be heard.
+                    if tlen == 0 {
+                        continue;
                     }
+                    // saturating_sub: an inverted remote section tiles
+                    // nothing instead of panicking on underflow.
+                    let span = s.end.saturating_sub(s.start);
+                    // ceil(span / tlen) without an overflowing `+ tlen`.
+                    let tiles = span / tlen + u64::from(span % tlen != 0);
+                    tile_total = tile_total.saturating_add(tiles);
+                    if tile_total > Self::FILL_TILES_MAX {
+                        let bars = span / BAR_TICKS + u64::from(span % BAR_TICKS != 0);
+                        // Suggest a 16-bar end, always ≤ i64::MAX and
+                        // > start so the fix itself validates.
+                        let short_end = s.start.saturating_add(16 * BAR_TICKS).min(i64::MAX as u64);
+                        return Err(invalid_args(format!(
+                            "fill_from_curve would place {tile_total} tile copies (limit {}): section \"{}\" ({}) is {bars} bars long. Shorten it with update_section, e.g. {{\"cmd\":\"update_section\",\"args\":{{\"section\":\"{}\",\"start\":{},\"end\":{short_end}}}}} (1 bar = {BAR_TICKS} ticks)",
+                            Self::FILL_TILES_MAX, s.name, s.id, s.id, s.start,
+                        )));
+                    }
+                    tilings.push((*t, template, s.start, s.end));
                 }
             }
             sections_report.push(json!({
@@ -7024,6 +7047,22 @@ impl Core {
                 "active_tracks": active_tracks,
                 "active_roles": active_roles,
             }));
+        }
+        // The branch: a fork of the live doc (new peer id, shared
+        // media dir) whose doc gets the fill commit, then registers
+        // exactly like create_branch — the live doc is untouched.
+        let mut branch_core = self.fork();
+        // (track id, new clip) tiled copies, in section×candidate order.
+        let mut adds: Vec<(String, Clip)> = Vec::with_capacity(tile_total as usize);
+        for &(t, template, start, end) in &tilings {
+            let tlen = clip_len(template);
+            let mut pos = start;
+            while pos < end {
+                let len = tlen.min(end - pos);
+                let new_id = branch_core.next_id();
+                adds.push((t.id.clone(), clip_tiled(template, new_id, pos, len)));
+                pos += len;
+            }
         }
         branch_core.commit(origin.clone(), "Fill from curve", move |root| {
             for (cid, muted) in &mutes {

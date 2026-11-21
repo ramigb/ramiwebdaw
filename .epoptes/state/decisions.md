@@ -174,3 +174,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c32 · split C-202: Fill button moved to C-206 · fill_from_curve was not in gen yet, so the energy lane could run in parallel with C-200
 2026-11-21 · c32 · M10 kept open: critic high C-215 (unbounded fill tiling → OOM from one huge section); M10 closes after C-215 + rerun of milestones-check M10 · untrusted-input non-negotiable
 2026-11-21 · c32 · M11 expanded into C-207..C-214 before M10 closed (planning only) · M10's last open item is one engineer fix; M11 can start alongside it next cycle
+2026-11-21 · c33 · CLAP for M11: Xenova/clap-htsat-unfused int8-quantized ONNX (audio 34 MB + text 127 MB) pinned to rev c28f288, not fp32 (619 MB) · 7 GB RAM box and smaller download; Apache-2.0; quality check is C-209's kick-vs-hat ranking test

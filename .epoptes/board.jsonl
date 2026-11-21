@@ -868,3 +868,11 @@
 {"ts":"2026-11-21T20:45:46.429Z","op":"add","id":"C-219","title":"docs: log fixed role ladder + fill_from_curve name arg in architecture Deviations (critic M10)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M10","assignee":"helper","priority":"med","cycle":32}
 {"ts":"2026-11-21T20:45:46.711Z","op":"set","id":"C-219","by":"orchestrator","cycle":32,"column":"done"}
 {"ts":"2026-11-21T20:45:46.713Z","op":"comment","id":"C-219","text":"logged both in docs/architecture.md Deviations (c32, orchestrator)","by":"orchestrator","cycle":32}
+{"ts":"2026-11-21T20:48:06.037Z","op":"set","id":"C-215","by":"orchestrator","cycle":33,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T20:48:06.326Z","op":"set","id":"C-208","by":"orchestrator","cycle":33,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-21T20:49:44.370Z","op":"set","id":"C-208","by":"orchestrator","cycle":33,"column":"review"}
+{"ts":"2026-11-21T20:49:44.649Z","op":"set","id":"C-208","by":"orchestrator","cycle":33,"column":"done"}
+{"ts":"2026-11-21T20:49:44.651Z","op":"comment","id":"C-208","text":"crates/ml/models.toml pins CLAP int8 ONNX (audio+text) + tokenizer/config at rev c28f288 with SHA-256 + size; scripts/fetch-models.sh downloads to .part, verifies, atomic mv; verified: fresh download exit 0, rerun prints ok x7; THIRD_PARTY row","by":"orchestrator","cycle":33}
+{"ts":"2026-11-21T20:53:25.287Z","op":"set","id":"C-215","by":"orchestrator","cycle":33,"column":"review"}
+{"ts":"2026-11-21T20:58:05.835Z","op":"set","id":"C-215","by":"orchestrator","cycle":33,"column":"done"}
+{"ts":"2026-11-21T20:58:05.837Z","op":"comment","id":"C-215","text":"fill_from_curve plans tiles before fork, FILL_TILES_MAX=4096 → invalid_args naming section id/name, bars, limit, update_section example; 0-len template skipped; tests fill_rejects_huge_section_without_oom + fill_at_cap_boundary_ok; check.sh OK target/check-c33.log, M10 PASS target/ms-M10-c33.log","by":"orchestrator","cycle":33}
