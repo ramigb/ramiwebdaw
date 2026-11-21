@@ -518,3 +518,14 @@
 {"ts":"2026-11-21T03:25:14.717Z","op":"set","id":"C-129","by":"orchestrator","cycle":19,"column":"review"}
 {"ts":"2026-11-21T03:35:33.724Z","op":"set","id":"C-129","by":"orchestrator","cycle":19,"column":"done"}
 {"ts":"2026-11-21T03:35:33.733Z","op":"comment","id":"C-129","text":"create/switch/list/merge_branch + save/open persistence; branches.rs 7 tests (done-when 4a)","by":"orchestrator","cycle":19}
+{"ts":"2026-11-21T03:35:34.046Z","op":"set","id":"C-132","by":"orchestrator","cycle":19,"column":"done"}
+{"ts":"2026-11-21T03:35:34.047Z","op":"comment","id":"C-132","text":"part a: canvas history scrubber, preview banner + restore, read-only gates, fake history; branch picker split to a new card","by":"orchestrator","cycle":19}
+{"ts":"2026-11-21T03:35:34.340Z","op":"add","id":"C-137","title":"M6-8b ui: branch picker in the top bar (list_branches, create incl. from the previewed moment, switch, merge; conflict pick-one once C-130 lands) + fake.ts branch mirror; vitest","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M6","assignee":"frontend","cycle":19}
+{"ts":"2026-11-21T03:36:20.988Z","op":"set","id":"C-130","by":"orchestrator","cycle":19,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T03:36:21.296Z","op":"set","id":"C-133","by":"orchestrator","cycle":19,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T03:40:14.243Z","op":"set","id":"C-133","by":"orchestrator","cycle":19,"column":"review"}
+{"ts":"2026-11-21T03:47:47.331Z","op":"set","id":"C-130","by":"orchestrator","cycle":19,"column":"review"}
+{"ts":"2026-11-21T03:51:23.054Z","op":"set","id":"C-130","by":"orchestrator","cycle":19,"column":"done"}
+{"ts":"2026-11-21T03:51:23.055Z","op":"comment","id":"C-130","text":"conflict.rs three-way detect (edit, delete_vs_edit), resolve_conflict; 4 tests (done-when 4b)","by":"orchestrator","cycle":19}
+{"ts":"2026-11-21T03:51:23.354Z","op":"set","id":"C-133","by":"orchestrator","cycle":19,"column":"done"}
+{"ts":"2026-11-21T03:51:23.356Z","op":"comment","id":"C-133","text":"rewrite = add_alternative rule; another-bassline plan; vitest + turns.mjs case passes on real headless","by":"orchestrator","cycle":19}

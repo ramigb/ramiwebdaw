@@ -55,3 +55,6 @@ One row per round, newest at the bottom.
 | c18 | 0h11m | C-125 C-124 | ok | stack commands + get_slot in core; snap Deviation line |
 | c18 | 0h28m | C-126 C-131 | ok | quantized bar switch in engine; stack badge/popover, [ ] flip |
 | c18 | 0h45m | C-127 | ok | dice command: seeded drum/melodic mutators, 5 done-when tests |
+| c19 | 0h16m | C-128 C-136 | ok | preview/restore moments (engine plays snapshot); Shift+D dice + strength slider |
+| c19 | 0h38m | C-129 C-132 | ok | branches create/switch/merge + persistence; canvas history scrubber + banner |
+| c19 | 1h05m | C-130 C-133 | ok | semantic merge conflicts + resolve_conflict; agent rewrite=add_alternative plan |
