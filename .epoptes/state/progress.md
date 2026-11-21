@@ -102,3 +102,4 @@ One row per round, newest at the bottom.
 | c34 | 0h19m | C-209 C-194 | ok | CLAP encoders rank kicks; docked view tabs; e2e locators exact |
 | c34 | 0h29m | C-210 | ok | per-folder embedding index, 10k search 53 ms debug |
 | c34 | 0h41m | C-211 | ok | download_model + ml_status + background folder indexing in headless |
+| c34 | 0h56m | (verify) | blocked | milestones-check: M1 Windows type check broke on ring → C-224 high |
