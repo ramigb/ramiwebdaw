@@ -23,6 +23,7 @@ import {
 import type { Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
 import { openPatternTarget } from "./openPattern";
+import SlicerView from "./SlicerView";
 
 /** One `list_instruments_and_presets` preset row. */
 interface PresetOption {
@@ -93,13 +94,14 @@ function parseDescriptors(reply: unknown): ParamDesc[] {
   });
 }
 
-type InstrumentKind = "kit" | "synth" | "melodic" | "none";
+type InstrumentKind = "kit" | "synth" | "melodic" | "slicer" | "none";
 
 const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
   const i = track?.kind?.instrument;
   if (i?.type === "synth") return "synth";
   if (i?.type === "sampler" && i.mode?.type === "melodic") return "melodic";
   if (i?.type === "sampler" && i.mode?.type === "kit") return "kit";
+  if (i?.type === "slicer") return "slicer";
   return "none";
 };
 
@@ -107,6 +109,7 @@ const KIND_LABELS: Record<InstrumentKind, string> = {
   kit: "Kit sampler",
   synth: "Synth",
   melodic: "Melodic sampler",
+  slicer: "Slicer",
   none: "Instrument",
 };
 
@@ -258,6 +261,7 @@ export default function InstrumentPanel(props: {
     if (
       tid === undefined ||
       kind() === "kit" ||
+      kind() === "slicer" ||
       track()?.kind?.type === "audio"
     ) {
       setParams([]);
@@ -359,49 +363,57 @@ export default function InstrumentPanel(props: {
             </p>
           }
         >
-        <select
-          data-testid="instrument-preset"
-          value=""
-          title="Load an instrument preset on this track (replaces the current instrument; undoable)."
-          onChange={onPresetChange}
-        >
-          <option value="" disabled hidden>
-            {instrumentLabel()}
-          </option>
-          <For each={presets()}>
-            {(p) => <option value={p.id}>{p.name}</option>}
-          </For>
-        </select>
-        <Show when={kind() === "kit"}>
-          <p class="iparam-hint" data-testid="instrument-kit-hint">
-            Kit: edit pads in Steps.
-          </p>
-        </Show>
-        <Show when={kind() === "synth" || kind() === "melodic"}>
-          <div class="instrument-params" data-testid="instrument-params">
-            <For each={params()}>
-              {(d) =>
-                d.kind === "enum" ? (
-                  <ParamEnum
-                    transport={props.transport}
-                    trackId={trackId}
-                    desc={d}
-                    value={() => enumValue(d)}
-                    onError={setError}
-                  />
-                ) : (
-                  <ParamSlider
-                    transport={props.transport}
-                    trackId={trackId}
-                    desc={d}
-                    value={() => numericValue(d)}
-                    onError={setError}
-                  />
-                )
-              }
+          <select
+            data-testid="instrument-preset"
+            value=""
+            title="Load an instrument preset on this track (replaces the current instrument; undoable)."
+            onChange={onPresetChange}
+          >
+            <option value="" disabled hidden>
+              {instrumentLabel()}
+            </option>
+            <For each={presets()}>
+              {(p) => <option value={p.id}>{p.name}</option>}
             </For>
-          </div>
-        </Show>
+          </select>
+          <Show when={kind() === "kit"}>
+            <p class="iparam-hint" data-testid="instrument-kit-hint">
+              Kit: edit pads in Steps.
+            </p>
+          </Show>
+          <Show when={kind() === "slicer"}>
+            <SlicerView
+              transport={props.transport}
+              context={props.context}
+              track={track}
+              onError={setError}
+            />
+          </Show>
+          <Show when={kind() === "synth" || kind() === "melodic"}>
+            <div class="instrument-params" data-testid="instrument-params">
+              <For each={params()}>
+                {(d) =>
+                  d.kind === "enum" ? (
+                    <ParamEnum
+                      transport={props.transport}
+                      trackId={trackId}
+                      desc={d}
+                      value={() => enumValue(d)}
+                      onError={setError}
+                    />
+                  ) : (
+                    <ParamSlider
+                      transport={props.transport}
+                      trackId={trackId}
+                      desc={d}
+                      value={() => numericValue(d)}
+                      onError={setError}
+                    />
+                  )
+                }
+              </For>
+            </div>
+          </Show>
         </Show>
       </Show>
       <Show when={error() !== null}>

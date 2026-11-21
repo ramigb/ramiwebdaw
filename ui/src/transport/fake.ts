@@ -44,17 +44,20 @@ const STRIP_PAD_MS = 10;
 const STRIP_PAD_MAX_MS = 10000;
 const STRIP_FADE_MS = 5;
 const STRIP_FADE_MAX_MS = 5000;
-/** `SLICER_ROOT_DEFAULT`/`SLICER_MAX_MARKERS` in model.rs — a new
- * slicer's root key and the hard cap on its marker count. */
+/** `SLICER_ROOT_DEFAULT`/`SLICER_MAX_MARKERS`/`SLICER_EDGE_MS` in
+ * model.rs — a new slicer's root key, the hard cap on its marker
+ * count, and the ~2 ms edge fade `slicer_to_kit` writes as each pad's
+ * attack/release. */
 const SLICER_ROOT_DEFAULT = 36;
 const SLICER_MAX_MARKERS = 128;
+const SLICER_EDGE_MS = 2.0;
 /** `slicer_max_markers`: slice i plays at `root_key + i`, which must
  * stay ≤ 127 — the cap binds first for root > 0. */
 const slicerMaxMarkers = (rootKey: number) =>
   Math.min(SLICER_MAX_MARKERS, Math.max(0, 128 - rootKey));
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -514,18 +517,22 @@ interface FakePattern {
       };
 }
 
+/** `Instrument::Slicer` in crates/core/src/model.rs: an imported file
+ * chopped at `markers_sec`, slice i playing at key `root_key + i`. */
+interface FakeSlicer {
+  type: "slicer";
+  audio: string;
+  markers_sec: number[];
+  root_key: number;
+  params: Record<string, number>;
+}
+
 /** A track's instrument, like `Instrument` in crates/core/src/model.rs. */
 type FakeInstrument =
   | { type: "sampler"; mode: { type: "kit"; pads: FakePad[] } }
   | { type: "sampler"; mode: { type: "melodic"; sample: string; root: number } }
   | { type: "synth"; params: Record<string, number> }
-  | {
-      type: "slicer";
-      audio: string;
-      markers_sec: number[];
-      root_key: number;
-      params: Record<string, number>;
-    };
+  | FakeSlicer;
 
 /** One take of an audio clip, like `Take` in crates/core/src/model.rs. */
 interface FakeTake {
@@ -579,6 +586,12 @@ interface FakeTrack {
   mute: boolean;
   solo: boolean;
 }
+
+/** A FakeTrack known to hold an instrument — what `slicerParts`
+ * proves before handing the track to a slicer command. */
+type FakeInstrumentTrack = FakeTrack & {
+  kind: { type: "instrument"; instrument: FakeInstrument };
+};
 
 interface FakeSlot {
   id: string;
@@ -1566,6 +1579,135 @@ export class FakeTransport implements Transport {
     return slicers === ""
       ? `track "${track.id}" ("${track.name}") is a ${what}, not a slicer — this command only works on slicer tracks; ${how}. The project has no slicer tracks yet`
       : `track "${track.id}" ("${track.name}") is a ${what}, not a slicer — this command only works on slicer tracks; ${how}. Slicer tracks: ${slicers}`;
+  }
+
+  /** `slicer_parts` in core.rs: resolve (track, slicer instrument) —
+   * the shared `set_slice_markers`/`auto_slice`/`slicer_to_kit`
+   * preamble. Unknown id → `unknown_track_err`, a non-instrument track
+   * → `not_instrument_track_err`, another instrument →
+   * `non_slicer_track_err`. */
+  private slicerParts(
+    id: unknown,
+  ):
+    | { track: FakeInstrumentTrack; instrument: FakeSlicer }
+    | { error: DispatchResult } {
+    const track = this.project.tracks.find((t) => t.id === id);
+    if (!track) {
+      return { error: err("invalid_args", this.unknownTrackMessage(id)) };
+    }
+    if (track.kind.type !== "instrument") {
+      return {
+        error: err("invalid_args", this.notInstrumentTrackMessage(track)),
+      };
+    }
+    const instrument = track.kind.instrument;
+    if (instrument.type !== "slicer") {
+      return {
+        error: err(
+          "invalid_args",
+          this.nonSlicerTrackMessage(track, instrument),
+        ),
+      };
+    }
+    // `track` stays the project's track object — the cast only labels
+    // the narrowing the checks above proved.
+    return { track: track as FakeInstrumentTrack, instrument };
+  }
+
+  /** `slicer_audio_file` in core.rs: the slicer's file in
+   * `project.audio` — the shared dangling-id error naming the track
+   * and the `set_instrument` fix. */
+  private slicerAudioFile(
+    track: FakeTrack,
+    instrument: FakeSlicer,
+  ): FakeAudioFile | { error: DispatchResult } {
+    const file = this.project.audio[instrument.audio];
+    if (file === undefined) {
+      return {
+        error: err(
+          "invalid_args",
+          `the slicer on track "${track.id}" references audio "${instrument.audio}", which is not in project.audio — re-set it with set_instrument: {"track":"${track.id}","preset":"slicer","audio":"<audio_id>"}. Imported audio: ${this.audioIdList()}`,
+        ),
+      };
+    }
+    return file;
+  }
+
+  /** `set_slice_markers`'s validate + write once `slicer_parts` has
+   * resolved: markers must be ≥1 finite numbers ≥ 0, below the audio
+   * duration, strictly increasing as given (the caller sorts), and
+   * within the root-key marker cap. A same-markers set is a no-op:
+   * `changed:false`. One commit, one undo step. `auto_slice` hands its
+   * computed list through here, like core. */
+  private applySliceMarkers(
+    track: FakeTrack,
+    instrument: FakeSlicer,
+    markersRaw: unknown,
+  ): DispatchResult {
+    const markers = markersRaw;
+    if (!Array.isArray(markers)) {
+      return err(
+        "invalid_args",
+        `markers_sec must be an array of slice start times in seconds, sorted ascending (got ${JSON.stringify(markers)}). Example: {"track":"${track.id}","markers_sec":[0.0, 0.5]}`,
+      );
+    }
+    if (markers.length === 0) {
+      return err(
+        "invalid_args",
+        `markers_sec must hold at least one slice start — an empty list would leave zero slices. Example: {"track":"${track.id}","markers_sec":[0.0]}`,
+      );
+    }
+    const max = slicerMaxMarkers(instrument.root_key);
+    if (markers.length > max) {
+      return err(
+        "invalid_args",
+        `markers_sec holds ${markers.length} markers but this slicer takes at most ${max} (slice i plays at root_key ${instrument.root_key} + i, which must stay ≤ 127, capped at ${SLICER_MAX_MARKERS} slices). Send fewer markers`,
+      );
+    }
+    const file = this.slicerAudioFile(track, instrument);
+    if ("error" in file) return file.error;
+    const dur = file.frames / file.sample_rate;
+    for (let i = 0; i < markers.length; i++) {
+      const m = markers[i] as unknown;
+      if (typeof m !== "number" || !Number.isFinite(m) || m < 0 || m >= dur) {
+        return err(
+          "invalid_args",
+          `markers_sec[${i}] must be a finite number ≥ 0 and below the audio duration ${dur.toFixed(3)}s (got ${JSON.stringify(m)}). Example: {"track":"${track.id}","markers_sec":[0.0]}`,
+        );
+      }
+    }
+    for (let i = 1; i < markers.length; i++) {
+      if ((markers[i] as number) <= (markers[i - 1] as number)) {
+        return err(
+          "invalid_args",
+          `markers_sec must be strictly increasing — sort ascending and remove duplicates (got ${JSON.stringify(markers)})`,
+        );
+      }
+    }
+    if (
+      markers.length === instrument.markers_sec.length &&
+      markers.every((m, i) => m === instrument.markers_sec[i])
+    ) {
+      return ok(
+        {
+          track_id: track.id,
+          markers_sec: markers,
+          slices: markers.length,
+        },
+        false,
+      );
+    }
+    this.commit();
+    instrument.markers_sec = markers.map((m) => m as number);
+    this.pendingLabel = `Set ${markers.length} slice markers on "${track.name}"`;
+    return ok(
+      {
+        track_id: track.id,
+        markers_sec: instrument.markers_sec,
+        slices: instrument.markers_sec.length,
+      },
+      true,
+    );
   }
 
   /** `unknown_section_err`: a section id that is not in the
@@ -4133,91 +4275,163 @@ export class FakeTransport implements Transport {
         return err("invalid_args", this.kitTrackParamMessage(track));
       }
       case "set_slice_markers": {
-        const track = this.project.tracks.find((t) => t.id === args.track);
-        if (!track) {
-          return err("invalid_args", this.unknownTrackMessage(args.track));
-        }
-        if (track.kind.type !== "instrument") {
-          return err("invalid_args", this.notInstrumentTrackMessage(track));
-        }
-        const instrument = track.kind.instrument;
-        if (instrument.type !== "slicer") {
-          return err(
-            "invalid_args",
-            this.nonSlicerTrackMessage(track, instrument),
-          );
-        }
-        const markers = args.markers_sec;
-        if (!Array.isArray(markers)) {
-          return err(
-            "invalid_args",
-            `markers_sec must be an array of slice start times in seconds, sorted ascending (got ${JSON.stringify(markers)}). Example: {"track":"${track.id}","markers_sec":[0.0, 0.5]}`,
-          );
-        }
-        if (markers.length === 0) {
-          return err(
-            "invalid_args",
-            `markers_sec must hold at least one slice start — an empty list would leave zero slices. Example: {"track":"${track.id}","markers_sec":[0.0]}`,
-          );
-        }
+        const parts = this.slicerParts(args.track);
+        if ("error" in parts) return parts.error;
+        return this.applySliceMarkers(
+          parts.track,
+          parts.instrument,
+          args.markers_sec,
+        );
+      }
+      case "auto_slice": {
+        const parts = this.slicerParts(args.track);
+        if ("error" in parts) return parts.error;
+        const { track, instrument } = parts;
         const max = slicerMaxMarkers(instrument.root_key);
-        if (markers.length > max) {
-          return err(
-            "invalid_args",
-            `markers_sec holds ${markers.length} markers but this slicer takes at most ${max} (slice i plays at root_key ${instrument.root_key} + i, which must stay ≤ 127, capped at ${SLICER_MAX_MARKERS} slices). Send fewer markers`,
-          );
-        }
-        const file = this.project.audio[instrument.audio];
-        if (file === undefined) {
-          return err(
-            "invalid_args",
-            `the slicer on track "${track.id}" references audio "${instrument.audio}", which is not in project.audio — re-set it with set_instrument: {"track":"${track.id}","preset":"slicer","audio":"<audio_id>"}. Imported audio: ${this.audioIdList()}`,
-          );
-        }
-        const dur = file.frames / file.sample_rate;
-        for (let i = 0; i < markers.length; i++) {
-          const m = markers[i] as unknown;
+        const method = args.method;
+        let markers: number[];
+        let truncated = false;
+        if (method === "transients") {
+          if (args.count !== undefined && args.count !== null) {
+            return err(
+              "invalid_args",
+              `method "transients" takes no "count" — drop it ("count" is for method "grid"). Example: {"track":"${track.id}","method":"transients"}`,
+            );
+          }
+          const sens =
+            args.sensitivity === undefined || args.sensitivity === null
+              ? 0.5
+              : args.sensitivity;
           if (
-            typeof m !== "number" ||
-            !Number.isFinite(m) ||
-            m < 0 ||
-            m >= dur
+            typeof sens !== "number" ||
+            !Number.isFinite(sens) ||
+            sens < 0 ||
+            sens > 1
           ) {
             return err(
               "invalid_args",
-              `markers_sec[${i}] must be a finite number ≥ 0 and below the audio duration ${dur.toFixed(3)}s (got ${JSON.stringify(m)}). Example: {"track":"${track.id}","markers_sec":[0.0]}`,
+              `sensitivity must be between 0 and 1 (got ${JSON.stringify(args.sensitivity)})`,
             );
           }
-        }
-        for (let i = 1; i < markers.length; i++) {
-          if ((markers[i] as number) <= (markers[i - 1] as number)) {
+          const file = this.slicerAudioFile(track, instrument);
+          if ("error" in file) return file.error;
+          const dur = file.frames / file.sample_rate;
+          // FAKE: seeded audio has metadata only — no waveform to run
+          // onset detection on. The canned substitute is deterministic
+          // per file: 16 candidates at fixed fractions of the duration,
+          // of which sensitivity keeps the first
+          // `1 + round(sens * 15)`, so a higher sensitivity finds more
+          // onsets like the real spectral-flux detector does.
+          const kept = 1 + Math.round(sens * 15);
+          const times: number[] = [];
+          for (let k = 0; k < kept; k++) {
+            times.push((dur * (2 * k + 1)) / 32);
+          }
+          times.sort((a, b) => a - b);
+          markers = [...new Set(times.filter((t) => t >= 0 && t < dur))];
+          if (markers.length === 0) {
             return err(
               "invalid_args",
-              `markers_sec must be strictly increasing — sort ascending and remove duplicates (got ${JSON.stringify(markers)})`,
+              `no transients detected in audio "${instrument.audio}" at sensitivity ${sens} — raise it (try 0.8: {"track":"${track.id}","method":"transients","sensitivity":0.8}) or slice an even grid instead: {"track":"${track.id}","method":"grid","count":16}`,
             );
           }
-        }
-        if (
-          markers.length === instrument.markers_sec.length &&
-          markers.every((m, i) => m === instrument.markers_sec[i])
-        ) {
-          return ok(
-            {
-              track_id: track.id,
-              markers_sec: markers,
-              slices: markers.length,
-            },
-            false,
+          truncated = markers.length > max;
+          markers = markers.slice(0, max);
+        } else if (method === "grid") {
+          if (args.sensitivity !== undefined && args.sensitivity !== null) {
+            return err(
+              "invalid_args",
+              `method "grid" takes no "sensitivity" — drop it ("sensitivity" is for method "transients"). Example: {"track":"${track.id}","method":"grid","count":16}`,
+            );
+          }
+          const n = args.count;
+          if (n === undefined || n === null) {
+            return err(
+              "invalid_args",
+              `method "grid" needs "count" — how many equal slices, 1..=${max} on this slicer (root_key ${instrument.root_key} + i must stay ≤ 127). Example: {"track":"${track.id}","method":"grid","count":16}`,
+            );
+          }
+          if (
+            typeof n !== "number" ||
+            !Number.isInteger(n) ||
+            n < 1 ||
+            n > max
+          ) {
+            return err(
+              "invalid_args",
+              `count must be between 1 and ${max} — this slicer takes at most ${max} markers (slice i plays at root_key ${instrument.root_key} + i, which must stay ≤ 127). Got ${JSON.stringify(n)}`,
+            );
+          }
+          const file = this.slicerAudioFile(track, instrument);
+          if ("error" in file) return file.error;
+          const dur = file.frames / file.sample_rate;
+          const step = dur / n;
+          markers = [];
+          for (let i = 0; i < n; i++) {
+            // `round_dec(i * step, 6)` in core.
+            const m = Math.round(i * step * 1e6) / 1e6;
+            if (m < dur && !markers.includes(m)) markers.push(m);
+          }
+        } else {
+          return err(
+            "invalid_args",
+            `method must be "transients" or "grid" (got ${JSON.stringify(args.method)}). Example: {"track":"${track.id}","method":"grid","count":16}`,
           );
         }
+        const res = this.applySliceMarkers(track, instrument, markers);
+        if (res.ok) {
+          const value = res.value as Record<string, unknown>;
+          value.method = method;
+          if (method === "transients") value.truncated = truncated;
+        }
+        return res;
+      }
+      case "slicer_to_kit": {
+        const parts = this.slicerParts(args.track);
+        if ("error" in parts) return parts.error;
+        const { track, instrument } = parts;
+        const file = this.slicerAudioFile(track, instrument);
+        if ("error" in file) return file.error;
+        const dur = file.frames / file.sample_rate;
+        const frac = (sec: number) =>
+          dur > 0 ? Math.max(0, Math.min(1, sec / dur)) : 0;
+        // Slice i → a one-shot pad on key root_key + i playing the
+        // slicer's file over [marker_i/dur, marker_{i+1}/dur) with the
+        // slicer's SLICER_EDGE_MS fades as attack/release, so a
+        // converted slicer renders identically.
+        const pads: FakePad[] = [];
+        for (const [i, m] of instrument.markers_sec.entries()) {
+          const key = instrument.root_key + i;
+          if (key > 127) break;
+          const next = instrument.markers_sec[i + 1];
+          pads.push({
+            id: this.nextId(),
+            key,
+            sample: instrument.audio,
+            gain_db: 0,
+            pan: 0,
+            pitch: 0,
+            start: frac(m),
+            end: dur > 0 && next !== undefined ? frac(next) : 1,
+            attack_ms: SLICER_EDGE_MS,
+            decay_ms: 0,
+            sustain: 1,
+            release_ms: SLICER_EDGE_MS,
+            choke: 0,
+            mode: "one_shot",
+          });
+        }
         this.commit();
-        instrument.markers_sec = markers.map((m) => m as number);
-        this.pendingLabel = `Set ${markers.length} slice markers on "${track.name}"`;
+        track.kind.instrument = {
+          type: "sampler",
+          mode: { type: "kit", pads },
+        };
+        this.pendingLabel = `Convert slicer on "${track.name}" to a ${pads.length}-pad kit`;
         return ok(
           {
             track_id: track.id,
-            markers_sec: instrument.markers_sec,
-            slices: instrument.markers_sec.length,
+            pads: pads.map((p) => ({ id: p.id, key: p.key })),
+            instrument: clone(track.kind.instrument),
           },
           true,
         );

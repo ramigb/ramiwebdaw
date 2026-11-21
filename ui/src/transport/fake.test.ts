@@ -1522,6 +1522,183 @@ describe("FakeTransport slicer", () => {
     expect(instrument.type).toBe("slicer");
     expect(instrument.markers_sec).toEqual([0]);
   });
+
+  it("auto_slice grid matches i*dur/count and is one undo step", async () => {
+    const t = new FakeTransport();
+    const audio = t.seedAudio({
+      name: "break.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 176400,
+    });
+    const track = await instrumentTrack(t);
+    const seeded = await cmd(t, "set_instrument", {
+      track,
+      preset: "slicer",
+      audio,
+    });
+    expect(seeded.ok).toBe(true);
+
+    // Grid needs count; count takes no sensitivity.
+    const noCount = await cmd(t, "auto_slice", { track, method: "grid" });
+    expect(noCount.ok).toBe(false);
+    if (!noCount.ok) {
+      expect(noCount.error.message).toContain('method "grid" needs "count"');
+    }
+    const badCount = await cmd(t, "auto_slice", {
+      track,
+      method: "grid",
+      count: 0,
+    });
+    expect(badCount.ok).toBe(false);
+    if (!badCount.ok) {
+      expect(badCount.error.message).toContain("count must be between 1 and");
+    }
+    const wrongArg = await cmd(t, "auto_slice", {
+      track,
+      method: "grid",
+      count: 4,
+      sensitivity: 0.5,
+    });
+    expect(wrongArg.ok).toBe(false);
+    if (!wrongArg.ok) {
+      expect(wrongArg.error.message).toContain(
+        'method "grid" takes no "sensitivity"',
+      );
+    }
+
+    // 4 s / 4 slices → markers at 0, 1, 2, 3.
+    const r = await cmd(t, "auto_slice", {
+      track,
+      method: "grid",
+      count: 4,
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: {
+        track_id: track,
+        markers_sec: [0, 1, 2, 3],
+        slices: 4,
+        method: "grid",
+      },
+      changed: true,
+    });
+    expect((await instrumentOf(t, track)).markers_sec).toEqual([0, 1, 2, 3]);
+
+    // One undo step restores [0]; the track stays a slicer.
+    const u = await cmd(t, "undo", {});
+    expect(u).toEqual({ ok: true, value: { undone: true }, changed: true });
+    const instrument = await instrumentOf(t, track);
+    expect(instrument.type).toBe("slicer");
+    expect(instrument.markers_sec).toEqual([0]);
+  });
+
+  it("auto_slice transients writes the canned onsets and reports method", async () => {
+    const t = new FakeTransport();
+    const audio = t.seedAudio({
+      name: "break.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 176400,
+    });
+    const track = await instrumentTrack(t);
+    await cmd(t, "set_instrument", { track, preset: "slicer", audio });
+
+    // Transients takes no count.
+    const wrongArg = await cmd(t, "auto_slice", {
+      track,
+      method: "transients",
+      count: 4,
+    });
+    expect(wrongArg.ok).toBe(false);
+    if (!wrongArg.ok) {
+      expect(wrongArg.error.message).toContain(
+        'method "transients" takes no "count"',
+      );
+    }
+
+    // The fake's canned onsets: sensitivity 1 keeps all 16 candidates
+    // at (2k+1)/32 of the 4 s file → 0.125, 0.375, …, 3.875.
+    const r = await cmd(t, "auto_slice", {
+      track,
+      method: "transients",
+      sensitivity: 1,
+    });
+    const expected = Array.from(
+      { length: 16 },
+      (_, k) => (4 * (2 * k + 1)) / 32,
+    );
+    expect(r).toEqual({
+      ok: true,
+      value: {
+        track_id: track,
+        markers_sec: expected,
+        slices: 16,
+        method: "transients",
+        truncated: false,
+      },
+      changed: true,
+    });
+  });
+
+  it("slicer_to_kit replaces the slicer with one pad per slice", async () => {
+    const t = new FakeTransport();
+    const audio = t.seedAudio({
+      name: "break.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 176400,
+    });
+    const track = await instrumentTrack(t);
+    await cmd(t, "set_instrument", { track, preset: "slicer", audio });
+    await cmd(t, "set_slice_markers", {
+      track,
+      markers_sec: [0, 0.5, 1.5],
+    });
+
+    const r = await cmd(t, "slicer_to_kit", { track });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const value = r.value as {
+      track_id: string;
+      pads: { id: string; key: number }[];
+      instrument: {
+        type: string;
+        mode: { type: string; pads: Record<string, unknown>[] };
+      };
+    };
+    expect(value.track_id).toBe(track);
+    expect(value.pads.map((p) => p.key)).toEqual([36, 37, 38]);
+    expect(value.instrument.type).toBe("sampler");
+    expect(value.instrument.mode.type).toBe("kit");
+    expect(value.instrument.mode.pads).toHaveLength(3);
+
+    const instrument = await instrumentOf(t, track);
+    expect(instrument.type).toBe("sampler");
+    const pads = (instrument.mode as { pads: Record<string, unknown>[] }).pads;
+    expect(pads).toHaveLength(3);
+    // Slice i's pad: key root+i, the slicer's file, [start,end) as a
+    // fraction of the 4 s file, 2 ms edge fades, one-shot.
+    expect(pads[0]).toMatchObject({
+      key: 36,
+      sample: audio,
+      start: 0,
+      end: 0.125,
+      attack_ms: 2,
+      release_ms: 2,
+      mode: "one_shot",
+    });
+    expect(pads[1]).toMatchObject({ key: 37, start: 0.125, end: 0.375 });
+    expect(pads[2]).toMatchObject({ key: 38, start: 0.375, end: 1 });
+    expect(typeof pads[0].id).toBe("string");
+
+    // One undo step restores the slicer exactly.
+    const u = await cmd(t, "undo", {});
+    expect(u).toEqual({ ok: true, value: { undone: true }, changed: true });
+    const restored = await instrumentOf(t, track);
+    expect(restored.type).toBe("slicer");
+    expect(restored.markers_sec).toEqual([0, 0.5, 1.5]);
+  });
 });
 
 describe("FakeTransport arm/monitor + recording", () => {

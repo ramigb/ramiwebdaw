@@ -688,3 +688,7 @@
 {"ts":"2026-11-21T07:55:55.075Z","op":"set","id":"C-167","by":"orchestrator","cycle":25,"column":"review"}
 {"ts":"2026-11-21T08:00:13.099Z","op":"set","id":"C-167","by":"orchestrator","cycle":25,"column":"done"}
 {"ts":"2026-11-21T08:00:13.100Z","op":"comment","id":"C-167","text":"slicer_to_kit: one kit pad per slice (AudioId sample, fractions, edge fades), one undo step; engine kit pads play AudioIds; render identical before/after (<1e-6)","by":"orchestrator","cycle":25}
+{"ts":"2026-11-21T08:02:05.549Z","op":"set","id":"C-169","by":"orchestrator","cycle":26,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T08:16:06.100Z","op":"set","id":"C-169","by":"orchestrator","cycle":26,"column":"review"}
+{"ts":"2026-11-21T08:16:06.403Z","op":"set","id":"C-169","by":"orchestrator","cycle":26,"column":"done"}
+{"ts":"2026-11-21T08:16:06.404Z","op":"comment","id":"C-169","text":"SlicerView in detail strip: waveform+markers add/move/delete (one set_slice_markers on release), auto-slice, convert to kit; fake.ts auto_slice+slicer_to_kit; e2e slicer story (markers ±5 ms, onsets per slice)","by":"orchestrator","cycle":26}

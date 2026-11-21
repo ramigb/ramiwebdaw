@@ -1,0 +1,266 @@
+import { expect, test, type Page } from "@playwright/test";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TICKS_PER_STEP } from "../src/position";
+
+// M8 hero story (done-when): a slicer track auto-slices a break by
+// transients from the Slicer view in the detail strip, and every slice
+// plays from its step row. Setup (import, track, pattern, opening
+// Steps) goes through the engine ws helper — the real user gestures
+// start at the Auto-slice button. Truth is re-read over a second ws
+// connection (get_pattern markers + rendered onsets), never from the
+// UI mirror alone.
+//
+// The headless ws URL must match playwright.config.ts's VITE_RDAW_WS —
+// the app's own transport resolves the same value.
+const WS_URL = "ws://127.0.0.1:8766";
+
+interface EngineFrame {
+  id?: number;
+  ok?: boolean;
+  value?: unknown;
+  error?: { message?: string };
+}
+
+/** One request → one reply over a fresh WebSocket opened inside the
+ * page, same frame shape WsTransport sends ({id, cmd|query, args}). */
+function engine(
+  page: Page,
+  req: { cmd?: string; query?: string; args: Record<string, unknown> },
+): Promise<unknown> {
+  return page.evaluate(
+    ({ url, req }) =>
+      new Promise<unknown>((resolve, reject) => {
+        const ws = new WebSocket(url);
+        const timer = setTimeout(() => {
+          ws.close();
+          reject(new Error("engine reply timeout"));
+        }, 10_000);
+        ws.onopen = () => ws.send(JSON.stringify({ id: 1, ...req }));
+        ws.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error(`websocket to ${url} failed`));
+        };
+        ws.onmessage = (ev) => {
+          let msg: EngineFrame;
+          try {
+            msg = JSON.parse(String(ev.data)) as EngineFrame;
+          } catch {
+            return; // untrusted frame: ignore
+          }
+          if (msg.id !== 1) return; // pushes and other replies: not ours
+          clearTimeout(timer);
+          ws.close();
+          if (msg.ok === true) resolve(msg.value);
+          else reject(new Error(msg.error?.message ?? "engine error"));
+        };
+      }),
+    { url: WS_URL, req },
+  );
+}
+
+/** The four burst times the fixture WAV plants, in seconds. */
+const CLICK_SECS = [0.2, 0.7, 1.2, 1.7];
+
+/**
+ * A 16-bit PCM mono 48 kHz WAV, 2.0 s: exponentially decaying noise
+ * bursts (5 ms, 1.5 ms decay) at CLICK_SECS over a −70 dBFS hash-noise
+ * floor — the fixture crates/core/tests/slicer.rs
+ * `auto_slice_transients_within_5ms` proves lands exactly one onset per
+ * hit within ~1 ms. (Steady bursts double-count: a constant-amplitude
+ * gate-off splashes the spectrum into a second fake onset, and a slow
+ * decay keeps feeding the flux.)
+ */
+function writeClicksWav(file: string): void {
+  const rate = 48_000;
+  const frames = rate * 2; // 2.0 s
+  const dataLen = frames * 2;
+  const b = new Uint8Array(44 + dataLen);
+  const dv = new DataView(b.buffer);
+  const ascii = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) b[off + i] = s.charCodeAt(i);
+  };
+  ascii(0, "RIFF");
+  dv.setUint32(4, 36 + dataLen, true);
+  ascii(8, "WAVE");
+  ascii(12, "fmt ");
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true);
+  dv.setUint16(22, 1, true);
+  dv.setUint32(24, rate, true);
+  dv.setUint32(28, rate * 2, true);
+  dv.setUint16(32, 2, true);
+  dv.setUint16(34, 16, true);
+  ascii(36, "data");
+  dv.setUint32(40, dataLen, true);
+  // −70 dBFS floor, then the clicks on top — same hashing as
+  // write_hits_wav in crates/core/tests/slicer.rs.
+  const pcm = new Float64Array(frames);
+  for (let i = 0; i < frames; i++) {
+    const h = Math.imul(i >>> 0, 2654435761) >>> 0;
+    pcm[i] = 3.16e-4 * ((h >>> 8) / 8388608 - 1);
+  }
+  const amps = [0.8, 0.6, 0.7, 0.5];
+  const burst = Math.round(rate * 0.005); // 5 ms
+  for (const [k, t] of CLICK_SECS.entries()) {
+    const s0 = Math.round(t * rate);
+    for (let i = 0; i < burst && s0 + i < frames; i++) {
+      const h = (Math.imul(i >>> 0, 747796405) + k) >>> 0;
+      const n = (h >>> 8) / 8388608 - 1;
+      pcm[s0 + i] += amps[k] * n * Math.exp(-i / 72);
+    }
+  }
+  for (let i = 0; i < frames; i++) {
+    const s = Math.max(-1, Math.min(1, pcm[i]));
+    dv.setInt16(44 + i * 2, Math.round(s * 32_767), true);
+  }
+  writeFileSync(file, b);
+}
+
+interface CtxNote {
+  key: number;
+  start: number;
+}
+interface PatternReply {
+  pattern: { id: string; notes?: CtxNote[] };
+}
+interface CtxReply {
+  project: { tempo_bpm: number };
+}
+
+test("slicer auto-slice plays from steps", async ({ page }) => {
+  const wavPath = join(tmpdir(), `rdaw-e2e-slicer-${Date.now()}.wav`);
+  writeClicksWav(wavPath);
+  try {
+    await page.goto("/");
+
+    // All specs share the run's one headless server: close any tx a
+    // crashed turn left open and reset to the default project.
+    await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+    await engine(page, { cmd: "new_project", args: {} });
+    await page.goto("/");
+    await expect(page.getByTestId("playlist")).toBeVisible();
+
+    // Setup over the ws helper: import the break, one track → slicer
+    // on it, a 1-bar pattern placed at 0, Steps opened on the pattern.
+    const audioId = (
+      (await engine(page, {
+        cmd: "import_audio",
+        args: { path: wavPath },
+      })) as { audio_id: string }
+    ).audio_id;
+    const trackId = (
+      (await engine(page, {
+        cmd: "add_track",
+        args: { kind: "instrument" },
+      })) as { track_id: string }
+    ).track_id;
+    await engine(page, {
+      cmd: "set_instrument",
+      args: { track: trackId, preset: "slicer", audio: audioId },
+    });
+    const patternId = (
+      (await engine(page, {
+        cmd: "create_pattern",
+        args: { track: trackId },
+      })) as { pattern_id: string }
+    ).pattern_id;
+    await engine(page, {
+      cmd: "add_pattern_clip",
+      args: { track: trackId, pattern: patternId, start: 0 },
+    });
+    await engine(page, {
+      cmd: "show",
+      args: { view: "steps", target: patternId },
+    });
+
+    // The detail strip swaps in the Slicer view for the open
+    // pattern's track; Steps stays the main view.
+    const view = page.getByTestId("slicer-view");
+    await expect(view).toBeVisible();
+    await expect(page.getByTestId("step-sequencer")).toBeVisible();
+
+    // IN THE UI: pick transients and click Auto-slice — one
+    // auto_slice command writes the four onset markers.
+    await page.getByTestId("slicer-method").selectOption("transients");
+    await page.getByTestId("slicer-auto-slice").click();
+
+    // data-markers is the mirror of markers_sec: four markers, each
+    // within ±5 ms of a burst time.
+    const markers = async () =>
+      ((await view.getAttribute("data-markers")) ?? "")
+        .split(",")
+        .filter((s) => s !== "")
+        .map(Number);
+    await expect.poll(markers).toHaveLength(CLICK_SECS.length);
+    const got = await markers();
+    for (let i = 0; i < CLICK_SECS.length; i++) {
+      expect(
+        Math.abs(got[i] - CLICK_SECS[i]),
+        `marker ${i} should be within 5 ms of ${CLICK_SECS[i]}s`,
+      ).toBeLessThanOrEqual(0.005);
+    }
+
+    // Steps shows one row per slice (root key 36 + i). Toggle a step
+    // on each of the four slice rows — none at step 0: onset
+    // detection can't call a transient at t=0 (no quiet baseline
+    // before it, so the adaptive threshold swallows the peak).
+    const STEPS = [4, 8, 12, 15];
+    const stepOf = (i: number) => STEPS[i];
+    for (let i = 0; i < CLICK_SECS.length; i++) {
+      await page.getByTestId(`step-${36 + i}-${stepOf(i)}`).click();
+    }
+
+    // Truth over the wire: the pattern now holds notes at keys
+    // root..root+3 — every slice triggers from its row.
+    const pattern = (await engine(page, {
+      query: "get_pattern",
+      args: { pattern: patternId },
+    })) as PatternReply;
+    const notes = pattern.pattern.notes ?? [];
+    for (let i = 0; i < CLICK_SECS.length; i++) {
+      expect(
+        notes.some(
+          (n) => n.key === 36 + i && n.start === stepOf(i) * TICKS_PER_STEP,
+        ),
+        `no note at key ${36 + i} step ${stepOf(i)}`,
+      ).toBe(true);
+    }
+
+    // …and they sound: an offline render of the track has level and
+    // an onset at each played step (the slice's click).
+    const tempo = (
+      (await engine(page, { query: "get_context", args: {} })) as CtxReply
+    ).project.tempo_bpm;
+    const stepSec = (TICKS_PER_STEP / 960) * (60 / tempo);
+    const rendered = (await engine(page, {
+      query: "render_and_analyze",
+      args: {
+        features: ["peak_db", "duration", "onsets"],
+        tracks: [trackId],
+      },
+    })) as { peak_db?: unknown; onsets?: unknown };
+    expect(
+      typeof rendered.peak_db === "number" && Number.isFinite(rendered.peak_db),
+      `render has a level: ${JSON.stringify(rendered)}`,
+    ).toBe(true);
+    const onsets = Array.isArray(rendered.onsets)
+      ? (rendered.onsets as number[])
+      : [];
+    for (let i = 0; i < CLICK_SECS.length; i++) {
+      const t = stepOf(i) * stepSec;
+      expect(
+        onsets.some((o) => Math.abs(o - t) <= 0.005),
+        `no rendered onset within 5 ms of step time ${t}s in ${JSON.stringify(onsets)}`,
+      ).toBe(true);
+    }
+
+    // Leave the shared engine as found — fresh default project — so
+    // later specs see their clean slate.
+    await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+    await engine(page, { cmd: "new_project", args: {} });
+  } finally {
+    rmSync(wavPath, { force: true });
+  }
+});

@@ -98,14 +98,45 @@ describe("instrument panel", () => {
   });
 
   it("a kit track shows the pads hint instead of params", async () => {
-    const { getByTestId, queryByTestId } =
-      await renderProject("starter_kit");
+    const { getByTestId, queryByTestId } = await renderProject("starter_kit");
     await waitFor(() =>
       expect(getByTestId("instrument-kit-hint").textContent).toBe(
         "Kit: edit pads in Steps.",
       ),
     );
     expect(queryByTestId("param-cutoff_hz")).toBeNull();
+  });
+
+  it("a slicer track shows the slicer view in the detail strip", async () => {
+    const transport = new FakeTransport();
+    const audio = transport.seedAudio({
+      name: "break.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 176400,
+    });
+    const { track_id } = await dispatch(transport, {
+      cmd: "add_track",
+      args: { kind: "instrument" },
+    });
+    await dispatch(transport, {
+      cmd: "set_instrument",
+      args: { track: track_id, preset: "slicer", audio },
+    });
+    await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track: track_id },
+    });
+    const utils = render(() => <App transport={transport} />);
+
+    await waitFor(() => utils.getByTestId("slicer-view"));
+    // The preset picker labels the kind; Steps stays the main view so
+    // the slices can be played from step rows.
+    expect(utils.getByTestId("instrument-preset").textContent).toContain(
+      "Slicer",
+    );
+    expect(utils.getByTestId("step-sequencer")).toBeTruthy();
+    expect(utils.queryByTestId("instrument-params")).toBeNull();
   });
 
   it("the Browser Instruments menu dispatches add_track with the picked preset", async () => {
