@@ -69,4 +69,4 @@ One row per round, newest at the bottom.
 | c22 | 0h58m | C-148 C-29 | ok | core recording + take stack (1 fix round); parity lint test |
 | c23 | 0h25m | C-154 C-151 | ok | engine recorder + fake input, takes end to end; arm/monitor/R UI |
 | c23 | 0h38m | C-149 C-150(3) | ok | latency offset + loopback calibration; take picker UI |
-| c23 | 0h70m | C-152 C-157 | ok | hero 2 PASS on real headless; latency Settings UI |
+| c23 | 0h54m | C-152 C-157 | ok | hero 2 PASS on real headless; latency Settings UI |
