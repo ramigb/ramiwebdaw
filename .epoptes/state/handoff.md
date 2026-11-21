@@ -1,15 +1,14 @@
-# Handoff (end of cycle 33)
-M10 CLOSED (milestone event + Telegram sent; narrow critic re-review c33: resolved, no high). check.sh OK on HEAD after all c33 cards: target/check-c33b.log. Current: M11 (local AI runtime + vibe search). M11 done-when items: none filled in milestones-check yet; foundations in.
-Done in c33: C-215 fill tile cap (check.sh OK target/check-c33.log, M10 PASS); C-208 models.toml (CLAP int8 ONNX, rev c28f288, 7 files, SHA-256); C-207 crates/ml (manifest, download_model w/ progress/cancel/verify/atomic rename, ort session, MlError, models_dir); C-217 Fill switch-failure msg; C-220 ort load-dynamic Linux-only + pinned ORT 1.32 dylib in fetch-models.sh.
-Models + ORT are installed at ~/.local/share/ramiwebdaw/{models,onnxruntime} (fetch-models.sh, idempotent).
+# Handoff (end of cycle 34)
+Current: M11 (local AI runtime + vibe search). check.sh OK on HEAD (target/check-c34c.log). milestones-check M11 section still unfilled (C-214).
+M11 done-when status: bad hash rejected (C-207 tests) ✓ · "kick drum" ranks kicks (crates/ml/tests/clap.rs, prints CLAP_RANK_TEST_RAN) ✓ · 10k search < 100 ms (crates/ml/tests/index.rs: 53 ms debug) ✓ · UI responsive while indexing (Playwright) ✗ — C-213.
+Done in c34: C-209 CLAP encoders (rdaw_ml::Clap, cosine), C-194 view tabs (+ e2e "Play" locators now exact: the "Playlist" tab matched), C-210 FolderIndex + spawn_index, C-211 download_model + ml_status + headless background indexing (crates/headless/src/ml.rs, MlState, ml_index exposes finished indexes).
 Next:
-1. C-209 (engineer, cargo): CLAP encoders. Read ~/.local/share/ramiwebdaw/models/clap/preprocessor_config.json for mel params (HTSAT: 48 kHz, 10 s, fusion off for unfused) and tokenizer.json (Roberta BPE; `tokenizers` crate is Apache-2.0, check it builds with onig off / fancy-regex). Inspect onnx input/output names via an ort session first. Test: "kick drum" ranks synth kicks above hats/pads (kit generator in assets/kit/generate can make the samples).
-2. Then C-210 index, C-211 core/headless wiring (download_model command, search_samples vibe/both; remember gen-schema + fake drift allowlist), C-212/C-213 UI, C-214 check.
-3. In a no-cargo slot: C-216 (med) needs cargo, so pair frontend lows (C-191 flaky rename, C-194 view switcher) with cargo cards instead.
+1. C-222 (engineer, cargo): search_samples vibe/both in the Dispatcher (intercept like render_and_analyze, dispatch.rs ~:834). Text embed via a Clap loaded once and cached in MlState (not per query). `both` = core name results immediately + vibe hits once the folder is ready + a vibe_status field while indexing. Missing model → error telling to call download_model {"name":"clap"}. Update core's SearchSamples doc comment (still says vibe "not available yet") and core's vibe error text. Test: kit folder, vibe "kick drum" → top 2 are kick/kick_808. Regenerate gen-schema after.
+2. C-212 (frontend): Browser mode switch + indexing progress line (poll ml_status), Settings download button; fake.ts mirrors download_model/ml_status and remove them from the fake.drift allowlist.
+3. C-213 Playwright responsiveness while indexing, then C-214 M11-check (must grep CLAP_RANK_TEST_RAN and require the real model; run fetch-models.sh first).
 Gotchas:
-- Devin sandbox refuses: bash -n, running scripts, env-prefixed cargo, npx vitest/tsc for some sessions. Orchestrator verifies those itself.
-- `rm -rf` in a command got denied for the orchestrator; use fresh temp dir names.
-- Glibc here is 2.31: anything needing a prebuilt binary may need glibc ≥2.38 (ort static failed). Prefer pure-Rust or dynamic builds.
-- Luna helper can't read files: paste exact text + last lines for appends (C-208 needed 1 fix round for this).
-- New commands break the fake drift test: allowlist in ui/src/transport/fake.drift.test.ts until the UI card mirrors them.
-- Demucs ONNX vs PyTorch ≥0.99 risk (architecture §6) — decide in M12-plan.
+- passing tests hide eprintln skip warnings: verify real-model tests with `-- --nocapture` (no "warning: skipping", runtime > 1 s).
+- Real-model headless tests write indexes into the tempdir given to Dispatcher::new_ml; the default Dispatcher uses ~/.local/share/ramiwebdaw/index.
+- Devin sandbox refuses npx/vitest/tsc and gen-schema: orchestrator runs `bash scripts/gen-schema.sh`, `cargo fmt --all`, vitest.
+- New UI tabs named like existing buttons break Playwright getByRole name matching: use exact: true.
+- Glibc 2.31: prefer pure-Rust deps. Demucs ONNX risk (arch §6): decide in M12-plan.
