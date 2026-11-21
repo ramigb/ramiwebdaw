@@ -1692,12 +1692,33 @@ input[type="password"]:focus {
   width: 100%;
 }
 
-/* C-188 slot: peak meter — reserved so the layout doesn't move. */
+/* C-190: peak meter — two thin vertical bars (L, R), bottom-anchored;
+   flat colors from the existing palette only. */
 .strip-meter {
-  height: 8px;
+  height: 48px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  padding: 2px;
   background: var(--bg-0);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
+}
+
+.strip-meter .meter-bar {
+  flex: none;
+  width: 8px;
+  height: 0;
+  background: var(--track-5);
+}
+
+.strip-meter .meter-bar.hot {
+  background: var(--track-3);
+}
+
+.strip-meter .meter-bar.clip {
+  background: var(--danger);
 }
 
 .strip-pan {

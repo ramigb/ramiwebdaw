@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import Mixer from "./Mixer";
+import { createMirror } from "./store";
 import { FakeTransport } from "./transport/fake";
 
 afterEach(cleanup);
@@ -76,7 +79,9 @@ describe("mixer view", () => {
 
     const order = [...container.querySelectorAll("[data-testid^='strip-']")]
       .map((el) => el.getAttribute("data-testid"))
-      .filter((id) => !/^(strip-(volume|pan|mute|solo|fx)-)/.test(id ?? ""));
+      .filter(
+        (id) => !/^(strip-(volume|pan|mute|solo|fx|meter)-)/.test(id ?? ""),
+      );
     expect(order).toEqual([
       `strip-${a}`,
       `strip-${b}`,
@@ -565,5 +570,136 @@ describe("mixer insert chains", () => {
     const limiter = (await stripFx(transport, "master"))[0];
     expand(utils, limiter.id);
     await waitFor(() => getByTestId(`fx-param-${limiter.id}-ceiling_db`));
+  });
+});
+
+describe("mixer meters", () => {
+  /** A track holding a clip — the fake's stand-in for "audible". */
+  const addClippedTrack = async (transport: FakeTransport) => {
+    const track = await addTrack(transport);
+    const { slot_id } = await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track },
+    });
+    await dispatch(transport, {
+      cmd: "add_pattern_clip",
+      args: { track, slot: slot_id, start: 0 },
+    });
+    return track;
+  };
+
+  /** Mount the Mixer directly with fake timers already running — the
+   * meter poll's interval is created by the `playing` effect, so the
+   * clock must be fake before the signal flips (vi.waitFor advances
+   * it). `setPlaying` stands in for the app's transport mirror. */
+  const renderMixerTimers = async (transport: FakeTransport) => {
+    vi.useFakeTimers();
+    const [playing, setPlaying] = createSignal(false);
+    const utils = render(() => {
+      const context = createMirror(transport);
+      return (
+        <Mixer transport={transport} context={context} playing={playing} />
+      );
+    });
+    // Strips land once the context mirror resolves — master is last.
+    await vi.waitFor(() => utils.getByTestId("strip-master"));
+    return { ...utils, setPlaying };
+  };
+
+  it("meters show the floor when stopped", async () => {
+    const transport = new FakeTransport();
+    const track = await addClippedTrack(transport);
+    const { getByTestId } = await renderMixer(transport);
+    const { returns } = (await context(transport)).project;
+
+    for (const id of [track, returns[0].id, returns[1].id, "master"]) {
+      await waitFor(() => getByTestId(`strip-meter-${id}`));
+      expect(
+        getByTestId(`strip-meter-${id}`).getAttribute("data-peak-db"),
+      ).toBe("-96.0");
+    }
+  });
+
+  it("meters poll get_meters while playing and render data-peak-db", async () => {
+    const transport = new FakeTransport();
+    const track = await addClippedTrack(transport);
+    const { returns } = (await context(transport)).project;
+    const { getByTestId, setPlaying } = await renderMixerTimers(transport);
+    const spy = vi.spyOn(transport, "query");
+    const meterCalls = () =>
+      spy.mock.calls.filter(
+        ([q]) => (q as { query?: string }).query === "get_meters",
+      );
+    try {
+      // Stopped: the `playing` prop gates the poll — no get_meters.
+      await vi.advanceTimersByTimeAsync(250);
+      expect(meterCalls()).toHaveLength(0);
+      expect(
+        getByTestId(`strip-meter-${track}`).getAttribute("data-peak-db"),
+      ).toBe("-96.0");
+
+      // The fake reports levels while its transport plays; flipping the
+      // playing accessor (a signal here) opens the meter poll.
+      await dispatch(transport, { cmd: "play", args: {} });
+      setPlaying(true);
+      await vi.advanceTimersByTimeAsync(0); // let the effect start the poll
+      await vi.advanceTimersByTimeAsync(250);
+      expect(meterCalls().length).toBeGreaterThan(0);
+      expect(
+        getByTestId(`strip-meter-${track}`).getAttribute("data-peak-db"),
+      ).toBe("-12.0");
+      expect(
+        getByTestId("strip-meter-master").getAttribute("data-peak-db"),
+      ).toBe("-12.0");
+      // Nothing sends to the stock returns — they stay at the floor.
+      for (const r of returns) {
+        expect(
+          getByTestId(`strip-meter-${r.id}`).getAttribute("data-peak-db"),
+        ).toBe("-96.0");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("meters stop polling after stop", async () => {
+    const transport = new FakeTransport();
+    const track = await addClippedTrack(transport);
+    const { getByTestId, setPlaying, unmount } =
+      await renderMixerTimers(transport);
+    const spy = vi.spyOn(transport, "query");
+    const meterCalls = () =>
+      spy.mock.calls.filter(
+        ([q]) => (q as { query?: string }).query === "get_meters",
+      );
+    try {
+      await dispatch(transport, { cmd: "play", args: {} });
+      setPlaying(true);
+      await vi.advanceTimersByTimeAsync(0); // let the effect start the poll
+      await vi.advanceTimersByTimeAsync(250);
+      const whilePlaying = meterCalls().length;
+      expect(whilePlaying).toBeGreaterThan(0);
+      expect(
+        getByTestId(`strip-meter-${track}`).getAttribute("data-peak-db"),
+      ).toBe("-12.0");
+
+      await dispatch(transport, { cmd: "stop", args: {} });
+      setPlaying(false);
+      await vi.advanceTimersByTimeAsync(0); // run the effect cleanup
+      await vi.advanceTimersByTimeAsync(500);
+      expect(meterCalls()).toHaveLength(whilePlaying);
+      expect(
+        getByTestId(`strip-meter-${track}`).getAttribute("data-peak-db"),
+      ).toBe("-96.0");
+
+      // Unmounting the view kills the poll — no queries at all after.
+      unmount();
+      const flat = spy.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(spy.mock.calls).toHaveLength(flat);
+      expect(meterCalls()).toHaveLength(whilePlaying);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

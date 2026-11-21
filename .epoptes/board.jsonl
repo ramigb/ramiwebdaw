@@ -773,3 +773,7 @@
 {"ts":"2026-11-21T14:47:23.412Z","op":"comment","id":"C-189","text":"lock-free per-strip peak meters (engine meters.rs, 256-bus cap) + get_meters query (floor -96 dB); regenerated ui/src/gen","by":"orchestrator","cycle":29}
 {"ts":"2026-11-21T14:47:23.730Z","op":"set","id":"C-161","by":"orchestrator","cycle":29,"column":"done"}
 {"ts":"2026-11-21T14:47:23.732Z","op":"comment","id":"C-161","text":"hero2 eval saves the project first and hashes the stored media blob before/after; unit cases for blob change/vanish","by":"orchestrator","cycle":29}
+{"ts":"2026-11-21T14:48:17.761Z","op":"set","id":"C-180","by":"orchestrator","cycle":29,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T14:48:18.060Z","op":"set","id":"C-190","by":"orchestrator","cycle":29,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T14:56:31.243Z","op":"set","id":"C-190","by":"orchestrator","cycle":29,"column":"done"}
+{"ts":"2026-11-21T14:56:31.245Z","op":"comment","id":"C-190","text":"Mixer L/R peak bars poll get_meters every 100 ms while playing (App passes playing); data-testid strip-meter-<id> + data-peak-db; fake.ts get_meters","by":"orchestrator","cycle":29}

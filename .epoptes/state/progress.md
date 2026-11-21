@@ -85,3 +85,4 @@ One row per round, newest at the bottom.
 | c28 | 0h22m | C-176 C-183 | ok | effect commands + sidechain cycle error; Mixer view strips/sends |
 | c28 | 0h45m | C-178 C-188 | ok | engine bus graph (post-fader sends); Mixer insert chains UI |
 | c28 | 1h40m | C-179 | ok | EQ + zero-latency limiter DSP; 1 fix round (look-ahead broke timing) |
+| c29 | 0h40m | C-189 C-161 | ok | get_meters peak meters; hero2 checks stored blob untouched |

@@ -2394,6 +2394,69 @@ describe("FakeTransport mixer", () => {
     expect(ctx.project.returns.find((r) => r.id === rid)?.name).toBe("Chamber");
     expect(ctx.project.tracks[0].strip.sends[rid]).toBe(-9);
   });
+
+  it("get_meters shape lists tracks, returns, master in order", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const ctx = await mixerCtx(t);
+    const [reverb, delay] = ctx.project.returns;
+    const meters = () =>
+      t.query({ query: "get_meters", args: {} }) as Promise<{
+        floor_db: number;
+        strips: { id: string; kind: string; peak_db: [number, number] }[];
+      }>;
+
+    // Stopped: mixer order (tracks, returns, master), all floor.
+    let m = await meters();
+    expect(m.floor_db).toBe(-96);
+    expect(m.strips.map((s) => s.id)).toEqual([
+      track,
+      reverb.id,
+      delay.id,
+      "master",
+    ]);
+    expect(m.strips.map((s) => s.kind)).toEqual([
+      "track",
+      "return",
+      "return",
+      "master",
+    ]);
+    for (const s of m.strips) expect(s.peak_db).toEqual([-96, -96]);
+
+    // Playing with no clips — still the floor everywhere.
+    await cmd(t, "play", {});
+    m = await meters();
+    for (const s of m.strips) expect(s.peak_db).toEqual([-96, -96]);
+
+    // An unmuted track holding a clip reads −12 dBFS; so do master and
+    // every return it feeds — an unfed return stays at the floor.
+    const audio = t.seedAudio({
+      name: "kick.wav",
+      sample_rate: 48000,
+      channels: 2,
+      frames: 48000,
+    });
+    const clip = await cmd(t, "add_audio_clip", { track, audio, start: 0 });
+    expect(clip.ok).toBe(true);
+    const send = await cmd(t, "set_send", {
+      track,
+      return_id: reverb.id,
+      level_db: -12,
+    });
+    expect(send.ok).toBe(true);
+    m = await meters();
+    expect(m.strips.map((s) => s.peak_db)).toEqual([
+      [-12, -12],
+      [-12, -12],
+      [-96, -96],
+      [-12, -12],
+    ]);
+
+    // Muting the track silences it, its fed returns and master.
+    await cmd(t, "set_track_mute", { track, mute: true });
+    m = await meters();
+    for (const s of m.strips) expect(s.peak_db).toEqual([-96, -96]);
+  });
 });
 
 describe("FakeTransport effects", () => {

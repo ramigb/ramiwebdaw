@@ -58,6 +58,11 @@ const MASTER_LIMITER_ID = "master-limiter";
 /** `STRIP_FX_MAX` in crates/core/src/model.rs — a strip's insert
  * chain holds at most this many effects. */
 const STRIP_FX_MAX = 8;
+/** `METER_FLOOR_DB` in crates/core/src/core.rs — get_meters reads this
+ * for silence (JSON has no −inf). While playing, the fake reports
+ * `FAKE_METER_LEVEL_DB` for strips that would be producing sound. */
+const METER_FLOOR_DB = -96;
+const FAKE_METER_LEVEL_DB = -12;
 /** `SLICER_ROOT_DEFAULT`/`SLICER_MAX_MARKERS`/`SLICER_EDGE_MS` in
  * model.rs — a new slicer's root key, the hard cap on its marker
  * count, and the ~2 ms edge fade `slicer_to_kit` writes as each pad's
@@ -73,7 +78,7 @@ const slicerMaxMarkers = (rootKey: number) =>
 const COMMANDS =
   "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks";
+  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -1857,6 +1862,9 @@ export class FakeTransport implements Transport {
         recording: this.recording === null ? null : clone(this.recording),
       });
     }
+    if (name === "get_meters") {
+      return Promise.resolve(this.metersReply());
+    }
     if (name === "list_audio_devices") {
       return Promise.resolve({
         devices: this.devices.map((d) => ({ ...d })),
@@ -1925,6 +1933,53 @@ export class FakeTransport implements Transport {
         `unknown query ${JSON.stringify(name)}. Valid queries: ${QUERIES}`,
       ),
     );
+  }
+
+  /**
+   * `get_meters`: the core's strip order (tracks in project order, then
+   * returns, then master). The fake cannot measure audio, so while
+   * stopped every strip reads the floor, and while playing it reports
+   * `FAKE_METER_LEVEL_DB` on each unmuted track holding at least one
+   * clip, on each return such a track feeds (a send entry above the
+   * −120 dB silent floor), and on master when any such track exists.
+   * Read-only like the core's query — peaks are not reset on read.
+   */
+  private metersReply() {
+    const floor: [number, number] = [METER_FLOOR_DB, METER_FLOOR_DB];
+    const hot: [number, number] = [FAKE_METER_LEVEL_DB, FAKE_METER_LEVEL_DB];
+    const sounding = new Set<string>();
+    const fedReturns = new Set<string>();
+    if (this.playing) {
+      for (const t of this.project.tracks) {
+        if (t.mute || t.clips.length === 0) continue;
+        sounding.add(t.id);
+        for (const [rid, level] of Object.entries(t.strip.sends)) {
+          if (Number.isFinite(level) && level > SEND_MIN_DB) {
+            fedReturns.add(rid);
+          }
+        }
+      }
+    }
+    return {
+      floor_db: METER_FLOOR_DB,
+      strips: [
+        ...this.project.tracks.map((t) => ({
+          id: t.id,
+          kind: "track",
+          peak_db: sounding.has(t.id) ? hot : floor,
+        })),
+        ...this.project.returns.map((r) => ({
+          id: r.id,
+          kind: "return",
+          peak_db: fedReturns.has(r.id) ? hot : floor,
+        })),
+        {
+          id: "master",
+          kind: "master",
+          peak_db: sounding.size > 0 ? hot : floor,
+        },
+      ],
+    };
   }
 
   onChange(cb: () => void): () => void {

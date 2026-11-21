@@ -19,10 +19,19 @@
  * `set_effect_param` on release. Compressors get a sidechain source
  * select (`set_compressor_sidechain`, tracks only, "none" clears).
  * Dispatch errors (e.g. a sidechain cycle) show inline on the strip.
- * Peak meters are a later card (C-190): every strip keeps an empty
- * `.strip-meter` slot so the layout doesn't move when they land.
+ * Peak meters (C-190): while the transport plays, the view polls
+ * `get_meters` (~100 ms) and each strip's `.strip-meter` draws two thin
+ * vertical bars (L, R). Stopped strips show the −96 dBFS floor.
  */
-import { createMemo, createSignal, For, Show, type Accessor } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  type Accessor,
+} from "solid-js";
 import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
 
@@ -199,6 +208,64 @@ function parseReturns(project: unknown): ReturnRow[] {
   });
 }
 
+/** `METER_FLOOR_DB` in core.rs — silence reads −96 dBFS (JSON has no
+ * −inf). `METER_MIN_DB` is the bottom of the bar's visible scale: the
+ * floor and anything below it draws 0 height. */
+const METER_FLOOR_DB = -96;
+const METER_MIN_DB = -60;
+/** `get_meters` poll cadence while the transport plays. */
+const METER_POLL_MS = 100;
+/** Meter bar tint thresholds: ≥ −6 dB warms, ≥ 0 dB means it clipped. */
+const METER_HOT_DB = -6;
+const METER_CLIP_DB = 0;
+const FLOOR_PEAK: readonly [number, number] = [METER_FLOOR_DB, METER_FLOOR_DB];
+
+/** `get_meters` reply → strip id → [L, R] peak dB (untrusted data —
+ * hostile entries are dropped, missing fields read the floor). */
+function parseMeters(raw: unknown): Record<string, readonly [number, number]> {
+  const strips = (raw as { strips?: unknown } | undefined)?.strips;
+  const out: Record<string, readonly [number, number]> = {};
+  if (!Array.isArray(strips)) return out;
+  for (const s of strips) {
+    const o = s as Record<string, unknown> | null;
+    if (o === null || typeof o.id !== "string" || !Array.isArray(o.peak_db)) {
+      continue;
+    }
+    out[o.id] = [
+      finiteOr(o.peak_db[0], METER_FLOOR_DB),
+      finiteOr(o.peak_db[1], METER_FLOOR_DB),
+    ];
+  }
+  return out;
+}
+
+/** Peak dB → bar fill on the −60…0 dB visible scale. */
+const meterFrac = (db: number): number =>
+  Math.min(1, Math.max(0, (db - METER_MIN_DB) / -METER_MIN_DB));
+
+/** Peak dB → the bar's warn class: "" | "hot" (≥ −6 dB) | "clip" (≥ 0). */
+const meterClass = (db: number): "" | "hot" | "clip" =>
+  db >= METER_CLIP_DB ? "clip" : db >= METER_HOT_DB ? "hot" : "";
+
+/** Meter readout: the floor stands in for −inf. */
+const meterLabel = (v: number): string =>
+  v <= METER_FLOOR_DB ? "-inf" : `${v.toFixed(1)} dB`;
+
+/** One channel of a strip meter: a thin vertical bar, bottom-anchored,
+ * height = the channel's peak on the visible scale. */
+function MeterBar(props: { db: () => number }) {
+  return (
+    <span
+      class="meter-bar"
+      classList={{
+        hot: meterClass(props.db()) === "hot",
+        clip: meterClass(props.db()) === "clip",
+      }}
+      style={{ height: `${meterFrac(props.db()) * 100}%` }}
+    />
+  );
+}
+
 /** dB readout: −120 stands in for −inf (model.rs `STRIP_VOLUME_MIN_DB`). */
 const dbLabel = (v: number | null): string =>
   v === null || v <= DB_MIN ? "-inf" : `${v.toFixed(1)} dB`;
@@ -290,6 +357,10 @@ function CommitSlider(props: {
 export default function Mixer(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
+  /** The app's playing flag (the get_transport mirror) — meters poll
+   * only while it reads true. Optional: without it meters stay at the
+   * floor. */
+  playing?: () => boolean;
 }) {
   const [error, setError] = createSignal<string | null>(null);
   const [newReturnName, setNewReturnName] = createSignal("");
@@ -317,6 +388,41 @@ export default function Mixer(props: {
   // A history preview makes the view read-only — gestures dispatch
   // nothing (same rule as the playlist/piano views).
   const readOnly = () => props.context()?.previewing != null;
+
+  // C-190: live peak meters. The app's `playing` accessor (the
+  // get_transport mirror) gates the poll: `get_meters` runs ~every
+  // 100 ms only while it reads true. A pending reply skips a tick so
+  // polls never overlap; stop/unmount drops every strip to the floor.
+  const [meters, setMeters] = createSignal<
+    Record<string, readonly [number, number]>
+  >({});
+  let meterPending = false;
+  const pollMeters = () => {
+    if (meterPending) return;
+    meterPending = true;
+    props.transport
+      .query({ query: "get_meters", args: {} })
+      .then((m) => setMeters(parseMeters(m)))
+      .catch(() => {
+        // Keep the last good readings on a transport failure (same rule
+        // as the transport mirror).
+      })
+      .finally(() => {
+        meterPending = false;
+      });
+  };
+  createEffect(() => {
+    if (props.playing?.() !== true) {
+      setMeters({});
+      return;
+    }
+    const id = setInterval(pollMeters, METER_POLL_MS);
+    onCleanup(() => clearInterval(id));
+  });
+
+  /** A strip's [L, R] peak — the floor when stopped or unread. */
+  const meterPeaks = (id: string): readonly [number, number] =>
+    meters()[id] ?? FLOOR_PEAK;
 
   const run = (command: Command, stripId?: string) => {
     if (readOnly()) return;
@@ -834,11 +940,21 @@ export default function Mixer(props: {
                 </div>
               </Show>
 
-              {/* C-188 slot: peak meter. */}
+              {/* C-190: live peak meter — two thin bars (L, R).
+                  `data-peak-db` is max(L,R) rounded to 0.1 (the floor
+                  when stopped) so tests can assert the reading. */}
               <div
                 class="strip-meter"
-                title="Peak meter — lands with the mixer meters in a later milestone."
-              />
+                data-testid={`strip-meter-${s.id}`}
+                data-peak-db={Math.max(
+                  meterPeaks(s.id)[0],
+                  meterPeaks(s.id)[1],
+                ).toFixed(1)}
+                title={`Peak level — L ${meterLabel(meterPeaks(s.id)[0])}, R ${meterLabel(meterPeaks(s.id)[1])}.`}
+              >
+                <MeterBar db={() => meterPeaks(s.id)[0]} />
+                <MeterBar db={() => meterPeaks(s.id)[1]} />
+              </div>
 
               <div class="strip-pan">
                 <CommitSlider

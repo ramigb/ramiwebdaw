@@ -532,7 +532,7 @@ export default function App(props: { transport?: Transport }) {
         ) : viewState(context())?.view === "playlist" ? (
           <Playlist transport={transport} context={context} />
         ) : viewState(context())?.view === "mixer" ? (
-          <Mixer transport={transport} context={context} />
+          <Mixer transport={transport} context={context} playing={playing} />
         ) : (
           <StepSequencer transport={transport} context={context} />
         )}
