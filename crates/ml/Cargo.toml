@@ -10,8 +10,10 @@ directml = ["ort/directml"]
 
 [dependencies]
 ort = "2.0.0-rc.15"
+rustfft = "6.4"
 serde = { version = "1.0", features = ["derive"] }
 sha2 = "0.10"
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
 toml = "0.9"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
@@ -24,4 +26,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 ort = { version = "2.0.0-rc.15", features = ["load-dynamic"] }
 
 [dev-dependencies]
+hound = "3.5.1"
+rdaw-kit-gen = { path = "../../assets/kit/generate" }
 tempfile = "3"

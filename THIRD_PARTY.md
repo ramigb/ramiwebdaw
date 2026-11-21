@@ -19,9 +19,9 @@ date when adding dependencies or pinned model downloads.
 | futures-util | 0.3 | MIT OR Apache-2.0 | crates/headless (WebSocket stream/sink) |
 | rmcp | 3.11 | Apache-2.0 | crates/headless (MCP stdio server for --mcp-stdio) |
 | blake3 | 1.8 | CC0-1.0 OR Apache-2.0 | crates/core (content-addressed audio blob names in the media dir) |
-| hound | 3.5.1 | Apache-2.0 | assets/kit/generate (writes kit WAVs), crates/engine (dev-only: test WAVs), crates/core (import_audio WAV decode) |
+| hound | 3.5.1 | Apache-2.0 | assets/kit/generate (writes kit WAVs), crates/engine (dev-only: test WAVs), crates/core (import_audio WAV decode), crates/ml (dev-only: CLAP rank test WAV decode) |
 | symphonia | 0.5.5 | MPL-2.0 | crates/core (MP3 decode in media.rs for import_audio / audio_peaks) |
-| rustfft | 6.4 | MIT OR Apache-2.0 | crates/analysis (FFT for onsets/key) |
+| rustfft | 6.4 | MIT OR Apache-2.0 | crates/analysis (FFT for onsets/key), crates/ml (CLAP log-mel STFT frontend) |
 | rtrb | 0.4.1 | MIT OR Apache-2.0 | crates/engine (lock-free SPSC control + retired-project rings) |
 | cpal | 0.18.2 | Apache-2.0 | crates/engine (optional `audio-out`: live device output; ASIO not enabled) |
 | assert_no_alloc | 1.1.2 | BSD-1-Clause | crates/engine (dev-only: no-alloc test of process()) |
@@ -58,6 +58,7 @@ date when adding dependencies or pinned model downloads.
 | zod | 4.6.7 | MIT | ui/src/agent (LLM providers / tool loop) |
 | CLAP HTSAT-unfused (Xenova ONNX export of laion/clap-htsat-unfused) | rev c28f288 | Apache-2.0 | crates/ml (vibe search audio/text embeddings; downloaded on demand by download_model / scripts/fetch-models.sh, not bundled) |
 | rustls | 0.23 | Apache-2.0 OR ISC OR MIT | crates/ml (TLS for ureq model downloads) |
+| tokenizers | 0.23 | Apache-2.0 | crates/ml (RoBERTa byte-level BPE for CLAP text embeddings; `default-features=false, features=["fancy-regex"]` avoids the onig/esaxx C/C++ builds) |
 | ring | 0.17 | Apache-2.0 AND ISC | crates/ml (crypto backend for rustls) |
 | rustls-webpki / untrusted | 0.103 / 0.9 | ISC | crates/ml (certificate verification for rustls) |
 | webpki-roots | 1.0 | CDLA-Permissive-2.0 | crates/ml (Mozilla root certificates for model downloads) |

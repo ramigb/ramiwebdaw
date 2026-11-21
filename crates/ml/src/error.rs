@@ -51,6 +51,19 @@ pub enum MlError {
     },
     /// The caller's cancel flag was set mid-download.
     Cancelled,
+    /// The caller passed an unusable input (empty clip, empty text, NaN
+    /// samples, ...). The message says what input is expected.
+    InvalidInput {
+        /// What was wrong and what to pass instead.
+        message: String,
+    },
+    /// `tokenizer.json` failed to load or encode text.
+    Tokenizer {
+        /// Tokenizer file involved.
+        path: PathBuf,
+        /// Underlying error text.
+        message: String,
+    },
     /// ONNX Runtime error (environment, session, or model load).
     Ort(String),
 }
@@ -92,6 +105,10 @@ impl fmt::Display for MlError {
                 "hash mismatch for \"{path}\": expected sha256 {expected}, got {actual}. The partial file was deleted; retry the download"
             ),
             Self::Cancelled => write!(f, "download cancelled"),
+            Self::InvalidInput { message } => write!(f, "invalid input: {message}"),
+            Self::Tokenizer { path, message } => {
+                write!(f, "tokenizer error on {}: {message}", path.display())
+            }
             Self::Ort(message) => write!(f, "onnx runtime error: {message}"),
         }
     }

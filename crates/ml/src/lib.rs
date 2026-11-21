@@ -1,6 +1,7 @@
 //! RamiWebDAW local ML: ONNX runtime, model download/verify, CLAP, Demucs,
 //! Basic Pitch, embedding index.
 
+mod clap;
 mod download;
 mod error;
 mod manifest;
@@ -8,6 +9,9 @@ mod runtime;
 
 use std::path::PathBuf;
 
+pub use clap::{cosine, Clap, EMBED_DIM};
+#[doc(hidden)]
+pub use clap::{log_mel_features, mel_filter_edges, pad_to_max_len, CLAP_FRAMES, CLAP_MELS};
 pub use download::{download_files, download_model, model_path, model_ready, FileOpener, Progress};
 pub use error::MlError;
 pub use manifest::{model, models, Model, ModelFile};
