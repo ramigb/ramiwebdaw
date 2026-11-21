@@ -818,3 +818,6 @@
 {"ts":"2026-11-21T16:16:16.584Z","op":"set","id":"C-192","by":"orchestrator","cycle":31,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-21T16:22:03.623Z","op":"set","id":"C-192","by":"orchestrator","cycle":31,"column":"done"}
 {"ts":"2026-11-21T16:22:03.625Z","op":"comment","id":"C-192","text":"fake.drift.test.ts guards fake.ts vs tools.json; fake.ts gained new_project/select/remove_library_folder/undo_history","by":"orchestrator","cycle":31}
+{"ts":"2026-11-21T16:25:49.764Z","op":"set","id":"C-197","by":"orchestrator","cycle":31,"column":"review"}
+{"ts":"2026-11-21T16:25:50.055Z","op":"set","id":"C-197","by":"orchestrator","cycle":31,"column":"done"}
+{"ts":"2026-11-21T16:25:50.057Z","op":"comment","id":"C-197","text":"spectrogram_png (hand-rolled PNG, mel, inferno LUT, bitmap-font axes) + 4 truth tests","by":"orchestrator","cycle":31}
