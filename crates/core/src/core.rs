@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use loro::{
-    CommitOptions, Container, LoroDoc, LoroError, LoroList, LoroMap, LoroResult, LoroValue,
-    UndoManager, ValueOrContainer,
+    CommitOptions, Container, LoroDoc, LoroError, LoroList, LoroMap, LoroMovableList, LoroResult,
+    LoroValue, UndoManager, ValueOrContainer,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -30,19 +30,22 @@ use crate::conflict::{self, Conflict};
 use crate::dice;
 use crate::doc::{
     insert_forcing_op, key_value, DocError, Materialized, Moment, Origin, ProjectDoc,
-    CHAT_ORIGIN_PREFIX, K_AUDIO, K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SECTIONS,
-    K_SLOTS, K_TRACKS, MERGE_ORIGIN_PREFIX, TRANSPORT_ORIGIN_PREFIX,
+    CHAT_ORIGIN_PREFIX, K_AUDIO, K_CHAT, K_KEY, K_LOOP_REGION, K_MASTER, K_METRONOME, K_PATTERNS,
+    K_RETURNS, K_SECTIONS, K_SLOTS, K_STRIP, K_TRACKS, MERGE_ORIGIN_PREFIX,
+    TRANSPORT_ORIGIN_PREFIX,
 };
+use crate::effects::default_effect;
 use crate::media;
 use crate::model::{
-    slicer_max_markers, AudioFile, ChatRole, Clip, Instrument, Pad, PadMode, Pattern,
-    PatternOrigin, Project, SamplerMode, Slot, Take, Track, TrackKind, TrackRole,
-    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
-    DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS,
-    PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
-    PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS,
-    PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, SLICER_EDGE_MS,
-    SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    slicer_max_markers, AudioFile, ChatRole, Clip, Effect, EffectKind, Instrument, Pad, PadMode,
+    Pattern, PatternOrigin, Project, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind,
+    TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB,
+    CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, FADE_CURVES, MELODIC_ROOT_DEFAULT,
+    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
+    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
+    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
+    PPQ, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS, TEMPO_MAX, TEMPO_MIN,
+    TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -533,7 +536,10 @@ impl Core {
     /// Writes the product's default project through the same internal
     /// fns the commands use (no separate doc-writing path): a "Drums"
     /// kit track on [`DEFAULT_PADS`], a one-bar pattern with its slot,
-    /// and a pattern clip at tick 0. Then a fresh undo manager binds —
+    /// a pattern clip at tick 0 — and, inside the track commit, the
+    /// stock "Reverb"/"Delay" returns and the master strip with its
+    /// −0.3 dBFS limiter (docs/product.md §6.6). Then a fresh undo
+    /// manager binds —
     /// Loro only records changes a bound manager observes, so the
     /// defaults are the project's first, non-undoable state and Ctrl+Z
     /// right after launch is a no-op.
@@ -2557,7 +2563,17 @@ impl Core {
             .iter()
             .find(|p| Some(p.id) == instrument_preset)
             .map_or(PresetBody::Kit(STARTER_KIT), |p| p.body);
-        self.add_track_with_instrument(kind, instrument_preset, name, index, body, origin)
+        self.add_track_with_instrument(
+            kind,
+            instrument_preset,
+            name,
+            index,
+            TrackSpec {
+                body,
+                seed_mixer: false,
+            },
+            origin,
+        )
     }
 
     /// `add_track` with `kind:"audio"`: an audio track takes no
@@ -2608,6 +2624,8 @@ impl Core {
                 tm.insert_container("clips", LoroList::new())?;
                 tm.insert("mute", false)?;
                 tm.insert("solo", false)?;
+                let sm = tm.ensure_mergeable_map(K_STRIP)?;
+                write_strip(&sm, &Strip::default(), false)?;
                 Ok(())
             },
         )?;
@@ -2618,7 +2636,8 @@ impl Core {
     }
 
     /// [`Core::seed_default_project`]'s entry point: the kit path with
-    /// an explicit pad table (`DEFAULT_PADS`).
+    /// an explicit pad table (`DEFAULT_PADS`) — `seed_mixer: true`, so
+    /// the stock returns + master land inside the same commit.
     fn add_track_with_pads(
         &mut self,
         kind: &str,
@@ -2633,24 +2652,31 @@ impl Core {
             instrument_preset,
             name,
             index,
-            PresetBody::Kit(pads_def),
+            TrackSpec {
+                body: PresetBody::Kit(pads_def),
+                seed_mixer: true,
+            },
             origin,
         )
     }
 
     /// Validates args and writes the whole track map (instrument +
-    /// empty clips list) in ONE commit so it is one history entry / one
-    /// undo step. `body` is what the track's instrument is built from:
-    /// a kit layout (`(key, sample name, choke group)` rows), synth
-    /// param overrides on top of the [`SYNTH_PARAMS`] defaults, or a
-    /// melodic sample + root.
+    /// empty clips list + default strip) in ONE commit so it is one
+    /// history entry / one undo step. `spec.body` is what the track's
+    /// instrument is built from: a kit layout (`(key, sample name,
+    /// choke group)` rows), synth param overrides on top of the
+    /// [`SYNTH_PARAMS`] defaults, or a melodic sample + root.
+    /// `spec.seed_mixer` (only via [`Core::add_track_with_pads`] from
+    /// `seed_default_project`) also writes the stock "Reverb"/"Delay"
+    /// returns and the master strip inside the same commit — the
+    /// seeded defaults stay ONE non-undoable initial state.
     fn add_track_with_instrument(
         &mut self,
         kind: &str,
         instrument_preset: Option<&str>,
         name: Option<&str>,
         index: Option<u32>,
-        body: PresetBody<'_>,
+        spec: TrackSpec<'_>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         if kind != "instrument" {
@@ -2680,6 +2706,7 @@ impl Core {
         let track_id = self.next_id();
         // Pad ids are generated outside the commit so the closure stays
         // non-allocating policy-free (same as before — kit bodies only).
+        let TrackSpec { body, seed_mixer } = spec;
         let pads: Vec<(String, u8, String, u8)> = match body {
             PresetBody::Kit(def) => def
                 .iter()
@@ -2690,6 +2717,47 @@ impl Core {
         let pos = index.map_or(project.tracks.len(), |i| i as usize);
         let tid = track_id.clone();
         let role = preset_row.role;
+        // The seeded project also gets its stock mixer inside this
+        // commit: "Reverb"/"Delay" returns (fully wet stock effects)
+        // and the master limiter at −0.3 dBFS — same initial state as
+        // the Drums track, no extra commit.
+        let mixer = seed_mixer.then(|| {
+            let (r1, f1, r2, f2, f3) = (
+                self.next_id(),
+                self.next_id(),
+                self.next_id(),
+                self.next_id(),
+                self.next_id(),
+            );
+            let wet = |kind: EffectKind, id: String| {
+                let mut fx = default_effect(kind, id);
+                fx.params.insert("mix".to_string(), 1.0);
+                fx
+            };
+            let buses = vec![
+                ReturnBus {
+                    id: r1,
+                    name: "Reverb".to_string(),
+                    strip: Strip {
+                        fx: vec![wet(EffectKind::Reverb, f1)],
+                        ..Strip::default()
+                    },
+                },
+                ReturnBus {
+                    id: r2,
+                    name: "Delay".to_string(),
+                    strip: Strip {
+                        fx: vec![wet(EffectKind::Delay, f2)],
+                        ..Strip::default()
+                    },
+                },
+            ];
+            let master = Strip {
+                fx: vec![default_effect(EffectKind::Limiter, f3)],
+                ..Strip::default()
+            };
+            (buses, master)
+        });
         self.commit(
             origin.clone(),
             &format!("Add track \"{name}\""),
@@ -2709,6 +2777,11 @@ impl Core {
                 tm.insert_container("clips", LoroList::new())?;
                 tm.insert("mute", false)?;
                 tm.insert("solo", false)?;
+                let sm = tm.ensure_mergeable_map(K_STRIP)?;
+                write_strip(&sm, &Strip::default(), false)?;
+                if let Some((buses, master)) = mixer {
+                    seed_default_mixer(root, &buses, &master)?;
+                }
                 Ok(())
             },
         )?;
@@ -7765,6 +7838,17 @@ enum PresetBody<'a> {
     Slicer,
 }
 
+/// What `add_track_with_instrument` writes: the instrument `body`
+/// plus `seed_mixer` — when true (the default-project seed only) the
+/// commit also writes the stock "Reverb"/"Delay" returns and the
+/// master strip, keeping the seeded state one commit.
+struct TrackSpec<'a> {
+    /// The instrument body to write.
+    body: PresetBody<'a>,
+    /// Also write the stock returns + master in the same commit.
+    seed_mixer: bool,
+}
+
 /// `synth_basic`'s overrides on [`SYNTH_PARAMS`] defaults: a saw through
 /// a slightly-open resonant filter with a little envelope movement.
 const SYNTH_BASIC_PARAMS: &[(&str, f64)] = &[
@@ -8560,6 +8644,73 @@ fn instrument_map(root: &LoroMap, track_id: &str) -> LoroResult<LoroMap> {
             format!("track \"{track_id}\" has no instrument map").into(),
         )),
     }
+}
+
+/// Writes a [`Strip`] into a strip map — the layout `doc::read_strip`
+/// materializes: `volume_db`/`pan` scalars, a `sends` map and an `fx`
+/// `LoroMovableList`. `mute_solo` also writes the `mute`/`solo` keys —
+/// return and master strips carry them; a track's strip does not (the
+/// track's own fields stay authoritative, so the strip map keeps no
+/// second copy). All child containers are created mergeable so
+/// concurrent first writes on two peers merge instead of one side
+/// winning.
+pub(crate) fn write_strip(sm: &LoroMap, strip: &Strip, mute_solo: bool) -> LoroResult<()> {
+    sm.insert("volume_db", strip.volume_db)?;
+    sm.insert("pan", strip.pan)?;
+    if mute_solo {
+        sm.insert("mute", strip.mute)?;
+        sm.insert("solo", strip.solo)?;
+    }
+    let sends = sm.ensure_mergeable_map("sends")?;
+    for (ret, db) in &strip.sends {
+        sends.insert(ret, *db)?;
+    }
+    let fx = sm.ensure_mergeable_movable_list("fx")?;
+    for (i, e) in strip.fx.iter().enumerate() {
+        let em = fx.insert_container(i, LoroMap::new())?;
+        write_effect(&em, e)?;
+    }
+    Ok(())
+}
+
+/// Writes one [`Effect`] into a fresh map — `write_strip`'s per-slot
+/// counterpart (`id`, `kind`, `params` map, `bypass`, `sidechain`).
+fn write_effect(em: &LoroMap, fx: &Effect) -> LoroResult<()> {
+    em.insert("id", fx.id.clone())?;
+    em.insert("kind", fx.kind.as_str())?;
+    let pm = em.ensure_mergeable_map("params")?;
+    for (k, v) in &fx.params {
+        pm.insert(k, *v)?;
+    }
+    em.insert("bypass", fx.bypass)?;
+    em.insert(
+        "sidechain",
+        fx.sidechain
+            .clone()
+            .map_or(LoroValue::Null, |s| LoroValue::String(s.into())),
+    )
+}
+
+/// Appends one return-bus map `{id, name, strip}` to the `returns`
+/// movable list.
+pub(crate) fn write_return_bus(returns: &LoroMovableList, bus: &ReturnBus) -> LoroResult<()> {
+    let rm = returns.insert_container(returns.len(), LoroMap::new())?;
+    rm.insert("id", bus.id.clone())?;
+    rm.insert("name", bus.name.clone())?;
+    let sm = rm.ensure_mergeable_map(K_STRIP)?;
+    write_strip(&sm, &bus.strip, true)
+}
+
+/// `seed_default_project`'s mixer write inside the Drums-track commit:
+/// `buses` onto the `returns` movable list and `master` as the root
+/// strip map — the doc's first state already carries the stock mixer.
+fn seed_default_mixer(root: &LoroMap, buses: &[ReturnBus], master: &Strip) -> LoroResult<()> {
+    let returns = root.ensure_mergeable_movable_list(K_RETURNS)?;
+    for bus in buses {
+        write_return_bus(&returns, bus)?;
+    }
+    let mm = root.ensure_mergeable_map(K_MASTER)?;
+    write_strip(&mm, master, true)
 }
 
 /// The synth's `params` [`LoroMap`] inside a commit, creating it when

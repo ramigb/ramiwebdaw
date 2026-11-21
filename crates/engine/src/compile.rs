@@ -1102,8 +1102,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use rdaw_core::{
-        Clip, Instrument, Note, Pad, Pattern, PatternOrigin, Project, SamplerMode, Slot, Track,
-        TrackKind, TrackRole, BAR_TICKS, STEP_TICKS,
+        Clip, Instrument, Note, Pad, Pattern, PatternOrigin, Project, SamplerMode, Slot, Strip,
+        Track, TrackKind, TrackRole, BAR_TICKS, STEP_TICKS,
     };
 
     use super::*;
@@ -1140,6 +1140,7 @@ mod tests {
                 offset: 0,
                 muted: false,
             }],
+            strip: Strip::default(),
             mute: false,
             solo: false,
         });

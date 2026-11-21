@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rdaw_core::{
     Clip, Command, Core, Instrument, NewNote, Note, Origin, Pad, Pattern, PatternOrigin, Project,
-    SamplerMode, Slot, Track, TrackKind, TrackRole, BAR_TICKS, PPQ,
+    SamplerMode, Slot, Strip, Track, TrackKind, TrackRole, BAR_TICKS, PPQ,
 };
 use rdaw_engine::{channel, compile, render_offline, AudioRenderer, Engine};
 
@@ -231,6 +231,7 @@ fn compile_skips_bad_refs_without_panic() {
             },
         },
         clips: Vec::new(),
+        strip: Strip::default(),
         mute: false,
         solo: false,
     });

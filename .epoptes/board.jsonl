@@ -725,3 +725,13 @@
 {"ts":"2026-11-21T08:54:53.847Z","op":"comment","id":"C-172","text":"Slicer created in the UI: preset Slicer → Source select of project.audio → one set_instrument; slicer.spec.ts sets up via UI","by":"orchestrator","cycle":27}
 {"ts":"2026-11-21T08:54:54.158Z","op":"set","id":"C-173","by":"orchestrator","cycle":27,"column":"done"}
 {"ts":"2026-11-21T08:54:54.159Z","op":"comment","id":"C-173","text":"marker pointerdown focuses it; Delete removes it; vitest + Playwright step","by":"orchestrator","cycle":27}
+{"ts":"2026-11-21T08:56:46.378Z","op":"add","id":"C-187","title":"M9-1b core: strip commands set_track_volume, set_track_pan (track id, 'master' or a return id), set_send (null removes), add_return, remove_return (drops sends); LLM-fixable errors; headless name lists; tests/mixer.rs command tests","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M9","assignee":"engineer","cycle":27}
+{"ts":"2026-11-21T08:56:46.689Z","op":"comment","id":"C-175","text":"Split: this card = model/doc/materialize/defaults/get_context only; commands moved to the M9-1b card; full effect param table moved to C-176.","by":"orchestrator","cycle":27}
+{"ts":"2026-11-21T08:56:47.599Z","op":"set","id":"C-175","by":"orchestrator","cycle":27,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T08:56:59.727Z","op":"set","id":"C-174","by":"orchestrator","cycle":27,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T08:58:31.217Z","op":"set","id":"C-174","by":"orchestrator","cycle":27,"column":"review"}
+{"ts":"2026-11-21T09:10:10.052Z","op":"set","id":"C-175","by":"orchestrator","cycle":27,"column":"review"}
+{"ts":"2026-11-21T09:14:34.450Z","op":"set","id":"C-174","by":"orchestrator","cycle":27,"column":"done"}
+{"ts":"2026-11-21T09:14:34.452Z","op":"comment","id":"C-174","text":"Slicer waveform flexes to strip width (ResizeObserver redraw); marker drag pointer capture + pointercancel commits nothing; vitest","by":"orchestrator","cycle":27}
+{"ts":"2026-11-21T09:14:34.756Z","op":"set","id":"C-175","by":"orchestrator","cycle":27,"column":"done"}
+{"ts":"2026-11-21T09:14:34.758Z","op":"comment","id":"C-175","text":"Strip/Effect/ReturnBus model in the doc; default 2 returns (Reverb, Delay) + master limiter -0.3; materialize clamps/drops; get_context shows strips; tests/mixer.rs","by":"orchestrator","cycle":27}

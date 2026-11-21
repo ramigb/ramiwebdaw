@@ -148,3 +148,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · C-169 Slicer view lives in the docked detail strip (InstrumentPanel → SlicerView), not a new main view · core's show has no 'slicer' view; keeps Steps visible to play slices; no Rust change
 2026-11-21 · M8 stays open on the critic's high fix (no UI path to create a slicer) · parity is a non-negotiable; the Windows check 'drop a breakbeat, auto-slice' needs it
 2026-11-21 · M9: meters reach the UI through a new get_meters query (not in architecture §query list) · the mixer needs live peak levels and every UI read must be a query (parity)
+2026-11-21 · M9 model: Track.mute/solo stay the source of truth; Strip.mute/solo only matter for returns/master · avoids two fields for one fact
+2026-11-21 · set_track_volume/set_track_pan accept track "master" or a return id · one command per param instead of separate master/return commands, fewer tools for the agent
+2026-11-21 · C-175 split into model (C-175) + commands (M9-1b); full effect param table moved to C-176 · card was well over 45 min

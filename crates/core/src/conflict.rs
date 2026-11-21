@@ -29,11 +29,11 @@ use serde_json::{json, Map, Value};
 
 use crate::core::{
     clip_id, clip_position, clips_container, notes_container, pattern_map, track_map,
-    write_pattern_map,
+    write_pattern_map, write_strip,
 };
-use crate::doc::{insert_forcing_op, key_value, K_KEY, K_PATTERNS, K_SLOTS, K_TRACKS};
+use crate::doc::{insert_forcing_op, key_value, K_KEY, K_PATTERNS, K_SLOTS, K_STRIP, K_TRACKS};
 use crate::model::{
-    Clip, Instrument, Note, Pattern, Project, SamplerMode, Slot, Track, TrackKind, TrackRole,
+    Clip, Instrument, Note, Pattern, Project, SamplerMode, Slot, Strip, Track, TrackKind, TrackRole,
 };
 
 /// One open semantic conflict reported by `merge_branch`.
@@ -114,9 +114,9 @@ pub(crate) enum ConflictApply {
         /// The track's id.
         track_id: String,
         /// The into side's track bundle.
-        ours: Option<TrackBundle>,
+        ours: Option<Box<TrackBundle>>,
         /// The from side's track bundle.
-        theirs: Option<TrackBundle>,
+        theirs: Option<Box<TrackBundle>>,
     },
     /// A project scalar (`name`, `tempo_bpm`, `key`).
     Scalar {
@@ -162,6 +162,10 @@ pub(crate) struct TrackSide {
     solo: bool,
     /// Instrument/audio kind + params.
     kind: TrackKind,
+    /// The mixer strip — diffs as one field: a pick rewrites the whole
+    /// strip map (its `mute`/`solo` mirror `mute`/`solo` and stay
+    /// consistent with them).
+    strip: Strip,
 }
 
 /// Everything needed to compare or restore a track: its scalar side
@@ -186,6 +190,7 @@ fn track_side(t: &Track) -> TrackSide {
         mute: t.mute,
         solo: t.solo,
         kind: t.kind.clone(),
+        strip: t.strip.clone(),
     }
 }
 
@@ -510,8 +515,8 @@ fn entity_conflicts(
                 .unwrap_or(Value::Null),
             apply: ConflictApply::Track {
                 track_id: id,
-                ours: o.map(|(_, b)| b.clone()),
-                theirs: t.map(|(_, b)| b.clone()),
+                ours: o.map(|(_, b)| Box::new(b.clone())),
+                theirs: t.map(|(_, b)| Box::new(b.clone())),
             },
         });
     }
@@ -654,7 +659,7 @@ pub(crate) fn write_pick(apply: &ConflictApply, fields: &[String], pick: &str) -
             theirs,
         } => {
             let track_id = track_id.clone();
-            let picked = pick_side(pick, ours, theirs).clone();
+            let picked = pick_side(pick, ours, theirs).clone().map(|b| *b);
             Box::new(move |root| write_track_pick(root, &track_id, &fields, picked))
         }
     }
@@ -1021,6 +1026,13 @@ fn write_track_pick(
                         "mute" => insert_forcing_op(&tm, "mute", bundle.side.mute)?,
                         "solo" => insert_forcing_op(&tm, "solo", bundle.side.solo)?,
                         "kind" => write_track_kind(&tm, &bundle.side.kind)?,
+                        // The strip diffs as one field: a pick
+                        // rewrites the whole strip container.
+                        "strip" => {
+                            tm.delete(K_STRIP)?;
+                            let sm = tm.ensure_mergeable_map(K_STRIP)?;
+                            write_strip(&sm, &bundle.side.strip, false)?;
+                        }
                         _ => {}
                     }
                 }
@@ -1060,6 +1072,8 @@ fn restore_track(root: &LoroMap, track_id: &str, bundle: &TrackBundle) -> LoroRe
     }
     tm.insert("mute", bundle.side.mute)?;
     tm.insert("solo", bundle.side.solo)?;
+    let sm = tm.ensure_mergeable_map(K_STRIP)?;
+    write_strip(&sm, &bundle.side.strip, false)?;
     let slots = root.ensure_mergeable_map(K_SLOTS)?;
     for s in &bundle.slots {
         if slots.get(&s.id).is_none() {

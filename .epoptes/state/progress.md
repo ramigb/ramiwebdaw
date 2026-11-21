@@ -79,3 +79,4 @@ One row per round, newest at the bottom.
 | c26 | 0h15m | C-169 | ok | Slicer view in detail strip + fake auto_slice/slicer_to_kit + e2e story |
 | c26 | 0h22m | C-170 | ok | hero 1 scripted plan + evals/hero1, PASS hero1 on headless |
 | c26 | 0h26m | C-171 | ok | check_M8 filled; milestones-check M8 exit 0 |
+| c27 | 0h24m | C-172 C-173 C-19 | ok | Slicer from UI, marker Delete, M8 closed, M9 split |

@@ -91,6 +91,27 @@ pub const SLICER_MAX_MARKERS: usize = 128;
 /// `slicer_to_kit` writes it as each pad's `attack_ms`/`release_ms`
 /// so a converted slicer renders identically.
 pub const SLICER_EDGE_MS: f64 = 2.0;
+/// Lowest strip volume the doc stores in dB: −inf ("off") is written
+/// as this floor.
+pub const STRIP_VOLUME_MIN_DB: f64 = -120.0;
+/// Highest strip volume in dB.
+pub const STRIP_VOLUME_MAX_DB: f64 = 6.0;
+/// Lowest send level in dB.
+pub const SEND_MIN_DB: f64 = -120.0;
+/// Highest send level in dB.
+pub const SEND_MAX_DB: f64 = 6.0;
+/// Strip pan lower bound (-1 = hard left; default 0 = center).
+pub const STRIP_PAN_MIN: f64 = -1.0;
+/// Strip pan upper bound (1 = hard right).
+pub const STRIP_PAN_MAX: f64 = 1.0;
+/// Maximum insert effects in one strip's chain (docs/product.md §6.6).
+pub const STRIP_FX_MAX: usize = 8;
+/// The stock master limiter's ceiling in dBFS (docs/product.md §6.6).
+pub const MASTER_LIMITER_CEILING_DB: f64 = -0.3;
+/// The id [`Strip::default_master`] gives its synthesized limiter —
+/// deterministic so every peer materializes the same strip from a doc
+/// that carries no master.
+pub const MASTER_LIMITER_ID: &str = "master-limiter";
 
 /// The most markers a slicer rooted at `root_key` can hold: slice i
 /// plays at `root_key + i`, which must stay ≤ 127.
@@ -131,6 +152,12 @@ pub struct Project {
     /// holds metadata only — the bytes live under the media dir named
     /// by [`AudioFile::hash`]; peers fetch them by hash, never by path.
     pub audio: BTreeMap<String, AudioFile>,
+    /// Send/return buses in mixer order (the doc's `MovableList`
+    /// order); a fresh project ships "Reverb" and "Delay" returns.
+    pub returns: Vec<ReturnBus>,
+    /// The master channel strip — a doc carrying none materializes
+    /// the stock master (limiter at [`MASTER_LIMITER_CEILING_DB`] dBFS).
+    pub master: Strip,
     /// Agent-panel chat history, oldest first. Lives in the synced doc
     /// but outside undo/history (chat commits are undo-excluded and
     /// hidden from `list_history`).
@@ -151,6 +178,8 @@ impl Default for Project {
             loop_region: None,
             metronome: Metronome::default(),
             audio: BTreeMap::new(),
+            returns: Vec::new(),
+            master: Strip::default_master(),
             chat: Vec::new(),
         }
     }
@@ -302,6 +331,11 @@ pub struct Track {
     pub kind: TrackKind,
     /// Clips on this track's timeline, unordered at the doc level.
     pub clips: Vec<Clip>,
+    /// The track's mixer strip (docs/product.md §6.6). `strip.mute`
+    /// and `strip.solo` only *mirror* `mute`/`solo` — the track fields
+    /// stay the source of truth; the strip's own mute/solo state is
+    /// meaningful on returns and master only.
+    pub strip: Strip,
     /// Track muted.
     pub mute: bool,
     /// Track soloed.
@@ -732,4 +766,139 @@ pub enum Clip {
 
 fn default_fade_curve() -> String {
     DEFAULT_FADE_CURVE.to_string()
+}
+
+/// A mixer strip: channel volume/pan, sends into the return buses, and
+/// an insert FX chain (docs/architecture.md §3.1, docs/product.md §6.6).
+///
+/// `mute`/`solo` are authoritative on return buses and the master
+/// strip only — on [`Track::strip`] they mirror `Track::mute`/
+/// `Track::solo`, which stay the source of truth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Strip {
+    /// Channel volume in dB, [`STRIP_VOLUME_MIN_DB`]..=
+    /// [`STRIP_VOLUME_MAX_DB`] (−120 stands in for −inf); default 0
+    /// (unity gain).
+    pub volume_db: f64,
+    /// Stereo pan, [`STRIP_PAN_MIN`]..=[`STRIP_PAN_MAX`]; default 0
+    /// (center).
+    pub pan: f64,
+    /// Send level in dB per return bus, keyed by [`ReturnBus::id`],
+    /// each within [`SEND_MIN_DB`]..=[`SEND_MAX_DB`]. A send pointing
+    /// at a return that no longer exists is dropped at materialize.
+    pub sends: BTreeMap<String, f64>,
+    /// Insert chain in signal order, at most [`STRIP_FX_MAX`] entries.
+    pub fx: Vec<Effect>,
+    /// Strip muted — authoritative on returns/master only.
+    pub mute: bool,
+    /// Strip soloed — authoritative on returns/master only.
+    pub solo: bool,
+}
+
+impl Default for Strip {
+    /// Unity gain, centered, empty sends and chain, unmuted.
+    fn default() -> Self {
+        Self {
+            volume_db: 0.0,
+            pan: 0.0,
+            sends: BTreeMap::new(),
+            fx: Vec::new(),
+            mute: false,
+            solo: false,
+        }
+    }
+}
+
+impl Strip {
+    /// The master strip a project materializes with when the doc
+    /// carries none: the [`Default`] strip plus the stock limiter at
+    /// [`MASTER_LIMITER_CEILING_DB`] dBFS (docs/product.md §6.6).
+    pub fn default_master() -> Self {
+        Self {
+            fx: vec![crate::effects::default_effect(
+                EffectKind::Limiter,
+                MASTER_LIMITER_ID,
+            )],
+            ..Self::default()
+        }
+    }
+}
+
+/// One insert effect in a [`Strip::fx`] chain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Effect {
+    /// Unique effect id (short random string, stable across peers).
+    pub id: String,
+    /// Which processor the slot runs.
+    pub kind: EffectKind,
+    /// Param values by id — the product §6.6 names (`"mix"`,
+    /// `"ceiling_db"`, …). The min/max descriptor table arrives with
+    /// the FX commands; materialize only guarantees finite values.
+    pub params: BTreeMap<String, f64>,
+    /// Bypassed: the slot passes audio through untouched.
+    pub bypass: bool,
+    /// Compressor sidechain source: a `project.tracks[].id`; `None`
+    /// when the effect has no sidechain input.
+    pub sidechain: Option<String>,
+}
+
+/// The effect kinds a strip slot can hold. Serializes snake_case
+/// (`"eq"`, `"reverb"`, `"delay"`, `"compressor"`, `"limiter"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectKind {
+    /// 4-band EQ plus HPF/LPF.
+    Eq,
+    /// Algorithmic reverb.
+    Reverb,
+    /// Tempo-synced or free-running delay.
+    Delay,
+    /// Compressor (optionally sidechained).
+    Compressor,
+    /// Brickwall limiter.
+    Limiter,
+}
+
+impl EffectKind {
+    /// Every variant — the `values` list `add_effect` will accept.
+    pub const ALL: &'static [EffectKind] = &[
+        EffectKind::Eq,
+        EffectKind::Reverb,
+        EffectKind::Delay,
+        EffectKind::Compressor,
+        EffectKind::Limiter,
+    ];
+
+    /// The wire/doc string (`"eq"`, `"reverb"`, …).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EffectKind::Eq => "eq",
+            EffectKind::Reverb => "reverb",
+            EffectKind::Delay => "delay",
+            EffectKind::Compressor => "compressor",
+            EffectKind::Limiter => "limiter",
+        }
+    }
+
+    /// Parses a wire string; `None` for anything else — materialize
+    /// drops the effect, commands turn it into an `invalid_args`
+    /// listing [`EffectKind::ALL`].
+    pub fn parse(s: &str) -> Option<EffectKind> {
+        EffectKind::ALL.iter().copied().find(|k| k.as_str() == s)
+    }
+}
+
+/// A send/return bus: one [`Strip`] every track can feed via
+/// `Strip::sends`; the bus's own strip holds the shared FX (a fresh
+/// project ships "Reverb" and "Delay" returns, docs/product.md §6.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReturnBus {
+    /// Unique return-bus id (short random string, stable across
+    /// peers) — send levels key on it.
+    pub id: String,
+    /// Display name, always non-empty.
+    pub name: String,
+    /// The bus's channel strip; its `mute`/`solo` are authoritative
+    /// here (unlike on tracks).
+    pub strip: Strip,
 }

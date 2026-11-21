@@ -143,3 +143,6 @@
 {"ts":"2026-11-21T08:30:51.975Z","run":"r1","cycle":26,"src":"runner","type":"cycle.end","exit":"ok","duration_s":1802,"cost_usd":3.2156027999999997,"turns":5}
 {"ts":"2026-11-21T08:30:51.977Z","run":"r1","cycle":26,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-21T08:31:06.987Z","run":"r1","cycle":27,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-21T08:55:01.117Z","run":"r1","cycle":27,"src":"orchestrator","type":"milestone","active_s":64802,"text":"M8: Slicer — import a break, pick Slicer + Source in the UI, auto-slice/drag/delete markers, play slices from Steps, convert to kit; hero 1 scripted plan passes"}
+{"ts":"2026-11-21T08:56:46.977Z","run":"r1","cycle":27,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-21T09:03:13.083Z","run":"r1","cycle":27,"src":"user","type":"control","action":"pause"}

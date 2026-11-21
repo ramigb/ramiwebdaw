@@ -6,8 +6,8 @@
 //! first, non-undoable state (docs/milestones.md M2).
 
 use rdaw_core::{
-    Clip, Command, Core, Instrument, Origin, Query, SamplerMode, TrackKind, TrackRole, BAR_TICKS,
-    DEFAULT_NAME, DEFAULT_TEMPO, STEP_TICKS,
+    Clip, Command, Core, EffectKind, Instrument, Origin, Query, SamplerMode, Strip, TrackKind,
+    TrackRole, BAR_TICKS, DEFAULT_NAME, DEFAULT_TEMPO, MASTER_LIMITER_CEILING_DB, STEP_TICKS,
 };
 use serde_json::json;
 
@@ -82,6 +82,42 @@ fn assert_default_project(core: &Core) {
     assert_eq!(*len, BAR_TICKS, "the clip plays the whole pattern");
     assert_eq!(clip_slot, &slot.id);
     assert!(!muted);
+
+    // The track carries a default mixer strip; its mute/solo mirror
+    // the track fields.
+    assert_eq!(
+        track.strip,
+        Strip {
+            mute: track.mute,
+            solo: track.solo,
+            ..Strip::default()
+        },
+        "default strip"
+    );
+
+    // The stock mixer ships inside the same non-undoable initial
+    // state: "Reverb" and "Delay" returns, each loaded and fully wet,
+    // and a master strip with the −0.3 dBFS limiter.
+    assert_eq!(p.returns.len(), 2, "returns: {:?}", p.returns);
+    let reverb = &p.returns[0];
+    assert_eq!(reverb.name, "Reverb");
+    assert_eq!(reverb.strip.fx.len(), 1);
+    assert_eq!(reverb.strip.fx[0].kind, EffectKind::Reverb);
+    assert_eq!(reverb.strip.fx[0].params["mix"], 1.0);
+    let delay = &p.returns[1];
+    assert_eq!(delay.name, "Delay");
+    assert_eq!(delay.strip.fx.len(), 1);
+    assert_eq!(delay.strip.fx[0].kind, EffectKind::Delay);
+    assert_eq!(delay.strip.fx[0].params["sync"], 1.0);
+    assert_eq!(delay.strip.fx[0].params["mix"], 1.0);
+    assert_ne!(reverb.id, delay.id, "return ids are unique");
+
+    assert_eq!(p.master.fx.len(), 1, "master fx: {:?}", p.master.fx);
+    assert_eq!(p.master.fx[0].kind, EffectKind::Limiter);
+    assert_eq!(
+        p.master.fx[0].params["ceiling_db"], MASTER_LIMITER_CEILING_DB,
+        "the stock master limiter sits at −0.3 dBFS"
+    );
 }
 
 #[test]

@@ -32,6 +32,31 @@
 //!   via `ensure_mergeable_list` so concurrent first creation on two
 //!   peers merges. Written only by `add_chat_message`, under the
 //!   undo-excluded `chat:` origin prefix.
+//! - `"returns"`: `LoroMovableList` of return-bus maps (mixer order).
+//!   Created via `ensure_mergeable_movable_list` so concurrent first
+//!   creation on two peers merges. A doc without it materializes to
+//!   an empty list — the stock "Reverb"/"Delay" returns exist only in
+//!   projects seeded by `Core::new`.
+//! - `"master"`: `LoroMap` strip (mergeable root child): the master
+//!   channel. A doc without it materializes the stock master — a
+//!   limiter at [`crate::model::MASTER_LIMITER_CEILING_DB`] dBFS.
+//!
+//! Strip map — on a track map as `"strip"`, inside a return-bus map as
+//! `"strip"`, and at the root as `"master"` itself:
+//! `"volume_db"` `f64` ([`STRIP_VOLUME_MIN_DB`]..=[`STRIP_VOLUME_MAX_DB`];
+//! −120 stands in for −inf), `"pan"` `f64` −1–1, `"mute"`/`"solo"`
+//! bools (return/master strips only — a track's strip ignores them;
+//! `Track.mute`/`solo` stay authoritative), `"sends"` `LoroMap`
+//! return-id → `f64` dB ([`SEND_MIN_DB`]..=[`SEND_MAX_DB`]; a send to
+//! a return that did not materialize is dropped), `"fx"`
+//! `LoroMovableList` of effect maps (signal order, at most
+//! [`STRIP_FX_MAX`]).
+//!
+//! Effect map (`strip.fx[i]`): `"id"` string, `"kind"` string
+//! (`"eq"`|`"reverb"`|`"delay"`|`"compressor"`|`"limiter"` — an
+//! unknown kind drops the effect), `"params"` `LoroMap` param-id →
+//! `f64`, `"bypass"` bool, `"sidechain"` string track id or `null`
+//! (a dangling one materializes to `None`).
 //!
 //! Chat-message map: `"id"` string, `"role"` string
 //! (`"user"`|`"assistant"`), `"text"` string, `"chips"` plain value
@@ -42,8 +67,9 @@
 //! index, `"role"` string (`drums|bass|chords|lead|fx|vocal|other`),
 //! `"kind"` string (`"instrument"`|`"audio"`), `"instrument"` map
 //! (instrument tracks only, see below), `"arm"`/`"monitor"` bools
-//! (audio tracks only), `"clips"` `LoroList` of clip maps, `"mute"`
-//! bool, `"solo"` bool.
+//! (audio tracks only), `"clips"` `LoroList` of clip maps, `"strip"`
+//! map (mixer strip, see below; absent → defaults), `"mute"` bool,
+//! `"solo"` bool.
 //!
 //! Audio-file map (`project.audio.<id>`): `"id"` string (informational
 //! — the map key is canonical), `"hash"` string (exactly 64 lowercase
@@ -142,16 +168,17 @@ use serde::Deserialize;
 
 use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
-    slicer_max_markers, AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Instrument,
-    KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project,
-    SamplerMode, Section, Slot, Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS,
-    CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE,
-    DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO,
-    DEFAULT_VELOCITY, FADE_CURVES, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    slicer_max_markers, AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Effect, EffectKind,
+    Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin,
+    Project, ReturnBus, SamplerMode, Section, Slot, Strip, Take, Track, TrackKind, TrackRole,
+    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
+    DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
+    DEFAULT_TEMPO, DEFAULT_VELOCITY, FADE_CURVES, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
     PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
     PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
-    PATTERN_LEN_STEP, SCHEMA_VERSION, SLICER_ROOT_DEFAULT, STEP_TICKS, TEMPO_MAX, TEMPO_MIN,
-    TRACK_COLOR_COUNT,
+    PATTERN_LEN_STEP, SCHEMA_VERSION, SEND_MAX_DB, SEND_MIN_DB, SLICER_ROOT_DEFAULT, STEP_TICKS,
+    STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
+    TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -177,6 +204,14 @@ pub(crate) const K_METRONOME: &str = "metronome";
 pub(crate) const K_CHAT: &str = "chat";
 /// Root key of the project-key value map (`{root, scale}`).
 pub(crate) const K_KEY: &str = "key";
+/// Root key of the `LoroMovableList` holding return buses in mixer
+/// order.
+pub(crate) const K_RETURNS: &str = "returns";
+/// Root key of the master [`Strip`] map.
+pub(crate) const K_MASTER: &str = "master";
+/// The strip-map key on a track map and inside a return-bus map (the
+/// root's master strip is the [`K_MASTER`] map itself).
+pub(crate) const K_STRIP: &str = "strip";
 
 /// Prefix on the Loro commit origin for changes that live in the synced
 /// doc but must stay out of the undo stack — transport commands such as
@@ -767,15 +802,39 @@ impl ProjectDoc {
         project.sections = read_sections(&root, &mut warnings);
         project.audio = read_audio(&root, &mut warnings);
 
+        // Returns and master before tracks: send levels inside strips
+        // validate against the materialized return ids.
+        project.returns = read_returns(&root, &mut warnings);
+        let return_ids: HashSet<&str> = project.returns.iter().map(|r| r.id.as_str()).collect();
+        project.master = read_master(&root, &return_ids, &mut warnings);
+
         // Tracks first (their clips are cross-checked once slots exist),
         // then patterns, then slots whose cross-references are validated
         // against both. Audio clips and slicer instruments validate their
         // audio refs against the files read just above.
-        let mut tracks = read_tracks(&root, &mut warnings, &project.audio);
+        let mut tracks = read_tracks(&root, &mut warnings, &project.audio, &return_ids);
         project.patterns = read_patterns(&root, &mut warnings);
         let track_ids: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
         let pattern_ids: HashSet<&str> = project.patterns.keys().map(String::as_str).collect();
         project.slots = read_slots(&root, &mut warnings, &track_ids, &pattern_ids);
+
+        // Sidechain sources point at tracks — a dangling one clears.
+        // (An owned id set: `track_ids` borrows `tracks` for `read_slots`.)
+        let track_id_set: HashSet<String> = tracks.iter().map(|t| t.id.clone()).collect();
+        for track in &mut tracks {
+            let ctx = format!("track \"{}\"", track.id);
+            fix_sidechains(&mut track.strip, &ctx, &track_id_set, &mut warnings);
+        }
+        for bus in &mut project.returns {
+            let ctx = format!("return \"{}\"", bus.id);
+            fix_sidechains(&mut bus.strip, &ctx, &track_id_set, &mut warnings);
+        }
+        fix_sidechains(
+            &mut project.master,
+            "project.master",
+            &track_id_set,
+            &mut warnings,
+        );
 
         // Clips are the last link: drop duplicates and pattern clips
         // pointing at a slot that did not materialize.
@@ -1222,6 +1281,22 @@ fn req_list(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Op
     }
 }
 
+/// Optional map-container field: missing → `None` silently; wrong
+/// type → warn + `None`.
+fn opt_map(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<LoroMap> {
+    match m.get(key) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => None,
+        Some(ValueOrContainer::Container(Container::Map(mm))) => Some(mm),
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.{key} is {}, expected a map; using defaults",
+                describe(&other)
+            ));
+            None
+        }
+    }
+}
+
 /// Required map-container field.
 fn req_map(m: &LoroMap, key: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<LoroMap> {
     match m.get(key) {
@@ -1556,6 +1631,7 @@ fn read_tracks(
     root: &LoroMap,
     warnings: &mut Vec<String>,
     media: &BTreeMap<String, AudioFile>,
+    return_ids: &HashSet<&str>,
 ) -> Vec<Track> {
     let ml = match root.get(K_TRACKS) {
         None | Some(ValueOrContainer::Value(LoroValue::Null)) => return Vec::new(),
@@ -1572,7 +1648,7 @@ fn read_tracks(
     let mut seen: HashSet<String> = HashSet::new();
     let mut pos = 0usize;
     ml.for_each(|el| {
-        if let Some(t) = read_track(&el, pos, warnings, media) {
+        if let Some(t) = read_track(&el, pos, warnings, media, return_ids) {
             if seen.insert(t.id.clone()) {
                 tracks.push(t);
             } else {
@@ -1589,6 +1665,7 @@ fn read_track(
     pos: usize,
     warnings: &mut Vec<String>,
     media: &BTreeMap<String, AudioFile>,
+    return_ids: &HashSet<&str>,
 ) -> Option<Track> {
     let pos_ctx = format!("project.{K_TRACKS}[{pos}]");
     let m = element_map(el, &pos_ctx, warnings)?;
@@ -1654,6 +1731,15 @@ fn read_track(
     };
     let mute = opt_bool(m, "mute", &ctx, warnings).unwrap_or(false);
     let solo = opt_bool(m, "solo", &ctx, warnings).unwrap_or(false);
+    // Absent → default strip (projects written before M9 still load);
+    // the strip's own mute/solo keys are ignored — the track fields
+    // are authoritative and the strip only mirrors them.
+    let mut strip = match opt_map(m, K_STRIP, &ctx, warnings) {
+        Some(sm) => read_strip(&sm, &ctx, return_ids, warnings),
+        None => Strip::default(),
+    };
+    strip.mute = mute;
+    strip.solo = solo;
     let clips = read_clips(
         m,
         &ctx,
@@ -1668,6 +1754,7 @@ fn read_track(
         role,
         kind,
         clips,
+        strip,
         mute,
         solo,
     })
@@ -1675,6 +1762,330 @@ fn read_track(
 
 fn parse_role(s: &str) -> Option<TrackRole> {
     TrackRole::parse(s)
+}
+
+/// A strip map (`track.strip`, `return.strip`, `project.master`) →
+/// [`Strip`]. Missing scalar fields default; out-of-range values clamp;
+/// sends to a return id outside `return_ids` drop with a warning.
+/// Sidechain sources are *not* resolved here — the caller clears
+/// dangling ones via [`fix_sidechains`] once every track id is known.
+fn read_strip(
+    sm: &LoroMap,
+    ctx: &str,
+    return_ids: &HashSet<&str>,
+    warnings: &mut Vec<String>,
+) -> Strip {
+    let mut strip = Strip {
+        volume_db: strip_f64(
+            sm,
+            "volume_db",
+            STRIP_VOLUME_MIN_DB,
+            STRIP_VOLUME_MAX_DB,
+            ctx,
+            warnings,
+        ),
+        pan: strip_f64(sm, "pan", STRIP_PAN_MIN, STRIP_PAN_MAX, ctx, warnings),
+        mute: opt_bool(sm, "mute", ctx, warnings).unwrap_or(false),
+        solo: opt_bool(sm, "solo", ctx, warnings).unwrap_or(false),
+        ..Strip::default()
+    };
+    read_sends(sm, ctx, return_ids, warnings, &mut strip.sends);
+    strip.fx = read_fx(sm, ctx, warnings);
+    strip
+}
+
+/// A clamped f64 strip field: absent → 0; non-finite → 0 + warning;
+/// out of `min..=max` → clamped + warning.
+fn strip_f64(
+    m: &LoroMap,
+    key: &str,
+    min: f64,
+    max: f64,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+) -> f64 {
+    match opt_f64(m, key, ctx, warnings) {
+        None => 0.0,
+        Some(v) if !v.is_finite() => {
+            warnings.push(format!("{ctx}.{key} is {v}, not finite; using 0"));
+            0.0
+        }
+        Some(v) => {
+            let clamped = v.clamp(min, max);
+            if clamped != v {
+                warnings.push(format!(
+                    "{ctx}.{key} is {v}, outside {min}–{max}; clamped to {clamped}"
+                ));
+            }
+            clamped
+        }
+    }
+}
+
+/// The `sends` map inside a strip map → dB levels keyed by return id.
+/// A send to a return that did not materialize, a non-numeric level and
+/// a non-finite level drop with a warning; finite levels clamp to
+/// [`SEND_MIN_DB`]..=[`SEND_MAX_DB`].
+fn read_sends(
+    sm: &LoroMap,
+    ctx: &str,
+    return_ids: &HashSet<&str>,
+    warnings: &mut Vec<String>,
+    sends: &mut BTreeMap<String, f64>,
+) {
+    match sm.get("sends") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {}
+        Some(ValueOrContainer::Container(Container::Map(map))) => {
+            map.for_each(|k, voc| {
+                if !return_ids.contains(k) {
+                    warnings.push(format!(
+                        "{ctx}.sends.{k}: return \"{k}\" does not exist; dropped"
+                    ));
+                    return;
+                }
+                let v = match &voc {
+                    ValueOrContainer::Value(LoroValue::I64(v)) => *v as f64,
+                    ValueOrContainer::Value(LoroValue::Double(v)) => *v,
+                    _ => {
+                        warnings.push(format!(
+                            "{ctx}.sends.{k} is {}, expected a number; dropped",
+                            describe(&voc)
+                        ));
+                        return;
+                    }
+                };
+                if !v.is_finite() {
+                    warnings.push(format!("{ctx}.sends.{k} is {v}, not finite; dropped"));
+                    return;
+                }
+                let clamped = v.clamp(SEND_MIN_DB, SEND_MAX_DB);
+                if clamped != v {
+                    warnings.push(format!(
+                        "{ctx}.sends.{k} is {v}, outside {SEND_MIN_DB}–{SEND_MAX_DB}; clamped to {clamped}"
+                    ));
+                }
+                sends.insert(k.to_string(), clamped);
+            });
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.sends is {}, expected a map; using []",
+                describe(&other)
+            ));
+        }
+    }
+}
+
+/// The `fx` list inside a strip map → ordered effects. Entries that
+/// are not maps, have no id or carry an unknown `kind` drop with a
+/// warning; the chain truncates to [`STRIP_FX_MAX`].
+fn read_fx(sm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<Effect> {
+    let mut fx = Vec::new();
+    let mut pos = 0usize;
+    match sm.get("fx") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {}
+        Some(ValueOrContainer::Container(Container::MovableList(ml))) => {
+            ml.for_each(|el| {
+                if let Some(e) = read_effect(&el, pos, ctx, warnings) {
+                    fx.push(e);
+                }
+                pos += 1;
+            });
+        }
+        // A plain list is not what commands write, but a remote peer
+        // could have produced one — read it rather than drop the chain.
+        Some(ValueOrContainer::Container(Container::List(l))) => {
+            l.for_each(|el| {
+                if let Some(e) = read_effect(&el, pos, ctx, warnings) {
+                    fx.push(e);
+                }
+                pos += 1;
+            });
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.fx is {}, expected a list; using []",
+                describe(&other)
+            ));
+        }
+    }
+    if fx.len() > STRIP_FX_MAX {
+        warnings.push(format!(
+            "{ctx}.fx has {} effects, above {STRIP_FX_MAX}; dropped the tail",
+            fx.len()
+        ));
+        fx.truncate(STRIP_FX_MAX);
+    }
+    fx
+}
+
+/// One `fx` element map → [`Effect`]; `None` + warning on any structural
+/// problem (not a map, no id, missing or unknown `kind`).
+fn read_effect(
+    el: &ValueOrContainer,
+    pos: usize,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+) -> Option<Effect> {
+    let pos_ctx = format!("{ctx}.fx[{pos}]");
+    let m = element_map(el, &pos_ctx, warnings)?;
+    let id = req_id(m, &pos_ctx, warnings)?;
+    let ectx = format!("effect \"{id}\"");
+    let kind = match opt_str(m, "kind", &pos_ctx, warnings).as_deref() {
+        Some(k) => match EffectKind::parse(k) {
+            Some(kind) => kind,
+            None => {
+                warnings.push(format!(
+                    "{ectx}.kind is \"{k}\", expected one of eq|reverb|delay|compressor|limiter; dropped"
+                ));
+                return None;
+            }
+        },
+        None => {
+            warnings.push(format!(
+                "{ectx}.kind is missing, expected one of eq|reverb|delay|compressor|limiter; dropped"
+            ));
+            return None;
+        }
+    };
+    let mut params = BTreeMap::new();
+    match m.get("params") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => {}
+        Some(ValueOrContainer::Container(Container::Map(pm))) => {
+            pm.for_each(|k, voc| {
+                let v = match &voc {
+                    ValueOrContainer::Value(LoroValue::I64(v)) => *v as f64,
+                    ValueOrContainer::Value(LoroValue::Double(v)) => *v,
+                    _ => {
+                        warnings.push(format!(
+                            "{ectx}.params.{k} is {}, expected a number; dropped",
+                            describe(&voc)
+                        ));
+                        return;
+                    }
+                };
+                if !v.is_finite() {
+                    warnings.push(format!("{ectx}.params.{k} is {v}, not finite; dropped"));
+                    return;
+                }
+                params.insert(k.to_string(), v);
+            });
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{ectx}.params is {}, expected a map; using {{}}",
+                describe(&other)
+            ));
+        }
+    }
+    let bypass = opt_bool(m, "bypass", &ectx, warnings).unwrap_or(false);
+    let sidechain = opt_str(m, "sidechain", &ectx, warnings);
+    Some(Effect {
+        id,
+        kind,
+        params,
+        bypass,
+        sidechain,
+    })
+}
+
+/// `project.returns` → ordered `Vec<ReturnBus>`; absent → `[]` (the
+/// stock returns are seed data, not a materialize default).
+fn read_returns(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<ReturnBus> {
+    let ml = match root.get(K_RETURNS) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return Vec::new(),
+        Some(ValueOrContainer::Container(Container::MovableList(ml))) => ml,
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_RETURNS} is {}, expected a list; using []",
+                describe(&other)
+            ));
+            return Vec::new();
+        }
+    };
+    // Return ids first: send levels inside strips validate against the
+    // whole set (a return's own strip may send to another return).
+    let mut ids: HashSet<String> = HashSet::new();
+    ml.for_each(|el| {
+        if let ValueOrContainer::Container(Container::Map(m)) = el {
+            if let Some(ValueOrContainer::Value(LoroValue::String(id))) = m.get("id") {
+                ids.insert(id.to_string());
+            }
+        }
+    });
+    let id_refs: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut buses = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut pos = 0usize;
+    ml.for_each(|el| {
+        if let Some(r) = read_return(&el, pos, &id_refs, warnings) {
+            if seen.insert(r.id.clone()) {
+                buses.push(r);
+            } else {
+                warnings.push(format!("duplicate return id \"{}\"; dropped", r.id));
+            }
+        }
+        pos += 1;
+    });
+    buses
+}
+
+fn read_return(
+    el: &ValueOrContainer,
+    pos: usize,
+    return_ids: &HashSet<&str>,
+    warnings: &mut Vec<String>,
+) -> Option<ReturnBus> {
+    let pos_ctx = format!("project.{K_RETURNS}[{pos}]");
+    let m = element_map(el, &pos_ctx, warnings)?;
+    let id = req_id(m, &pos_ctx, warnings)?;
+    let ctx = format!("return \"{id}\"");
+    let name = entity_name(m, &ctx, &format!("Return {}", pos + 1), warnings);
+    let strip = match opt_map(m, K_STRIP, &ctx, warnings) {
+        Some(sm) => read_strip(&sm, &ctx, return_ids, warnings),
+        None => Strip::default(),
+    };
+    Some(ReturnBus { id, name, strip })
+}
+
+/// `project.master` → [`Strip`]; absent → [`Strip::default_master`]
+/// (the stock limiter master, so projects written before M9 still
+/// load with the product's master).
+fn read_master(root: &LoroMap, return_ids: &HashSet<&str>, warnings: &mut Vec<String>) -> Strip {
+    match root.get(K_MASTER) {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => Strip::default_master(),
+        Some(ValueOrContainer::Container(Container::Map(m))) => {
+            read_strip(&m, "project.master", return_ids, warnings)
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "project.{K_MASTER} is {}, expected a map; using the stock master",
+                describe(&other)
+            ));
+            Strip::default_master()
+        }
+    }
+}
+
+/// Clears sidechain sources that do not point at a materialized track —
+/// the engine card relies on `sidechain` being a live track id.
+fn fix_sidechains(
+    strip: &mut Strip,
+    ctx: &str,
+    track_ids: &HashSet<String>,
+    warnings: &mut Vec<String>,
+) {
+    for fx in &mut strip.fx {
+        if let Some(sc) = &fx.sidechain {
+            if !track_ids.contains(sc.as_str()) {
+                warnings.push(format!(
+                    "{ctx} effect \"{}\" sidechain \"{sc}\" is not a track; cleared",
+                    fx.id
+                ));
+                fx.sidechain = None;
+            }
+        }
+    }
 }
 
 /// `instrument` on a track map → `Instrument`; `None` + warning on any
