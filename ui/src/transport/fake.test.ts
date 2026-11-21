@@ -755,3 +755,152 @@ describe("FakeTransport stacks", () => {
     ).rejects.toThrow(/unknown slot/);
   });
 });
+
+describe("FakeTransport pads", () => {
+  const kitTrack = async (t: FakeTransport) => {
+    const r = await t.dispatch({
+      cmd: "add_track",
+      args: { kind: "instrument" },
+    });
+    if (!r.ok) throw new Error(`seed add_track failed: ${r.error.message}`);
+    return (r.value as { track_id: string }).track_id;
+  };
+
+  const kitPadsOf = async (t: FakeTransport, track: string) => {
+    const reply = (await t.query({
+      query: "get_track",
+      args: { track },
+    })) as {
+      track: {
+        kind: {
+          instrument: {
+            mode: {
+              pads: {
+                id: string;
+                key: number;
+                sample: string;
+                choke: number;
+                mode: string;
+              }[];
+            };
+          };
+        };
+      };
+    };
+    return reply.track.kind.instrument.mode.pads;
+  };
+
+  it("add_pad adds a pad with defaults and one undo step", async () => {
+    const t = new FakeTransport();
+    const track = await kitTrack(t);
+
+    const r = await t.dispatch({
+      cmd: "add_pad",
+      args: { track, key: 50, sample: "kit:rim" },
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: { pad_id: expect.any(String) },
+      changed: true,
+    });
+
+    const pad = (await kitPadsOf(t, track)).find((p) => p.key === 50);
+    expect(pad).toMatchObject({
+      sample: "kit:rim",
+      choke: 0,
+      mode: "one_shot",
+    });
+
+    // Optional fields land on the new pad.
+    const r2 = await t.dispatch({
+      cmd: "add_pad",
+      args: { track, key: 51, sample: "kit:clap", choke: 2, mode: "gated" },
+    });
+    expect(r2.ok).toBe(true);
+    expect((await kitPadsOf(t, track)).find((p) => p.key === 51)).toMatchObject(
+      { choke: 2, mode: "gated" },
+    );
+
+    // A used key is rejected and names the owner plus the used keys.
+    const dup = await t.dispatch({
+      cmd: "add_pad",
+      args: { track, key: 50, sample: "kit:rim" },
+    });
+    expect(dup.ok).toBe(false);
+    if (!dup.ok) {
+      expect(dup.error.code).toBe("invalid_args");
+      expect(dup.error.message).toContain("key 50 is already used by pad");
+      expect(dup.error.message).toContain("Used keys");
+      expect(dup.error.message).toContain("update_pad");
+    }
+
+    // Missing required fields name them and show an example.
+    const noKey = await t.dispatch({
+      cmd: "add_pad",
+      args: { track, sample: "kit:rim" },
+    });
+    expect(noKey.ok).toBe(false);
+    if (!noKey.ok) {
+      expect(noKey.error.message).toContain('add_pad requires "key"');
+    }
+
+    // Each add was one commit → two undos remove both new pads.
+    await t.dispatch({ cmd: "undo", args: {} });
+    await t.dispatch({ cmd: "undo", args: {} });
+    const after = await kitPadsOf(t, track);
+    expect(after.some((p) => p.key === 50)).toBe(false);
+    expect(after.some((p) => p.key === 51)).toBe(false);
+  });
+
+  it("remove_pad removes a pad in one undo step; unknown ids list the kit's pads", async () => {
+    const t = new FakeTransport();
+    const track = await kitTrack(t);
+    const pads = await kitPadsOf(t, track);
+    const kick = pads.find((p) => p.key === 36);
+    expect(kick).toBeTruthy();
+
+    const bad = await t.dispatch({
+      cmd: "remove_pad",
+      args: { track, pad: "nope" },
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.code).toBe("invalid_args");
+      expect(bad.error.message).toContain('unknown pad "nope"');
+      expect(bad.error.message).toContain(kick!.id);
+    }
+
+    const r = await t.dispatch({
+      cmd: "remove_pad",
+      args: { track, pad: kick!.id },
+    });
+    expect(r).toEqual({ ok: true, value: { removed: true }, changed: true });
+    expect((await kitPadsOf(t, track)).some((p) => p.id === kick!.id)).toBe(
+      false,
+    );
+
+    await t.dispatch({ cmd: "undo", args: {} });
+    expect((await kitPadsOf(t, track)).some((p) => p.id === kick!.id)).toBe(
+      true,
+    );
+  });
+
+  it("pad commands on an unknown track list the kit tracks", async () => {
+    const t = new FakeTransport();
+    const track = await kitTrack(t);
+    for (const cmd of ["add_pad", "remove_pad"] as const) {
+      const r = await t.dispatch({
+        cmd,
+        args:
+          cmd === "add_pad"
+            ? { track: "nope", key: 50, sample: "kit:rim" }
+            : { track: "nope", pad: "p1" },
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.message).toContain("unknown kit-sampler track");
+        expect(r.error.message).toContain(track);
+      }
+    }
+  });
+});

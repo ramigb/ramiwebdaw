@@ -35,7 +35,17 @@ interface PadView {
   id: string;
   key: number;
   label: string;
+  /** Choke group 0–16 (0 = none); untrusted values fall back to 0. */
+  choke: number;
+  /** Pad mode; anything but `"gated"` mirrors as `"one_shot"`. */
+  mode: "one_shot" | "gated";
 }
+
+/** Choke select options are 0–8; a mirrored group outside that (the
+ * model allows 0–16) is kept so the select shows the doc's truth. */
+const CHOKE_OPTIONS = Array.from({ length: 9 }, (_, i) => i);
+const chokeOptions = (choke: number) =>
+  choke > 8 ? [...CHOKE_OPTIONS, choke] : CHOKE_OPTIONS;
 
 /** `kit:<name>` sample refs label their pad `<name>`; anything else shows raw. */
 const padLabel = (sample: unknown): string =>
@@ -63,7 +73,25 @@ function parsePads(reply: unknown): PadView[] {
     ) {
       return [];
     }
-    return [{ id, key, label: padLabel((p as { sample?: unknown }).sample) }];
+    const rawChoke = (p as { choke?: unknown }).choke;
+    const choke =
+      typeof rawChoke === "number" &&
+      Number.isInteger(rawChoke) &&
+      rawChoke >= 0 &&
+      rawChoke <= 16
+        ? rawChoke
+        : 0;
+    const mode =
+      (p as { mode?: unknown }).mode === "gated" ? "gated" : "one_shot";
+    return [
+      {
+        id,
+        key,
+        label: padLabel((p as { sample?: unknown }).sample),
+        choke,
+        mode,
+      },
+    ];
   });
 }
 
@@ -168,7 +196,10 @@ export default function StepSequencer(props: {
 
   const run = (
     cmd: Command,
-    revert?: { input: HTMLInputElement; mirror: () => string },
+    revert?: {
+      input: HTMLInputElement | HTMLSelectElement;
+      mirror: () => string;
+    },
   ) => {
     // A field edit while read-only snaps back to the mirror value.
     if (readOnly()) {
@@ -225,6 +256,58 @@ export default function StepSequencer(props: {
       cmd: "update_pad",
       args: { track: tid, pad: pad.id, sample },
     });
+  };
+
+  // The docked per-row pad strip: every control commits one command —
+  // choke via a 0–8 select, mode via a one_shot|gated toggle, remove
+  // via the "×" button, all `update_pad`/`remove_pad` on the pad id.
+  const setPadChoke = (pad: PadView, input: HTMLSelectElement) => {
+    const tid = trackId();
+    if (tid === undefined) return;
+    run(
+      {
+        cmd: "update_pad",
+        args: { track: tid, pad: pad.id, choke: Number(input.value) },
+      },
+      { input, mirror: () => String(pad.choke) },
+    );
+  };
+
+  const togglePadMode = (pad: PadView) => {
+    const tid = trackId();
+    if (tid === undefined) return;
+    run({
+      cmd: "update_pad",
+      args: {
+        track: tid,
+        pad: pad.id,
+        mode: pad.mode === "gated" ? "one_shot" : "gated",
+      },
+    });
+  };
+
+  const removePad = (pad: PadView) => {
+    const tid = trackId();
+    if (tid === undefined) return;
+    run({ cmd: "remove_pad", args: { track: tid, pad: pad.id } });
+  };
+
+  // "Add pad" takes the lowest free MIDI key from 36 up (the GM drum
+  // range starts there) — the new pad plays kit:kick until the user
+  // drops a sample on its row.
+  const nextFreeKey = () => {
+    const used = new Set(pads().map((p) => p.key));
+    for (let k = 36; k <= 127; k++) {
+      if (!used.has(k)) return k;
+    }
+    return undefined;
+  };
+
+  const addPad = () => {
+    const tid = trackId();
+    const key = nextFreeKey();
+    if (tid === undefined || key === undefined) return;
+    run({ cmd: "add_pad", args: { track: tid, key, sample: "kit:kick" } });
   };
 
   const updateSelected = (fields: { vel?: number; detune?: number }) => {
@@ -399,6 +482,39 @@ export default function StepSequencer(props: {
                 >
                   {pad.label}
                 </span>
+                <select
+                  data-testid={`pad-choke-${pad.key}`}
+                  style={{ width: "48px" }}
+                  value={pad.choke}
+                  title={`Choke group for ${pad.label}: pads sharing a group cut each other (0 = none, 1–8).`}
+                  onChange={(e) => setPadChoke(pad, e.currentTarget)}
+                >
+                  <For each={chokeOptions(pad.choke)}>
+                    {(c) => <option value={c}>{c}</option>}
+                  </For>
+                </select>
+                <button
+                  type="button"
+                  data-testid={`pad-mode-${pad.key}`}
+                  style={{ "min-width": "56px" }}
+                  aria-pressed={pad.mode === "gated"}
+                  title={
+                    pad.mode === "gated"
+                      ? `${pad.label} is gated — it stops at note-off. Click for one-shot (plays to the end).`
+                      : `${pad.label} is one-shot — it plays to the end. Click for gated (stops at note-off).`
+                  }
+                  onClick={() => togglePadMode(pad)}
+                >
+                  {pad.mode === "gated" ? "gated" : "1-shot"}
+                </button>
+                <button
+                  type="button"
+                  data-testid={`remove-pad-${pad.key}`}
+                  title={`Remove the ${pad.label} pad (one undoable step).`}
+                  onClick={() => removePad(pad)}
+                >
+                  ×
+                </button>
                 <input
                   class="step-row-len"
                   data-testid={`row-length-${pad.key}`}
@@ -477,6 +593,18 @@ export default function StepSequencer(props: {
               </div>
             )}
           </For>
+          <div class="step-row" data-testid="add-pad-row">
+            <span class="step-row-label" />
+            <button
+              type="button"
+              data-testid="add-pad"
+              disabled={nextFreeKey() === undefined}
+              title="Add a pad on the lowest free MIDI key from 36 up — it plays kit:kick until you drop a sample on its row."
+              onClick={addPad}
+            >
+              Add pad
+            </button>
+          </div>
           <Show when={pads().length === 0}>
             <p class="seq-note" data-testid="step-grid-empty">
               This track's instrument has no pads.

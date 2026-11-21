@@ -24,7 +24,7 @@ const TRACK_COLOR_COUNT = 12;
 const TRACK_ROLES = ["drums", "bass", "chords", "lead", "fx", "vocal", "other"];
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, update_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -964,6 +964,11 @@ const instrumentDesc = (i: FakeInstrument): string =>
 /** The `"kit:<name>"` refs a pad or melodic sampler may point at. */
 const kitSampleRefs = () => STARTER_KIT.map(([, n]) => `kit:${n}`);
 
+/** `v` as a number else the default — used when applying optional pad
+ * fields after `checkPadArgs` already validated any provided ones. */
+const numOr = (v: unknown, d: number): number =>
+  typeof v === "number" ? v : d;
+
 /** `check_pad_sample`: only starter-kit refs are valid today. Returns
  * the error message or null. */
 const checkPadSample = (sample: string): string | null => {
@@ -1667,6 +1672,54 @@ export class FakeTransport implements Transport {
         ? `track "${track.id}" ("${track.name}") is a ${what}, not a kit sampler — this command only works on kit tracks. The project has no kit tracks; create one with add_track: {"kind":"instrument","instrument_preset":"starter_kit"}`
         : `track "${track.id}" ("${track.name}") is a ${what}, not a kit sampler — this command only works on kit tracks. Kit tracks: ${kits}`,
     );
+  }
+
+  /** `unknown_kit_track_err`: a pad command got an id that is no track
+   * — lists the kit-sampler track ids (or how to add one). */
+  private unknownKitTrackMessage(id: unknown): string {
+    if (this.project.tracks.length === 0) {
+      return `unknown kit-sampler track ${JSON.stringify(id)}: the project has no tracks yet. Create one first with add_track: {"kind":"instrument"}`;
+    }
+    const kits = this.project.tracks
+      .filter(
+        (t) =>
+          t.kind.type === "instrument" && isKitInstrument(t.kind.instrument),
+      )
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    return kits === ""
+      ? `unknown kit-sampler track ${JSON.stringify(id)}: the project has no kit tracks. Create one with add_track: {"kind":"instrument","instrument_preset":"starter_kit"}`
+      : `unknown kit-sampler track ${JSON.stringify(id)}. Kit tracks: ${kits}`;
+  }
+
+  /** `unknown_pad_err`: a pad id not on this kit — lists the kit's
+   * pads with keys and samples (or how to add the first pad). */
+  private unknownPadMessage(
+    trackId: string,
+    pads: FakePad[],
+    pad: unknown,
+  ): string {
+    const known = pads
+      .map((p) => `${p.id} (key ${p.key}, ${JSON.stringify(p.sample)})`)
+      .join(", ");
+    return known === ""
+      ? `unknown pad ${JSON.stringify(pad)} on track "${trackId}": the kit has no pads. Add one with add_pad: {"track":"${trackId}","key":60,"sample":"kit:kick"}`
+      : `unknown pad ${JSON.stringify(pad)} on track "${trackId}". Pads on this kit: ${known}`;
+  }
+
+  /** `duplicate_pad_key_err`: the error text or null when `key` is
+   * free on the kit — `exclude` skips the pad being updated so keeping
+   * its own key is not a conflict. */
+  private duplicatePadKeyError(
+    track: FakeTrack,
+    pads: FakePad[],
+    key: number,
+    exclude?: string,
+  ): string | null {
+    const owner = pads.find((p) => p.key === key && p.id !== exclude);
+    if (owner === undefined) return null;
+    const used = pads.map((p) => p.key).join(", ");
+    return `key ${key} is already used by pad "${owner.id}" on track "${track.id}". Used keys: ${used}. To change that pad use update_pad: {"track":"${track.id}","pad":"${owner.id}","key":<new key>}`;
   }
 
   /** `kit_track_param_err`: `set_instrument_param` on a kit points at
@@ -3341,24 +3394,64 @@ export class FakeTransport implements Transport {
           "import_audio cannot read files in FakeTransport — the in-browser fake has no filesystem. Tests seed project.audio directly with FakeTransport.seedAudio({id?, name, sample_rate, channels, frames})",
         );
       }
-      case "update_pad": {
+      case "add_pad": {
         const track = this.project.tracks.find((t) => t.id === args.track);
         if (!track) {
-          return err("invalid_args", this.unknownTrackMessage(args.track));
+          return err("invalid_args", this.unknownKitTrackMessage(args.track));
         }
         const padsOrErr = this.kitPads(track);
         if (!Array.isArray(padsOrErr)) return padsOrErr;
         const pads = padsOrErr;
-        const pad = pads.find((p) => p.id === args.pad);
-        if (!pad) {
-          const known = pads
-            .map((p) => `${p.id} (key ${p.key}, ${JSON.stringify(p.sample)})`)
-            .join(", ");
+        const bad = this.checkPadArgs(args);
+        if (bad !== null) return err("invalid_args", bad);
+        if (args.key === undefined || args.key === null) {
           return err(
             "invalid_args",
-            `unknown pad ${JSON.stringify(args.pad)} on track ${JSON.stringify(track.id)}. Pads: ${known || "(none)"}`,
+            `add_pad requires "key" (the MIDI note 0–127 that triggers the pad). Example: {"track":"<track_id>","key":50,"sample":"kit:rim"}`,
           );
         }
+        const key = args.key as number;
+        const dup = this.duplicatePadKeyError(track, pads, key);
+        if (dup !== null) return err("invalid_args", dup);
+        if (typeof args.sample !== "string") {
+          return err(
+            "invalid_args",
+            `add_pad requires "sample" (a "kit:<name>" ref). Example: {"track":"<track_id>","key":50,"sample":"kit:rim"}`,
+          );
+        }
+        const start = numOr(args.start, 0);
+        const end = numOr(args.end, 1);
+        if (start >= end) {
+          return err(
+            "invalid_args",
+            `start must be < end (got start ${start}, end ${end}). Pass both, e.g. {"start":0.0,"end":0.5}`,
+          );
+        }
+        this.commit();
+        const pad: FakePad = {
+          id: this.nextId(),
+          key,
+          sample: args.sample,
+          gain_db: numOr(args.gain_db, 0),
+          pan: numOr(args.pan, 0),
+          pitch: numOr(args.pitch, 0),
+          start,
+          end,
+          attack_ms: numOr(args.attack_ms, 0),
+          decay_ms: numOr(args.decay_ms, 0),
+          sustain: numOr(args.sustain, 1),
+          release_ms: numOr(args.release_ms, 5),
+          choke: numOr(args.choke, 0),
+          mode: args.mode === "gated" ? "gated" : "one_shot",
+        };
+        pads.push(pad);
+        const label = pad.sample.startsWith("kit:")
+          ? pad.sample.slice(4)
+          : pad.sample;
+        this.pendingLabel = `Add pad "${label}" on key ${key}`;
+        return ok({ pad_id: pad.id }, true);
+      }
+      case "update_pad": {
         const provided = PAD_FIELDS.filter(
           (f) => args[f] !== undefined && args[f] !== null,
         );
@@ -3368,12 +3461,61 @@ export class FakeTransport implements Transport {
             `update_pad needs at least one field to change: ${PAD_FIELDS.join(", ")}. Example: {"track":"<track_id>","pad":"<pad_id>","pitch":-2}`,
           );
         }
-        const bad = this.checkPadArgs(args, pads, pad);
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownKitTrackMessage(args.track));
+        }
+        const padsOrErr = this.kitPads(track);
+        if (!Array.isArray(padsOrErr)) return padsOrErr;
+        const pads = padsOrErr;
+        const pad = pads.find((p) => p.id === args.pad);
+        if (!pad) {
+          return err(
+            "invalid_args",
+            this.unknownPadMessage(track.id, pads, args.pad),
+          );
+        }
+        const bad = this.checkPadArgs(args);
         if (bad !== null) return err("invalid_args", bad);
+        if (typeof args.key === "number") {
+          const dup = this.duplicatePadKeyError(track, pads, args.key, pad.id);
+          if (dup !== null) return err("invalid_args", dup);
+        }
+        const effStart = numOr(args.start, pad.start);
+        const effEnd = numOr(args.end, pad.end);
+        if (effStart >= effEnd) {
+          return err(
+            "invalid_args",
+            `start must be < end (effective start ${effStart}, end ${effEnd}); the pad's current values are start ${pad.start}, end ${pad.end} — pass both when shrinking the window`,
+          );
+        }
         this.commit();
         const mutable = pad as unknown as Record<string, unknown>;
         for (const f of provided) mutable[f] = args[f];
         return ok({ pad_id: pad.id }, true);
+      }
+      case "remove_pad": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownKitTrackMessage(args.track));
+        }
+        const padsOrErr = this.kitPads(track);
+        if (!Array.isArray(padsOrErr)) return padsOrErr;
+        const pads = padsOrErr;
+        const i = pads.findIndex((p) => p.id === args.pad);
+        if (i < 0) {
+          return err(
+            "invalid_args",
+            this.unknownPadMessage(track.id, pads, args.pad),
+          );
+        }
+        this.commit();
+        const [pad] = pads.splice(i, 1);
+        const label = pad.sample.startsWith("kit:")
+          ? pad.sample.slice(4)
+          : pad.sample;
+        this.pendingLabel = `Remove pad "${label}"`;
+        return ok({ removed: true }, true);
       }
       case "set_instrument": {
         const track = this.project.tracks.find((t) => t.id === args.track);
@@ -3980,8 +4122,7 @@ export class FakeTransport implements Transport {
             id: b.id,
             name: b.name,
             base: [...b.base],
-            heads:
-              history.length > 0 ? [history[history.length - 1].id] : [],
+            heads: history.length > 0 ? [history[history.length - 1].id] : [],
           };
         });
         return ok({ current: this.currentBranch, branches }, false);
@@ -4056,9 +4197,7 @@ export class FakeTransport implements Transport {
             `unknown pick ${JSON.stringify(pick)}. Valid picks: "ours" (the merge-target branch's value) or "theirs" (the merged-in branch's value). Example: {"conflict_id":${JSON.stringify(args.conflict_id)},"pick":"theirs"}`,
           );
         }
-        const idx = this.conflicts.findIndex(
-          (c) => c.id === args.conflict_id,
-        );
+        const idx = this.conflicts.findIndex((c) => c.id === args.conflict_id);
         if (idx === -1) {
           const open = this.conflicts.map((c) => c.id).join(", ");
           return err(
@@ -4078,13 +4217,13 @@ export class FakeTransport implements Transport {
         const notes = target.snapshot.patterns[c.pattern]?.notes;
         const side = pick === "ours" ? c.ours : c.theirs;
         const at =
-          notes === undefined ? -1 : notes.findIndex((n) => n.id === c.entity_id);
+          notes === undefined
+            ? -1
+            : notes.findIndex((n) => n.id === c.entity_id);
         // A pick that changes nothing still consumes the conflict —
         // no commit, no history entry, changed:false (like core).
         const wouldChange =
-          side === null
-            ? at !== -1
-            : at === -1 || !same(notes?.[at], side);
+          side === null ? at !== -1 : at === -1 || !same(notes?.[at], side);
         if (onLive && wouldChange) this.commit();
         if (notes !== undefined) {
           if (side === null) {
@@ -4107,9 +4246,7 @@ export class FakeTransport implements Transport {
           if (wouldChange) this.pendingLabel = message;
           return ok(value, wouldChange);
         }
-        target.history.push(
-          this.makeMoment(message, target.snapshot, opts),
-        );
+        target.history.push(this.makeMoment(message, target.snapshot, opts));
         return ok(value, false);
       }
       case "add_chat_message": {
@@ -4434,15 +4571,12 @@ export class FakeTransport implements Transport {
   }
 
   /**
-   * `update_pad` field validation, mirroring `check_pad_args` plus the
-   * free-key and effective start/end pair checks. Returns the error
-   * message or null when every provided field is valid.
+   * `check_pad_args`: every provided pad field's range plus the sample
+   * ref and mode enum. The free-key and effective start/end checks are
+   * per command — like the core they live at the call sites. Returns
+   * the error message or null when every provided field is valid.
    */
-  private checkPadArgs(
-    args: Record<string, unknown>,
-    pads: FakePad[],
-    pad: FakePad,
-  ): string | null {
+  private checkPadArgs(args: Record<string, unknown>): string | null {
     const key = args.key;
     if (key !== undefined && key !== null) {
       if (
@@ -4452,11 +4586,6 @@ export class FakeTransport implements Transport {
         key > 127
       ) {
         return `key must be a MIDI note 0–127 (got ${JSON.stringify(key)}). Example: {"key":36}`;
-      }
-      const owner = pads.find((p) => p.key === key && p.id !== pad.id);
-      if (owner) {
-        const used = pads.map((p) => p.key).join(", ");
-        return `key ${key} is already used by pad ${owner.id} on this kit. Used keys: ${used}. To change that pad's fields instead, call update_pad with "pad":"${owner.id}"`;
       }
     }
     const sample = args.sample;
@@ -4504,11 +4633,6 @@ export class FakeTransport implements Transport {
       mode !== "gated"
     ) {
       return `mode must be "one_shot" or "gated" (got ${JSON.stringify(mode)})`;
-    }
-    const effStart = typeof args.start === "number" ? args.start : pad.start;
-    const effEnd = typeof args.end === "number" ? args.end : pad.end;
-    if (effStart >= effEnd) {
-      return `start must be < end (effective start ${effStart}, end ${effEnd}); the pad's current values are start ${pad.start}, end ${pad.end} — pass both when shrinking the window`;
     }
     return null;
   }
@@ -4572,9 +4696,7 @@ export class FakeTransport implements Transport {
   private resolveBranch(branch: unknown): string | DispatchResult {
     if (typeof branch === "string") {
       if (this.branches.has(branch)) return branch;
-      const byName = [...this.branches.values()].find(
-        (b) => b.name === branch,
-      );
+      const byName = [...this.branches.values()].find((b) => b.name === branch);
       if (byName !== undefined) return byName.id;
     }
     return err(
@@ -4672,8 +4794,7 @@ export class FakeTransport implements Transport {
     intoId: string,
   ): { merged: Snapshot; conflicts: FakeConflict[] } {
     const conflicts: FakeConflict[] = [];
-    const pick = <T,>(b: T, o: T, t: T): T =>
-      same(o, b) ? clone(t) : clone(o);
+    const pick = <T>(b: T, o: T, t: T): T => (same(o, b) ? clone(t) : clone(o));
     const merged: Snapshot = {
       name: pick(base.name, ours.name, theirs.name),
       tempo_bpm: pick(base.tempo_bpm, ours.tempo_bpm, theirs.tempo_bpm),
@@ -4719,7 +4840,14 @@ export class FakeTransport implements Transport {
         continue;
       }
       const m = mergeFields(b, o, t);
-      m.notes = this.mergeNotes(k, b?.notes ?? [], o.notes, t.notes, intoId, conflicts);
+      m.notes = this.mergeNotes(
+        k,
+        b?.notes ?? [],
+        o.notes,
+        t.notes,
+        intoId,
+        conflicts,
+      );
       out[k] = m;
     }
     for (const [k, t] of Object.entries(theirs)) {

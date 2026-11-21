@@ -39,6 +39,26 @@ const renderWithKit = async () => {
   return { transport, pattern, ...utils };
 };
 
+/** The first kit track's id and its pad on `key`, via the transport
+ * queries the UI itself uses. */
+const getKitPad = async (transport: FakeTransport, key: number) => {
+  const ctx = (await transport.query({
+    query: "get_context",
+    args: {},
+  })) as { project: { tracks: { id: string }[] } };
+  const track = ctx.project.tracks[0].id;
+  const reply = (await transport.query({
+    query: "get_track",
+    args: { track },
+  })) as {
+    track: {
+      kind: { instrument: { mode: { pads: { id: string; key: number }[] } } };
+    };
+  };
+  const pad = reply.track.kind.instrument.mode.pads.find((p) => p.key === key);
+  return { track, pad };
+};
+
 const getPattern = async (transport: FakeTransport, pattern: string) => {
   const reply = (await transport.query({
     query: "get_pattern",
@@ -281,6 +301,67 @@ describe("step sequencer", () => {
     // The row label re-renders from the re-queried track, not local state.
     await waitFor(() =>
       expect(getByTestId(`step-row-${SNARE}`).textContent).toContain("crash"),
+    );
+  });
+
+  it("pad_strip_add_pad_dispatches_add_pad", async () => {
+    const { transport, getByTestId } = await renderWithKit();
+    const { track } = await getKitPad(transport, KICK);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // The starter kit uses keys 35–70; 40 is the lowest free key ≥ 36.
+    fireEvent.click(getByTestId("add-pad"));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "add_pad",
+      args: { track, key: 40, sample: "kit:kick" },
+    });
+    // The new row renders from the re-queried track, not local state.
+    await waitFor(() => getByTestId("step-row-40"));
+    expect(getByTestId("step-row-40").textContent).toContain("kick");
+  });
+
+  it("pad_strip_remove_pad_dispatches_remove_pad", async () => {
+    const { transport, getByTestId, queryByTestId } = await renderWithKit();
+    const { track, pad } = await getKitPad(transport, SNARE);
+    expect(pad).toBeTruthy();
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId(`remove-pad-${SNARE}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "remove_pad",
+      args: { track, pad: pad!.id },
+    });
+    await waitFor(() => expect(queryByTestId(`step-row-${SNARE}`)).toBeNull());
+  });
+
+  it("pad_strip_choke_and_mode_dispatch_update_pad", async () => {
+    const { transport, getByTestId } = await renderWithKit();
+    const { track, pad } = await getKitPad(transport, KICK);
+    expect(pad).toBeTruthy();
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.change(getByTestId(`pad-choke-${KICK}`), {
+      target: { value: "2" },
+    });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "update_pad",
+      args: { track, pad: pad!.id, choke: 2 },
+    });
+    await waitFor(() =>
+      expect(
+        (getByTestId(`pad-choke-${KICK}`) as HTMLSelectElement).value,
+      ).toBe("2"),
+    );
+
+    const mode = getByTestId(`pad-mode-${KICK}`);
+    expect(mode.textContent).toContain("1-shot");
+    fireEvent.click(mode);
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "update_pad",
+      args: { track, pad: pad!.id, mode: "gated" },
+    });
+    await waitFor(() =>
+      expect(getByTestId(`pad-mode-${KICK}`).textContent).toContain("gated"),
     );
   });
 
