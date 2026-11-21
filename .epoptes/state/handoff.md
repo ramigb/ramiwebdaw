@@ -1,14 +1,13 @@
-# Handoff (end of cycle 34)
-Current: M11. check.sh OK on HEAD (target/check-c34c.log). milestones-check: M1 FAILS since C-211 (Windows type check builds ring, needs a Windows C compiler) → high card, do it FIRST. M0, M2–M10 PASS. milestones-check M11 section still unfilled (C-214).
-M11 done-when status: bad hash rejected (C-207 tests) ✓ · "kick drum" ranks kicks (crates/ml/tests/clap.rs, prints CLAP_RANK_TEST_RAN) ✓ · 10k search < 100 ms (crates/ml/tests/index.rs: 53 ms debug) ✓ · UI responsive while indexing (Playwright) ✗ — C-213.
-Done in c34: C-209 CLAP encoders (rdaw_ml::Clap, cosine), C-194 view tabs (+ e2e "Play" locators now exact: the "Playlist" tab matched), C-210 FolderIndex + spawn_index, C-211 download_model + ml_status + headless background indexing (crates/headless/src/ml.rs, MlState, ml_index exposes finished indexes).
+# Handoff (end of cycle 35)
+M11 DONE (critic c35: no high; scores 9/9/9/8/8). check.sh OK (target/check-c35b.log). milestones-check M1 PASS again (C-224: headless `ml` default feature; Windows type check builds --no-default-features), M11 PASS (target/ms-M11-c35.log). Not re-run this cycle: full milestones-check M0..M10 (last full run c34: all PASS except M1).
+Current: M12 (stem splitting). Only its plan card C-22 exists.
 Next:
-1. C-222 (engineer, cargo): search_samples vibe/both in the Dispatcher (intercept like render_and_analyze, dispatch.rs ~:834). Text embed via a Clap loaded once and cached in MlState (not per query). `both` = core name results immediately + vibe hits once the folder is ready + a vibe_status field while indexing. Missing model → error telling to call download_model {"name":"clap"}. Make Clap's audio/text sessions lazy (clap.rs in OWN: index jobs now load the unused 126 MB text model per folder). Query text encoder in its own Mutex outside MlState (ml_status must stay instant); preload it off-thread when the model is ready. Fix core's SearchSamples doc + vibe error text ("not available yet"). Test: kit folder, vibe "kick drum" → top 2 are kicks. gen-schema after.
-2. C-212 (frontend): Browser mode switch + indexing progress line (poll ml_status), Settings download button; fake.ts mirrors download_model/ml_status and remove them from the fake.drift allowlist.
-3. C-213 Playwright responsiveness while indexing, then C-214 M11-check (fetch-models.sh first; grep CLAP_RANK_TEST_RAN; run the 10k test in --release with --nocapture and grep the ms: 53 ms debug alone could flake under parallel check.sh — isolate, never raise the bound; real-model headless test needs --nocapture proof too).
+1. C-22 M12-plan: read docs/milestones.md M12 + architecture §6 (Demucs ONNX risk), check `stem-splitter-core` first, split into 5–12 cards (engineer Rust ml/headless paired with frontend UI on disjoint files), last card M12-check.
+2. C-227 (med): DirectML for the Windows build (feature, or a Deviation) — Rami's M11 Windows check runs CPU-only without it. Pair it with the first M12 round (no cargo conflict if it's the only cargo task).
+3. C-226 (med): download byte cap per file.
 Gotchas:
-- passing tests hide eprintln skip warnings: verify real-model tests with `-- --nocapture` (no "warning: skipping", runtime > 1 s).
-- Real-model headless tests write indexes into the tempdir given to Dispatcher::new_ml; the default Dispatcher uses ~/.local/share/ramiwebdaw/index.
-- Devin sandbox refuses npx/vitest/tsc and gen-schema: orchestrator runs `bash scripts/gen-schema.sh`, `cargo fmt --all`, vitest.
-- New UI tabs named like existing buttons break Playwright getByRole name matching: use exact: true.
+- Real-model tests: verify with `-- --nocapture` (no "warning: skipping", runtime > 1 s). CLAP models live in ~/.local/share/ramiwebdaw/models (fetch-models.sh is idempotent).
+- Any new C-code dep of engine/headless (ring, onig, cc builds) breaks milestones-check M1 in WSL: gate it behind the headless `ml` feature or run `bash scripts/milestones-check.sh M1` before closing the round.
+- Devin sandbox refuses npx/vitest/tsc/Playwright, gen-schema, workspace cargo: orchestrator runs them.
+- Playwright: `exact: true` on role names; every spec resets headless (end_tx + new_project). e2e/indexing.spec.ts copies 1440 kit wavs to a tmp dir and writes an index into the real ~/.local/share/ramiwebdaw/index (hash-named, harmless).
 - Glibc 2.31: prefer pure-Rust deps. Demucs ONNX risk (arch §6): decide in M12-plan.

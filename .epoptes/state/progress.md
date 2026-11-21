@@ -103,3 +103,6 @@ One row per round, newest at the bottom.
 | c34 | 0h29m | C-210 | ok | per-folder embedding index, 10k search 53 ms debug |
 | c34 | 0h41m | C-211 | ok | download_model + ml_status + background folder indexing in headless |
 | c34 | 0h56m | (verify) | blocked | milestones-check: M1 Windows type check broke on ring → C-224 high |
+| c35 | 0h29m | C-224, C-212, C-222 | ok | M1 Windows check fixed (ml feature); vibe/both search; Browser+Settings UI |
+| c35 | 0h43m | C-223, C-213 | ok | bounded 10 s decode for indexing; Playwright responsive-while-indexing |
+| c35 | 0h52m | C-214, critic M11 | ok | M11 check PASS, critic no high → M11 done |

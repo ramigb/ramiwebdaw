@@ -195,3 +195,4 @@
 {"ts":"2026-11-21T22:37:40.227Z","run":"r1","cycle":35,"src":"user","type":"control","action":"pause"}
 {"ts":"2026-11-21T22:37:52.216Z","run":"r1","cycle":35,"src":"orchestrator","type":"round","n":2}
 {"ts":"2026-11-21T22:52:04.447Z","run":"r1","cycle":35,"src":"orchestrator","type":"round","n":3}
+{"ts":"2026-11-21T22:59:11.339Z","run":"r1","cycle":35,"src":"orchestrator","type":"milestone","active_s":89377,"text":"M11: local AI runtime + vibe search — CLAP model download with hash check, per-folder background embedding index, search_samples name/vibe/both, 10k search 4.8 ms, UI responsive while indexing (Playwright)"}

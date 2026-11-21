@@ -182,3 +182,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · C-210 index stores f16 via the half crate (MIT/Apache) · card asks for f16 on disk; hand-rolled f16 rounding is error-prone
 2026-11-21 · split C-211: search_samples vibe/both moved to new card C-222 · C-211 alone (download/status/indexing) was already ~45 min
 2026-11-21 · C-222: vibe 'kick drum' real-model test asserts kick #1, kick_808 in top 3, both kicks above hats/shaker/crash (not 'top 2 are kicks') · CLAP ranks the tom between the kicks; the done-when says 'kicks above hats/pads', which holds; kind:'kick' filter case checks top 2 = kicks
+2026-11-21 · M11 closed with 2 med critic cards open (C-226 download byte cap, C-227 DirectML) · neither makes a done-when item false; DirectML matters for Rami's Windows check, so do C-227 early in M12
