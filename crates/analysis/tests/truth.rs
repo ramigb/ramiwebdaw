@@ -2,8 +2,8 @@
 //! correct answer is known analytically, with a stated tolerance.
 
 use rdaw_analysis::{
-    bpm, duration, lufs_integrated, onset_strength, onsets, peak_db, peaks, rms_db, silences,
-    spectrum_bands, DB_FLOOR,
+    bpm, duration, key, lufs_integrated, onset_strength, onsets, peak_db, peaks, pitch,
+    pitch_track, rms_db, silences, spectrum_bands, DB_FLOOR,
 };
 use std::f32::consts::PI;
 
@@ -217,6 +217,12 @@ fn analysis_never_panics_on_empty_and_nan() {
         let _ = silences(x, RATE, 20.0, -5.0);
         let _ = spectrum_bands(x, RATE);
         let _ = spectrum_bands(x, 8_000);
+        let _ = pitch(x, RATE);
+        let _ = pitch(x, 0);
+        let _ = pitch_track(x, RATE);
+        let _ = pitch_track(x, 0);
+        let _ = key(x, RATE);
+        let _ = key(x, 0);
     }
     assert_eq!(peak_db(&empty), DB_FLOOR);
     assert_eq!(rms_db(&nan), DB_FLOOR);
@@ -225,6 +231,11 @@ fn analysis_never_panics_on_empty_and_nan() {
     assert_eq!(peaks(&empty, 8), vec![(0.0, 0.0); 8]);
     assert!(silences(&empty, RATE, -60.0, 0.0).is_empty());
     assert!(spectrum_bands(&empty, RATE).iter().all(|&b| b == DB_FLOOR));
+    assert!(pitch(&empty, RATE).is_none());
+    assert!(pitch(&nan, RATE).is_none());
+    assert!(pitch_track(&empty, RATE).is_empty());
+    assert!(key(&empty, RATE).is_none());
+    assert!(key(&nan, RATE).is_none());
 }
 
 #[test]
@@ -412,4 +423,153 @@ fn onsets_empty_and_nan_safe() {
     assert!(onsets(&nan, RATE, 0.5).is_empty());
     assert!(onset_strength(&empty, RATE).0.is_empty());
     assert!(onset_strength(&empty, 0).1 <= 0.0);
+}
+
+/// Signed cents error of `got` against a true frequency.
+fn cents_err(got: f64, truth: f64) -> f64 {
+    1200.0 * (got / truth).log2()
+}
+
+#[test]
+fn pitch_yin_sines_within_10_cents() {
+    let mut worst = 0.0f64;
+    for &f in &[55.0, 110.0, 220.0, 261.63, 440.0, 880.0, 1318.5] {
+        let x = sine(f, 0.5, 0.6, RATE);
+        let p = pitch(&x, RATE).unwrap_or_else(|| panic!("no pitch for {f} Hz"));
+        let err = cents_err(p.hz, f).abs();
+        eprintln!("sine {f:7.2} Hz: got {:.3} Hz, err {err:.2} cents", p.hz);
+        assert!(err <= 10.0, "{f} Hz sine {err:.1} cents off");
+        worst = worst.max(err);
+    }
+    let x = sine(440.0, 0.5, 0.6, 44_100);
+    let p = pitch(&x, 44_100).expect("44.1 kHz pitch");
+    let err = cents_err(p.hz, 440.0).abs();
+    eprintln!("sine 440 Hz @44.1k: got {:.3} Hz, err {err:.2} cents", p.hz);
+    assert!(err <= 10.0, "44.1 kHz sine {err:.1} cents off");
+    worst = worst.max(err);
+    eprintln!("worst sine cents error: {worst:.2}");
+}
+
+#[test]
+fn pitch_yin_harmonic_tone_within_10_cents() {
+    // Saw-like tone: fundamental plus 5 harmonics at 1/n amplitude.
+    for &f0 in &[110.0, 196.0] {
+        let n = (0.8 * RATE as f64) as usize;
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / RATE as f64;
+                let mut v = 0.0f64;
+                for h in 1..=6u32 {
+                    v += (2.0 * std::f64::consts::PI * f0 * f64::from(h) * t).sin() / f64::from(h);
+                }
+                (0.3 * v) as f32
+            })
+            .collect();
+        let p = pitch(&x, RATE).unwrap_or_else(|| panic!("no pitch for {f0} Hz saw"));
+        let err = cents_err(p.hz, f0).abs();
+        eprintln!("saw {f0} Hz: got {:.3} Hz, err {err:.2} cents", p.hz);
+        assert!(err <= 10.0, "{f0} Hz saw {err:.1} cents off");
+    }
+}
+
+#[test]
+fn pitch_detuned_reports_cents() {
+    // A4 sharpened by 25 cents: still note 69, cents ≈ +25.
+    let f = 440.0 * 2f64.powf(25.0 / 1200.0);
+    let x = sine(f, 0.5, 0.6, RATE);
+    let p = pitch(&x, RATE).expect("pitch");
+    eprintln!(
+        "detuned +25c: hz {:.3}, note {}, cents {:.2}",
+        p.hz, p.note, p.cents
+    );
+    assert_eq!(p.note, 69, "note {}", p.note);
+    assert!((p.cents - 25.0).abs() <= 10.0, "cents {}", p.cents);
+}
+
+/// Deterministic white noise (xorshift32) at `amp` linear.
+/// `noise_at` can't stand in here: its weyl sequence repeats within
+/// ~1% every ~34 samples — an ~1412 Hz periodicity any pitch
+/// tracker rightly locks onto. This generator is spectrally flat.
+fn white_noise(len: usize, amp: f32) -> Vec<f32> {
+    let mut s = 0x9E37_79B9u32;
+    (0..len)
+        .map(|_| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            amp * (s as f32 / 2_147_483_648.0 - 1.0)
+        })
+        .collect()
+}
+
+#[test]
+fn pitch_none_on_silence_and_noise() {
+    assert!(pitch(&vec![0.0; RATE as usize], RATE).is_none());
+    assert!(pitch(&white_noise(RATE as usize, 0.3), RATE).is_none());
+    assert!(pitch(&[], RATE).is_none());
+    assert!(pitch(&[0.0; 10], RATE).is_none());
+    assert!(pitch_track(&white_noise(RATE as usize, 0.3), RATE).len() < 3);
+    // The weyl helper below the −50 dBFS voiced gate also gives None.
+    assert!(pitch(&noise_at(RATE as usize, 1e-3), RATE).is_none());
+}
+
+/// Mix a `freq` Hz sine of `dur` samples into `x` at sample `t0`.
+fn add_tone(x: &mut [f32], t0: usize, freq: f64, amp: f64, dur: usize) {
+    for (i, s) in x.iter_mut().enumerate().skip(t0).take(dur) {
+        *s += (amp * (2.0 * std::f64::consts::PI * freq * (i - t0) as f64 / RATE as f64).sin())
+            as f32;
+    }
+}
+
+#[test]
+fn key_c_major_scale() {
+    // A C major scale run, then an emphasised C/E/G triad.
+    let mut x = vec![0.0f32; 5 * RATE as usize];
+    let scale = [
+        261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25,
+    ];
+    let step = (0.3 * RATE as f64) as usize;
+    for (i, &f) in scale.iter().enumerate() {
+        add_tone(&mut x, i * step, f, 0.25, step);
+    }
+    let t0 = (2.5 * RATE as f64) as usize;
+    let rem = x.len() - t0;
+    for &f in &[130.81, 261.63, 329.63, 392.00] {
+        add_tone(&mut x, t0, f, 0.35, rem);
+    }
+    let k = key(&x, RATE).expect("key");
+    eprintln!("c major: root {} {} r={:.3}", k.root, k.scale, k.confidence);
+    assert_eq!(k.root, 0, "root {}", k.root);
+    assert_eq!(k.scale, "major");
+}
+
+#[test]
+fn key_a_minor_triads() {
+    // i–iv–v–i in A natural minor over a loud A pedal.
+    let mut x = vec![0.0f32; 4 * RATE as usize];
+    let sec = RATE as usize;
+    add_tone(&mut x, 0, 110.0, 0.35, 4 * sec);
+    add_tone(&mut x, 0, 220.0, 0.20, 4 * sec);
+    let triads = [
+        [220.00, 261.63, 329.63], // Am
+        [293.66, 349.23, 440.00], // Dm
+        [329.63, 392.00, 493.88], // Em
+        [220.00, 261.63, 329.63], // Am
+    ];
+    for (i, tr) in triads.iter().enumerate() {
+        for &f in tr {
+            add_tone(&mut x, i * sec, f, 0.22, sec);
+        }
+    }
+    let k = key(&x, RATE).expect("key");
+    eprintln!("a minor: root {} {} r={:.3}", k.root, k.scale, k.confidence);
+    assert_eq!(k.root, 9, "root {}", k.root);
+    assert_eq!(k.scale, "minor");
+}
+
+#[test]
+fn key_none_on_silence() {
+    assert!(key(&vec![0.0; 2 * RATE as usize], RATE).is_none());
+    assert!(key(&[], RATE).is_none());
+    assert!(key(&[0.0; 10], RATE).is_none());
 }

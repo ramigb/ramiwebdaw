@@ -1,26 +1,30 @@
-//! RamiWebDAW analysis: pure level, loudness, silence and band-energy
-//! functions on `&[f32]` mono samples + a sample rate.
+//! RamiWebDAW analysis: pure level, loudness, silence, band-energy,
+//! tempo, pitch and key functions on `&[f32]` mono samples + a
+//! sample rate.
 //!
 //! Every function is total: empty, tiny or non-finite input returns
-//! [`DB_FLOOR`] or an empty vec, never a panic. NaN and ±∞ samples
-//! count as 0.
+//! [`DB_FLOOR`], `None` or an empty vec, never a panic. NaN and ±∞
+//! samples count as 0.
 //!
-//! Later milestones add pitch, key and spectrograms on top of these
-//! primitives.
+//! Later milestones add spectrograms on top of these primitives.
 
 mod bands;
 mod biquad;
 mod bpm;
+mod key;
 mod levels;
 mod lufs;
 mod onsets;
+mod pitch;
 mod silences;
 
 pub use bands::{spectrum_bands, BAND_CENTERS};
 pub use bpm::bpm;
+pub use key::{key, Key};
 pub use levels::{duration, peak_db, peaks, rms_db};
 pub use lufs::lufs_integrated;
 pub use onsets::{onset_strength, onsets};
+pub use pitch::{pitch, pitch_track, Pitch};
 pub use silences::silences;
 
 /// Level returned when a measurement has no finite answer — empty or

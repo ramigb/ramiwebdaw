@@ -587,3 +587,8 @@
 {"ts":"2026-11-21T04:50:58.949Z","op":"set","id":"C-144","by":"orchestrator","cycle":21,"column":"review"}
 {"ts":"2026-11-21T04:54:52.593Z","op":"set","id":"C-144","by":"orchestrator","cycle":21,"column":"done"}
 {"ts":"2026-11-21T04:54:52.595Z","op":"comment","id":"C-144","text":"analysis onsets (spectral flux, worst err 1 ms) + bpm (autocorr, ±0.01 on 93/120/174) + rustfft; truth tests","by":"orchestrator","cycle":21}
+{"ts":"2026-11-21T04:57:35.135Z","op":"set","id":"C-145","by":"orchestrator","cycle":22,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T04:57:35.418Z","op":"set","id":"C-150","by":"orchestrator","cycle":22,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T05:02:12.002Z","op":"set","id":"C-145","by":"orchestrator","cycle":22,"column":"review"}
+{"ts":"2026-11-21T05:02:24.584Z","op":"set","id":"C-145","by":"orchestrator","cycle":22,"column":"done"}
+{"ts":"2026-11-21T05:02:24.586Z","op":"comment","id":"C-145","text":"pitch (YIN, median f0) + pitch_track + key (chroma + Krumhansl); 7 truth tests, worst 0.36 cents","by":"orchestrator","cycle":22}
