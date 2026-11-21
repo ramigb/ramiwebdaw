@@ -411,6 +411,7 @@ async function heroEval(env, evalDef) {
 const CASES = [
   ["five_calls_one_undo_step", fiveCallsOneUndoStep],
   ["stop_mid_turn_one_undo_step", stopMidTurnOneUndoStep],
+  ["hero2", (env) => heroEval(env, env.evalDefs.hero2)],
   ["hero3_part1", (env) => heroEval(env, env.evalDefs.part1)],
   ["hero3_part2", (env) => heroEval(env, env.evalDefs.part2)],
   ["another_bassline_adds_to_stack", anotherBasslineAddsToStack],
@@ -420,15 +421,26 @@ const { server, load } = await startLoader();
 let headless = null;
 let allPass = true;
 try {
-  const [{ runTurn }, { scriptedModel }, { createModel }, evalMod1, evalMod2] =
-    await Promise.all([
-      load("/ui/src/agent/loop.ts"),
-      load("/ui/src/agent/scripted.ts"),
-      load("/ui/src/agent/providers.ts"),
-      load("/evals/hero3/part1.ts"),
-      load("/evals/hero3/part2.ts"),
-    ]);
-  const evalDefs = { part1: evalMod1.default, part2: evalMod2.default };
+  const [
+    { runTurn },
+    { scriptedModel },
+    { createModel },
+    evalMod1,
+    evalMod2,
+    evalMod3,
+  ] = await Promise.all([
+    load("/ui/src/agent/loop.ts"),
+    load("/ui/src/agent/scripted.ts"),
+    load("/ui/src/agent/providers.ts"),
+    load("/evals/hero3/part1.ts"),
+    load("/evals/hero3/part2.ts"),
+    load("/evals/hero2/eval.ts"),
+  ]);
+  const evalDefs = {
+    part1: evalMod1.default,
+    part2: evalMod2.default,
+    hero2: evalMod3.default,
+  };
   headless = await startHeadless();
   const kill = () => killHeadless(headless);
   process.on("SIGINT", () => {

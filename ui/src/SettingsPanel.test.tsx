@@ -1,0 +1,155 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import SettingsPanel from "./SettingsPanel";
+import { FakeTransport } from "./transport/fake";
+import type { DispatchResult, Transport } from "./transport/transport";
+
+afterEach(cleanup);
+
+const open = () => true;
+
+const renderPanel = (transport: Transport) => {
+  const utils = render(() => (
+    <SettingsPanel transport={transport} open={open} />
+  ));
+  const input = utils.getByTestId("latency-offset-input") as HTMLInputElement;
+  return { transport, input, ...utils };
+};
+
+const listDevices = (transport: FakeTransport) =>
+  transport.query({ query: "list_audio_devices", args: {} }) as Promise<{
+    latency_offset_ms: number;
+  }>;
+
+/** A transport whose run_latency_calibration dispatch is steered by hand. */
+const stubTransport = (
+  dispatchResult: () => Promise<DispatchResult>,
+): Transport => ({
+  dispatch: dispatchResult,
+  query: () =>
+    Promise.resolve({ devices: [], current: null, latency_offset_ms: 0 }),
+  onChange: () => () => {},
+});
+
+describe("settings latency offset", () => {
+  it("shows the mirror's latency_offset_ms once the query lands", async () => {
+    const transport = new FakeTransport();
+    await transport.dispatch({
+      cmd: "set_latency_offset",
+      args: { ms: 12.5 },
+    });
+    const { input } = renderPanel(transport);
+    await waitFor(() => expect(input.value).toBe("12.5"));
+  });
+
+  it("dispatches set_latency_offset once on Enter, never per keystroke", async () => {
+    const transport = new FakeTransport();
+    const { input } = renderPanel(transport);
+    await waitFor(() => expect(input.value).toBe("0"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.input(input, { target: { value: "2" } });
+    fireEvent.input(input, { target: { value: "25" } });
+    expect(spy).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "set_latency_offset",
+      ),
+    ).toEqual([[{ cmd: "set_latency_offset", args: { ms: 25 } }]]);
+
+    // The field reads back the re-queried mirror, not the draft.
+    await waitFor(() => expect(input.value).toBe("25"));
+    expect((await listDevices(transport)).latency_offset_ms).toBe(25);
+  });
+
+  it("commits on blur too", async () => {
+    const transport = new FakeTransport();
+    const { input } = renderPanel(transport);
+    await waitFor(() => expect(input.value).toBe("0"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.input(input, { target: { value: "7.5" } });
+    fireEvent.focusOut(input);
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_latency_offset",
+      args: { ms: 7.5 },
+    });
+    await waitFor(() => expect(input.value).toBe("7.5"));
+  });
+
+  it("shows the command's error on an out-of-range offset", async () => {
+    const transport = new FakeTransport();
+    const { input, getByRole } = renderPanel(transport);
+    await waitFor(() => expect(input.value).toBe("0"));
+
+    fireEvent.input(input, { target: { value: "600" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(getByRole("alert").textContent).toContain("0.0 and 500.0"),
+    );
+    // The field reverts to the mirror — nothing was clamped or applied.
+    await waitFor(() => expect(input.value).toBe("0"));
+    expect((await listDevices(transport)).latency_offset_ms).toBe(0);
+  });
+
+  it("Calibrate reports the measured offset and the field follows the mirror", async () => {
+    const transport = new FakeTransport();
+    const { input, getByTestId } = renderPanel(transport);
+    await waitFor(() => expect(input.value).toBe("0"));
+
+    fireEvent.click(getByTestId("calibrate-latency"));
+
+    await waitFor(() =>
+      expect(getByTestId("latency-measured").textContent).toBe(
+        "Measured 10 ms",
+      ),
+    );
+    // The offset field updates from the re-queried list_audio_devices.
+    await waitFor(() => expect(input.value).toBe("10"));
+    expect((await listDevices(transport)).latency_offset_ms).toBe(10);
+  });
+
+  it("Calibrate is disabled with 'Calibrating…' while the dispatch is pending", async () => {
+    let resolve: (r: DispatchResult) => void = () => {};
+    const transport = stubTransport(
+      () =>
+        new Promise<DispatchResult>((res) => {
+          resolve = res;
+        }),
+    );
+    const { getByTestId } = renderPanel(transport);
+    const button = getByTestId("calibrate-latency") as HTMLButtonElement;
+
+    fireEvent.click(button);
+    await waitFor(() => expect(button.disabled).toBe(true));
+    expect(button.textContent).toBe("Calibrating…");
+
+    resolve({
+      ok: true,
+      value: { offset_ms: 10, delay_frames: 480 },
+      changed: false,
+    });
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(button.textContent).toBe("Calibrate");
+  });
+
+  it("shows the command's error when calibration fails", async () => {
+    const message =
+      "calibration heard no click — loop the output back into the input, or set the offset manually with set_latency_offset";
+    const transport = stubTransport(() =>
+      Promise.resolve({
+        ok: false,
+        error: { code: "engine_required", message },
+      }),
+    );
+    const { getByTestId, getByRole, queryByTestId } = renderPanel(transport);
+
+    fireEvent.click(getByTestId("calibrate-latency"));
+
+    await waitFor(() => expect(getByRole("alert").textContent).toBe(message));
+    expect(queryByTestId("latency-measured")).toBeNull();
+  });
+});

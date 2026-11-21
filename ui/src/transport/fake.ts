@@ -46,7 +46,7 @@ const STRIP_FADE_MS = 5;
 const STRIP_FADE_MAX_MS = 5000;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -1170,6 +1170,10 @@ export class FakeTransport implements Transport {
   private loopRegion: { start: number; end: number } | null = null;
   private metronome = { enabled: false };
   private audioDevice: string | null = null;
+  // Input-latency compensation in ms — runtime only like the device
+  // pick (never in the doc, not undoable, changed:false); read back
+  // via list_audio_devices → latency_offset_ms.
+  private latencyOffsetMs = 0;
   // The fake reports `view` only after the first `show`: the core
   // defaults ViewState.view to "playlist", but the app's Steps view is
   // the default until the playlist flip lands (a later card), and a
@@ -1344,6 +1348,7 @@ export class FakeTransport implements Transport {
       return Promise.resolve({
         devices: this.devices.map((d) => ({ ...d })),
         current: this.audioDevice,
+        latency_offset_ms: this.latencyOffsetMs,
       });
     }
     if (name === "list_library_folders") {
@@ -4343,6 +4348,33 @@ export class FakeTransport implements Transport {
         }
         this.audioDevice = id;
         return ok({ audio_device: id }, false);
+      }
+      case "set_latency_offset": {
+        // Runtime only like the device pick: never in the doc, not
+        // undoable, changed:false. Read back via list_audio_devices.
+        const ms = args.ms;
+        if (
+          typeof ms !== "number" ||
+          !Number.isFinite(ms) ||
+          ms < 0 ||
+          ms > 500
+        ) {
+          return err(
+            "invalid_args",
+            `ms must be between 0.0 and 500.0 milliseconds (got ${JSON.stringify(ms)}) — the input-latency compensation recordings apply. Example: {"ms":10.0}`,
+          );
+        }
+        this.latencyOffsetMs = ms;
+        return ok({ latency_offset_ms: ms }, false);
+      }
+      case "run_latency_calibration": {
+        // Stand-in for a headless host with a fake loopback (like the
+        // normalize/strip stand-ins): the real engine plays a click,
+        // records it back and measures the delay; the fake always
+        // "measures" 10 ms — 480 frames at a 48 kHz stand-in rate —
+        // and applies it like set_latency_offset.
+        this.latencyOffsetMs = 10;
+        return ok({ offset_ms: 10, delay_frames: 480 }, false);
       }
       case "undo": {
         const prev = this.undoStack.pop();

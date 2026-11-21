@@ -12,6 +12,7 @@
  */
 import type { LanguageModel } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
+import { hero2Plan } from "./plans/hero2";
 import { hero3Plan } from "./plans/hero3";
 import { hero3Part2Plan } from "./plans/hero3part2";
 import { anotherBasslinePlan } from "./plans/anotherBassline";
@@ -218,6 +219,7 @@ export function scriptedModel(
  * hero plans here (e.g. `SCRIPTED_PLANS["hero3-1"] = [...]`).
  */
 export const SCRIPTED_PLANS: Record<string, ScriptedPlan> = {
+  hero2: hero2Plan,
   hero3: hero3Plan,
   "hero3-part2": hero3Part2Plan,
   "another-bassline": anotherBasslinePlan,

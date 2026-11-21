@@ -634,3 +634,11 @@
 {"ts":"2026-11-21T06:23:44.804Z","op":"set","id":"C-149","by":"orchestrator","cycle":23,"column":"review"}
 {"ts":"2026-11-21T06:27:35.633Z","op":"set","id":"C-149","by":"orchestrator","cycle":23,"column":"done"}
 {"ts":"2026-11-21T06:27:35.635Z","op":"comment","id":"C-149","text":"set_latency_offset (0–500 ms, runtime, in list_audio_devices) + run_latency_calibration (headless: click on first captured frame, onset → offset); writer skips D frames; engine Loopback input; tests: calibration measures 480-frame loopback, compensated take at 96000±48 vs 96480 uncompensated","by":"orchestrator","cycle":23}
+{"ts":"2026-11-21T06:28:28.962Z","op":"set","id":"C-152","by":"orchestrator","cycle":23,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T06:28:29.246Z","op":"set","id":"C-157","by":"orchestrator","cycle":23,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T06:31:07.516Z","op":"set","id":"C-157","by":"orchestrator","cycle":23,"column":"review"}
+{"ts":"2026-11-21T06:39:42.524Z","op":"set","id":"C-152","by":"orchestrator","cycle":23,"column":"review"}
+{"ts":"2026-11-21T06:43:19.511Z","op":"set","id":"C-152","by":"orchestrator","cycle":23,"column":"done"}
+{"ts":"2026-11-21T06:43:19.513Z","op":"comment","id":"C-152","text":"hero2 scripted plan (get_context → strip_silence → normalize_clips −1) on a generated 3-burst tone fixture via real headless; check: 3 clips, peaks −1±0.1 via analyze_audio, fades ≥5 ms, onsets kept, source bytes unchanged; PASS hero2 in turns.mjs; vitest of the check","by":"orchestrator","cycle":23}
+{"ts":"2026-11-21T06:43:19.813Z","op":"set","id":"C-157","by":"orchestrator","cycle":23,"column":"done"}
+{"ts":"2026-11-21T06:43:19.814Z","op":"comment","id":"C-157","text":"Settings latency offset field (commit once on Enter/blur) + Calibrate button (pending/measured/error); fake.ts set_latency_offset + latency_offset_ms + deterministic calibration stand-in; 10 vitest","by":"orchestrator","cycle":23}

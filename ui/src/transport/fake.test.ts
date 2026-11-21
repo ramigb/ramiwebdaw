@@ -1668,3 +1668,81 @@ describe("FakeTransport set_active_take", () => {
     }
   });
 });
+
+describe("FakeTransport latency offset", () => {
+  const listDevices = (t: FakeTransport) =>
+    t.query({ query: "list_audio_devices", args: {} }) as Promise<{
+      latency_offset_ms: number;
+    }>;
+
+  it("set_latency_offset validates 0.0–500.0 with a fixable message", async () => {
+    const t = new FakeTransport();
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    for (const bad of [-0.1, 500.1, "10", NaN]) {
+      const r = await cmd(t, "set_latency_offset", { ms: bad });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.code).toBe("invalid_args");
+        expect(r.error.message).toContain("0.0 and 500.0");
+        expect(r.error.message).toContain('{"ms":10.0}');
+      }
+    }
+    expect(fired).toBe(0);
+    expect((await listDevices(t)).latency_offset_ms).toBe(0);
+  });
+
+  it("stores the offset, reports it in list_audio_devices, and stays out of undo history", async () => {
+    const t = new FakeTransport();
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    const r = await cmd(t, "set_latency_offset", { ms: 12.5 });
+    // Runtime only: changed:false, no onChange, no undo step, no
+    // history moment — like the core's latency_offset_ms.
+    expect(r).toEqual({
+      ok: true,
+      value: { latency_offset_ms: 12.5 },
+      changed: false,
+    });
+    expect(fired).toBe(0);
+    expect((await listDevices(t)).latency_offset_ms).toBe(12.5);
+
+    const hist = await cmd(t, "list_history", { limit: 1000 });
+    expect(hist.ok).toBe(true);
+    if (hist.ok) {
+      expect((hist.value as { entries: unknown[] }).entries).toHaveLength(0);
+    }
+    const undo = await cmd(t, "undo", {});
+    expect(undo).toEqual({
+      ok: true,
+      value: { undone: false },
+      changed: false,
+    });
+    expect((await listDevices(t)).latency_offset_ms).toBe(12.5);
+  });
+
+  it("run_latency_calibration is a deterministic loopback stand-in that applies the offset", async () => {
+    const t = new FakeTransport();
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    const r = await cmd(t, "run_latency_calibration", {});
+    expect(r).toEqual({
+      ok: true,
+      value: { offset_ms: 10, delay_frames: 480 },
+      changed: false,
+    });
+    expect(fired).toBe(0);
+    // The measured offset lands in the same state set_latency_offset
+    // writes — and never enters the undo history.
+    expect((await listDevices(t)).latency_offset_ms).toBe(10);
+
+    const hist = await cmd(t, "list_history", { limit: 1000 });
+    expect(hist.ok).toBe(true);
+    if (hist.ok) {
+      expect((hist.value as { entries: unknown[] }).entries).toHaveLength(0);
+    }
+  });
+});
