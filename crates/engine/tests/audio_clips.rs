@@ -516,7 +516,9 @@ fn audio_clip_not_stolen_by_busy_pattern() {
 
 /// C-117: an imported MP3 decodes through the same `decode_mono` path
 /// WAVs use and sounds at the clip's start frame. The committed
-/// fixture is a 1 s 440 Hz sine at 44.1 kHz (core's tests/fixtures).
+/// fixture is a 1 s 440 Hz sine at 44.1 kHz (core's tests/fixtures)
+/// carrying a Xing/LAME tag, so gapless decode removes the encoder
+/// delay and the tone lands right on the clip's start frame (C-120).
 #[test]
 fn mp3_audio_clip_plays() {
     let mp3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/tone.mp3");
@@ -545,11 +547,16 @@ fn mp3_audio_clip_plays() {
     );
     let start = (BAR_TICKS as f64 * SPT) as usize; // 96 000
     assert!(all_zero(&x[..start]), "silent before the clip");
-    // MP3 encoder delay can pad the first source frames with
-    // near-silence; the tone must be sounding shortly after the
-    // clip's start frame (8 000 frames ≈ 167 ms ≫ any delay).
+    // Gapless decode trims the MP3 encoder delay, so the first loud
+    // sample lands on the clip's start frame — the ±0.5 sine crosses
+    // 0.1 within a few frames, 64 covers resampling slack.
+    let onset = x[start..]
+        .iter()
+        .position(|&s| s.abs() > 0.1)
+        .expect("the decoded MP3 sounds");
     assert!(
-        x[start..start + 8_000].iter().any(|&s| s.abs() > 0.1),
-        "the decoded MP3 sounds at the clip start"
+        onset <= 64,
+        "MP3 sounds late: first |s|>0.1 {} frames after clip start",
+        onset
     );
 }

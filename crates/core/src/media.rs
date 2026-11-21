@@ -198,6 +198,13 @@ fn decode_wav<R: Read>(r: R) -> Result<(u32, u16, Vec<f32>), String> {
 /// zero decodable frames is an `Err`, and the whole loop runs inside
 /// `catch_unwind` so a decoder bug on hostile bytes can never take the
 /// process down.
+///
+/// `enable_gapless` is on so MP3 encoder delay and end padding are
+/// removed: when a Xing/LAME tag is present the demuxer stamps each
+/// packet with `trim_start`/`trim_end`, and symphonia's MP3 decoder
+/// applies those trims to the decoded buffer itself — so
+/// `decoded.frames()` below is already the trimmed count and `probe`
+/// and `decode` agree. Files without a tag decode untrimmed.
 fn decode_symphonia<S: MediaSource + 'static>(
     src: S,
     collect: bool,
@@ -207,7 +214,10 @@ fn decode_symphonia<S: MediaSource + 'static>(
         .format(
             &Hint::new(),
             mss,
-            &FormatOptions::default(),
+            &FormatOptions {
+                enable_gapless: true,
+                ..Default::default()
+            },
             &MetadataOptions::default(),
         )
         .map_err(|e| format!("not a supported audio file ({e}); {FORMATS}"))?;

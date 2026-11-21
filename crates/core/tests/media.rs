@@ -2,8 +2,11 @@
 //! `save_project` keeps blobs an undo/redo can bring back.
 //!
 //! `fixtures/tone.mp3` is a self-generated 1 s 440 Hz mono sine at
-//! 44.1 kHz / 64 kbps (lamejs, run once — no encoder is needed at test
-//! time). A `text file renamed .mp3` covers the rejection path; WAVs
+//! 44.1 kHz / 64 kbps: lamejs audio frames (kept in
+//! `fixtures/tone_mp3_body.bin`) behind a Xing/Info+LAME tag frame
+//! recording the encoder delay and padding, assembled by
+//! `fixtures/make_tone_mp3.py` — run it to regenerate, no encoder is
+//! needed. A `text file renamed .mp3` covers the rejection path; WAVs
 //! are generated with hound like the rest of the suite.
 
 use rdaw_core::{Command, Core, CoreError, Origin, Query};
@@ -111,6 +114,36 @@ fn import_rejects_non_audio_with_formats_listed() {
     assert_eq!(e.code, "unsupported_audio", "{}", e.message);
     assert!(core.project().audio.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// C-120: MP3 gapless decode — the encoder delay and end padding a
+/// Xing/LAME tag records are trimmed, so the decoded buffer starts on
+/// the audio's first real frame and `probe` counts exactly the frames
+/// `decode` yields.
+#[test]
+fn mp3_gapless_trims_encoder_delay() {
+    let src = fixture_mp3();
+
+    let info = rdaw_core::media::probe(&src).unwrap();
+    let (rate, channels, samples) = rdaw_core::media::decode(&src).unwrap();
+
+    assert_eq!(rate, 44_100);
+    assert_eq!(channels, 1);
+    assert_eq!(
+        info.frames as usize,
+        samples.len() / channels as usize,
+        "probe and decode must count the same trimmed frames"
+    );
+
+    // The fixture's sine rises from the first frame; an untrimmed
+    // encoder delay would push the onset ~1.1k frames late. The 0.1
+    // threshold matches the fixture's ±0.5 amplitude — the rising
+    // edge crosses it a few frames in.
+    let onset = samples
+        .iter()
+        .position(|&s| s.abs() > 0.1)
+        .expect("fixture has non-silent samples");
+    assert!(onset <= 64, "encoder delay not trimmed: onset at {onset}");
 }
 
 #[test]
