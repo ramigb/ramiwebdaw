@@ -74,9 +74,18 @@ const SLICER_EDGE_MS = 2.0;
  * stay ≤ 127 — the cap binds first for root > 0. */
 const slicerMaxMarkers = (rootKey: number) =>
   Math.min(SLICER_MAX_MARKERS, Math.max(0, 128 - rootKey));
+/** `AUTOMATION_POINTS_MAX`/`AUTOMATION_LANES_MAX` in model.rs — the
+ * breakpoint and lane caps `set_automation_points`/
+ * `add_automation_lane` enforce. */
+const AUTOMATION_POINTS_MAX = 4096;
+const AUTOMATION_LANES_MAX = 64;
+/** The doc stores ticks as i64 — the bound `set_automation_points`
+ * reports. (JS reads the literal as the nearest double; the check
+ * still catches every oversized value a wire number can hold.) */
+const TICKS_I64_MAX = 9223372036854775807;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks";
 
@@ -590,6 +599,30 @@ interface FakeAudioClip {
 
 type FakeClip = FakePatternClip | FakeAudioClip;
 
+/** `AutomationTarget` in crates/core/src/model.rs — serde-tagged by
+ * `"kind"`; every target lives on the lane's own track (`send`
+ * resolves against `project.returns`). */
+type FakeAutomationTarget =
+  | { kind: "volume" }
+  | { kind: "pan" }
+  | { kind: "send"; return_id: string }
+  | { kind: "instrument_param"; param: string }
+  | { kind: "effect_param"; effect: string; param: string };
+
+/** `AutomationPoint` in model.rs — the target's value at a tick. */
+interface FakeAutomationPoint {
+  ticks: number;
+  value: number;
+}
+
+/** `AutomationLane` in model.rs — a linear breakpoint curve driving
+ * one automatable parameter of its track. */
+interface FakeAutomationLane {
+  id: string;
+  target: FakeAutomationTarget;
+  points: FakeAutomationPoint[];
+}
+
 /** A track's kind, like `TrackKind` in crates/core/src/model.rs. */
 type FakeTrackKind =
   | { type: "instrument"; instrument: FakeInstrument }
@@ -606,6 +639,9 @@ interface FakeTrack {
    * `mute`/`solo` only mirror the track fields — `get_context` reports
    * the track values; on returns/master they are authoritative. */
   strip: FakeStrip;
+  /** The track's automation lanes, like `Track::automation` in
+   * model.rs — at most one lane per target. */
+  automation: FakeAutomationLane[];
   mute: boolean;
   solo: boolean;
 }
@@ -1628,6 +1664,148 @@ const defaultMasterStrip = (): FakeStrip => ({
   fx: [defaultEffect("limiter", MASTER_LIMITER_ID)],
 });
 
+/** `automation_target_desc` in core.rs — a lane target as a short
+ * label for commit messages and error text: `volume`,
+ * `send "r4k2n9"`, `param "threshold_db" of effect "e4k2n9"`. */
+const automationTargetDesc = (t: FakeAutomationTarget): string => {
+  switch (t.kind) {
+    case "volume":
+      return "volume";
+    case "pan":
+      return "pan";
+    case "send":
+      return `send "${t.return_id}"`;
+    case "instrument_param":
+      return `instrument param "${t.param}"`;
+    case "effect_param":
+      return `param "${t.param}" of effect "${t.effect}"`;
+  }
+};
+
+/** `automation_target_range` in effects.rs: the inclusive value range
+ * the target takes on this track, or null when it does not resolve
+ * there (a send to a return that does not exist, a param the
+ * instrument or the strip's fx chain does not have). */
+const automationTargetRange = (
+  track: FakeTrack,
+  returnIds: ReadonlySet<string>,
+  target: FakeAutomationTarget,
+): readonly [number, number] | null => {
+  switch (target.kind) {
+    case "volume":
+      return [STRIP_VOLUME_MIN_DB, STRIP_VOLUME_MAX_DB];
+    case "pan":
+      return [STRIP_PAN_MIN, STRIP_PAN_MAX];
+    case "send":
+      return returnIds.has(target.return_id)
+        ? [SEND_MIN_DB, SEND_MAX_DB]
+        : null;
+    case "instrument_param": {
+      if (track.kind.type !== "instrument") return null;
+      const ins = track.kind.instrument;
+      if (ins.type === "synth") {
+        const d = SYNTH_PARAMS.find((p) => p.id === target.param);
+        return d === undefined ? null : [d.min, d.max];
+      }
+      // `instrument_param_range`: a melodic sampler exposes only
+      // `"root"` (0–127); kits and slicers have no automatable params.
+      if (ins.type === "sampler" && ins.mode.type === "melodic") {
+        return target.param === "root" ? [0, 127] : null;
+      }
+      return null;
+    }
+    case "effect_param": {
+      const fx = track.strip.fx.find((e) => e.id === target.effect);
+      if (fx === undefined) return null;
+      const d = (EFFECT_PARAMS[fx.kind] ?? []).find(
+        (p) => p.id === target.param,
+      );
+      return d === undefined ? null : [d.min, d.max];
+    }
+  }
+};
+
+/** `automation_targets_desc` in core.rs — every target that resolves
+ * on this track, wire-shaped with ranges, for the invalid-target
+ * error. */
+const automationTargetsDesc = (
+  returns: FakeReturnBus[],
+  track: FakeTrack,
+): string => {
+  const out = [
+    `{"kind":"volume"} (−${-STRIP_VOLUME_MIN_DB}–${STRIP_VOLUME_MAX_DB} dB)`,
+    `{"kind":"pan"} (−1–1)`,
+  ];
+  for (const r of returns) {
+    out.push(
+      `{"kind":"send","return_id":"${r.id}"} (−${-SEND_MIN_DB}–${SEND_MAX_DB} dB into "${r.name}")`,
+    );
+  }
+  if (track.kind.type === "instrument") {
+    const ins = track.kind.instrument;
+    if (ins.type === "synth") {
+      for (const d of SYNTH_PARAMS) {
+        out.push(
+          `{"kind":"instrument_param","param":"${d.id}"} (${d.min}–${d.max})`,
+        );
+      }
+    } else if (ins.type === "sampler" && ins.mode.type === "melodic") {
+      out.push('{"kind":"instrument_param","param":"root"} (0–127)');
+    }
+  }
+  for (const fx of track.strip.fx) {
+    for (const d of EFFECT_PARAMS[fx.kind] ?? []) {
+      out.push(
+        `{"kind":"effect_param","effect":"${fx.id}","param":"${d.id}"} (${fx.kind} ${d.min}–${d.max})`,
+      );
+    }
+  }
+  return out.join(", ");
+};
+
+/** One lane per target: the field-wise equality `add_automation_lane`
+ * dedupes on (`l.target == target` in core.rs). */
+const sameAutomationTarget = (
+  a: FakeAutomationTarget,
+  b: FakeAutomationTarget,
+): boolean =>
+  a.kind === b.kind &&
+  (a.kind !== "send" || (b.kind === "send" && a.return_id === b.return_id)) &&
+  (a.kind !== "instrument_param" ||
+    (b.kind === "instrument_param" && a.param === b.param)) &&
+  (a.kind !== "effect_param" ||
+    (b.kind === "effect_param" &&
+      a.effect === b.effect &&
+      a.param === b.param));
+
+/** The wire `target` arg → a normalized `FakeAutomationTarget`
+ * (extra keys drop, like serde's deny-by-omission), or null when it
+ * is not one of the five tagged shapes. */
+const parseAutomationTarget = (v: unknown): FakeAutomationTarget | null => {
+  const o = v as Record<string, unknown> | null;
+  if (o === null || typeof o !== "object") return null;
+  switch (o.kind) {
+    case "volume":
+      return { kind: "volume" };
+    case "pan":
+      return { kind: "pan" };
+    case "send":
+      return typeof o.return_id === "string"
+        ? { kind: "send", return_id: o.return_id }
+        : null;
+    case "instrument_param":
+      return typeof o.param === "string"
+        ? { kind: "instrument_param", param: o.param }
+        : null;
+    case "effect_param":
+      return typeof o.effect === "string" && typeof o.param === "string"
+        ? { kind: "effect_param", effect: o.effect, param: o.param }
+        : null;
+    default:
+      return null;
+  }
+};
+
 export class FakeTransport implements Transport {
   private project: Snapshot = {
     name: "Untitled",
@@ -1779,6 +1957,7 @@ export class FakeTransport implements Transport {
         t.strip ??= defaultStrip();
         t.strip.mute = t.mute;
         t.strip.solo = t.solo;
+        t.automation ??= [];
         for (const c of t.clips) {
           if (c.type !== "audio_clip") continue;
           const take = c.takes[c.active] ?? c.takes[0];
@@ -2149,6 +2328,42 @@ export class FakeTransport implements Transport {
     return tracks === ""
       ? `${JSON.stringify(got)} is not a track — a compressor sidechain source must be a track id, or null to clear. The project has no tracks; create one with add_track: {"kind":"instrument"}`
       : `${JSON.stringify(got)} is not a track — a compressor sidechain source must be a track id, or null to clear. Tracks: ${tracks}`;
+  }
+
+  /** `automation_track_err` in core.rs: the automation commands'
+   * `track` arg named the master strip or a return bus — only tracks
+   * carry lanes. Lists the track ids, like `send_source_err`. */
+  private automationTrackMessage(got: unknown): string {
+    const tracks = this.project.tracks
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    return tracks === ""
+      ? `${JSON.stringify(got)} is not a track — only tracks carry automation lanes. The project has no tracks; create one with add_track: {"kind":"instrument"}`
+      : `${JSON.stringify(got)} is not a track — only tracks carry automation lanes. Tracks: ${tracks}`;
+  }
+
+  /** `unknown_lane_err` in core.rs: a lane id not on the track —
+   * lists the track's lanes with their targets, or explains how to
+   * add the first one. */
+  private unknownLaneMessage(track: FakeTrack, lane: unknown): string {
+    const known = (track.automation ?? [])
+      .map((l) => `"${l.id}" (${automationTargetDesc(l.target)})`)
+      .join(", ");
+    return known === ""
+      ? `unknown automation lane ${JSON.stringify(lane)} on track "${track.id}" — the track has no lanes. Add one with add_automation_lane: {"track":"${track.id}","target":{"kind":"volume"}}`
+      : `unknown automation lane ${JSON.stringify(lane)} on track "${track.id}". Its lanes: ${known}`;
+  }
+
+  /** The shared `track` preamble of the three automation commands:
+   * a track resolves, `"master"` or a return id gets
+   * `automation_track_err`, anything else `unknown_track_err`. */
+  private automationTrack(id: unknown): FakeTrack | { error: DispatchResult } {
+    const track = this.project.tracks.find((t) => t.id === id);
+    if (track !== undefined) return track;
+    if (id === "master" || this.project.returns.some((r) => r.id === id)) {
+      return { error: err("invalid_args", this.automationTrackMessage(id)) };
+    }
+    return { error: err("invalid_args", this.unknownTrackMessage(id)) };
   }
 
   /** `unknown_audio_err`: an audio id that is not a key of
@@ -2937,6 +3152,7 @@ export class FakeTransport implements Transport {
             kind: { type: "audio", arm: false, monitor: false },
             clips: [],
             strip: defaultStrip(),
+            automation: [],
             mute: false,
             solo: false,
           };
@@ -2995,6 +3211,7 @@ export class FakeTransport implements Transport {
           },
           clips: [],
           strip: defaultStrip(),
+          automation: [],
           mute: false,
           solo: false,
         };
@@ -4816,6 +5033,22 @@ export class FakeTransport implements Transport {
         }
         this.commit();
         track.kind.instrument = this.buildInstrument(preset.body, slicerAudio);
+        // Like core's set_instrument commit: instrument-param lanes
+        // whose param the new body no longer has drop inside the same
+        // commit (synth keeps the synth registry, melodic keeps
+        // "root", kit/slicer keep nothing).
+        const keepParams = new Set(
+          preset.body.type === "synth"
+            ? SYNTH_PARAMS.map((d) => d.id)
+            : preset.body.type === "melodic"
+              ? ["root"]
+              : [],
+        );
+        track.automation = (track.automation ?? []).filter(
+          (l) =>
+            l.target.kind !== "instrument_param" ||
+            keepParams.has(l.target.param),
+        );
         return ok(
           { track_id: track.id, instrument: clone(track.kind.instrument) },
           true,
@@ -5199,6 +5432,11 @@ export class FakeTransport implements Transport {
         // restores the bus AND the sends.
         for (const t of this.project.tracks) {
           delete t.strip.sends[bus.id];
+          // `drop_send_lanes_everywhere`: the send lanes pointing at
+          // the removed bus drop in the same commit too.
+          t.automation = (t.automation ?? []).filter(
+            (l) => !(l.target.kind === "send" && l.target.return_id === bus.id),
+          );
         }
         for (const r of this.project.returns) {
           delete r.strip.sends[bus.id];
@@ -5262,6 +5500,19 @@ export class FakeTransport implements Transport {
         this.pendingLabel = `Remove ${kname} ${JSON.stringify(args.effect)} from ${target.label}`;
         this.commit();
         target.strip.fx.splice(i, 1);
+        // Lanes targeting the removed effect drop inside the same
+        // commit, like core's drop_automation_lanes_where — only a
+        // track strip can carry lanes.
+        const owner = this.project.tracks.find((t) => t.id === args.track);
+        if (owner !== undefined) {
+          owner.automation = (owner.automation ?? []).filter(
+            (l) =>
+              !(
+                l.target.kind === "effect_param" &&
+                l.target.effect === args.effect
+              ),
+          );
+        }
         return ok({ track: args.track, removed: true }, true);
       }
       case "move_effect": {
@@ -5431,6 +5682,153 @@ export class FakeTransport implements Transport {
         this.commit();
         fx.sidechain = source;
         return ok({ track: args.track, effect: args.effect, source }, true);
+      }
+      case "add_automation_lane": {
+        const track = this.automationTrack(args.track);
+        if ("error" in track) return track.error;
+        const target = parseAutomationTarget(args.target);
+        const returnIds = new Set(this.project.returns.map((r) => r.id));
+        if (
+          target === null ||
+          automationTargetRange(track, returnIds, target) === null
+        ) {
+          // `invalid_automation_target_err`: echoes what was asked and
+          // lists every target that DOES resolve on this track.
+          return err(
+            "invalid_args",
+            `invalid automation target ${JSON.stringify(args.target)} on track "${track.id}" — it does not resolve there (a send needs a return id from get_context → returns, an instrument_param a param id the instrument has, an effect_param an effect id on the track's strip plus one of its param ids). Valid targets on this track: ${automationTargetsDesc(this.project.returns, track)}`,
+          );
+        }
+        const lanes = (track.automation ??= []);
+        const existing = lanes.find((l) =>
+          sameAutomationTarget(l.target, target),
+        );
+        if (existing !== undefined) {
+          return err(
+            "invalid_args",
+            `track "${track.id}" already automates ${automationTargetDesc(target)} — lane "${existing.id}". Retarget that lane's points with set_automation_points, or remove it with remove_automation_lane: {"track":"${track.id}","lane":"${existing.id}"}`,
+          );
+        }
+        if (lanes.length >= AUTOMATION_LANES_MAX) {
+          return err(
+            "invalid_args",
+            `track "${track.id}" already has ${AUTOMATION_LANES_MAX} automation lanes — the maximum. Remove one first with remove_automation_lane: {"track":"${track.id}","lane":"<lane_id>"}. Its lanes: ${lanes.map((l) => `"${l.id}" (${automationTargetDesc(l.target)})`).join(", ")}`,
+          );
+        }
+        const lane_id = this.nextId();
+        this.pendingLabel = `Add ${automationTargetDesc(target)} lane to "${track.name}"`;
+        this.commit();
+        lanes.push({ id: lane_id, target, points: [] });
+        return ok({ track: track.id, lane_id }, true);
+      }
+      case "set_automation_points": {
+        const track = this.automationTrack(args.track);
+        if ("error" in track) return track.error;
+        const lane = (track.automation ?? []).find((l) => l.id === args.lane);
+        if (lane === undefined) {
+          return err("invalid_args", this.unknownLaneMessage(track, args.lane));
+        }
+        const raw = args.points;
+        const example = `{"track":"${track.id}","lane":"${lane.id}","points":[{"ticks":0,"value":0},{"ticks":3840,"value":-12}]}`;
+        if (!Array.isArray(raw)) {
+          return err(
+            "invalid_args",
+            `points must be an array of {"ticks":<u64>,"value":<f64>} (got ${JSON.stringify(raw)}). Example: ${example}`,
+          );
+        }
+        if (raw.length > AUTOMATION_POINTS_MAX) {
+          return err(
+            "invalid_args",
+            `points has ${raw.length} entries, above the ${AUTOMATION_POINTS_MAX}-point lane cap — split the curve into fewer breakpoints. Example: ${example}`,
+          );
+        }
+        const points: FakeAutomationPoint[] = [];
+        for (const p of raw) {
+          const o = p as Record<string, unknown> | null;
+          const ticks = o?.ticks;
+          if (
+            typeof ticks !== "number" ||
+            !Number.isInteger(ticks) ||
+            ticks < 0 ||
+            ticks > TICKS_I64_MAX
+          ) {
+            return err(
+              "invalid_args",
+              `ticks must be between 0 and ${TICKS_I64_MAX} (got ${JSON.stringify(ticks)}) — the doc stores ticks as i64`,
+            );
+          }
+          points.push({ ticks, value: o?.value as number });
+        }
+        // The command sorts by ticks; duplicate ticks are rejected,
+        // not merged (the last value would win in a remote merge, so
+        // the command asks for one).
+        points.sort((a, b) => a.ticks - b.ticks);
+        for (let i = 1; i < points.length; i++) {
+          if (points[i].ticks === points[i - 1].ticks) {
+            return err(
+              "invalid_args",
+              `points has more than one breakpoint at tick ${points[i].ticks} — each ticks value may appear once (the last value would win in a remote merge, so the command asks for one). Fix the duplicate and retry`,
+            );
+          }
+        }
+        const returnIds = new Set(this.project.returns.map((r) => r.id));
+        const range = automationTargetRange(track, returnIds, lane.target);
+        if (range === null) {
+          // A materialized lane always resolves — its target was
+          // validated at materialize — so this is unreachable; fail
+          // cleanly instead of trusting that.
+          return err(
+            "invalid_args",
+            `lane "${lane.id}"'s target no longer exists on track "${track.id}" — remove it with remove_automation_lane and re-add it with add_automation_lane`,
+          );
+        }
+        const [min, max] = range;
+        for (const p of points) {
+          if (
+            typeof p.value !== "number" ||
+            !Number.isFinite(p.value) ||
+            p.value < min ||
+            p.value > max
+          ) {
+            return err(
+              "invalid_args",
+              `value for ${automationTargetDesc(lane.target)} must be between ${min} and ${max} (got ${JSON.stringify(p.value)} at tick ${p.ticks}). Example: {"track":"${track.id}","lane":"${lane.id}","points":[{"ticks":0,"value":${min}},{"ticks":3840,"value":${max}}]}`,
+            );
+          }
+        }
+        // Same-list no-op, like core: changed:false, no undo step.
+        if (
+          lane.points.length === points.length &&
+          lane.points.every(
+            (p, i) =>
+              p.ticks === points[i].ticks && p.value === points[i].value,
+          )
+        ) {
+          return ok(
+            { track: track.id, lane: lane.id, points: points.length },
+            false,
+          );
+        }
+        this.pendingLabel = `Set ${automationTargetDesc(lane.target)} lane points on "${track.name}" (${points.length} breakpoints)`;
+        this.commit();
+        lane.points = points;
+        return ok(
+          { track: track.id, lane: lane.id, points: points.length },
+          true,
+        );
+      }
+      case "remove_automation_lane": {
+        const track = this.automationTrack(args.track);
+        if ("error" in track) return track.error;
+        const lanes = (track.automation ??= []);
+        const i = lanes.findIndex((l) => l.id === args.lane);
+        if (i < 0) {
+          return err("invalid_args", this.unknownLaneMessage(track, args.lane));
+        }
+        this.pendingLabel = `Remove ${automationTargetDesc(lanes[i].target)} lane from "${track.name}"`;
+        this.commit();
+        lanes.splice(i, 1);
+        return ok({ track: track.id, removed: true }, true);
       }
       case "add_library_folder": {
         const path = args.path;

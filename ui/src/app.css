@@ -572,6 +572,113 @@ select:focus {
   padding-top: 2px;
 }
 
+/* The "+ lane" control and its docked inline target picker — sits in
+ * the track head like the color palette, never a floating popup. */
+.pl-add-lane {
+  flex: none;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.pl-lane-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  max-height: 96px;
+  overflow-y: auto;
+  padding-top: 2px;
+}
+
+.pl-lane-target {
+  flex: none;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.pl-lane-picker-empty {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* An automation lane under a track row: a narrow head aligned with
+ * the track head column, then the SVG breakpoint editor. */
+.pl-auto-row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-0);
+}
+
+.pl-auto-head {
+  width: 192px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 0 var(--space-1);
+  border-right: 1px solid var(--border);
+  background: var(--bg-1);
+}
+
+.pl-auto-name {
+  flex: 1;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-auto-remove {
+  flex: none;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
+  line-height: 1;
+}
+
+.pl-auto-area {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px; /* AUTOMATION_LANE_H_PX in AutomationLane.tsx */
+}
+
+.pl-auto-svg {
+  display: block;
+  width: 100%;
+  height: 40px;
+}
+
+/* The curve and its breakpoints share the one accent color; a point
+ * in a gesture preview renders dimmer until it commits. */
+.pl-auto-curve {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.pl-auto-point {
+  fill: var(--bg-2);
+  stroke: var(--accent);
+  stroke-width: 1;
+  cursor: grab;
+}
+
+.pl-auto-point:hover,
+.pl-auto-point:focus {
+  fill: var(--accent);
+  outline: none;
+}
+
+.pl-auto-point.preview {
+  opacity: 0.7;
+}
+
+.pl-auto-svg.readonly .pl-auto-point {
+  cursor: default;
+}
+
 .pl-actions {
   display: flex;
   align-items: center;

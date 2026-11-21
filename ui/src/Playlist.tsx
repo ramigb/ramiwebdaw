@@ -54,6 +54,7 @@ import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
 import { dropAudioFiles } from "./audioDrop";
 import { flipIndex } from "./keyboard";
 import StackPopover from "./StackPopover";
+import AutomationLane from "./AutomationLane";
 
 /** Timeline scale: one bar renders PX_PER_BAR wide (40 px per beat). */
 const PX_PER_BAR = 96;
@@ -93,6 +94,12 @@ const STRIP_FADE_MS = 5;
 const STRIP_FADE_MAX_MS = 5000;
 /** PPQ — ticks per beat, for the fade fields' ms↔ticks conversion. */
 const PPQ = 960;
+/** `STRIP_*`/`SEND_*`/`STRIP_PAN_*` in model.rs — the volume/send dB
+ * and pan ranges automation lanes map onto. */
+const AUTO_DB_MIN = -120;
+const AUTO_DB_MAX = 6;
+const AUTO_PAN_MIN = -1;
+const AUTO_PAN_MAX = 1;
 
 type SnapMode = "bar" | "beat" | "step" | "off";
 const SNAP_TICKS: Record<Exclude<SnapMode, "off">, number> = {
@@ -134,6 +141,42 @@ interface ClipView {
   muted: boolean;
 }
 
+/** A breakpoint inside `tracks[].automation[].points` (untrusted). A
+ * `type`, not an interface, so it stays assignable to the gen
+ * `AutomationPoint` (which carries an index signature). */
+type LanePointView = { ticks: number; value: number };
+
+/** An `AutomationTarget` wire shape (`model.rs`, serde `"kind"`-tagged). */
+interface LaneTargetView {
+  kind: "volume" | "pan" | "send" | "instrument_param" | "effect_param";
+  return_id?: string;
+  param?: string;
+  effect?: string;
+}
+
+/** A `tracks[].automation[]` lane: id + target + sorted breakpoints. */
+interface LaneView {
+  id: string;
+  target: LaneTargetView;
+  points: LanePointView[];
+}
+
+/** A param descriptor id+range — the numeric rows of
+ * `list_param_descriptors` / `list_effect_kinds` a lane maps y onto. */
+interface ParamDescView {
+  id: string;
+  min: number;
+  max: number;
+}
+
+/** The gen-typed `target` arg of `add_automation_lane` — what the
+ * picker dispatches (stricter than LaneTargetView, which also parses
+ * possibly-malformed mirror shapes). */
+type AddLaneTarget = Extract<
+  Command,
+  { cmd: "add_automation_lane" }
+>["args"]["target"];
+
 interface TrackView {
   id: string;
   name: string;
@@ -147,6 +190,14 @@ interface TrackView {
   arm: boolean;
   monitor: boolean;
   clips: ClipView[];
+  /** The track's automation lanes, in doc order. */
+  lanes: LaneView[];
+  /** The strip's insert chain — what effect-param targets resolve against. */
+  fx: { id: string; kind: string }[];
+  /** The instrument's automatable-param family — "synth" and "melodic"
+   * have numeric params (`list_param_descriptors`); kit, slicer and
+   * audio tracks have none. */
+  instType: "synth" | "melodic" | null;
 }
 
 /** A `project.sections[]` entry: a named range on the ruler. */
@@ -246,6 +297,120 @@ function parseClips(track: unknown): ClipView[] {
       ];
     }
     return [];
+  });
+}
+
+/** `tracks[].automation[].target` → a validated lane target, or null
+ * for a shape the commands would reject. */
+function parseLaneTarget(raw: unknown): LaneTargetView | null {
+  const o = raw as Record<string, unknown> | null;
+  if (o === null || typeof o !== "object") return null;
+  switch (o.kind) {
+    case "volume":
+      return { kind: "volume" };
+    case "pan":
+      return { kind: "pan" };
+    case "send":
+      return typeof o.return_id === "string"
+        ? { kind: "send", return_id: o.return_id }
+        : null;
+    case "instrument_param":
+      return typeof o.param === "string"
+        ? { kind: "instrument_param", param: o.param }
+        : null;
+    case "effect_param":
+      return typeof o.effect === "string" && typeof o.param === "string"
+        ? { kind: "effect_param", effect: o.effect, param: o.param }
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** `tracks[].automation` → validated lane views; malformed entries
+ * drop out (materialize would too). Points sort by ticks. */
+function parseLanes(track: unknown): LaneView[] {
+  const list = (track as { automation?: unknown })?.automation;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((l): LaneView[] => {
+    const o = l as Record<string, unknown> | null;
+    if (o === null || typeof o !== "object" || typeof o.id !== "string") {
+      return [];
+    }
+    const target = parseLaneTarget(o.target);
+    if (target === null) return [];
+    const points = Array.isArray(o.points)
+      ? o.points.flatMap((p): LanePointView[] => {
+          const q = p as Record<string, unknown> | null;
+          const ticks = q?.ticks;
+          const value = q?.value;
+          if (
+            typeof ticks !== "number" ||
+            !Number.isInteger(ticks) ||
+            ticks < 0 ||
+            typeof value !== "number" ||
+            !Number.isFinite(value)
+          ) {
+            return [];
+          }
+          return [{ ticks, value }];
+        })
+      : [];
+    points.sort((a, b) => a.ticks - b.ticks);
+    return [{ id: o.id, target, points }];
+  });
+}
+
+/** `strip.fx` → the chain's `{id, kind}` pairs (untrusted). */
+function parseFxList(track: unknown): { id: string; kind: string }[] {
+  const strip = (track as { strip?: unknown })?.strip;
+  const fx = (strip as { fx?: unknown } | null | undefined)?.fx;
+  if (!Array.isArray(fx)) return [];
+  return fx.flatMap((e) => {
+    const o = e as Record<string, unknown> | null;
+    return o !== null &&
+      typeof o === "object" &&
+      typeof o.id === "string" &&
+      typeof o.kind === "string"
+      ? [{ id: o.id, kind: o.kind }]
+      : [];
+  });
+}
+
+/** `list_param_descriptors` / `list_effect_kinds` param rows → the
+ * numeric id+range list (the descriptor's `name` is the param id);
+ * enum/string rows are not automatable and drop out. */
+function parseParamDescs(raw: unknown): ParamDescView[] {
+  const params = (raw as { params?: unknown } | undefined)?.params;
+  if (!Array.isArray(params)) return [];
+  return params.flatMap((p): ParamDescView[] => {
+    const o = p as Record<string, unknown> | null;
+    if (
+      o === null ||
+      typeof o !== "object" ||
+      typeof o.name !== "string" ||
+      (o.kind !== "float" && o.kind !== "int") ||
+      typeof o.min !== "number" ||
+      !Number.isFinite(o.min) ||
+      typeof o.max !== "number" ||
+      !Number.isFinite(o.max)
+    ) {
+      return [];
+    }
+    return [{ id: o.name, min: o.min, max: o.max }];
+  });
+}
+
+/** `project.returns` → `id`/`name` in mixer order (untrusted) — what
+ * send targets and their labels resolve against. */
+function parseReturnRows(project: unknown): { id: string; name: string }[] {
+  const list = (project as { returns?: unknown } | undefined)?.returns;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((r) => {
+    const o = r as Record<string, unknown> | null;
+    return o !== null && typeof o.id === "string"
+      ? [{ id: o.id, name: typeof o.name === "string" ? o.name : o.id }]
+      : [];
   });
 }
 
@@ -374,6 +539,22 @@ export default function Playlist(props: {
   // Dice strength 0.1–0.9 — the popover slider and Shift+D share it;
   // view-local, never project state.
   const [diceStrength, setDiceStrength] = createSignal(0.5);
+  // The track whose "+ lane" target picker is docked open; null =
+  // closed. Picking a target dispatches ONE add_automation_lane.
+  const [lanePickerFor, setLanePickerFor] = createSignal<string | null>(null);
+  // The `list_effect_kinds` table feeds effect-param lane targets and
+  // their ranges — queried once, the registry is static (same pattern
+  // as the Mixer).
+  const [effectParams, setEffectParams] = createSignal<
+    Record<string, ParamDescView[]>
+  >({});
+  // The `list_param_descriptors` numeric rows per instrument track,
+  // keyed `trackId` → `{sig, params}`; `sig` follows the instrument
+  // family so a set_instrument swap refetches. Synth/melodic tracks
+  // only — kits, slicers and audio tracks have no automatable params.
+  const [instParams, setInstParams] = createSignal<
+    Record<string, { sig: string; params: ParamDescView[] }>
+  >({});
 
   const tracks = createMemo<TrackView[]>(() => {
     const list = props.context()?.project.tracks;
@@ -398,6 +579,13 @@ export default function Playlist(props: {
         typeof raw.role === "string" && TRACK_ROLES.includes(raw.role)
           ? raw.role
           : "other";
+      const inst = t.kind?.instrument;
+      const instType: TrackView["instType"] =
+        inst?.type === "synth"
+          ? "synth"
+          : inst?.type === "sampler" && inst.mode?.type === "melodic"
+            ? "melodic"
+            : null;
       return [
         {
           id: t.id,
@@ -411,6 +599,9 @@ export default function Playlist(props: {
           arm: t.kind?.arm === true,
           monitor: t.kind?.monitor === true,
           clips: parseClips(t),
+          lanes: parseLanes(t),
+          fx: parseFxList(t),
+          instType,
         },
       ];
     });
@@ -477,6 +668,165 @@ export default function Playlist(props: {
   /** Whether any track is soloed — non-solo lanes then render dimmed. */
   const anySolo = createMemo(() => tracks().some((t) => t.solo));
 
+  props.transport
+    .query({ query: "list_effect_kinds", args: {} })
+    .then((v) => {
+      const kinds = (v as { kinds?: unknown } | undefined)?.kinds;
+      const table: Record<string, ParamDescView[]> = {};
+      if (Array.isArray(kinds)) {
+        for (const k of kinds) {
+          const o = k as Record<string, unknown> | null;
+          if (o !== null && typeof o.kind === "string") {
+            table[o.kind] = parseParamDescs(o);
+          }
+        }
+      }
+      setEffectParams(table);
+    })
+    .catch(() => {});
+
+  // Fetch each instrument track's param descriptors once per
+  // instrument family — the same table lane targets and ranges read.
+  createEffect(() => {
+    for (const t of tracks()) {
+      if (t.instType === null) continue;
+      const cached = instParams()[t.id];
+      if (cached !== undefined && cached.sig === t.instType) continue;
+      const sig = t.instType;
+      void props.transport
+        .query({ query: "list_param_descriptors", args: { track: t.id } })
+        .then((v) => {
+          setInstParams((m) => ({
+            ...m,
+            [t.id]: { sig, params: parseParamDescs(v) },
+          }));
+        })
+        .catch(() => {});
+    }
+  });
+
+  /** `project.returns` — the buses send targets resolve against. */
+  const returns = createMemo(() => parseReturnRows(props.context()?.project));
+
+  /** The `[min, max]` a lane target takes on `track` — the same
+   * resolution `automation_target_range` does in core (a dangling
+   * target gives null and its lane hides, like materialize). */
+  const laneRangeFor = (
+    track: TrackView,
+    target: LaneTargetView,
+  ): readonly [number, number] | null => {
+    switch (target.kind) {
+      case "volume":
+        return [AUTO_DB_MIN, AUTO_DB_MAX];
+      case "pan":
+        return [AUTO_PAN_MIN, AUTO_PAN_MAX];
+      case "send":
+        return returns().some((r) => r.id === target.return_id)
+          ? [AUTO_DB_MIN, AUTO_DB_MAX]
+          : null;
+      case "instrument_param": {
+        if (track.instType === null) return null;
+        const d = instParams()[track.id]?.params.find(
+          (p) => p.id === target.param,
+        );
+        return d === undefined ? null : [d.min, d.max];
+      }
+      case "effect_param": {
+        const fx = track.fx.find((e) => e.id === target.effect);
+        if (fx === undefined) return null;
+        const d = (effectParams()[fx.kind] ?? []).find(
+          (p) => p.id === target.param,
+        );
+        return d === undefined ? null : [d.min, d.max];
+      }
+    }
+  };
+
+  /** The lane-head label for a target — "Volume", "Send → Reverb",
+   * "cutoff_hz", "reverb decay_ms". */
+  const laneTargetLabel = (
+    track: TrackView,
+    target: LaneTargetView,
+  ): string => {
+    switch (target.kind) {
+      case "volume":
+        return "Volume";
+      case "pan":
+        return "Pan";
+      case "send": {
+        const name = returns().find((r) => r.id === target.return_id)?.name;
+        return `Send → ${name ?? target.return_id}`;
+      }
+      case "instrument_param":
+        return target.param ?? "param";
+      case "effect_param": {
+        const kind = track.fx.find((e) => e.id === target.effect)?.kind;
+        return `${kind ?? target.effect} ${target.param}`;
+      }
+    }
+  };
+
+  /** One picker's worth of lane targets for `track` — the same list
+   * `automation_targets_desc` builds in core: volume and pan, a send
+   * per return bus, the instrument's numeric params, and every param
+   * of each effect on the strip. Lanes already covering a target drop
+   * out of the picker (one lane per target). */
+  const lanePickerTargets = (track: TrackView) => {
+    const out: {
+      target: AddLaneTarget;
+      label: string;
+      testid: string;
+      min: number;
+      max: number;
+    }[] = [
+      {
+        target: { kind: "volume" },
+        label: "Volume",
+        testid: "volume",
+        min: AUTO_DB_MIN,
+        max: AUTO_DB_MAX,
+      },
+      {
+        target: { kind: "pan" },
+        label: "Pan",
+        testid: "pan",
+        min: AUTO_PAN_MIN,
+        max: AUTO_PAN_MAX,
+      },
+    ];
+    for (const r of returns()) {
+      out.push({
+        target: { kind: "send", return_id: r.id },
+        label: `Send → ${r.name}`,
+        testid: `send-${r.id}`,
+        min: AUTO_DB_MIN,
+        max: AUTO_DB_MAX,
+      });
+    }
+    for (const d of instParams()[track.id]?.params ?? []) {
+      out.push({
+        target: { kind: "instrument_param", param: d.id },
+        label: d.id,
+        testid: `iparam-${d.id}`,
+        min: d.min,
+        max: d.max,
+      });
+    }
+    for (const fx of track.fx) {
+      for (const d of effectParams()[fx.kind] ?? []) {
+        out.push({
+          target: { kind: "effect_param", effect: fx.id, param: d.id },
+          label: `${fx.kind} ${d.id}`,
+          testid: `eparam-${fx.id}-${d.id}`,
+          min: d.min,
+          max: d.max,
+        });
+      }
+    }
+    const taken = new Set(track.lanes.map((l) => JSON.stringify(l.target)));
+    return out.filter((t) => !taken.has(JSON.stringify(t.target)));
+  };
+
   const allClips = createMemo(() => tracks().flatMap((t) => t.clips));
 
   // A clip that disappears from the mirror (deleted, undone) drops out
@@ -531,8 +881,7 @@ export default function Playlist(props: {
    * on. Pattern clips in the selection are ignored (the commands take
    * audio clips only), so the group shows whenever at least one is
    * audio. */
-  const selAudioClips = () =>
-    selClips().filter((c) => c.kind === "audio");
+  const selAudioClips = () => selClips().filter((c) => c.kind === "audio");
 
   /** Fade ticks → whole milliseconds at the current tempo — what the
    * fade fields display. */
@@ -558,10 +907,14 @@ export default function Playlist(props: {
       el.value = String(cur);
       return;
     }
-    run({ cmd: "set_clip_gain", args: { clip: clip.id, gain_db: db } }, undefined, {
-      input: el,
-      mirror: () => String(selAudioClip()?.gainDb ?? 0),
-    });
+    run(
+      { cmd: "set_clip_gain", args: { clip: clip.id, gain_db: db } },
+      undefined,
+      {
+        input: el,
+        mirror: () => String(selAudioClip()?.gainDb ?? 0),
+      },
+    );
   };
 
   const commitFade = (el: HTMLInputElement, field: "fade_in" | "fade_out") => {
@@ -578,8 +931,7 @@ export default function Playlist(props: {
       return;
     }
     const ticks = fadeMsToTicks(ms);
-    const cur =
-      field === "fade_in" ? (clip.fadeIn ?? 0) : (clip.fadeOut ?? 0);
+    const cur = field === "fade_in" ? (clip.fadeIn ?? 0) : (clip.fadeOut ?? 0);
     if (ticks === cur) {
       el.value = shown();
       return;
@@ -599,11 +951,10 @@ export default function Playlist(props: {
     if (clip === undefined) return;
     const curve = el.value;
     if (curve === clip.fadeCurve) return;
-    run(
-      { cmd: "set_clip_fades", args: { clip: clip.id, curve } },
-      undefined,
-      { input: el, mirror: () => selAudioClip()?.fadeCurve ?? "linear" },
-    );
+    run({ cmd: "set_clip_fades", args: { clip: clip.id, curve } }, undefined, {
+      input: el,
+      mirror: () => selAudioClip()?.fadeCurve ?? "linear",
+    });
   };
 
   // The take picker commits ONE set_active_take on change — picking
@@ -1798,382 +2149,483 @@ export default function Playlist(props: {
           </div>
           <For each={tracks()}>
             {(track, index) => (
-              <div
-                class="pl-lane"
-                classList={{
-                  dimmed: track.mute || (anySolo() && !track.solo),
-                }}
-                data-testid={`playlist-lane-${track.id}`}
-              >
+              <div class="pl-track" data-testid={`playlist-track-${track.id}`}>
                 <div
-                  class="pl-lane-head"
-                  data-testid={`track-header-${track.id}`}
+                  class="pl-lane"
+                  classList={{
+                    dimmed: track.mute || (anySolo() && !track.solo),
+                  }}
+                  data-testid={`playlist-lane-${track.id}`}
                 >
-                  <div class="pl-head-row">
-                    <button
-                      type="button"
-                      class="pl-swatch"
-                      data-testid={`track-color-${track.id}`}
-                      data-color={track.color}
-                      style={{
-                        background: `var(--track-${track.color + 1})`,
-                      }}
-                      aria-expanded={paletteFor() === track.id}
-                      title="Track color — click to open the palette row, then pick a color."
-                      onClick={() =>
-                        setPaletteFor(
-                          paletteFor() === track.id ? null : track.id,
-                        )
-                      }
-                    />
-                    <Show
-                      when={renaming() === track.id}
-                      fallback={
-                        <span
-                          class="pl-lane-name"
-                          data-testid={`track-name-${track.id}`}
-                          title={`Track ${track.name} — double-click to rename.`}
-                          onDblClick={() => setRenaming(track.id)}
-                        >
-                          {track.name}
-                        </span>
-                      }
-                    >
-                      <input
-                        type="text"
-                        class="pl-name-input"
-                        data-testid={`track-name-${track.id}`}
-                        value={track.name}
-                        title="Type the new track name — Enter commits it, Esc cancels."
-                        ref={(el) => {
-                          el.focus();
-                          el.select();
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            commitRename(track, e.currentTarget);
-                          } else if (e.key === "Escape") {
-                            cancelRename(track.id);
-                          }
-                        }}
-                        onBlur={(e) => commitRename(track, e.currentTarget)}
-                      />
-                    </Show>
-                    <button
-                      type="button"
-                      class="pl-flag"
-                      data-testid={`track-mute-${track.id}`}
-                      aria-pressed={track.mute}
-                      title="Mute this track — it stays silent until unmuted."
-                      onClick={() =>
-                        run({
-                          cmd: "set_track_mute",
-                          args: { track: track.id, mute: !track.mute },
-                        })
-                      }
-                    >
-                      M
-                    </button>
-                    <button
-                      type="button"
-                      class="pl-flag"
-                      data-testid={`track-solo-${track.id}`}
-                      aria-pressed={track.solo}
-                      title="Solo this track — while any track is soloed, only soloed tracks are heard."
-                      onClick={() =>
-                        run({
-                          cmd: "set_track_solo",
-                          args: { track: track.id, solo: !track.solo },
-                        })
-                      }
-                    >
-                      S
-                    </button>
-                    <Show when={track.audio}>
+                  <div
+                    class="pl-lane-head"
+                    data-testid={`track-header-${track.id}`}
+                  >
+                    <div class="pl-head-row">
                       <button
                         type="button"
-                        class="pl-flag pl-arm"
-                        data-testid={`track-arm-${track.id}`}
-                        aria-label={`Arm ${track.name}`}
-                        aria-pressed={track.arm}
-                        title="Arm this track for recording — Rec or R then records onto it."
+                        class="pl-swatch"
+                        data-testid={`track-color-${track.id}`}
+                        data-color={track.color}
+                        style={{
+                          background: `var(--track-${track.color + 1})`,
+                        }}
+                        aria-expanded={paletteFor() === track.id}
+                        title="Track color — click to open the palette row, then pick a color."
+                        onClick={() =>
+                          setPaletteFor(
+                            paletteFor() === track.id ? null : track.id,
+                          )
+                        }
+                      />
+                      <Show
+                        when={renaming() === track.id}
+                        fallback={
+                          <span
+                            class="pl-lane-name"
+                            data-testid={`track-name-${track.id}`}
+                            title={`Track ${track.name} — double-click to rename.`}
+                            onDblClick={() => setRenaming(track.id)}
+                          >
+                            {track.name}
+                          </span>
+                        }
+                      >
+                        <input
+                          type="text"
+                          class="pl-name-input"
+                          data-testid={`track-name-${track.id}`}
+                          value={track.name}
+                          title="Type the new track name — Enter commits it, Esc cancels."
+                          ref={(el) => {
+                            el.focus();
+                            el.select();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              commitRename(track, e.currentTarget);
+                            } else if (e.key === "Escape") {
+                              cancelRename(track.id);
+                            }
+                          }}
+                          onBlur={(e) => commitRename(track, e.currentTarget)}
+                        />
+                      </Show>
+                      <button
+                        type="button"
+                        class="pl-flag"
+                        data-testid={`track-mute-${track.id}`}
+                        aria-pressed={track.mute}
+                        title="Mute this track — it stays silent until unmuted."
                         onClick={() =>
                           run({
-                            cmd: "set_track_arm",
-                            args: { track: track.id, arm: !track.arm },
+                            cmd: "set_track_mute",
+                            args: { track: track.id, mute: !track.mute },
                           })
                         }
                       >
-                        ●
+                        M
                       </button>
                       <button
                         type="button"
                         class="pl-flag"
-                        data-testid={`track-monitor-${track.id}`}
-                        aria-label={`Monitor ${track.name}`}
-                        aria-pressed={track.monitor}
-                        title="Monitor this track's input — hear the armed source while recording."
+                        data-testid={`track-solo-${track.id}`}
+                        aria-pressed={track.solo}
+                        title="Solo this track — while any track is soloed, only soloed tracks are heard."
                         onClick={() =>
                           run({
-                            cmd: "set_track_monitor",
+                            cmd: "set_track_solo",
+                            args: { track: track.id, solo: !track.solo },
+                          })
+                        }
+                      >
+                        S
+                      </button>
+                      <Show when={track.audio}>
+                        <button
+                          type="button"
+                          class="pl-flag pl-arm"
+                          data-testid={`track-arm-${track.id}`}
+                          aria-label={`Arm ${track.name}`}
+                          aria-pressed={track.arm}
+                          title="Arm this track for recording — Rec or R then records onto it."
+                          onClick={() =>
+                            run({
+                              cmd: "set_track_arm",
+                              args: { track: track.id, arm: !track.arm },
+                            })
+                          }
+                        >
+                          ●
+                        </button>
+                        <button
+                          type="button"
+                          class="pl-flag"
+                          data-testid={`track-monitor-${track.id}`}
+                          aria-label={`Monitor ${track.name}`}
+                          aria-pressed={track.monitor}
+                          title="Monitor this track's input — hear the armed source while recording."
+                          onClick={() =>
+                            run({
+                              cmd: "set_track_monitor",
+                              args: {
+                                track: track.id,
+                                monitor: !track.monitor,
+                              },
+                            })
+                          }
+                        >
+                          I
+                        </button>
+                      </Show>
+                    </div>
+                    <div class="pl-head-row">
+                      <select
+                        class="pl-role"
+                        data-testid={`track-role-${track.id}`}
+                        value={track.role}
+                        title="Track role — arrange helpers and taste use it (drums, bass, chords, lead, fx, vocal, other)."
+                        onChange={(e) =>
+                          run({
+                            cmd: "set_track_role",
                             args: {
                               track: track.id,
-                              monitor: !track.monitor,
+                              role: e.currentTarget.value,
                             },
                           })
                         }
                       >
-                        I
+                        <For each={TRACK_ROLES}>
+                          {(r) => <option value={r}>{r}</option>}
+                        </For>
+                      </select>
+                      <button
+                        type="button"
+                        class="pl-head-btn"
+                        data-testid={`track-up-${track.id}`}
+                        disabled={index() === 0}
+                        title="Move this track up one lane."
+                        onClick={() =>
+                          run({
+                            cmd: "move_track",
+                            args: { track: track.id, index: index() - 1 },
+                          })
+                        }
+                      >
+                        ↑
                       </button>
-                    </Show>
-                  </div>
-                  <div class="pl-head-row">
-                    <select
-                      class="pl-role"
-                      data-testid={`track-role-${track.id}`}
-                      value={track.role}
-                      title="Track role — arrange helpers and taste use it (drums, bass, chords, lead, fx, vocal, other)."
-                      onChange={(e) =>
-                        run({
-                          cmd: "set_track_role",
-                          args: {
-                            track: track.id,
-                            role: e.currentTarget.value,
-                          },
-                        })
-                      }
-                    >
-                      <For each={TRACK_ROLES}>
-                        {(r) => <option value={r}>{r}</option>}
-                      </For>
-                    </select>
-                    <button
-                      type="button"
-                      class="pl-head-btn"
-                      data-testid={`track-up-${track.id}`}
-                      disabled={index() === 0}
-                      title="Move this track up one lane."
-                      onClick={() =>
-                        run({
-                          cmd: "move_track",
-                          args: { track: track.id, index: index() - 1 },
-                        })
-                      }
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      class="pl-head-btn"
-                      data-testid={`track-down-${track.id}`}
-                      disabled={index() === tracks().length - 1}
-                      title="Move this track down one lane."
-                      onClick={() =>
-                        run({
-                          cmd: "move_track",
-                          args: { track: track.id, index: index() + 1 },
-                        })
-                      }
-                    >
-                      ↓
-                    </button>
-                    <button
-                      type="button"
-                      class="pl-remove"
-                      classList={{ confirm: confirmRemove() === track.id }}
-                      data-testid={`track-remove-${track.id}`}
-                      title={
-                        confirmRemove() === track.id
-                          ? "Click again to remove this track and its clips (one undo step)."
-                          : "Remove this track — asks for a second click before removing."
-                      }
-                      onClick={() => onRemoveClick(track)}
-                    >
-                      {confirmRemove() === track.id ? "Sure?" : "Remove"}
-                    </button>
-                  </div>
-                  <Show when={paletteFor() === track.id}>
-                    <div
-                      class="pl-palette"
-                      data-testid={`track-palette-${track.id}`}
-                    >
-                      <For each={PALETTE}>
-                        {(c) => (
-                          <button
-                            type="button"
-                            class="pl-swatch"
-                            data-testid={`track-palette-${track.id}-${c}`}
-                            style={{ background: `var(--track-${c + 1})` }}
-                            aria-pressed={track.color === c}
-                            title={`Set the track's color to palette color ${c + 1}.`}
-                            onClick={() => {
-                              setPaletteFor(null);
-                              run({
-                                cmd: "set_track_color",
-                                args: { track: track.id, color: c },
-                              });
-                            }}
-                          />
-                        )}
-                      </For>
+                      <button
+                        type="button"
+                        class="pl-head-btn"
+                        data-testid={`track-down-${track.id}`}
+                        disabled={index() === tracks().length - 1}
+                        title="Move this track down one lane."
+                        onClick={() =>
+                          run({
+                            cmd: "move_track",
+                            args: { track: track.id, index: index() + 1 },
+                          })
+                        }
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        class="pl-remove"
+                        classList={{ confirm: confirmRemove() === track.id }}
+                        data-testid={`track-remove-${track.id}`}
+                        title={
+                          confirmRemove() === track.id
+                            ? "Click again to remove this track and its clips (one undo step)."
+                            : "Remove this track — asks for a second click before removing."
+                        }
+                        onClick={() => onRemoveClick(track)}
+                      >
+                        {confirmRemove() === track.id ? "Sure?" : "Remove"}
+                      </button>
+                      <button
+                        type="button"
+                        class="pl-add-lane"
+                        data-testid={`track-add-lane-${track.id}`}
+                        aria-expanded={lanePickerFor() === track.id}
+                        title="Add an automation lane under this track — pick which parameter it drives."
+                        onClick={() =>
+                          setLanePickerFor(
+                            lanePickerFor() === track.id ? null : track.id,
+                          )
+                        }
+                      >
+                        + lane
+                      </button>
                     </div>
-                  </Show>
-                </div>
-                <div
-                  class="pl-lane-clips"
-                  title={
-                    track.instrument
-                      ? "Double-click to place the track's latest pattern as a clip; click a clip to select it, drag it to move, drag an edge to trim."
-                      : undefined
-                  }
-                  onMouseDown={onLaneMouseDown}
-                  onDblClick={(e) => onLaneDblClick(e, track)}
-                >
-                  <For each={track.clips}>
-                    {(clip) => {
-                      // The mirror clip with any in-flight gesture
-                      // preview applied — the box the pointer is
-                      // dragging, not committed state.
-                      const shown = () => ({
-                        ...clip,
-                        ...(clipPreview()[clip.id] ?? {}),
-                      });
-                      return (
-                        <div
-                          class="pl-clip"
-                          classList={{
-                            muted: clip.muted,
-                            selected: selected().has(clip.id),
-                          }}
-                          data-testid={`playlist-clip-${clip.id}`}
-                          data-start={clip.start}
-                          data-len={clip.len}
-                          data-kind={clip.kind}
-                          data-slot={clip.slot}
-                          data-preview={
-                            clipPreview()[clip.id] !== undefined
-                              ? ""
-                              : undefined
-                          }
-                          aria-selected={selected().has(clip.id)}
-                          style={{
-                            left: px(shown().start),
-                            width: px(shown().len),
-                          }}
-                          title={
-                            clip.kind === "audio"
-                              ? `${clipName(clip)} — audio clip: click to select, drag to move, drag an edge to trim, Alt+click to split.`
-                              : `${clipName(clip)} — click to select, drag to move, drag an edge to trim, Alt+click to split, double-click to edit in Steps.`
-                          }
-                          onMouseDown={(e) => onClipMouseDown(e, clip)}
-                          onDblClick={(e) => onClipDblClick(e, clip)}
-                        >
-                          <span class="pl-clip-name">{clipName(clip)}</span>
-                          <Show
-                            when={
-                              clip.kind === "audio" && clip.audio !== undefined
-                            }
-                          >
-                            <ClipWave
-                              transport={props.transport}
-                              clipId={clip.id}
-                              audio={clip.audio ?? ""}
-                              srcOffsetSec={clip.srcOffsetSec ?? 0}
-                              lenTicks={() => shown().len}
-                              tempoBpm={tempo}
-                              fileSeconds={() => audioSeconds(clip.audio)}
-                            />
-                          </Show>
-                          <Show when={isLinked(clip)}>
-                            <span
-                              class="pl-clip-link"
-                              data-testid={`playlist-clip-${clip.id}-link`}
-                              title="Linked — this clip shares its pattern stack with other clips; Make unique forks it."
-                            >
-                              ⇄
-                            </span>
-                          </Show>
-                          <Show when={stackCount(clip) > 1}>
+                    <Show when={lanePickerFor() === track.id}>
+                      <div
+                        class="pl-lane-picker"
+                        data-testid={`track-lane-picker-${track.id}`}
+                      >
+                        <For each={lanePickerTargets(track)}>
+                          {(t) => (
                             <button
                               type="button"
-                              class="pl-clip-stack"
-                              data-stack-badge
-                              data-testid={`playlist-clip-${clip.id}-stack`}
-                              title={`${stackCount(clip)} alternatives — click to list them; flip with [ and ].`}
-                              onMouseDown={(e) => {
-                                e.stopPropagation();
-                                rootEl?.focus();
-                                setSelected(new Set([clip.id]));
-                              }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setStackFor(
-                                  stackFor() === clip.id ? null : clip.id,
-                                );
+                              class="pl-lane-target"
+                              data-testid={`lane-target-${track.id}-${t.testid}`}
+                              title={`Automate ${t.label} (${t.min} to ${t.max}) — adds a lane under the track.`}
+                              onClick={() => {
+                                setLanePickerFor(null);
+                                run({
+                                  cmd: "add_automation_lane",
+                                  args: { track: track.id, target: t.target },
+                                });
                               }}
                             >
-                              {stackCount(clip)}
+                              {t.label}
                             </button>
-                          </Show>
-                          <Show
-                            when={
-                              clip.kind === "audio" && (clip.takes ?? 0) >= 2
-                            }
-                          >
-                            <span
-                              class="pl-clip-take"
-                              data-testid={`playlist-clip-${clip.id}-take`}
-                              title={`${clip.takes} takes stacked — take ${(clip.activeTake ?? 0) + 1} of ${clip.takes} plays; pick another in the toolbar.`}
-                            >
-                              take {(clip.activeTake ?? 0) + 1}/{clip.takes}
-                            </span>
-                          </Show>
-                          <For each={loopMarks(shown())}>
-                            {(mark) => (
-                              <span
-                                class="pl-loop-mark"
-                                style={{ left: px(mark) }}
-                              />
-                            )}
-                          </For>
-                          <span
-                            class="pl-clip-edge edge-l"
-                            data-testid={`playlist-clip-${clip.id}-edge-l`}
-                            title="Trim the clip's left edge — drag to move the start; kept notes keep their timing."
-                            onMouseDown={(e) => onEdgeMouseDown(e, clip, "l")}
-                          />
-                          <span
-                            class="pl-clip-edge edge-r"
-                            data-testid={`playlist-clip-${clip.id}-edge-r`}
-                            title="Trim the clip's right edge — drag to change the length; the pattern loops past the end."
-                            onMouseDown={(e) => onEdgeMouseDown(e, clip, "r")}
-                          />
-                        </div>
-                      );
-                    }}
-                  </For>
-                  <Show
-                    when={track.clips.find(
-                      (c) =>
-                        c.id === stackFor() &&
-                        c.kind === "pattern" &&
-                        c.slot !== undefined,
-                    )}
+                          )}
+                        </For>
+                        <Show when={lanePickerTargets(track).length === 0}>
+                          <span class="pl-lane-picker-empty">
+                            Every automatable target already has a lane.
+                          </span>
+                        </Show>
+                      </div>
+                    </Show>
+                    <Show when={paletteFor() === track.id}>
+                      <div
+                        class="pl-palette"
+                        data-testid={`track-palette-${track.id}`}
+                      >
+                        <For each={PALETTE}>
+                          {(c) => (
+                            <button
+                              type="button"
+                              class="pl-swatch"
+                              data-testid={`track-palette-${track.id}-${c}`}
+                              style={{ background: `var(--track-${c + 1})` }}
+                              aria-pressed={track.color === c}
+                              title={`Set the track's color to palette color ${c + 1}.`}
+                              onClick={() => {
+                                setPaletteFor(null);
+                                run({
+                                  cmd: "set_track_color",
+                                  args: { track: track.id, color: c },
+                                });
+                              }}
+                            />
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
+                  <div
+                    class="pl-lane-clips"
+                    title={
+                      track.instrument
+                        ? "Double-click to place the track's latest pattern as a clip; click a clip to select it, drag it to move, drag an edge to trim."
+                        : undefined
+                    }
+                    onMouseDown={onLaneMouseDown}
+                    onDblClick={(e) => onLaneDblClick(e, track)}
                   >
-                    {(clip) => (
-                      <StackPopover
-                        transport={props.transport}
-                        context={props.context}
-                        slotId={clip().slot ?? ""}
-                        leftPx={clip().start / TICKS_PER_PX}
-                        diceStrength={diceStrength}
-                        onDiceStrength={setDiceStrength}
-                        onClose={() => setStackFor(null)}
-                        onError={setError}
-                      />
-                    )}
-                  </Show>
+                    <For each={track.clips}>
+                      {(clip) => {
+                        // The mirror clip with any in-flight gesture
+                        // preview applied — the box the pointer is
+                        // dragging, not committed state.
+                        const shown = () => ({
+                          ...clip,
+                          ...(clipPreview()[clip.id] ?? {}),
+                        });
+                        return (
+                          <div
+                            class="pl-clip"
+                            classList={{
+                              muted: clip.muted,
+                              selected: selected().has(clip.id),
+                            }}
+                            data-testid={`playlist-clip-${clip.id}`}
+                            data-start={clip.start}
+                            data-len={clip.len}
+                            data-kind={clip.kind}
+                            data-slot={clip.slot}
+                            data-preview={
+                              clipPreview()[clip.id] !== undefined
+                                ? ""
+                                : undefined
+                            }
+                            aria-selected={selected().has(clip.id)}
+                            style={{
+                              left: px(shown().start),
+                              width: px(shown().len),
+                            }}
+                            title={
+                              clip.kind === "audio"
+                                ? `${clipName(clip)} — audio clip: click to select, drag to move, drag an edge to trim, Alt+click to split.`
+                                : `${clipName(clip)} — click to select, drag to move, drag an edge to trim, Alt+click to split, double-click to edit in Steps.`
+                            }
+                            onMouseDown={(e) => onClipMouseDown(e, clip)}
+                            onDblClick={(e) => onClipDblClick(e, clip)}
+                          >
+                            <span class="pl-clip-name">{clipName(clip)}</span>
+                            <Show
+                              when={
+                                clip.kind === "audio" &&
+                                clip.audio !== undefined
+                              }
+                            >
+                              <ClipWave
+                                transport={props.transport}
+                                clipId={clip.id}
+                                audio={clip.audio ?? ""}
+                                srcOffsetSec={clip.srcOffsetSec ?? 0}
+                                lenTicks={() => shown().len}
+                                tempoBpm={tempo}
+                                fileSeconds={() => audioSeconds(clip.audio)}
+                              />
+                            </Show>
+                            <Show when={isLinked(clip)}>
+                              <span
+                                class="pl-clip-link"
+                                data-testid={`playlist-clip-${clip.id}-link`}
+                                title="Linked — this clip shares its pattern stack with other clips; Make unique forks it."
+                              >
+                                ⇄
+                              </span>
+                            </Show>
+                            <Show when={stackCount(clip) > 1}>
+                              <button
+                                type="button"
+                                class="pl-clip-stack"
+                                data-stack-badge
+                                data-testid={`playlist-clip-${clip.id}-stack`}
+                                title={`${stackCount(clip)} alternatives — click to list them; flip with [ and ].`}
+                                onMouseDown={(e) => {
+                                  e.stopPropagation();
+                                  rootEl?.focus();
+                                  setSelected(new Set([clip.id]));
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setStackFor(
+                                    stackFor() === clip.id ? null : clip.id,
+                                  );
+                                }}
+                              >
+                                {stackCount(clip)}
+                              </button>
+                            </Show>
+                            <Show
+                              when={
+                                clip.kind === "audio" && (clip.takes ?? 0) >= 2
+                              }
+                            >
+                              <span
+                                class="pl-clip-take"
+                                data-testid={`playlist-clip-${clip.id}-take`}
+                                title={`${clip.takes} takes stacked — take ${(clip.activeTake ?? 0) + 1} of ${clip.takes} plays; pick another in the toolbar.`}
+                              >
+                                take {(clip.activeTake ?? 0) + 1}/{clip.takes}
+                              </span>
+                            </Show>
+                            <For each={loopMarks(shown())}>
+                              {(mark) => (
+                                <span
+                                  class="pl-loop-mark"
+                                  style={{ left: px(mark) }}
+                                />
+                              )}
+                            </For>
+                            <span
+                              class="pl-clip-edge edge-l"
+                              data-testid={`playlist-clip-${clip.id}-edge-l`}
+                              title="Trim the clip's left edge — drag to move the start; kept notes keep their timing."
+                              onMouseDown={(e) => onEdgeMouseDown(e, clip, "l")}
+                            />
+                            <span
+                              class="pl-clip-edge edge-r"
+                              data-testid={`playlist-clip-${clip.id}-edge-r`}
+                              title="Trim the clip's right edge — drag to change the length; the pattern loops past the end."
+                              onMouseDown={(e) => onEdgeMouseDown(e, clip, "r")}
+                            />
+                          </div>
+                        );
+                      }}
+                    </For>
+                    <Show
+                      when={track.clips.find(
+                        (c) =>
+                          c.id === stackFor() &&
+                          c.kind === "pattern" &&
+                          c.slot !== undefined,
+                      )}
+                    >
+                      {(clip) => (
+                        <StackPopover
+                          transport={props.transport}
+                          context={props.context}
+                          slotId={clip().slot ?? ""}
+                          leftPx={clip().start / TICKS_PER_PX}
+                          diceStrength={diceStrength}
+                          onDiceStrength={setDiceStrength}
+                          onClose={() => setStackFor(null)}
+                          onError={setError}
+                        />
+                      )}
+                    </Show>
+                  </div>
                 </div>
+                <For each={track.lanes}>
+                  {(lane) => {
+                    // The target's value range resolves once its
+                    // param table lands; a dangling target (removed
+                    // effect/return/instrument) hides the lane.
+                    const range = () => laneRangeFor(track, lane.target);
+                    const label = () => laneTargetLabel(track, lane.target);
+                    return (
+                      <Show when={range() !== null}>
+                        <div class="pl-auto-row">
+                          <div class="pl-auto-head">
+                            <span
+                              class="pl-auto-name"
+                              title={`${label()} automation — values ${range()![0]} to ${range()![1]}.`}
+                            >
+                              {label()}
+                            </span>
+                            <button
+                              type="button"
+                              class="pl-auto-remove"
+                              data-testid={`lane-remove-${lane.id}`}
+                              title={`Remove the ${label()} automation lane and its points (one undo step).`}
+                              onClick={() =>
+                                run({
+                                  cmd: "remove_automation_lane",
+                                  args: { track: track.id, lane: lane.id },
+                                })
+                              }
+                            >
+                              ×
+                            </button>
+                          </div>
+                          <div class="pl-auto-area">
+                            <AutomationLane
+                              transport={props.transport}
+                              trackId={track.id}
+                              laneId={lane.id}
+                              points={() => lane.points}
+                              min={range()![0]}
+                              max={range()![1]}
+                              label={label()}
+                              widthTicks={totalTicks}
+                              ticksPerPx={TICKS_PER_PX}
+                              snapTick={snapTick}
+                              readOnly={readOnly}
+                              onError={setError}
+                            />
+                          </div>
+                        </div>
+                      </Show>
+                    );
+                  }}
+                </For>
               </div>
             )}
           </For>

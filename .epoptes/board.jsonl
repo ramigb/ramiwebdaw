@@ -786,3 +786,6 @@
 {"ts":"2026-11-21T15:23:34.841Z","op":"set","id":"C-184","by":"orchestrator","cycle":30,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-21T15:35:11.941Z","op":"set","id":"C-181","by":"orchestrator","cycle":30,"column":"done"}
 {"ts":"2026-11-21T15:35:11.944Z","op":"comment","id":"C-181","text":"Compressor DSP (soft knee, attack/release, makeup) + sidechain keyed by source track post-insert; Mixer.track_order topo-sorts sources first; tests/fx_compressor.rs 4 tests; no_alloc extended","by":"orchestrator","cycle":30}
+{"ts":"2026-11-21T15:35:42.704Z","op":"set","id":"C-182","by":"orchestrator","cycle":30,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T15:36:11.328Z","op":"set","id":"C-184","by":"orchestrator","cycle":30,"column":"done"}
+{"ts":"2026-11-21T15:36:11.330Z","op":"comment","id":"C-184","text":"AutomationLane.tsx SVG editor (click add, drag move, dblclick/Delete remove, one set_automation_points per gesture); Playlist + lane picker; fake.ts mirrors 3 automation commands; vitest 402 pass","by":"orchestrator","cycle":30}

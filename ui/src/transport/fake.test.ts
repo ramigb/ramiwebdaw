@@ -2920,3 +2920,328 @@ describe("FakeTransport effects", () => {
     expect(fx[0].sidechain).toBe(b);
   });
 });
+
+describe("FakeTransport automation commands mirror core", () => {
+  interface AutoCtx {
+    project: {
+      tracks: {
+        id: string;
+        automation?: {
+          id: string;
+          target: Record<string, unknown>;
+          points: { ticks: number; value: number }[];
+        }[];
+        strip: { fx: { id: string; kind: string }[] };
+      }[];
+      returns: { id: string; name: string }[];
+    };
+  }
+  const autoCtx = (t: FakeTransport) =>
+    t.query({ query: "get_context", args: {} }) as Promise<AutoCtx>;
+  const lanesOf = async (t: FakeTransport, track: string) =>
+    (await autoCtx(t)).project.tracks.find((x) => x.id === track)!.automation;
+  const addTrack = async (t: FakeTransport) => {
+    const r = await cmd(t, "add_track", { kind: "instrument" });
+    expect(r.ok).toBe(true);
+    if (r.ok) return (r.value as { track_id: string }).track_id;
+    throw new Error("unreachable");
+  };
+  const addLane = async (
+    t: FakeTransport,
+    track: string,
+    target: Record<string, unknown> = { kind: "volume" },
+  ) => {
+    const r = await cmd(t, "add_automation_lane", { track, target });
+    if (!r.ok) throw new Error(`add_lane failed: ${r.error.message}`);
+    return (r.value as { lane_id: string }).lane_id;
+  };
+
+  it("add → set → get_context shows the lane's points sorted by ticks", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    const add = await cmd(t, "add_automation_lane", {
+      track,
+      target: { kind: "volume" },
+    });
+    expect(add.ok).toBe(true);
+    const lane = (add as { value: { lane_id: string } }).value.lane_id;
+
+    // Tracks created by add_track start with an empty lane list.
+    const set = await cmd(t, "set_automation_points", {
+      track,
+      lane,
+      points: [
+        { ticks: 3840, value: -20 },
+        { ticks: 0, value: -10 },
+        { ticks: 1920, value: 6 },
+      ],
+    });
+    expect(set).toEqual({
+      ok: true,
+      value: { track, lane, points: 3 },
+      changed: true,
+    });
+    expect(fired).toBe(2);
+
+    const lanes = await lanesOf(t, track);
+    expect(lanes).toHaveLength(1);
+    expect(lanes![0].id).toBe(lane);
+    expect(lanes![0].target).toEqual({ kind: "volume" });
+    expect(lanes![0].points).toEqual([
+      { ticks: 0, value: -10 },
+      { ticks: 1920, value: 6 },
+      { ticks: 3840, value: -20 },
+    ]);
+  });
+
+  it("rejects duplicate ticks after sorting", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const lane = await addLane(t, track);
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    const r = await cmd(t, "set_automation_points", {
+      track,
+      lane,
+      points: [
+        { ticks: 960, value: -6 },
+        { ticks: 0, value: 0 },
+        { ticks: 960, value: -12 },
+      ],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.code).toBe("invalid_args");
+      expect(r.error.message).toContain("tick 960");
+    }
+    expect(fired).toBe(0);
+    expect((await lanesOf(t, track))![0].points).toEqual([]);
+  });
+
+  it("rejects an out-of-range value and names the target's range", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const lane = await addLane(t, track);
+
+    const r = await cmd(t, "set_automation_points", {
+      track,
+      lane,
+      points: [{ ticks: 0, value: -200 }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.message).toContain("-120");
+      expect(r.error.message).toContain("6");
+      expect(r.error.message).toContain("-200");
+    }
+    // And non-finite values fail the same way.
+    const nan = await cmd(t, "set_automation_points", {
+      track,
+      lane,
+      points: [{ ticks: 0, value: Number.NaN }],
+    });
+    expect(nan.ok).toBe(false);
+  });
+
+  it("rejects duplicate ticks, >4096 points and non-integer ticks", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const lane = await addLane(t, track);
+
+    const tooMany = await cmd(t, "set_automation_points", {
+      track,
+      lane,
+      points: Array.from({ length: 4097 }, (_, i) => ({
+        ticks: i,
+        value: 0,
+      })),
+    });
+    expect(tooMany.ok).toBe(false);
+    if (!tooMany.ok) expect(tooMany.error.message).toContain("4096");
+
+    const frac = await cmd(t, "set_automation_points", {
+      track,
+      lane,
+      points: [{ ticks: 1.5, value: 0 }],
+    });
+    expect(frac.ok).toBe(false);
+    const neg = await cmd(t, "set_automation_points", {
+      track,
+      lane,
+      points: [{ ticks: -1, value: 0 }],
+    });
+    expect(neg.ok).toBe(false);
+    const notArray = await cmd(t, "set_automation_points", {
+      track,
+      lane,
+      points: "nope",
+    });
+    expect(notArray.ok).toBe(false);
+  });
+
+  it("one lane per target — the duplicate error names the existing lane", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const lane = await addLane(t, track);
+
+    const dup = await cmd(t, "add_automation_lane", {
+      track,
+      target: { kind: "volume" },
+    });
+    expect(dup.ok).toBe(false);
+    if (!dup.ok) expect(dup.error.message).toContain(`"${lane}"`);
+    expect(await lanesOf(t, track)).toHaveLength(1);
+
+    // A different target is fine — pan lands beside volume.
+    const pan = await addLane(t, track, { kind: "pan" });
+    expect(typeof pan).toBe("string");
+    expect(await lanesOf(t, track)).toHaveLength(2);
+  });
+
+  it("only tracks carry lanes — master and returns are rejected with valid ids", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const ctx = await autoCtx(t);
+
+    const master = await cmd(t, "add_automation_lane", {
+      track: "master",
+      target: { kind: "volume" },
+    });
+    expect(master.ok).toBe(false);
+    if (!master.ok) {
+      expect(master.error.message).toContain("only tracks carry");
+      expect(master.error.message).toContain(track);
+    }
+    const ret = await cmd(t, "add_automation_lane", {
+      track: ctx.project.returns[0].id,
+      target: { kind: "volume" },
+    });
+    expect(ret.ok).toBe(false);
+    const bogus = await cmd(t, "add_automation_lane", {
+      track: "nope",
+      target: { kind: "volume" },
+    });
+    expect(bogus.ok).toBe(false);
+  });
+
+  it("a send lane needs a return id that exists", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const ctx = await autoCtx(t);
+    const ret = ctx.project.returns[0];
+
+    const send = await cmd(t, "add_automation_lane", {
+      track,
+      target: { kind: "send", return_id: ret.id },
+    });
+    expect(send.ok).toBe(true);
+
+    const bogus = await cmd(t, "add_automation_lane", {
+      track,
+      target: { kind: "send", return_id: "no-such-return" },
+    });
+    expect(bogus.ok).toBe(false);
+    if (!bogus.ok) {
+      expect(bogus.error.message).toContain("Valid targets");
+    }
+  });
+
+  it("the same point list is a no-op: changed:false and no undo step", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const lane = await addLane(t, track);
+    const points = [
+      { ticks: 0, value: -10 },
+      { ticks: 1920, value: 6 },
+    ];
+    await cmd(t, "set_automation_points", { track, lane, points });
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    const again = await cmd(t, "set_automation_points", {
+      track,
+      lane,
+      // Unsorted input compares equal after the sort — still a no-op.
+      points: [...points].reverse(),
+    });
+    expect(again).toEqual({
+      ok: true,
+      value: { track, lane, points: 2 },
+      changed: false,
+    });
+    expect(fired).toBe(0);
+
+    // One undo undoes the original set — the no-op pushed nothing.
+    await cmd(t, "undo", {});
+    expect((await lanesOf(t, track))![0].points).toEqual([]);
+  });
+
+  it("remove_automation_lane removes it and undo restores it with its points", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const lane = await addLane(t, track);
+    const points = [{ ticks: 0, value: -10 }];
+    await cmd(t, "set_automation_points", { track, lane, points });
+
+    const r = await cmd(t, "remove_automation_lane", { track, lane });
+    expect(r).toEqual({
+      ok: true,
+      value: { track, removed: true },
+      changed: true,
+    });
+    expect(await lanesOf(t, track)).toEqual([]);
+
+    await cmd(t, "undo", {});
+    const lanes = await lanesOf(t, track);
+    expect(lanes).toHaveLength(1);
+    expect(lanes![0].id).toBe(lane);
+    expect(lanes![0].points).toEqual(points);
+
+    // Removing an unknown lane lists what the track has.
+    const bad = await cmd(t, "remove_automation_lane", {
+      track,
+      lane: "no-lane",
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error.message).toContain(lane);
+  });
+
+  it("removing an effect or return drops the lanes that targeted it", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const ctx = await autoCtx(t);
+    const ret = ctx.project.returns[0];
+
+    const fx = await cmd(t, "add_effect", { track, kind: "reverb" });
+    expect(fx.ok).toBe(true);
+    const effectId = (fx as { value: { effect_id: string } }).value.effect_id;
+
+    await addLane(t, track, {
+      kind: "effect_param",
+      effect: effectId,
+      param: "decay_s",
+    });
+    await addLane(t, track, { kind: "send", return_id: ret.id });
+    expect(await lanesOf(t, track)).toHaveLength(2);
+
+    await cmd(t, "remove_effect", { track, effect: effectId });
+    let lanes = await lanesOf(t, track);
+    expect(lanes).toHaveLength(1);
+    expect(lanes![0].target).toEqual({ kind: "send", return_id: ret.id });
+
+    await cmd(t, "remove_return", { return_id: ret.id });
+    lanes = await lanesOf(t, track);
+    expect(lanes).toEqual([]);
+
+    // Both drops share the removal's commit: undoing the return
+    // removal restores the send lane too.
+    await cmd(t, "undo", {});
+    lanes = await lanesOf(t, track);
+    expect(lanes).toHaveLength(1);
+    expect(lanes![0].target).toEqual({ kind: "send", return_id: ret.id });
+  });
+});
