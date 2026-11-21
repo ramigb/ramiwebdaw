@@ -539,6 +539,10 @@ pub fn compile_with_audio(
     // kit sample name → index in ep.samples, so all pads and melodic
     // tracks referencing the same kit sample share one buffer.
     let mut kit_indices: HashMap<&str, u32> = HashMap::new();
+    // AudioFile hash → index in ep.samples, deduped like kit_indices:
+    // slicer slices and audio clips referencing the same file share
+    // one buffer.
+    let mut audio_indices: HashMap<&str, u32> = HashMap::new();
 
     for (track_index, track) in project.tracks.iter().enumerate() {
         if track.mute || (any_solo && !track.solo) {
@@ -548,9 +552,6 @@ pub fn compile_with_audio(
         let TrackKind::Instrument { instrument } = &track.kind else {
             continue;
         };
-        let Instrument::Sampler { mode } = instrument else {
-            continue;
-        };
 
         // Resolve the track's voice before walking notes. Kit: MIDI
         // key → resolved pad playback params — pads referencing
@@ -558,12 +559,37 @@ pub fn compile_with_audio(
         // wins when two pads share a key. Melodic: the one shared
         // buffer — a non-`kit:` ref (AudioId, library path — M7) or
         // an unknown kit name leaves the whole track silent, never
-        // a panic.
-        let sampler = match mode {
-            SamplerMode::Kit { pads } => {
-                let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
-                for pad in pads {
-                    let Some(name) = pad.sample.strip_prefix("kit:") else {
+        // a panic. Slicer: a synthetic kit — slice i is a pad on key
+        // `root_key + i` trimmed to [markers_sec[i], markers_sec[i+1])
+        // (the last runs to the buffer end), one-shot, unity gain and
+        // rate, center pan; an unknown audio id or a missing buffer
+        // silences the whole track, bad markers just lose their slice.
+        let sampler = match instrument {
+            Instrument::Sampler { mode } => match mode {
+                SamplerMode::Kit { pads } => {
+                    let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
+                    for pad in pads {
+                        let Some(name) = pad.sample.strip_prefix("kit:") else {
+                            continue;
+                        };
+                        let Some(buf) = kit::buffer(name) else {
+                            continue;
+                        };
+                        let index = *kit_indices.entry(name).or_insert_with(|| {
+                            ep.samples.push(buf.clone());
+                            (ep.samples.len() - 1) as u32
+                        });
+                        pads_by_key
+                            .entry(pad.key)
+                            .or_insert_with(|| pad_params(pad, index, buf.len(), sample_rate));
+                    }
+                    if pads_by_key.is_empty() {
+                        continue;
+                    }
+                    SamplerVoice::Kit(pads_by_key)
+                }
+                SamplerMode::Melodic { sample, root } => {
+                    let Some(name) = sample.strip_prefix("kit:") else {
                         continue;
                     };
                     let Some(buf) = kit::buffer(name) else {
@@ -573,32 +599,90 @@ pub fn compile_with_audio(
                         ep.samples.push(buf.clone());
                         (ep.samples.len() - 1) as u32
                     });
-                    pads_by_key
-                        .entry(pad.key)
-                        .or_insert_with(|| pad_params(pad, index, buf.len(), sample_rate));
+                    SamplerVoice::Melodic {
+                        sample: index,
+                        root: *root,
+                        len: buf.len().min(u32::MAX as usize) as u32,
+                    }
+                }
+            },
+            Instrument::Slicer {
+                audio: audio_id,
+                markers_sec,
+                root_key,
+                ..
+            } => {
+                // Slice i is a pad on `root_key + i` playing buffer
+                // frames [markers_sec[i], markers_sec[i+1]) — the last
+                // slice runs to the buffer end.
+                let Some(file) = project.audio.get(audio_id) else {
+                    continue;
+                };
+                let Some(buf) = audio.get(&file.hash) else {
+                    continue;
+                };
+                let buf_len = buf.len().min(u32::MAX as usize) as u32;
+                if buf_len == 0 {
+                    continue;
+                }
+                let index = *audio_indices.entry(file.hash.as_str()).or_insert_with(|| {
+                    ep.samples.push(Arc::clone(buf));
+                    (ep.samples.len() - 1) as u32
+                });
+                // ~2 ms click guard at each slice edge, halved for
+                // tiny slices: `attack` ramps the head in; `release`
+                // drives the voice's trimmed-end tail fade out (a
+                // one-shot's Event::fade_out never applies — it needs
+                // a gate, and slices ignore note-off).
+                let edge_max = ms_to_frames(2.0, 2.0, sample_rate);
+                let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
+                for (i, &start_sec) in markers_sec.iter().enumerate() {
+                    let Ok(key) = u8::try_from(usize::from(*root_key) + i) else {
+                        // Keys only grow with i — no later slice maps.
+                        break;
+                    };
+                    if !start_sec.is_finite() || start_sec < 0.0 {
+                        continue;
+                    }
+                    let start = (start_sec * f64::from(sample_rate)).round() as u64;
+                    if start >= u64::from(buf_len) {
+                        continue;
+                    }
+                    let end = match markers_sec.get(i + 1) {
+                        Some(&next) if next.is_finite() && next > start_sec => {
+                            ((next * f64::from(sample_rate)).round() as u64).min(u64::from(buf_len))
+                        }
+                        // Unsorted/non-finite markers make this span
+                        // unplayable — drop just this slice.
+                        Some(_) => continue,
+                        None => u64::from(buf_len),
+                    };
+                    if end <= start {
+                        continue;
+                    }
+                    let edge = edge_max.min(((end - start) / 2).min(u64::from(u32::MAX)) as u32);
+                    pads_by_key.entry(key).or_insert(PadParams {
+                        sample: index,
+                        gain: 1.0,
+                        pan_l: 1.0,
+                        pan_r: 1.0,
+                        rate: 1.0,
+                        start: start as u32,
+                        end: end as u32,
+                        attack: edge,
+                        decay: 0,
+                        sustain: 1.0,
+                        release: edge,
+                        choke: 0,
+                        gated: false,
+                    });
                 }
                 if pads_by_key.is_empty() {
                     continue;
                 }
                 SamplerVoice::Kit(pads_by_key)
             }
-            SamplerMode::Melodic { sample, root } => {
-                let Some(name) = sample.strip_prefix("kit:") else {
-                    continue;
-                };
-                let Some(buf) = kit::buffer(name) else {
-                    continue;
-                };
-                let index = *kit_indices.entry(name).or_insert_with(|| {
-                    ep.samples.push(buf.clone());
-                    (ep.samples.len() - 1) as u32
-                });
-                SamplerVoice::Melodic {
-                    sample: index,
-                    root: *root,
-                    len: buf.len().min(u32::MAX as usize) as u32,
-                }
-            }
+            _ => continue,
         };
 
         for clip in &track.clips {
@@ -861,8 +945,6 @@ pub fn compile_with_audio(
     // buffer not in `audio`, an AudioClip a hand-built Project put on
     // an instrument track — materialize drops those) stays silent,
     // never a panic.
-    // AudioFile hash → index in ep.samples, deduped like kit_indices.
-    let mut audio_indices: HashMap<&str, u32> = HashMap::new();
     for (track_index, track) in project.tracks.iter().enumerate() {
         if track.mute || (any_solo && !track.solo) {
             continue;
