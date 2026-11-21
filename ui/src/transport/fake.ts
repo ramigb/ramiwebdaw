@@ -44,9 +44,17 @@ const STRIP_PAD_MS = 10;
 const STRIP_PAD_MAX_MS = 10000;
 const STRIP_FADE_MS = 5;
 const STRIP_FADE_MAX_MS = 5000;
+/** `SLICER_ROOT_DEFAULT`/`SLICER_MAX_MARKERS` in model.rs — a new
+ * slicer's root key and the hard cap on its marker count. */
+const SLICER_ROOT_DEFAULT = 36;
+const SLICER_MAX_MARKERS = 128;
+/** `slicer_max_markers`: slice i plays at `root_key + i`, which must
+ * stay ≤ 127 — the cap binds first for root > 0. */
+const slicerMaxMarkers = (rootKey: number) =>
+  Math.min(SLICER_MAX_MARKERS, Math.max(0, 128 - rootKey));
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -373,7 +381,8 @@ const BASS_808_PARAMS: ReadonlyArray<readonly [string, number]> = [
 type FakePresetBody =
   | { type: "kit"; rows: ReadonlyArray<readonly [number, string, number]> }
   | { type: "synth"; params: ReadonlyArray<readonly [string, number]> }
-  | { type: "melodic"; sample: string; root: number };
+  | { type: "melodic"; sample: string; root: number }
+  | { type: "slicer" };
 
 /** One instrument preset, like `InstrumentPreset` in core.rs. */
 interface FakePreset {
@@ -419,6 +428,14 @@ const INSTRUMENT_PRESETS: FakePreset[] = [
     trackName: "Sampler",
     role: "other",
     body: { type: "melodic", sample: "kit:kick_808", root: 35 },
+  },
+  {
+    id: "slicer",
+    name: "Slicer",
+    kind: "slicer",
+    trackName: "Slicer",
+    role: "drums",
+    body: { type: "slicer" },
   },
 ];
 
@@ -501,7 +518,14 @@ interface FakePattern {
 type FakeInstrument =
   | { type: "sampler"; mode: { type: "kit"; pads: FakePad[] } }
   | { type: "sampler"; mode: { type: "melodic"; sample: string; root: number } }
-  | { type: "synth"; params: Record<string, number> };
+  | { type: "synth"; params: Record<string, number> }
+  | {
+      type: "slicer";
+      audio: string;
+      markers_sec: number[];
+      root_key: number;
+      params: Record<string, number>;
+    };
 
 /** One take of an audio clip, like `Take` in crates/core/src/model.rs. */
 interface FakeTake {
@@ -979,9 +1003,11 @@ const isKitInstrument = (i: FakeInstrument): boolean =>
 const instrumentDesc = (i: FakeInstrument): string =>
   i.type === "synth"
     ? "synth"
-    : i.mode.type === "kit"
-      ? "kit sampler"
-      : "melodic sampler";
+    : i.type === "slicer"
+      ? "slicer"
+      : i.mode.type === "kit"
+        ? "kit sampler"
+        : "melodic sampler";
 
 /** The `"kit:<name>"` refs a pad or melodic sampler may point at. */
 const kitSampleRefs = () => STARTER_KIT.map(([, n]) => `kit:${n}`);
@@ -1502,6 +1528,46 @@ export class FakeTransport implements Transport {
       : `unknown audio ${JSON.stringify(id)}. Imported audio: ${known}`;
   }
 
+  /** `audio_id_list`: the imported audio ids for error messages —
+   * `id ("name")` pairs, or the import hint when the project has none. */
+  private audioIdList(): string {
+    const known = Object.values(this.project.audio)
+      .map((a) => `${a.id} ("${a.name}")`)
+      .join(", ");
+    return known === ""
+      ? 'none — import a file first with import_audio: {"path":"/abs/file.wav"}'
+      : known;
+  }
+
+  /** `slicer_needs_audio_err`: `set_instrument` preset "slicer" with no
+   * `audio` arg — the slicer needs an imported file to chop, so the
+   * error lists the imported audio ids (or how to import one). */
+  private slicerNeedsAudioMessage(): string {
+    return `preset "slicer" needs an "audio" arg — an audio id from import_audio. Imported audio: ${this.audioIdList()}. Example: {"track":"<track_id>","preset":"slicer","audio":"<audio_id>"}`;
+  }
+
+  /** `non_slicer_track_err`: `set_slice_markers` on a track whose
+   * instrument is not a slicer — names the track's actual instrument,
+   * says to `set_instrument` preset "slicer" first, and lists the
+   * slicer tracks that would work. */
+  private nonSlicerTrackMessage(
+    track: FakeTrack,
+    instrument: FakeInstrument,
+  ): string {
+    const slicers = this.project.tracks
+      .filter(
+        (t) =>
+          t.kind.type === "instrument" && t.kind.instrument.type === "slicer",
+      )
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    const what = instrumentDesc(instrument);
+    const how = `set one first with set_instrument: {"track":"${track.id}","preset":"slicer","audio":"<audio_id>"}`;
+    return slicers === ""
+      ? `track "${track.id}" ("${track.name}") is a ${what}, not a slicer — this command only works on slicer tracks; ${how}. The project has no slicer tracks yet`
+      : `track "${track.id}" ("${track.name}") is a ${what}, not a slicer — this command only works on slicer tracks; ${how}. Slicer tracks: ${slicers}`;
+  }
+
   /** `unknown_section_err`: a section id that is not in the
    * materialized project — lists every section id + name. */
   private unknownSectionMessage(id: unknown): string {
@@ -1886,8 +1952,15 @@ export class FakeTransport implements Transport {
 
   /** Build a track's instrument from a preset body, like
    * `write_instrument_body`: kit pads get fresh ids, a synth stores the
-   * materialized map (descriptor defaults + the preset's overrides). */
-  private buildInstrument(body: FakePresetBody): FakeInstrument {
+   * materialized map (descriptor defaults + the preset's overrides), a
+   * slicer starts with one marker at 0 on `SLICER_ROOT_DEFAULT`.
+   * `slicerAudio` is the imported audio id `set_instrument` already
+   * validated — a slicer body without one is a bug and throws, like
+   * the core's `ArgErr`. */
+  private buildInstrument(
+    body: FakePresetBody,
+    slicerAudio?: string,
+  ): FakeInstrument {
     if (body.type === "kit") {
       const pads: FakePad[] = body.rows.map(([key, sample, choke]) => ({
         id: this.nextId(),
@@ -1912,6 +1985,18 @@ export class FakeTransport implements Transport {
       for (const d of SYNTH_PARAMS) params[d.id] = d.default;
       for (const [id, v] of body.params) params[id] = v;
       return { type: "synth", params };
+    }
+    if (body.type === "slicer") {
+      if (slicerAudio === undefined) {
+        throw new Error("slicer preset requires an audio id");
+      }
+      return {
+        type: "slicer",
+        audio: slicerAudio,
+        markers_sec: [0],
+        root_key: SLICER_ROOT_DEFAULT,
+        params: {},
+      };
     }
     return {
       type: "sampler",
@@ -1980,7 +2065,11 @@ export class FakeTransport implements Transport {
       params:
         instrument.type === "synth"
           ? synthParamDescriptors()
-          : melodicParamDescriptors(),
+          : // No registered slicer params yet — slices are set with
+            // set_slice_markers, like core's empty list.
+            instrument.type === "slicer"
+            ? []
+            : melodicParamDescriptors(),
     };
   }
 
@@ -2111,6 +2200,12 @@ export class FakeTransport implements Transport {
           return err(
             "invalid_args",
             `unknown instrument_preset ${JSON.stringify(presetId)}. Valid presets: ${presetIdList()}. Example: {"kind":"instrument","instrument_preset":"starter_kit"}`,
+          );
+        }
+        if (preset.body.type === "slicer") {
+          return err(
+            "invalid_args",
+            `instrument_preset "slicer" needs an imported audio file — add_track cannot take one. Add a plain instrument track first: {"kind":"instrument"}, then set_instrument: {"track":"<track_id>","preset":"slicer","audio":"<audio_id>"} (audio ids come from import_audio / get_context → project.audio)`,
           );
         }
         let name: string;
@@ -3653,11 +3748,7 @@ export class FakeTransport implements Transport {
         // Serde rejects a non-u32 `take` before the handler in core —
         // the shape check runs before clip resolution here too.
         const take = args.take;
-        if (
-          typeof take !== "number" ||
-          !Number.isInteger(take) ||
-          take < 0
-        ) {
+        if (typeof take !== "number" || !Number.isInteger(take) || take < 0) {
           return err(
             "invalid_args",
             `take must be a non-negative integer (got ${JSON.stringify(args.take)}). Example: {"clip":"<clip_id>","take":1}`,
@@ -3924,8 +4015,29 @@ export class FakeTransport implements Transport {
             `unknown preset ${JSON.stringify(args.preset)}. Valid presets: ${presetIdList()} (see list_instruments_and_presets). Example: {"track":"${track.id}","preset":"808"}`,
           );
         }
+        // The slicer preset chops an imported file: `audio` is required
+        // for it and an error on any other preset, like core.
+        const audioGiven = args.audio !== undefined && args.audio !== null;
+        let slicerAudio: string | undefined;
+        if (preset.body.type === "slicer") {
+          if (!audioGiven) {
+            return err("invalid_args", this.slicerNeedsAudioMessage());
+          }
+          if (
+            typeof args.audio !== "string" ||
+            this.project.audio[args.audio] === undefined
+          ) {
+            return err("invalid_args", this.unknownAudioMessage(args.audio));
+          }
+          slicerAudio = args.audio;
+        } else if (audioGiven) {
+          return err(
+            "invalid_args",
+            `"audio" only applies to preset "slicer" — omit it. Example: {"track":"${track.id}","preset":"${args.preset}"}`,
+          );
+        }
         this.commit();
-        track.kind.instrument = this.buildInstrument(preset.body);
+        track.kind.instrument = this.buildInstrument(preset.body, slicerAudio);
         return ok(
           { track_id: track.id, instrument: clone(track.kind.instrument) },
           true,
@@ -4012,7 +4124,103 @@ export class FakeTransport implements Transport {
             `unknown param ${JSON.stringify(param)} on a melodic sampler. Valid params: "root" (MIDI note 0–127 the sample plays unpitched at), "sample" (a "kit:<name>" ref). See list_param_descriptors`,
           );
         }
+        if (instrument.type === "slicer") {
+          return err(
+            "invalid_args",
+            `track "${track.id}" ("${track.name}") is a slicer — it has no set_instrument_param params yet. Its slices are set with set_slice_markers: {"track":"${track.id}","markers_sec":[0.0, 0.5]}`,
+          );
+        }
         return err("invalid_args", this.kitTrackParamMessage(track));
+      }
+      case "set_slice_markers": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        if (track.kind.type !== "instrument") {
+          return err("invalid_args", this.notInstrumentTrackMessage(track));
+        }
+        const instrument = track.kind.instrument;
+        if (instrument.type !== "slicer") {
+          return err(
+            "invalid_args",
+            this.nonSlicerTrackMessage(track, instrument),
+          );
+        }
+        const markers = args.markers_sec;
+        if (!Array.isArray(markers)) {
+          return err(
+            "invalid_args",
+            `markers_sec must be an array of slice start times in seconds, sorted ascending (got ${JSON.stringify(markers)}). Example: {"track":"${track.id}","markers_sec":[0.0, 0.5]}`,
+          );
+        }
+        if (markers.length === 0) {
+          return err(
+            "invalid_args",
+            `markers_sec must hold at least one slice start — an empty list would leave zero slices. Example: {"track":"${track.id}","markers_sec":[0.0]}`,
+          );
+        }
+        const max = slicerMaxMarkers(instrument.root_key);
+        if (markers.length > max) {
+          return err(
+            "invalid_args",
+            `markers_sec holds ${markers.length} markers but this slicer takes at most ${max} (slice i plays at root_key ${instrument.root_key} + i, which must stay ≤ 127, capped at ${SLICER_MAX_MARKERS} slices). Send fewer markers`,
+          );
+        }
+        const file = this.project.audio[instrument.audio];
+        if (file === undefined) {
+          return err(
+            "invalid_args",
+            `the slicer on track "${track.id}" references audio "${instrument.audio}", which is not in project.audio — re-set it with set_instrument: {"track":"${track.id}","preset":"slicer","audio":"<audio_id>"}. Imported audio: ${this.audioIdList()}`,
+          );
+        }
+        const dur = file.frames / file.sample_rate;
+        for (let i = 0; i < markers.length; i++) {
+          const m = markers[i] as unknown;
+          if (
+            typeof m !== "number" ||
+            !Number.isFinite(m) ||
+            m < 0 ||
+            m >= dur
+          ) {
+            return err(
+              "invalid_args",
+              `markers_sec[${i}] must be a finite number ≥ 0 and below the audio duration ${dur.toFixed(3)}s (got ${JSON.stringify(m)}). Example: {"track":"${track.id}","markers_sec":[0.0]}`,
+            );
+          }
+        }
+        for (let i = 1; i < markers.length; i++) {
+          if ((markers[i] as number) <= (markers[i - 1] as number)) {
+            return err(
+              "invalid_args",
+              `markers_sec must be strictly increasing — sort ascending and remove duplicates (got ${JSON.stringify(markers)})`,
+            );
+          }
+        }
+        if (
+          markers.length === instrument.markers_sec.length &&
+          markers.every((m, i) => m === instrument.markers_sec[i])
+        ) {
+          return ok(
+            {
+              track_id: track.id,
+              markers_sec: markers,
+              slices: markers.length,
+            },
+            false,
+          );
+        }
+        this.commit();
+        instrument.markers_sec = markers.map((m) => m as number);
+        this.pendingLabel = `Set ${markers.length} slice markers on "${track.name}"`;
+        return ok(
+          {
+            track_id: track.id,
+            markers_sec: instrument.markers_sec,
+            slices: instrument.markers_sec.length,
+          },
+          true,
+        );
       }
       case "add_library_folder": {
         const path = args.path;

@@ -1,8 +1,8 @@
 /**
  * Pattern editor "Steps" view — a DOM step sequencer for the first
- * pattern of the first instrument track. Kit pads are the rows and
- * 16th-note steps the cells; a row can run its own step count
- * (polymeter) via `set_row_length`.
+ * pattern of the first instrument track. Kit pads — or slicer slices,
+ * one row per marker — are the rows and 16th-note steps the cells; a
+ * row can run its own step count (polymeter) via `set_row_length`.
  *
  * The grid is a read-only mirror: every edit is a `dispatch` —
  * `toggle_step` on a cell click, `update_notes` from the docked
@@ -31,14 +31,24 @@ import { SAMPLE_DRAG_MIME } from "./Browser";
 
 const STEP_TICKS = 240;
 
-interface PadView {
+/** `SLICER_ROOT_DEFAULT` in model.rs — the root a slicer row parse
+ * falls back to when the reply's root_key is unusable. */
+const SLICER_ROOT_DEFAULT = 36;
+
+/** The pad controls a kit row edits — `null` on slicer rows, which
+ * have no pads (slices are moved with `set_slice_markers`). */
+interface PadControls {
   id: string;
-  key: number;
-  label: string;
   /** Choke group 0–16 (0 = none); untrusted values fall back to 0. */
   choke: number;
   /** Pad mode; anything but `"gated"` mirrors as `"one_shot"`. */
   mode: "one_shot" | "gated";
+}
+
+interface RowView {
+  key: number;
+  label: string;
+  pad: PadControls | null;
 }
 
 /** Choke select options are 0–8; a mirrored group outside that (the
@@ -51,55 +61,85 @@ const chokeOptions = (choke: number) =>
 const padLabel = (sample: unknown): string =>
   typeof sample === "string" ? sample.replace(/^kit:/, "") : "pad";
 
-/** `get_track` reply → rows. The reply is untrusted: keep only valid pads. */
-function parsePads(reply: unknown): PadView[] {
+/** `get_track` reply → rows + whether the instrument is a slicer. The
+ * reply is untrusted: keep only valid pads/markers and fall back the
+ * way materialize does. */
+function parseRows(reply: unknown): { rows: RowView[]; slicer: boolean } {
   const track = (reply as { track?: unknown })?.track;
-  const pads = (
-    track as {
-      kind?: { instrument?: { mode?: { pads?: unknown } } };
-    }
-  )?.kind?.instrument?.mode?.pads;
-  if (!Array.isArray(pads)) return [];
-  return pads.flatMap((p) => {
-    const id = (p as { id?: unknown })?.id;
-    const key = (p as { key?: unknown })?.key;
-    if (
-      typeof id !== "string" ||
-      id === "" ||
-      typeof key !== "number" ||
-      !Number.isInteger(key) ||
-      key < 0 ||
-      key > 127
-    ) {
-      return [];
-    }
-    const rawChoke = (p as { choke?: unknown }).choke;
-    const choke =
-      typeof rawChoke === "number" &&
-      Number.isInteger(rawChoke) &&
-      rawChoke >= 0 &&
-      rawChoke <= 16
-        ? rawChoke
-        : 0;
-    const mode =
-      (p as { mode?: unknown }).mode === "gated" ? "gated" : "one_shot";
-    return [
-      {
-        id,
-        key,
-        label: padLabel((p as { sample?: unknown }).sample),
-        choke,
-        mode,
-      },
-    ];
-  });
+  const instrument = (track as { kind?: { instrument?: unknown } })?.kind
+    ?.instrument;
+  const inst = instrument as {
+    type?: unknown;
+    markers_sec?: unknown;
+    root_key?: unknown;
+  };
+  if (inst?.type === "slicer") {
+    // One row per slice marker: slice i plays at key root_key + i.
+    const markers = Array.isArray(inst.markers_sec)
+      ? inst.markers_sec.filter(
+          (m) => typeof m === "number" && Number.isFinite(m),
+        )
+      : [];
+    const root =
+      typeof inst.root_key === "number" &&
+      Number.isInteger(inst.root_key) &&
+      inst.root_key >= 0 &&
+      inst.root_key <= 127
+        ? inst.root_key
+        : SLICER_ROOT_DEFAULT;
+    return {
+      slicer: true,
+      rows: markers.flatMap((_, i) =>
+        root + i <= 127
+          ? [{ key: root + i, label: `Slice ${i + 1}`, pad: null }]
+          : [],
+      ),
+    };
+  }
+  const pads = (instrument as { mode?: { pads?: unknown } })?.mode?.pads;
+  if (!Array.isArray(pads)) return { rows: [], slicer: false };
+  return {
+    slicer: false,
+    rows: pads.flatMap((p) => {
+      const id = (p as { id?: unknown })?.id;
+      const key = (p as { key?: unknown })?.key;
+      if (
+        typeof id !== "string" ||
+        id === "" ||
+        typeof key !== "number" ||
+        !Number.isInteger(key) ||
+        key < 0 ||
+        key > 127
+      ) {
+        return [];
+      }
+      const rawChoke = (p as { choke?: unknown }).choke;
+      const choke =
+        typeof rawChoke === "number" &&
+        Number.isInteger(rawChoke) &&
+        rawChoke >= 0 &&
+        rawChoke <= 16
+          ? rawChoke
+          : 0;
+      const mode =
+        (p as { mode?: unknown }).mode === "gated" ? "gated" : "one_shot";
+      return [
+        {
+          key,
+          label: padLabel((p as { sample?: unknown }).sample),
+          pad: { id, choke, mode },
+        },
+      ];
+    }),
+  };
 }
 
 export default function StepSequencer(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
 }) {
-  const [pads, setPads] = createSignal<PadView[]>([]);
+  const [rows, setRows] = createSignal<RowView[]>([]);
+  const [slicer, setSlicer] = createSignal(false);
   const [pattern, setPattern] = createSignal<PatternView | null>(null);
   const [selected, setSelected] = createSignal<{
     key: number;
@@ -129,11 +169,15 @@ export default function StepSequencer(props: {
     const mine = ++seq;
     const tid = trackId();
     if (tid === undefined) {
-      setPads([]);
+      setRows([]);
+      setSlicer(false);
     } else {
       props.transport.query({ query: "get_track", args: { track: tid } }).then(
         (v) => {
-          if (mine === seq) setPads(parsePads(v));
+          if (mine !== seq) return;
+          const parsed = parseRows(v);
+          setRows(parsed.rows);
+          setSlicer(parsed.slicer);
         },
         () => {
           // Keep the last good rows on transport failure.
@@ -186,7 +230,7 @@ export default function StepSequencer(props: {
   const selLabel = () => {
     const s = selected();
     if (s === null) return "";
-    return pads().find((p) => p.key === s.key)?.label ?? `key ${s.key}`;
+    return rows().find((r) => r.key === s.key)?.label ?? `key ${s.key}`;
   };
 
   // While a history preview is active (get_context's `previewing`) the
@@ -234,19 +278,22 @@ export default function StepSequencer(props: {
     setSelected(notesAt(key, step).length > 0 ? { key, step } : null);
   };
 
-  // Rows are drop targets for browser samples: dropping a `kit:<name>`
-  // ref on a row commits one `update_pad` for that row's pad.
+  // Kit rows are drop targets for browser samples: dropping a
+  // `kit:<name>` ref on a row commits one `update_pad` for that row's
+  // pad. Slicer rows take no drops — their audio is the slicer's file.
   const [dropRow, setDropRow] = createSignal<number | null>(null);
 
-  const onRowDragOver = (e: DragEvent, key: number) => {
+  const onRowDragOver = (e: DragEvent, row: RowView) => {
+    if (row.pad === null) return;
     if (!e.dataTransfer?.types?.includes(SAMPLE_DRAG_MIME)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
-    setDropRow(key);
+    setDropRow(row.key);
   };
 
-  const onRowDrop = (e: DragEvent, pad: PadView) => {
+  const onRowDrop = (e: DragEvent, row: RowView) => {
     setDropRow(null);
+    if (row.pad === null) return;
     const sample = e.dataTransfer?.getData(SAMPLE_DRAG_MIME);
     if (typeof sample !== "string" || sample === "") return;
     e.preventDefault();
@@ -254,14 +301,14 @@ export default function StepSequencer(props: {
     if (tid === undefined) return;
     run({
       cmd: "update_pad",
-      args: { track: tid, pad: pad.id, sample },
+      args: { track: tid, pad: row.pad.id, sample },
     });
   };
 
   // The docked per-row pad strip: every control commits one command —
   // choke via a 0–8 select, mode via a one_shot|gated toggle, remove
   // via the "×" button, all `update_pad`/`remove_pad` on the pad id.
-  const setPadChoke = (pad: PadView, input: HTMLSelectElement) => {
+  const setPadChoke = (pad: PadControls, input: HTMLSelectElement) => {
     const tid = trackId();
     if (tid === undefined) return;
     run(
@@ -273,7 +320,7 @@ export default function StepSequencer(props: {
     );
   };
 
-  const togglePadMode = (pad: PadView) => {
+  const togglePadMode = (pad: PadControls) => {
     const tid = trackId();
     if (tid === undefined) return;
     run({
@@ -286,7 +333,7 @@ export default function StepSequencer(props: {
     });
   };
 
-  const removePad = (pad: PadView) => {
+  const removePad = (pad: PadControls) => {
     const tid = trackId();
     if (tid === undefined) return;
     run({ cmd: "remove_pad", args: { track: tid, pad: pad.id } });
@@ -296,7 +343,7 @@ export default function StepSequencer(props: {
   // range starts there) — the new pad plays kit:kick until the user
   // drops a sample on its row.
   const nextFreeKey = () => {
-    const used = new Set(pads().map((p) => p.key));
+    const used = new Set(rows().map((r) => r.key));
     for (let k = 36; k <= 127; k++) {
       if (!used.has(k)) return k;
     }
@@ -466,64 +513,74 @@ export default function StepSequencer(props: {
           data-testid="step-grid"
           aria-label="Step sequencer"
         >
-          <For each={pads()}>
-            {(pad) => (
+          <For each={rows()}>
+            {(row) => (
               <div
                 class="step-row"
-                classList={{ "drop-hover": dropRow() === pad.key }}
-                data-testid={`step-row-${pad.key}`}
-                onDragOver={(e) => onRowDragOver(e, pad.key)}
+                classList={{ "drop-hover": dropRow() === row.key }}
+                data-testid={`step-row-${row.key}`}
+                onDragOver={(e) => onRowDragOver(e, row)}
                 onDragLeave={() => setDropRow(null)}
-                onDrop={(e) => onRowDrop(e, pad)}
+                onDrop={(e) => onRowDrop(e, row)}
               >
                 <span
                   class="step-row-label"
-                  title={`Pad ${pad.label}, MIDI note ${pad.key}. Drop a kit sample here to change what it plays.`}
-                >
-                  {pad.label}
-                </span>
-                <select
-                  data-testid={`pad-choke-${pad.key}`}
-                  style={{ width: "48px" }}
-                  value={pad.choke}
-                  title={`Choke group for ${pad.label}: pads sharing a group cut each other (0 = none, 1–8).`}
-                  onChange={(e) => setPadChoke(pad, e.currentTarget)}
-                >
-                  <For each={chokeOptions(pad.choke)}>
-                    {(c) => <option value={c}>{c}</option>}
-                  </For>
-                </select>
-                <button
-                  type="button"
-                  data-testid={`pad-mode-${pad.key}`}
-                  style={{ "min-width": "56px" }}
-                  aria-pressed={pad.mode === "gated"}
                   title={
-                    pad.mode === "gated"
-                      ? `${pad.label} is gated — it stops at note-off. Click for one-shot (plays to the end).`
-                      : `${pad.label} is one-shot — it plays to the end. Click for gated (stops at note-off).`
+                    row.pad === null
+                      ? `${row.label}, MIDI note ${row.key}: a step here plays that slice of the chopped audio.`
+                      : `Pad ${row.label}, MIDI note ${row.key}. Drop a kit sample here to change what it plays.`
                   }
-                  onClick={() => togglePadMode(pad)}
                 >
-                  {pad.mode === "gated" ? "gated" : "1-shot"}
-                </button>
-                <button
-                  type="button"
-                  data-testid={`remove-pad-${pad.key}`}
-                  title={`Remove the ${pad.label} pad (one undoable step).`}
-                  onClick={() => removePad(pad)}
-                >
-                  ×
-                </button>
+                  {row.label}
+                </span>
+                <Show when={row.pad} keyed>
+                  {(pad) => (
+                    <>
+                      <select
+                        data-testid={`pad-choke-${row.key}`}
+                        style={{ width: "48px" }}
+                        value={pad.choke}
+                        title={`Choke group for ${row.label}: pads sharing a group cut each other (0 = none, 1–8).`}
+                        onChange={(e) => setPadChoke(pad, e.currentTarget)}
+                      >
+                        <For each={chokeOptions(pad.choke)}>
+                          {(c) => <option value={c}>{c}</option>}
+                        </For>
+                      </select>
+                      <button
+                        type="button"
+                        data-testid={`pad-mode-${row.key}`}
+                        style={{ "min-width": "56px" }}
+                        aria-pressed={pad.mode === "gated"}
+                        title={
+                          pad.mode === "gated"
+                            ? `${row.label} is gated — it stops at note-off. Click for one-shot (plays to the end).`
+                            : `${row.label} is one-shot — it plays to the end. Click for gated (stops at note-off).`
+                        }
+                        onClick={() => togglePadMode(pad)}
+                      >
+                        {pad.mode === "gated" ? "gated" : "1-shot"}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`remove-pad-${row.key}`}
+                        title={`Remove the ${row.label} pad (one undoable step).`}
+                        onClick={() => removePad(pad)}
+                      >
+                        ×
+                      </button>
+                    </>
+                  )}
+                </Show>
                 <input
                   class="step-row-len"
-                  data-testid={`row-length-${pad.key}`}
+                  data-testid={`row-length-${row.key}`}
                   type="number"
                   min={1}
                   max={patternSteps()}
                   step={1}
-                  value={rowLength(pad.key)}
-                  title={`Steps in the ${pad.label} row (1–${patternSteps()}); empty resets it to the pattern length.`}
+                  value={rowLength(row.key)}
+                  title={`Steps in the ${row.label} row (1–${patternSteps()}); empty resets it to the pattern length.`}
                   onChange={(e) => {
                     const pid = patternId();
                     if (pid === undefined) return;
@@ -534,26 +591,26 @@ export default function StepSequencer(props: {
                         cmd: "set_row_length",
                         args: {
                           pattern: pid,
-                          key: pad.key,
+                          key: row.key,
                           steps: raw === "" ? null : Math.round(Number(raw)),
                         },
                       },
-                      { input, mirror: () => String(rowLength(pad.key)) },
+                      { input, mirror: () => String(rowLength(row.key)) },
                     );
                   }}
                 />
                 <div class="step-cells">
                   <For
                     each={Array.from(
-                      { length: rowLength(pad.key) },
+                      { length: rowLength(row.key) },
                       (_, i) => i,
                     )}
                   >
                     {(step) => {
-                      const on = () => notesAt(pad.key, step).length > 0;
+                      const on = () => notesAt(row.key, step).length > 0;
                       const sel = () => {
                         const s = selected();
-                        return s?.key === pad.key && s.step === step;
+                        return s?.key === row.key && s.step === step;
                       };
                       return (
                         <button
@@ -564,17 +621,17 @@ export default function StepSequencer(props: {
                             selected: sel(),
                             beat: step % 4 === 0,
                           }}
-                          data-testid={`step-${pad.key}-${step}`}
-                          aria-label={`${pad.label} step ${step + 1}`}
+                          data-testid={`step-${row.key}-${step}`}
+                          aria-label={`${row.label} step ${step + 1}`}
                           aria-pressed={on()}
-                          title={`${pad.label} step ${step + 1}: click toggles the note; right-click or Shift+click edits velocity and pitch.`}
+                          title={`${row.label} step ${step + 1}: click toggles the note; right-click or Shift+click edits velocity and pitch.`}
                           onClick={(e) => {
-                            if (e.shiftKey) select(pad.key, step);
-                            else toggle(pad.key, step);
+                            if (e.shiftKey) select(row.key, step);
+                            else toggle(row.key, step);
                           }}
                           onContextMenu={(e) => {
                             e.preventDefault();
-                            select(pad.key, step);
+                            select(row.key, step);
                           }}
                           onKeyDown={(e) => {
                             if (
@@ -582,7 +639,7 @@ export default function StepSequencer(props: {
                               e.shiftKey
                             ) {
                               e.preventDefault();
-                              select(pad.key, step);
+                              select(row.key, step);
                             }
                           }}
                         />
@@ -593,21 +650,25 @@ export default function StepSequencer(props: {
               </div>
             )}
           </For>
-          <div class="step-row" data-testid="add-pad-row">
-            <span class="step-row-label" />
-            <button
-              type="button"
-              data-testid="add-pad"
-              disabled={nextFreeKey() === undefined}
-              title="Add a pad on the lowest free MIDI key from 36 up — it plays kit:kick until you drop a sample on its row."
-              onClick={addPad}
-            >
-              Add pad
-            </button>
-          </div>
-          <Show when={pads().length === 0}>
+          <Show when={!slicer()}>
+            <div class="step-row" data-testid="add-pad-row">
+              <span class="step-row-label" />
+              <button
+                type="button"
+                data-testid="add-pad"
+                disabled={nextFreeKey() === undefined}
+                title="Add a pad on the lowest free MIDI key from 36 up — it plays kit:kick until you drop a sample on its row."
+                onClick={addPad}
+              >
+                Add pad
+              </button>
+            </div>
+          </Show>
+          <Show when={rows().length === 0}>
             <p class="seq-note" data-testid="step-grid-empty">
-              This track's instrument has no pads.
+              {slicer()
+                ? "This slicer has no slice markers."
+                : "This track's instrument has no pads."}
             </p>
           </Show>
         </div>

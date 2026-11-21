@@ -39,6 +39,32 @@ const renderWithKit = async () => {
   return { transport, pattern, ...utils };
 };
 
+const seedSlicer = async (transport: FakeTransport) => {
+  const audio = transport.seedAudio({
+    name: "break.wav",
+    sample_rate: 44100,
+    channels: 2,
+    frames: 176400,
+  });
+  const { track_id } = await dispatch(transport, {
+    cmd: "add_track",
+    args: { kind: "instrument" },
+  });
+  await dispatch(transport, {
+    cmd: "set_instrument",
+    args: { track: track_id, preset: "slicer", audio },
+  });
+  await dispatch(transport, {
+    cmd: "set_slice_markers",
+    args: { track: track_id, markers_sec: [0, 0.5, 1.5] },
+  });
+  const { pattern_id } = await dispatch(transport, {
+    cmd: "create_pattern",
+    args: { track: track_id },
+  });
+  return pattern_id as string;
+};
+
 /** The first kit track's id and its pad on `key`, via the transport
  * queries the UI itself uses. */
 const getKitPad = async (transport: FakeTransport, key: number) => {
@@ -363,6 +389,54 @@ describe("step sequencer", () => {
     await waitFor(() =>
       expect(getByTestId(`pad-mode-${KICK}`).textContent).toContain("gated"),
     );
+  });
+
+  it("slicer track shows one row per slice", async () => {
+    const transport = new FakeTransport();
+    const pattern = await seedSlicer(transport);
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("step-grid"));
+
+    // 3 markers on the default root 36 → rows at keys 36, 37, 38.
+    const rows = utils
+      .queryAllByTestId(/^step-row-\d+$/)
+      .map((r) => r.getAttribute("data-testid"));
+    expect(rows).toEqual(["step-row-36", "step-row-37", "step-row-38"]);
+    expect(utils.getByTestId("step-row-36").textContent).toContain("Slice 1");
+    expect(utils.getByTestId("step-row-37").textContent).toContain("Slice 2");
+    expect(utils.getByTestId("step-row-38").textContent).toContain("Slice 3");
+
+    // Toggling step 0 on row 2 writes the note at key 37.
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(utils.getByTestId("step-37-0"));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "toggle_step",
+      args: { pattern, key: 37, step: 0 },
+    });
+    await waitFor(() =>
+      expect(utils.getByTestId("step-37-0").getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+  });
+
+  it("slicer rows hide pad controls", async () => {
+    const transport = new FakeTransport();
+    await seedSlicer(transport);
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("step-row-36"));
+
+    for (const key of [36, 37, 38]) {
+      expect(utils.queryByTestId(`pad-choke-${key}`)).toBeNull();
+      expect(utils.queryByTestId(`pad-mode-${key}`)).toBeNull();
+      expect(utils.queryByTestId(`remove-pad-${key}`)).toBeNull();
+      // The row's step cells and polymeter field stay.
+      expect(utils.getByTestId(`row-length-${key}`)).toBeTruthy();
+      expect(utils.getByTestId(`step-${key}-0`)).toBeTruthy();
+    }
+    // A slicer has no pads, so no add-pad strip either.
+    expect(utils.queryByTestId("add-pad")).toBeNull();
+    expect(utils.queryByTestId("add-pad-row")).toBeNull();
   });
 
   it("with a track but no pattern the button dispatches only create_pattern", async () => {

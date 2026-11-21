@@ -731,9 +731,9 @@ describe("FakeTransport normalize + strip silence", () => {
     });
     expect(dup.ok).toBe(true);
     if (dup.ok) {
-      expect(
-        (dup.value as { normalized: unknown[] }).normalized,
-      ).toHaveLength(1);
+      expect((dup.value as { normalized: unknown[] }).normalized).toHaveLength(
+        1,
+      );
     }
   });
 
@@ -1320,6 +1320,207 @@ describe("FakeTransport pads", () => {
         expect(r.error.message).toContain(track);
       }
     }
+  });
+});
+
+describe("FakeTransport slicer", () => {
+  const instrumentTrack = async (t: FakeTransport) => {
+    const r = await cmd(t, "add_track", { kind: "instrument" });
+    if (!r.ok) throw new Error(`seed add_track failed: ${r.error.message}`);
+    return (r.value as { track_id: string }).track_id;
+  };
+
+  const instrumentOf = async (t: FakeTransport, track: string) => {
+    const reply = (await t.query({
+      query: "get_track",
+      args: { track },
+    })) as { track: { kind: { instrument: Record<string, unknown> } } };
+    return reply.track.kind.instrument;
+  };
+
+  it("set_instrument slicer needs a known audio id", async () => {
+    const t = new FakeTransport();
+    const track = await instrumentTrack(t);
+
+    // No audio arg → the error names it and lists imported audio ids.
+    const noAudio = await cmd(t, "set_instrument", {
+      track,
+      preset: "slicer",
+    });
+    expect(noAudio.ok).toBe(false);
+    if (!noAudio.ok) {
+      expect(noAudio.error.code).toBe("invalid_args");
+      expect(noAudio.error.message).toContain(
+        'preset "slicer" needs an "audio" arg',
+      );
+      expect(noAudio.error.message).toContain("import_audio");
+    }
+
+    // An unknown audio id → the error lists the imported ids.
+    const audio = t.seedAudio({
+      name: "break.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 176400,
+    });
+    const unknown = await cmd(t, "set_instrument", {
+      track,
+      preset: "slicer",
+      audio: "nope",
+    });
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) {
+      expect(unknown.error.message).toContain('unknown audio "nope"');
+      expect(unknown.error.message).toContain(audio);
+    }
+
+    // `audio` on another preset is an error.
+    const wrongPreset = await cmd(t, "set_instrument", {
+      track,
+      preset: "808",
+      audio,
+    });
+    expect(wrongPreset.ok).toBe(false);
+    if (!wrongPreset.ok) {
+      expect(wrongPreset.error.message).toContain(
+        '"audio" only applies to preset "slicer"',
+      );
+    }
+
+    // Happy path: a slicer with one marker at 0, root key 36.
+    const r = await cmd(t, "set_instrument", {
+      track,
+      preset: "slicer",
+      audio,
+    });
+    expect(r.ok).toBe(true);
+    const instrument = await instrumentOf(t, track);
+    expect(instrument).toMatchObject({
+      type: "slicer",
+      audio,
+      markers_sec: [0],
+      root_key: 36,
+    });
+
+    // add_track cannot take the slicer preset — the audio id is missing.
+    const direct = await cmd(t, "add_track", {
+      kind: "instrument",
+      instrument_preset: "slicer",
+    });
+    expect(direct.ok).toBe(false);
+    if (!direct.ok) {
+      expect(direct.error.message).toContain("add_track cannot take one");
+      expect(direct.error.message).toContain("set_instrument");
+    }
+  });
+
+  it("set_slice_markers validates and is one undo step", async () => {
+    const t = new FakeTransport();
+    // 4 s of audio → markers below 4.0 are in range.
+    const audio = t.seedAudio({
+      name: "break.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 176400,
+    });
+    const track = await instrumentTrack(t);
+
+    // A kit track is not a slicer — the error says how to make one.
+    const notSlicer = await cmd(t, "set_slice_markers", {
+      track,
+      markers_sec: [0, 0.5],
+    });
+    expect(notSlicer.ok).toBe(false);
+    if (!notSlicer.ok) {
+      expect(notSlicer.error.code).toBe("invalid_args");
+      expect(notSlicer.error.message).toContain("not a slicer");
+      expect(notSlicer.error.message).toContain("set_instrument");
+    }
+    const seeded = await cmd(t, "set_instrument", {
+      track,
+      preset: "slicer",
+      audio,
+    });
+    expect(seeded.ok).toBe(true);
+
+    // An unknown track lists the valid track ids.
+    const badTrack = await cmd(t, "set_slice_markers", {
+      track: "nope",
+      markers_sec: [0],
+    });
+    expect(badTrack.ok).toBe(false);
+    if (!badTrack.ok) {
+      expect(badTrack.error.message).toContain('unknown track "nope"');
+      expect(badTrack.error.message).toContain(track);
+    }
+
+    // Empty list — a slicer keeps at least one slice start.
+    const empty = await cmd(t, "set_slice_markers", {
+      track,
+      markers_sec: [],
+    });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) {
+      expect(empty.error.message).toContain("at least one slice start");
+    }
+
+    // A marker at/past the audio duration (4.0 s) names the index + bound.
+    const tooBig = await cmd(t, "set_slice_markers", {
+      track,
+      markers_sec: [0, 4.0],
+    });
+    expect(tooBig.ok).toBe(false);
+    if (!tooBig.ok) {
+      expect(tooBig.error.message).toContain("markers_sec[1]");
+      expect(tooBig.error.message).toContain("4.000s");
+    }
+
+    // Non-finite and negative markers are rejected per index.
+    const bad = await cmd(t, "set_slice_markers", {
+      track,
+      markers_sec: [0, -0.5],
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error.message).toContain("markers_sec[1]");
+
+    // Not strictly increasing — the caller sorts/dedupes, not the command.
+    const unsorted = await cmd(t, "set_slice_markers", {
+      track,
+      markers_sec: [0.5, 0.5],
+    });
+    expect(unsorted.ok).toBe(false);
+    if (!unsorted.ok) {
+      expect(unsorted.error.message).toContain("strictly increasing");
+    }
+
+    // Same markers as current → changed:false, no undo step.
+    const same = await cmd(t, "set_slice_markers", {
+      track,
+      markers_sec: [0],
+    });
+    expect(same).toEqual({
+      ok: true,
+      value: { track_id: track, markers_sec: [0], slices: 1 },
+      changed: false,
+    });
+
+    const r = await cmd(t, "set_slice_markers", {
+      track,
+      markers_sec: [0, 0.5, 1.5],
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: { track_id: track, markers_sec: [0, 0.5, 1.5], slices: 3 },
+      changed: true,
+    });
+    expect((await instrumentOf(t, track)).markers_sec).toEqual([0, 0.5, 1.5]);
+
+    // One undo step restores [0]; the track stays a slicer.
+    const u = await cmd(t, "undo", {});
+    expect(u).toEqual({ ok: true, value: { undone: true }, changed: true });
+    const instrument = await instrumentOf(t, track);
+    expect(instrument.type).toBe("slicer");
+    expect(instrument.markers_sec).toEqual([0]);
   });
 });
 
