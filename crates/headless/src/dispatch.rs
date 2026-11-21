@@ -356,6 +356,33 @@ impl Dispatcher {
         Ok(out)
     }
 
+    /// `search_samples` modes `"vibe"`/`"both"`: the host path — the
+    /// document core only knows `"name"` (and errors naming this host
+    /// for the vibe modes). The name-mode pass doubles as argument
+    /// validation — query/kind/limit errors are identical to mode
+    /// `"name"` — and supplies the results `"both"` leads with.
+    /// [`ml::search_samples`] embeds the query and ranks the ready
+    /// folder indexes; the `ml`-less stub answers `engine_required`.
+    fn search_samples_vibe(
+        &self,
+        query: &str,
+        mode: &str,
+        kind: Option<&str>,
+        limit: Option<u64>,
+    ) -> Result<Value, CoreError> {
+        let name_mode = self.core.query(Query::SearchSamples {
+            query: query.to_string(),
+            mode: Some("name".to_string()),
+            kind: kind.map(str::to_string),
+            limit,
+        })?;
+        // Reconcile the shared folder/index view before reading it —
+        // the same sync `ml_status` does, so host-injected folder
+        // lists count too.
+        ml::sync_folders(&self.ml, self.core.library_folders());
+        ml::search_samples(&self.ml, query, mode, kind, limit, name_mode)
+    }
+
     /// `view_spectrogram` for the sources that need the offline
     /// renderer: `None`/`"mix"` renders the mix as the project is set,
     /// a track id renders just that track — both through
@@ -930,6 +957,30 @@ impl Dispatcher {
                     Query::MlStatus {} => {
                         ml::sync_folders(&self.ml, self.core.library_folders());
                         ml::status(&self.ml)?
+                    }
+                    // `search_samples` modes "vibe"/"both" rank the
+                    // host's folder indexes by CLAP similarity — the
+                    // document core only knows "name" (its own vibe
+                    // error now names the host). "name", missing and
+                    // unknown modes go to core untouched.
+                    Query::SearchSamples { ref mode, .. }
+                        if matches!(mode.as_deref(), Some("vibe" | "both")) =>
+                    {
+                        let Query::SearchSamples {
+                            query,
+                            mode,
+                            kind,
+                            limit,
+                        } = q
+                        else {
+                            unreachable!("matched SearchSamples above")
+                        };
+                        self.search_samples_vibe(
+                            &query,
+                            mode.as_deref().expect("mode guarded above"),
+                            kind.as_deref(),
+                            limit,
+                        )?
                     }
                     other => self.core.query(other)?,
                 };
@@ -2430,5 +2481,236 @@ mod tests {
                 e.message
             );
         }
+    }
+
+    /// C-224: `search_samples` vibe/both on an `ml`-less build answer
+    /// the same `engine_required`, never a partial result.
+    #[cfg(not(feature = "ml"))]
+    #[test]
+    fn search_samples_vibe_reports_feature_disabled() {
+        let mut d = dispatcher();
+        for mode in ["vibe", "both"] {
+            let e = d
+                .call("search_samples", json!({"query": "kick", "mode": mode}))
+                .unwrap_err();
+            assert_eq!(e.code, "engine_required", "{mode}: {e:?}");
+            assert!(
+                e.message.contains("mode \"name\""),
+                "{mode}: message should name the fallback — {}",
+                e.message
+            );
+        }
+        // Mode "name" still goes to core untouched.
+        let v = d
+            .call("search_samples", json!({"query": "kick"}))
+            .unwrap()
+            .value;
+        assert!(v["results"].as_array().unwrap().len() >= 2, "{v:?}");
+        assert!(v.get("vibe_status").is_none(), "{v:?}");
+    }
+
+    /// C-222: with no CLAP model in a tempdir `models_dir`, vibe and
+    /// both error pointing at `download_model {"name":"clap"}` — never
+    /// a silent name-mode answer.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn search_samples_vibe_needs_the_model() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: tmp.path().join("models"),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        for mode in ["vibe", "both"] {
+            let e = d
+                .call(
+                    "search_samples",
+                    json!({"query": "kick drum", "mode": mode}),
+                )
+                .unwrap_err();
+            assert_eq!(e.code, "invalid_args", "{mode}: {e:?}");
+            assert!(
+                e.message.contains("download_model"),
+                "{mode}: message should name the fix — {}",
+                e.message
+            );
+            assert!(
+                e.message.contains("\"clap\""),
+                "{mode}: message should name the model — {}",
+                e.message
+            );
+        }
+        // Mode "name" (and a missing mode) still goes to core
+        // untouched: kit kicks rank first, no vibe_status key.
+        for args in [
+            json!({"query": "kick"}),
+            json!({"query": "kick", "mode": "name"}),
+        ] {
+            let v = d.call("search_samples", args).unwrap().value;
+            let results = v["results"].as_array().expect("results array");
+            assert!(results.len() >= 2, "{v:?}");
+            assert_eq!(results[0]["source"], "kit", "{v:?}");
+            assert!(v.get("vibe_status").is_none(), "{v:?}");
+        }
+        // kind/limit validation is the same as name mode.
+        let e = d
+            .call(
+                "search_samples",
+                json!({"query": "kick", "mode": "vibe", "limit": 0}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        assert!(e.message.contains("limit"), "{}", e.message);
+        let e = d
+            .call(
+                "search_samples",
+                json!({"query": "kick", "mode": "vibe", "kind": "brass"}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        assert!(e.message.contains("brass"), "{}", e.message);
+    }
+
+    /// C-222 end to end on the real CLAP model (skipped with a warning
+    /// when the ONNX runtime or the model files are missing — like
+    /// `library_folder_indexes_in_background`): the generated kit
+    /// indexes in the background, then vibe "kick drum" ranks the two
+    /// kit kicks on top, and "both" leads with the name hits.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn search_samples_vibe_ranks_kicks() {
+        if !rdaw_ml::runtime_available() {
+            eprintln!(
+                "warning: skipping search_samples_vibe_ranks_kicks: ONNX Runtime not found, run scripts/fetch-models.sh"
+            );
+            return;
+        }
+        if !rdaw_ml::model_ready("clap", &rdaw_ml::models_dir()) {
+            eprintln!(
+                "warning: clap model not downloaded — run scripts/fetch-models.sh; skipping search_samples_vibe_ranks_kicks"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let kit = tmp.path().join("kit");
+        rdaw_kit_gen::generate(&kit).expect("kit generated");
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: rdaw_ml::models_dir(),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        d.call("add_library_folder", json!({"path": kit.to_string_lossy()}))
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let entry = loop {
+            let v = d.call("ml_status", json!({})).unwrap().value;
+            let e = v["indexing"][0].clone();
+            if e["state"] == "ready" || e["state"] == "error" {
+                break e;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "folder never finished indexing: {v:?}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(entry["state"], json!("ready"), "{entry:?}");
+
+        let v = d
+            .call(
+                "search_samples",
+                json!({"query": "kick drum", "mode": "vibe"}),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(v["vibe_status"], json!("ready"), "{v:?}");
+        let results = v["results"].as_array().expect("results array");
+        println!("vibe \"kick drum\" top hits:");
+        for hit in results.iter().take(5) {
+            println!(
+                "  {:.4}  {}  ({})",
+                hit["score"].as_f64().unwrap_or(f64::NAN),
+                hit["name"].as_str().unwrap_or("?"),
+                hit["kind"].as_str().unwrap_or("?")
+            );
+        }
+        for hit in results {
+            assert_eq!(hit["source"], "folder", "{hit:?}");
+            assert!(hit["score"].is_number(), "{hit:?}");
+            assert!(hit["path"].is_string(), "{hit:?}");
+        }
+        assert!(
+            results
+                .windows(2)
+                .all(|w| { w[0]["score"].as_f64().unwrap() >= w[1]["score"].as_f64().unwrap() }),
+            "hits merge sorted by score desc: {v:?}"
+        );
+        // M11 done-when, end to end: "kick drum" ranks the synthesized
+        // kicks above the hats/pads. (CLAP puts the tom — a pitched
+        // drum — between the two kicks: kick #1, kick_808 #3, both far
+        // above every hat; the same ranking the rdaw-ml clap.rs rank
+        // test reports.)
+        let pos = |n: &str| {
+            results
+                .iter()
+                .position(|h| h["name"] == n)
+                .unwrap_or_else(|| panic!("{n} missing from results: {v:?}"))
+        };
+        let (kick, kick808) = (pos("kick"), pos("kick_808"));
+        assert_eq!(kick, 0, "\"kick drum\" top hit must be the kick: {v:?}");
+        assert!(kick808 <= 2, "kick_808 in the top 3 (got {kick808}): {v:?}");
+        for other in ["hat_closed", "hat_open", "shaker", "crash"] {
+            let p = pos(other);
+            assert!(
+                kick < p && kick808 < p,
+                "kicks (ranks {kick}, {kick808}) must beat {other} (rank {p}): {v:?}"
+            );
+        }
+
+        // The `kind` filter narrows vibe hits exactly like name mode:
+        // only kick-kind files remain, so the top 2 are kick files.
+        let v = d
+            .call(
+                "search_samples",
+                json!({"query": "kick drum", "mode": "vibe", "kind": "kick"}),
+            )
+            .unwrap()
+            .value;
+        let results = v["results"].as_array().expect("results array");
+        let top2: Vec<&str> = results
+            .iter()
+            .take(2)
+            .map(|h| h["name"].as_str().unwrap_or(""))
+            .collect();
+        assert!(
+            top2.iter().all(|n| n.contains("kick")),
+            "kind:kick top 2 must be kick files, got {top2:?}"
+        );
+        assert!(
+            results.iter().all(|h| h["kind"] == "kick"),
+            "every hit is kind kick: {v:?}"
+        );
+
+        // "both" leads with the name-mode hits (kit kicks match the
+        // name "kick" first), then vibe hits, deduped by path.
+        let v = d
+            .call("search_samples", json!({"query": "kick", "mode": "both"}))
+            .unwrap()
+            .value;
+        assert_eq!(v["vibe_status"], json!("ready"), "{v:?}");
+        let results = v["results"].as_array().expect("results array");
+        assert_eq!(results[0]["source"], "kit", "{v:?}");
+        let paths: Vec<&str> = results.iter().filter_map(|h| h["path"].as_str()).collect();
+        let unique: std::collections::HashSet<&str> = paths.iter().copied().collect();
+        assert_eq!(paths.len(), unique.len(), "paths must be deduped: {v:?}");
     }
 }

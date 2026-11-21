@@ -4201,7 +4201,7 @@
         "type": "object"
       },
       {
-        "description": "Search the starter kit and every library folder for samples.\n\n`query`: one or more words matched against sample name stems\n(`\"deep kick\"` finds `deep_kick_01.wav`); an empty query errors\n— pass a word. `mode`: `\"name\"` (default) matches on the file\nname; `\"vibe\"` and `\"both\"` need the local CLAP model and error\nuntil it ships — use `\"name\"`. `kind`: optional filter, one of\n`kick|snare|clap|hat|cymbal|tom|perc|other`, guessed from the\nname (`kick_808` → kick, `hat_open` → hat, `crash` → cymbal,\n`rim`/`shaker`/`perc_*` → perc); an unknown kind errors and\nlists the valid ones. `limit`: max results, 1–200, default 50.\n\nSources: the 12 bundled starter-kit samples plus `.wav`, `.aif`,\n`.aiff`, `.flac`, `.mp3` and `.ogg` files (any case) found\nrecursively under each library folder. Best name match ranks\nfirst; ties go kit before folder, then shorter name, then\nalphabetical. Returns `{\"results\":[{\"name\",\"source\":\"kit\"|\n\"folder\",\"kind\",\"sample\"?: \"kit:<name>\" (kit hits only),\n\"path\"?: <absolute path> (folder hits only)}],\"total\":<matches\nbefore limiting>}`.\n\nExample: `{\"query\":\"search_samples\",\"args\":{\"query\":\"kick\",\"limit\":10}}`",
+        "description": "Search the starter kit and every library folder for samples.\n\n`query`: in `\"name\"` mode, one or more words matched against\nsample name stems (`\"deep kick\"` finds `deep_kick_01.wav`); in\n`\"vibe\"`/`\"both\"` modes, a free-text sound description\n(`\"dark kick drum\"`) ranked by CLAP text↔audio cosine\nsimilarity over the library folders' embedding indexes. An\nempty query errors — pass a word. `mode`: `\"name\"` (default)\nmatches on the file name; `\"vibe\"` returns vibe-ranked folder\nhits only; `\"both\"` is the name results first, then vibe hits\nnot already listed (deduped by `path`), all cut to `limit`.\n`kind`: optional filter, one of\n`kick|snare|clap|hat|cymbal|tom|perc|other`, guessed from the\nname (`kick_808` → kick, `hat_open` → hat, `crash` → cymbal,\n`rim`/`shaker`/`perc_*` → perc) — applies to vibe hits too; an\nunknown kind errors and lists the valid ones. `limit`: max\nresults, 1–200, default 50.\n\nThe vibe modes are served by the host (the app or\nrdaw-headless), which owns the folder indexes and the CLAP text\nencoder; they need the local CLAP model — fetch it with\n`download_model {\"name\":\"clap\"}` and watch `ml_status` until the\nmodel and folder indexes are ready. A document-only core (or a\nmissing model) answers an error naming that fix; use `\"name\"`\nmeanwhile.\n\nSources: the 12 bundled starter-kit samples plus `.wav`, `.aif`,\n`.aiff`, `.flac`, `.mp3` and `.ogg` files (any case) found\nrecursively under each library folder. Best name match ranks\nfirst; ties go kit before folder, then shorter name, then\nalphabetical. Returns `{\"results\":[{\"name\",\"source\":\"kit\"|\n\"folder\",\"kind\",\"sample\"?: \"kit:<name>\" (kit hits only),\n\"path\"?: <absolute path> (folder hits only),\n\"score\"?: <cosine −1…1> (vibe hits only)}],\n\"total\":<matches before limiting>}`; vibe/both replies add\n`\"vibe_status\"`: `\"ready\"` when every folder's index is built,\n`\"indexing\"` while any is still building (results cover what is\nready so far), `\"idle\"` when there are no folders or no jobs\nyet.\n\nExample: `{\"query\":\"search_samples\",\"args\":{\"query\":\"kick\",\"limit\":10}}`",
         "properties": {
           "args": {
             "properties": {
@@ -4225,14 +4225,14 @@
               },
               "mode": {
                 "default": null,
-                "description": "`\"name\"` (default) | `\"vibe\"` | `\"both\"` — the vibe modes\nerror until the local CLAP model ships; use `\"name\"`.",
+                "description": "`\"name\"` (default) | `\"vibe\"` | `\"both\"` — the vibe modes\nare host-served and need the local CLAP model\n(`download_model {\"name\":\"clap\"}`).",
                 "type": [
                   "string",
                   "null"
                 ]
               },
               "query": {
-                "description": "Words to match against sample names.",
+                "description": "Words to match against sample names, or a sound\ndescription for vibe/both modes.",
                 "type": "string"
               }
             },

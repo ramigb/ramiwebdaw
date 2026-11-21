@@ -1957,11 +1957,13 @@ export type Query =
         limit?: number | null;
         /**
          * `"name"` (default) | `"vibe"` | `"both"` — the vibe modes
-         * error until the local CLAP model ships; use `"name"`.
+         * are host-served and need the local CLAP model
+         * (`download_model {"name":"clap"}`).
          */
         mode?: string | null;
         /**
-         * Words to match against sample names.
+         * Words to match against sample names, or a sound
+         * description for vibe/both modes.
          */
         query: string;
         [k: string]: unknown;

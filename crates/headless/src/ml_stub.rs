@@ -52,6 +52,19 @@ pub(crate) fn status(_state: &Arc<Mutex<MlState>>) -> Result<Value, CoreError> {
 /// No folder index jobs exist without `ml` — nothing to reconcile.
 pub(crate) fn sync_folders(_state: &Arc<Mutex<MlState>>, _folders: &[String]) {}
 
+/// `search_samples` vibe/both without `ml`: the call is understood but
+/// this host cannot serve it — same answer as `download_model`.
+pub(crate) fn search_samples(
+    _state: &Arc<Mutex<MlState>>,
+    _query: &str,
+    _mode: &str,
+    _kind: Option<&str>,
+    _limit: Option<u64>,
+    _name_mode: Value,
+) -> Result<Value, CoreError> {
+    Err(feature_missing())
+}
+
 fn feature_missing() -> CoreError {
     CoreError::new(
         "engine_required",

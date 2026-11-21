@@ -72,10 +72,17 @@ const TOKENIZER_JSON: &str = "tokenizer.json";
 ///
 /// Load once (session setup compiles the ONNX graphs and is expensive) and
 /// reuse; not real-time safe — call from worker threads only.
+///
+/// The two halves load independently: [`Clap::load_audio`] takes just the
+/// audio session (index jobs never embed text, so they skip the ~126 MB
+/// text model) and [`Clap::load_text`] takes just the text session +
+/// tokenizer (a vibe-search query never embeds audio). [`Clap::load`]
+/// loads all three. Calling the embed method whose half was not loaded
+/// is an [`MlError::InvalidInput`] naming the loader to use.
 pub struct Clap {
-    audio: Session,
-    text: Session,
-    tokenizer: Tokenizer,
+    audio: Option<Session>,
+    text: Option<Session>,
+    tokenizer: Option<Tokenizer>,
 }
 
 impl Clap {
@@ -87,27 +94,52 @@ impl Clap {
     /// `onnx/audio_model_quantized.onnx`, `onnx/text_model_quantized.onnx`,
     /// or `tokenizer.json` is missing under `dir`.
     pub fn load(dir: &Path) -> Result<Clap, MlError> {
-        let files = [
-            dir.join(AUDIO_ONNX),
-            dir.join(TEXT_ONNX),
-            dir.join(TOKENIZER_JSON),
-        ];
-        if files.iter().any(|p| !p.is_file()) {
-            return Err(MlError::ModelNotDownloaded {
-                name: "clap".to_string(),
-            });
-        }
-        let audio = session(&files[0])?;
-        let text = session(&files[1])?;
-        let tokenizer = Tokenizer::from_file(&files[2]).map_err(|e| MlError::Tokenizer {
-            path: files[2].clone(),
-            message: format!("failed to load tokenizer.json: {e}"),
-        })?;
+        need_files(dir, &[AUDIO_ONNX, TEXT_ONNX, TOKENIZER_JSON])?;
+        let mut clap = Clap::load_audio(dir)?;
+        clap.load_text_in(dir)?;
+        Ok(clap)
+    }
+
+    /// Loads only the audio encoder — what embedding-index jobs need.
+    /// [`Clap::embed_text`] on the result errors naming this loader.
+    pub fn load_audio(dir: &Path) -> Result<Clap, MlError> {
+        need_files(dir, &[AUDIO_ONNX])?;
+        let audio = session(&dir.join(AUDIO_ONNX))?;
         Ok(Clap {
-            audio,
-            text,
-            tokenizer,
+            audio: Some(audio),
+            text: None,
+            tokenizer: None,
         })
+    }
+
+    /// Loads only the text encoder + tokenizer — what a vibe-search
+    /// query needs; the audio session is never touched.
+    /// [`Clap::embed_audio`] on the result errors naming this loader.
+    pub fn load_text(dir: &Path) -> Result<Clap, MlError> {
+        let mut clap = Clap {
+            audio: None,
+            text: None,
+            tokenizer: None,
+        };
+        clap.load_text_in(dir)?;
+        Ok(clap)
+    }
+
+    /// The shared text-session + tokenizer load behind [`Clap::load`]
+    /// and [`Clap::load_text`]. File check first so a missing file is a
+    /// [`MlError::ModelNotDownloaded`], not a session/parse error.
+    fn load_text_in(&mut self, dir: &Path) -> Result<(), MlError> {
+        need_files(dir, &[TEXT_ONNX, TOKENIZER_JSON])?;
+        self.text = Some(session(&dir.join(TEXT_ONNX))?);
+        let tokenizer_path = dir.join(TOKENIZER_JSON);
+        self.tokenizer =
+            Some(
+                Tokenizer::from_file(&tokenizer_path).map_err(|e| MlError::Tokenizer {
+                    path: tokenizer_path,
+                    message: format!("failed to load tokenizer.json: {e}"),
+                })?,
+            );
+        Ok(())
     }
 
     /// Embeds a mono 48 kHz clip into the shared CLAP space.
@@ -129,14 +161,16 @@ impl Clap {
                     .to_string(),
             });
         }
+        let audio = self.audio.as_mut().ok_or_else(|| MlError::InvalidInput {
+            message: "this Clap has no audio session (loaded with Clap::load_text): reload with Clap::load or Clap::load_audio to embed audio".to_string(),
+        })?;
         let feats = log_mel_features(mono_48k);
         let input = Tensor::from_array((
             [1usize, 1, CLAP_FRAMES, CLAP_MELS],
             feats.into_boxed_slice(),
         ))
         .map_err(|e| MlError::Ort(format!("building input_features tensor: {e}")))?;
-        let mut outputs = self
-            .audio
+        let mut outputs = audio
             .run(ort::inputs!["input_features" => input])
             .map_err(|e| MlError::Ort(format!("audio embed inference failed: {e}")))?;
         let value = outputs.remove("audio_embeds").ok_or_else(|| {
@@ -163,8 +197,15 @@ impl Clap {
                 message: "embed_text got an empty string: pass a non-empty description like \"kick drum\"".to_string(),
             });
         }
-        let encoding = self
-            .tokenizer
+        let (text_session, tokenizer) = match (&mut self.text, &self.tokenizer) {
+            (Some(t), Some(k)) => (t, k),
+            _ => {
+                return Err(MlError::InvalidInput {
+                    message: "this Clap has no text session (loaded with Clap::load_audio): reload with Clap::load or Clap::load_text to embed text".to_string(),
+                })
+            }
+        };
+        let encoding = tokenizer
             .encode(text, true)
             .map_err(|e| MlError::Tokenizer {
                 path: PathBuf::from(TOKENIZER_JSON),
@@ -174,8 +215,7 @@ impl Clap {
         let len = ids.len();
         let input = Tensor::from_array(([1usize, len], ids.into_boxed_slice()))
             .map_err(|e| MlError::Ort(format!("building input_ids tensor: {e}")))?;
-        let mut outputs = self
-            .text
+        let mut outputs = text_session
             .run(ort::inputs!["input_ids" => input])
             .map_err(|e| MlError::Ort(format!("text embed inference failed: {e}")))?;
         let value = outputs.remove("text_embeds").ok_or_else(|| {
@@ -189,6 +229,17 @@ impl Clap {
             .map_err(|e| MlError::Ort(format!("reading text_embeds output: {e}")))?;
         l2_normalize(data)
     }
+}
+
+/// The loaders' shared file gate: every `dir`-relative file must exist
+/// or the model counts as not downloaded.
+fn need_files(dir: &Path, files: &[&str]) -> Result<(), MlError> {
+    if files.iter().any(|f| !dir.join(f).is_file()) {
+        return Err(MlError::ModelNotDownloaded {
+            name: "clap".to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Cosine similarity of two L2-normalized embeddings (their dot product).

@@ -8228,12 +8228,12 @@ impl Core {
             "name" => {}
             "vibe" | "both" => {
                 return Err(invalid_args(
-                    "vibe search needs the local CLAP model, not available yet; use mode \"name\"",
+                    "vibe search is served by the host (the app or rdaw-headless), which holds the CLAP text encoder and the folder indexes — this document core only answers mode \"name\". On a host it needs the local CLAP model: download_model {\"name\":\"clap\"} (watch progress with ml_status), or use mode \"name\"",
                 ));
             }
             other => {
                 return Err(invalid_args(format!(
-                    "unknown mode \"{other}\". Valid modes: \"name\" (default), \"vibe\", \"both\" — vibe/both need the local CLAP model, not available yet; use mode \"name\""
+                    "unknown mode \"{other}\". Valid modes: \"name\" (default), \"vibe\", \"both\" — vibe/both are served by the host and need the local CLAP model (download_model {{\"name\":\"clap\"}}); use mode \"name\""
                 )));
             }
         }
@@ -9568,7 +9568,9 @@ fn name_score(query_tokens: &[String], stem: &str) -> Option<u32> {
 /// Drum kind guessed from the name: kick|snare|clap|hat|cymbal|tom|
 /// perc|other (`kick_808` → kick, `hat_open` → hat, `crash` → cymbal,
 /// `rim`/`shaker`/`perc_*` → perc, anything unrecognized → other).
-fn sample_kind(stem: &str) -> &'static str {
+/// `pub` for the host's vibe search, which guesses folder hits' kinds
+/// the same way name mode does (`rdaw_core::core::sample_kind`).
+pub fn sample_kind(stem: &str) -> &'static str {
     let tokens = name_tokens(stem);
     let any = |pred: fn(&str) -> bool| tokens.iter().any(|t| pred(t));
     if any(|t| t.contains("kick")) {

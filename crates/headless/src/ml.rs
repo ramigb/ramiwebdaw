@@ -8,11 +8,12 @@
 //! channels the `rdaw-ml` API already provides, not through this
 //! mutex, so the lock is only ever contended by quick snapshot writes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use rdaw_core::core::sample_kind;
 use rdaw_core::CoreError;
 use rdaw_engine::decode_mono;
 use rdaw_ml::{
@@ -25,6 +26,10 @@ use serde_json::{json, Value};
 const EMBED_RATE: u32 = 48_000;
 /// The model whose readiness gates library-folder indexing.
 const INDEX_MODEL: &str = "clap";
+/// `search_samples`' default result cap — mirrors core's
+/// `SEARCH_DEFAULT_LIMIT` (the name-mode pass the dispatcher runs
+/// first already range-checked the caller's `limit`).
+const SEARCH_DEFAULT_LIMIT: u64 = 50;
 
 /// Where [`MlState`] looks for models and writes index files —
 /// injectable so tests can point both at tempdirs instead of the real
@@ -116,6 +121,10 @@ pub(crate) struct MlState {
     /// Finished indexes by canonical folder path — the corpus
     /// `search_samples`' vibe mode (C-222) scans.
     indexes: HashMap<PathBuf, Arc<FolderIndex>>,
+    /// The cached CLAP text session vibe queries embed through —
+    /// behind its own mutex, never inside the [`MlState`] lock, so a
+    /// session load or an embedding can't stall `ml_status`.
+    text: Arc<TextClap>,
 }
 
 impl MlState {
@@ -128,14 +137,22 @@ impl MlState {
 
 /// The shared state the [`crate::dispatch::Dispatcher`] holds.
 pub(crate) fn shared(dirs: MlDirs) -> Arc<Mutex<MlState>> {
-    Arc::new(Mutex::new(MlState {
-        models_dir: dirs.models_dir,
-        index_dir: dirs.index_dir,
+    let text = Arc::new(TextClap::new(&dirs.models_dir));
+    let state = Arc::new(Mutex::new(MlState {
+        models_dir: dirs.models_dir.clone(),
+        index_dir: dirs.index_dir.clone(),
         folders: Vec::new(),
         downloads: HashMap::new(),
         indexing: BTreeMap::new(),
         indexes: HashMap::new(),
-    }))
+        text: Arc::clone(&text),
+    }));
+    // A model already on disk warms its text session in the background
+    // so the first vibe query doesn't eat the session load.
+    if model_ready(INDEX_MODEL, &dirs.models_dir) {
+        std::thread::spawn(move || text.warm());
+    }
+    state
 }
 
 fn lock(state: &Arc<Mutex<MlState>>) -> std::sync::MutexGuard<'_, MlState> {
@@ -193,6 +210,12 @@ pub(crate) fn download_model(state: &Arc<Mutex<MlState>>, name: &str) -> Result<
         // kick without waiting for the next dispatch.
         if result.is_ok() {
             maybe_spawn(&worker_state);
+            // A fresh CLAP also unblocks vibe queries — warm the
+            // cached text session off-thread so the first search
+            // doesn't eat the session load.
+            if worker_name == INDEX_MODEL {
+                preload_text(&worker_state);
+            }
         }
     });
     Ok(json!({ "status": "downloading" }))
@@ -410,7 +433,8 @@ fn index_file_in(index_dir: &Path, folder: &Path) -> PathBuf {
 /// [`spawn_index`]'s [`Embedder`]. The `Clap` session loads lazily on
 /// the job thread's first file — session setup compiles the ONNX
 /// graphs and is expensive — then is reused for the rest of the
-/// folder.
+/// folder. `Clap::load_audio` so an index job never pays for the
+/// unused ~126 MB text encoder.
 struct ClapEmbedder {
     /// The `clap` model dir (`<models_dir>/clap`).
     dir: PathBuf,
@@ -426,7 +450,7 @@ impl ClapEmbedder {
 impl Embedder for ClapEmbedder {
     fn embed(&mut self, path: &Path) -> Result<[f32; EMBED_DIM], MlError> {
         if self.clap.is_none() {
-            self.clap = Some(Clap::load(&self.dir)?);
+            self.clap = Some(Clap::load_audio(&self.dir)?);
         }
         let mono =
             decode_mono(path, EMBED_RATE).map_err(|message| MlError::InvalidInput { message })?;
@@ -434,5 +458,376 @@ impl Embedder for ClapEmbedder {
         // full-file — upgrade to a bounded decode for long files.
         let first = &mono[..mono.len().min(10 * EMBED_RATE as usize)];
         self.clap.as_mut().expect("loaded above").embed_audio(first)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// search_samples vibe/both (C-222): CLAP text query → cosine over the
+// ready folder indexes, merged with core's name-mode results.
+// ---------------------------------------------------------------------------
+
+/// Warm the cached CLAP text session on a background thread so the
+/// first vibe query usually finds it loaded (a query arriving sooner
+/// waits out the in-flight load under the same mutex).
+fn preload_text(state: &Arc<Mutex<MlState>>) {
+    let text = { lock(state).text.clone() };
+    std::thread::spawn(move || text.warm());
+}
+
+/// The lazily-loaded CLAP text session shared by `search_samples`
+/// vibe queries. Lives behind its own mutex — deliberately OUTSIDE
+/// the [`MlState`] lock — so a seconds-long first session compile or
+/// an embedding never stalls `ml_status` (and a second loader just
+/// waits out the in-flight one rather than compiling twice).
+struct TextClap {
+    /// The `clap` model dir (`<models_dir>/clap`).
+    dir: PathBuf,
+    /// `None` until first load; a failed load stays `None` so the next
+    /// call retries.
+    clap: Mutex<Option<Clap>>,
+}
+
+impl TextClap {
+    fn new(models_dir: &Path) -> Self {
+        TextClap {
+            dir: models_dir.join(INDEX_MODEL),
+            clap: Mutex::new(None),
+        }
+    }
+
+    /// Loads the text session if it isn't loaded yet; errors (missing
+    /// model files, unavailable ONNX runtime) are swallowed — the next
+    /// `embed`/`warm` retries and reports the real error.
+    fn warm(&self) {
+        let mut guard = self.clap.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Clap::load_text(&self.dir).ok();
+        }
+    }
+
+    /// Embeds `text`, loading the session on first use.
+    fn embed(&self, text: &str) -> Result<[f32; EMBED_DIM], MlError> {
+        let mut guard = self.clap.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(Clap::load_text(&self.dir)?);
+        }
+        guard.as_mut().expect("loaded above").embed_text(text)
+    }
+}
+
+/// `search_samples` modes `"vibe"`/`"both"`: embed `query` with the
+/// cached CLAP text session and rank every ready folder index by
+/// cosine similarity. `name_mode` is the core's name-mode reply — its
+/// arg validation (query/kind/limit) already ran with identical
+/// errors, and its `results` lead the `"both"` merge. Answers an
+/// LLM-fixable error when the model or the ONNX runtime is missing;
+/// `"both"` never silently degrades to name hits.
+pub(crate) fn search_samples(
+    state: &Arc<Mutex<MlState>>,
+    query: &str,
+    mode: &str,
+    kind: Option<&str>,
+    limit: Option<u64>,
+    name_mode: Value,
+) -> Result<Value, CoreError> {
+    let (indexes, status, text, models_dir) = {
+        let mut s = lock(state);
+        harvest(&mut s);
+        (
+            s.indexes.clone(),
+            vibe_status(&s),
+            Arc::clone(&s.text),
+            s.models_dir.clone(),
+        )
+    };
+    if !model_ready(INDEX_MODEL, &models_dir) || !rdaw_ml::runtime_available() {
+        return Err(vibe_model_missing(mode));
+    }
+    let q = text.embed(query).map_err(|e| vibe_embed_error(mode, e))?;
+    let limit = limit.unwrap_or(SEARCH_DEFAULT_LIMIT) as usize;
+    let hits = vibe_hits(&indexes, &q, kind);
+    let vibe_reply = |results: Vec<Value>, total: usize| {
+        json!({
+            "results": results,
+            "total": total,
+            "vibe_status": status,
+        })
+    };
+    match mode {
+        "both" => {
+            let (results, total) = merge_both(name_results(&name_mode), &hits, limit);
+            Ok(vibe_reply(results, total))
+        }
+        _ => {
+            let total = hits.len();
+            let results: Vec<Value> = hits.iter().take(limit).map(VibeHit::to_json).collect();
+            Ok(vibe_reply(results, total))
+        }
+    }
+}
+
+/// The `"vibe_status"` wire value: `"indexing"` while any library
+/// folder's job still runs (results cover what is ready so far),
+/// `"ready"` when every folder has a harvested index, else `"idle"` —
+/// no folders, jobs never spawned, or every job failed/cancelled.
+/// Caller holds the lock.
+fn vibe_status(s: &MlState) -> &'static str {
+    if s.folders.is_empty() {
+        return "idle";
+    }
+    if s.folders.iter().any(|f| {
+        s.indexing
+            .get(f)
+            .is_some_and(|e| e.state == FolderState::Indexing)
+    }) {
+        return "indexing";
+    }
+    if s.folders.iter().all(|f| s.indexes.contains_key(f)) {
+        return "ready";
+    }
+    "idle"
+}
+
+/// One vibe hit, pre-JSON: everything the wire shape needs plus the
+/// `path` the `"both"` merge dedupes on.
+struct VibeHit {
+    name: String,
+    kind: &'static str,
+    path: String,
+    score: f32,
+}
+
+impl VibeHit {
+    /// The folder-hit `results[]` shape plus the cosine `score`.
+    fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "source": "folder",
+            "kind": self.kind,
+            "path": self.path,
+            "score": self.score,
+        })
+    }
+}
+
+/// Every kind-filtered hit across `indexes` for `q`, merged by score
+/// desc (ties by path, so the merge is deterministic across HashMap
+/// order). The full list — callers take `total` from its length before
+/// truncating to `limit`. `name` is the file stem and `kind` is core's
+/// name-mode guess, so the `kind` filter matches name mode exactly.
+fn vibe_hits(
+    indexes: &HashMap<PathBuf, Arc<FolderIndex>>,
+    q: &[f32; EMBED_DIM],
+    kind: Option<&str>,
+) -> Vec<VibeHit> {
+    let mut hits: Vec<VibeHit> = Vec::new();
+    for (folder, index) in indexes {
+        for (rel, score) in index.search(q, index.len()) {
+            let name = rel
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let k = sample_kind(&name);
+            if kind.is_some_and(|f| f != k) {
+                continue;
+            }
+            hits.push(VibeHit {
+                name,
+                kind: k,
+                // Same spelling name mode produces: the library-folder
+                // string joined with the walk's relative path, so
+                // "both" dedupes on exact-equal paths.
+                path: folder.join(&rel).to_string_lossy().into_owned(),
+                score,
+            });
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    hits
+}
+
+/// The `results` array out of a core `search_samples` reply (an array
+/// by contract; a malformed reply degrades to an empty list, never a
+/// panic).
+fn name_results(name_mode: &Value) -> Vec<Value> {
+    name_mode["results"].as_array().cloned().unwrap_or_default()
+}
+
+/// Mode `"both"`: `name_results` first, then each vibe hit whose
+/// `path` is not already listed (kit hits carry no `path` and never
+/// dedupe). `total` counts the merged list before `limit` truncates
+/// it.
+fn merge_both(name_results: Vec<Value>, hits: &[VibeHit], limit: usize) -> (Vec<Value>, usize) {
+    let mut seen: HashSet<String> = name_results
+        .iter()
+        .filter_map(|h| h["path"].as_str().map(str::to_string))
+        .collect();
+    let mut results = name_results;
+    for hit in hits {
+        if seen.insert(hit.path.clone()) {
+            results.push(hit.to_json());
+        }
+    }
+    let total = results.len();
+    results.truncate(limit);
+    (results, total)
+}
+
+/// What both vibe modes answer when the CLAP model or the ONNX runtime
+/// is missing: an `invalid_args` naming the fix (`download_model`,
+/// watch `ml_status`) and the always-available fallback (`"name"`).
+/// `"both"` errors the same — never silently degrades.
+fn vibe_model_missing(mode: &str) -> CoreError {
+    CoreError::new(
+        "invalid_args",
+        format!(
+            "mode \"{mode}\" needs the local CLAP model, which is not ready on this machine: \
+             call download_model {{\"name\":\"clap\"}} and watch ml_status until the model is \
+             ready, or use mode \"name\""
+        ),
+    )
+}
+
+/// An [`MlError`] from query embedding as a tool error:
+/// `ModelNotDownloaded` (e.g. the files vanished between the readiness
+/// check and the load) is the same fix as the missing-model gate;
+/// anything else passes its own message through.
+fn vibe_embed_error(mode: &str, e: MlError) -> CoreError {
+    match e {
+        MlError::ModelNotDownloaded { .. } => vibe_model_missing(mode),
+        _ => CoreError::new(
+            "invalid_args",
+            format!("mode \"{mode}\" failed to embed the query: {e}"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One-hot embedding vectors so `query_at(0)` scores each entry by
+    /// its dim-0 coordinate.
+    fn emb(v: f32) -> [f32; EMBED_DIM] {
+        let mut e = [0.0f32; EMBED_DIM];
+        e[0] = v;
+        e
+    }
+
+    fn query() -> [f32; EMBED_DIM] {
+        emb(1.0)
+    }
+
+    fn index(items: &[(&str, f32)]) -> Arc<FolderIndex> {
+        Arc::new(FolderIndex::from_embeddings(
+            items
+                .iter()
+                .map(|(p, v)| (PathBuf::from(p), emb(*v)))
+                .collect(),
+        ))
+    }
+
+    /// C-222: the merge over fake indexes — multi-folder score order,
+    /// kind filter, name/kind/path/score wire shape, and `"both"`
+    /// dedupe/limit/total — all without ONNX.
+    #[test]
+    fn vibe_merge_score_kind_dedupe_limit() {
+        let mut indexes = HashMap::new();
+        indexes.insert(
+            PathBuf::from("/a"),
+            index(&[
+                ("kick_a.wav", 0.9),
+                // Higher score than the kicks but filtered out by kind.
+                ("hat_a.wav", 0.99),
+                ("snare_a.wav", 0.5),
+            ]),
+        );
+        indexes.insert(
+            PathBuf::from("/b"),
+            index(&[("kick_b.wav", 0.95), ("perc_b.wav", 0.1)]),
+        );
+        let q = query();
+
+        // Merged across folders by score desc; kind filter applied.
+        let hits = vibe_hits(&indexes, &q, Some("kick"));
+        let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["kick_b", "kick_a"]);
+        let hits = vibe_hits(&indexes, &q, None);
+        let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["hat_a", "kick_b", "kick_a", "snare_a", "perc_b"]);
+        assert!(
+            hits.windows(2).all(|w| w[0].score >= w[1].score),
+            "sorted by score desc"
+        );
+
+        // The wire shape: folder hit + score.
+        let j = hits[1].to_json();
+        assert_eq!(j["name"], "kick_b");
+        assert_eq!(j["source"], "folder");
+        assert_eq!(j["kind"], "kick");
+        assert_eq!(j["path"], "/b/kick_b.wav");
+        assert!((j["score"].as_f64().unwrap() - 0.95).abs() < 1e-6, "{j:?}");
+
+        // "both": name results first, vibe hits deduped by path,
+        // total counted before limit.
+        let name_results = vec![
+            json!({"name":"kick","source":"kit","kind":"kick","sample":"kit:kick"}),
+            json!({"name":"kick_a","source":"folder","kind":"kick","path":"/a/kick_a.wav"}),
+        ];
+        let (results, total) = merge_both(name_results.clone(), &hits, 50);
+        assert_eq!(total, 6, "2 name + 5 vibe − 1 deduped");
+        let names: Vec<&str> = results
+            .iter()
+            .map(|h| h["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["kick", "kick_a", "hat_a", "kick_b", "snare_a", "perc_b"]
+        );
+        assert!(
+            results[1].get("score").is_none(),
+            "name hits keep their shape — no score"
+        );
+        assert!(results[3]["score"].is_number(), "vibe hits score");
+
+        // limit cuts the list, never the total.
+        let (results, total) = merge_both(name_results, &hits, 3);
+        assert_eq!(total, 6);
+        assert_eq!(results.len(), 3);
+    }
+
+    /// C-222: `vibe_status` — idle with no folders or no jobs, indexing
+    /// while any folder builds, ready when every folder has an index.
+    #[test]
+    fn vibe_status_tracks_folder_jobs() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = shared(MlDirs {
+            models_dir: tmp.path().join("models"),
+            index_dir: tmp.path().join("index"),
+        });
+        let (fa, fb) = (PathBuf::from("/a"), PathBuf::from("/b"));
+        let mut s = lock(&state);
+        assert_eq!(vibe_status(&s), "idle", "no folders");
+        s.folders = vec![fa.clone(), fb.clone()];
+        assert_eq!(vibe_status(&s), "idle", "jobs never spawned");
+        s.indexes.insert(fa.clone(), index(&[]));
+        assert_eq!(vibe_status(&s), "idle", "/b has no job — not ready");
+        s.indexing.insert(
+            fb.clone(),
+            FolderEntry {
+                state: FolderState::Indexing,
+                job: None,
+                progress: IndexProgress::default(),
+                error: None,
+            },
+        );
+        assert_eq!(vibe_status(&s), "indexing");
+        s.indexing.get_mut(&fb).unwrap().state = FolderState::Ready;
+        s.indexes.insert(fb.clone(), index(&[]));
+        assert_eq!(vibe_status(&s), "ready");
     }
 }

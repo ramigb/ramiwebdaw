@@ -918,3 +918,6 @@
 {"ts":"2026-11-21T22:18:57.190Z","op":"set","id":"C-212","by":"orchestrator","cycle":35,"column":"review"}
 {"ts":"2026-11-21T22:19:27.795Z","op":"set","id":"C-212","by":"orchestrator","cycle":35,"column":"done"}
 {"ts":"2026-11-21T22:19:27.797Z","op":"comment","id":"C-212","text":"Browser Name/Vibe/Both switch + 'Indexing progress' status line (polls ml_status only while busy); Settings AI models row + Download button; fake.ts download_model/ml_status/vibe; drift allowlist trimmed; 7 new vitest","by":"orchestrator","cycle":35}
+{"ts":"2026-11-21T22:29:07.230Z","op":"set","id":"C-222","by":"orchestrator","cycle":35,"column":"review"}
+{"ts":"2026-11-21T22:36:58.979Z","op":"set","id":"C-222","by":"orchestrator","cycle":35,"column":"done"}
+{"ts":"2026-11-21T22:36:58.982Z","op":"comment","id":"C-222","text":"Dispatcher serves search_samples vibe/both from folder indexes (TextClap cached + preloaded, Clap load_audio/load_text split), merge/dedupe/vibe_status, model-missing error names download_model clap; real-model test kick #1; schema regenerated","by":"orchestrator","cycle":35}

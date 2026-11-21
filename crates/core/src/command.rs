@@ -2829,15 +2829,29 @@ pub enum Query {
 
     /// Search the starter kit and every library folder for samples.
     ///
-    /// `query`: one or more words matched against sample name stems
-    /// (`"deep kick"` finds `deep_kick_01.wav`); an empty query errors
-    /// — pass a word. `mode`: `"name"` (default) matches on the file
-    /// name; `"vibe"` and `"both"` need the local CLAP model and error
-    /// until it ships — use `"name"`. `kind`: optional filter, one of
+    /// `query`: in `"name"` mode, one or more words matched against
+    /// sample name stems (`"deep kick"` finds `deep_kick_01.wav`); in
+    /// `"vibe"`/`"both"` modes, a free-text sound description
+    /// (`"dark kick drum"`) ranked by CLAP text↔audio cosine
+    /// similarity over the library folders' embedding indexes. An
+    /// empty query errors — pass a word. `mode`: `"name"` (default)
+    /// matches on the file name; `"vibe"` returns vibe-ranked folder
+    /// hits only; `"both"` is the name results first, then vibe hits
+    /// not already listed (deduped by `path`), all cut to `limit`.
+    /// `kind`: optional filter, one of
     /// `kick|snare|clap|hat|cymbal|tom|perc|other`, guessed from the
     /// name (`kick_808` → kick, `hat_open` → hat, `crash` → cymbal,
-    /// `rim`/`shaker`/`perc_*` → perc); an unknown kind errors and
-    /// lists the valid ones. `limit`: max results, 1–200, default 50.
+    /// `rim`/`shaker`/`perc_*` → perc) — applies to vibe hits too; an
+    /// unknown kind errors and lists the valid ones. `limit`: max
+    /// results, 1–200, default 50.
+    ///
+    /// The vibe modes are served by the host (the app or
+    /// rdaw-headless), which owns the folder indexes and the CLAP text
+    /// encoder; they need the local CLAP model — fetch it with
+    /// `download_model {"name":"clap"}` and watch `ml_status` until the
+    /// model and folder indexes are ready. A document-only core (or a
+    /// missing model) answers an error naming that fix; use `"name"`
+    /// meanwhile.
     ///
     /// Sources: the 12 bundled starter-kit samples plus `.wav`, `.aif`,
     /// `.aiff`, `.flac`, `.mp3` and `.ogg` files (any case) found
@@ -2845,15 +2859,22 @@ pub enum Query {
     /// first; ties go kit before folder, then shorter name, then
     /// alphabetical. Returns `{"results":[{"name","source":"kit"|
     /// "folder","kind","sample"?: "kit:<name>" (kit hits only),
-    /// "path"?: <absolute path> (folder hits only)}],"total":<matches
-    /// before limiting>}`.
+    /// "path"?: <absolute path> (folder hits only),
+    /// "score"?: <cosine −1…1> (vibe hits only)}],
+    /// "total":<matches before limiting>}`; vibe/both replies add
+    /// `"vibe_status"`: `"ready"` when every folder's index is built,
+    /// `"indexing"` while any is still building (results cover what is
+    /// ready so far), `"idle"` when there are no folders or no jobs
+    /// yet.
     ///
     /// Example: `{"query":"search_samples","args":{"query":"kick","limit":10}}`
     SearchSamples {
-        /// Words to match against sample names.
+        /// Words to match against sample names, or a sound
+        /// description for vibe/both modes.
         query: String,
         /// `"name"` (default) | `"vibe"` | `"both"` — the vibe modes
-        /// error until the local CLAP model ships; use `"name"`.
+        /// are host-served and need the local CLAP model
+        /// (`download_model {"name":"clap"}`).
         #[serde(default)]
         mode: Option<String>,
         /// Optional drum-kind filter:
