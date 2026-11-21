@@ -606,3 +606,9 @@
 {"ts":"2026-11-21T05:29:41.075Z","op":"set","id":"C-147","by":"orchestrator","cycle":22,"column":"review"}
 {"ts":"2026-11-21T05:34:27.298Z","op":"set","id":"C-147","by":"orchestrator","cycle":22,"column":"done"}
 {"ts":"2026-11-21T05:34:27.300Z","op":"comment","id":"C-147","text":"analyze_audio (core) + render_and_analyze (headless intercept, offline render) queries; gen-types dedupes shared interfaces","by":"orchestrator","cycle":22}
+{"ts":"2026-11-21T05:35:03.996Z","op":"add","id":"C-154","title":"M7-7b recording engine side: engine recorder (rtrb ring → writer thread → WAV in media dir) + fake input source; headless start/stop_recording wiring lands the take via Core::land_recording at the record-start tick; test: fake-input recording lands at the right tick","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M7","assignee":"engineer","cycle":22}
+{"ts":"2026-11-21T05:35:04.290Z","op":"comment","id":"C-148","text":"c22: split. C-148 = core side (arm/monitor/active_take/start/stop_recording commands + Core::land_recording + take-stack rule + 2-takes test). Engine recorder + headless wiring moved to the new M7-7b card.","by":"orchestrator","cycle":22}
+{"ts":"2026-11-21T05:35:35.088Z","op":"set","id":"C-148","by":"orchestrator","cycle":22,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T05:35:35.372Z","op":"set","id":"C-29","by":"orchestrator","cycle":22,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T05:39:05.358Z","op":"set","id":"C-29","by":"orchestrator","cycle":22,"column":"done"}
+{"ts":"2026-11-21T05:39:05.360Z","op":"comment","id":"C-29","text":"ui/src/parity.lint.test.ts: forbids store writes outside store.ts and non-dispatch transport mutations; self-test on synthetic offender","by":"orchestrator","cycle":22}
