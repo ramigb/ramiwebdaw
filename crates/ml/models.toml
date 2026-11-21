@@ -1,0 +1,51 @@
+# AI models RamiWebDAW downloads on demand (never bundled).
+# Every file is pinned to a commit and verified by SHA-256 before use.
+# Read by crates/ml (download_model) and scripts/fetch-models.sh.
+
+[[model]]
+name = "clap"
+description = "CLAP HTSAT-unfused audio + text encoders (int8 ONNX export of laion/clap-htsat-unfused by Xenova)"
+license = "Apache-2.0"
+homepage = "https://huggingface.co/laion/clap-htsat-unfused"
+
+[[model.files]]
+path = "onnx/audio_model_quantized.onnx"
+url = "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/c28f2883575e590e04d3146ff0713c2448d691ba/onnx/audio_model_quantized.onnx"
+sha256 = "3fcff2c8824e7bcb83a983f2a49edab3b60cbcf4872ac70efee517355173bd1f"
+size = 34301667
+
+[[model.files]]
+path = "onnx/text_model_quantized.onnx"
+url = "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/c28f2883575e590e04d3146ff0713c2448d691ba/onnx/text_model_quantized.onnx"
+sha256 = "1a3df8b197e249816e08415fd040434c44762b2eea7eb7bf8a48a0f0bf3c14e5"
+size = 126603263
+
+[[model.files]]
+path = "tokenizer.json"
+url = "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/c28f2883575e590e04d3146ff0713c2448d691ba/tokenizer.json"
+sha256 = "dc239041d98de27ffc3975473a1a23e3db4c937b23c138c38bbc66588bd247e5"
+size = 2108774
+
+[[model.files]]
+path = "tokenizer_config.json"
+url = "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/c28f2883575e590e04d3146ff0713c2448d691ba/tokenizer_config.json"
+sha256 = "2c964a338683aec3695ea37687271e75b40905233f5d2a5bbb9be8cb40c4d0a0"
+size = 1392
+
+[[model.files]]
+path = "special_tokens_map.json"
+url = "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/c28f2883575e590e04d3146ff0713c2448d691ba/special_tokens_map.json"
+sha256 = "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f"
+size = 280
+
+[[model.files]]
+path = "preprocessor_config.json"
+url = "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/c28f2883575e590e04d3146ff0713c2448d691ba/preprocessor_config.json"
+sha256 = "9739f58296aa6f9ac18008fd0150fb2649bc554985fbde86d0a4041c882ac753"
+size = 541
+
+[[model.files]]
+path = "config.json"
+url = "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/c28f2883575e590e04d3146ff0713c2448d691ba/config.json"
+sha256 = "39c6d90fe29cf2cce650dd5c92c38a1e35b130d9ce0bb98585222ad687ad979b"
+size = 699
