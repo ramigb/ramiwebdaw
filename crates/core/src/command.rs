@@ -1343,6 +1343,48 @@ pub enum Command {
         points: Vec<EnergyPoint>,
     },
 
+    /// Arrange the song into a NEW branch: each section's number of
+    /// playing tracks follows the energy curve drawn with
+    /// `set_energy_points` (docs/product.md §6.14).
+    ///
+    /// For every section (`get_context` → `project.sections`) the mean
+    /// energy over its range picks how many tracks are "active" there
+    /// — `round(mean × track_count)`, at least 1 — walking a role
+    /// ladder: drums → bass → chords → lead → fx → vocal → other (set
+    /// roles with `set_track_role`). High-energy sections get more
+    /// roles playing, low ones fewer — the count never drops when the
+    /// mean rises. Clips of a track inactive in a section are muted
+    /// there (clips start-positioned inside the section); a section
+    /// where an active track has no clip starting gets that track's
+    /// first clip tiled across it (same slot/takes, last copy trimmed
+    /// to the section end). `seed` (default 0) only rotates the order
+    /// BETWEEN tracks of the same role — same seed + same project =
+    /// same arrangement.
+    ///
+    /// The result always lands in a NEW branch — the live project is
+    /// never touched. `name`: optional branch name, unique, 1–64
+    /// characters, no path characters (default "fill-1", "fill-2", …
+    /// the first free one; a taken name errors and lists the existing
+    /// names). Returns
+    /// `{"branch_id","name","sections":[{"section","name","mean_energy","active_tracks","active_roles"}]}`
+    /// — `switch_branch` to it to hear the arrangement; nothing sounds
+    /// different until you do. Errors when there is nothing to shape:
+    /// no sections → call `add_section` first; no energy curve →
+    /// `set_energy_points` first; no track with clips →
+    /// `add_pattern_clip`/`add_audio_clip` first. NOT undoable, no
+    /// history entry on the live branch.
+    ///
+    /// Example: `{"cmd":"fill_from_curve","args":{"seed":7,"name":"big-hook"}}`
+    FillFromCurve {
+        /// Seeded rotation between same-role tracks; default 0.
+        #[serde(default)]
+        seed: Option<u64>,
+        /// Optional new-branch name; default "fill-1", "fill-2", …
+        /// the first free one.
+        #[serde(default)]
+        name: Option<String>,
+    },
+
     /// Add a pad to a kit-sampler track.
     ///
     /// `track`: id of a track whose instrument is a kit sampler (a
@@ -2407,6 +2449,7 @@ impl Command {
             Command::UpdateSection { .. } => "update_section",
             Command::RemoveSection { .. } => "remove_section",
             Command::SetEnergyPoints { .. } => "set_energy_points",
+            Command::FillFromCurve { .. } => "fill_from_curve",
             Command::AddPad { .. } => "add_pad",
             Command::UpdatePad { .. } => "update_pad",
             Command::RemovePad { .. } => "remove_pad",
@@ -3548,6 +3591,13 @@ mod tests {
                 "set_energy_points",
             ),
             (
+                Command::FillFromCurve {
+                    seed: None,
+                    name: None,
+                },
+                "fill_from_curve",
+            ),
+            (
                 Command::SetTrackVolume {
                     track: String::new(),
                     volume_db: 0.0,
@@ -3879,6 +3929,10 @@ mod tests {
             Command::MergeBranch {
                 from: String::new(),
                 into: None,
+            },
+            Command::FillFromCurve {
+                seed: None,
+                name: None,
             },
             Command::Play {},
             Command::Stop {},

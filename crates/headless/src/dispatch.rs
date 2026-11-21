@@ -1439,6 +1439,7 @@ mod tests {
                 "update_section",
                 "remove_section",
                 "set_energy_points",
+                "fill_from_curve",
                 "add_pad",
                 "update_pad",
                 "remove_pad",

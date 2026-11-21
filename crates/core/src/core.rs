@@ -39,9 +39,9 @@ use crate::effects::{
 };
 use crate::media;
 use crate::model::{
-    slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget, ChatRole,
-    Clip, Effect, EffectKind, EnergyPoint, Instrument, Pad, PadMode, Pattern, PatternOrigin,
-    Project, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole,
+    mean_energy, slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget,
+    ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument, Pad, PadMode, Pattern,
+    PatternOrigin, Project, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole,
     AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
     CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY,
     ENERGY_POINTS_MAX, FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
@@ -1094,6 +1094,9 @@ impl Core {
             } => self.update_section(&section, name.as_deref(), start, end, &origin),
             Command::RemoveSection { section } => self.remove_section(&section, &origin),
             Command::SetEnergyPoints { points } => self.set_energy_points(points, &origin),
+            Command::FillFromCurve { seed, name } => {
+                self.fill_from_curve(seed, name.as_deref(), &origin)
+            }
             Command::AddPad {
                 track,
                 key,
@@ -1904,18 +1907,13 @@ impl Core {
         }
     }
 
-    /// `create_branch`: forks the current branch's doc (or
-    /// [`ProjectDoc::fork_at`] the moment's frontiers when
-    /// `from_moment` is given) into a new named branch entry — the
-    /// live doc is untouched. Names must be unique and filesystem-safe
-    /// (they name nothing on disk — `branches/<id>.loro` is keyed by
-    /// the generated id — but the product rule is "branch names never
-    /// contain paths").
-    fn create_branch(
-        &mut self,
-        name: &str,
-        from_moment: Option<&str>,
-    ) -> Result<DispatchOk, CoreError> {
+    /// The `create_branch`/`fill_from_curve` name check: trimmed,
+    /// 1–[`BRANCH_NAME_MAX_CHARS`] chars, unique (the error lists the
+    /// existing names) and never a path (names name nothing on disk —
+    /// `branches/<id>.loro` is keyed by the generated id — but the
+    /// product rule is "branch names never contain paths"). Returns
+    /// the trimmed name.
+    fn check_branch_name(&self, name: &str) -> Result<String, CoreError> {
         let name = name.trim();
         let len = name.chars().count();
         if len == 0 || len > BRANCH_NAME_MAX_CHARS {
@@ -1939,6 +1937,19 @@ impl Core {
                 self.branch_names().join(", ")
             )));
         }
+        Ok(name.to_string())
+    }
+
+    /// `create_branch`: forks the current branch's doc (or
+    /// [`ProjectDoc::fork_at`] the moment's frontiers when
+    /// `from_moment` is given) into a new named branch entry — the
+    /// live doc is untouched.
+    fn create_branch(
+        &mut self,
+        name: &str,
+        from_moment: Option<&str>,
+    ) -> Result<DispatchOk, CoreError> {
+        let name = self.check_branch_name(name)?;
         let (doc, base) = match from_moment {
             Some(id) => {
                 let m = self.resolve_moment(id)?;
@@ -1962,7 +1973,7 @@ impl Core {
         self.branches.insert(
             id.clone(),
             Branch {
-                name: name.to_string(),
+                name: name.clone(),
                 doc: Some(doc),
                 base,
             },
@@ -6880,6 +6891,172 @@ impl Core {
         })
     }
 
+    /// `fill_from_curve`: arranges the song into a NEW branch so each
+    /// section's active-track count follows the energy curve — the
+    /// live doc is untouched (like `create_branch`, `changed:false`).
+    ///
+    /// Plan (docs/architecture.md §3.5): candidate tracks = tracks
+    /// with ≥1 clip, ordered by the [`fill_role_rank`] ladder (ties by
+    /// arrange order; `seed` only ROTATES each same-role run, never
+    /// the ladder itself). Per section, `mean_energy` over its range
+    /// gives `target = clamp(round(mean·n), 1, n)` and the first
+    /// `target` candidates are active — so the count is monotone in
+    /// the mean. The branch doc gets ONE "Fill from curve" commit:
+    /// clips starting inside a section take `muted = !active` (a clip
+    /// inside overlapping sections takes the LAST section's verdict),
+    /// and a section where an active track has no clip starting gets
+    /// the track's first clip tiled across it — same slot/takes, the
+    /// last copy trimmed to the section end.
+    fn fill_from_curve(
+        &mut self,
+        seed: Option<u64>,
+        name: Option<&str>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        if project.sections.is_empty() {
+            return Err(invalid_args(
+                "fill_from_curve needs at least one section to shape the arrangement around. Add sections first with add_section: {\"cmd\":\"add_section\",\"args\":{\"name\":\"Hook\",\"start\":15360,\"end\":30720}} (1 bar = 3840 ticks)",
+            ));
+        }
+        if project.energy.is_empty() {
+            return Err(invalid_args(
+                "fill_from_curve needs an energy curve — it reads each section's mean energy to pick how many tracks play. Draw one first with set_energy_points: {\"cmd\":\"set_energy_points\",\"args\":{\"points\":[{\"tick\":0,\"value\":0.2},{\"tick\":15360,\"value\":0.9},{\"tick\":30720,\"value\":0.2}]}}",
+            ));
+        }
+        // `project.tracks` is arrange order; the stable sort groups by
+        // ladder rank keeping that order inside each run.
+        let mut candidates: Vec<&Track> = project
+            .tracks
+            .iter()
+            .filter(|t| !t.clips.is_empty())
+            .collect();
+        if candidates.is_empty() {
+            return Err(invalid_args(
+                "fill_from_curve found no track with clips — there is nothing to arrange. Add clips first with add_pattern_clip or add_audio_clip, e.g. {\"cmd\":\"add_pattern_clip\",\"args\":{\"track\":\"<track_id>\",\"pattern\":\"<pattern_id>\",\"start\":0}}",
+            ));
+        }
+        let name = match name {
+            Some(n) => self.check_branch_name(n)?,
+            None => {
+                let mut i = 1u64;
+                loop {
+                    let n = format!("fill-{i}");
+                    if !self.branches.values().any(|b| b.name == n) {
+                        break n;
+                    }
+                    i += 1;
+                }
+            }
+        };
+        candidates.sort_by_key(|t| fill_role_rank(t.role));
+        // The seed only rotates each same-role run — a keyed mix of
+        // (seed, rank) so every group's rotation is deterministic and
+        // independent of the other groups.
+        let seed = seed.unwrap_or(0);
+        let mut i = 0;
+        while i < candidates.len() {
+            let rank = fill_role_rank(candidates[i].role);
+            let mut j = i + 1;
+            while j < candidates.len() && fill_role_rank(candidates[j].role) == rank {
+                j += 1;
+            }
+            let len = j - i;
+            if len > 1 {
+                let rot = (fill_mix(seed ^ rank as u64) % len as u64) as usize;
+                candidates[i..j].rotate_left(rot);
+            }
+            i = j;
+        }
+        // The branch: a fork of the live doc (new peer id, shared
+        // media dir) whose doc gets the fill commit, then registers
+        // exactly like create_branch — the live doc is untouched.
+        let mut branch_core = self.fork();
+        let n = candidates.len();
+        // Clip id → muted, keyed so overlapping sections settle on the
+        // LAST one's verdict (sections are start-sorted). BTreeMap for
+        // a deterministic write order.
+        let mut mutes: BTreeMap<String, bool> = BTreeMap::new();
+        // (track id, new clip) tiled copies, in section×candidate order.
+        let mut adds: Vec<(String, Clip)> = Vec::new();
+        let mut sections_report: Vec<Value> = Vec::with_capacity(project.sections.len());
+        for s in &project.sections {
+            let m = mean_energy(&project.energy, s.start, s.end);
+            let target = ((f64::from(m) * n as f64).round() as usize).clamp(1, n);
+            let active_tracks: Vec<String> =
+                candidates[..target].iter().map(|t| t.id.clone()).collect();
+            let active_roles: Vec<&str> = candidates[..target]
+                .iter()
+                .map(|t| t.role.as_str())
+                .collect();
+            for t in &candidates {
+                let is_active = active_tracks.iter().any(|id| id == &t.id);
+                let mut starts_in_section = false;
+                for c in &t.clips {
+                    let start = clip_start(c);
+                    if s.start <= start && start < s.end {
+                        starts_in_section = true;
+                        mutes.insert(clip_id(c).to_string(), !is_active);
+                    }
+                }
+                if is_active && !starts_in_section {
+                    // Tile the track's FIRST clip across the section —
+                    // `expect` is safe: candidates all have ≥1 clip.
+                    let template = t
+                        .clips
+                        .iter()
+                        .min_by_key(|c| (clip_start(c), clip_id(c)))
+                        .expect("candidate tracks have at least one clip");
+                    let tlen = clip_len(template);
+                    let mut pos = s.start;
+                    while pos < s.end {
+                        let len = tlen.min(s.end - pos);
+                        let new_id = branch_core.next_id();
+                        adds.push((t.id.clone(), clip_tiled(template, new_id, pos, len)));
+                        pos += len;
+                    }
+                }
+            }
+            sections_report.push(json!({
+                "section": s.id,
+                "name": s.name,
+                "mean_energy": (f64::from(m) * 1000.0).round() / 1000.0,
+                "active_tracks": active_tracks,
+                "active_roles": active_roles,
+            }));
+        }
+        branch_core.commit(origin.clone(), "Fill from curve", move |root| {
+            for (cid, muted) in &mutes {
+                clip_map(root, cid)?.insert("muted", *muted)?;
+            }
+            for (tid, c) in &adds {
+                let list = clips_container(root, tid)?;
+                let cm = list.push_container(LoroMap::new())?;
+                write_clip_fields(&cm, c)?;
+            }
+            Ok(())
+        })?;
+        let base = self
+            .doc
+            .state_frontiers()
+            .iter()
+            .map(|i| i.to_string())
+            .collect();
+        let id = self.next_id();
+        self.branches.insert(
+            id.clone(),
+            Branch {
+                name: name.clone(),
+                doc: Some(branch_core.doc),
+                base,
+            },
+        );
+        Ok(DispatchOk {
+            value: json!({ "branch_id": id, "name": name, "sections": sections_report }),
+            changed: false,
+        })
+    }
+
     /// `add_pad`: validates the track is a kit sampler, the key is free,
     /// the sample is a valid `kit:<name>` ref, and every provided field
     /// is in range — then pushes the pad map inside ONE commit (one undo
@@ -11712,6 +11889,108 @@ fn clip_muted(c: &Clip) -> bool {
     match c {
         Clip::PatternClip { muted, .. } | Clip::AudioClip { muted, .. } => *muted,
     }
+}
+
+/// `fill_from_curve`'s role ladder (docs/architecture.md §3.5) —
+/// drums first, `Other` trailing so it is only ever a last resort.
+fn fill_role_rank(role: TrackRole) -> usize {
+    match role {
+        TrackRole::Drums => 0,
+        TrackRole::Bass => 1,
+        TrackRole::Chords => 2,
+        TrackRole::Lead => 3,
+        TrackRole::Fx => 4,
+        TrackRole::Vocal => 5,
+        TrackRole::Other => 6,
+    }
+}
+
+/// The SplitMix64 finalizer — a deterministic u64→u64 mix
+/// `fill_from_curve` uses to rotate same-role candidate groups by
+/// `seed` (same algorithm family as dice's `Rng`, keyed per group).
+fn fill_mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// `fill_from_curve`'s tiled copy of `clip` at a new position: fresh
+/// `id`, new `start`/`len`, unmuted — every other field carried over,
+/// so a pattern-clip copy stays linked to the same slot (one stack)
+/// and an audio-clip copy keeps its takes, active take, gain and
+/// fades. Source audio is referenced, never touched.
+fn clip_tiled(clip: &Clip, id: String, start: u64, len: u64) -> Clip {
+    match clip {
+        Clip::PatternClip { slot, offset, .. } => Clip::PatternClip {
+            id,
+            slot: slot.clone(),
+            start,
+            len,
+            offset: *offset,
+            muted: false,
+        },
+        Clip::AudioClip {
+            takes,
+            active,
+            gain_db,
+            fade_in,
+            fade_out,
+            fade_curve,
+            ..
+        } => Clip::AudioClip {
+            id,
+            takes: takes.clone(),
+            active: *active,
+            start,
+            len,
+            gain_db: *gain_db,
+            fade_in: *fade_in,
+            fade_out: *fade_out,
+            fade_curve: fade_curve.clone(),
+            muted: false,
+        },
+    }
+}
+
+/// Writes every field of `clip` into the fresh clip map `cm` — the
+/// exact layout `add_pattern_clip`, `add_audio_clip` and
+/// `duplicate_clips` produce (`fill_from_curve` writes its tiled
+/// copies the same way).
+fn write_clip_fields(cm: &LoroMap, clip: &Clip) -> LoroResult<()> {
+    cm.insert("id", clip_id(clip).to_string())?;
+    cm.insert("start", clip_start(clip) as i64)?;
+    cm.insert("len", clip_len(clip) as i64)?;
+    cm.insert("muted", clip_muted(clip))?;
+    match clip {
+        Clip::PatternClip { slot, offset, .. } => {
+            cm.insert("type", "pattern_clip")?;
+            cm.insert("slot", slot.clone())?;
+            cm.insert("offset", *offset as i64)?;
+        }
+        Clip::AudioClip {
+            takes,
+            active,
+            gain_db,
+            fade_in,
+            fade_out,
+            fade_curve,
+            ..
+        } => {
+            cm.insert("type", "audio_clip")?;
+            cm.insert("gain_db", *gain_db as f64)?;
+            cm.insert("fade_in", *fade_in as i64)?;
+            cm.insert("fade_out", *fade_out as i64)?;
+            cm.insert("fade_curve", fade_curve.clone())?;
+            cm.insert("active", *active as i64)?;
+            let tl = cm.insert_container("takes", LoroList::new())?;
+            for t in takes {
+                let tkm = tl.push_container(LoroMap::new())?;
+                tkm.insert("audio", t.audio.clone())?;
+                tkm.insert("src_offset_sec", t.src_offset_sec)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ticks → seconds at `tempo_bpm` (one beat = `PPQ` ticks) — the

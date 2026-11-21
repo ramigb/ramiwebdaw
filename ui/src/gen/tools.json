@@ -2498,6 +2498,35 @@
       "name": "set_energy_points"
     },
     {
+      "description": "Arrange the song into a NEW branch: each section's number of\nplaying tracks follows the energy curve drawn with\n`set_energy_points` (docs/product.md §6.14).\n\nFor every section (`get_context` → `project.sections`) the mean\nenergy over its range picks how many tracks are \"active\" there\n— `round(mean × track_count)`, at least 1 — walking a role\nladder: drums → bass → chords → lead → fx → vocal → other (set\nroles with `set_track_role`). High-energy sections get more\nroles playing, low ones fewer — the count never drops when the\nmean rises. Clips of a track inactive in a section are muted\nthere (clips start-positioned inside the section); a section\nwhere an active track has no clip starting gets that track's\nfirst clip tiled across it (same slot/takes, last copy trimmed\nto the section end). `seed` (default 0) only rotates the order\nBETWEEN tracks of the same role — same seed + same project =\nsame arrangement.\n\nThe result always lands in a NEW branch — the live project is\nnever touched. `name`: optional branch name, unique, 1–64\ncharacters, no path characters (default \"fill-1\", \"fill-2\", …\nthe first free one; a taken name errors and lists the existing\nnames). Returns\n`{\"branch_id\",\"name\",\"sections\":[{\"section\",\"name\",\"mean_energy\",\"active_tracks\",\"active_roles\"}]}`\n— `switch_branch` to it to hear the arrangement; nothing sounds\ndifferent until you do. Errors when there is nothing to shape:\nno sections → call `add_section` first; no energy curve →\n`set_energy_points` first; no track with clips →\n`add_pattern_clip`/`add_audio_clip` first. NOT undoable, no\nhistory entry on the live branch.\n\nExample: `{\"cmd\":\"fill_from_curve\",\"args\":{\"seed\":7,\"name\":\"big-hook\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "default": null,
+            "description": "Optional new-branch name; default \"fill-1\", \"fill-2\", …\nthe first free one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seed": {
+            "default": null,
+            "description": "Seeded rotation between same-role tracks; default 0.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "fill_from_curve"
+    },
+    {
       "description": "Add a pad to a kit-sampler track.\n\n`track`: id of a track whose instrument is a kit sampler (a\n`project.tracks[].id` from `get_context`; an unknown id errors and\nlists the kit track ids). `key`: MIDI note 0–127 that triggers the\npad; it must be free on that kit — if it is taken the error lists\nthe used keys (change that pad with `update_pad` instead).\n`sample`: what the pad plays. Accepted values are `\"kit:<name>\"`\nwhere `<name>` is a starter-kit sample — valid refs:\n`\"kit:kick\"`, `\"kit:kick_808\"`, `\"kit:snare\"`, `\"kit:clap\"`,\n`\"kit:rim\"`, `\"kit:hat_closed\"`, `\"kit:hat_open\"`, `\"kit:shaker\"`,\n`\"kit:tom\"`, `\"kit:perc_1\"`, `\"kit:perc_2\"`, `\"kit:crash\"` (an\nunknown ref errors and lists them). Imported-audio refs arrive\nwith `import_audio`; folder paths are never stored in the doc —\npeers must never receive local paths.\n\nOptional fields default like a fresh pad: `gain_db` −60–12 dB\n(0), `pan` −1–1 (0 = center), `pitch` −24–24 semitones (0),\n`start`/`end` 0–1 fractions of the sample with `start < end`\n(0, 1 = the whole sample), `attack_ms`/`decay_ms` 0–5000 (0),\n`sustain` 0–1 (1), `release_ms` 0–10000 (5), `choke` group 0–16\n(0 = none; pads in the same group cut each other), `mode`\n`\"one_shot\"` (play to the end) or `\"gated\"` (stop at note-off;\ndefault `\"one_shot\"`). Returns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_pad\",\"args\":{\"track\":\"t3f9k1\",\"key\":50,\"sample\":\"kit:rim\",\"choke\":2}}`",
       "input_schema": {
         "$defs": {
