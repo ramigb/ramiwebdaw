@@ -9,10 +9,10 @@ date when adding dependencies or pinned model downloads.
 | Name | Version | License | Used by |
 |------|---------|---------|---------|
 | loro | 1.18 | MIT | crates/core (project document CRDT) |
-| serde | 1.0 | MIT OR Apache-2.0 | crates/core (typed model) |
+| serde | 1.0 | MIT OR Apache-2.0 | crates/core (typed model), crates/ml (models.toml manifest) |
 | serde_json | 1.0 | MIT OR Apache-2.0 | crates/core (commit message envelopes), crates/headless (schema dump) |
 | schemars | 1.2 | MIT OR Apache-2.0 | crates/core, crates/headless (Command/Query → JSON Schema for tools.json) |
-| tempfile | 3.27 | MIT OR Apache-2.0 | crates/core (dev-only: save/open tests), crates/headless (dev-only: --project tests) |
+| tempfile | 3.27 | MIT OR Apache-2.0 | crates/core (dev-only: save/open tests), crates/headless (dev-only: --project tests), crates/ml (dev-only: download tests) |
 | proptest | 1.12 | MIT OR Apache-2.0 | crates/core (dev-only: property tests) |
 | tokio | 1.54 | MIT | crates/headless (async runtime for --ws / --mcp-stdio) |
 | tokio-tungstenite | 0.30 | MIT | crates/headless (WebSocket server for --ws, dev-only client for tests) |
@@ -29,6 +29,11 @@ date when adding dependencies or pinned model downloads.
 | tauri-build | 2 | MIT OR Apache-2.0 | src-tauri (build script) |
 | tauri-plugin-http | 2.9 | MIT OR Apache-2.0 | src-tauri (CORS-free fetch for agent providers) |
 | keyring | 3.6 | MIT OR Apache-2.0 | src-tauri (provider API keys in the OS keychain) |
+| ort | 2.0.0-rc.15 | MIT OR Apache-2.0 | crates/ml (ONNX Runtime sessions for CLAP/Demucs/Basic Pitch) |
+| ONNX Runtime | 1.32 | MIT | crates/ml (inference runtime; loaded at runtime via ort `load-dynamic` — dylib from ORT's own download or `<data dir>/ramiwebdaw/onnxruntime/`; ort `download-binaries` also fetches a prebuilt archive) |
+| toml | 0.9 | MIT OR Apache-2.0 | crates/ml (models.toml manifest parsing) |
+| sha2 | 0.10 | MIT OR Apache-2.0 | crates/ml (SHA-256 verify of downloaded model files) |
+| ureq | 3.5 | MIT OR Apache-2.0 | crates/ml (blocking HTTPS downloads in download_model) |
 
 ## UI (npm)
 

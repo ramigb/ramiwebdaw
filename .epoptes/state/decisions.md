@@ -175,3 +175,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c32 · M10 kept open: critic high C-215 (unbounded fill tiling → OOM from one huge section); M10 closes after C-215 + rerun of milestones-check M10 · untrusted-input non-negotiable
 2026-11-21 · c32 · M11 expanded into C-207..C-214 before M10 closed (planning only) · M10's last open item is one engineer fix; M11 can start alongside it next cycle
 2026-11-21 · c33 · CLAP for M11: Xenova/clap-htsat-unfused int8-quantized ONNX (audio 34 MB + text 127 MB) pinned to rev c28f288, not fp32 (619 MB) · 7 GB RAM box and smaller download; Apache-2.0; quality check is C-209's kick-vs-hat ranking test
+2026-11-21 · c33 · M10 closed without a second critic pass · its only high (C-215) is fixed and covered by fill_rejects_huge_section_without_oom; med/low follow-ups C-216..C-218 stay open like M1-M9's
+2026-11-21 · c33 · accepted ort load-dynamic deviation (C-207) · static ORT prebuilt needs glibc ≥2.38, WSL has 2.31; follow-up C-220 makes it Linux-only and pins the dylib download so fresh machines/check.sh work

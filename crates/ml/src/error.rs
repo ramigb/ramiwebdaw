@@ -1,0 +1,107 @@
+//! Error type for `rdaw-ml`. Messages are written for both humans and LLM
+//! tool callers: they say what went wrong and how to fix it.
+
+use std::fmt;
+use std::path::PathBuf;
+
+/// Errors from model manifest lookup, download/verify, and ONNX Runtime.
+#[derive(Debug)]
+pub enum MlError {
+    /// `models.toml` has no model with this name.
+    UnknownModel {
+        /// The name the caller passed.
+        name: String,
+        /// Valid model names, for the error message.
+        available: Vec<String>,
+    },
+    /// The model exists in the manifest but its files are not all on disk.
+    ModelNotDownloaded {
+        /// The model name.
+        name: String,
+    },
+    /// An expected model file is missing at a path the caller gave.
+    ModelFileMissing {
+        /// The missing file.
+        path: PathBuf,
+    },
+    /// HTTP download failed.
+    Download {
+        /// Manifest-relative file path being fetched.
+        path: String,
+        /// URL fetched.
+        url: String,
+        /// Underlying error text.
+        message: String,
+    },
+    /// Filesystem error while writing/verifying a download.
+    Io {
+        /// File involved.
+        path: PathBuf,
+        /// Underlying error.
+        source: std::io::Error,
+    },
+    /// Downloaded bytes did not match the manifest SHA-256.
+    HashMismatch {
+        /// Manifest-relative file path.
+        path: String,
+        /// Hash from `models.toml`.
+        expected: String,
+        /// Hash of the downloaded bytes.
+        actual: String,
+    },
+    /// The caller's cancel flag was set mid-download.
+    Cancelled,
+    /// ONNX Runtime error (environment, session, or model load).
+    Ort(String),
+}
+
+impl fmt::Display for MlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownModel { name, available } => write!(
+                f,
+                "unknown model \"{name}\". Available: {}",
+                available.join(", ")
+            ),
+            Self::ModelNotDownloaded { name } => write!(
+                f,
+                "model \"{name}\" is not downloaded. Run download_model {{\"name\":\"{name}\"}} or scripts/fetch-models.sh"
+            ),
+            Self::ModelFileMissing { path } => write!(
+                f,
+                "model file not found: {}. If it belongs to a manifest model, download it with download_model or scripts/fetch-models.sh; otherwise check the path",
+                path.display()
+            ),
+            Self::Download {
+                path,
+                url,
+                message,
+            } => write!(
+                f,
+                "failed to download \"{path}\" from {url}: {message}. Check the network connection and retry"
+            ),
+            Self::Io { path, source } => {
+                write!(f, "I/O error on {}: {source}", path.display())
+            }
+            Self::HashMismatch {
+                path,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "hash mismatch for \"{path}\": expected sha256 {expected}, got {actual}. The partial file was deleted; retry the download"
+            ),
+            Self::Cancelled => write!(f, "download cancelled"),
+            Self::Ort(message) => write!(f, "onnx runtime error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for MlError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
