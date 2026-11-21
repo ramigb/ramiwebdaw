@@ -615,3 +615,4 @@
 {"ts":"2026-11-21T05:44:10.946Z","op":"set","id":"C-148","by":"orchestrator","cycle":22,"column":"review"}
 {"ts":"2026-11-21T05:48:56.650Z","op":"set","id":"C-148","by":"orchestrator","cycle":22,"column":"done"}
 {"ts":"2026-11-21T05:48:56.652Z","op":"comment","id":"C-148","text":"core recording: set_track_arm/monitor, set_active_take, start/stop_recording (transport), Core::land_recording + take stack (covers clip start → take, else new clip); 2-takes test","by":"orchestrator","cycle":22}
+{"ts":"2026-11-21T05:49:15.765Z","op":"add","id":"C-155","title":"M7 render_and_analyze: optional moment?|branch? args (architecture.md:121) rendering a history preview or another branch, never switching the live doc","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M7","assignee":"engineer","priority":"low","cycle":22}
