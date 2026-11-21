@@ -529,3 +529,5 @@
 {"ts":"2026-11-21T03:51:23.055Z","op":"comment","id":"C-130","text":"conflict.rs three-way detect (edit, delete_vs_edit), resolve_conflict; 4 tests (done-when 4b)","by":"orchestrator","cycle":19}
 {"ts":"2026-11-21T03:51:23.354Z","op":"set","id":"C-133","by":"orchestrator","cycle":19,"column":"done"}
 {"ts":"2026-11-21T03:51:23.356Z","op":"comment","id":"C-133","text":"rewrite = add_alternative rule; another-bassline plan; vitest + turns.mjs case passes on real headless","by":"orchestrator","cycle":19}
+{"ts":"2026-11-21T03:52:35.104Z","op":"add","id":"C-138","title":"M6-8c core+ui: while previewing, get_context returns the moment's materialized project (+ top-level previewing id) so the UI mirror and the agent SEE the moment (milestones.md:107 'read-only view + playback'); core test + vitest; before C-134","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M6","assignee":"engineer","cycle":19}
+{"ts":"2026-11-21T03:52:35.399Z","op":"comment","id":"C-137","text":"Also gate PianoRoll edit gestures while get_context.previewing != null (C-132a gated only Playlist + StepSequencer).","by":"orchestrator","cycle":19}

@@ -123,3 +123,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c19 · switch_branch resets undo/redo (not per-branch undo stacks) · simplest correct rule; switching is not an undoable edit.
 2026-11-21 · c19 · while previewing, the UI shows the LIVE project dimmed + a banner and the engine plays the moment (get_context keeps the live project, adds `previewing`) · done-when 5 is "hear the old version"; showing the moment's visuals needs a query, left for later if the critic asks.
 2026-11-21 · c19 · merge conflicts are Core runtime state (not synced, cleared on switch/open/new) · conflicts are a post-merge UI prompt, not project data.
+2026-11-21 · c19 · SUPERSEDES the 'live project dimmed' line: while previewing, get_context will return the moment's project (card C-138) · milestones.md:107 + architecture §3.2 ask for a read-only VIEW of the moment, and the agent must see what it previews.
