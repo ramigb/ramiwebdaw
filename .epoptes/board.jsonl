@@ -696,3 +696,7 @@
 {"ts":"2026-11-21T08:22:48.401Z","op":"set","id":"C-170","by":"orchestrator","cycle":26,"column":"review"}
 {"ts":"2026-11-21T08:22:48.709Z","op":"set","id":"C-170","by":"orchestrator","cycle":26,"column":"done"}
 {"ts":"2026-11-21T08:22:48.711Z","op":"comment","id":"C-170","text":"hero1 scripted plan + evals/hero1 (markers ±5 ms both ways, note per slice, rendered onset per step; slicer or kit result) + turns.mjs PASS hero1","by":"orchestrator","cycle":26}
+{"ts":"2026-11-21T08:23:13.612Z","op":"set","id":"C-171","by":"orchestrator","cycle":26,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-21T08:27:05.421Z","op":"set","id":"C-171","by":"orchestrator","cycle":26,"column":"review"}
+{"ts":"2026-11-21T08:27:05.714Z","op":"set","id":"C-171","by":"orchestrator","cycle":26,"column":"done"}
+{"ts":"2026-11-21T08:27:05.715Z","op":"comment","id":"C-171","text":"check_M8: core+engine slicer tests, PASS hero1, hero1 eval, slicer Playwright story; milestones-check M8 exit 0","by":"orchestrator","cycle":26}

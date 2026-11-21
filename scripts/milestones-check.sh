@@ -696,8 +696,87 @@ check_M7() {
 
 # M8
 check_M8() {
-    echo "M8: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M8 core slicer tests =="
+    if cargo test -p rdaw-core --test slicer 2>&1 | tee target/ms-M8-core-slicer.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M8-core-slicer.log \
+        set_instrument_slicer_needs_valid_audio \
+        set_slice_markers_roundtrip_and_one_undo_step \
+        set_slice_markers_rejects_unsorted_out_of_range_and_too_many \
+        set_slice_markers_on_kit_track_errors \
+        materialize_sanitizes_bad_remote_markers \
+        auto_slice_transients_within_5ms \
+        auto_slice_grid_evenly_spaced \
+        auto_slice_is_one_undo_step \
+        auto_slice_errors_are_fixable \
+        slicer_survives_save_open \
+        slicer_to_kit_one_pad_per_slice \
+        slicer_to_kit_is_one_undo_step \
+        slicer_to_kit_rejects_non_slicer || status=1
+
+    echo "== M8 engine slicer render tests =="
+    if cargo test -p rdaw-engine --test slicer 2>&1 | tee target/ms-M8-engine-slicer.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M8-engine-slicer.log \
+        every_slice_triggers_at_its_step \
+        slice_plays_only_its_range \
+        slicer_with_missing_audio_is_silent \
+        out_of_range_key_is_silent \
+        muted_slicer_track_is_silent \
+        slice_detune_shifts_rate \
+        slicer_to_kit_renders_identically \
+        kit_pad_with_audio_id_plays \
+        kit_pad_with_missing_audio_is_silent || status=1
+
+    echo "== M8 hero 1 scripted plan vs headless =="
+    cargo build -q -p rdaw-headless || status=1
+    if (cd ui && node ../evals/turns.mjs) 2>&1 | tee target/ms-M8-turns.log; then
+        :
+    else
+        status=1
+    fi
+    if ! grep -Fqx "PASS hero1" target/ms-M8-turns.log; then
+        echo "MISSING PASS: hero1" >&2
+        status=1
+    fi
+
+    echo "== M8 hero 1 eval exists =="
+    if {
+        test -f evals/hero1/eval.ts &&
+            (cd ui && npm run eval -- --eval hero1 --provider scripted --model hero1)
+    } 2>&1 | tee target/ms-M8-eval.log; then
+        :
+    else
+        status=1
+    fi
+
+    echo "== M8 slicer UI story =="
+    if (cd ui && npx playwright test e2e/slicer.spec.ts) 2>&1 | tee target/ms-M8-pw.log; then
+        :
+    else
+        status=1
+    fi
+    if ! { grep -F "slicer auto-slice plays from steps" target/ms-M8-pw.log | grep -Fq "✓" ||
+        grep -Eq '(^|[^0-9])1 passed' target/ms-M8-pw.log; }; then
+        echo "MISSING PASS: slicer auto-slice plays from steps" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M9
