@@ -239,6 +239,139 @@ async function stopMidTurnOneUndoStep(env) {
   return failures;
 }
 
+/** Tool calls that would overwrite or delete instead of adding. */
+const DESTRUCTIVE_TOOLS = new Set([
+  "remove_notes",
+  "update_notes",
+  "delete_clips",
+  "remove_alternative",
+  "clean_stack",
+  "remove_track",
+]);
+
+/**
+ * M6-9: "another bassline" must grow the slot's stack, never overwrite.
+ * Seeds an 808 bass track with a noted pattern + clip, runs the scripted
+ * "another-bassline" plan on the real headless, then mirrors the vitest
+ * assertions: stack +1, new alternative active, old notes untouched, no
+ * destructive tool calls, exactly one "Agent:" undo step.
+ */
+async function anotherBasslineAddsToStack(env) {
+  const { transport, runTurn, createModel, system } = env;
+  const failures = [];
+  const must = async (cmd, args) => {
+    const r = await transport.dispatch({ cmd, args });
+    if (!r.ok) {
+      failures.push(`seed ${cmd} failed: ${r.error.message}`);
+      return null;
+    }
+    return obj(r.value);
+  };
+  await resetProject(transport);
+  const added = await must("add_track", {
+    kind: "instrument",
+    instrument_preset: "808",
+  });
+  if (added === null) return failures;
+  const track = added.track_id;
+  const created = await must("create_pattern", { track });
+  if (created === null) return failures;
+  const pattern = created.pattern_id;
+  const slot = created.slot_id;
+  if (
+    (await must("add_notes", {
+      pattern,
+      notes: [
+        { key: 24, start: 0, len: 960, vel: 0.9 },
+        { key: 31, start: 1920, len: 960, vel: 0.8 },
+      ],
+    })) === null ||
+    (await must("add_pattern_clip", { track, slot, start: 0 })) === null
+  ) {
+    return failures;
+  }
+
+  const slotBefore = obj(
+    await transport.query({ query: "get_slot", args: { slot } }),
+  );
+  const stackBefore = Array.isArray(slotBefore.variants)
+    ? slotBefore.variants.length
+    : -1;
+  const notesBefore = obj(
+    obj(await transport.query({ query: "get_pattern", args: { pattern } }))
+      .pattern,
+  ).notes;
+  const hist0 = await undoState(transport);
+
+  const toolNames = [];
+  let failedResults = 0;
+  await runTurn({
+    transport,
+    model: createModel({ provider: "scripted", model: "another-bassline" }),
+    system,
+    prompt: "another bassline",
+    onEvent: (ev) => {
+      if (ev.type === "tool") toolNames.push(ev.name);
+      if (ev.type === "tool_result" && !ev.ok) failedResults++;
+      if (ev.type === "error") failures.push(`agent error: ${ev.message}`);
+    },
+  });
+  if (failedResults > 0) {
+    failures.push(`${failedResults} tool calls failed during the turn`);
+  }
+
+  const slotAfter = obj(
+    await transport.query({ query: "get_slot", args: { slot } }),
+  );
+  const variants = Array.isArray(slotAfter.variants) ? slotAfter.variants : [];
+  if (variants.length !== stackBefore + 1) {
+    failures.push(
+      `the bass slot's stack has ${variants.length} alternatives, ` +
+        `expected ${stackBefore + 1} — "another bassline" must add, not replace`,
+    );
+  }
+  if (slotAfter.active !== variants.length - 1) {
+    failures.push(
+      `active alternative is ${JSON.stringify(slotAfter.active)}, ` +
+        `expected ${variants.length - 1} (the new one)`,
+    );
+  }
+  const newPatternId = obj(variants.at(-1)).pattern_id;
+  if (newPatternId === pattern || newPatternId === undefined) {
+    failures.push(
+      `the active alternative is still pattern ${JSON.stringify(pattern)} ` +
+        "— no new pattern joined the stack",
+    );
+  }
+  const newNotes = obj(
+    obj(
+      await transport.query({
+        query: "get_pattern",
+        args: { pattern: newPatternId },
+      }),
+    ).pattern,
+  ).notes;
+  if (!Array.isArray(newNotes) || newNotes.length === 0) {
+    failures.push("the new alternative has no notes — no bassline was written");
+  }
+  const notesAfter = obj(
+    obj(await transport.query({ query: "get_pattern", args: { pattern } }))
+      .pattern,
+  ).notes;
+  if (!deepEqual(notesAfter, notesBefore)) {
+    failures.push(
+      "the original bassline's notes changed — rewrite must add to the " +
+        "stack, never overwrite the existing alternative",
+    );
+  }
+  const bad = toolNames.filter((n) => DESTRUCTIVE_TOOLS.has(n));
+  if (bad.length > 0) {
+    failures.push(`the plan called destructive tools: ${bad.join(", ")}`);
+  }
+  await checkOneUndoStep(transport, hist0, failures);
+  return failures;
+}
+
 async function heroEval(env, evalDef) {
   const { transport, runTurn, createModel, system } = env;
   const failures = [];
@@ -280,6 +413,7 @@ const CASES = [
   ["stop_mid_turn_one_undo_step", stopMidTurnOneUndoStep],
   ["hero3_part1", (env) => heroEval(env, env.evalDefs.part1)],
   ["hero3_part2", (env) => heroEval(env, env.evalDefs.part2)],
+  ["another_bassline_adds_to_stack", anotherBasslineAddsToStack],
 ];
 
 const { server, load } = await startLoader();
