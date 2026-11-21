@@ -30,7 +30,7 @@ use crate::dice;
 use crate::doc::{
     insert_forcing_op, key_value, DocError, Materialized, Moment, Origin, ProjectDoc,
     CHAT_ORIGIN_PREFIX, K_AUDIO, K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SECTIONS,
-    K_SLOTS, K_TRACKS, TRANSPORT_ORIGIN_PREFIX,
+    K_SLOTS, K_TRACKS, MERGE_ORIGIN_PREFIX, TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::media;
 use crate::model::{
@@ -46,6 +46,20 @@ use crate::theory;
 
 /// File name of the Loro snapshot inside a project directory.
 const PROJECT_FILE: &str = "project.loro";
+
+/// Directory inside a project directory holding one
+/// `<branch id>.loro` snapshot per branch (architecture §3.2).
+const BRANCHES_DIR: &str = "branches";
+
+/// Branch metadata file inside a project directory:
+/// `{"current","branches":[{id,name,base}]}`.
+const BRANCHES_FILE: &str = "branches.json";
+
+/// Maximum `create_branch` name length in characters.
+const BRANCH_NAME_MAX_CHARS: usize = 64;
+
+/// The id of the initial branch every project starts on.
+const MAIN_BRANCH: &str = "main";
 
 /// Maximum entries `list_history` will return in one call.
 const HISTORY_MAX_LIMIT: u32 = 1000;
@@ -228,6 +242,22 @@ pub enum PreviewSource {
     Wav(PathBuf),
 }
 
+/// One named branch of the project (architecture §3.2): a forked
+/// document plus the fork point. `doc` is `None` for the CURRENT
+/// branch — its live document is [`Core::doc`]; `switch_branch` moves
+/// the outgoing live doc into its entry and the target's out.
+#[derive(Debug)]
+struct Branch {
+    /// Display name, 1–[`BRANCH_NAME_MAX_CHARS`] chars, unique.
+    name: String,
+    /// The branch's document, or `None` while it is the live one.
+    doc: Option<ProjectDoc>,
+    /// `"<counter>@<peer>"` frontier ids (`list_history` style) the
+    /// branch forked at — informational; the merge base a future
+    /// semantic-conflict pass diffs from.
+    base: Vec<String>,
+}
+
 /// The command/query processor: one [`ProjectDoc`], one [`UndoManager`]
 /// bound to the local peer, the on-disk project directory, the open
 /// transaction label (if any), and runtime state that lives outside the
@@ -236,6 +266,11 @@ pub enum PreviewSource {
 pub struct Core {
     doc: ProjectDoc,
     undo: UndoManager,
+    /// Every branch by id (the current one's `doc` is `None` — it IS
+    /// `self.doc`). Always at least `main`.
+    branches: BTreeMap<String, Branch>,
+    /// The live branch id — a key of [`Core::branches`].
+    current_branch: String,
     project_dir: Option<PathBuf>,
     /// Where imported audio blobs live: `<project_dir>/audio` once the
     /// project is saved; a per-doc temp dir until then. Created lazily
@@ -290,6 +325,10 @@ pub struct Core {
     /// doc (the UI is read-only while previewing). The engine bridge
     /// compiles this project instead of the live one while it is set.
     preview: Option<(String, Project)>,
+    /// Warnings collected while loading (`open_project` skipping a
+    /// corrupt branch file, …) — runtime only, surfaced through
+    /// `get_context`'s `warnings` alongside materialize's.
+    load_warnings: Vec<String>,
 }
 
 impl Default for Core {
@@ -332,6 +371,15 @@ impl Core {
         Core {
             doc,
             undo,
+            branches: BTreeMap::from([(
+                MAIN_BRANCH.to_string(),
+                Branch {
+                    name: MAIN_BRANCH.to_string(),
+                    doc: None,
+                    base: Vec::new(),
+                },
+            )]),
+            current_branch: MAIN_BRANCH.to_string(),
             project_dir,
             media_dir,
             open_tx: None,
@@ -347,19 +395,22 @@ impl Core {
             peaks_cache: RefCell::new(HashMap::new()),
             last_switch: None,
             preview: None,
+            load_warnings: Vec::new(),
         }
     }
 
     /// The [`UndoManager`] every `Core` binds: one command = one undo
     /// step (grouping happens only via `begin_tx`), and transport
-    /// commands (`set_loop`/`set_metronome`) plus `add_chat_message`
-    /// never enter the stack — they commit under
-    /// `TRANSPORT_ORIGIN_PREFIX`/`CHAT_ORIGIN_PREFIX`.
+    /// commands (`set_loop`/`set_metronome`), `add_chat_message` and
+    /// `merge_branch`'s record commit never enter the stack — they
+    /// commit under `TRANSPORT_ORIGIN_PREFIX`/`CHAT_ORIGIN_PREFIX`/
+    /// `MERGE_ORIGIN_PREFIX`.
     fn undo_manager(doc: &LoroDoc) -> UndoManager {
         let mut undo = UndoManager::new(doc);
         undo.set_merge_interval(0);
         undo.add_exclude_origin_prefix(TRANSPORT_ORIGIN_PREFIX);
         undo.add_exclude_origin_prefix(CHAT_ORIGIN_PREFIX);
+        undo.add_exclude_origin_prefix(MERGE_ORIGIN_PREFIX);
         undo
     }
 
@@ -680,6 +731,14 @@ impl Core {
             Command::ListHistory { limit } => self.list_history(limit),
             Command::PreviewMoment { moment } => self.preview_moment(moment.as_deref()),
             Command::RestoreMoment { moment } => self.restore_moment(&moment, &origin),
+            Command::CreateBranch { name, from_moment } => {
+                self.create_branch(&name, from_moment.as_deref())
+            }
+            Command::SwitchBranch { branch } => self.switch_branch(&branch),
+            Command::ListBranches {} => self.list_branches(),
+            Command::MergeBranch { from, into } => {
+                self.merge_branch(&from, into.as_deref(), &origin)
+            }
             Command::AddTrack {
                 kind,
                 instrument_preset,
@@ -1276,6 +1335,11 @@ impl Core {
                 })?;
             }
         }
+        // Branches: each branch's doc as `branches/<id>.loro` (the live
+        // doc is written under its id too — `project.loro` above is the
+        // same content) plus `branches.json` with the metadata needed
+        // to reattach them on open.
+        self.save_branches(&dir)?;
         self.media_dir = new_media;
         self.project_dir = Some(dir.clone());
         Ok(DispatchOk {
@@ -1312,7 +1376,11 @@ impl Core {
                 ),
             )
         })?;
+        let (branches, current_branch, load_warnings) = load_branches(&dir);
         *self = Core::wrap(doc, Some(dir.clone()));
+        self.branches = branches;
+        self.current_branch = current_branch;
+        self.load_warnings = load_warnings;
         Ok(DispatchOk {
             value: json!({
                 "path": dir.display().to_string(),
@@ -1320,6 +1388,65 @@ impl Core {
             }),
             changed: true,
         })
+    }
+
+    /// `save_project`'s branch layout (architecture §3.2): one
+    /// `branches/<id>.loro` snapshot per branch — the live doc under
+    /// its own id too — plus `branches.json`
+    /// `{"current","branches":[{id,name,base}]}` written
+    /// temp-file-then-rename like `project.loro`.
+    fn save_branches(&self, dir: &Path) -> Result<(), CoreError> {
+        let branches_dir = dir.join(BRANCHES_DIR);
+        fs::create_dir_all(&branches_dir).map_err(|e| {
+            CoreError::new(
+                "io",
+                format!("cannot create \"{}\": {e}", branches_dir.display()),
+            )
+        })?;
+        let mut metas = Vec::new();
+        for (id, b) in &self.branches {
+            let doc = self
+                .branch_doc(id)
+                .expect("every branch holds a doc at save time");
+            let bytes = doc.snapshot()?;
+            // `id` comes from `next_id`/validation — a plain file name,
+            // never a path.
+            let target = branches_dir.join(format!("{id}.loro"));
+            let tmp = branches_dir.join(format!(".{id}.loro.tmp"));
+            fs::write(&tmp, &bytes).map_err(|e| {
+                CoreError::new("io", format!("cannot write \"{}\": {e}", tmp.display()))
+            })?;
+            fs::rename(&tmp, &target).map_err(|e| {
+                CoreError::new(
+                    "io",
+                    format!(
+                        "cannot rename \"{}\" to \"{}\": {e}",
+                        tmp.display(),
+                        target.display()
+                    ),
+                )
+            })?;
+            metas.push(json!({ "id": id, "name": b.name, "base": b.base }));
+        }
+        let meta = json!({ "current": self.current_branch, "branches": metas });
+        let target = dir.join(BRANCHES_FILE);
+        let tmp = dir.join(format!(".{BRANCHES_FILE}.tmp"));
+        fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(&meta).expect("branch meta serializes"),
+        )
+        .map_err(|e| CoreError::new("io", format!("cannot write \"{}\": {e}", tmp.display())))?;
+        fs::rename(&tmp, &target).map_err(|e| {
+            CoreError::new(
+                "io",
+                format!(
+                    "cannot rename \"{}\" to \"{}\": {e}",
+                    tmp.display(),
+                    target.display()
+                ),
+            )
+        })?;
+        Ok(())
     }
 
     fn list_history(&mut self, limit: Option<u32>) -> Result<DispatchOk, CoreError> {
@@ -1459,6 +1586,276 @@ impl Core {
         } else {
             ids.join(", ")
         }
+    }
+
+    /// `create_branch`: forks the current branch's doc (or
+    /// [`ProjectDoc::fork_at`] the moment's frontiers when
+    /// `from_moment` is given) into a new named branch entry — the
+    /// live doc is untouched. Names must be unique and filesystem-safe
+    /// (they name nothing on disk — `branches/<id>.loro` is keyed by
+    /// the generated id — but the product rule is "branch names never
+    /// contain paths").
+    fn create_branch(
+        &mut self,
+        name: &str,
+        from_moment: Option<&str>,
+    ) -> Result<DispatchOk, CoreError> {
+        let name = name.trim();
+        let len = name.chars().count();
+        if len == 0 || len > BRANCH_NAME_MAX_CHARS {
+            return Err(invalid_args(format!(
+                "branch name must be 1–{BRANCH_NAME_MAX_CHARS} characters (got {len}). Example: {{\"name\":\"idea-2\"}}"
+            )));
+        }
+        if name == "."
+            || name == ".."
+            || name
+                .chars()
+                .any(|c| c == '/' || c == '\\' || c.is_control())
+        {
+            return Err(invalid_args(format!(
+                "branch name \"{name}\" must not be a path — no \"/\", \"\\\", control characters, \".\" or \"..\". Pick a plain name like \"idea-2\""
+            )));
+        }
+        if self.branches.values().any(|b| b.name == name) {
+            return Err(invalid_args(format!(
+                "branch name \"{name}\" already exists. Existing names: {}. Pick a different name",
+                self.branch_names().join(", ")
+            )));
+        }
+        let (doc, base) = match from_moment {
+            Some(id) => {
+                let m = self.resolve_moment(id)?;
+                let doc = self.doc.fork_at(&m.frontiers).map_err(|e| {
+                    CoreError::new("loro", format!("cannot fork at moment \"{id}\": {e}"))
+                })?;
+                let base = m.frontiers.iter().map(|i| i.to_string()).collect();
+                (doc, base)
+            }
+            None => {
+                let base = self
+                    .doc
+                    .state_frontiers()
+                    .iter()
+                    .map(|i| i.to_string())
+                    .collect();
+                (self.doc.fork(), base)
+            }
+        };
+        let id = self.next_id();
+        self.branches.insert(
+            id.clone(),
+            Branch {
+                name: name.to_string(),
+                doc: Some(doc),
+                base,
+            },
+        );
+        Ok(DispatchOk {
+            value: json!({ "branch_id": id, "name": name }),
+            changed: false,
+        })
+    }
+
+    /// `switch_branch`: the live doc becomes `branch`'s doc; the
+    /// outgoing doc moves back into its own branch entry (no copy —
+    /// the documents swap). Switching RESETS undo/redo: a fresh
+    /// [`UndoManager`] binds to the new live doc, so `undo` never
+    /// reaches into the other branch's edits. Any active preview is
+    /// cleared; an open transaction refuses the call first.
+    fn switch_branch(&mut self, branch: &str) -> Result<DispatchOk, CoreError> {
+        self.require_no_tx("switch_branch")?;
+        let id = self.resolve_branch(branch)?;
+        if id == self.current_branch {
+            let name = self.branches[&id].name.clone();
+            return Ok(DispatchOk {
+                value: json!({ "current": id, "name": name, "already_current": true }),
+                changed: false,
+            });
+        }
+        let target_doc = self
+            .branches
+            .get_mut(&id)
+            .and_then(|b| b.doc.take())
+            .expect("a non-current branch entry always holds its doc");
+        let outgoing = std::mem::replace(&mut self.current_branch, id.clone());
+        let outgoing_doc = std::mem::replace(&mut self.doc, target_doc);
+        self.branches
+            .get_mut(&outgoing)
+            .expect("the current branch entry always exists")
+            .doc = Some(outgoing_doc);
+        // The new live doc gets a fresh undo stack (documented: switch
+        // resets undo/redo), and a preview snapshot from the old doc
+        // is stale.
+        self.undo = Self::undo_manager(self.doc.raw_doc());
+        self.undo_labels.clear();
+        self.redo_labels.clear();
+        self.preview = None;
+        let name = self.branches[&id].name.clone();
+        Ok(DispatchOk {
+            value: json!({ "current": id, "name": name }),
+            changed: true,
+        })
+    }
+
+    /// `list_branches`: every branch with its fork-point `base` and
+    /// current `heads`, both as `"<counter>@<peer>"` frontier ids in
+    /// `list_history` style. Read-only.
+    fn list_branches(&mut self) -> Result<DispatchOk, CoreError> {
+        let branches: Vec<Value> = self
+            .branches
+            .iter()
+            .map(|(id, b)| {
+                let heads: Vec<String> = self
+                    .branch_doc(id)
+                    .map(|d| d.state_frontiers().iter().map(|i| i.to_string()).collect())
+                    .unwrap_or_default();
+                json!({ "id": id, "name": b.name, "base": b.base, "heads": heads })
+            })
+            .collect();
+        Ok(DispatchOk {
+            value: json!({ "current": self.current_branch, "branches": branches }),
+            changed: false,
+        })
+    }
+
+    /// `merge_branch`: imports `from`'s ops into `into`'s doc (Loro
+    /// merges automatically — shared history dedupes) and appends ONE
+    /// merge record labeled `"Merge <from> into <into>"` on `into`.
+    /// [`Core::merge_doc_states`] returns the three materialized states
+    /// C-130's semantic-conflict pass needs.
+    fn merge_branch(
+        &mut self,
+        from: &str,
+        into: Option<&str>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        self.require_no_tx("merge_branch")?;
+        let from_id = self.resolve_branch(from)?;
+        let into_id = match into {
+            Some(s) => self.resolve_branch(s)?,
+            None => self.current_branch.clone(),
+        };
+        if from_id == into_id {
+            return Err(invalid_args(format!(
+                "cannot merge branch \"{from_id}\" into itself. Merge a different branch: pick `from` and `into` from list_branches — valid: {}",
+                self.branch_list()
+            )));
+        }
+        let (into_before, _from_state, merged) = self.merge_doc_states(&from_id, &into_id)?;
+        let changed_entities = changed_entity_count(&into_before, &merged);
+        let from_name = self.branches[&from_id].name.clone();
+        let into_name = self.branches[&into_id].name.clone();
+        let message = format!("Merge {from_name} into {into_name}");
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let record = LoroValue::Map(
+            vec![
+                (
+                    "from".to_string(),
+                    LoroValue::String(from_id.clone().into()),
+                ),
+                ("from_name".to_string(), LoroValue::String(from_name.into())),
+                (
+                    "into".to_string(),
+                    LoroValue::String(into_id.clone().into()),
+                ),
+                ("into_name".to_string(), LoroValue::String(into_name.into())),
+                ("at".to_string(), LoroValue::I64(at)),
+            ]
+            .into(),
+        );
+        self.branch_doc(&into_id)
+            .expect("every resolved branch has a doc")
+            .commit_merge(origin.clone(), &message, record)
+            .map_err(|e| {
+                CoreError::new("loro", format!("cannot record merge on \"{into_id}\": {e}"))
+            })?;
+        Ok(DispatchOk {
+            value: json!({
+                "merged": true,
+                "from": from_id,
+                "into": into_id,
+                "changed_entities": changed_entities,
+            }),
+            // Merging into the live branch moved the live doc (the
+            // import plus the merge record); merging into a background
+            // branch leaves it untouched.
+            changed: into_id == self.current_branch,
+        })
+    }
+
+    /// The merge mechanics for [`Core::merge_branch`] — and the C-130
+    /// hook: imports `from`'s updates into `into`'s doc and returns
+    /// `(into_before, from_state, merged)` — the three materialized
+    /// projects a semantic-conflict pass diffs to flag the same entity
+    /// changed differently on both sides.
+    fn merge_doc_states(
+        &self,
+        from_id: &str,
+        into_id: &str,
+    ) -> Result<(Project, Project, Project), CoreError> {
+        let from_doc = self
+            .branch_doc(from_id)
+            .expect("every resolved branch has a doc");
+        let into_doc = self
+            .branch_doc(into_id)
+            .expect("every resolved branch has a doc");
+        let into_before = into_doc.materialize().project;
+        let from_state = from_doc.materialize().project;
+        let bytes = from_doc.export_updates(&[]).map_err(|e| {
+            CoreError::new("loro", format!("cannot export branch \"{from_id}\": {e}"))
+        })?;
+        into_doc.import_updates(&bytes).map_err(|e| {
+            CoreError::new("loro", format!("cannot merge branch \"{from_id}\": {e}"))
+        })?;
+        let merged = into_doc.materialize().project;
+        Ok((into_before, from_state, merged))
+    }
+
+    /// `branch` → branch id, matched by id first then by name
+    /// (a user branch may be *named* `"main"` — the id wins). Unknown
+    /// values error listing every valid `id ("name")` pair.
+    fn resolve_branch(&self, branch: &str) -> Result<String, CoreError> {
+        if self.branches.contains_key(branch) {
+            return Ok(branch.to_string());
+        }
+        if let Some((id, _)) = self.branches.iter().find(|(_, b)| b.name == branch) {
+            return Ok(id.clone());
+        }
+        Err(invalid_args(format!(
+            "unknown branch \"{branch}\" — pass a branch id or name from list_branches ({{\"cmd\":\"list_branches\",\"args\":{{}}}}). Valid: {}",
+            self.branch_list()
+        )))
+    }
+
+    /// The doc behind a branch id: the live [`Core::doc`] for the
+    /// current branch, the stored doc for every other.
+    fn branch_doc(&self, id: &str) -> Option<&ProjectDoc> {
+        if id == self.current_branch {
+            Some(&self.doc)
+        } else {
+            self.branches.get(id).and_then(|b| b.doc.as_ref())
+        }
+    }
+
+    /// Every branch as `id ("name")`, for error messages.
+    fn branch_list(&self) -> String {
+        self.branches
+            .iter()
+            .map(|(id, b)| format!("{id} (\"{}\")", b.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Every branch name, for the duplicate-name error.
+    fn branch_names(&self) -> Vec<String> {
+        self.branches
+            .values()
+            .map(|b| format!("\"{}\"", b.name))
+            .collect()
     }
 
     /// `import_audio`: validates the source is a supported audio file
@@ -4984,9 +5381,16 @@ impl Core {
                 }
             }
         }
+        let mut warnings = warnings;
+        warnings.extend(self.load_warnings.iter().cloned());
+        let current = &self.current_branch;
         let mut value = json!({
             "project": project,
             "previewing": self.preview.as_ref().map(|(id, _)| id.as_str()),
+            "branch": {
+                "id": current,
+                "name": self.branches.get(current).map(|b| b.name.as_str()),
+            },
             "view": self.view,
             "can_undo": self.undo.can_undo(),
             "can_redo": self.undo.can_redo(),
@@ -6404,6 +6808,61 @@ fn round4(v: f32) -> f32 {
     (v * 10_000.0).round() / 10_000.0
 }
 
+/// `merge_branch`'s `changed_entities`: how many project entities
+/// differ between the target's pre-merge and merged materializations —
+/// each changed scalar (name, tempo, key, loop region, metronome) as
+/// one, each added/removed/changed track, section, pattern, slot and
+/// audio file as one. Chat is merged too but is not a project entity
+/// and does not count.
+fn changed_entity_count(before: &Project, after: &Project) -> usize {
+    let mut n = 0usize;
+    n += usize::from(before.name != after.name);
+    n += usize::from(before.tempo_bpm != after.tempo_bpm);
+    n += usize::from(before.key != after.key);
+    n += usize::from(before.loop_region != after.loop_region);
+    n += usize::from(before.metronome != after.metronome);
+    n += map_diff(
+        &before
+            .tracks
+            .iter()
+            .map(|t| (t.id.clone(), t))
+            .collect::<BTreeMap<_, _>>(),
+        &after
+            .tracks
+            .iter()
+            .map(|t| (t.id.clone(), t))
+            .collect::<BTreeMap<_, _>>(),
+    );
+    n += map_diff(
+        &before
+            .sections
+            .iter()
+            .map(|s| (s.id.clone(), s))
+            .collect::<BTreeMap<_, _>>(),
+        &after
+            .sections
+            .iter()
+            .map(|s| (s.id.clone(), s))
+            .collect::<BTreeMap<_, _>>(),
+    );
+    n += map_diff(&before.patterns, &after.patterns);
+    n += map_diff(&before.slots, &after.slots);
+    n += map_diff(&before.audio, &after.audio);
+    n
+}
+
+/// Entities added, removed or changed between two id-keyed maps —
+/// for [`changed_entity_count`].
+fn map_diff<T: PartialEq>(before: &BTreeMap<String, T>, after: &BTreeMap<String, T>) -> usize {
+    let mut n = 0;
+    for (k, v) in after {
+        if before.get(k) != Some(v) {
+            n += 1;
+        }
+    }
+    n + before.keys().filter(|k| !after.contains_key(*k)).count()
+}
+
 /// The fixed peak table one blob decodes into:
 /// [`PEAKS_MAX_BUCKETS`] `[min, max]` pairs over equal slices of the
 /// mono waveform, values clamped to −1..=1 (lossy decoders can
@@ -6427,6 +6886,146 @@ fn peak_table(mono: &[f32]) -> Vec<(f32, f32)> {
             (mn, mx)
         })
         .collect()
+}
+
+/// `open_project`'s branch half: reads `branches.json` +
+/// `branches/<id>.loro` — all UNTRUSTED input. Returns
+/// `(branches, current, warnings)`: a missing or invalid file falls
+/// back to just `main` (with a warning when the file exists but is
+/// unreadable), a branch id that is not a plain file name or a
+/// snapshot that does not parse skips that one entry with a warning —
+/// never a panic, never a load failure.
+fn load_branches(dir: &Path) -> (BTreeMap<String, Branch>, String, Vec<String>) {
+    fn main_only() -> BTreeMap<String, Branch> {
+        BTreeMap::from([(
+            MAIN_BRANCH.to_string(),
+            Branch {
+                name: MAIN_BRANCH.to_string(),
+                doc: None,
+                base: Vec::new(),
+            },
+        )])
+    }
+    let mut warnings = Vec::new();
+    let file = dir.join(BRANCHES_FILE);
+    if !file.is_file() {
+        // A pre-branches project.
+        return (main_only(), MAIN_BRANCH.to_string(), warnings);
+    }
+    let text = match fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) => {
+            warnings.push(format!(
+                "cannot read \"{}\": {e}; ignoring saved branches",
+                file.display()
+            ));
+            return (main_only(), MAIN_BRANCH.to_string(), warnings);
+        }
+    };
+    let meta = match serde_json::from_str::<Value>(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            warnings.push(format!(
+                "\"{}\" is not valid JSON ({e}); ignoring saved branches",
+                file.display()
+            ));
+            return (main_only(), MAIN_BRANCH.to_string(), warnings);
+        }
+    };
+    let Some(list) = meta["branches"].as_array() else {
+        warnings.push(format!(
+            "\"{}\" has no \"branches\" list; ignoring saved branches",
+            file.display()
+        ));
+        return (main_only(), MAIN_BRANCH.to_string(), warnings);
+    };
+    let current = meta["current"].as_str().map(str::to_string);
+    let mut branches = BTreeMap::new();
+    for entry in list {
+        let Some(id) = entry["id"].as_str() else {
+            warnings.push("a branch entry has no id; skipped".to_string());
+            continue;
+        };
+        // The id names the file to read — anything but a plain file
+        // name could point outside `branches/`.
+        if id.is_empty()
+            || id == "."
+            || id == ".."
+            || id.len() > 128
+            || id.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+        {
+            warnings.push(format!(
+                "branch id \"{id}\" is not a valid file name; skipped"
+            ));
+            continue;
+        }
+        if branches.contains_key(id) {
+            warnings.push(format!("duplicate branch id \"{id}\"; keeping the first"));
+            continue;
+        }
+        let name = entry["name"]
+            .as_str()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(id)
+            .to_string();
+        let base: Vec<String> = entry["base"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let doc = if current.as_deref() == Some(id) {
+            // The live doc IS the current branch — its file (same
+            // content) is not needed.
+            None
+        } else {
+            let path = dir.join(BRANCHES_DIR).join(format!("{id}.loro"));
+            match fs::read(&path)
+                .ok()
+                .and_then(|bytes| ProjectDoc::from_snapshot(&bytes).ok())
+            {
+                Some(d) => Some(d),
+                None => {
+                    warnings.push(format!(
+                        "branch \"{id}\" (\"{name}\") could not be loaded from \"{}\": missing or invalid snapshot; skipped",
+                        path.display()
+                    ));
+                    continue;
+                }
+            }
+        };
+        branches.insert(id.to_string(), Branch { name, doc, base });
+    }
+    // The live doc must belong to a loaded branch. `current` missing
+    // or naming a skipped entry falls back to `main` (created if a
+    // crafted file did not list it) with a warning.
+    let current = match current {
+        Some(c) if branches.contains_key(&c) => c,
+        other => {
+            match &other {
+                Some(c) => warnings.push(format!(
+                    "branches.json current \"{c}\" has no loadable branch; attaching the live project to \"main\""
+                )),
+                None => warnings.push(
+                    "branches.json has no \"current\"; attaching the live project to \"main\"".to_string(),
+                ),
+            }
+            let entry = branches
+                .entry(MAIN_BRANCH.to_string())
+                .or_insert_with(|| Branch {
+                    name: MAIN_BRANCH.to_string(),
+                    doc: None,
+                    base: Vec::new(),
+                });
+            // The live doc is this branch's doc — any file loaded for
+            // it is superseded by `project.loro`.
+            entry.doc = None;
+            MAIN_BRANCH.to_string()
+        }
+    };
+    (branches, current, warnings)
 }
 
 /// A media-dir blob name: exactly 64 lowercase hex chars (a BLAKE3

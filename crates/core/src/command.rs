@@ -223,6 +223,87 @@ pub enum Command {
         moment: String,
     },
 
+    /// Create a named branch — a fork of the project you can switch to
+    /// and merge back later — WITHOUT switching to it.
+    ///
+    /// `name`: branch name, 1–64 characters after trimming. Must be
+    /// unique (the error lists the existing names) and must not be a
+    /// path — no `/`, `\`, control characters, `"."` or `".."`.
+    /// `from_moment`: optional `id` from `list_history` — the new
+    /// branch starts from that history version instead of the current
+    /// state ("branch from here" on the scrubber); an unknown id
+    /// errors and lists the newest valid ids, like `preview_moment`.
+    /// The initial branch is `main` (id `"main"`).
+    ///
+    /// Returns `{"branch_id","name"}`. NOT undoable, no history entry
+    /// (the branch is a new document fork; the live project is
+    /// untouched). Use `switch_branch` to work on it and
+    /// `merge_branch` to bring its edits back.
+    ///
+    /// Example: `{"cmd":"create_branch","args":{"name":"idea-2"}}`
+    CreateBranch {
+        /// New branch name, 1–64 characters, unique, no path characters.
+        name: String,
+        /// Optional `list_history` id to fork the branch from.
+        #[serde(default)]
+        from_moment: Option<String>,
+    },
+
+    /// Switch the live project to another branch.
+    ///
+    /// `branch`: a branch id or name from `list_branches` (id wins when
+    /// both match; unknown values error and list the valid ids + names).
+    /// The branch you were on keeps all its edits — the docs swap, they
+    /// are never copied or replayed. Returns `{"current","name"}`.
+    ///
+    /// NOT undoable, no history entry. **Switching resets undo/redo**:
+    /// a fresh undo stack binds to the new branch, so `undo` after a
+    /// switch never reaches into the other branch's edits. Any active
+    /// `preview_moment` is cleared. Cannot run while a transaction is
+    /// open (`begin_tx`…`end_tx`) — call `end_tx` first. Switching to
+    /// the branch you are already on is a no-op.
+    ///
+    /// Example: `{"cmd":"switch_branch","args":{"branch":"idea-2"}}`
+    SwitchBranch {
+        /// Branch id or name to switch to.
+        branch: String,
+    },
+
+    /// List the project's branches and which one is live.
+    ///
+    /// Returns `{"current","branches":[{id,name,base,heads}]}` —
+    /// `current` is the live branch id, `base`/`heads` are
+    /// `"<counter>@<peer>"` frontier ids in `list_history` style
+    /// (`base` = the fork point, `heads` = the branch's tip). Read
+    /// only, no history entry.
+    ///
+    /// Example: `{"cmd":"list_branches","args":{}}`
+    ListBranches {},
+
+    /// Merge one branch's edits into another (the current branch by
+    /// default).
+    ///
+    /// `from` / `into`: branch ids or names from `list_branches`
+    /// (unknown values error and list the valid ids + names); `into`
+    /// omitted = the current branch. Loro merges automatically: every
+    /// entity edited on either side survives (when both sides changed
+    /// the same field the CRDT picks one — later milestones surface
+    /// such semantic conflicts for you to resolve). One `list_history`
+    /// entry labeled `Merge <from name> into <into name>` is written
+    /// on `into`. Returns `{"merged":true,"from","into","changed_entities"}`.
+    ///
+    /// NOT undoable (the imported branch ops are remote ops — undo is
+    /// local-peer-scoped). Cannot run while a transaction is open.
+    ///
+    /// Example: `{"cmd":"merge_branch","args":{"from":"idea-2"}}`
+    MergeBranch {
+        /// Branch id or name to merge from.
+        from: String,
+        /// Branch id or name to merge into; defaults to the current branch.
+        #[serde(default)]
+        into: Option<String>,
+    },
+
     /// Add a track to the project.
     ///
     /// `kind`: `"instrument"` or `"audio"`. `instrument_preset`: which
@@ -1502,6 +1583,10 @@ impl Command {
             Command::ListHistory { .. } => "list_history",
             Command::PreviewMoment { .. } => "preview_moment",
             Command::RestoreMoment { .. } => "restore_moment",
+            Command::CreateBranch { .. } => "create_branch",
+            Command::SwitchBranch { .. } => "switch_branch",
+            Command::ListBranches { .. } => "list_branches",
+            Command::MergeBranch { .. } => "merge_branch",
             Command::AddTrack { .. } => "add_track",
             Command::RemoveTrack { .. } => "remove_track",
             Command::RenameTrack { .. } => "rename_track",
@@ -2092,6 +2177,27 @@ mod tests {
                 "restore_moment",
             ),
             (
+                Command::CreateBranch {
+                    name: String::new(),
+                    from_moment: None,
+                },
+                "create_branch",
+            ),
+            (
+                Command::SwitchBranch {
+                    branch: String::new(),
+                },
+                "switch_branch",
+            ),
+            (Command::ListBranches {}, "list_branches"),
+            (
+                Command::MergeBranch {
+                    from: String::new(),
+                    into: None,
+                },
+                "merge_branch",
+            ),
+            (
                 Command::AddTrack {
                     kind: String::new(),
                     instrument_preset: None,
@@ -2552,6 +2658,18 @@ mod tests {
             },
             Command::ListHistory { limit: None },
             Command::PreviewMoment { moment: None },
+            Command::CreateBranch {
+                name: String::new(),
+                from_moment: None,
+            },
+            Command::SwitchBranch {
+                branch: String::new(),
+            },
+            Command::ListBranches {},
+            Command::MergeBranch {
+                from: String::new(),
+                into: None,
+            },
             Command::Play {},
             Command::Stop {},
             Command::SetPlayhead { ticks: 0 },

@@ -191,6 +191,24 @@ pub(crate) const TRANSPORT_ORIGIN_PREFIX: &str = "transport:";
 /// history scrubber is for project moments).
 pub(crate) const CHAT_ORIGIN_PREFIX: &str = "chat:";
 
+/// Same mechanism as [`TRANSPORT_ORIGIN_PREFIX`] for `merge_branch`'s
+/// merge record: the record lives in the synced doc and in
+/// `list_history` (the ONE `"Merge …"` entry per merge), but a merge is
+/// not undoable — the imported branch ops are remote ops (undo is
+/// local-peer-scoped), so an undo step that reverted only the record
+/// would mislead. `Core` registers it with
+/// `UndoManager::add_exclude_origin_prefix`,
+/// [`ProjectDoc::commit_merge`] writes it.
+pub(crate) const MERGE_ORIGIN_PREFIX: &str = "merge:";
+
+/// Root key of the `LoroList` holding merge records (provenance for the
+/// branch UI and C-130's semantic-conflict pass): `merge_branch` pushes
+/// `{from, into, at}` so `list_history` shows ONE labeled entry per
+/// merge. Lives at the doc root, outside `"project"` — like
+/// `project.chat` it is excluded from `restore_moment`'s diff
+/// ([`ProjectDoc::diff_without_chat`]).
+pub(crate) const K_MERGES: &str = "merges";
+
 /// Who wrote a change: a human (`user:<peer>`) or an agent (`agent:<peer>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
@@ -559,6 +577,29 @@ impl ProjectDoc {
         Ok(())
     }
 
+    /// `merge_branch`'s record commit: appends `record` (a
+    /// `{from, into, at}` map) to the root [`K_MERGES`] list as ONE
+    /// change labeled `message` (`"Merge <from> into <into>"`) — the
+    /// single history entry a merge leaves. The Loro commit origin is
+    /// `"{MERGE_ORIGIN_PREFIX}{origin}"` so the record never becomes an
+    /// undo step: the merge itself cannot be undone (the imported
+    /// branch ops are remote ops on this doc), so an undoable record
+    /// would only remove the log line, not the merge.
+    pub(crate) fn commit_merge(
+        &self,
+        origin: Origin,
+        message: &str,
+        record: LoroValue,
+    ) -> Result<(), DocError> {
+        self.doc.get_list(K_MERGES).push(record)?;
+        self.doc.commit_with(
+            CommitOptions::new()
+                .origin(&format!("{MERGE_ORIGIN_PREFIX}{origin}"))
+                .commit_msg(&commit_envelope(&origin, message, self.next_op_counter())),
+        );
+        Ok(())
+    }
+
     /// The change history of this document, oldest first, newest last.
     ///
     /// Powers the `list_history` command / history scrubber: each entry has a
@@ -606,16 +647,20 @@ impl ProjectDoc {
         })
     }
 
-    /// `diff(from, to)` minus every op touching `project.chat`: the
-    /// batch `restore_moment` applies so chat messages posted after the
-    /// moment survive — restore rewrites project state only.
+    /// `diff(from, to)` minus every op touching `project.chat` and the
+    /// root [`K_MERGES`] list: the batch `restore_moment` applies so
+    /// chat messages and merge records logged after the moment survive
+    /// — restore rewrites project state only (the merge's imported ops
+    /// are remote ops a restore cannot revert either way, so keeping
+    /// their records is the consistent choice).
     ///
     /// Chat is a mergeable list on the root map: the list's own diff
     /// entry is dropped by its container id, and the `"chat"` key is
     /// stripped from the root map's delta (the marker the first message
-    /// created — deleting it would orphan the list). Diffs on chat
-    /// children (message maps) become unreachable and `apply_diff`
-    /// skips them. `is_full_state` is preserved so re-activated
+    /// created — deleting it would orphan the list). The merge log is
+    /// a root list: its diff entry is dropped by its container id, and
+    /// diffs on its children become unreachable so `apply_diff` skips
+    /// them. `is_full_state` is preserved so re-activated
     /// mergeable children apply exactly like a plain
     /// [`LoroDoc::diff`] batch.
     pub(crate) fn diff_without_chat(
@@ -630,10 +675,12 @@ impl ProjectDoc {
             Some(ValueOrContainer::Container(c)) => Some(c.id()),
             _ => None,
         };
+        // Root containers exist implicitly — reading the id emits no op.
+        let merges_id = self.doc.get_list(K_MERGES).id();
         let mut out = DiffBatch::default();
         out.set_full_state(batch.is_full_state());
         for (cid, diff) in batch.iter() {
-            if Some(cid) == chat_id.as_ref() {
+            if Some(cid) == chat_id.as_ref() || cid == &merges_id {
                 continue;
             }
             let diff = match (cid == &root_id, diff) {

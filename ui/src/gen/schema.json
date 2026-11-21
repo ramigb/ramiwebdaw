@@ -464,6 +464,117 @@
         "type": "object"
       },
       {
+        "description": "Create a named branch — a fork of the project you can switch to\nand merge back later — WITHOUT switching to it.\n\n`name`: branch name, 1–64 characters after trimming. Must be\nunique (the error lists the existing names) and must not be a\npath — no `/`, `\\`, control characters, `\".\"` or `\"..\"`.\n`from_moment`: optional `id` from `list_history` — the new\nbranch starts from that history version instead of the current\nstate (\"branch from here\" on the scrubber); an unknown id\nerrors and lists the newest valid ids, like `preview_moment`.\nThe initial branch is `main` (id `\"main\"`).\n\nReturns `{\"branch_id\",\"name\"}`. NOT undoable, no history entry\n(the branch is a new document fork; the live project is\nuntouched). Use `switch_branch` to work on it and\n`merge_branch` to bring its edits back.\n\nExample: `{\"cmd\":\"create_branch\",\"args\":{\"name\":\"idea-2\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "from_moment": {
+                "default": null,
+                "description": "Optional `list_history` id to fork the branch from.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "New branch name, 1–64 characters, unique, no path characters.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "create_branch",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Switch the live project to another branch.\n\n`branch`: a branch id or name from `list_branches` (id wins when\nboth match; unknown values error and list the valid ids + names).\nThe branch you were on keeps all its edits — the docs swap, they\nare never copied or replayed. Returns `{\"current\",\"name\"}`.\n\nNOT undoable, no history entry. **Switching resets undo/redo**:\na fresh undo stack binds to the new branch, so `undo` after a\nswitch never reaches into the other branch's edits. Any active\n`preview_moment` is cleared. Cannot run while a transaction is\nopen (`begin_tx`…`end_tx`) — call `end_tx` first. Switching to\nthe branch you are already on is a no-op.\n\nExample: `{\"cmd\":\"switch_branch\",\"args\":{\"branch\":\"idea-2\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "branch": {
+                "description": "Branch id or name to switch to.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "branch"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "switch_branch",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "List the project's branches and which one is live.\n\nReturns `{\"current\",\"branches\":[{id,name,base,heads}]}` —\n`current` is the live branch id, `base`/`heads` are\n`\"<counter>@<peer>\"` frontier ids in `list_history` style\n(`base` = the fork point, `heads` = the branch's tip). Read\nonly, no history entry.\n\nExample: `{\"cmd\":\"list_branches\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "cmd": {
+            "const": "list_branches",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Merge one branch's edits into another (the current branch by\ndefault).\n\n`from` / `into`: branch ids or names from `list_branches`\n(unknown values error and list the valid ids + names); `into`\nomitted = the current branch. Loro merges automatically: every\nentity edited on either side survives (when both sides changed\nthe same field the CRDT picks one — later milestones surface\nsuch semantic conflicts for you to resolve). One `list_history`\nentry labeled `Merge <from name> into <into name>` is written\non `into`. Returns `{\"merged\":true,\"from\",\"into\",\"changed_entities\"}`.\n\nNOT undoable (the imported branch ops are remote ops — undo is\nlocal-peer-scoped). Cannot run while a transaction is open.\n\nExample: `{\"cmd\":\"merge_branch\",\"args\":{\"from\":\"idea-2\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "from": {
+                "description": "Branch id or name to merge from.",
+                "type": "string"
+              },
+              "into": {
+                "default": null,
+                "description": "Branch id or name to merge into; defaults to the current branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "from"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "merge_branch",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Add a track to the project.\n\n`kind`: `\"instrument\"` or `\"audio\"`. `instrument_preset`: which\ninstrument the track loads — `\"starter_kit\"` (default; a 12-pad\ndrum kit on GM keys: kick, 808 kick, snare, clap, rim,\nclosed/open hat, shaker, tom, two percs, crash), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), or `\"sampler_melodic\"` (one sample pitched across\nthe keyboard); instrument tracks only — passing it for an audio\ntrack errors. `name`: display name, 1–100 characters; defaults\nper preset to `\"Drums\"`, `\"Synth\"`, `\"808\"`, `\"Sampler\"`, or\n`\"Audio\"` for an audio track (then `\" 2\"`, …). `index`:\ninsertion position in the track list, 0 = first; defaults to\nappending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",
         "properties": {
           "args": {
