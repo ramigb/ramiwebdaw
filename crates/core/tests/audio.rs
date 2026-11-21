@@ -1087,3 +1087,370 @@ fn materialize_drops_garbage_audio_clips() {
     );
     assert!(!m.warnings.is_empty(), "warnings: {:?}", m.warnings);
 }
+
+// ---------- recording: arm/monitor, transport, land_recording ----------
+
+/// Like `write_wav` but mixes a seed into the samples so two same-length
+/// takes hash differently (the take stack needs distinct audio ids).
+fn write_wav_seeded(dir: &Path, name: &str, frames: u32, seed: i16) -> PathBuf {
+    let path = dir.join(format!("{name}.wav"));
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(&path, spec).unwrap();
+    for i in 0..frames {
+        let s = ((i as i16).wrapping_mul(97) % 1000).wrapping_add(seed);
+        w.write_sample(s).unwrap();
+        w.write_sample(-s).unwrap();
+    }
+    w.finalize().unwrap();
+    path
+}
+
+fn add_instrument_track(core: &mut Core) -> String {
+    cmd(
+        core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: Some("starter_kit".to_string()),
+            name: None,
+            index: None,
+        },
+    )
+    .unwrap()["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The (takes, active) of the track's only audio clip.
+fn only_clip_takes(core: &Core, track_id: &str) -> (Vec<rdaw_core::Take>, usize) {
+    let t = track(core, track_id);
+    assert_eq!(t.clips.len(), 1, "expected exactly one clip");
+    let Clip::AudioClip { takes, active, .. } = &t.clips[0] else {
+        panic!("audio clip")
+    };
+    (takes.clone(), *active)
+}
+
+#[test]
+fn set_track_arm_and_monitor_audio_tracks_only() {
+    let mut core = Core::new();
+    let kit = add_instrument_track(&mut core);
+    let audio = add_audio_track(&mut core);
+
+    let r = core
+        .dispatch(
+            Command::SetTrackArm {
+                track: audio.clone(),
+                arm: true,
+            },
+            origin(),
+        )
+        .unwrap();
+    assert!(r.changed);
+    assert_eq!(r.value["arm"], json!(true));
+    assert_eq!(
+        track(&core, &audio).kind,
+        TrackKind::Audio {
+            arm: true,
+            monitor: false
+        }
+    );
+
+    let r = core
+        .dispatch(
+            Command::SetTrackMonitor {
+                track: audio.clone(),
+                monitor: true,
+            },
+            origin(),
+        )
+        .unwrap();
+    assert!(r.changed);
+    assert_eq!(
+        track(&core, &audio).kind,
+        TrackKind::Audio {
+            arm: true,
+            monitor: true
+        }
+    );
+
+    // Same value is a no-op (changed:false, no undo step).
+    let r = core
+        .dispatch(
+            Command::SetTrackArm {
+                track: audio.clone(),
+                arm: true,
+            },
+            origin(),
+        )
+        .unwrap();
+    assert!(!r.changed);
+
+    // An instrument track errors and names the audio track ids.
+    for c in [
+        Command::SetTrackArm {
+            track: kit.clone(),
+            arm: true,
+        },
+        Command::SetTrackMonitor {
+            track: kit.clone(),
+            monitor: true,
+        },
+    ] {
+        let name = c.name().to_string();
+        let e = core.dispatch(c, origin()).unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{name}");
+        assert!(e.message.contains("instrument track"), "{name}: {e}");
+        assert!(e.message.contains(&audio), "{name}: {e}");
+    }
+    // An unknown id lists every track.
+    let e = cmd_err(
+        &mut core,
+        Command::SetTrackArm {
+            track: "nope".to_string(),
+            arm: true,
+        },
+    );
+    assert!(e.message.contains(&audio), "{e}");
+    assert!(e.message.contains(&kit), "{e}");
+
+    // Undoable like other track settings.
+    core.dispatch(Command::Undo {}, origin()).unwrap();
+    core.dispatch(Command::Undo {}, origin()).unwrap();
+    assert_eq!(
+        track(&core, &audio).kind,
+        TrackKind::Audio {
+            arm: false,
+            monitor: false
+        }
+    );
+}
+
+#[test]
+fn start_stop_recording_is_transport_state_only() {
+    let mut core = Core::new();
+    let audio = add_audio_track(&mut core);
+
+    // Nothing armed: the error says to arm and lists the audio tracks.
+    let e = cmd_err(&mut core, Command::StartRecording {});
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("set_track_arm"), "{e}");
+    assert!(e.message.contains(&audio), "{e}");
+
+    cmd(
+        &mut core,
+        Command::SetTrackArm {
+            track: audio.clone(),
+            arm: true,
+        },
+    )
+    .unwrap();
+    cmd(&mut core, Command::SetPlayhead { ticks: 480 }).unwrap();
+    let undo_before = core.undo_count();
+
+    let v = cmd(&mut core, Command::StartRecording {}).unwrap();
+    assert_eq!(v["start_tick"], json!(480));
+    assert_eq!(v["tracks"], json!([audio.clone()]));
+    assert_eq!(v["playing"], json!(true));
+
+    let t = core.query(Query::GetTransport {}).unwrap();
+    assert_eq!(t["recording"]["start_tick"], json!(480));
+    assert_eq!(t["recording"]["tracks"], json!([audio.clone()]));
+    assert_eq!(t["playing"], json!(true));
+
+    // A second start errors until the take is stopped.
+    let e = cmd_err(&mut core, Command::StartRecording {});
+    assert!(e.message.contains("already recording"), "{e}");
+
+    let v = cmd(&mut core, Command::StopRecording {}).unwrap();
+    assert_eq!(v["start_tick"], json!(480));
+    assert_eq!(v["tracks"], json!([audio.clone()]));
+
+    let t = core.query(Query::GetTransport {}).unwrap();
+    assert_eq!(t["recording"], serde_json::Value::Null);
+    // Playback state is a separate transport call — recording stop
+    // leaves it running.
+    assert_eq!(t["playing"], json!(true));
+
+    let e = cmd_err(&mut core, Command::StopRecording {});
+    assert!(e.message.contains("not recording"), "{e}");
+
+    // Transport commands never record an undo step.
+    assert_eq!(core.undo_count(), undo_before);
+}
+
+#[test]
+fn land_recording_stacks_takes_and_undoes_one_step() {
+    let dir = temp_dir("land-stack");
+    // 48000 frames @ 48 kHz = 1 s = 1920 ticks at 120 BPM.
+    let w1 = write_wav_seeded(&dir, "take1", 48_000, 11);
+    let w2 = write_wav_seeded(&dir, "take2", 48_000, 77);
+
+    let mut core = core_at_120();
+    let tr = add_audio_track(&mut core);
+    let undo_before = core.undo_count();
+
+    let r1 = core.land_recording(&tr, 0, &w1, &origin()).unwrap();
+    let clip = r1.value["clip"].as_str().unwrap().to_string();
+    let audio1 = r1.value["audio"].as_str().unwrap().to_string();
+    assert_eq!(r1.value["take"], json!(0));
+    assert_eq!(audio_clip(&core, &tr, &clip), (0, 1920, 0.0));
+    // One land = ONE undo step (audio entry + clip land together).
+    assert_eq!(core.undo_count(), undo_before + 1);
+
+    let r2 = core.land_recording(&tr, 0, &w2, &origin()).unwrap();
+    assert_eq!(core.undo_count(), undo_before + 2);
+    assert_eq!(r2.value["clip"].as_str().unwrap(), clip);
+    assert_eq!(r2.value["take"], json!(1));
+    let audio2 = r2.value["audio"].as_str().unwrap().to_string();
+    assert_ne!(audio1, audio2, "distinct bytes → distinct audio ids");
+
+    // One clip with two takes; the new take is active.
+    let (takes, active) = only_clip_takes(&core, &tr);
+    assert_eq!(takes.len(), 2);
+    assert_eq!(active, 1);
+    assert_eq!(takes[0].audio, audio1);
+    assert_eq!(takes[1].audio, audio2);
+    assert_eq!(takes[1].src_offset_sec, 0.0);
+
+    // set_active_take flips which take sounds; same value no-ops.
+    let r = core
+        .dispatch(
+            Command::SetActiveTake {
+                clip: clip.clone(),
+                take: 0,
+            },
+            origin(),
+        )
+        .unwrap();
+    assert!(r.changed);
+    assert_eq!(only_clip_takes(&core, &tr).1, 0);
+    let r = core
+        .dispatch(
+            Command::SetActiveTake {
+                clip: clip.clone(),
+                take: 0,
+            },
+            origin(),
+        )
+        .unwrap();
+    assert!(!r.changed);
+    let e = cmd_err(
+        &mut core,
+        Command::SetActiveTake {
+            clip: clip.clone(),
+            take: 2,
+        },
+    );
+    assert!(e.message.contains("0 to 1"), "{e}");
+    assert!(e.message.contains("2 takes"), "{e}");
+
+    // Undo the take flip first — the land's undo is next.
+    core.dispatch(Command::Undo {}, origin()).unwrap();
+    let (_, active) = only_clip_takes(&core, &tr);
+    assert_eq!(active, 1, "undo of set_active_take(0) restores take 1");
+    core.dispatch(Command::Undo {}, origin()).unwrap();
+    // The land undid: only the second take (and its audio entry)
+    // is gone — the first take and clip remain.
+    let (takes, active) = only_clip_takes(&core, &tr);
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].audio, audio1);
+    assert_eq!(active, 0);
+    assert_eq!(core.project().audio.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn land_recording_new_clip_offsets_and_source_untouched() {
+    let dir = temp_dir("land-new");
+    let w1 = write_wav_seeded(&dir, "vox", 48_000, 3); // 1 s
+    let w2 = write_wav_seeded(&dir, "vox2", 96_000, 42); // 2 s
+    let before = std::fs::read(&w1).unwrap();
+
+    let mut core = core_at_120();
+    let kit = add_instrument_track(&mut core);
+    let tr = add_audio_track(&mut core);
+
+    // Landing on an instrument track errors naming the audio tracks.
+    let e = core.land_recording(&kit, 0, &w1, &origin()).unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains(&tr), "{e}");
+
+    // Empty range → a new clip at start_tick, take 0.
+    let r = core.land_recording(&tr, 3840, &w1, &origin()).unwrap();
+    let clip = r.value["clip"].as_str().unwrap().to_string();
+    assert_eq!(r.value["take"], json!(0));
+    assert_eq!(audio_clip(&core, &tr, &clip), (3840, 1920, 0.0));
+    // The source file is never modified — non-destructive.
+    assert_eq!(std::fs::read(&w1).unwrap(), before);
+    // The blob landed under its hash in the media dir.
+    let a = &core.project().audio[r.value["audio"].as_str().unwrap()];
+    assert_eq!(a.name, "vox.wav");
+    assert_eq!(a.frames, 48_000);
+
+    // A recording that starts before the clip and runs past its end
+    // overlaps → stacks a take whose src_offset keeps file 0 at the
+    // recording's start (960 ticks = 0.5 s at 120 BPM), and the clip
+    // extends to the recording's end.
+    let r = core.land_recording(&tr, 2880, &w2, &origin()).unwrap();
+    assert_eq!(r.value["clip"].as_str().unwrap(), clip);
+    assert_eq!(r.value["take"], json!(1));
+    let (start, len, off) = audio_clip(&core, &tr, &clip);
+    assert_eq!(start, 3840);
+    assert_eq!(len, 6720 - 3840, "clip extends to the recording's end");
+    assert_eq!(off, 0.5);
+
+    // An adjacent range does not overlap — a second clip is created.
+    let r = core.land_recording(&tr, 6720, &w1, &origin()).unwrap();
+    assert_ne!(r.value["clip"].as_str().unwrap(), clip);
+    assert_eq!(track(&core, &tr).clips.len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn land_recording_mid_clip_punch_in_makes_a_new_aligned_clip() {
+    let dir = temp_dir("land-punch");
+    // 120 BPM: 1 bar = 2 s. An 8 s WAV spans exactly 4 bars
+    // [3840, 19200); a 1 s WAV spans 1920 ticks.
+    let w_clip = write_wav_seeded(&dir, "bed", 384_000, 5);
+    let w_take = write_wav_seeded(&dir, "punch", 48_000, 9);
+
+    let mut core = core_at_120();
+    let tr = add_audio_track(&mut core);
+    let r = core.land_recording(&tr, 3840, &w_clip, &origin()).unwrap();
+    let clip = r.value["clip"].as_str().unwrap().to_string();
+    assert_eq!(audio_clip(&core, &tr, &clip), (3840, 4 * 3840, 0.0));
+
+    // A recording starting mid-clip never stacks (its take could not
+    // stay aligned): it lands as a new clip at its own start.
+    let r = core
+        .land_recording(&tr, 3 * 3840, &w_take, &origin())
+        .unwrap();
+    let new_clip = r.value["clip"].as_str().unwrap().to_string();
+    assert_ne!(new_clip, clip);
+    assert_eq!(r.value["take"], json!(0));
+    assert_eq!(audio_clip(&core, &tr, &new_clip), (3 * 3840, 1920, 0.0));
+
+    // The original clip is untouched: still one take.
+    let t = track(&core, &tr);
+    assert_eq!(t.clips.len(), 2);
+    let old = t
+        .clips
+        .iter()
+        .find(|c| matches!(c, Clip::AudioClip { id, .. } if *id == clip))
+        .unwrap();
+    let Clip::AudioClip { takes, active, .. } = old else {
+        panic!("audio clip")
+    };
+    assert_eq!(takes.len(), 1);
+    assert_eq!(*active, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

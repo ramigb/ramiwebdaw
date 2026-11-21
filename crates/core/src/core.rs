@@ -256,15 +256,32 @@ fn unknown_scale_err(got: &str) -> CoreError {
     ))
 }
 
+/// A running recording, as `start_recording` stores it in
+/// [`TransportState`]: the playhead tick it began on and every audio
+/// track armed at that moment. The engine recorder and the host's
+/// `land_recording` call read it back through `get_transport` →
+/// `recording` or [`Core::transport`]; `stop_recording` clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordingState {
+    /// Playhead tick the recording started at (PPQ 960).
+    pub start_tick: u64,
+    /// Ids of the audio tracks armed when recording started.
+    pub tracks: Vec<String>,
+}
+
 /// Runtime transport state: held in [`Core`] only — never written to the
 /// Loro doc, so it is not saved, not synced to peers, and not undoable.
 /// The audio engine reads it once transport wiring lands (M1).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransportState {
     /// Whether playback is running.
     pub playing: bool,
     /// Playhead position in ticks (PPQ 960).
     pub playhead_ticks: u64,
+    /// The running recording, if any — set by `start_recording`,
+    /// cleared by `stop_recording`. Core-owned: the engine never
+    /// reports it, so [`Core::set_transport`] leaves it untouched.
+    pub recording: Option<RecordingState>,
 }
 
 /// Runtime view state — which view is focused, the pattern or track it
@@ -625,10 +642,10 @@ impl Core {
         self.undo.undo_count()
     }
 
-    /// The runtime transport state (playing flag + playhead) — lives in
-    /// this `Core` only, never in the doc.
+    /// The runtime transport state (playing flag, playhead and the
+    /// running recording) — lives in this `Core` only, never in the doc.
     pub fn transport(&self) -> TransportState {
-        self.transport
+        self.transport.clone()
     }
 
     /// Takes the most recent `set_active_alternative` intent as
@@ -672,8 +689,12 @@ impl Core {
     /// host (headless/Tauri) around dispatches so `get_transport` reports
     /// the live playhead the audio thread publishes. Host-only: not a
     /// `Command` — it writes no ops and never enters the doc.
+    /// `recording` is core-owned (`start_recording`/`stop_recording`),
+    /// not something the engine reports — a sync must not clear it, so
+    /// only the engine-owned fields are taken from `t`.
     pub fn set_transport(&mut self, t: TransportState) {
-        self.transport = t;
+        self.transport.playing = t.playing;
+        self.transport.playhead_ticks = t.playhead_ticks;
     }
 
     /// The oplog version vector as opaque sync bytes — "what this core
@@ -765,6 +786,7 @@ impl Core {
                     "loop_region": project.loop_region,
                     "metronome": project.metronome,
                     "audio_device": self.audio_device,
+                    "recording": self.transport.recording.clone(),
                 }))
             }
             Query::ListAudioDevices {} => Ok(json!({
@@ -886,6 +908,10 @@ impl Core {
             Command::MoveTrack { track, index } => self.move_track(&track, index, &origin),
             Command::SetTrackMute { track, mute } => self.set_track_mute(&track, mute, &origin),
             Command::SetTrackSolo { track, solo } => self.set_track_solo(&track, solo, &origin),
+            Command::SetTrackArm { track, arm } => self.set_track_arm(&track, arm, &origin),
+            Command::SetTrackMonitor { track, monitor } => {
+                self.set_track_monitor(&track, monitor, &origin)
+            }
             Command::CreatePattern {
                 track,
                 name,
@@ -992,6 +1018,7 @@ impl Core {
             Command::RemoveAlternative { slot, index } => {
                 self.remove_alternative(&slot, index, &origin)
             }
+            Command::SetActiveTake { clip, take } => self.set_active_take(&clip, take, &origin),
             Command::AddSection { name, start, end } => {
                 self.add_section(&name, start, end, &origin)
             }
@@ -1095,6 +1122,8 @@ impl Core {
                     changed: false,
                 })
             }
+            Command::StartRecording {} => self.start_recording(),
+            Command::StopRecording {} => self.stop_recording(),
             Command::SetPlayhead { ticks } => {
                 self.transport.playhead_ticks = ticks;
                 Ok(DispatchOk {
@@ -2161,12 +2190,9 @@ impl Core {
     }
 
     /// `import_audio`: validates the source is a supported audio file
-    /// (WAV or MP3, sniffed by content — [`crate::media::probe`] gives
-    /// sample rate, channels, frames), streams it through a BLAKE3
-    /// hasher, then copies it into the media dir under `<hash>`
-    /// (no extension — decoders sniff content). The doc keeps metadata
-    /// only: the file basename, never the source path. A hash already
-    /// in `project.audio` dedups to the existing audio id.
+    /// and lands it in the media dir (see [`Core::prepare_audio`]),
+    /// then writes its metadata entry in ONE commit. A hash already in
+    /// `project.audio` dedups to the existing audio id.
     fn import_audio(&mut self, path: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
         let path = path.trim();
         if path.is_empty() {
@@ -2180,13 +2206,46 @@ impl Core {
                 "cannot import \"{path}\": not an existing file. Pass the path of a .wav or .mp3 on this machine. Example: {{\"path\":\"/home/me/samples/break.wav\"}}"
             )));
         }
+        let prepared = self.prepare_audio(&src, "import")?;
+        if let Some(audio_id) = prepared.existing_id {
+            return Ok(DispatchOk {
+                value: json!({ "audio_id": audio_id }),
+                changed: false,
+            });
+        }
+        let audio_id = self.next_id();
+        let PreparedAudio {
+            hash, name, info, ..
+        } = prepared;
+        let aid = audio_id.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Import audio \"{name}\""),
+            move |root| write_audio_entry(root, &aid, &hash, &name, &info),
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "audio_id": audio_id }),
+            changed: true,
+        })
+    }
+
+    /// The file half `import_audio` and [`Core::land_recording`]
+    /// share: probes `src` (WAV or MP3 sniffed by content —
+    /// [`crate::media::probe`]), streams it through a BLAKE3 hasher and
+    /// copies it into the media dir under `<hash>` (no extension —
+    /// decoders sniff content; a hash-named blob already there is
+    /// skipped). The source is only ever read, never written or moved.
+    /// When the hash is already in `project.audio` the result carries
+    /// the existing audio id (dedup) — the blob is still restored when
+    /// missing on this machine so `audio_path` resolves.
+    fn prepare_audio(&self, src: &Path, verb: &str) -> Result<PreparedAudio, CoreError> {
         // Probe first: WAV via hound, MP3 via symphonia — sniffed by
         // content, never by the file name. Anything else errors with
         // `unsupported_audio` naming the formats that work.
-        let info = crate::media::probe(&src).map_err(|e| {
+        let info = crate::media::probe(src).map_err(|e| {
             CoreError::new(
                 "unsupported_audio",
-                format!("cannot import \"{path}\": {e}"),
+                format!("cannot {verb} \"{}\": {e}", src.display()),
             )
         })?;
         let name = src
@@ -2196,51 +2255,206 @@ impl Core {
             .unwrap_or_else(|| "audio".to_string());
         // The source is streamed through the hasher — a file is never
         // read whole into memory.
-        let hash = hash_file(&src)?;
+        let hash = hash_file(src)?;
         let project = self.doc.materialize().project;
-        if let Some(existing) = project.audio.values().find(|a| a.hash == hash) {
-            // The doc knows the content but the blob may be missing on
-            // this machine (a synced doc, or an undone import's file
-            // that was since removed): restore it so `audio_path`
-            // resolves.
-            let dst = self.media_dir.join(&hash);
-            if !dst.is_file() {
-                self.copy_into_media(&src, &dst)?;
-            }
-            return Ok(DispatchOk {
-                value: json!({ "audio_id": existing.id }),
-                changed: false,
-            });
-        }
+        let existing_id = project
+            .audio
+            .values()
+            .find(|a| a.hash == hash)
+            .map(|a| a.id.clone());
+        // The doc knows the content but the blob may be missing on
+        // this machine (a synced doc, or an undone import's file that
+        // was since removed): restore it so `audio_path` resolves.
         let dst = self.media_dir.join(&hash);
         if !dst.is_file() {
-            self.copy_into_media(&src, &dst)?;
+            self.copy_into_media(src, &dst)?;
         }
-        let audio_id = self.next_id();
-        let aid = audio_id.clone();
-        let sample_rate = i64::from(info.sample_rate);
-        let channels = i64::from(info.channels);
-        let frames = i64::try_from(info.frames).unwrap_or(i64::MAX);
-        self.commit(
-            origin.clone(),
-            &format!("Import audio \"{name}\""),
-            move |root| {
-                let audio = root.ensure_mergeable_map(K_AUDIO)?;
-                let am = audio.insert_container(&aid, LoroMap::new())?;
-                am.insert("id", aid.clone())?;
-                am.insert("hash", hash)?;
-                am.insert("name", name)?;
-                am.insert("sample_rate", sample_rate)?;
-                am.insert("channels", channels)?;
-                am.insert("frames", frames)?;
-                am.insert("derived_from", LoroValue::Null)?;
-                Ok(())
-            },
-        )?;
-        Ok(DispatchOk {
-            value: json!({ "audio_id": audio_id }),
-            changed: true,
+        Ok(PreparedAudio {
+            existing_id,
+            hash,
+            name,
+            info,
         })
+    }
+
+    /// Host API for the engine recorder (not a `Command`: the recorder
+    /// output is a file only the host has): lands a finished recording
+    /// `wav_path` on `track` at `start_tick`. The file goes through the
+    /// same probe/hash/copy path as `import_audio` (the source is never
+    /// moved or modified), its doc entry and the clip/take write happen
+    /// in ONE commit — one undo step.
+    ///
+    /// Clip len is the file duration in ticks at the project tempo,
+    /// rounded up (min 1). Take-stack rule: the take is appended to an
+    /// existing audio clip only when the recording COVERS the clip's
+    /// start (`start_tick <= clip.start < start_tick + len`) — then
+    /// `src_offset_sec` is `(clip.start - start_tick)` in seconds, so
+    /// file position 0 sounds exactly at `start_tick` and the clip
+    /// extends to the recording's end when it runs past. Anything else
+    /// lands as a NEW audio clip at `start_tick` — a recording
+    /// beginning inside an existing clip could only stack with a
+    /// negative source offset, which the take model cannot express,
+    /// and silently misaligned audio never lands (overlapping clips
+    /// on a track are allowed, like a manual `add_audio_clip`). The
+    /// caller subtracts any input-latency compensation from
+    /// `start_tick` before calling. Returns
+    /// `{"clip":<id>,"take":<index>,"audio":<id>}`.
+    pub fn land_recording(
+        &mut self,
+        track: &str,
+        start_tick: u64,
+        wav_path: &Path,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        if !matches!(tr.kind, TrackKind::Audio { .. }) {
+            return Err(not_audio_track_err(
+                &project,
+                tr,
+                "a recording only lands on an audio track",
+            ));
+        }
+        if start_tick > i64::MAX as u64 {
+            return Err(invalid_args(format!(
+                "start_tick must be between 0 and {} ticks (got {start_tick})",
+                i64::MAX
+            )));
+        }
+        if !wav_path.is_file() {
+            return Err(invalid_args(format!(
+                "cannot land recording: \"{}\" is not an existing file — pass the WAV the recorder just wrote",
+                wav_path.display()
+            )));
+        }
+        let prepared = self.prepare_audio(wav_path, "land recording")?;
+        // File duration → ticks at the project tempo, rounded up so a
+        // recording never loses its tail; a sub-tick file still gets a
+        // playable minimum of 1.
+        let secs = prepared.info.frames as f64 / f64::from(prepared.info.sample_rate);
+        let len = (secs * project.tempo_bpm * f64::from(PPQ) / 60.0)
+            .ceil()
+            .clamp(1.0, i64::MAX as f64) as u64;
+        if start_tick as u128 + len as u128 > i64::MAX as u128 {
+            return Err(invalid_args(format!(
+                "start_tick {start_tick} plus the file's {len} ticks exceeds the maximum tick {}",
+                i64::MAX
+            )));
+        }
+        let rec_end = start_tick + len;
+        // The take stack target: the first audio clip whose START the
+        // recording covers (`start_tick <= clip.start < rec_end`). A
+        // take can only keep the file aligned when the recording
+        // begins at or before the clip's start — a mid-clip start
+        // would need a negative src_offset, so it lands as a new clip.
+        let target = tr.clips.iter().find_map(|c| match c {
+            Clip::AudioClip {
+                id,
+                start,
+                len: clen,
+                takes,
+                ..
+            } if start_tick <= *start && *start < rec_end => {
+                Some((id.clone(), *start, *clen, takes.len()))
+            }
+            _ => None,
+        });
+        let audio_id = prepared
+            .existing_id
+            .clone()
+            .unwrap_or_else(|| self.next_id());
+        match target {
+            Some((clip_id, clip_start, clip_len, take_count)) => {
+                // The guard above guarantees `start_tick <= clip_start`:
+                // the file is `clip_start - start_tick` seconds in at
+                // the clip's start, so file position 0 sounds exactly
+                // at `start_tick` — never misaligned.
+                let src_offset = ticks_to_secs(clip_start - start_tick, project.tempo_bpm);
+                let new_len = clip_len.max(rec_end - clip_start);
+                let take_idx = take_count as i64;
+                let PreparedAudio {
+                    existing_id,
+                    hash,
+                    name,
+                    info,
+                } = prepared;
+                let cid = clip_id.clone();
+                let aid = audio_id.clone();
+                self.commit(
+                    origin.clone(),
+                    &format!("Land take {take_idx} on clip \"{cid}\""),
+                    move |root| {
+                        if existing_id.is_none() {
+                            write_audio_entry(root, &aid, &hash, &name, &info)?;
+                        }
+                        let cm = clip_map(root, &cid)?;
+                        let takes = match cm.get("takes") {
+                            Some(ValueOrContainer::Container(Container::List(l))) => l,
+                            _ => cm.insert_container("takes", LoroList::new())?,
+                        };
+                        let tm = takes.push_container(LoroMap::new())?;
+                        tm.insert("audio", aid)?;
+                        tm.insert("src_offset_sec", src_offset)?;
+                        cm.insert("active", take_idx)?;
+                        if new_len != clip_len {
+                            cm.insert("len", new_len as i64)?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                Ok(DispatchOk {
+                    value: json!({ "clip": clip_id, "take": take_idx, "audio": audio_id }),
+                    changed: true,
+                })
+            }
+            None => {
+                let clip_id = self.next_id();
+                let PreparedAudio {
+                    existing_id,
+                    hash,
+                    name,
+                    info,
+                } = prepared;
+                let cid = clip_id.clone();
+                let aid = audio_id.clone();
+                let tid = tr.id.clone();
+                let tname = tr.name.clone();
+                self.commit(
+                    origin.clone(),
+                    &format!("Land recording on \"{tname}\""),
+                    move |root| {
+                        if existing_id.is_none() {
+                            write_audio_entry(root, &aid, &hash, &name, &info)?;
+                        }
+                        let clips = clips_container(root, &tid)?;
+                        let cm = clips.push_container(LoroMap::new())?;
+                        cm.insert("type", "audio_clip")?;
+                        cm.insert("id", cid)?;
+                        cm.insert("start", start_tick as i64)?;
+                        cm.insert("len", len as i64)?;
+                        cm.insert("gain_db", 0.0_f64)?;
+                        cm.insert("fade_in", 0_i64)?;
+                        cm.insert("fade_out", 0_i64)?;
+                        cm.insert("fade_curve", "linear")?;
+                        cm.insert("muted", false)?;
+                        cm.insert("active", 0_i64)?;
+                        let takes = cm.insert_container("takes", LoroList::new())?;
+                        let tm = takes.push_container(LoroMap::new())?;
+                        tm.insert("audio", aid)?;
+                        tm.insert("src_offset_sec", 0.0_f64)?;
+                        Ok(())
+                    },
+                )?;
+                Ok(DispatchOk {
+                    value: json!({ "clip": clip_id, "take": 0, "audio": audio_id }),
+                    changed: true,
+                })
+            }
+        }
     }
 
     /// Copies `src` into the media dir as `dst`, through a temp name +
@@ -2778,6 +2992,151 @@ impl Core {
         Ok(DispatchOk {
             value: json!({ "track_id": track, "solo": solo }),
             changed: true,
+        })
+    }
+
+    /// `set_track_arm`/`set_track_monitor`: validates the id, requires
+    /// an AUDIO track (an instrument track errors naming the audio
+    /// ones), then writes the flag on the track map inside ONE commit.
+    /// Same-value is a no-op (`changed:false`).
+    fn set_audio_track_flag(
+        &mut self,
+        track: &str,
+        flag: &str,
+        value: bool,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Audio { arm, monitor } = tr.kind else {
+            return Err(not_audio_track_err(
+                &project,
+                tr,
+                "only audio tracks can be record-armed and monitored",
+            ));
+        };
+        let current = if flag == "arm" { arm } else { monitor };
+        let result = || {
+            if flag == "arm" {
+                json!({ "track_id": track, "arm": value })
+            } else {
+                json!({ "track_id": track, "monitor": value })
+            }
+        };
+        if current == value {
+            return Ok(DispatchOk {
+                value: result(),
+                changed: false,
+            });
+        }
+        let name = tr.name.clone();
+        let tid = track.to_string();
+        let label = match (flag, value) {
+            ("arm", true) => "Arm",
+            ("arm", false) => "Disarm",
+            (_, true) => "Enable monitor on",
+            (_, false) => "Disable monitor on",
+        };
+        self.commit(
+            origin.clone(),
+            &format!("{label} track \"{name}\""),
+            move |root| track_map(root, &tid)?.insert(flag, value),
+        )?;
+        Ok(DispatchOk {
+            value: result(),
+            changed: true,
+        })
+    }
+
+    fn set_track_arm(
+        &mut self,
+        track: &str,
+        arm: bool,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        self.set_audio_track_flag(track, "arm", arm, origin)
+    }
+
+    fn set_track_monitor(
+        &mut self,
+        track: &str,
+        monitor: bool,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        self.set_audio_track_flag(track, "monitor", monitor, origin)
+    }
+
+    /// `start_recording`: runtime state only, never in the doc — the
+    /// armed audio tracks and the current playhead go into
+    /// `transport.recording` and playback starts (the headless engine
+    /// push sends `play` like the `play` command does). Errors when a
+    /// take is already running or no audio track is armed — the latter
+    /// lists the audio track ids so the caller can `set_track_arm` one.
+    fn start_recording(&mut self) -> Result<DispatchOk, CoreError> {
+        if let Some(r) = &self.transport.recording {
+            return Err(invalid_args(format!(
+                "already recording since tick {} on tracks [{}]. Stop it first with stop_recording",
+                r.start_tick,
+                r.tracks.join(", ")
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let armed: Vec<String> = project
+            .tracks
+            .iter()
+            .filter(|t| matches!(t.kind, TrackKind::Audio { arm: true, .. }))
+            .map(|t| t.id.clone())
+            .collect();
+        if armed.is_empty() {
+            let audio_tracks = project
+                .tracks
+                .iter()
+                .filter(|t| matches!(t.kind, TrackKind::Audio { .. }))
+                .map(|t| format!("{} (\"{}\")", t.id, t.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid_args(if audio_tracks.is_empty() {
+                "no audio track is armed and the project has no audio tracks. Create one with add_track: {\"kind\":\"audio\"} then arm it with set_track_arm: {\"track\":\"<id>\",\"arm\":true}".to_string()
+            } else {
+                format!(
+                    "no audio track is armed — arm one first with set_track_arm: {{\"track\":\"<id>\",\"arm\":true}}. Audio tracks: {audio_tracks}"
+                )
+            }));
+        }
+        let start_tick = self.transport.playhead_ticks;
+        self.transport.recording = Some(RecordingState {
+            start_tick,
+            tracks: armed.clone(),
+        });
+        self.transport.playing = true;
+        Ok(DispatchOk {
+            value: json!({
+                "recording": true,
+                "start_tick": start_tick,
+                "tracks": armed,
+                "playing": true,
+            }),
+            changed: false,
+        })
+    }
+
+    /// `stop_recording`: clears `transport.recording` and returns the
+    /// stored `{start_tick, tracks}` so the host knows where to land the
+    /// recorded files. Playback state is untouched (`stop` is a
+    /// separate transport call).
+    fn stop_recording(&mut self) -> Result<DispatchOk, CoreError> {
+        let Some(r) = self.transport.recording.take() else {
+            return Err(invalid_args(
+                "not recording — start one first with start_recording",
+            ));
+        };
+        Ok(DispatchOk {
+            value: json!({ "start_tick": r.start_tick, "tracks": r.tracks }),
+            changed: false,
         })
     }
 
@@ -3453,7 +3812,11 @@ impl Core {
             .find(|t| t.id == track)
             .ok_or_else(|| unknown_track_err(&project, track))?;
         if !matches!(tr.kind, TrackKind::Audio { .. }) {
-            return Err(not_audio_track_err(&project, tr));
+            return Err(not_audio_track_err(
+                &project,
+                tr,
+                "audio clips only go on audio tracks",
+            ));
         }
         let file = project
             .audio
@@ -4159,6 +4522,50 @@ impl Core {
         )?;
         Ok(DispatchOk {
             value: json!({ "clip_id": clip, "fade_in": new_in, "fade_out": new_out, "curve": new_curve }),
+            changed: true,
+        })
+    }
+
+    /// `set_active_take`: resolves an AUDIO clip, bounds the index to
+    /// the take stack (the error names the valid range and the clip's
+    /// take count), then writes `active` on the clip map inside ONE
+    /// commit. Same index is a no-op (`changed:false`).
+    fn set_active_take(
+        &mut self,
+        clip: &str,
+        take: u32,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let (_, c) = resolve_audio_clip(&project, clip)?;
+        let Clip::AudioClip { takes, active, .. } = c else {
+            unreachable!("resolve_audio_clip only yields audio clips")
+        };
+        let n = takes.len();
+        if take as usize >= n {
+            return Err(invalid_args(format!(
+                "take {take} is out of range for clip \"{clip}\": the clip has {n} take{}, valid take is 0 to {}",
+                if n == 1 { "" } else { "s" },
+                n - 1
+            )));
+        }
+        if *active == take as usize {
+            return Ok(DispatchOk {
+                value: json!({ "clip_id": clip, "take": take }),
+                changed: false,
+            });
+        }
+        let cid = clip.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Set clip \"{clip}\" active take to {take}"),
+            move |root| {
+                clip_map(root, &cid)?.insert("active", i64::from(take))?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "clip_id": clip, "take": take }),
             changed: true,
         })
     }
@@ -8381,9 +8788,10 @@ fn not_instrument_track_err(project: &Project, tr: &Track) -> CoreError {
 }
 
 /// `invalid_args` for a track that is not an audio track where one is
-/// required (`add_audio_clip`): lists the audio track ids, or explains
-/// how to create one.
-fn not_audio_track_err(project: &Project, tr: &Track) -> CoreError {
+/// required (`add_audio_clip`, `set_track_arm`/`set_track_monitor`):
+/// `purpose` phrases why ("audio clips only go on audio tracks").
+/// Lists the audio track ids, or explains how to create one.
+fn not_audio_track_err(project: &Project, tr: &Track, purpose: &str) -> CoreError {
     let audio_tracks = project
         .tracks
         .iter()
@@ -8393,12 +8801,12 @@ fn not_audio_track_err(project: &Project, tr: &Track) -> CoreError {
         .join(", ");
     invalid_args(if audio_tracks.is_empty() {
         format!(
-            "track \"{}\" (\"{}\") is an instrument track — audio clips only go on audio tracks. The project has no audio tracks; create one with add_track: {{\"kind\":\"audio\"}}",
+            "track \"{}\" (\"{}\") is an instrument track — {purpose}. The project has no audio tracks; create one with add_track: {{\"kind\":\"audio\"}}",
             tr.id, tr.name
         )
     } else {
         format!(
-            "track \"{}\" (\"{}\") is an instrument track — audio clips only go on audio tracks. Audio tracks: {audio_tracks}",
+            "track \"{}\" (\"{}\") is an instrument track — {purpose}. Audio tracks: {audio_tracks}",
             tr.id, tr.name
         )
     })
@@ -9131,7 +9539,7 @@ fn resolve_slot<'p>(
                 })
             }
             Clip::AudioClip { .. } => Err(invalid_args(
-                "audio clip alternatives are takes, not slot variants — set_active_take arrives with recording (M7). Pass a pattern clip or a slot id",
+                "audio clip alternatives are takes, not slot variants — use set_active_take: {\"clip\":\"<clip_id>\",\"take\":<index>}. Pass a pattern clip or a slot id",
             )),
         };
     }
@@ -9140,6 +9548,44 @@ fn resolve_slot<'p>(
         .slots
         .get(sid)
         .ok_or_else(|| unknown_slot_err(project, sid))
+}
+
+/// [`Core::prepare_audio`]'s result: the sniffed metadata, the
+/// content hash, the doc-facing name, and the existing audio id when
+/// the hash already lives in `project.audio` (content dedup).
+struct PreparedAudio {
+    /// `project.audio` id owning this content already, if any — the
+    /// caller reuses it and skips the doc entry.
+    existing_id: Option<String>,
+    /// Lowercase BLAKE3 hex of the file bytes — the blob's file name
+    /// in the media dir.
+    hash: String,
+    /// The source file's basename — display name only, never a path.
+    name: String,
+    /// Sniffed header values (sample rate, channels, frames).
+    info: media::AudioInfo,
+}
+
+/// Writes an `audio` metadata map inside a commit — the same layout
+/// `import_audio` has always written; shared with `land_recording`,
+/// which lands the entry and its clip/take in the same commit.
+fn write_audio_entry(
+    root: &LoroMap,
+    id: &str,
+    hash: &str,
+    name: &str,
+    info: &media::AudioInfo,
+) -> LoroResult<()> {
+    let audio = root.ensure_mergeable_map(K_AUDIO)?;
+    let am = audio.insert_container(id, LoroMap::new())?;
+    am.insert("id", id.to_string())?;
+    am.insert("hash", hash.to_string())?;
+    am.insert("name", name.to_string())?;
+    am.insert("sample_rate", i64::from(info.sample_rate))?;
+    am.insert("channels", i64::from(info.channels))?;
+    am.insert("frames", i64::try_from(info.frames).unwrap_or(i64::MAX))?;
+    am.insert("derived_from", LoroValue::Null)?;
+    Ok(())
 }
 
 /// Writes `pat` as a fresh pattern map inside a commit — the same

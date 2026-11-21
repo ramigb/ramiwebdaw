@@ -494,6 +494,42 @@ pub enum Command {
         solo: bool,
     },
 
+    /// Arm or disarm an audio track for recording.
+    ///
+    /// `track`: id of an existing AUDIO track (a `project.tracks[].id`
+    /// whose kind is `"audio"` — an instrument track errors and lists
+    /// the audio track ids; an unknown id errors and lists every
+    /// track). `arm`: `true` record-arms the track — the next
+    /// `start_recording` captures onto every armed track. Setting the
+    /// current value is a no-op: `changed:false`, no undo step.
+    /// Returns `{"track_id":"<id>","arm":<bool>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_track_arm","args":{"track":"t3f9k1","arm":true}}`
+    SetTrackArm {
+        /// Id of an existing audio track.
+        track: String,
+        /// `true` record-arms the track, `false` disarms it.
+        arm: bool,
+    },
+
+    /// Turn input monitoring on or off on an audio track.
+    ///
+    /// `track`: id of an existing AUDIO track (see `set_track_arm` —
+    /// an instrument track errors and lists the audio track ids; an
+    /// unknown id errors and lists every track). `monitor`: `true`
+    /// passes the armed input through the track so the performer hears
+    /// it while recording. Setting the current value is a no-op:
+    /// `changed:false`, no undo step. Returns
+    /// `{"track_id":"<id>","monitor":<bool>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_track_monitor","args":{"track":"t3f9k1","monitor":true}}`
+    SetTrackMonitor {
+        /// Id of an existing audio track.
+        track: String,
+        /// `true` monitors the input, `false` stops monitoring.
+        monitor: bool,
+    },
+
     /// Create a pattern on a track, plus the slot that owns it.
     ///
     /// `track`: id of an existing track (see `get_context` →
@@ -1072,8 +1108,8 @@ pub enum Command {
     ///
     /// Pass exactly one of `slot` / `clip` — both or neither errors.
     /// `clip` resolves a pattern clip to its slot; an audio clip errors
-    /// — audio clip alternatives are takes: `set_active_take` arrives
-    /// with recording (M7). Linked clips share a slot, so a flip changes
+    /// — audio clip alternatives are takes: use `set_active_take`.
+    /// Linked clips share a slot, so a flip changes
     /// what EVERY clip on that slot plays, not just the one addressed.
     /// `index`: the variant to activate, 0 to `variants - 1` (an
     /// out-of-range index errors and states the valid range — read the
@@ -1194,6 +1230,26 @@ pub enum Command {
         slot: String,
         /// Variant index to remove, 0 to `variants - 1`.
         index: i64,
+    },
+
+    /// Pick which take of an audio clip sounds.
+    ///
+    /// `clip`: id of an existing AUDIO clip (a clip from `get_context`
+    /// → `project.tracks[].clips[]` on an audio track; a pattern clip
+    /// or unknown id errors and lists the audio clip ids by track).
+    /// `take`: the take to activate, 0 to `takes - 1` — an
+    /// out-of-range index errors and states the valid range and the
+    /// clip's take count (the take stack grows by one each time a
+    /// recording lands over the clip's range). Setting the active take
+    /// again is a no-op: `changed:false`, no undo step. Returns
+    /// `{"clip_id":"<id>","take":<index>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_active_take","args":{"clip":"c3f9k1","take":1}}`
+    SetActiveTake {
+        /// Id of an existing audio clip.
+        clip: String,
+        /// Take index to activate, 0 to `takes - 1`.
+        take: u32,
     },
 
     /// Add a named section to the ruler (Intro, Verse, Hook…).
@@ -1489,6 +1545,32 @@ pub enum Command {
     ///
     /// Example: `{"cmd":"stop","args":{}}`
     Stop {},
+
+    /// Start recording onto every record-armed audio track.
+    ///
+    /// Needs at least one armed audio track — arm one first with
+    /// `set_track_arm`; the error lists the audio track ids when none
+    /// is armed. Errors `already recording` while a take is running
+    /// (stop it with `stop_recording`). Recording starts at the current
+    /// playhead and starts playback like `play`. Runtime state only:
+    /// not saved, not synced, NOT undoable — `get_transport` →
+    /// `recording` reports `{start_tick, tracks}` while it runs.
+    /// Returns `{"recording":true,"start_tick":<ticks>,"tracks":[<armed track ids>],"playing":true}`.
+    ///
+    /// Example: `{"cmd":"start_recording","args":{}}`
+    StartRecording {},
+
+    /// Stop the running recording.
+    ///
+    /// Errors when nothing is recording (`start_recording` first).
+    /// Clears `get_transport` → `recording`; playback keeps its state —
+    /// call `stop` to also halt playback. Returns
+    /// `{"start_tick":<ticks>,"tracks":[<armed track ids>]}` — where the
+    /// take began and which tracks it covered, so the host knows where
+    /// to land the recorded files. Runtime state only, NOT undoable.
+    ///
+    /// Example: `{"cmd":"stop_recording","args":{}}`
+    StopRecording {},
 
     /// Move the playhead.
     ///
@@ -1791,6 +1873,8 @@ impl Command {
             Command::MoveTrack { .. } => "move_track",
             Command::SetTrackMute { .. } => "set_track_mute",
             Command::SetTrackSolo { .. } => "set_track_solo",
+            Command::SetTrackArm { .. } => "set_track_arm",
+            Command::SetTrackMonitor { .. } => "set_track_monitor",
             Command::CreatePattern { .. } => "create_pattern",
             Command::AddNotes { .. } => "add_notes",
             Command::RemoveNotes { .. } => "remove_notes",
@@ -1819,6 +1903,7 @@ impl Command {
             Command::SetKeeper { .. } => "set_keeper",
             Command::CleanStack { .. } => "clean_stack",
             Command::RemoveAlternative { .. } => "remove_alternative",
+            Command::SetActiveTake { .. } => "set_active_take",
             Command::AddSection { .. } => "add_section",
             Command::UpdateSection { .. } => "update_section",
             Command::RemoveSection { .. } => "remove_section",
@@ -1829,6 +1914,8 @@ impl Command {
             Command::SetInstrumentParam { .. } => "set_instrument_param",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
+            Command::StartRecording {} => "start_recording",
+            Command::StopRecording {} => "stop_recording",
             Command::SetPlayhead { .. } => "set_playhead",
             Command::SetLoop { .. } => "set_loop",
             Command::SetMetronome { .. } => "set_metronome",
@@ -1866,6 +1953,8 @@ impl Command {
                 | Command::MoveTrack { .. }
                 | Command::SetTrackMute { .. }
                 | Command::SetTrackSolo { .. }
+                | Command::SetTrackArm { .. }
+                | Command::SetTrackMonitor { .. }
                 | Command::CreatePattern { .. }
                 | Command::AddNotes { .. }
                 | Command::RemoveNotes { .. }
@@ -1894,6 +1983,7 @@ impl Command {
                 | Command::SetKeeper { .. }
                 | Command::CleanStack { .. }
                 | Command::RemoveAlternative { .. }
+                | Command::SetActiveTake { .. }
                 | Command::AddSection { .. }
                 | Command::UpdateSection { .. }
                 | Command::RemoveSection { .. }
@@ -2586,6 +2676,20 @@ mod tests {
                 "set_track_solo",
             ),
             (
+                Command::SetTrackArm {
+                    track: String::new(),
+                    arm: false,
+                },
+                "set_track_arm",
+            ),
+            (
+                Command::SetTrackMonitor {
+                    track: String::new(),
+                    monitor: false,
+                },
+                "set_track_monitor",
+            ),
+            (
                 Command::CreatePattern {
                     track: String::new(),
                     name: None,
@@ -2764,6 +2868,13 @@ mod tests {
                 "remove_alternative",
             ),
             (
+                Command::SetActiveTake {
+                    clip: String::new(),
+                    take: 0,
+                },
+                "set_active_take",
+            ),
+            (
                 Command::AddSection {
                     name: String::new(),
                     start: 0,
@@ -2788,6 +2899,8 @@ mod tests {
             ),
             (Command::Play {}, "play"),
             (Command::Stop {}, "stop"),
+            (Command::StartRecording {}, "start_recording"),
+            (Command::StopRecording {}, "stop_recording"),
             (Command::SetPlayhead { ticks: 0 }, "set_playhead"),
             (
                 Command::SetLoop {
@@ -2904,6 +3017,18 @@ mod tests {
             Command::SetTrackSolo {
                 track: String::new(),
                 solo: false,
+            },
+            Command::SetTrackArm {
+                track: String::new(),
+                arm: false,
+            },
+            Command::SetTrackMonitor {
+                track: String::new(),
+                monitor: false,
+            },
+            Command::SetActiveTake {
+                clip: String::new(),
+                take: 0,
             },
         ] {
             assert!(cmd.undoable(), "{}", cmd.name());
@@ -3070,6 +3195,8 @@ mod tests {
             },
             Command::Play {},
             Command::Stop {},
+            Command::StartRecording {},
+            Command::StopRecording {},
             Command::SetPlayhead { ticks: 0 },
             Command::SetLoop {
                 start: None,

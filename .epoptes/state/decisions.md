@@ -136,3 +136,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · C-150 split in 3 parts (gain/fades → normalize/strip → take picker) · each part only needs commands that already exist; part 3 waits on C-148.
 2026-11-21 · render_and_analyze is a core Query intercepted by the headless dispatcher (core returns engine_required) · core has no engine dep; the Query still auto-becomes a tool. moment/branch args deferred to a later card.
 2026-11-21 · fake.ts normalize/strip_silence have no samples: deterministic stand-in success · real behaviour is covered by core tests + hero 2 on real headless.
+2026-11-21 · take stack refined: a recording stacks a take only on a clip whose START it covers (start_tick ≤ clip.start < rec_end); a mid-clip punch-in lands as a new clip · the take model has no negative src offset, so stacking it would play early.

@@ -13,7 +13,7 @@ pub mod theory;
 
 pub use crate::core::{
     analyze_features, AnalyzeOpts, AudioDeviceInfo, Core, CoreError, DispatchOk, PreviewSource,
-    TransportState, ViewState, ANALYZE_FEATURES,
+    RecordingState, TransportState, ViewState, ANALYZE_FEATURES,
 };
 pub use command::{Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
 pub use doc::{DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc};

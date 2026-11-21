@@ -342,6 +342,36 @@ export type Command =
   | {
       args: {
         /**
+         * `true` record-arms the track, `false` disarms it.
+         */
+        arm: boolean;
+        /**
+         * Id of an existing audio track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_track_arm";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * `true` monitors the input, `false` stops monitoring.
+         */
+        monitor: boolean;
+        /**
+         * Id of an existing audio track.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_track_monitor";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
          * Pattern length in ticks: multiple of 240 within 240–245760.
          * Default 3840 (one bar).
          */
@@ -857,6 +887,21 @@ export type Command =
   | {
       args: {
         /**
+         * Id of an existing audio clip.
+         */
+        clip: string;
+        /**
+         * Take index to activate, 0 to `takes - 1`.
+         */
+        take: number;
+        [k: string]: unknown;
+      };
+      cmd: "set_active_take";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
          * Tick after the last section tick (exclusive), > `start`.
          */
         end: number;
@@ -1108,6 +1153,20 @@ export type Command =
         [k: string]: unknown;
       };
       cmd: "stop";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        [k: string]: unknown;
+      };
+      cmd: "start_recording";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        [k: string]: unknown;
+      };
+      cmd: "stop_recording";
       [k: string]: unknown;
     }
   | {
@@ -1669,4 +1728,4 @@ export interface SecRange {
   [k: string]: unknown;
 }
 
-export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "preview_moment" | "restore_moment" | "create_branch" | "switch_branch" | "list_branches" | "merge_branch" | "resolve_conflict" | "add_track" | "remove_track" | "rename_track" | "set_track_color" | "set_track_role" | "move_track" | "set_track_mute" | "set_track_solo" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_audio_clip" | "move_clips" | "trim_clip" | "split_clip" | "duplicate_clips" | "delete_clips" | "set_clip_muted" | "set_clip_gain" | "set_clip_fades" | "normalize_clips" | "strip_silence" | "delete_range" | "make_slot_unique" | "add_alternative" | "set_active_alternative" | "dice" | "set_keeper" | "clean_stack" | "remove_alternative" | "add_section" | "update_section" | "remove_section" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "play" | "stop" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "import_audio" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_slot" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors" | "audio_peaks" | "analyze_audio" | "render_and_analyze";
+export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "preview_moment" | "restore_moment" | "create_branch" | "switch_branch" | "list_branches" | "merge_branch" | "resolve_conflict" | "add_track" | "remove_track" | "rename_track" | "set_track_color" | "set_track_role" | "move_track" | "set_track_mute" | "set_track_solo" | "set_track_arm" | "set_track_monitor" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_audio_clip" | "move_clips" | "trim_clip" | "split_clip" | "duplicate_clips" | "delete_clips" | "set_clip_muted" | "set_clip_gain" | "set_clip_fades" | "normalize_clips" | "strip_silence" | "delete_range" | "make_slot_unique" | "add_alternative" | "set_active_alternative" | "dice" | "set_keeper" | "clean_stack" | "remove_alternative" | "set_active_take" | "add_section" | "update_section" | "remove_section" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "play" | "stop" | "start_recording" | "stop_recording" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "import_audio" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_slot" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors" | "audio_peaks" | "analyze_audio" | "render_and_analyze";

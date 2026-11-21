@@ -612,3 +612,6 @@
 {"ts":"2026-11-21T05:35:35.372Z","op":"set","id":"C-29","by":"orchestrator","cycle":22,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-21T05:39:05.358Z","op":"set","id":"C-29","by":"orchestrator","cycle":22,"column":"done"}
 {"ts":"2026-11-21T05:39:05.360Z","op":"comment","id":"C-29","text":"ui/src/parity.lint.test.ts: forbids store writes outside store.ts and non-dispatch transport mutations; self-test on synthetic offender","by":"orchestrator","cycle":22}
+{"ts":"2026-11-21T05:44:10.946Z","op":"set","id":"C-148","by":"orchestrator","cycle":22,"column":"review"}
+{"ts":"2026-11-21T05:48:56.650Z","op":"set","id":"C-148","by":"orchestrator","cycle":22,"column":"done"}
+{"ts":"2026-11-21T05:48:56.652Z","op":"comment","id":"C-148","text":"core recording: set_track_arm/monitor, set_active_take, start/stop_recording (transport), Core::land_recording + take stack (covers clip start → take, else new clip); 2-takes test","by":"orchestrator","cycle":22}

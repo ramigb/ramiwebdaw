@@ -65,3 +65,5 @@ One row per round, newest at the bottom.
 | c21 | 0h20m | C-143 C-114 | ok | analysis levels/LUFS/silences/bands; piano toolbar buttons |
 | c21 | 0h29m | C-144 C-122 | ok | onsets+bpm truth tests; Tauri drop vitest |
 | c22 | 0h22m | C-145 C-150(1) C-146 | ok | YIN pitch+key; clip gain/fades UI; normalize/strip/delete_range |
+| c22 | 0h38m | C-147 C-150(2) | ok | analyze_audio + render_and_analyze; normalize/strip UI; gen-types dedupe |
+| c22 | 0h58m | C-148 C-29 | ok | core recording + take stack (1 fix round); parity lint test |

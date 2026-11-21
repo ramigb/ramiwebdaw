@@ -521,6 +521,52 @@
       "name": "set_track_solo"
     },
     {
+      "description": "Arm or disarm an audio track for recording.\n\n`track`: id of an existing AUDIO track (a `project.tracks[].id`\nwhose kind is `\"audio\"` — an instrument track errors and lists\nthe audio track ids; an unknown id errors and lists every\ntrack). `arm`: `true` record-arms the track — the next\n`start_recording` captures onto every armed track. Setting the\ncurrent value is a no-op: `changed:false`, no undo step.\nReturns `{\"track_id\":\"<id>\",\"arm\":<bool>}`. Undoable.\n\nExample: `{\"cmd\":\"set_track_arm\",\"args\":{\"track\":\"t3f9k1\",\"arm\":true}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "arm": {
+            "description": "`true` record-arms the track, `false` disarms it.",
+            "type": "boolean"
+          },
+          "track": {
+            "description": "Id of an existing audio track.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "arm"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_track_arm"
+    },
+    {
+      "description": "Turn input monitoring on or off on an audio track.\n\n`track`: id of an existing AUDIO track (see `set_track_arm` —\nan instrument track errors and lists the audio track ids; an\nunknown id errors and lists every track). `monitor`: `true`\npasses the armed input through the track so the performer hears\nit while recording. Setting the current value is a no-op:\n`changed:false`, no undo step. Returns\n`{\"track_id\":\"<id>\",\"monitor\":<bool>}`. Undoable.\n\nExample: `{\"cmd\":\"set_track_monitor\",\"args\":{\"track\":\"t3f9k1\",\"monitor\":true}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "monitor": {
+            "description": "`true` monitors the input, `false` stops monitoring.",
+            "type": "boolean"
+          },
+          "track": {
+            "description": "Id of an existing audio track.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "monitor"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_track_monitor"
+    },
+    {
       "description": "Create a pattern on a track, plus the slot that owns it.\n\n`track`: id of an existing track (see `get_context` →\n`project.tracks[].id`; an unknown id errors and lists the valid\nones). `name`: display name, 1–100 characters; defaults to\n`\"Pattern 1\"`, `\"Pattern 2\"`, … `length_ticks`: pattern length in\nticks (PPQ 960, 4/4: 1 bar = 3840, one 16th step = 240). Must be a\nmultiple of 240 within 240–245760 (64 bars); default 3840 (1 bar).\nCreates the pattern (empty, swing 0, origin `manual`) and a slot on\nthe track holding it as the only alternative.\nReturns `{\"pattern_id\":\"<id>\",\"slot_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"create_pattern\",\"args\":{\"track\":\"t3f9k1\",\"length_ticks\":7680}}`",
       "input_schema": {
         "additionalProperties": false,
@@ -1569,7 +1615,7 @@
       "name": "add_alternative"
     },
     {
-      "description": "Switch which alternative a slot's clips play.\n\nPass exactly one of `slot` / `clip` — both or neither errors.\n`clip` resolves a pattern clip to its slot; an audio clip errors\n— audio clip alternatives are takes: `set_active_take` arrives\nwith recording (M7). Linked clips share a slot, so a flip changes\nwhat EVERY clip on that slot plays, not just the one addressed.\n`index`: the variant to activate, 0 to `variants - 1` (an\nout-of-range index errors and states the valid range — read the\nstack with `get_slot`). `quantize`: when the switch lands while\nplaying — `\"now\"`, `\"beat\"` or `\"bar\"` (default `\"bar\"`): the\ndocument records the new active index right away and the engine\napplies it at the next boundary, always in time. Returns\n`{\"slot_id\",\"index\",\"quantize\"}`. Undoable.\n\nExample: `{\"cmd\":\"set_active_alternative\",\"args\":{\"clip\":\"c3f9k1\",\"index\":1,\"quantize\":\"bar\"}}`",
+      "description": "Switch which alternative a slot's clips play.\n\nPass exactly one of `slot` / `clip` — both or neither errors.\n`clip` resolves a pattern clip to its slot; an audio clip errors\n— audio clip alternatives are takes: use `set_active_take`.\nLinked clips share a slot, so a flip changes\nwhat EVERY clip on that slot plays, not just the one addressed.\n`index`: the variant to activate, 0 to `variants - 1` (an\nout-of-range index errors and states the valid range — read the\nstack with `get_slot`). `quantize`: when the switch lands while\nplaying — `\"now\"`, `\"beat\"` or `\"bar\"` (default `\"bar\"`): the\ndocument records the new active index right away and the engine\napplies it at the next boundary, always in time. Returns\n`{\"slot_id\",\"index\",\"quantize\"}`. Undoable.\n\nExample: `{\"cmd\":\"set_active_alternative\",\"args\":{\"clip\":\"c3f9k1\",\"index\":1,\"quantize\":\"bar\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -1720,6 +1766,31 @@
       },
       "kind": "command",
       "name": "remove_alternative"
+    },
+    {
+      "description": "Pick which take of an audio clip sounds.\n\n`clip`: id of an existing AUDIO clip (a clip from `get_context`\n→ `project.tracks[].clips[]` on an audio track; a pattern clip\nor unknown id errors and lists the audio clip ids by track).\n`take`: the take to activate, 0 to `takes - 1` — an\nout-of-range index errors and states the valid range and the\nclip's take count (the take stack grows by one each time a\nrecording lands over the clip's range). Setting the active take\nagain is a no-op: `changed:false`, no undo step. Returns\n`{\"clip_id\":\"<id>\",\"take\":<index>}`. Undoable.\n\nExample: `{\"cmd\":\"set_active_take\",\"args\":{\"clip\":\"c3f9k1\",\"take\":1}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "clip": {
+            "description": "Id of an existing audio clip.",
+            "type": "string"
+          },
+          "take": {
+            "description": "Take index to activate, 0 to `takes - 1`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clip",
+          "take"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_active_take"
     },
     {
       "description": "Add a named section to the ruler (Intro, Verse, Hook…).\n\n`name`: display name, 1–100 characters after trimming\nwhitespace. `start`/`end`: the section's range on the timeline\nin ticks, 0 ≤ start < end (PPQ 960, 4/4: 1 bar = 3840, one 16th\nstep = 240). Sections may overlap — they are labels on the\nruler, not regions that own clips. To loop a section pass its\n`start`/`end` to `set_loop`. Returns `{\"section_id\":\"<id>\"}`.\nUndoable.\n\nExample: `{\"cmd\":\"add_section\",\"args\":{\"name\":\"Verse\",\"start\":7680,\"end\":23040}}`",
@@ -2480,6 +2551,26 @@
       },
       "kind": "command",
       "name": "stop"
+    },
+    {
+      "description": "Start recording onto every record-armed audio track.\n\nNeeds at least one armed audio track — arm one first with\n`set_track_arm`; the error lists the audio track ids when none\nis armed. Errors `already recording` while a take is running\n(stop it with `stop_recording`). Recording starts at the current\nplayhead and starts playback like `play`. Runtime state only:\nnot saved, not synced, NOT undoable — `get_transport` →\n`recording` reports `{start_tick, tracks}` while it runs.\nReturns `{\"recording\":true,\"start_tick\":<ticks>,\"tracks\":[<armed track ids>],\"playing\":true}`.\n\nExample: `{\"cmd\":\"start_recording\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "start_recording"
+    },
+    {
+      "description": "Stop the running recording.\n\nErrors when nothing is recording (`start_recording` first).\nClears `get_transport` → `recording`; playback keeps its state —\ncall `stop` to also halt playback. Returns\n`{\"start_tick\":<ticks>,\"tracks\":[<armed track ids>]}` — where the\ntake began and which tracks it covered, so the host knows where\nto land the recorded files. Runtime state only, NOT undoable.\n\nExample: `{\"cmd\":\"stop_recording\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "stop_recording"
     },
     {
       "description": "Move the playhead.\n\n`ticks`: new playhead position in ticks, ≥ 0 (PPQ 960, 4/4: 1 bar\n= 3840, one 16th step = 240). Runtime state only, NOT undoable.\n\nExample: `{\"cmd\":\"set_playhead\",\"args\":{\"ticks\":3840}}`",

@@ -481,6 +481,8 @@ impl Dispatcher {
         self.core.set_transport(TransportState {
             playing,
             playhead_ticks,
+            // Core-owned (start_recording): set_transport keeps it.
+            recording: None,
         });
         let id = self.selected_audio_device();
         let (output, open_err) = match open(id.as_deref(), renderer) {
@@ -710,8 +712,12 @@ impl Dispatcher {
         let t = TransportState {
             playing: link.playing,
             playhead_ticks: link.handle.playhead_ticks(),
+            // The engine never reports recording state — the core's
+            // `start_recording`/`stop_recording` own it and
+            // `set_transport` preserves it across this sync.
+            recording: None,
         };
-        self.core.set_transport(t);
+        self.core.set_transport(t.clone());
         Some(t)
     }
 
@@ -929,6 +935,8 @@ mod tests {
                 "move_track",
                 "set_track_mute",
                 "set_track_solo",
+                "set_track_arm",
+                "set_track_monitor",
                 "create_pattern",
                 "add_notes",
                 "remove_notes",
@@ -957,6 +965,7 @@ mod tests {
                 "set_keeper",
                 "clean_stack",
                 "remove_alternative",
+                "set_active_take",
                 "add_section",
                 "update_section",
                 "remove_section",
@@ -967,6 +976,8 @@ mod tests {
                 "set_instrument_param",
                 "play",
                 "stop",
+                "start_recording",
+                "stop_recording",
                 "set_playhead",
                 "set_loop",
                 "set_metronome",

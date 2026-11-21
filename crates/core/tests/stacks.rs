@@ -372,7 +372,10 @@ fn set_active_alternative_by_clip_flips_linked_clips() {
         },
     );
     assert!(e.contains("takes"), "audio clip → takes error: {e}");
-    assert!(e.contains("M7"), "points at set_active_take: {e}");
+    assert!(
+        e.contains("set_active_take"),
+        "points at set_active_take: {e}"
+    );
 
     // Bad quantize names the valid values.
     let e = err(
