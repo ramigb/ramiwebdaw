@@ -303,3 +303,58 @@ fn skip_frames_compensates_loopback_delay() {
     assert_eq!(samples.len(), 4_800 - delay as usize);
     assert_eq!(samples[0], 1.0, "the skipped take starts on the click");
 }
+
+/// C-158: `start_recording` and the follow-up `play` are TWO control
+/// messages — a real output callback can drain between them (the M7
+/// flake: one chunk of pre-play dead air shifted the whole take one
+/// block late). Arming a take rolls the transport itself, so the take
+/// begins on the first rolling frame no matter when the second
+/// control drains: the stamped tick and the first captured frame
+/// always agree.
+#[test]
+fn record_stamp_matches_first_captured_frame_across_chunk_boundary() {
+    const DELAY: u64 = 480;
+    let (handle, mut renderer) = channel(SR);
+    // Metronome on: the downbeat click sounds at playing frame 0 —
+    // the loopback returns it `DELAY` frames into an aligned take.
+    let mut core = Core::new();
+    core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
+        .expect("set_tempo");
+    core.dispatch(Command::SetMetronome { enabled: true }, user())
+        .expect("set_metronome");
+    handle
+        .set_project(Arc::new(compile(&core.project(), SR)))
+        .expect("set_project");
+    handle
+        .set_input(InputSource::Loopback(LoopbackLine::new(DELAY)))
+        .expect("set_input");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("take.wav");
+    let rec = handle.start_recording(&wav, 0).expect("start_recording");
+    // One block renders between the two control messages — the
+    // production interleave that used to bank dead air. With the arm
+    // rolling the transport itself this is a no-op for alignment.
+    render_frames(&mut renderer, 256);
+    handle.play().expect("play");
+    render_frames(&mut renderer, 4_800);
+    handle.request_recording_stop().expect("request stop");
+    render_frames(&mut renderer, 512);
+    let report = handle
+        .finish_recording(rec, Duration::from_secs(2))
+        .expect("finish");
+
+    assert_eq!(report.start_tick, Some(0), "the take starts at tick 0");
+    assert_eq!(report.frames, 256 + 4_800);
+    let (_, samples) = read_wav(&wav);
+    assert!(
+        samples[..DELAY as usize].iter().all(|&s| s == 0.0),
+        "nothing can precede the delayed first rolling frame"
+    );
+    assert!(
+        samples[DELAY as usize..DELAY as usize + 16]
+            .iter()
+            .any(|&s| s.abs() > 0.5),
+        "the downbeat click returns exactly {DELAY} frames in"
+    );
+}

@@ -646,3 +646,9 @@
 {"ts":"2026-11-21T06:45:32.358Z","op":"set","id":"C-156","by":"orchestrator","cycle":24,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-21T06:57:12.154Z","op":"set","id":"C-156","by":"orchestrator","cycle":24,"column":"done"}
 {"ts":"2026-11-21T06:57:12.155Z","op":"comment","id":"C-156","text":"cpal mic input (cpal_in.rs, audio-out), Ring drained every chunk, input monitoring on armed+monitored audio tracks; 4 offline tests + no_alloc; Windows clippy clean","by":"orchestrator","cycle":24}
+{"ts":"2026-11-21T06:58:14.219Z","op":"set","id":"C-153","by":"orchestrator","cycle":24,"column":"done"}
+{"ts":"2026-11-21T06:58:14.221Z","op":"comment","id":"C-153","text":"check_M7 filled: truth, headless recording, engine record, render_and_analyze, parity, PASS hero2; also M1 windows clippy fixed (CARGO_FEATURE_PURE)","by":"orchestrator","cycle":24}
+{"ts":"2026-11-21T06:58:14.514Z","op":"add","id":"C-158","title":"M7 flaky: compensated_loopback_recording_lands_aligned failed once (uncompensated take 96736, expected 96480±48; 256 frames late) in milestones-check M7; passes 14/15 reruns. Find the race, make it deterministic","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M7","assignee":"engineer","priority":"high","cycle":24}
+{"ts":"2026-11-21T06:58:33.185Z","op":"set","id":"C-158","by":"orchestrator","cycle":24,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T07:11:12.146Z","op":"set","id":"C-158","by":"orchestrator","cycle":24,"column":"done"}
+{"ts":"2026-11-21T07:11:12.148Z","op":"comment","id":"C-158","text":"StartRecording rolls the transport in the same control drain: stamp and first captured frame can't straddle a chunk; new engine test; 10/10 reruns","by":"orchestrator","cycle":24}

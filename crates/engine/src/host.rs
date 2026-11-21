@@ -79,6 +79,15 @@ enum Control {
         /// the click always land in ONE drain pass: captured frame 0
         /// pairs with output frame 0 exactly.
         on_start: Option<Preview>,
+        /// A take rolls the transport at arm time (`true`) — the stamp
+        /// and the first captured frame can then never sit on opposite
+        /// sides of a stopped→playing edge: `play` may be queued as a
+        /// separate control that drains a block later, and a capture
+        /// that armed while still stopped would otherwise hold a chunk
+        /// of pre-play dead air the stamp cannot describe. `false`
+        /// only for `start_calibration`, which measures the stopped
+        /// pipeline on purpose.
+        roll: bool,
     },
     /// End the running capture at this frame (no-op when none): the
     /// audio thread acks through `RecShared` and retires the producer.
@@ -269,7 +278,14 @@ impl EngineHandle {
     /// created here, then the producer crosses to the audio thread via
     /// [`Control::StartRecording`] — capture starts on the first frame
     /// after that message drains, and the playhead tick of that frame
-    /// is what [`RecordingReport::start_tick`] reports.
+    /// is what [`RecordingReport::start_tick`] reports. Arming a take
+    /// also rolls the transport: a take is timeline material, so
+    /// captured frame 0 is always the first ROLLING frame — the
+    /// stamped tick and the file then agree even when a separately
+    /// queued `play` drains a block later (a stopped capture would
+    /// otherwise bank pre-play dead air the stamp cannot describe).
+    /// For a stopped-pipeline measurement use
+    /// [`start_calibration`](Self::start_calibration).
     ///
     /// `skip_frames` is the input-latency compensation: the first that
     /// many captured frames are discarded before they reach the ring,
@@ -288,7 +304,7 @@ impl EngineHandle {
         wav_path: &Path,
         skip_frames: u64,
     ) -> Result<Recording, CoreError> {
-        self.spawn_recording(wav_path, skip_frames, None)
+        self.spawn_recording(wav_path, skip_frames, None, true)
     }
 
     /// `run_latency_calibration`'s capture: like
@@ -298,22 +314,26 @@ impl EngineHandle {
     /// (capture frame 0 pairs with output frame 0 exactly; a separate
     /// `preview` send could drain a block later). With a loopback
     /// input the click returns `delay` frames in, which is the
-    /// measured round trip.
+    /// measured round trip. Unlike a take, a calibration capture does
+    /// NOT roll the transport — it measures the stopped pipeline.
     pub fn start_calibration(
         &self,
         wav_path: &Path,
         click: Preview,
     ) -> Result<Recording, CoreError> {
-        self.spawn_recording(wav_path, 0, Some(click))
+        self.spawn_recording(wav_path, 0, Some(click), false)
     }
 
     /// The shared body of [`start_recording`](Self::start_recording)
-    /// and [`start_calibration`](Self::start_calibration).
+    /// and [`start_calibration`](Self::start_calibration). `roll` is
+    /// the control's flag of the same name: a take rolls the transport
+    /// at arm time, a calibration capture does not.
     fn spawn_recording(
         &self,
         wav_path: &Path,
         skip: u64,
         on_start: Option<Preview>,
+        roll: bool,
     ) -> Result<Recording, CoreError> {
         let spec = hound::WavSpec {
             channels: 1,
@@ -344,6 +364,7 @@ impl EngineHandle {
             shared: Arc::clone(&shared),
             skip,
             on_start,
+            roll,
         }) {
             // The audio thread never took it: end the writer honestly
             // so the (empty) file is still finalized.
@@ -836,7 +857,8 @@ impl AudioRenderer {
                     shared,
                     skip,
                     on_start,
-                }) => self.begin_capture(tx, shared, skip, on_start),
+                    roll,
+                }) => self.begin_capture(tx, shared, skip, on_start, roll),
                 Ok(Control::StopRecording) => self.end_capture(),
                 Err(_) => break,
             }
@@ -900,13 +922,26 @@ impl AudioRenderer {
     /// with output frame 0 exactly. A capture already running is
     /// ended first — acked and its producer retired — so its writer
     /// always finishes.
+    ///
+    /// A take (`roll`) also rolls the transport HERE, in the same
+    /// drain pass as the arm: a capture armed while stopped would
+    /// bank stopped frames a later `play` control cannot retract —
+    /// the file's frame 0 would be pre-play dead air while the stamp
+    /// names the same tick as the first rolling frame. Rolling at arm
+    /// makes that edge impossible inside a take: captured frame 0 is
+    /// always the first rolling frame, and a separately queued `play`
+    /// drains as a no-op however many blocks later it lands.
     fn begin_capture(
         &mut self,
         tx: rtrb::Producer<f32>,
         shared: Arc<RecShared>,
         skip: u64,
         on_start: Option<Preview>,
+        roll: bool,
     ) {
+        if roll {
+            self.engine.play();
+        }
         if self.recording.is_some() {
             self.end_capture();
         }
