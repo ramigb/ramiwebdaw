@@ -459,3 +459,9 @@
 {"ts":"2026-11-20T09:44:21.408Z","op":"set","id":"C-109","by":"orchestrator","cycle":16,"column":"done"}
 {"ts":"2026-11-20T09:44:21.409Z","op":"comment","id":"C-109","text":"check_M5 filled; all Rust done-when tests pass; fails only on the C-108 Playwright story (not written yet)","by":"orchestrator","cycle":16}
 {"ts":"2026-11-20T09:46:21.836Z","op":"add","id":"C-120","title":"core: MP3 encoder delay: enable symphonia gapless (FormatOptions enable_gapless) in media.rs so MP3 audio starts on the clip tick, not ~25 ms late; test asserts first sound within 1 ms of the clip start frame (M5 Windows check 'plays in time')","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M5","assignee":"engineer","priority":"med","cycle":16}
+{"ts":"2026-11-21T01:52:29.370Z","op":"set","id":"C-108","by":"orchestrator","cycle":17,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T01:52:29.659Z","op":"set","id":"C-112","by":"orchestrator","cycle":17,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-21T02:02:41.083Z","op":"set","id":"C-108","by":"orchestrator","cycle":17,"column":"done"}
+{"ts":"2026-11-21T02:02:41.084Z","op":"comment","id":"C-108","text":"audioDrop.ts (Tauri drop → import_audio+add_audio_clip in one tx) + vitest; arrangement.spec.ts story on real headless passes; check.sh green","by":"orchestrator","cycle":17}
+{"ts":"2026-11-21T02:02:41.385Z","op":"set","id":"C-112","by":"orchestrator","cycle":17,"column":"done"}
+{"ts":"2026-11-21T02:02:41.386Z","op":"comment","id":"C-112","text":"check_M4/M5 require no_alloc + parity (+M4 melodic, instruments) by name; both gates PASS","by":"orchestrator","cycle":17}

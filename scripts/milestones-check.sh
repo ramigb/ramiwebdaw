@@ -263,6 +263,66 @@ check_M4() {
         bass_808_glides_on_overlap \
         bass_808_overlap_has_no_retrigger_onset || status=1
 
+    echo "== M4 audio-thread allocation tests =="
+    if cargo test -p rdaw-engine --test no_alloc 2>&1 | tee target/ms-M4-no-alloc.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M4-no-alloc.log \
+        process_never_allocates || status=1
+
+    echo "== M4 command/query parity tests =="
+    if cargo test -p rdaw-headless --test parity 2>&1 | tee target/ms-M4-parity.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M4-parity.log \
+        every_command_and_query_is_a_valid_tool || status=1
+
+    echo "== M4 melodic tests =="
+    if cargo test -p rdaw-engine --test melodic 2>&1 | tee target/ms-M4-melodic.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M4-melodic.log \
+        melodic_root_plays_unpitched \
+        melodic_root_plus_12_plays_2x_rate \
+        melodic_note_len_gates \
+        kit_step_detune_12_plays_2x_fast || status=1
+
+    echo "== M4 instrument tests =="
+    if cargo test -p rdaw-core --test instruments 2>&1 | tee target/ms-M4-instruments.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M4-instruments.log \
+        add_track_synth_basic_materializes_synth_track \
+        add_track_808_materializes_808_synth_track \
+        add_track_sampler_melodic_materializes_melodic_track \
+        add_track_per_preset_default_names_suffix \
+        synth_params_are_default_filled_to_all_18 \
+        list_param_descriptors_on_synth_lists_all_18 \
+        list_param_descriptors_on_melodic_lists_sample_and_root \
+        list_param_descriptors_pad_arg_on_synth_errors \
+        save_load_round_trip_keeps_synth_params_and_melodic_root \
+        hostile_synth_params_clamp_and_default_without_panic \
+        hostile_melodic_root_clamps_and_missing_sample_drops \
+        update_pad_on_synth_track_errors_listing_kit_tracks \
+        set_instrument_kit_to_808_keeps_name_and_patterns_one_undo_restores \
+        set_instrument_unknown_preset_lists_presets \
+        set_instrument_unknown_track_lists_track_ids \
+        set_instrument_param_synth_persists_and_undoes \
+        set_instrument_param_out_of_range_names_min_and_max \
+        set_instrument_param_unknown_param_lists_all_ids_with_ranges \
+        set_instrument_param_int_param_rejects_fraction \
+        set_instrument_param_melodic_root_and_sample \
+        set_instrument_param_kit_track_points_at_update_pad \
+        set_instrument_param_same_value_is_changed_false_no_undo || status=1
+
     echo "== M4 build headless =="
     if cargo build -q -p rdaw-headless 2>&1 | tee target/ms-M4-build.log; then
         :
@@ -358,6 +418,24 @@ check_M5() {
     expect_ok target/ms-M5-media.log \
         import_mp3_reads_header_and_copies \
         audio_peaks_shape_and_range || status=1
+
+    echo "== M5 audio-thread allocation tests =="
+    if cargo test -p rdaw-engine --test no_alloc 2>&1 | tee target/ms-M5-no-alloc.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M5-no-alloc.log \
+        process_never_allocates || status=1
+
+    echo "== M5 command/query parity tests =="
+    if cargo test -p rdaw-headless --test parity 2>&1 | tee target/ms-M5-parity.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M5-parity.log \
+        every_command_and_query_is_a_valid_tool || status=1
 
     echo "== M5 Playwright arrangement story =="
     if (cd ui && npm run e2e -- --grep "arrangement 8 bars 2 patterns 1 wav 2 sections") 2>&1 | tee target/ms-M5-playwright.log; then

@@ -1,0 +1,79 @@
+/**
+ * OS file drop → audio clips. Real file paths only exist inside
+ * Tauri (a browser's drop event never exposes them), so Playlist
+ * wires this module to the webview's drag-drop events only there.
+ *
+ * Parity: every change is a dispatch — `import_audio` per file, one
+ * `add_track` `kind:"audio"` when the drop did not land on an audio
+ * lane, `add_audio_clip` per file — grouped in ONE
+ * `begin_tx`…`end_tx` so a drop is one undo step. The UI holds no
+ * drop state of its own.
+ */
+import type { Command, Transport } from "./transport";
+
+/** File endings `import_audio` accepts, matched case-insensitively on
+ * the path's end — the core probes content too, so a renamed file is
+ * still caught there. */
+const AUDIO_PATH = /\.(wav|mp3)$/i;
+
+/** Where a drop landed: `track` is the hovered lane's track id when
+ * that lane is an AUDIO track (anything else — an instrument lane,
+ * the ruler, empty space — leaves it undefined and one audio track is
+ * created); `tick` is the snapped timeline position under the
+ * pointer. */
+export interface AudioDropTarget {
+  track?: string;
+  tick: number;
+}
+
+/**
+ * Imports every `.wav`/`.mp3` in `paths` as an audio clip at
+ * `target.tick` — one `add_audio_clip` per file, all on the same
+ * track at the same start (a multi-file drop is not auto-arranged).
+ *
+ * Rejects with the failed dispatch's error message (or a
+ * malformed-reply message) so the caller surfaces it through its
+ * usual dispatch-error path. `end_tx` is always sent once `begin_tx`
+ * succeeded — a half-applied drop still closes its undo group — and
+ * its own result is ignored: the import error matters more.
+ */
+export async function dropAudioFiles(
+  transport: Transport,
+  paths: string[],
+  target: AudioDropTarget,
+): Promise<void> {
+  const files = paths.filter((p) => AUDIO_PATH.test(p));
+  if (files.length === 0) return;
+
+  const send = async (cmd: Command): Promise<unknown> => {
+    const r = await transport.dispatch(cmd);
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value;
+  };
+
+  await send({ cmd: "begin_tx", args: { label: "Drop audio" } });
+  try {
+    let track = target.track;
+    for (const path of files) {
+      const v = await send({ cmd: "import_audio", args: { path } });
+      const audio = (v as { audio_id?: unknown }).audio_id;
+      if (typeof audio !== "string") {
+        throw new Error("import_audio returned no audio_id");
+      }
+      if (track === undefined) {
+        const t = await send({ cmd: "add_track", args: { kind: "audio" } });
+        const id = (t as { track_id?: unknown }).track_id;
+        if (typeof id !== "string") {
+          throw new Error("add_track returned no track_id");
+        }
+        track = id;
+      }
+      await send({
+        cmd: "add_audio_clip",
+        args: { track, audio, start: target.tick },
+      });
+    }
+  } finally {
+    await transport.dispatch({ cmd: "end_tx", args: {} }).catch(() => {});
+  }
+}

@@ -33,6 +33,7 @@ import {
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
+import { dropAudioFiles } from "./audioDrop";
 
 /** Timeline scale: one bar renders PX_PER_BAR wide (40 px per beat). */
 const PX_PER_BAR = 96;
@@ -568,6 +569,57 @@ export default function Playlist(props: {
   const cancelSectionRename = (sectionId: string) => {
     if (renamingSection() === sectionId) setRenamingSection(null);
   };
+
+  // OS file drop, Tauri only: the webview reports real file paths and
+  // a physical-pixel position, which maps to the lane under it
+  // (elementFromPoint needs CSS px — divide by devicePixelRatio) and a
+  // snapped tick inside its clip area. Everything still goes through
+  // dispatch inside one begin_tx…end_tx group (see audioDrop.ts);
+  // failures surface on the same `playlist-error` line as every other
+  // failed dispatch.
+  const onAudioDrop = (paths: string[], position: { x: number; y: number }) => {
+    const dpr = window.devicePixelRatio || 1;
+    const x = position.x / dpr;
+    const y = position.y / dpr;
+    const el = document.elementFromPoint(x, y);
+    if (el === null || rootEl === undefined || !rootEl.contains(el)) {
+      return;
+    }
+    const lane = el.closest<HTMLElement>("[data-testid^='playlist-lane-']");
+    const trackId = lane
+      ?.getAttribute("data-testid")
+      ?.slice("playlist-lane-".length);
+    const track = tracks().find((t) => t.id === trackId);
+    const clipArea = lane?.querySelector(".pl-lane-clips");
+    const tick =
+      clipArea instanceof HTMLElement
+        ? snapStart((x - clipArea.getBoundingClientRect().left) * TICKS_PER_PX)
+        : 0;
+    void dropAudioFiles(props.transport, paths, {
+      track: track !== undefined && track.audio ? track.id : undefined,
+      tick,
+    }).then(
+      () => setError(null),
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  };
+
+  onMount(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/webview")
+      .then((wv) =>
+        wv.getCurrentWebview().onDragDropEvent((event) => {
+          if (event.payload.type === "drop") {
+            onAudioDrop(event.payload.paths, event.payload.position);
+          }
+        }),
+      )
+      .then((u) => {
+        unlisten = u;
+      });
+    onCleanup(() => unlisten?.());
+  });
 
   // "+ Section": the new section covers the loop region when one is
   // set, else the bar under the playhead (1 bar long; the playhead is
