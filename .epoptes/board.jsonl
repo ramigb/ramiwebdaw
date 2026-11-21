@@ -839,3 +839,9 @@
 {"ts":"2026-11-21T20:21:28.765Z","op":"comment","id":"C-202","text":"energy lane under the ruler (AutomationLane reused via onCommit), one set_energy_points per gesture, read-only in preview; fake.ts mirrors set_energy_points; 8 new vitest","by":"orchestrator","cycle":32}
 {"ts":"2026-11-21T20:26:38.401Z","op":"set","id":"C-200","by":"orchestrator","cycle":32,"column":"done"}
 {"ts":"2026-11-21T20:26:38.403Z","op":"comment","id":"C-200","text":"fill_from_curve(seed?,name?) → new branch fill-N, role ladder per section mean energy, mutes + tiled first clip, live doc untouched; tests/fill.rs 4 tests; check.sh OK c32","by":"orchestrator","cycle":32}
+{"ts":"2026-11-21T20:26:39.611Z","op":"set","id":"C-206","by":"orchestrator","cycle":32,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T20:26:39.902Z","op":"set","id":"C-203","by":"orchestrator","cycle":32,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T20:34:26.200Z","op":"set","id":"C-206","by":"orchestrator","cycle":32,"column":"done"}
+{"ts":"2026-11-21T20:34:26.202Z","op":"comment","id":"C-206","text":"Fill button in energy lane header → one fill_from_curve + switch_branch, disabled with reasons; fake.ts mirrors fill_from_curve; +6 vitest","by":"orchestrator","cycle":32}
+{"ts":"2026-11-21T20:34:26.476Z","op":"set","id":"C-203","by":"orchestrator","cycle":32,"column":"done"}
+{"ts":"2026-11-21T20:34:26.478Z","op":"comment","id":"C-203","text":"hero5 scripted plan (get_context full → fill_from_curve), evals/hero5 fixture/check/eval, turns.mjs PASS hero5, scripted eval pass","by":"orchestrator","cycle":32}

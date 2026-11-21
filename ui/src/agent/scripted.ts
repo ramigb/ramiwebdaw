@@ -16,6 +16,7 @@ import { hero1Plan } from "./plans/hero1";
 import { hero2Plan } from "./plans/hero2";
 import { hero3Plan } from "./plans/hero3";
 import { hero3Part2Plan } from "./plans/hero3part2";
+import { hero5Plan } from "./plans/hero5";
 import { anotherBasslinePlan } from "./plans/anotherBassline";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
@@ -224,6 +225,7 @@ export const SCRIPTED_PLANS: Record<string, ScriptedPlan> = {
   hero2: hero2Plan,
   hero3: hero3Plan,
   "hero3-part2": hero3Part2Plan,
+  hero5: hero5Plan,
   "another-bassline": anotherBasslinePlan,
   demo: [
     { toolCalls: [{ name: "set_tempo", args: { bpm: 100 } }] },

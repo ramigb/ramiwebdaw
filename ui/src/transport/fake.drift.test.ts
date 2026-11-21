@@ -32,8 +32,6 @@ const FAKE_UNSUPPORTED: Record<string, string> = {
     "offline render through the real engine — engine-side only",
   view_spectrogram:
     "STFT + PNG of real audio or an offline render — engine-side only",
-  fill_from_curve:
-    "branch arrangement from the energy curve not yet mirrored in the fake — C-206 adds it and removes this entry",
 };
 
 const UNKNOWN_COMMAND_CODE = "unknown_command";

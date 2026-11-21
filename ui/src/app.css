@@ -637,6 +637,15 @@ select:focus {
   line-height: 1;
 }
 
+/* The Fill from curve button in the energy lane header — same compact
+ * chrome as the lane remove button. */
+.pl-auto-fill {
+  flex: none;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
+  line-height: 1;
+}
+
 .pl-auto-area {
   flex: 1;
   min-width: 0;

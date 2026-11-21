@@ -93,3 +93,4 @@ One row per round, newest at the bottom.
 | c30 | 0h50m | C-185, C-186 | ok | mixer e2e found+fixed meter poll bug; M9-check; M9 done |
 | c32 | 0h06m | C-199, C-201 | ok | recovered interrupted c31 work, check green after drift allowlist |
 | c32 | 0h17m | C-202, C-200 | ok | energy lane UI; fill_from_curve core → new branch |
+| c32 | 0h25m | C-206, C-203 | ok | Fill button + fake mirror; hero5 plan + eval PASS |

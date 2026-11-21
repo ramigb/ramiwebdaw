@@ -201,3 +201,112 @@ describe("playlist energy lane", () => {
     expect(queryByTestId("auto-point-2")).toBeNull();
   });
 });
+
+describe("playlist Fill from curve button", () => {
+  /** A minimal fillable project: one clip track, one section, a curve. */
+  const seedFillable = async (transport: FakeTransport) => {
+    const tr = await dispatch(transport, {
+      cmd: "add_track",
+      args: { kind: "instrument", name: "drums" },
+    });
+    const track = tr.track_id as string;
+    await dispatch(transport, {
+      cmd: "set_track_role",
+      args: { track, role: "drums" },
+    });
+    const pat = await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track },
+    });
+    await dispatch(transport, {
+      cmd: "add_pattern_clip",
+      args: { track, slot: pat.slot_id, start: 0, len: 3840 },
+    });
+    await dispatch(transport, {
+      cmd: "add_section",
+      args: { name: "Intro", start: 0, end: 15360 },
+    });
+    await dispatch(transport, {
+      cmd: "set_energy_points",
+      args: { points: [{ tick: 0, value: 0.5 }] },
+    });
+  };
+
+  it("dispatches ONE fill_from_curve then ONE switch_branch to the returned branch", async () => {
+    const transport = new FakeTransport();
+    await seedFillable(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const btn = getByTestId("energy-fill") as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    fireEvent.click(btn);
+
+    // The button's dispatches: ONE fill_from_curve immediately followed
+    // by ONE switch_branch (later calls are the app's own refreshes —
+    // the scrubber re-reads history after the branch switch).
+    await waitFor(() =>
+      expect(
+        spy.mock.calls.map(([c]) => (c as Command).cmd).slice(0, 2),
+      ).toEqual(["fill_from_curve", "switch_branch"]),
+    );
+    const calls = () => spy.mock.calls.map(([c]) => c as Command);
+    expect(calls().filter((c) => c.cmd === "fill_from_curve")).toHaveLength(1);
+    expect(calls().filter((c) => c.cmd === "switch_branch")).toHaveLength(1);
+    const fillResult = (await spy.mock.results[0].value) as {
+      ok: true;
+      value: { branch_id: string };
+    };
+    const sw = calls()[1];
+    expect((sw.args as { branch: string }).branch).toBe(
+      fillResult.value.branch_id,
+    );
+
+    // The user lands on the new fill branch so they hear it.
+    await waitFor(async () => {
+      const ctx = (await transport.query({
+        query: "get_context",
+        args: {},
+      })) as { branch: { name: string } };
+      expect(ctx.branch.name).toBe("fill-1");
+    });
+  });
+
+  it("is disabled until sections AND a curve exist, its title naming the gap", async () => {
+    const transport = new FakeTransport();
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+    const fillCalls = () =>
+      spy.mock.calls.filter(([c]) => (c as Command).cmd === "fill_from_curve");
+    const btn = () => getByTestId("energy-fill") as HTMLButtonElement;
+
+    // No sections, no curve → disabled, the title names the first gap.
+    expect(btn().disabled).toBe(true);
+    expect(btn().title).toContain("section");
+
+    // Sections but no curve → still disabled, the reason moves on.
+    await dispatch(transport, {
+      cmd: "add_section",
+      args: { name: "Intro", start: 0, end: 15360 },
+    });
+    await waitFor(() => expect(btn().title).toContain("energy"));
+    expect(btn().disabled).toBe(true);
+
+    // Both in place → enabled, the title is the feature tooltip.
+    await dispatch(transport, {
+      cmd: "set_energy_points",
+      args: { points: [{ tick: 0, value: 0.5 }] },
+    });
+    await waitFor(() => expect(btn().disabled).toBe(false));
+    expect(btn().title).toContain("NEW branch");
+
+    // Enabled now — but with no clip track the command's error lands
+    // on the playlist error line, not in a popup.
+    fireEvent.click(btn());
+    await waitFor(() => getByTestId("playlist-error"));
+    expect(getByTestId("playlist-error").textContent).toContain(
+      "add_pattern_clip",
+    );
+    expect(fillCalls()).toHaveLength(1);
+  });
+});

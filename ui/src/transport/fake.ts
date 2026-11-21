@@ -88,7 +88,7 @@ const ENERGY_POINTS_MAX = 512;
 const TICKS_I64_MAX = 9223372036854775807;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, preview_sample, audition_note, add_chat_message, show, select";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, preview_sample, audition_note, add_chat_message, show, select";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks";
 
@@ -1820,6 +1820,107 @@ const parseAutomationTarget = (v: unknown): FakeAutomationTarget | null => {
       return null;
   }
 };
+
+/** `fill_role_rank` in crates/core/src/core.rs — fill_from_curve's
+ * role ladder: drums first, `other` (and any role outside the list)
+ * trailing so it is only ever a last resort. */
+const fillRoleRank = (role: string): number => {
+  const i = TRACK_ROLES.indexOf(role);
+  return i === -1 ? TRACK_ROLES.length : i;
+};
+
+/** `fill_mix` in core.rs — the SplitMix64 finalizer `fill_from_curve`
+ * keys per same-role group. JS needs BigInt for the u64 wrapping. */
+const U64_MASK = (1n << 64n) - 1n;
+const fillMix = (z: bigint): bigint => {
+  z &= U64_MASK;
+  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & U64_MASK;
+  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & U64_MASK;
+  return z ^ (z >> 31n);
+};
+
+/** `energy_at` in model.rs — the piecewise-linear curve value at one
+ * tick: clamped to the edge values outside the breakpoints, linear
+ * between them. `points` must be sorted by `tick`, like
+ * `project.energy` always is. */
+const energyAt = (points: FakeEnergyPoint[], tick: number): number => {
+  if (points.length === 0) return 0;
+  if (tick <= points[0].tick) return points[0].value;
+  const last = points[points.length - 1];
+  if (tick >= last.tick) return last.value;
+  // Binary search for the first point at or after `tick`.
+  let lo = 0;
+  let hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].tick < tick) lo = mid + 1;
+    else hi = mid;
+  }
+  if (points[lo].tick === tick) return points[lo].value;
+  const a = points[lo - 1];
+  const b = points[lo];
+  const t = (tick - a.tick) / (b.tick - a.tick);
+  return a.value + (b.value - a.value) * t;
+};
+
+/** `mean_energy` in model.rs — the exact average of the curve over
+ * `start..end`: the curve is piecewise-linear so each knot span's
+ * trapezoid is exact (an integral, not a sampled mean). */
+const meanEnergy = (
+  points: FakeEnergyPoint[],
+  start: number,
+  end: number,
+): number => {
+  if (points.length === 0) return 0;
+  if (end <= start) return energyAt(points, start);
+  const knots = [
+    start,
+    ...points.map((p) => p.tick).filter((t) => t > start && t < end),
+    end,
+  ];
+  let area = 0;
+  for (let i = 0; i + 1 < knots.length; i++) {
+    area +=
+      (energyAt(points, knots[i]) + energyAt(points, knots[i + 1])) *
+      0.5 *
+      (knots[i + 1] - knots[i]);
+  }
+  return area / (end - start);
+};
+
+/** `clip_tiled` in core.rs — `fill_from_curve`'s copy of `clip` at a
+ * new position: fresh `id`, new `start`/`len`, unmuted; every other
+ * field carried over so a pattern clip stays linked to its slot and
+ * an audio clip keeps its takes, active take, gain and fades. */
+const clipTiled = (
+  clip: FakeClip,
+  id: string,
+  start: number,
+  len: number,
+): FakeClip =>
+  clip.type === "pattern_clip"
+    ? {
+        type: "pattern_clip",
+        id,
+        slot: clip.slot,
+        start,
+        len,
+        offset: clip.offset,
+        muted: false,
+      }
+    : {
+        type: "audio_clip",
+        id,
+        takes: clone(clip.takes),
+        active: clip.active,
+        start,
+        len,
+        gain_db: clip.gain_db,
+        fade_in: clip.fade_in,
+        fade_out: clip.fade_out,
+        fade_curve: clip.fade_curve,
+        muted: false,
+      };
 
 /** The fake's ground-state document — the fake starts with no seed
  * track (unlike core's `seed_default_project`, which the UI tests do
@@ -5049,6 +5150,197 @@ export class FakeTransport implements Transport {
         this.commit();
         this.project.energy = points;
         return ok({ points: points.length }, true);
+      }
+      case "fill_from_curve": {
+        // `fill_from_curve` in core.rs: the section×energy arrangement
+        // always lands in a NEW branch — the live project is untouched
+        // (changed:false, no undo step, no history entry), exactly like
+        // create_branch. The branch's stored history gains the ONE
+        // "Fill from curve" moment the fork's doc commit would write.
+        if (this.project.sections.length === 0) {
+          return err(
+            "invalid_args",
+            `fill_from_curve needs at least one section to shape the arrangement around. Add sections first with add_section: {"cmd":"add_section","args":{"name":"Hook","start":15360,"end":30720}} (1 bar = 3840 ticks)`,
+          );
+        }
+        if (this.project.energy.length === 0) {
+          return err(
+            "invalid_args",
+            `fill_from_curve needs an energy curve — it reads each section's mean energy to pick how many tracks play. Draw one first with set_energy_points: {"cmd":"set_energy_points","args":{"points":[{"tick":0,"value":0.2},{"tick":15360,"value":0.9},{"tick":30720,"value":0.2}]}}`,
+          );
+        }
+        // project.tracks is arrange order; the stable sort groups by
+        // ladder rank keeping that order inside each run (core's
+        // sort_by_key is stable too).
+        const candidates = this.project.tracks.filter(
+          (t) => t.clips.length > 0,
+        );
+        if (candidates.length === 0) {
+          return err(
+            "invalid_args",
+            `fill_from_curve found no track with clips — there is nothing to arrange. Add clips first with add_pattern_clip or add_audio_clip, e.g. {"cmd":"add_pattern_clip","args":{"track":"<track_id>","pattern":"<pattern_id>","start":0}}`,
+          );
+        }
+        // The name check is create_branch's (core shares
+        // check_branch_name): trimmed, 1–64 chars, never a path,
+        // unique — or auto "fill-N", the first free one.
+        let name: string;
+        if (args.name !== undefined && args.name !== null) {
+          const picked = typeof args.name === "string" ? args.name.trim() : "";
+          const nameLen = [...picked].length;
+          if (nameLen === 0 || nameLen > BRANCH_NAME_MAX_CHARS) {
+            return err(
+              "invalid_args",
+              `branch name must be 1–${BRANCH_NAME_MAX_CHARS} characters (got ${nameLen}). Example: {"name":"idea-2"}`,
+            );
+          }
+          if (
+            picked === "." ||
+            picked === ".." ||
+            [...picked].some(
+              (c) => c === "/" || c === "\\" || c < " " || c === "\x7f",
+            )
+          ) {
+            return err(
+              "invalid_args",
+              `branch name ${JSON.stringify(picked)} must not be a path — no "/", "\\", control characters, "." or "..". Pick a plain name like "idea-2"`,
+            );
+          }
+          if ([...this.branches.values()].some((b) => b.name === picked)) {
+            return err(
+              "invalid_args",
+              `branch name ${JSON.stringify(picked)} already exists. Existing names: ${this.branchNames().join(", ")}. Pick a different name`,
+            );
+          }
+          name = picked;
+        } else {
+          let i = 1;
+          while (
+            [...this.branches.values()].some((b) => b.name === `fill-${i}`)
+          ) {
+            i++;
+          }
+          name = `fill-${i}`;
+        }
+        let seed: number;
+        if (args.seed === undefined || args.seed === null) {
+          seed = 0;
+        } else if (
+          typeof args.seed === "number" &&
+          Number.isInteger(args.seed) &&
+          args.seed >= 0
+        ) {
+          seed = args.seed;
+        } else {
+          return err(
+            "invalid_args",
+            `seed must be a non-negative integer (got ${JSON.stringify(args.seed)}) — it only rotates which same-role track leads each rung; omit it for the default 0`,
+          );
+        }
+        candidates.sort((a, b) => fillRoleRank(a.role) - fillRoleRank(b.role));
+        // The seed only ROTATES each same-role run — a keyed mix of
+        // (seed, rank), so every group's rotation is deterministic and
+        // independent of the other groups.
+        for (let i = 0; i < candidates.length;) {
+          const rank = fillRoleRank(candidates[i].role);
+          let j = i + 1;
+          while (
+            j < candidates.length &&
+            fillRoleRank(candidates[j].role) === rank
+          ) {
+            j++;
+          }
+          const len = j - i;
+          if (len > 1) {
+            const rot = Number(
+              fillMix(BigInt(seed) ^ BigInt(rank)) % BigInt(len),
+            );
+            const run = candidates.slice(i, j);
+            candidates.splice(i, len, ...run.slice(rot), ...run.slice(0, rot));
+          }
+          i = j;
+        }
+        const n = candidates.length;
+        // clip id → muted: a clip inside overlapping sections settles
+        // on the LAST section's verdict (sections are start-sorted),
+        // like core's BTreeMap insert.
+        const mutes = new Map<string, boolean>();
+        // Tiled copies in section×candidate order.
+        const adds: { track: string; clip: FakeClip }[] = [];
+        const sectionsReport: Record<string, unknown>[] = [];
+        for (const s of this.project.sections) {
+          const m = meanEnergy(this.project.energy, s.start, s.end);
+          const target = Math.min(Math.max(Math.round(m * n), 1), n);
+          const active = new Set(candidates.slice(0, target).map((t) => t.id));
+          for (const t of candidates) {
+            const isActive = active.has(t.id);
+            let startsInSection = false;
+            for (const c of t.clips) {
+              if (s.start <= c.start && c.start < s.end) {
+                startsInSection = true;
+                mutes.set(c.id, !isActive);
+              }
+            }
+            if (isActive && !startsInSection) {
+              // Tile the track's FIRST clip across the section — the
+              // last copy trimmed to the section end.
+              const template = t.clips.reduce((best, c) =>
+                c.start < best.start ||
+                (c.start === best.start && c.id < best.id)
+                  ? c
+                  : best,
+              );
+              const tlen = Math.max(1, template.len);
+              for (let pos = s.start; pos < s.end; pos += tlen) {
+                adds.push({
+                  track: t.id,
+                  clip: clipTiled(
+                    template,
+                    this.nextId(),
+                    pos,
+                    Math.min(tlen, s.end - pos),
+                  ),
+                });
+              }
+            }
+          }
+          sectionsReport.push({
+            section: s.id,
+            name: s.name,
+            mean_energy: Math.round(m * 1000) / 1000,
+            active_tracks: candidates.slice(0, target).map((t) => t.id),
+            active_roles: candidates.slice(0, target).map((t) => t.role),
+          });
+        }
+        // The branch: a fork of the live project whose snapshot gets
+        // the mutes + tiled clips and whose history gains the fill
+        // moment — then registers exactly like create_branch.
+        const snapshot = clone(this.project);
+        for (const t of snapshot.tracks) {
+          for (const c of t.clips) {
+            const muted = mutes.get(c.id);
+            if (muted !== undefined) c.muted = muted;
+          }
+        }
+        for (const { track, clip } of adds) {
+          snapshot.tracks.find((t) => t.id === track)?.clips.push(clip);
+        }
+        const id = this.nextId();
+        this.branches.set(id, {
+          id,
+          name,
+          snapshot,
+          history: [
+            ...clone(this.history),
+            this.makeMoment("Fill from curve", snapshot, opts),
+          ],
+          base:
+            this.history.length > 0
+              ? [this.history[this.history.length - 1].id]
+              : [],
+          baseSnapshot: clone(this.project),
+        });
+        return ok({ branch_id: id, name, sections: sectionsReport }, false);
       }
       case "import_audio": {
         return err(

@@ -3374,3 +3374,277 @@ describe("FakeTransport energy curve mirrors core", () => {
     expect(await energyOf(t)).toEqual(first);
   });
 });
+
+describe("FakeTransport fill_from_curve mirrors core", () => {
+  const BAR = 3840;
+
+  interface FillCtx {
+    project: {
+      sections: { id: string; name: string; start: number; end: number }[];
+      tracks: {
+        id: string;
+        clips: { id: string; start: number; muted: boolean }[];
+      }[];
+    };
+    branch?: { id: string; name: string | null };
+  }
+  const ctx = (t: FakeTransport) =>
+    t.query({ query: "get_context", args: {} }) as Promise<FillCtx>;
+
+  /** Track ids with ≥1 unmuted clip STARTING inside `start..end` — the
+   * "sounding" set crates/core/tests/fill.rs listens for. */
+  const sounding = (
+    project: FillCtx["project"],
+    start: number,
+    end: number,
+  ): string[] =>
+    project.tracks
+      .filter((t) =>
+        t.clips.some((c) => start <= c.start && c.start < end && !c.muted),
+      )
+      .map((t) => t.id);
+
+  /** One track with `role`, a 1-bar pattern and a clip at bar 1 — the
+   * fixture unit crates/core/tests/fill.rs builds on. */
+  const addTrackWithRole = async (t: FakeTransport, role: string) => {
+    const tr = await cmd(t, "add_track", { kind: "instrument", name: role });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const sr = await cmd(t, "set_track_role", { track, role });
+    if (!sr.ok) throw new Error(sr.error.message);
+    const pat = await cmd(t, "create_pattern", { track });
+    if (!pat.ok) throw new Error(pat.error.message);
+    const made = await cmd(t, "add_pattern_clip", {
+      track,
+      slot: (pat.value as { slot_id: string }).slot_id,
+      start: 0,
+      len: BAR,
+    });
+    if (!made.ok) throw new Error(made.error.message);
+    return track;
+  };
+
+  /** One track per ladder rung (drums → fx), in arrange order. */
+  const fiveRoleTracks = async (t: FakeTransport) => {
+    const ids: string[] = [];
+    for (const role of ["drums", "bass", "chords", "lead", "fx"]) {
+      ids.push(await addTrackWithRole(t, role));
+    }
+    return ids;
+  };
+
+  /** The classic shape: quiet Intro/Outro around a loud Hook —
+   * sections over bars 1–4 / 5–8 / 9–12, per-section means ≈0.1 /
+   * ≈0.95 / ≈0.1 (the steps sit one tick inside each edge). */
+  const shape = async (t: FakeTransport) => {
+    for (const [name, start, end] of [
+      ["Intro", 0, 4 * BAR],
+      ["Hook", 4 * BAR, 8 * BAR],
+      ["Outro", 8 * BAR, 12 * BAR],
+    ] as const) {
+      const r = await cmd(t, "add_section", { name, start, end });
+      if (!r.ok) throw new Error(r.error.message);
+    }
+    const r = await cmd(t, "set_energy_points", {
+      points: [
+        { tick: 0, value: 0.1 },
+        { tick: 4 * BAR - 1, value: 0.1 },
+        { tick: 4 * BAR, value: 0.95 },
+        { tick: 8 * BAR - 1, value: 0.95 },
+        { tick: 8 * BAR, value: 0.1 },
+      ],
+    });
+    if (!r.ok) throw new Error(r.error.message);
+  };
+
+  interface FillValue {
+    branch_id: string;
+    name: string;
+    sections: {
+      section: string;
+      name: string;
+      mean_energy: number;
+      active_tracks: string[];
+      active_roles: string[];
+    }[];
+  }
+
+  it("high-energy sections activate more roles; the plan lands in a NEW branch", async () => {
+    const t = new FakeTransport();
+    const tracks = await fiveRoleTracks(t);
+    const [drums, bass] = tracks;
+    await shape(t);
+
+    const r = await cmd(t, "fill_from_curve", {});
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    // Like create_branch: the live doc is untouched, nothing to undo.
+    expect(r.changed).toBe(false);
+    const v = r.value as FillValue;
+    expect(v.name).toBe("fill-1");
+    expect(v.sections).toHaveLength(3);
+    const report = (name: string) => {
+      const s = v.sections.find((s) => s.name === name);
+      if (s === undefined) throw new Error(`report missing ${name}`);
+      return s;
+    };
+    expect(report("Hook").active_roles).toEqual([
+      "drums",
+      "bass",
+      "chords",
+      "lead",
+      "fx",
+    ]);
+    expect(report("Intro").active_roles).toEqual(["drums"]);
+    expect(report("Outro").active_roles).toEqual(["drums"]);
+
+    // Nothing changed yet — the arrangement lives in the new branch.
+    expect((await ctx(t)).branch?.id).toBe("main");
+    const sw = await cmd(t, "switch_branch", { branch: v.branch_id });
+    expect(sw.ok).toBe(true);
+    const proj = (await ctx(t)).project;
+    const count = (name: string) => {
+      const s = proj.sections.find((s) => s.name === name)!;
+      return sounding(proj, s.start, s.end).length;
+    };
+    expect(count("Hook")).toBeGreaterThan(count("Intro"));
+    expect(count("Hook")).toBeGreaterThan(count("Outro"));
+
+    // The ladder's first rung is the last one standing in quiet
+    // sections — and it alone.
+    for (const name of ["Intro", "Outro"]) {
+      const s = proj.sections.find((s) => s.name === name)!;
+      expect(sounding(proj, s.start, s.end)).toEqual([drums]);
+    }
+
+    // The quiet sections' thinness is a mute, not a delete: bass's
+    // bar-1 clip is still there, muted.
+    const bassTrack = proj.tracks.find((t) => t.id === bass)!;
+    expect(bassTrack.clips.some((c) => c.start === 0 && c.muted)).toBe(true);
+
+    // The hook's extra parts are real clips tiled across the section:
+    // 4 one-bar copies, first starting exactly at the section start.
+    const hook = proj.sections.find((s) => s.name === "Hook")!;
+    for (const tr of proj.tracks) {
+      const starts = tr.clips
+        .filter((c) => hook.start <= c.start && c.start < hook.end && !c.muted)
+        .map((c) => c.start);
+      expect(starts).toHaveLength(4);
+      expect(Math.min(...starts)).toBe(hook.start);
+    }
+
+    // The branch doc got its ONE "Fill from curve" commit: the newest
+    // moment on the fill branch is it.
+    const hist = await cmd(t, "list_history", { limit: 1 });
+    expect(hist.ok).toBe(true);
+    if (hist.ok) {
+      const entries = (hist.value as { entries: { message: string }[] })
+        .entries;
+      expect(entries[0]?.message).toBe("Fill from curve");
+    }
+  });
+
+  it("leaves get_context untouched and mints a fresh branch each call", async () => {
+    const t = new FakeTransport();
+    await fiveRoleTracks(t);
+    await shape(t);
+
+    const before = await ctx(t);
+    const lbBefore = await cmd(t, "list_branches", {});
+    if (!lbBefore.ok) throw new Error(lbBefore.error.message);
+    const countBefore = (lbBefore.value as { branches: unknown[] }).branches
+      .length;
+
+    const d1 = await cmd(t, "fill_from_curve", {});
+    expect(d1.ok).toBe(true);
+    if (!d1.ok) return;
+    expect(d1.changed).toBe(false);
+    // get_context is byte-identical and still on main.
+    expect(await ctx(t)).toEqual(before);
+    expect((await ctx(t)).branch?.id).toBe("main");
+
+    // A second fill makes a SECOND branch — never reuses or switches.
+    const d2 = await cmd(t, "fill_from_curve", {});
+    expect(d2.ok).toBe(true);
+    if (!d1.ok || !d2.ok) return;
+    const v1 = d1.value as FillValue;
+    const v2 = d2.value as FillValue;
+    expect(v2.branch_id).not.toBe(v1.branch_id);
+    expect(v1.name).toBe("fill-1");
+    expect(v2.name).toBe("fill-2");
+    expect((await ctx(t)).branch?.id).toBe("main");
+
+    const lbAfter = await cmd(t, "list_branches", {});
+    expect(lbAfter.ok).toBe(true);
+    if (lbAfter.ok) {
+      expect((lbAfter.value as { branches: unknown[] }).branches.length).toBe(
+        countBefore + 2,
+      );
+    }
+  });
+
+  it("errors name the command that fixes them; a taken name lists existing branches", async () => {
+    const t = new FakeTransport();
+
+    let r = await cmd(t, "fill_from_curve", {});
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error.message).toContain("add_section");
+
+    await cmd(t, "add_section", { name: "Intro", start: 0, end: 4 * BAR });
+    r = await cmd(t, "fill_from_curve", {});
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error.message).toContain("set_energy_points");
+
+    await cmd(t, "set_energy_points", {
+      points: [{ tick: 0, value: 0.5 }],
+    });
+    r = await cmd(t, "fill_from_curve", {});
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error.message).toContain("add_pattern_clip");
+
+    // With material in place a named fill succeeds; reusing the name
+    // errors listing the existing branch names.
+    await fiveRoleTracks(t);
+    const named = await cmd(t, "fill_from_curve", { name: "hooked" });
+    expect(named.ok).toBe(true);
+    if (named.ok) {
+      expect((named.value as FillValue).name).toBe("hooked");
+    }
+    r = await cmd(t, "fill_from_curve", { name: "hooked" });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.message).toContain("already exists");
+      expect(r.error.message).toContain("hooked");
+      expect(r.error.message).toContain("main");
+    }
+  });
+
+  it("same seed → same plan; rotation stays inside the same-role run", async () => {
+    const t = new FakeTransport();
+    const drumIds = (await fiveRoleTracks(t)).slice(0, 1);
+    drumIds.push(await addTrackWithRole(t, "drums"));
+    await shape(t);
+
+    const r1 = await cmd(t, "fill_from_curve", { seed: 42 });
+    const r2 = await cmd(t, "fill_from_curve", { seed: 42 });
+    expect(r1.ok && r2.ok).toBe(true);
+    if (!r1.ok || !r2.ok) return;
+    const v1 = r1.value as FillValue;
+    const v2 = r2.value as FillValue;
+    expect(v1.branch_id).not.toBe(v2.branch_id);
+    // Same seed → same active_tracks per section.
+    expect(v1.sections).toEqual(v2.sections);
+    // Whichever drums track leads, roles stay ladder-ordered and the
+    // Intro leader is always a drums track.
+    expect(v1.sections[0].active_roles).toEqual(["drums"]);
+    expect(v1.sections[1].active_roles).toEqual([
+      "drums",
+      "drums",
+      "bass",
+      "chords",
+      "lead",
+      "fx",
+    ]);
+    expect(drumIds).toContain(v1.sections[0].active_tracks[0]);
+  });
+});

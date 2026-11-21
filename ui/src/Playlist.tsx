@@ -1242,6 +1242,37 @@ export default function Playlist(props: {
     );
   };
 
+  /** Why Fill from curve cannot run right now — null when it can;
+   * the string doubles as the disabled button's tooltip. */
+  const fillUnavailableReason = (): string | null => {
+    if (readOnly()) {
+      return "Fill from curve is unavailable while previewing history — press Restore or scrub back to live first.";
+    }
+    if (sections().length === 0) {
+      return "Fill from curve needs at least one section — add one with + Section below.";
+    }
+    if (energyPoints().length === 0) {
+      return "Fill from curve needs an energy curve — draw one in this lane first.";
+    }
+    return null;
+  };
+
+  // §6.14: ONE fill_from_curve — the new arrangement lands in a NEW
+  // branch the core names, leaving the live one untouched — then ONE
+  // switch_branch to it so the user hears the result. Both go through
+  // `run`, so either failure lands on the playlist-error line.
+  const fillFromCurve = () => {
+    if (fillUnavailableReason() !== null) return;
+    run({ cmd: "fill_from_curve", args: {} }, (r) => {
+      const branch = (r.value as { branch_id?: unknown } | null)?.branch_id;
+      if (typeof branch !== "string") {
+        setError("fill_from_curve returned no branch id");
+        return;
+      }
+      run({ cmd: "switch_branch", args: { branch } });
+    });
+  };
+
   // Inline rename: Enter/blur commits ONE rename_track (skipped when
   // the trimmed name is empty or unchanged — the core would no-op or
   // reject it anyway); Esc cancels with no dispatch. The `renaming`
@@ -2095,6 +2126,19 @@ export default function Playlist(props: {
               >
                 energy
               </span>
+              <button
+                type="button"
+                class="pl-auto-fill"
+                data-testid="energy-fill"
+                disabled={fillUnavailableReason() !== null}
+                title={
+                  fillUnavailableReason() ??
+                  "Fill from curve: builds a NEW branch where high-energy sections get more tracks (drums → bass → chords → lead → fx). Your current arrangement is untouched."
+                }
+                onClick={fillFromCurve}
+              >
+                Fill
+              </button>
             </div>
             <div class="pl-auto-area">
               <AutomationLane

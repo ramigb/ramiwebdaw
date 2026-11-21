@@ -416,6 +416,7 @@ const CASES = [
   ["hero3_part2", (env) => heroEval(env, env.evalDefs.part2)],
   ["another_bassline_adds_to_stack", anotherBasslineAddsToStack],
   ["hero1", (env) => heroEval(env, env.evalDefs.hero1)],
+  ["hero5", (env) => heroEval(env, env.evalDefs.hero5)],
 ];
 
 const { server, load } = await startLoader();
@@ -430,6 +431,7 @@ try {
     evalMod2,
     evalMod3,
     evalMod4,
+    evalMod5,
   ] = await Promise.all([
     load("/ui/src/agent/loop.ts"),
     load("/ui/src/agent/scripted.ts"),
@@ -438,12 +440,14 @@ try {
     load("/evals/hero3/part2.ts"),
     load("/evals/hero2/eval.ts"),
     load("/evals/hero1/eval.ts"),
+    load("/evals/hero5/eval.ts"),
   ]);
   const evalDefs = {
     part1: evalMod1.default,
     part2: evalMod2.default,
     hero2: evalMod3.default,
     hero1: evalMod4.default,
+    hero5: evalMod5.default,
   };
   headless = await startHeadless();
   const kill = () => killHeadless(headless);
