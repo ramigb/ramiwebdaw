@@ -142,3 +142,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c24: M1 windows clippy gate runs with CARGO_FEATURE_PURE=1 · blake3 (core, since c15) builds MASM needing ml64.exe, absent in WSL; pure mode is a type check only, real build stays MSVC on Windows
 2026-11-21 · c24: live mic (C-156) has no resampling: input device must run at the engine rate, else readable error and record captures silence · smallest working path; upgrade if Rami's Windows mic differs
 2026-11-21 · c24: flaky done-when test (C-158) filed high, keeps M7 open · a gate that fails 1/15 runs breaks D2
+2026-11-21 · auto_slice transients sets markers = detected onsets only (no forced 0.0 marker) · hero 1 requires every marker within ±5 ms of a real transient; leading audio before the first hit is unused
+2026-11-21 · Slicer slices compile through pad_params (frac × len, floored) and slicer_to_kit stores start/end as marker/duration with SLICER_EDGE_MS attack/release · so Convert to kit renders bit-identical (<1e-6) to the slicer
+2026-11-21 · Doc-comment 'Example:' must be the LAST line of a command's doc (parity test takes everything after it); extra examples go above as inline text · parity failure on auto_slice

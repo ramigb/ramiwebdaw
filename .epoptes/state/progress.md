@@ -73,3 +73,6 @@ One row per round, newest at the bottom.
 | c24 | 0h14m | C-153 C-156 | ok | M7 gate filled; cpal mic input + monitoring; Windows clippy gate fixed |
 | c24 | 0h28m | C-158 | ok | flaky take-alignment race fixed at root; M7 PASS |
 | c24 | 0h50m | C-164 C-163 | ok | Slicer model + set_slice_markers; stale M7-mixer deviation fixed |
+| c25 | 0h12m | C-165 C-168 | ok | engine plays slices; slicer step rows + fake.ts mirrors |
+| c25 | 0h18m | C-166 | ok | auto_slice transients/grid, ±5 ms truth test |
+| c25 | 0h40m | C-167 | ok | slicer_to_kit, kit pads play AudioIds, identical render |

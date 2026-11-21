@@ -672,3 +672,19 @@
 {"ts":"2026-11-21T07:16:27.061Z","op":"set","id":"C-164","by":"orchestrator","cycle":24,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-21T07:28:21.124Z","op":"set","id":"C-164","by":"orchestrator","cycle":24,"column":"done"}
 {"ts":"2026-11-21T07:28:21.125Z","op":"comment","id":"C-164","text":"Instrument::Slicer model + set_instrument 'slicer' preset + set_slice_markers with LLM-fixable errors, untrusted-marker sanitize; 6 core tests; ui/src/gen regenerated","by":"orchestrator","cycle":24}
+{"ts":"2026-11-21T07:30:05.701Z","op":"set","id":"C-165","by":"orchestrator","cycle":25,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T07:30:05.988Z","op":"set","id":"C-168","by":"orchestrator","cycle":25,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T07:36:29.224Z","op":"set","id":"C-165","by":"orchestrator","cycle":25,"column":"review"}
+{"ts":"2026-11-21T07:36:29.529Z","op":"set","id":"C-168","by":"orchestrator","cycle":25,"column":"review"}
+{"ts":"2026-11-21T07:40:01.768Z","op":"set","id":"C-165","by":"orchestrator","cycle":25,"column":"done"}
+{"ts":"2026-11-21T07:40:01.769Z","op":"comment","id":"C-165","text":"Slicer compiles to one-shot slice pads keyed root+i (2 ms edge fades via attack/release); crates/engine/tests/slicer.rs 6 tests","by":"orchestrator","cycle":25}
+{"ts":"2026-11-21T07:40:02.083Z","op":"set","id":"C-168","by":"orchestrator","cycle":25,"column":"done"}
+{"ts":"2026-11-21T07:40:02.084Z","op":"comment","id":"C-168","text":"Step Sequencer shows one row per slice; fake.ts mirrors set_instrument slicer + set_slice_markers; 4 new vitest","by":"orchestrator","cycle":25}
+{"ts":"2026-11-21T07:40:09.411Z","op":"set","id":"C-166","by":"orchestrator","cycle":25,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T07:46:48.084Z","op":"set","id":"C-166","by":"orchestrator","cycle":25,"column":"review"}
+{"ts":"2026-11-21T07:47:40.381Z","op":"set","id":"C-166","by":"orchestrator","cycle":25,"column":"done"}
+{"ts":"2026-11-21T07:47:40.382Z","op":"comment","id":"C-166","text":"auto_slice transients|grid writes via set_slice_markers (one undo step); onsets ±5 ms test on 6-hit fixture; regen ui/src/gen","by":"orchestrator","cycle":25}
+{"ts":"2026-11-21T07:47:46.851Z","op":"set","id":"C-167","by":"orchestrator","cycle":25,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T07:55:55.075Z","op":"set","id":"C-167","by":"orchestrator","cycle":25,"column":"review"}
+{"ts":"2026-11-21T08:00:13.099Z","op":"set","id":"C-167","by":"orchestrator","cycle":25,"column":"done"}
+{"ts":"2026-11-21T08:00:13.100Z","op":"comment","id":"C-167","text":"slicer_to_kit: one kit pad per slice (AudioId sample, fractions, edge fades), one undo step; engine kit pads play AudioIds; render identical before/after (<1e-6)","by":"orchestrator","cycle":25}

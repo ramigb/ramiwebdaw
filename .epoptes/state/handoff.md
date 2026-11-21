@@ -1,13 +1,15 @@
-# Handoff (end of cycle 24)
-M7 DONE (c24): milestones-check M7 PASS, critic no high (scores line c24). Rami notified, Windows check ready.
-Current milestone: M8 "Slicer". Done-when (docs/milestones.md:136): hero 1 scripted plan passes (markers ±5 ms, every slice triggers) + an eval exists for hero 1. 0/2 pass yet.
-Done this cycle: C-153 check_M7, C-156 live cpal mic + input monitoring, C-158 take-alignment race (StartRecording now rolls the transport in the same control drain), C-163 docs, C-164 Slicer model.
-M8 cards (in order): C-165 engine slice playback (reuse Kit pad voice: start/end fractions keyed root+i) · C-166 auto_slice (transients|grid, analysis onsets, ±5 ms test) · C-167 slicer_to_kit · C-168 ui step rows + fake.ts mirrors · C-169 Slicer view + Playwright · C-170 hero 1 plan + evals/hero1 + `PASS hero1` · C-171 M8-check.
-Pairing: C-165 (engineer, cargo) can run with C-168 (frontend, vitest only — schema already regenerated in c24).
-Next 3: C-165 + C-168 in one round, then C-166.
-Slicer facts (C-164): markers_sec = slice START times, sorted strictly, < audio duration; new slicer = [0.0]; root default 36; max 128 slices; add_track can't make a slicer (needs audio) — use set_instrument preset "slicer" with `audio`. Engine currently skips Slicer silently (let-else in compile.rs).
+# Handoff (end of cycle 25)
+Current milestone: M8 "Slicer" (docs/milestones.md:136). Done-when: hero 1 scripted plan passes (markers ±5 ms, every slice triggers) + an eval exists for hero 1. 0/2 pass end-to-end yet; the core/engine pieces are proven by unit tests.
+Done this cycle (all committed, check.sh green at e2d1755): C-165 engine slice playback, C-168 slicer step rows + fake.ts set_instrument slicer/set_slice_markers, C-166 auto_slice, C-167 slicer_to_kit (+ kit pads now play imported AudioIds).
+ui/src/gen already regenerated with auto_slice + slicer_to_kit.
+Next 3 (in order):
+1. C-169 Slicer view (frontend): waveform (audio_peaks) + markers add/move/delete (commit set_slice_markers on release) + auto-slice controls + Convert to kit; fake.ts must ALSO mirror auto_slice (grid exact; transients can use a canned onsets list per fake audio) and slicer_to_kit. Playwright story 'slicer auto-slice plays from steps'. Heavy (Playwright): run alone or with a non-heavy task.
+2. C-170 hero 1 plan + evals/hero1 + turns.mjs 'PASS hero1' (fixture with known drum hits; check markers ±5 ms + every slice triggers via render_and_analyze).
+3. C-171 M8-check section, then critic review of M8.
+Slicer facts: auto_slice transients = onsets only (no forced 0.0); grid = i·dur/count; cap 128-root_key; slicer_to_kit pads: sample = AudioId, start/end = marker/duration, attack/release = SLICER_EDGE_MS, one_shot.
 Gotchas:
-- Windows clippy gate needs CARGO_FEATURE_PURE=1 (blake3 MASM; in M1 section of milestones-check).
-- Live mic: no resampling; device must run at engine rate (Deviations). Verified only by Rami on Windows.
-- Devin can't redirect to target/ or run gen-schema/check.sh reliably; orchestrator: cargo fmt --all, bash scripts/gen-schema.sh, check.sh (~10 min).
-Open M7 follow-ups (med/low, not blocking): C-159 no_alloc recording cycle, C-160 RecShared retire, C-161 hero2 source-untouched check, C-162 abort sends stop.
+- A command doc's "Example:" must be its last doc line (parity test parses everything after it).
+- Devin sometimes can't run cargo at all (C-167: refused 3×) — orchestrator runs the acceptance commands itself.
+- Windows clippy gate needs CARGO_FEATURE_PURE=1 (blake3 MASM; M1 section of milestones-check).
+- Devin can't run gen-schema/check.sh/fmt: orchestrator does cargo fmt --all, bash scripts/gen-schema.sh, check.sh (~10 min).
+Open M7 follow-ups (med/low, not blocking): C-159, C-160, C-161, C-162.
