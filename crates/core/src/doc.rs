@@ -166,6 +166,7 @@ use loro::{
 };
 use serde::Deserialize;
 
+use crate::effects::{effect_params, sidechain_path};
 use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
     slicer_max_markers, AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Effect, EffectKind,
@@ -835,6 +836,11 @@ impl ProjectDoc {
             &track_id_set,
             &mut warnings,
         );
+
+        // Commands reject sidechain cycles, but remote/merged ops can
+        // still write one — break it deterministically before the
+        // engine ever sees it.
+        break_sidechain_cycles(&mut tracks, &mut warnings);
 
         // Clips are the last link: drop duplicates and pattern clips
         // pointing at a slot that did not materialize.
@@ -1948,32 +1954,68 @@ fn read_effect(
             return None;
         }
     };
-    let mut params = BTreeMap::new();
+    // Params start at the kind's registered defaults (a missing map or
+    // missing ids materialize to them — commands write every id, but
+    // remote/older docs may not), then each stored id is checked
+    // against [`effect_params`]: unknown ids drop, non-numbers and
+    // non-finite values fall back to the default, out-of-range values
+    // clamp, `int` params round — never a panic on untrusted data.
+    let table = effect_params(kind);
+    let mut params: BTreeMap<String, f64> = table
+        .iter()
+        .map(|d| (d.id.to_string(), d.default))
+        .collect();
     match m.get("params") {
         None | Some(ValueOrContainer::Value(LoroValue::Null)) => {}
         Some(ValueOrContainer::Container(Container::Map(pm))) => {
             pm.for_each(|k, voc| {
-                let v = match &voc {
+                let Some(d) = table.iter().find(|d| d.id == k) else {
+                    warnings.push(format!(
+                        "{ectx}.params.{k} is not a {} param; dropped",
+                        kind.as_str()
+                    ));
+                    return;
+                };
+                let mut v = match &voc {
                     ValueOrContainer::Value(LoroValue::I64(v)) => *v as f64,
                     ValueOrContainer::Value(LoroValue::Double(v)) => *v,
                     _ => {
                         warnings.push(format!(
-                            "{ectx}.params.{k} is {}, expected a number; dropped",
-                            describe(&voc)
+                            "{ectx}.params.{k} is {}, expected a number; using {}",
+                            describe(&voc),
+                            d.default
                         ));
                         return;
                     }
                 };
                 if !v.is_finite() {
-                    warnings.push(format!("{ectx}.params.{k} is {v}, not finite; dropped"));
+                    warnings.push(format!(
+                        "{ectx}.params.{k} is {v}, not finite; using {}",
+                        d.default
+                    ));
                     return;
                 }
-                params.insert(k.to_string(), v);
+                if !(d.min..=d.max).contains(&v) {
+                    let clamped = v.clamp(d.min, d.max);
+                    warnings.push(format!(
+                        "{ectx}.params.{k} is {v}, outside {}–{}; clamped to {clamped}",
+                        d.min, d.max
+                    ));
+                    v = clamped;
+                }
+                if d.kind == ParamKind::Int && v.fract() != 0.0 {
+                    let rounded = v.round();
+                    warnings.push(format!(
+                        "{ectx}.params.{k} is {v}, expected an integer; rounded to {rounded}"
+                    ));
+                    v = rounded;
+                }
+                params.insert(d.id.to_string(), v);
             });
         }
         Some(other) => {
             warnings.push(format!(
-                "{ectx}.params is {}, expected a map; using {{}}",
+                "{ectx}.params is {}, expected a map; using defaults",
                 describe(&other)
             ));
         }
@@ -2083,6 +2125,38 @@ fn fix_sidechains(
                     fx.id
                 ));
                 fx.sidechain = None;
+            }
+        }
+    }
+}
+
+/// Breaks compressor-sidechain cycles merged ops could have written —
+/// `set_compressor_sidechain` refuses them, but a Loro merge carries
+/// whatever the other peer committed. Tracks are walked in
+/// `project.tracks` order and each sidechain edge accepted only when
+/// the source cannot already reach the track; a closing edge is
+/// cleared with a warning, so the later track in order is always the
+/// one that loses its sidechain. Returns and the master are not
+/// walked: they render after all tracks, so their sidechains can
+/// never close a cycle.
+fn break_sidechain_cycles(tracks: &mut [Track], warnings: &mut Vec<String>) {
+    let mut edges: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for track in tracks.iter_mut() {
+        for fx in &mut track.strip.fx {
+            if fx.kind != EffectKind::Compressor {
+                continue;
+            }
+            let Some(src) = fx.sidechain.clone() else {
+                continue;
+            };
+            if sidechain_path(&edges, &src, &track.id).is_some() {
+                warnings.push(format!(
+                    "track \"{}\" effect \"{}\" sidechain \"{src}\" would close a cycle; cleared",
+                    track.id, fx.id
+                ));
+                fx.sidechain = None;
+            } else {
+                edges.entry(track.id.clone()).or_default().push(src);
             }
         }
     }

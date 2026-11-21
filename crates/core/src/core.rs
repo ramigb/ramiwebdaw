@@ -34,7 +34,7 @@ use crate::doc::{
     K_RETURNS, K_SECTIONS, K_SLOTS, K_STRIP, K_TRACKS, MERGE_ORIGIN_PREFIX,
     TRANSPORT_ORIGIN_PREFIX,
 };
-use crate::effects::default_effect;
+use crate::effects::{default_effect, effect_params, sidechain_edges, sidechain_path};
 use crate::media;
 use crate::model::{
     slicer_max_markers, AudioFile, ChatRole, Clip, Effect, EffectKind, Instrument, Pad, PadMode,
@@ -45,8 +45,8 @@ use crate::model::{
     PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
     PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
     PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT,
-    STEP_TICKS, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX,
-    TEMPO_MIN, TRACK_COLOR_COUNT,
+    STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB,
+    STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -834,6 +834,7 @@ impl Core {
             Query::ListParamDescriptors { track, pad } => {
                 self.list_param_descriptors(&track, pad.as_deref())
             }
+            Query::ListEffectKinds {} => Ok(list_effect_kinds()),
             Query::AudioPeaks { audio, buckets } => self.audio_peaks(&audio, buckets),
             Query::AnalyzeAudio {
                 source,
@@ -1148,6 +1149,35 @@ impl Core {
             } => self.set_send(&track, &return_id, level_db, &origin),
             Command::AddReturn { name } => self.add_return(&name, &origin),
             Command::RemoveReturn { return_id } => self.remove_return(&return_id, &origin),
+            Command::AddEffect {
+                track,
+                kind,
+                index,
+            } => self.add_effect(&track, &kind, index, &origin),
+            Command::RemoveEffect { track, effect } => {
+                self.remove_effect(&track, &effect, &origin)
+            }
+            Command::MoveEffect {
+                track,
+                effect,
+                index,
+            } => self.move_effect(&track, &effect, index, &origin),
+            Command::SetEffectBypass {
+                track,
+                effect,
+                bypass,
+            } => self.set_effect_bypass(&track, &effect, bypass, &origin),
+            Command::SetEffectParam {
+                track,
+                effect,
+                param,
+                value,
+            } => self.set_effect_param(&track, &effect, &param, value, &origin),
+            Command::SetCompressorSidechain {
+                track,
+                effect,
+                source,
+            } => self.set_compressor_sidechain(&track, &effect, source.as_deref(), &origin),
             Command::Play {} => {
                 self.transport.playing = true;
                 Ok(DispatchOk {
@@ -3386,6 +3416,357 @@ impl Core {
         )?;
         Ok(DispatchOk {
             value: json!({ "removed": true }),
+            changed: true,
+        })
+    }
+
+    /// `add_effect`: resolves the strip (same addressing as
+    /// `set_track_volume`), validates `kind` against
+    /// [`EffectKind::ALL`] and `index` against the chain length, then
+    /// inserts a `default_effect` slot — stock params, un-bypassed —
+    /// at the position inside ONE commit.
+    fn add_effect(
+        &mut self,
+        track: &str,
+        kind: &str,
+        index: Option<u64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let kind = EffectKind::parse(kind).ok_or_else(|| unknown_effect_kind_err(kind))?;
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        let strip = strip_of(&project, &target);
+        if strip.fx.len() >= STRIP_FX_MAX {
+            return Err(invalid_args(format!(
+                "strip \"{track}\" already has {STRIP_FX_MAX} effects — the maximum. Remove one first with remove_effect: {{\"track\":\"{track}\",\"effect\":\"<effect_id>\"}}. Its fx chain: {}",
+                effect_chain_desc(strip)
+            )));
+        }
+        let len = strip.fx.len();
+        let index = index.map_or(len, |i| i as usize);
+        if index > len {
+            return Err(invalid_args(format!(
+                "index must be between 0 and {len} — the chain has {len} effects and index {len} appends at the end (got {index}). Example: {{\"track\":\"{track}\",\"kind\":\"{}\",\"index\":{len}}}",
+                kind.as_str()
+            )));
+        }
+        let fx_new = default_effect(kind, self.next_id());
+        let label = strip_label(&project, &target);
+        let master_seed = project.master.clone();
+        let effect_id = fx_new.id.clone();
+        let kname = kind.as_str();
+        self.commit(
+            origin.clone(),
+            &format!("Add {kname} to {label}"),
+            move |root| {
+                let list = fx_list(root, &target, &master_seed)?;
+                // `index` counts materialized effects — the doc list can
+                // hold elements materialize drops, so map the rank onto
+                // a doc position.
+                let pos = materializable_fx_positions(&list)
+                    .get(index)
+                    .copied()
+                    .unwrap_or_else(|| list.len());
+                let em = list.insert_container(pos, LoroMap::new())?;
+                write_effect(&em, &fx_new)
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "effect_id": effect_id, "index": index }),
+            changed: true,
+        })
+    }
+
+    /// `remove_effect`: resolves the strip and the effect id (an
+    /// unknown one lists the chain's `id (kind)` pairs), then deletes
+    /// the effect's movable-list element inside ONE commit.
+    fn remove_effect(
+        &mut self,
+        track: &str,
+        effect: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        let strip = strip_of(&project, &target);
+        let Some(fx) = strip.fx.iter().find(|e| e.id == effect) else {
+            return Err(unknown_effect_err(track, strip, effect));
+        };
+        let kname = fx.kind.as_str();
+        let label = strip_label(&project, &target);
+        let master_seed = project.master.clone();
+        let eid = effect.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Remove {kname} \"{effect}\" from {label}"),
+            move |root| {
+                let list = fx_list(root, &target, &master_seed)?;
+                match fx_pos_of(&list, &eid) {
+                    Some(pos) => list.delete(pos, 1),
+                    None => Err(LoroError::ArgErr(
+                        format!("effect \"{eid}\" is missing").into(),
+                    )),
+                }
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "removed": true }),
+            changed: true,
+        })
+    }
+
+    /// `move_effect`: validates the effect id and `index` (the final
+    /// position, 0–len−1), then `mov`es the element inside ONE commit
+    /// — located by id so unmaterializable entries can't shift the
+    /// target onto the wrong slot.
+    fn move_effect(
+        &mut self,
+        track: &str,
+        effect: &str,
+        index: u64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        let strip = strip_of(&project, &target);
+        let from = strip
+            .fx
+            .iter()
+            .position(|e| e.id == effect)
+            .ok_or_else(|| unknown_effect_err(track, strip, effect))?;
+        let len = strip.fx.len();
+        if index as usize >= len {
+            return Err(invalid_args(format!(
+                "index must be between 0 and {} — the chain has {len} effects (got {index}). Example: {{\"track\":\"{track}\",\"effect\":\"{effect}\",\"index\":{}}}",
+                len - 1,
+                len - 1
+            )));
+        }
+        let to = index as usize;
+        if from == to {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "effect": effect, "index": to }),
+                changed: false,
+            });
+        }
+        let label = strip_label(&project, &target);
+        let master_seed = project.master.clone();
+        let eid = effect.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Move effect \"{effect}\" on {label} to position {to}"),
+            move |root| {
+                let list = fx_list(root, &target, &master_seed)?;
+                let Some(from_doc) = fx_pos_of(&list, &eid) else {
+                    return Err(LoroError::ArgErr(
+                        format!("effect \"{eid}\" is missing").into(),
+                    ));
+                };
+                // `to` is a materialized rank; the doc list can hold
+                // elements materialize drops. The element now at rank
+                // `to` sits at doc position `positions[to]` — landing
+                // the moved element there puts it at rank `to` in both
+                // move directions (mov removes, then inserts).
+                let to_doc = materializable_fx_positions(&list)
+                    .get(to)
+                    .copied()
+                    .unwrap_or_else(|| list.len().saturating_sub(1));
+                if from_doc != to_doc {
+                    list.mov(from_doc, to_doc)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "effect": effect, "index": to }),
+            changed: true,
+        })
+    }
+
+    /// `set_effect_bypass`: writes `bypass` on the effect map inside
+    /// ONE commit. Same-state is a no-op (`changed:false`).
+    fn set_effect_bypass(
+        &mut self,
+        track: &str,
+        effect: &str,
+        bypass: bool,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        let strip = strip_of(&project, &target);
+        let Some(fx) = strip.fx.iter().find(|e| e.id == effect) else {
+            return Err(unknown_effect_err(track, strip, effect));
+        };
+        if fx.bypass == bypass {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "effect": effect, "bypass": bypass }),
+                changed: false,
+            });
+        }
+        let kname = fx.kind.as_str();
+        let label = strip_label(&project, &target);
+        let master_seed = project.master.clone();
+        let eid = effect.to_string();
+        let verb = if bypass { "Bypass" } else { "Un-bypass" };
+        self.commit(
+            origin.clone(),
+            &format!("{verb} {kname} on {label}"),
+            move |root| {
+                let em = effect_map(&fx_list(root, &target, &master_seed)?, &eid)?;
+                em.insert("bypass", bypass)
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "effect": effect, "bypass": bypass }),
+            changed: true,
+        })
+    }
+
+    /// `set_effect_param`: validates `param` against the effect kind's
+    /// [`effect_params`] table (an unknown id lists the ids with
+    /// ranges) and `value` against the descriptor (out-of-range or
+    /// non-finite rejected with the range — commands never clamp; an
+    /// `int` param must be a whole number), then writes the value into
+    /// the effect's params map inside ONE commit. Same-value is a
+    /// no-op (`changed:false`).
+    fn set_effect_param(
+        &mut self,
+        track: &str,
+        effect: &str,
+        param: &str,
+        value: f64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        let strip = strip_of(&project, &target);
+        let Some(fx) = strip.fx.iter().find(|e| e.id == effect) else {
+            return Err(unknown_effect_err(track, strip, effect));
+        };
+        let Some(d) = effect_params(fx.kind).iter().find(|d| d.id == param) else {
+            return Err(invalid_args(format!(
+                "unknown param \"{param}\" on a {}. Its params: {}. Example: {{\"track\":\"{track}\",\"effect\":\"{effect}\",\"param\":\"{}\",\"value\":{}}}",
+                fx.kind.as_str(),
+                effect_param_list(fx.kind),
+                effect_params(fx.kind)[0].id,
+                effect_params(fx.kind)[0].default,
+            )));
+        };
+        if !value.is_finite() || !(d.min..=d.max).contains(&value) {
+            return Err(invalid_args(format!(
+                "{} must be between {} and {} (got {value}). Example: {{\"track\":\"{track}\",\"effect\":\"{effect}\",\"param\":\"{param}\",\"value\":{}}}",
+                d.id, d.min, d.max, d.default
+            )));
+        }
+        if d.kind == ParamKind::Int && value.fract() != 0.0 {
+            return Err(invalid_args(format!(
+                "{} is an int param {}–{} and must be a whole number (got {value})",
+                d.id, d.min, d.max
+            )));
+        }
+        if fx.params.get(param).copied() == Some(value) {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "effect": effect, "param": param, "value": value }),
+                changed: false,
+            });
+        }
+        let kname = fx.kind.as_str();
+        let label = strip_label(&project, &target);
+        let master_seed = project.master.clone();
+        let eid = effect.to_string();
+        let pid = param.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Set {param} of {kname} on {label} to {value}"),
+            move |root| {
+                let em = effect_map(&fx_list(root, &target, &master_seed)?, &eid)?;
+                em.ensure_mergeable_map("params")?.insert(&pid, value)
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "effect": effect, "param": param, "value": value }),
+            changed: true,
+        })
+    }
+
+    /// `set_compressor_sidechain`: validates the effect is a
+    /// compressor (another kind errors naming it) and `source` is a
+    /// track id (`"master"` and return ids are not valid sources) or
+    /// null to clear. A source on a track strip that would close a
+    /// dependency cycle errors `sidechain_cycle` naming the cycle
+    /// path and the cycle-free sources; return/master strips render
+    /// after all tracks so their sidechains can't cycle. Writes
+    /// `sidechain` on the effect map inside ONE commit. Same-source
+    /// is a no-op (`changed:false`).
+    fn set_compressor_sidechain(
+        &mut self,
+        track: &str,
+        effect: &str,
+        source: Option<&str>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        let strip = strip_of(&project, &target);
+        let Some(fx) = strip.fx.iter().find(|e| e.id == effect) else {
+            return Err(unknown_effect_err(track, strip, effect));
+        };
+        if fx.kind != EffectKind::Compressor {
+            return Err(invalid_args(format!(
+                "effect \"{effect}\" is a {} — only a compressor takes a sidechain source. Add one with add_effect: {{\"track\":\"{track}\",\"kind\":\"compressor\"}}",
+                fx.kind.as_str()
+            )));
+        }
+        if let Some(src) = source {
+            if src == "master" || project.returns.iter().any(|r| r.id == src) {
+                return Err(sidechain_source_err(&project, src));
+            }
+            if !project.tracks.iter().any(|t| t.id == src) {
+                return Err(unknown_track_err(&project, src));
+            }
+            // A cycle needs the sidechained strip to be a track —
+            // returns and the master render after all tracks, so a
+            // track→return/master dependency edge can never close.
+            if let StripTarget::Track(tid) = &target {
+                let edges = sidechain_edges(&project.tracks);
+                if let Some(path) = sidechain_path(&edges, src, tid) {
+                    return Err(sidechain_cycle_err(&project, &edges, tid, &path));
+                }
+            }
+        }
+        if fx.sidechain.as_deref() == source {
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "effect": effect, "source": source }),
+                changed: false,
+            });
+        }
+        let label = strip_label(&project, &target);
+        let master_seed = project.master.clone();
+        let eid = effect.to_string();
+        let message = match source {
+            Some(src) => {
+                let src_name = project
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == src)
+                    .map_or(src, |t| t.name.as_str());
+                format!("Sidechain {label} compressor to \"{src_name}\"")
+            }
+            None => format!("Clear sidechain on {label} compressor"),
+        };
+        let src_owned = source.map(str::to_string);
+        self.commit(origin.clone(), &message, move |root| {
+            let em = effect_map(&fx_list(root, &target, &master_seed)?, &eid)?;
+            em.insert(
+                "sidechain",
+                src_owned
+                    .clone()
+                    .map_or(LoroValue::Null, |s| LoroValue::String(s.into())),
+            )
+        })?;
+        Ok(DispatchOk {
+            value: json!({ "track": track, "effect": effect, "source": source }),
             changed: true,
         })
     }
@@ -8248,6 +8629,23 @@ fn synth_param_descriptors() -> Value {
     Value::Array(SYNTH_PARAMS.iter().map(param_desc_json).collect())
 }
 
+/// `list_effect_kinds`: one entry per [`EffectKind`] — `kind` (the
+/// `add_effect` value), `name` (the display name) and the kind's
+/// whole [`effect_params`] table in `param_desc_json` shape.
+fn list_effect_kinds() -> Value {
+    let kinds: Vec<Value> = EffectKind::ALL
+        .iter()
+        .map(|k| {
+            json!({
+                "kind": k.as_str(),
+                "name": k.display_name(),
+                "params": effect_params(*k).iter().map(param_desc_json).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({ "kinds": kinds })
+}
+
 /// `list_param_descriptors` for a melodic-sampler track: `sample` (the
 /// starter-kit refs it can point at, same as pad samples) and `root`
 /// (the MIDI note the sample plays unpitched at).
@@ -9060,6 +9458,184 @@ fn drop_send_everywhere(root: &LoroMap, return_id: &str) -> LoroResult<()> {
         }
     }
     Ok(())
+}
+
+/// The `fx` movable list of the strip `target` resolves to inside a
+/// commit — the same container `write_strip` creates.
+fn fx_list(
+    root: &LoroMap,
+    target: &StripTarget,
+    master_seed: &Strip,
+) -> LoroResult<LoroMovableList> {
+    strip_map(root, target, master_seed)?.ensure_mergeable_movable_list("fx")
+}
+
+/// Whether an `fx`-list element materializes into [`Strip::fx`] — a
+/// map with a non-empty string `id` and a known `kind` (the filter
+/// `doc::read_effect` applies). Used to map a materialized chain
+/// index onto a doc-list position.
+fn fx_element_materializes(el: &ValueOrContainer) -> bool {
+    let ValueOrContainer::Container(Container::Map(m)) = el else {
+        return false;
+    };
+    let has_id = matches!(
+        m.get("id"),
+        Some(ValueOrContainer::Value(LoroValue::String(ref id))) if !id.is_empty()
+    );
+    let kind_ok = matches!(
+        m.get("kind"),
+        Some(ValueOrContainer::Value(LoroValue::String(ref k)))
+            if EffectKind::parse(k.as_str()).is_some()
+    );
+    has_id && kind_ok
+}
+
+/// The doc positions of an `fx` list's materializable elements, in
+/// order — materialized index `i` lives at `positions[i]`; `index ==
+/// positions.len()` appends at the doc end.
+fn materializable_fx_positions(fx: &LoroMovableList) -> Vec<usize> {
+    let mut positions = Vec::new();
+    for i in 0..fx.len() {
+        if fx.get(i).is_some_and(|el| fx_element_materializes(&el)) {
+            positions.push(i);
+        }
+    }
+    positions
+}
+
+/// The doc position of effect `id` in the `fx` list (first match) —
+/// how effect commands find their slot inside a commit without
+/// trusting a materialized index.
+fn fx_pos_of(fx: &LoroMovableList, effect_id: &str) -> Option<usize> {
+    (0..fx.len()).find(|&i| {
+        matches!(
+            fx.get(i),
+            Some(ValueOrContainer::Container(Container::Map(ref m)))
+                if matches!(m.get("id"), Some(ValueOrContainer::Value(LoroValue::String(ref id))) if id.as_str() == effect_id)
+        )
+    })
+}
+
+/// The [`LoroMap`] of effect `id` inside the `fx` list; `ArgErr` when
+/// absent (commands already validated the id against the
+/// materialized strip).
+fn effect_map(fx: &LoroMovableList, effect_id: &str) -> LoroResult<LoroMap> {
+    fx_pos_of(fx, effect_id)
+        .and_then(|i| fx.get(i))
+        .and_then(|el| match el {
+            ValueOrContainer::Container(Container::Map(m)) => Some(m),
+            _ => None,
+        })
+        .ok_or_else(|| LoroError::ArgErr(format!("effect \"{effect_id}\" is missing").into()))
+}
+
+/// `"e1 (reverb), e2 (delay)"` — a strip's fx chain for error lists.
+fn effect_chain_desc(strip: &Strip) -> String {
+    strip
+        .fx
+        .iter()
+        .map(|e| format!("{} ({})", e.id, e.kind.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `invalid_args` for an `effect` arg not on the resolved strip:
+/// lists the chain's `id (kind)` pairs, or how to add the first
+/// effect.
+fn unknown_effect_err(track: &str, strip: &Strip, effect: &str) -> CoreError {
+    let chain = effect_chain_desc(strip);
+    invalid_args(if chain.is_empty() {
+        format!(
+            "unknown effect \"{effect}\" on strip \"{track}\" — the chain is empty. Add one with add_effect: {{\"track\":\"{track}\",\"kind\":\"reverb\"}}"
+        )
+    } else {
+        format!("unknown effect \"{effect}\" on strip \"{track}\". Its fx chain: {chain}")
+    })
+}
+
+/// `invalid_args` for `add_effect`'s `kind` arg when it is not one of
+/// [`EffectKind::ALL`].
+fn unknown_effect_kind_err(kind: &str) -> CoreError {
+    invalid_args(format!(
+        "unknown effect kind \"{kind}\". Valid kinds: {} (list_effect_kinds describes their params). Example: {{\"track\":\"<track id>\",\"kind\":\"compressor\"}}",
+        EffectKind::ALL
+            .iter()
+            .map(|k| k.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// Every param id of `kind` with its range, joined for
+/// `set_effect_param` error messages: `threshold_db -60–0, ratio
+/// 1–20, sync 0–1 (int), …`.
+fn effect_param_list(kind: EffectKind) -> String {
+    effect_params(kind)
+        .iter()
+        .map(|d| {
+            let int = if d.kind == ParamKind::Int {
+                " (int)"
+            } else {
+                ""
+            };
+            format!("{} {}–{}{}", d.id, d.min, d.max, int)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `invalid_args` for `set_compressor_sidechain`'s `source` when it
+/// names `"master"` or a return bus — only tracks can be sidechain
+/// sources. Lists the track ids so the caller can fix the call.
+fn sidechain_source_err(project: &Project, got: &str) -> CoreError {
+    let tracks = project
+        .tracks
+        .iter()
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if tracks.is_empty() {
+        format!(
+            "\"{got}\" is not a track — a compressor sidechain source must be a track id, or null to clear. The project has no tracks; create one with add_track: {{\"kind\":\"instrument\"}}"
+        )
+    } else {
+        format!(
+            "\"{got}\" is not a track — a compressor sidechain source must be a track id, or null to clear. Tracks: {tracks}"
+        )
+    })
+}
+
+/// `sidechain_cycle` for `set_compressor_sidechain` when `path`
+/// (source → … → the sidechained track, found by [`sidechain_path`])
+/// proves the new edge closes a dependency cycle. The message names
+/// the full cycle `track → … → track` and lists the sources that
+/// stay cycle-free.
+fn sidechain_cycle_err(
+    project: &Project,
+    edges: &BTreeMap<String, Vec<String>>,
+    track_id: &str,
+    path: &[String],
+) -> CoreError {
+    let valid = project
+        .tracks
+        .iter()
+        .filter(|t| sidechain_path(edges, &t.id, track_id).is_none())
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let valid = if valid.is_empty() {
+        "none — every track would close a cycle".to_string()
+    } else {
+        valid
+    };
+    CoreError::new(
+        "sidechain_cycle",
+        format!(
+            "sidechain source \"{}\" on track \"{track_id}\" would close a cycle: {track_id} → {}. Clear one with set_compressor_sidechain source null, or pick another source — valid sources without a cycle: {valid}",
+            path.first().map_or("", String::as_str),
+            path.join(" → ")
+        ),
+    )
 }
 
 /// The synth's `params` [`LoroMap`] inside a commit, creating it when

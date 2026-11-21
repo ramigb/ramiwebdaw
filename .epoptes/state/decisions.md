@@ -151,3 +151,8 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · M9 model: Track.mute/solo stay the source of truth; Strip.mute/solo only matter for returns/master · avoids two fields for one fact
 2026-11-21 · set_track_volume/set_track_pan accept track "master" or a return id · one command per param instead of separate master/return commands, fewer tools for the agent
 2026-11-21 · C-175 split into model (C-175) + commands (M9-1b); full effect param table moved to C-176 · card was well over 45 min
+2026-11-21 · c28: split C-183 (Mixer strips/sends now) from C-188 (insert chains + meters, after C-176/C-178) · strip commands already existed; lets UI run in parallel with core.
+2026-11-21 · c28: split C-178 (bus graph, fx slots passthrough) from C-189 (peak meters + get_meters) · C-178 alone is a large engine refactor; keeps cards ≤ 45 min.
+2026-11-21 · c28: effect param table (C-176): eq 12 params (hpf/lpf, low/high shelf, 2 peaks with q), compressor threshold/ratio/attack/release/makeup/knee, ranges in crates/core/src/effects.rs; set_effect_param rejects out-of-range (no clamp); materialize clamps.
+2026-11-21 · c28: sidechain cycle = compressor on track X with source S means X depends on S; only tracks are sources, so return/master compressors never close a cycle. Merged cycles broken at materialize on the later track (project order).
+2026-11-21 · c28: C-178 pan = balance law (center unity), metronome/previews/monitoring bypass the mixer graph (Deviation line in architecture.md).

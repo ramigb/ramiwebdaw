@@ -746,3 +746,8 @@
 {"ts":"2026-11-21T13:21:40.615Z","op":"set","id":"C-183","by":"orchestrator","cycle":28,"column":"review"}
 {"ts":"2026-11-21T13:21:40.916Z","op":"set","id":"C-183","by":"orchestrator","cycle":28,"column":"done"}
 {"ts":"2026-11-21T13:21:40.919Z","op":"comment","id":"C-183","text":"Mixer view (F9): track/return/master strips, volume/pan/send commit on release, mute/solo, add/remove return; fake.ts mirrors 5 strip commands; 8 vitest","by":"orchestrator","cycle":28}
+{"ts":"2026-11-21T13:30:29.652Z","op":"add","id":"C-189","title":"M9-4b engine+core+headless: per-strip peak meters (engine publishes per-strip L/R peak after each block, lock-free) + get_meters query (track/return/master ids → dBFS), Deviations line in architecture.md; test: playing a kick moves its track + master meter, silence reads -inf/floor","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M9","assignee":"engineer","cycle":28}
+{"ts":"2026-11-21T13:30:29.952Z","op":"comment","id":"C-178","text":"Split by orchestrator c28: C-178 = per-track buses + strip graph (vol/pan/sends/returns/master, fx slots passthrough). Meters + get_meters moved to the new M9-4b card.","by":"orchestrator","cycle":28}
+{"ts":"2026-11-21T13:33:27.930Z","op":"set","id":"C-176","by":"orchestrator","cycle":28,"column":"review"}
+{"ts":"2026-11-21T13:33:28.215Z","op":"set","id":"C-176","by":"orchestrator","cycle":28,"column":"done"}
+{"ts":"2026-11-21T13:33:28.217Z","op":"comment","id":"C-176","text":"6 effect commands + list_effect_kinds + full param table; sidechain_cycle rejected with path + fix; materialize breaks merged cycles; check.sh OK target/check-c28.log","by":"orchestrator","cycle":28}

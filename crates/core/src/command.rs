@@ -1738,6 +1738,147 @@ pub enum Command {
         return_id: String,
     },
 
+    /// Insert an effect into a mixer strip's FX chain.
+    ///
+    /// `track`: which strip — same addressing as `set_track_volume`:
+    /// a track id, a return-bus id, or the literal `"master"`; an
+    /// unknown value errors and lists the valid targets. `kind`: one
+    /// of `"eq"`, `"reverb"`, `"delay"`, `"compressor"`, `"limiter"`
+    /// — an unknown kind errors listing them; `list_effect_kinds`
+    /// describes every kind's params. `index`: optional insert
+    /// position in the chain, 0–<chain length> (omit to append at the
+    /// end); an out-of-range index errors stating the valid range. A
+    /// strip already holding 8 effects errors — remove one with
+    /// `remove_effect` first. The new slot is un-bypassed, has the
+    /// kind's stock params (`list_effect_kinds` defaults) and no
+    /// sidechain. Returns
+    /// `{"track":"<arg>","effect_id":"<id>","index":<pos>}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"add_effect","args":{"track":"t3f9k1","kind":"compressor"}}`
+    AddEffect {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// `"eq"`, `"reverb"`, `"delay"`, `"compressor"` or
+        /// `"limiter"`.
+        kind: String,
+        /// Optional insert position, 0–<chain length>; default is the
+        /// end of the chain.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u64>,
+    },
+
+    /// Remove an effect from a mixer strip's FX chain.
+    ///
+    /// `track`: which strip — same addressing as `add_effect` (a
+    /// track id, a return-bus id, or `"master"`). `effect`: id of an
+    /// effect on that strip (a `strip.fx[].id` from `get_context`; an
+    /// unknown id errors and lists the strip's effect ids with their
+    /// kinds). Returns `{"track":"<arg>","removed":true}`. Undoable.
+    ///
+    /// Example: `{"cmd":"remove_effect","args":{"track":"t3f9k1","effect":"e4k2n9"}}`
+    RemoveEffect {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Id of an effect on that strip.
+        effect: String,
+    },
+
+    /// Move an effect inside its strip's FX chain.
+    ///
+    /// `track`: which strip — same addressing as `add_effect`.
+    /// `effect`: id of an effect on that strip (an unknown id errors
+    /// and lists the strip's effect ids). `index`: new position in
+    /// the chain, 0–<chain length>−1 (the last index is the end of
+    /// the chain); an out-of-range index errors stating the range.
+    /// Moving to the position it already holds is a no-op:
+    /// `changed:false`, no undo step. Returns
+    /// `{"track":"<arg>","effect":"<id>","index":<pos>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"move_effect","args":{"track":"t3f9k1","effect":"e4k2n9","index":0}}`
+    MoveEffect {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Id of an effect on that strip.
+        effect: String,
+        /// New position in the chain, 0–<chain length>−1.
+        index: u64,
+    },
+
+    /// Bypass or un-bypass an effect — a bypassed slot passes audio
+    /// through untouched.
+    ///
+    /// `track`: which strip — same addressing as `add_effect`.
+    /// `effect`: id of an effect on that strip (an unknown id errors
+    /// and lists the strip's effect ids). `bypass`: `true` bypasses,
+    /// `false` restores processing. Setting the current state is a
+    /// no-op: `changed:false`, no undo step. Returns
+    /// `{"track":"<arg>","effect":"<id>","bypass":<bool>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_effect_bypass","args":{"track":"t3f9k1","effect":"e4k2n9","bypass":true}}`
+    SetEffectBypass {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Id of an effect on that strip.
+        effect: String,
+        /// `true` to bypass, `false` to un-bypass.
+        bypass: bool,
+    },
+
+    /// Set one numeric param of an effect.
+    ///
+    /// `track`: which strip — same addressing as `add_effect`.
+    /// `effect`: id of an effect on that strip (an unknown id errors
+    /// and lists the strip's effect ids). `param`: a param id of the
+    /// effect's kind — an unknown id errors and lists that kind's
+    /// param ids with their ranges; `list_effect_kinds` describes
+    /// them all. `value`: the new value — an out-of-range or
+    /// non-finite value is REJECTED with the param's min–max
+    /// (commands never clamp; materialize clamps untrusted remote
+    /// ops), and an `int` param (e.g. delay's `sync`) must be a whole
+    /// number. Setting the current value is a no-op:
+    /// `changed:false`, no undo step. Returns
+    /// `{"track":"<arg>","effect":"<id>","param":"<id>","value":<v>}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"set_effect_param","args":{"track":"t3f9k1","effect":"e4k2n9","param":"threshold_db","value":-24}}`
+    SetEffectParam {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Id of an effect on that strip.
+        effect: String,
+        /// A param id of the effect's kind (`list_effect_kinds`).
+        param: String,
+        /// The new value, inside the param's min–max.
+        value: f64,
+    },
+
+    /// Set or clear a compressor's sidechain source track — the track
+    /// whose level drives the compressor instead of the strip's own
+    /// signal.
+    ///
+    /// `track`: which strip — same addressing as `add_effect`.
+    /// `effect`: id of a COMPRESSOR on that strip — another kind
+    /// errors naming it. `source`: a track id
+    /// (`project.tracks[].id`; returns and `"master"` are not valid
+    /// sources) or `null` to clear the sidechain. A source that would
+    /// close a dependency cycle — including the strip's own track —
+    /// errors `sidechain_cycle` naming the cycle path and the
+    /// sources that stay cycle-free. Setting the current source is a
+    /// no-op: `changed:false`, no undo step. Returns
+    /// `{"track":"<arg>","effect":"<id>","source":"<id>|null"}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"set_compressor_sidechain","args":{"track":"t3f9k1","effect":"e4k2n9","source":"b7x2k1"}}`
+    SetCompressorSidechain {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Id of a compressor on that strip.
+        effect: String,
+        /// A track id, or `null` to clear the sidechain.
+        source: Option<String>,
+    },
+
     /// Start playback.
     ///
     /// Runtime state only: not saved, not synced to peers, NOT undoable.
@@ -2172,6 +2313,12 @@ impl Command {
             Command::SetSend { .. } => "set_send",
             Command::AddReturn { .. } => "add_return",
             Command::RemoveReturn { .. } => "remove_return",
+            Command::AddEffect { .. } => "add_effect",
+            Command::RemoveEffect { .. } => "remove_effect",
+            Command::MoveEffect { .. } => "move_effect",
+            Command::SetEffectBypass { .. } => "set_effect_bypass",
+            Command::SetEffectParam { .. } => "set_effect_param",
+            Command::SetCompressorSidechain { .. } => "set_compressor_sidechain",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
             Command::StartRecording {} => "start_recording",
@@ -2262,6 +2409,12 @@ impl Command {
                 | Command::SetSend { .. }
                 | Command::AddReturn { .. }
                 | Command::RemoveReturn { .. }
+                | Command::AddEffect { .. }
+                | Command::RemoveEffect { .. }
+                | Command::MoveEffect { .. }
+                | Command::SetEffectBypass { .. }
+                | Command::SetEffectParam { .. }
+                | Command::SetCompressorSidechain { .. }
                 | Command::ImportAudio { .. }
         )
     }
@@ -2653,6 +2806,20 @@ pub enum Query {
         pad: Option<String>,
     },
 
+    /// Describe every effect kind `add_effect` can insert — the valid
+    /// `kind` values and each kind's params (ids, ranges, defaults,
+    /// units), so you never guess a `set_effect_param` call.
+    ///
+    /// Returns `{"kinds":[{"kind":"eq","name":"EQ","params":[{name,
+    /// kind,min,max,default,unit?}...]}...]}` — one entry per kind
+    /// (`"eq"`, `"reverb"`, `"delay"`, `"compressor"`, `"limiter"`);
+    /// the same `{name,kind,min,max,default,unit?}` param shape
+    /// `list_param_descriptors` returns. Pass `kind` to
+    /// `add_effect`, a param `name` to `set_effect_param`.
+    ///
+    /// Example: `{"query":"list_effect_kinds","args":{}}`
+    ListEffectKinds {},
+
     /// Waveform peaks of an imported audio file — what a waveform view
     /// draws.
     ///
@@ -2797,6 +2964,7 @@ impl Query {
             Query::GetChat { .. } => "get_chat",
             Query::ListInstrumentsAndPresets {} => "list_instruments_and_presets",
             Query::ListParamDescriptors { .. } => "list_param_descriptors",
+            Query::ListEffectKinds {} => "list_effect_kinds",
             Query::AudioPeaks { .. } => "audio_peaks",
             Query::AnalyzeAudio { .. } => "analyze_audio",
             Query::RenderAndAnalyze { .. } => "render_and_analyze",

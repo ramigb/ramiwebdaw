@@ -1274,6 +1274,122 @@ export type Command =
     }
   | {
       args: {
+        /**
+         * Optional insert position, 0–<chain length>; default is the
+         * end of the chain.
+         */
+        index?: number | null;
+        /**
+         * `"eq"`, `"reverb"`, `"delay"`, `"compressor"` or
+         * `"limiter"`.
+         */
+        kind: string;
+        /**
+         * A track id, a return-bus id, or `"master"`.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "add_effect";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of an effect on that strip.
+         */
+        effect: string;
+        /**
+         * A track id, a return-bus id, or `"master"`.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "remove_effect";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of an effect on that strip.
+         */
+        effect: string;
+        /**
+         * New position in the chain, 0–<chain length>−1.
+         */
+        index: number;
+        /**
+         * A track id, a return-bus id, or `"master"`.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "move_effect";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * `true` to bypass, `false` to un-bypass.
+         */
+        bypass: boolean;
+        /**
+         * Id of an effect on that strip.
+         */
+        effect: string;
+        /**
+         * A track id, a return-bus id, or `"master"`.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_effect_bypass";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of an effect on that strip.
+         */
+        effect: string;
+        /**
+         * A param id of the effect's kind (`list_effect_kinds`).
+         */
+        param: string;
+        /**
+         * A track id, a return-bus id, or `"master"`.
+         */
+        track: string;
+        /**
+         * The new value, inside the param's min–max.
+         */
+        value: number;
+        [k: string]: unknown;
+      };
+      cmd: "set_effect_param";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
+        /**
+         * Id of a compressor on that strip.
+         */
+        effect: string;
+        /**
+         * A track id, or `null` to clear the sidechain.
+         */
+        source?: string | null;
+        /**
+         * A track id, a return-bus id, or `"master"`.
+         */
+        track: string;
+        [k: string]: unknown;
+      };
+      cmd: "set_compressor_sidechain";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
         [k: string]: unknown;
       };
       cmd: "play";
@@ -1780,6 +1896,13 @@ export type Query =
     }
   | {
       args: {
+        [k: string]: unknown;
+      };
+      query: "list_effect_kinds";
+      [k: string]: unknown;
+    }
+  | {
+      args: {
         /**
          * Id of an imported audio file (a `project.audio` key).
          */
@@ -1877,4 +2000,4 @@ export interface SecRange {
   [k: string]: unknown;
 }
 
-export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "preview_moment" | "restore_moment" | "create_branch" | "switch_branch" | "list_branches" | "merge_branch" | "resolve_conflict" | "add_track" | "remove_track" | "rename_track" | "set_track_color" | "set_track_role" | "move_track" | "set_track_mute" | "set_track_solo" | "set_track_arm" | "set_track_monitor" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_audio_clip" | "move_clips" | "trim_clip" | "split_clip" | "duplicate_clips" | "delete_clips" | "set_clip_muted" | "set_clip_gain" | "set_clip_fades" | "normalize_clips" | "strip_silence" | "delete_range" | "make_slot_unique" | "add_alternative" | "set_active_alternative" | "dice" | "set_keeper" | "clean_stack" | "remove_alternative" | "set_active_take" | "add_section" | "update_section" | "remove_section" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "set_slice_markers" | "auto_slice" | "slicer_to_kit" | "set_track_volume" | "set_track_pan" | "set_send" | "add_return" | "remove_return" | "play" | "stop" | "start_recording" | "stop_recording" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "set_latency_offset" | "run_latency_calibration" | "import_audio" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_slot" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors" | "audio_peaks" | "analyze_audio" | "render_and_analyze";
+export type ToolName = "set_tempo" | "set_key" | "rename_project" | "undo" | "redo" | "begin_tx" | "end_tx" | "new_project" | "save_project" | "open_project" | "list_history" | "preview_moment" | "restore_moment" | "create_branch" | "switch_branch" | "list_branches" | "merge_branch" | "resolve_conflict" | "add_track" | "remove_track" | "rename_track" | "set_track_color" | "set_track_role" | "move_track" | "set_track_mute" | "set_track_solo" | "set_track_arm" | "set_track_monitor" | "create_pattern" | "add_notes" | "remove_notes" | "update_notes" | "set_swing" | "set_pattern_length" | "set_row_length" | "toggle_step" | "add_pattern_clip" | "add_audio_clip" | "move_clips" | "trim_clip" | "split_clip" | "duplicate_clips" | "delete_clips" | "set_clip_muted" | "set_clip_gain" | "set_clip_fades" | "normalize_clips" | "strip_silence" | "delete_range" | "make_slot_unique" | "add_alternative" | "set_active_alternative" | "dice" | "set_keeper" | "clean_stack" | "remove_alternative" | "set_active_take" | "add_section" | "update_section" | "remove_section" | "add_pad" | "update_pad" | "remove_pad" | "set_instrument" | "set_instrument_param" | "set_slice_markers" | "auto_slice" | "slicer_to_kit" | "set_track_volume" | "set_track_pan" | "set_send" | "add_return" | "remove_return" | "add_effect" | "remove_effect" | "move_effect" | "set_effect_bypass" | "set_effect_param" | "set_compressor_sidechain" | "play" | "stop" | "start_recording" | "stop_recording" | "set_playhead" | "set_loop" | "set_metronome" | "set_audio_device" | "set_latency_offset" | "run_latency_calibration" | "import_audio" | "add_library_folder" | "remove_library_folder" | "preview_sample" | "audition_note" | "add_chat_message" | "show" | "select" | "get_context" | "get_track" | "get_pattern" | "get_slot" | "get_transport" | "list_audio_devices" | "list_library_folders" | "search_samples" | "scale_notes" | "chord_notes" | "undo_history" | "get_chat" | "list_instruments_and_presets" | "list_param_descriptors" | "list_effect_kinds" | "audio_peaks" | "analyze_audio" | "render_and_analyze";

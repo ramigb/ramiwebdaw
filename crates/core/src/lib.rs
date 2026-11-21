@@ -18,7 +18,7 @@ pub use crate::core::{
 };
 pub use command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
 pub use doc::{DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc};
-pub use effects::default_effect;
+pub use effects::{default_effect, effect_params};
 pub use model::{
     slicer_max_markers, AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Effect, EffectKind,
     Instrument, KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin,

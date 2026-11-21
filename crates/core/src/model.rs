@@ -832,8 +832,9 @@ pub struct Effect {
     /// Which processor the slot runs.
     pub kind: EffectKind,
     /// Param values by id — the product §6.6 names (`"mix"`,
-    /// `"ceiling_db"`, …). The min/max descriptor table arrives with
-    /// the FX commands; materialize only guarantees finite values.
+    /// `"ceiling_db"`, …), validated at materialize against the
+    /// [`crate::effects::effect_params`] table for `kind`: unknown ids
+    /// drop, out-of-range values clamp, missing ids fill from defaults.
     pub params: BTreeMap<String, f64>,
     /// Bypassed: the slot passes audio through untouched.
     pub bypass: bool,
@@ -860,7 +861,8 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    /// Every variant — the `values` list `add_effect` will accept.
+    /// Every variant — the `values` list `add_effect` accepts and
+    /// `list_effect_kinds` describes.
     pub const ALL: &'static [EffectKind] = &[
         EffectKind::Eq,
         EffectKind::Reverb,
@@ -885,6 +887,18 @@ impl EffectKind {
     /// listing [`EffectKind::ALL`].
     pub fn parse(s: &str) -> Option<EffectKind> {
         EffectKind::ALL.iter().copied().find(|k| k.as_str() == s)
+    }
+
+    /// The human display name (`"EQ"`, `"Compressor"`, …) —
+    /// `list_effect_kinds`' `"name"` field.
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            EffectKind::Eq => "EQ",
+            EffectKind::Reverb => "Reverb",
+            EffectKind::Delay => "Delay",
+            EffectKind::Compressor => "Compressor",
+            EffectKind::Limiter => "Limiter",
+        }
     }
 }
 

@@ -5,6 +5,11 @@
 //! of it, materialize repairs missing or hostile strip data without
 //! panic, and `merge_branch` carries strip changes (docs/milestones.md
 //! M9 groundwork — the strip commands are card C-187).
+//!
+//! C-176 adds the effect commands (`add_effect` …
+//! `set_compressor_sidechain`), the `list_effect_kinds` query, the
+//! `effect_params` descriptor table materialize clamps/fills against,
+//! and the materialize pass that breaks merged sidechain cycles.
 
 use loro::{Container, LoroMap, LoroMovableList, LoroValue, ValueOrContainer};
 use rdaw_core::{
@@ -170,8 +175,12 @@ fn materialize_repairs_hostile_strip_data() {
     let e = &t.strip.fx[0];
     assert_eq!(e.id, "e2");
     assert_eq!(e.kind, EffectKind::Reverb);
-    assert_eq!(e.params.len(), 1, "NaN param dropped: {:?}", e.params);
+    // C-176: the NaN "mix" drops and every missing id fills from the
+    // reverb table's defaults; "size" keeps its stored value.
+    assert_eq!(e.params.len(), 5, "params: {:?}", e.params);
     assert_eq!(e.params["size"], 0.7);
+    assert_eq!(e.params["mix"], 0.3);
+    assert_eq!(e.params["decay_s"], 1.8);
     assert_eq!(e.sidechain, None, "dangling sidechain cleared");
 
     // Return strips own their mute/solo.
@@ -652,4 +661,636 @@ fn remove_return_drops_sends_and_undo_restores_all() {
         json!(-12.0)
     );
     assert_eq!(ctx_track_strip(&ctx, &vox)["sends"][&reverb], json!(-6.0));
+}
+
+// --- C-176: the six effect commands + list_effect_kinds -----------------
+
+/// `add_effect`'s reply `effect_id` on a strip — the shorthand the
+/// tests reach for.
+fn add_fx(core: &mut Core, track: &str, kind: &str) -> String {
+    dispatch(
+        core,
+        Command::AddEffect {
+            track: track.to_string(),
+            kind: kind.to_string(),
+            index: None,
+        },
+    )["effect_id"]
+        .as_str()
+        .expect("add_effect returns effect_id")
+        .to_string()
+}
+
+/// `strip.fx` of the materialized track inside a get_context result.
+fn ctx_fx<'a>(ctx: &'a Value, track_id: &str) -> &'a Value {
+    &ctx_track_strip(ctx, track_id)["fx"]
+}
+
+/// A second track for sidechain/multi-strip tests.
+fn add_track(core: &mut Core, name: &str) -> String {
+    dispatch(
+        core,
+        Command::AddTrack {
+            kind: "audio".to_string(),
+            instrument_preset: None,
+            name: Some(name.to_string()),
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .expect("add_track returns track_id")
+        .to_string()
+}
+
+#[test]
+fn add_effect_roundtrips_and_undoes() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+
+    let v = dispatch(
+        &mut core,
+        Command::AddEffect {
+            track: track.clone(),
+            kind: "compressor".to_string(),
+            index: None,
+        },
+    );
+    let cid = v["effect_id"].as_str().expect("effect_id").to_string();
+    let ctx = context(&core);
+    let fx = ctx_fx(&ctx, &track).as_array().expect("fx");
+    assert_eq!(fx.len(), 1);
+    assert_eq!(fx[0]["id"], json!(cid));
+    assert_eq!(fx[0]["kind"], json!("compressor"));
+    assert_eq!(fx[0]["bypass"], json!(false));
+    assert_eq!(fx[0]["sidechain"], Value::Null);
+    // Stock params from the compressor table — visible in get_context.
+    let params = fx[0]["params"].as_object().expect("params");
+    assert_eq!(params.len(), 6, "params: {params:?}");
+    assert_eq!(params["threshold_db"], json!(-18.0));
+    assert_eq!(params["knee_db"], json!(6.0));
+
+    // An unknown kind errors listing every valid kind.
+    let e = core
+        .dispatch(
+            Command::AddEffect {
+                track: track.clone(),
+                kind: "flanger".to_string(),
+                index: None,
+            },
+            user(),
+        )
+        .expect_err("flanger is not a kind");
+    assert_eq!(e.code, "invalid_args");
+    for k in ["eq", "reverb", "delay", "compressor", "limiter"] {
+        assert!(e.message.contains(k), "lists {k}: {}", e.message);
+    }
+
+    // An out-of-range index states the valid range 0..=len.
+    let e = core
+        .dispatch(
+            Command::AddEffect {
+                track: track.clone(),
+                kind: "eq".to_string(),
+                index: Some(9),
+            },
+            user(),
+        )
+        .expect_err("index past the chain");
+    assert!(e.message.contains("0"), "states the range: {}", e.message);
+    assert!(e.message.contains("1"), "states the range: {}", e.message);
+
+    // An explicit index inserts at that position.
+    let v = dispatch(
+        &mut core,
+        Command::AddEffect {
+            track: track.clone(),
+            kind: "eq".to_string(),
+            index: Some(0),
+        },
+    );
+    let eqid = v["effect_id"].as_str().expect("effect_id").to_string();
+    assert_eq!(v["index"], json!(0));
+    let ctx = context(&core);
+    let fx = ctx_fx(&ctx, &track);
+    assert_eq!(fx[0]["id"], json!(eqid), "inserted at index 0");
+    assert_eq!(fx[1]["id"], json!(cid));
+
+    // Each add is one undo step.
+    dispatch(&mut core, Command::Undo {});
+    let ctx = context(&core);
+    let fx = ctx_fx(&ctx, &track);
+    assert_eq!(fx.as_array().expect("fx").len(), 1);
+    assert_eq!(fx[0]["id"], json!(cid));
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(ctx_fx(&context(&core), &track), &json!([]));
+}
+
+#[test]
+fn add_effect_ninth_errors_mentioning_the_cap() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    for _ in 0..8 {
+        add_fx(&mut core, &track, "eq");
+    }
+    let e = core
+        .dispatch(
+            Command::AddEffect {
+                track: track.clone(),
+                kind: "eq".to_string(),
+                index: None,
+            },
+            user(),
+        )
+        .expect_err("the strip is full");
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("8"), "mentions the max: {}", e.message);
+    assert!(
+        e.message.contains("remove_effect"),
+        "says how to free a slot: {}",
+        e.message
+    );
+}
+
+#[test]
+fn remove_and_move_effect_roundtrip_and_undo() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    let e1 = add_fx(&mut core, &track, "eq");
+    let e2 = add_fx(&mut core, &track, "reverb");
+    let e3 = add_fx(&mut core, &track, "delay");
+
+    // Move the delay to the front; it round-trips through get_context.
+    let v = dispatch(
+        &mut core,
+        Command::MoveEffect {
+            track: track.clone(),
+            effect: e3.clone(),
+            index: 0,
+        },
+    );
+    assert_eq!(v["index"], json!(0));
+    let ctx = context(&core);
+    let ids: Vec<&str> = ctx_fx(&ctx, &track)
+        .as_array()
+        .expect("fx")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [e3.as_str(), e1.as_str(), e2.as_str()]);
+
+    // One undo restores the order.
+    dispatch(&mut core, Command::Undo {});
+    let ctx = context(&core);
+    let ids: Vec<&str> = ctx_fx(&ctx, &track)
+        .as_array()
+        .expect("fx")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [e1.as_str(), e2.as_str(), e3.as_str()]);
+
+    // Out-of-range index states the range.
+    let e = core
+        .dispatch(
+            Command::MoveEffect {
+                track: track.clone(),
+                effect: e3.clone(),
+                index: 3,
+            },
+            user(),
+        )
+        .expect_err("index 3 out of range on a 3-slot chain");
+    assert!(e.message.contains("2"), "states 0..=2: {}", e.message);
+
+    // An unknown effect id lists the chain's ids with kinds.
+    let e = core
+        .dispatch(
+            Command::RemoveEffect {
+                track: track.clone(),
+                effect: "ghost".to_string(),
+            },
+            user(),
+        )
+        .expect_err("unknown effect");
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains(&e1), "lists ids: {}", e.message);
+    assert!(e.message.contains("reverb"), "lists kinds: {}", e.message);
+
+    // Remove the reverb; one undo brings it back in place.
+    let v = dispatch(
+        &mut core,
+        Command::RemoveEffect {
+            track: track.clone(),
+            effect: e2.clone(),
+        },
+    );
+    assert_eq!(v["removed"], json!(true));
+    let ctx = context(&core);
+    let ids: Vec<&str> = ctx_fx(&ctx, &track)
+        .as_array()
+        .expect("fx")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [e1.as_str(), e3.as_str()]);
+    dispatch(&mut core, Command::Undo {});
+    let ctx = context(&core);
+    let ids: Vec<&str> = ctx_fx(&ctx, &track)
+        .as_array()
+        .expect("fx")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [e1.as_str(), e2.as_str(), e3.as_str()]);
+}
+
+#[test]
+fn set_effect_bypass_and_param_roundtrip_and_undo() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    let comp = add_fx(&mut core, &track, "compressor");
+
+    let v = dispatch(
+        &mut core,
+        Command::SetEffectBypass {
+            track: track.clone(),
+            effect: comp.clone(),
+            bypass: true,
+        },
+    );
+    assert_eq!(v["bypass"], json!(true));
+    let ctx = context(&core);
+    let fx = &ctx_fx(&ctx, &track)[0];
+    assert_eq!(fx["bypass"], json!(true), "bypass round-trips");
+
+    // Same-state is a no-op (no undo step).
+    let ok = core
+        .dispatch(
+            Command::SetEffectBypass {
+                track: track.clone(),
+                effect: comp.clone(),
+                bypass: true,
+            },
+            user(),
+        )
+        .expect("same-value bypass");
+    assert!(!ok.changed);
+
+    let v = dispatch(
+        &mut core,
+        Command::SetEffectParam {
+            track: track.clone(),
+            effect: comp.clone(),
+            param: "threshold_db".to_string(),
+            value: -30.0,
+        },
+    );
+    assert_eq!(v["value"], json!(-30.0));
+    assert_eq!(
+        ctx_fx(&context(&core), &track)[0]["params"]["threshold_db"],
+        json!(-30.0),
+        "param round-trips through get_context"
+    );
+
+    // One undo per command restores each write.
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(
+        ctx_fx(&context(&core), &track)[0]["params"]["threshold_db"],
+        json!(-18.0),
+        "undo restores the default"
+    );
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(ctx_fx(&context(&core), &track)[0]["bypass"], json!(false));
+}
+
+#[test]
+fn set_effect_param_errors_guide_the_call() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    let comp = add_fx(&mut core, &track, "compressor");
+    let delay = add_fx(&mut core, &track, "delay");
+
+    // Out of range → rejected (not clamped) stating min–max.
+    let e = core
+        .dispatch(
+            Command::SetEffectParam {
+                track: track.clone(),
+                effect: comp.clone(),
+                param: "ratio".to_string(),
+                value: 25.0,
+            },
+            user(),
+        )
+        .expect_err("ratio 25 out of range");
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("1"), "states min: {}", e.message);
+    assert!(e.message.contains("20"), "states max: {}", e.message);
+
+    // An unknown param lists that kind's param ids with ranges.
+    let e = core
+        .dispatch(
+            Command::SetEffectParam {
+                track: track.clone(),
+                effect: comp.clone(),
+                param: "gain".to_string(),
+                value: 0.0,
+            },
+            user(),
+        )
+        .expect_err("compressor has no gain param");
+    assert!(e.message.contains("threshold_db"), "{}", e.message);
+    assert!(e.message.contains("knee_db"), "{}", e.message);
+    assert!(e.message.contains("-60"), "with ranges: {}", e.message);
+
+    // An int param rejects a fractional value.
+    let e = core
+        .dispatch(
+            Command::SetEffectParam {
+                track: track.clone(),
+                effect: delay.clone(),
+                param: "sync".to_string(),
+                value: 0.5,
+            },
+            user(),
+        )
+        .expect_err("sync is an int");
+    assert!(e.message.contains("whole number"), "{}", e.message);
+}
+
+#[test]
+fn sidechain_cycle_rejected_with_helpful_error() {
+    let mut core = Core::new();
+    let t1 = core.project().tracks[0].id.clone();
+    let t2 = add_track(&mut core, "Bass");
+    let t3 = add_track(&mut core, "Vox");
+    let c1 = add_fx(&mut core, &t1, "compressor");
+    let c2 = add_fx(&mut core, &t2, "compressor");
+
+    // t1's compressor ducks to t2 — accepted, round-trips.
+    dispatch(
+        &mut core,
+        Command::SetCompressorSidechain {
+            track: t1.clone(),
+            effect: c1.clone(),
+            source: Some(t2.clone()),
+        },
+    );
+    assert_eq!(
+        ctx_fx(&context(&core), &t1)[0]["sidechain"],
+        json!(t2),
+        "sidechain round-trips through get_context"
+    );
+
+    // Closing the loop t2 → t1 is refused: the error names both ids,
+    // the cycle path and the fix.
+    let e = core
+        .dispatch(
+            Command::SetCompressorSidechain {
+                track: t2.clone(),
+                effect: c2.clone(),
+                source: Some(t1.clone()),
+            },
+            user(),
+        )
+        .expect_err("t2 → t1 closes a cycle");
+    assert_eq!(e.code, "sidechain_cycle");
+    assert!(e.message.contains(&t1), "names t1: {}", e.message);
+    assert!(e.message.contains(&t2), "names t2: {}", e.message);
+    assert!(
+        e.message.contains("set_compressor_sidechain"),
+        "names the fix: {}",
+        e.message
+    );
+    assert!(
+        e.message.contains(&t3),
+        "lists valid sources: {}",
+        e.message
+    );
+
+    // Self-sidechain is a cycle too.
+    let e = core
+        .dispatch(
+            Command::SetCompressorSidechain {
+                track: t2.clone(),
+                effect: c2.clone(),
+                source: Some(t2.clone()),
+            },
+            user(),
+        )
+        .expect_err("self-sidechain");
+    assert_eq!(e.code, "sidechain_cycle");
+    assert!(e.message.contains(&t2), "names the track: {}", e.message);
+
+    // A non-compressor effect has no sidechain input.
+    let rev = add_fx(&mut core, &t2, "reverb");
+    let e = core
+        .dispatch(
+            Command::SetCompressorSidechain {
+                track: t2.clone(),
+                effect: rev.clone(),
+                source: Some(t1.clone()),
+            },
+            user(),
+        )
+        .expect_err("reverb takes no sidechain");
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("reverb"),
+        "names the kind: {}",
+        e.message
+    );
+
+    // Clearing the sidechain undoes the ducking; undo restores it.
+    let v = dispatch(
+        &mut core,
+        Command::SetCompressorSidechain {
+            track: t1.clone(),
+            effect: c1.clone(),
+            source: None,
+        },
+    );
+    assert_eq!(v["source"], Value::Null);
+    assert_eq!(ctx_fx(&context(&core), &t1)[0]["sidechain"], Value::Null);
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(
+        ctx_fx(&context(&core), &t1)[0]["sidechain"],
+        json!(t2),
+        "undo restores the sidechain"
+    );
+}
+
+#[test]
+fn return_and_master_compressors_take_track_sources() {
+    let mut core = Core::new();
+    let track = core.project().tracks[0].id.clone();
+    let reverb_bus = core.project().returns[0].id.clone();
+
+    // Returns and the master render after all tracks, so a track
+    // source can never close a cycle there.
+    let cr = add_fx(&mut core, &reverb_bus, "compressor");
+    dispatch(
+        &mut core,
+        Command::SetCompressorSidechain {
+            track: reverb_bus.clone(),
+            effect: cr.clone(),
+            source: Some(track.clone()),
+        },
+    );
+    // The bus's stock reverb sits at fx[0]; find the compressor by id.
+    let ctx = context(&core);
+    let fx = ctx_return_strip(&ctx, &reverb_bus)["fx"]
+        .as_array()
+        .expect("fx")
+        .iter()
+        .find(|e| e["id"] == json!(cr))
+        .expect("the compressor");
+    assert_eq!(
+        fx["sidechain"],
+        json!(track),
+        "return compressor sidechains to the track"
+    );
+
+    let cm = add_fx(&mut core, "master", "compressor");
+    dispatch(
+        &mut core,
+        Command::SetCompressorSidechain {
+            track: "master".to_string(),
+            effect: cm.clone(),
+            source: Some(track.clone()),
+        },
+    );
+    assert_eq!(
+        context(&core)["project"]["master"]["fx"][1]["sidechain"],
+        json!(track),
+        "master compressor sidechains to the track"
+    );
+
+    // But a master/return SOURCE is not a track — the error lists the
+    // valid track ids.
+    for bad in ["master".to_string(), reverb_bus.clone()] {
+        let c = add_fx(&mut core, &track, "compressor");
+        let e = core
+            .dispatch(
+                Command::SetCompressorSidechain {
+                    track: track.clone(),
+                    effect: c,
+                    source: Some(bad.clone()),
+                },
+                user(),
+            )
+            .expect_err("non-track source");
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains(&track), "lists tracks: {}", e.message);
+    }
+}
+
+/// Writes a compressor `fx` entry whose `sidechain` is `source` on
+/// `tm`'s strip — a raw doc write, so cycles commands would reject
+/// can exist (a merge produces them).
+fn raw_compressor(tm: &LoroMap, fx_id: &str, source: &str) {
+    let sm = tm.ensure_mergeable_map("strip").unwrap();
+    let fx = sm.ensure_mergeable_movable_list("fx").unwrap();
+    let em = fx.insert_container(fx.len(), LoroMap::new()).unwrap();
+    em.insert("id", fx_id).unwrap();
+    em.insert("kind", "compressor").unwrap();
+    em.insert_container("params", LoroMap::new()).unwrap();
+    em.insert("bypass", false).unwrap();
+    em.insert("sidechain", source).unwrap();
+}
+
+#[test]
+fn materialize_breaks_merged_sidechain_cycles() {
+    let doc = ProjectDoc::new();
+    let root = doc.raw_doc().get_map("project");
+    let tracks = root.ensure_mergeable_movable_list("tracks").unwrap();
+    raw_compressor(&raw_track(&tracks, "t1", 0), "c1", "t2");
+    raw_compressor(&raw_track(&tracks, "t2", 1), "c2", "t1"); // t1 ⇄ t2
+    raw_compressor(&raw_track(&tracks, "t3", 2), "c3", "t3"); // self-loop
+    doc.raw_doc().commit();
+
+    let m = doc.materialize();
+    assert!(
+        m.warnings.iter().any(|w| w.contains("cycle")),
+        "the break warns: {:?}",
+        m.warnings
+    );
+    // The later track in project.tracks order loses its sidechain.
+    assert_eq!(
+        m.project.tracks[0].strip.fx[0].sidechain.as_deref(),
+        Some("t2"),
+        "the earlier track keeps its sidechain"
+    );
+    assert_eq!(m.project.tracks[1].strip.fx[0].sidechain, None);
+    assert_eq!(m.project.tracks[2].strip.fx[0].sidechain, None);
+}
+
+#[test]
+fn remove_track_clears_dangling_sidechains() {
+    let mut core = Core::new();
+    let t1 = core.project().tracks[0].id.clone();
+    let t2 = add_track(&mut core, "Bass");
+    let c2 = add_fx(&mut core, &t2, "compressor");
+    dispatch(
+        &mut core,
+        Command::SetCompressorSidechain {
+            track: t2.clone(),
+            effect: c2.clone(),
+            source: Some(t1.clone()),
+        },
+    );
+
+    dispatch(&mut core, Command::RemoveTrack { track: t1.clone() });
+    assert_eq!(
+        ctx_fx(&context(&core), &t2)[0]["sidechain"],
+        Value::Null,
+        "the sidechain to the removed track clears"
+    );
+    // …and materialize reports it repaired a dangling source.
+    let m = core.doc().materialize();
+    assert!(
+        m.warnings.iter().any(|w| w.contains("sidechain")),
+        "warnings: {:?}",
+        m.warnings
+    );
+}
+
+#[test]
+fn list_effect_kinds_describes_every_kind() {
+    let core = Core::new();
+    let v = core.query(Query::ListEffectKinds {}).expect("query");
+    let kinds = v["kinds"].as_array().expect("kinds");
+    let names: Vec<&str> = kinds.iter().map(|k| k["kind"].as_str().unwrap()).collect();
+    assert_eq!(names, ["eq", "reverb", "delay", "compressor", "limiter"]);
+
+    let eq = &kinds[0];
+    assert_eq!(eq["name"], json!("EQ"));
+    let params = eq["params"].as_array().expect("params");
+    assert_eq!(params.len(), 12, "eq params: {params:?}");
+    let hpf = &params[0];
+    assert_eq!(hpf["name"], json!("hpf_hz"));
+    assert_eq!(hpf["kind"], json!("float"));
+    assert_eq!(hpf["min"], json!(20.0));
+    assert_eq!(hpf["max"], json!(20000.0));
+    assert_eq!(hpf["default"], json!(20.0));
+    assert_eq!(hpf["unit"], json!("Hz"));
+
+    // Delay's int switches serialize their kind.
+    let delay = &kinds[2];
+    let sync = delay["params"]
+        .as_array()
+        .expect("params")
+        .iter()
+        .find(|p| p["name"] == json!("sync"))
+        .expect("sync");
+    assert_eq!(sync["kind"], json!("int"));
+
+    // The compressor table matches the documented ranges.
+    let comp = &kinds[3];
+    let threshold = comp["params"]
+        .as_array()
+        .expect("params")
+        .iter()
+        .find(|p| p["name"] == json!("threshold_db"))
+        .expect("threshold_db");
+    assert_eq!(threshold["default"], json!(-18.0));
 }

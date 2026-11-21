@@ -2965,6 +2965,183 @@
       "name": "remove_return"
     },
     {
+      "description": "Insert an effect into a mixer strip's FX chain.\n\n`track`: which strip — same addressing as `set_track_volume`:\na track id, a return-bus id, or the literal `\"master\"`; an\nunknown value errors and lists the valid targets. `kind`: one\nof `\"eq\"`, `\"reverb\"`, `\"delay\"`, `\"compressor\"`, `\"limiter\"`\n— an unknown kind errors listing them; `list_effect_kinds`\ndescribes every kind's params. `index`: optional insert\nposition in the chain, 0–<chain length> (omit to append at the\nend); an out-of-range index errors stating the valid range. A\nstrip already holding 8 effects errors — remove one with\n`remove_effect` first. The new slot is un-bypassed, has the\nkind's stock params (`list_effect_kinds` defaults) and no\nsidechain. Returns\n`{\"track\":\"<arg>\",\"effect_id\":\"<id>\",\"index\":<pos>}`.\nUndoable.\n\nExample: `{\"cmd\":\"add_effect\",\"args\":{\"track\":\"t3f9k1\",\"kind\":\"compressor\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "description": "Optional insert position, 0–<chain length>; default is the\nend of the chain.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`\"eq\"`, `\"reverb\"`, `\"delay\"`, `\"compressor\"` or\n`\"limiter\"`.",
+            "type": "string"
+          },
+          "track": {
+            "description": "A track id, a return-bus id, or `\"master\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "add_effect"
+    },
+    {
+      "description": "Remove an effect from a mixer strip's FX chain.\n\n`track`: which strip — same addressing as `add_effect` (a\ntrack id, a return-bus id, or `\"master\"`). `effect`: id of an\neffect on that strip (a `strip.fx[].id` from `get_context`; an\nunknown id errors and lists the strip's effect ids with their\nkinds). Returns `{\"track\":\"<arg>\",\"removed\":true}`. Undoable.\n\nExample: `{\"cmd\":\"remove_effect\",\"args\":{\"track\":\"t3f9k1\",\"effect\":\"e4k2n9\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "effect": {
+            "description": "Id of an effect on that strip.",
+            "type": "string"
+          },
+          "track": {
+            "description": "A track id, a return-bus id, or `\"master\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "effect"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "remove_effect"
+    },
+    {
+      "description": "Move an effect inside its strip's FX chain.\n\n`track`: which strip — same addressing as `add_effect`.\n`effect`: id of an effect on that strip (an unknown id errors\nand lists the strip's effect ids). `index`: new position in\nthe chain, 0–<chain length>−1 (the last index is the end of\nthe chain); an out-of-range index errors stating the range.\nMoving to the position it already holds is a no-op:\n`changed:false`, no undo step. Returns\n`{\"track\":\"<arg>\",\"effect\":\"<id>\",\"index\":<pos>}`. Undoable.\n\nExample: `{\"cmd\":\"move_effect\",\"args\":{\"track\":\"t3f9k1\",\"effect\":\"e4k2n9\",\"index\":0}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "effect": {
+            "description": "Id of an effect on that strip.",
+            "type": "string"
+          },
+          "index": {
+            "description": "New position in the chain, 0–<chain length>−1.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "track": {
+            "description": "A track id, a return-bus id, or `\"master\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "effect",
+          "index"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "move_effect"
+    },
+    {
+      "description": "Bypass or un-bypass an effect — a bypassed slot passes audio\nthrough untouched.\n\n`track`: which strip — same addressing as `add_effect`.\n`effect`: id of an effect on that strip (an unknown id errors\nand lists the strip's effect ids). `bypass`: `true` bypasses,\n`false` restores processing. Setting the current state is a\nno-op: `changed:false`, no undo step. Returns\n`{\"track\":\"<arg>\",\"effect\":\"<id>\",\"bypass\":<bool>}`. Undoable.\n\nExample: `{\"cmd\":\"set_effect_bypass\",\"args\":{\"track\":\"t3f9k1\",\"effect\":\"e4k2n9\",\"bypass\":true}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "bypass": {
+            "description": "`true` to bypass, `false` to un-bypass.",
+            "type": "boolean"
+          },
+          "effect": {
+            "description": "Id of an effect on that strip.",
+            "type": "string"
+          },
+          "track": {
+            "description": "A track id, a return-bus id, or `\"master\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "effect",
+          "bypass"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_effect_bypass"
+    },
+    {
+      "description": "Set one numeric param of an effect.\n\n`track`: which strip — same addressing as `add_effect`.\n`effect`: id of an effect on that strip (an unknown id errors\nand lists the strip's effect ids). `param`: a param id of the\neffect's kind — an unknown id errors and lists that kind's\nparam ids with their ranges; `list_effect_kinds` describes\nthem all. `value`: the new value — an out-of-range or\nnon-finite value is REJECTED with the param's min–max\n(commands never clamp; materialize clamps untrusted remote\nops), and an `int` param (e.g. delay's `sync`) must be a whole\nnumber. Setting the current value is a no-op:\n`changed:false`, no undo step. Returns\n`{\"track\":\"<arg>\",\"effect\":\"<id>\",\"param\":\"<id>\",\"value\":<v>}`.\nUndoable.\n\nExample: `{\"cmd\":\"set_effect_param\",\"args\":{\"track\":\"t3f9k1\",\"effect\":\"e4k2n9\",\"param\":\"threshold_db\",\"value\":-24}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "effect": {
+            "description": "Id of an effect on that strip.",
+            "type": "string"
+          },
+          "param": {
+            "description": "A param id of the effect's kind (`list_effect_kinds`).",
+            "type": "string"
+          },
+          "track": {
+            "description": "A track id, a return-bus id, or `\"master\"`.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The new value, inside the param's min–max.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "track",
+          "effect",
+          "param",
+          "value"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_effect_param"
+    },
+    {
+      "description": "Set or clear a compressor's sidechain source track — the track\nwhose level drives the compressor instead of the strip's own\nsignal.\n\n`track`: which strip — same addressing as `add_effect`.\n`effect`: id of a COMPRESSOR on that strip — another kind\nerrors naming it. `source`: a track id\n(`project.tracks[].id`; returns and `\"master\"` are not valid\nsources) or `null` to clear the sidechain. A source that would\nclose a dependency cycle — including the strip's own track —\nerrors `sidechain_cycle` naming the cycle path and the\nsources that stay cycle-free. Setting the current source is a\nno-op: `changed:false`, no undo step. Returns\n`{\"track\":\"<arg>\",\"effect\":\"<id>\",\"source\":\"<id>|null\"}`.\nUndoable.\n\nExample: `{\"cmd\":\"set_compressor_sidechain\",\"args\":{\"track\":\"t3f9k1\",\"effect\":\"e4k2n9\",\"source\":\"b7x2k1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "effect": {
+            "description": "Id of a compressor on that strip.",
+            "type": "string"
+          },
+          "source": {
+            "description": "A track id, or `null` to clear the sidechain.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track": {
+            "description": "A track id, a return-bus id, or `\"master\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "effect"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_compressor_sidechain"
+    },
+    {
       "description": "Start playback.\n\nRuntime state only: not saved, not synced to peers, NOT undoable.\nSets `playing` true (see `get_transport`); the playhead keeps its\nposition — use `set_playhead` to move it.\n\nExample: `{\"cmd\":\"play\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
@@ -3831,6 +4008,16 @@
       },
       "kind": "query",
       "name": "list_param_descriptors"
+    },
+    {
+      "description": "Describe every effect kind `add_effect` can insert — the valid\n`kind` values and each kind's params (ids, ranges, defaults,\nunits), so you never guess a `set_effect_param` call.\n\nReturns `{\"kinds\":[{\"kind\":\"eq\",\"name\":\"EQ\",\"params\":[{name,\nkind,min,max,default,unit?}...]}...]}` — one entry per kind\n(`\"eq\"`, `\"reverb\"`, `\"delay\"`, `\"compressor\"`, `\"limiter\"`);\nthe same `{name,kind,min,max,default,unit?}` param shape\n`list_param_descriptors` returns. Pass `kind` to\n`add_effect`, a param `name` to `set_effect_param`.\n\nExample: `{\"query\":\"list_effect_kinds\",\"args\":{}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "list_effect_kinds"
     },
     {
       "description": "Waveform peaks of an imported audio file — what a waveform view\ndraws.\n\n`audio`: id of an imported file (a key of `get_context` →\n`project.audio`; an unknown id errors and lists the valid ones).\n`buckets`: how many `[min, max]` pairs to return, 1–4096 — the\nfile's whole mono-mixdown waveform is sliced into that many\nequal buckets, values in −1..=1. An audio id whose blob has not\nsynced to this machine yet errors `audio_not_synced` — retry\nonce sync finishes. Repeat calls are cheap: each blob is decoded\nonce into a cached peak table. Returns `{\"audio\", \"buckets\",\n\"peaks\":[[min,max]...]}` with exactly `buckets` entries.\n\nExample: `{\"query\":\"audio_peaks\",\"args\":{\"audio\":\"a3f9k1\",\"buckets\":512}}`",
