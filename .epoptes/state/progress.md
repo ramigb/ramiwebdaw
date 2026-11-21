@@ -49,3 +49,6 @@ One row per round, newest at the bottom.
 | c16 | 0h22m | C-105, C-115 | ok | engine plays audio clips; sections lane + audio clips in Playlist |
 | c16 | 0h39m | C-117 | ok | MP3 import via symphonia, audio_peaks, save keeps all blobs |
 | c16 | 0h50m | C-119, C-109 | ok | waveforms in Playlist; check_M5 filled (fails only on C-108) |
+| c17 | 0h14m | C-108, C-112 | ok | Tauri audio drop + 8-bar arrangement Playwright story; M4/M5 gates tightened |
+| c17 | 0h22m | C-120 | ok | MP3 gapless: onset 1109 → 4 frames; M5 done (critic 9/9/9/8/8) |
+| c17 | 0h26m | C-16 | ok | M6 expanded into 11 cards C-125..C-135 |

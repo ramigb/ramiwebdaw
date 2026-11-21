@@ -109,3 +109,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-20 · c16 · symphonia 0.5 (MPL-2.0, AGPL-compatible via MPL §3.3) added to core for MP3, named in architecture §5 codec · not an approval case.
 2026-11-20 · c16 · Verified C-105, C-115, C-117, C-119, C-109 with the orchestrator's own check.sh / milestones-check runs (target/check-c16*.log), not qa · Devin sandboxes refuse redirects and tsc; check.sh covers more.
 2026-11-20 · c16 · The audio decoder lives in crates/core/src/media.rs (core needs it for import_audio + audio_peaks; engine depends on core, so engine's decode_mono calls it) · one decoder, no dependency cycle.
+2026-11-21 · c17 · M5 declared done with med/low critic cards open (C-121..C-124), same as M1-M4; C-120 (MP3 timing) done first since the Windows check depends on it.
+2026-11-21 · c17 · C-108 e2e sends the Tauri drop's exact command sequence via ws (browser drops carry no file path); one drop = one tx "Drop audio". ui/e2e/node.d.ts declares the 3 node builtins structurally (no @types/node dep).
+2026-11-21 · c17 · tone.mp3 fixture regenerated with a synthetic LAME/Info tag (make_tone_mp3.py, no ffmpeg); tag-less MP3s still decode untrimmed (inherent to tag-based gapless).
+2026-11-21 · c17 · M6 split: core stacks → engine quantized switch → dice → history → branches → conflicts (engineer), stack UI / scrubber+branch picker / agent rule / Playwright (frontend), check (helper).

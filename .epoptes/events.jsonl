@@ -91,3 +91,5 @@
 {"ts":"2026-11-21T01:50:49.398Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":true,"job":null}
 {"ts":"2026-11-21T01:50:49.402Z","run":"r1","cycle":17,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-21T02:06:38.865Z","run":"r1","cycle":17,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-21T02:13:06.162Z","run":"r1","cycle":17,"src":"orchestrator","type":"milestone","active_s":40687,"text":"M5: Playlist arrangement works end to end: pattern + audio clips (WAV/MP3, gapless, waveforms), move/trim/split/mute, sections that loop on click, Tauri file drop; all done-when tests pass"}
+{"ts":"2026-11-21T02:13:20.128Z","run":"r1","cycle":17,"src":"orchestrator","type":"round","n":3}
