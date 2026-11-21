@@ -499,3 +499,8 @@
 {"ts":"2026-11-21T02:42:45.903Z","op":"comment","id":"C-126","text":"engine set_project_quantized: swap on exact bar/beat sample, loop-aware, stop/seek flush; 8 alt_switch tests + headless test; no_alloc green","by":"orchestrator","cycle":18}
 {"ts":"2026-11-21T02:42:46.178Z","op":"set","id":"C-131","by":"orchestrator","cycle":18,"column":"done"}
 {"ts":"2026-11-21T02:42:46.179Z","op":"comment","id":"C-131","text":"fake.ts stack commands + get_slot; stack badge, StackPopover, [ ] flip, Ctrl+Shift+D; 8+ vitest","by":"orchestrator","cycle":18}
+{"ts":"2026-11-21T02:42:52.139Z","op":"set","id":"C-127","by":"orchestrator","cycle":18,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T02:53:14.313Z","op":"set","id":"C-127","by":"orchestrator","cycle":18,"column":"review"}
+{"ts":"2026-11-21T02:53:20.786Z","op":"add","id":"C-136","title":"M6-7b ui: Shift+D dice on the selected clip's slot + a strength slider in the stack popover (dispatch dice; fake.ts dice mirror with a seeded stub); vitest (needed by done-when 5 'Dice ×3')","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M6","assignee":"frontend","cycle":18}
+{"ts":"2026-11-21T02:56:50.698Z","op":"set","id":"C-127","by":"orchestrator","cycle":18,"column":"done"}
+{"ts":"2026-11-21T02:56:50.699Z","op":"comment","id":"C-127","text":"dice command + pure seeded mutate() (drums + melodic, focus, strength), PatternOrigin::Dice, 5 tests in crates/core/tests/dice.rs; check.sh green","by":"orchestrator","cycle":18}

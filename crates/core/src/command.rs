@@ -776,6 +776,44 @@ pub enum Command {
         quantize: Option<String>,
     },
 
+    /// Roll a seeded musical variation of a slot's active pattern.
+    ///
+    /// `slot`: id of an existing slot (a key of `get_context` →
+    /// `project.slots`; an unknown id errors and lists the valid ones).
+    /// Builds a new alternative from the slot's ACTIVE pattern with
+    /// deterministic seeded mutators — same seed + same source →
+    /// identical notes, so a good roll is reproducible by its seed
+    /// alone. Drum kits get ghost notes, hat swaps, open-hat accents,
+    /// kick displacement, an end-of-pattern fill and velocity humanize
+    /// (only pads that exist on the kit are used); synths and melodic
+    /// samplers get rhythmic displacement, octave jumps, scale-neighbour
+    /// moves and length changes (every note stays in the project key).
+    /// `strength`: 0–1, scales how many mutators run and how many notes
+    /// each touches (0.1 = subtle, 0.9 = wild). `seed`: any integer; omit
+    /// to derive one — the used seed is always returned. `focus`:
+    /// `"rhythm"` | `"pitch"` | `"velocity"` | `"all"` (default `"all"`)
+    /// picks which mutators may run. The active pattern must have at
+    /// least one note. The new pattern is appended to the stack and made
+    /// active — every linked clip plays it. Returns
+    /// `{"pattern_id","index","seed","changed_notes"}`. Undoable —
+    /// pattern + slot update are one undo step.
+    ///
+    /// Example: `{"cmd":"dice","args":{"slot":"sl3f9k1","strength":0.5,"seed":42,"focus":"all"}}`
+    Dice {
+        /// Id of the slot to vary.
+        slot: String,
+        /// Variation intensity, 0–1.
+        strength: f64,
+        /// Reproducibility seed; omitted → derived, returned in the
+        /// result either way.
+        #[serde(default)]
+        seed: Option<u64>,
+        /// `"rhythm"` | `"pitch"` | `"velocity"` | `"all"`
+        /// (default `"all"`).
+        #[serde(default)]
+        focus: Option<String>,
+    },
+
     /// Mark a slot's keeper — the alternative `clean_stack` preserves.
     ///
     /// `slot`: id of an existing slot. `index`: the variant to mark,
@@ -1441,6 +1479,7 @@ impl Command {
             Command::MakeSlotUnique { .. } => "make_slot_unique",
             Command::AddAlternative { .. } => "add_alternative",
             Command::SetActiveAlternative { .. } => "set_active_alternative",
+            Command::Dice { .. } => "dice",
             Command::SetKeeper { .. } => "set_keeper",
             Command::CleanStack { .. } => "clean_stack",
             Command::RemoveAlternative { .. } => "remove_alternative",
@@ -1508,6 +1547,7 @@ impl Command {
                 | Command::MakeSlotUnique { .. }
                 | Command::AddAlternative { .. }
                 | Command::SetActiveAlternative { .. }
+                | Command::Dice { .. }
                 | Command::SetKeeper { .. }
                 | Command::CleanStack { .. }
                 | Command::RemoveAlternative { .. }
@@ -2159,6 +2199,15 @@ mod tests {
                 "set_active_alternative",
             ),
             (
+                Command::Dice {
+                    slot: String::new(),
+                    strength: 0.0,
+                    seed: None,
+                    focus: None,
+                },
+                "dice",
+            ),
+            (
                 Command::SetKeeper {
                     slot: String::new(),
                     index: None,
@@ -2390,6 +2439,12 @@ mod tests {
                 clip: None,
                 index: 0,
                 quantize: None,
+            },
+            Command::Dice {
+                slot: String::new(),
+                strength: 0.0,
+                seed: None,
+                focus: None,
             },
             Command::SetKeeper {
                 slot: String::new(),

@@ -85,7 +85,9 @@
 //!
 //! Pattern map: `"id"` string (informational — the map key is canonical),
 //! `"name"` string, `"length_ticks"` `i64`, `"swing"` `f64`, `"origin"`
-//! string (`"manual"`), `"row_lengths"` `LoroMap` of `"<midi-key>"` →
+//! string (`"manual"` or a serialized [`PatternOrigin`] JSON like
+//! `{"type":"dice","parent":…,"seed":…,"strength":…,"focus":…}`),
+//! `"row_lengths"` `LoroMap` of `"<midi-key>"` →
 //! `i64` row step counts (absent = every row uses the pattern's step
 //! count), `"notes"` `LoroList` of note maps.
 //!
@@ -2082,15 +2084,7 @@ fn read_pattern(
         }
         Some(v) => v,
     };
-    let origin = match opt_str(m, "origin", &ctx, warnings).as_deref() {
-        None | Some("manual") => PatternOrigin::Manual,
-        Some(other) => {
-            warnings.push(format!(
-                "{ctx}.origin is \"{other}\", expected \"manual\"; using \"manual\""
-            ));
-            PatternOrigin::Manual
-        }
-    };
+    let origin = read_pattern_origin(m, &ctx, warnings);
     let row_lengths = read_row_lengths(m, &ctx, length_ticks / STEP_TICKS, warnings);
     let notes = read_notes(m, &ctx, warnings);
     Some(Pattern {
@@ -2102,6 +2096,55 @@ fn read_pattern(
         notes,
         origin,
     })
+}
+
+/// The pattern's `origin` string → [`PatternOrigin`]: `"manual"` or the
+/// serde JSON of a richer origin (`{"type":"dice",…}`). Untrusted: a
+/// string that is neither, malformed JSON, or a parsed origin with
+/// out-of-range fields falls back to `Manual` with a warning — never a
+/// panic.
+fn read_pattern_origin(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> PatternOrigin {
+    let Some(s) = opt_str(m, "origin", ctx, warnings) else {
+        return PatternOrigin::Manual;
+    };
+    if s == "manual" {
+        return PatternOrigin::Manual;
+    }
+    if s.starts_with('{') {
+        if let Ok(o) = serde_json::from_str::<PatternOrigin>(&s) {
+            if valid_pattern_origin(&o) {
+                return o;
+            }
+        }
+        warnings.push(format!(
+            "{ctx}.origin is not a valid pattern origin ({s}); using \"manual\""
+        ));
+        return PatternOrigin::Manual;
+    }
+    warnings.push(format!(
+        "{ctx}.origin is \"{s}\", expected \"manual\" or a JSON pattern origin; using \"manual\""
+    ));
+    PatternOrigin::Manual
+}
+
+/// Field-level validation for a parsed [`PatternOrigin`] beyond serde's
+/// shape checks — an untrusted doc can carry a dice origin with a wild
+/// strength or an unknown focus.
+fn valid_pattern_origin(o: &PatternOrigin) -> bool {
+    match o {
+        PatternOrigin::Manual => true,
+        PatternOrigin::Dice {
+            parent,
+            strength,
+            focus,
+            ..
+        } => {
+            !parent.is_empty()
+                && strength.is_finite()
+                && (0.0..=1.0).contains(strength)
+                && matches!(focus.as_str(), "rhythm" | "pitch" | "velocity" | "all")
+        }
+    }
 }
 
 /// Reads a pattern's `row_lengths` map (`"<midi-key>"` → `i64` steps).

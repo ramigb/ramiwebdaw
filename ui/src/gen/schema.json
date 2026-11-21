@@ -1433,6 +1433,56 @@
         "type": "object"
       },
       {
+        "description": "Roll a seeded musical variation of a slot's active pattern.\n\n`slot`: id of an existing slot (a key of `get_context` →\n`project.slots`; an unknown id errors and lists the valid ones).\nBuilds a new alternative from the slot's ACTIVE pattern with\ndeterministic seeded mutators — same seed + same source →\nidentical notes, so a good roll is reproducible by its seed\nalone. Drum kits get ghost notes, hat swaps, open-hat accents,\nkick displacement, an end-of-pattern fill and velocity humanize\n(only pads that exist on the kit are used); synths and melodic\nsamplers get rhythmic displacement, octave jumps, scale-neighbour\nmoves and length changes (every note stays in the project key).\n`strength`: 0–1, scales how many mutators run and how many notes\neach touches (0.1 = subtle, 0.9 = wild). `seed`: any integer; omit\nto derive one — the used seed is always returned. `focus`:\n`\"rhythm\"` | `\"pitch\"` | `\"velocity\"` | `\"all\"` (default `\"all\"`)\npicks which mutators may run. The active pattern must have at\nleast one note. The new pattern is appended to the stack and made\nactive — every linked clip plays it. Returns\n`{\"pattern_id\",\"index\",\"seed\",\"changed_notes\"}`. Undoable —\npattern + slot update are one undo step.\n\nExample: `{\"cmd\":\"dice\",\"args\":{\"slot\":\"sl3f9k1\",\"strength\":0.5,\"seed\":42,\"focus\":\"all\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "focus": {
+                "default": null,
+                "description": "`\"rhythm\"` | `\"pitch\"` | `\"velocity\"` | `\"all\"`\n(default `\"all\"`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "seed": {
+                "default": null,
+                "description": "Reproducibility seed; omitted → derived, returned in the\nresult either way.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "slot": {
+                "description": "Id of the slot to vary.",
+                "type": "string"
+              },
+              "strength": {
+                "description": "Variation intensity, 0–1.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "slot",
+              "strength"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "dice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Mark a slot's keeper — the alternative `clean_stack` preserves.\n\n`slot`: id of an existing slot. `index`: the variant to mark,\n0 to `variants - 1` (an out-of-range index errors and states the\nvalid range); `null` clears the keeper. Returns\n`{\"slot_id\",\"keeper\"}` — `keeper` is the marked index or null.\nUndoable.\n\nExample: `{\"cmd\":\"set_keeper\",\"args\":{\"slot\":\"sl3f9k1\",\"index\":2}}`",
         "properties": {
           "args": {

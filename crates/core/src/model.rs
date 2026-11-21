@@ -561,13 +561,26 @@ pub struct Pattern {
     pub origin: PatternOrigin,
 }
 
-/// How a pattern was created. Serde-tagged by `"type"`; dice, agent, hum and
+/// How a pattern was created. Serde-tagged by `"type"`; agent, hum and
 /// beatbox origins arrive with their milestones.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PatternOrigin {
     /// Written note-by-note by a human or a plain command.
     Manual,
+    /// Rolled by `dice` from another pattern.
+    Dice {
+        /// The source pattern's id.
+        parent: String,
+        /// The seed the mutator pipeline ran with — same seed + same
+        /// source → identical notes.
+        seed: u64,
+        /// The `strength` arg the roll used, 0–1.
+        strength: f64,
+        /// The `focus` arg the roll used: `"rhythm"` | `"pitch"` |
+        /// `"velocity"` | `"all"`.
+        focus: String,
+    },
 }
 
 /// A single note inside a pattern.

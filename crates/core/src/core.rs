@@ -26,6 +26,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::command::{Command, NewNote, NoteUpdate, Query, TickRange};
+use crate::dice;
 use crate::doc::{
     insert_forcing_op, key_value, DocError, Materialized, Origin, ProjectDoc, CHAT_ORIGIN_PREFIX,
     K_AUDIO, K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SECTIONS, K_SLOTS, K_TRACKS,
@@ -33,8 +34,8 @@ use crate::doc::{
 };
 use crate::media;
 use crate::model::{
-    ChatRole, Clip, Instrument, Pad, PadMode, Pattern, Project, SamplerMode, Slot, Take, Track,
-    TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
+    ChatRole, Clip, Instrument, Pad, PadMode, Pattern, PatternOrigin, Project, SamplerMode, Slot,
+    Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
     DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
     PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN,
     PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX,
@@ -727,6 +728,12 @@ impl Core {
                 quantize.as_deref(),
                 &origin,
             ),
+            Command::Dice {
+                slot,
+                strength,
+                seed,
+                focus,
+            } => self.dice(&slot, strength, seed, focus.as_deref(), &origin),
             Command::SetKeeper { slot, index } => self.set_keeper(&slot, index, &origin),
             Command::CleanStack { slot } => self.clean_stack(&slot, &origin),
             Command::RemoveAlternative { slot, index } => {
@@ -3298,6 +3305,127 @@ impl Core {
         })
     }
 
+    /// `dice`: validates the args, runs the seeded mutator pipeline
+    /// (dice.rs — deterministic: same seed + same active pattern →
+    /// identical notes) on the slot's active pattern, then appends the
+    /// result as a new active variant with a `dice` origin, all inside
+    /// ONE commit (one undo step).
+    fn dice(
+        &mut self,
+        slot: &str,
+        strength: f64,
+        seed: Option<u64>,
+        focus: Option<&str>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
+            return Err(invalid_args(format!(
+                "strength must be between 0 and 1 (got {strength}). 0.1 is subtle, 0.9 is wild. Example: {{\"slot\":\"{slot}\",\"strength\":0.5}}"
+            )));
+        }
+        let focus = match focus {
+            None => dice::Focus::All,
+            Some(f) => {
+                dice::Focus::parse(f).ok_or_else(|| {
+                    let names = dice::Focus::NAMES
+                        .iter()
+                        .map(|n| format!("\"{n}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    invalid_args(format!(
+                        "unknown focus \"{f}\". Valid values: {names} (default \"all\"). Example: {{\"slot\":\"{slot}\",\"strength\":{strength},\"focus\":\"all\"}}"
+                    ))
+                })?
+            }
+        };
+        let project = self.doc.materialize().project;
+        let sl = project
+            .slots
+            .get(slot)
+            .ok_or_else(|| unknown_slot_err(&project, slot))?;
+        // Materialize guarantees a non-empty `variants`, an in-range
+        // `active`, and that every variant id resolves to a pattern.
+        let active_pid = sl.variants[sl.active].clone();
+        let active = project
+            .patterns
+            .get(&active_pid)
+            .ok_or_else(|| unknown_pattern_err(&project, &active_pid))?;
+        if active.notes.is_empty() {
+            return Err(invalid_args(format!(
+                "pattern \"{active_pid}\" (slot \"{slot}\") has no notes — dice needs notes to vary; add notes first (add_notes / toggle_step)"
+            )));
+        }
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == sl.track)
+            .ok_or_else(|| unknown_track_err(&project, &sl.track))?;
+        let kind = match &tr.kind {
+            TrackKind::Instrument {
+                instrument:
+                    Instrument::Sampler {
+                        mode: SamplerMode::Kit { pads },
+                    },
+            } => dice::DiceKind::Drums {
+                pads: dice_drum_pads(pads),
+            },
+            TrackKind::Instrument { .. } => {
+                // Materialize guarantees the stored key parses.
+                let (root_pc, _) = theory::parse_root(&project.key.root)
+                    .expect("materialized key root is always valid");
+                let (_, scale) = theory::parse_scale(&project.key.scale)
+                    .expect("materialized key scale is always valid");
+                dice::DiceKind::Melodic {
+                    root_pc,
+                    scale: scale.to_vec(),
+                }
+            }
+            TrackKind::Audio { .. } => return Err(not_instrument_track_err(&project, tr)),
+        };
+        // An omitted seed derives from the id counter — deterministic
+        // per call, distinct across calls (each dice bumps it further).
+        let seed = seed.unwrap_or(self.id_counter);
+        let mut notes = dice::mutate(active, &kind, strength, seed, focus);
+        let changed = dice::changed_notes(&active.notes, &notes);
+        for n in &mut notes {
+            n.id = self.next_id();
+        }
+        let mut new_pat = active.clone();
+        new_pat.id = self.next_id();
+        new_pat.notes = notes;
+        new_pat.origin = PatternOrigin::Dice {
+            parent: active_pid,
+            seed,
+            strength,
+            focus: focus.as_str().to_string(),
+        };
+        let index = sl.variants.len();
+        let sid = slot.to_string();
+        let pid = new_pat.id.clone();
+        let pid_in = pid.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Dice slot \"{slot}\" (seed {seed}, strength {strength})"),
+            move |root| {
+                let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+                write_pattern_map(&patterns, &new_pat)?;
+                let sm = slot_map(root, &sid)?;
+                variants_container(&sm)?.push(pid_in)?;
+                sm.insert("active", index as i64)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({
+                "pattern_id": pid,
+                "index": index,
+                "seed": seed,
+                "changed_notes": changed,
+            }),
+            changed: true,
+        })
+    }
+
     /// `set_active_alternative`: resolves the slot (directly or through
     /// a pattern clip), validates the index and the quantize mode, then
     /// writes `active` inside ONE commit. The requested quantize is
@@ -5592,6 +5720,30 @@ fn sample_kind(stem: &str) -> &'static str {
     }
 }
 
+/// Classifies a kit's pads for the dice mutators: `sample_kind` on the
+/// pad's sample stem, with the hats split open/closed (the name says
+/// "open") so hat swaps can pair them.
+fn dice_drum_pads(pads: &[Pad]) -> Vec<dice::DrumPad> {
+    pads.iter()
+        .map(|p| {
+            let stem = pad_label(&p.sample);
+            let open = name_tokens(stem).iter().any(|t| t.contains("open"));
+            let kind = match sample_kind(stem) {
+                "kick" => dice::DrumKind::Kick,
+                "snare" => dice::DrumKind::Snare,
+                "clap" => dice::DrumKind::Clap,
+                "hat" if open => dice::DrumKind::HatOpen,
+                "hat" => dice::DrumKind::HatClosed,
+                "cymbal" => dice::DrumKind::Cymbal,
+                "tom" => dice::DrumKind::Tom,
+                "perc" => dice::DrumKind::Perc,
+                _ => dice::DrumKind::Other,
+            };
+            dice::DrumPad { key: p.key, kind }
+        })
+        .collect()
+}
+
 /// Whether the path has an audio extension `search_samples` indexes:
 /// `.wav`/`.aif`/`.aiff`/`.flac`/`.mp3`/`.ogg`, case-insensitive.
 fn is_audio_file(path: &Path) -> bool {
@@ -6683,8 +6835,7 @@ fn write_pattern_map(patterns: &LoroMap, pat: &Pattern) -> LoroResult<()> {
     pm.insert("name", pat.name.clone())?;
     pm.insert("length_ticks", pat.length_ticks as i64)?;
     pm.insert("swing", pat.swing)?;
-    // Only PatternOrigin::Manual exists today.
-    pm.insert("origin", "manual")?;
+    pm.insert("origin", origin_wire(&pat.origin))?;
     let rl = pm.insert_container("row_lengths", LoroMap::new())?;
     for (k, v) in &pat.row_lengths {
         rl.insert(&k.to_string(), i64::from(*v))?;
@@ -6700,6 +6851,16 @@ fn write_pattern_map(patterns: &LoroMap, pat: &Pattern) -> LoroResult<()> {
         nm.insert("detune", f64::from(n.detune))?;
     }
     Ok(())
+}
+
+/// The `origin` string `write_pattern_map` stores: `"manual"` for
+/// [`PatternOrigin::Manual`] (the pre-dice wire value), the serde JSON
+/// for richer origins — `read_pattern_origin` parses both.
+fn origin_wire(origin: &PatternOrigin) -> String {
+    match origin {
+        PatternOrigin::Manual => "manual".to_string(),
+        other => serde_json::to_string(other).expect("PatternOrigin serializes"),
+    }
 }
 
 /// The slots owned by `track`, in map order.

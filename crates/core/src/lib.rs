@@ -3,6 +3,7 @@
 
 pub mod command;
 pub mod core;
+pub mod dice;
 pub mod doc;
 pub mod media;
 pub mod model;

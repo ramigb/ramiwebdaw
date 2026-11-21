@@ -195,6 +195,7 @@ mod tests {
                 "make_slot_unique",
                 "add_alternative",
                 "set_active_alternative",
+                "dice",
                 "set_keeper",
                 "clean_stack",
                 "remove_alternative",

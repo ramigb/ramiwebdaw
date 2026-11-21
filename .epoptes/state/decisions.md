@@ -115,3 +115,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c17 · M6 split: core stacks → engine quantized switch → dice → history → branches → conflicts (engineer), stack UI / scrubber+branch picker / agent rule / Playwright (frontend), check (helper).
 2026-11-21 · set_active_alternative on an audio clip is an error pointing at set_active_take (M7); audio-clip stacks = takes · Phase 0 data model has slots only for pattern clips; takes arrive with recording.
 2026-11-21 · add_alternative always copies (copy_active / from pattern_id), never shares a pattern between slots; clean_stack/remove_alternative delete the dropped patterns (history keeps them) · avoids aliasing where editing one stack silently changes another.
+2026-11-21 · A pending quantized switch is applied immediately on stop/seek · the doc already says the new alternative; quantize only matters while the timeline runs continuously.
+2026-11-21 · Dice uses an in-crate splitmix/xorshift PRNG (no rand dependency); omitted seed is derived from the id counter and returned · determinism across platforms, no new dependency.
