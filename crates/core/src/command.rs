@@ -181,8 +181,10 @@ pub enum Command {
     /// `"<counter>@<peer>"` id; an unknown id errors and lists the
     /// newest valid ids — call `list_history` to pick one). While a
     /// preview is active the engine plays the project exactly as it
-    /// was at that moment and `get_context` reports
-    /// `"previewing":"<id>"`; the live document is never modified.
+    /// was at that moment and `get_context` returns that moment's
+    /// project snapshot (with `"previewing":"<id>"` at top level) in
+    /// place of the live project; the live document is never
+    /// modified.
     /// Pass `null` (or omit `moment`) to exit the preview and return
     /// to the live project.
     ///

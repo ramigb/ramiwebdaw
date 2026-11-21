@@ -5501,9 +5501,15 @@ impl Core {
     /// serialized size via [`cap_context`].
     fn context(&self, full: bool) -> Value {
         let Materialized { project, warnings } = self.doc.materialize();
+        // While a `preview_moment` is active the context's project is
+        // the moment's snapshot — the same one the engine compiles —
+        // in place of the live one; everything else below (branch,
+        // view, can_undo, conflicts, warnings, `previewing`) stays
+        // live runtime state.
+        let project = self.preview.as_ref().map_or(&project, |(_, p)| p);
         // Chat can be megabytes — it is served by get_chat, never
         // injected per turn.
-        let mut project = serde_json::to_value(&project).expect("project serializes");
+        let mut project = serde_json::to_value(project).expect("project serializes");
         if let Value::Object(map) = &mut project {
             let _ = map.remove("chat");
             // Each audio file reports its duration in seconds too —

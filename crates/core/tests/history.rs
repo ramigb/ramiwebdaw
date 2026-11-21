@@ -338,6 +338,51 @@ fn preview_moment_errors_are_fixable() {
 }
 
 #[test]
+fn get_context_while_previewing_returns_moment() {
+    let mut core = Core::new_empty();
+    dispatch(&mut core, Command::SetTempo { bpm: 100.0 });
+    let a = newest_moment_id(&mut core);
+    dispatch(&mut core, Command::SetTempo { bpm: 140.0 });
+
+    // While previewing A, get_context (and get_context full) shows
+    // the moment's project — tempo 100, not the live 140.
+    dispatch(
+        &mut core,
+        Command::PreviewMoment {
+            moment: Some(a.clone()),
+        },
+    );
+    for full in [None, Some(true)] {
+        let ctx = core.query(Query::GetContext { full }).expect("get_context");
+        assert_eq!(ctx["previewing"], json!(a));
+        assert_eq!(ctx["project"]["tempo_bpm"], json!(100.0));
+    }
+
+    // Exiting the preview returns get_context to the live project.
+    dispatch(&mut core, Command::PreviewMoment { moment: None });
+    let ctx = context(&core);
+    assert_eq!(ctx["previewing"], json!(null));
+    assert_eq!(ctx["project"]["tempo_bpm"], json!(140.0));
+}
+
+#[test]
+fn doc_change_clears_preview_context() {
+    let mut core = Core::new_empty();
+    dispatch(&mut core, Command::SetTempo { bpm: 100.0 });
+    let a = newest_moment_id(&mut core);
+    dispatch(&mut core, Command::SetTempo { bpm: 140.0 });
+    dispatch(&mut core, Command::PreviewMoment { moment: Some(a) });
+    assert_eq!(context(&core)["project"]["tempo_bpm"], json!(100.0));
+
+    // A doc-changing command drops the preview: get_context shows
+    // the live project again, `previewing` is null.
+    dispatch(&mut core, Command::SetTempo { bpm: 160.0 });
+    let ctx = context(&core);
+    assert_eq!(ctx["previewing"], json!(null));
+    assert_eq!(ctx["project"]["tempo_bpm"], json!(160.0));
+}
+
+#[test]
 fn history_labels_never_empty() {
     let mut core = Core::new_empty();
     let (track, pattern, slot) = beat(&mut core);
