@@ -128,3 +128,4 @@
 {"ts":"2026-11-21T06:43:34.167Z","run":"r1","cycle":23,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-21T06:43:49.187Z","run":"r1","cycle":24,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-21T06:58:32.909Z","run":"r1","cycle":24,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-21T07:15:18.395Z","run":"r1","cycle":24,"src":"orchestrator","type":"milestone","active_s":58819,"text":"M7: recording (arm, monitor, takes, latency calibration, live mic), clip editing (split/trim/fades/gain/normalize/strip/delete_range), analysis + render_and_analyze; hero 2 scripted plan passes"}
