@@ -274,8 +274,8 @@ pub struct Send {
 /// One insert-FX slot on a compiled [`BusStrip`]: the effect id, the
 /// kind, its materialized params, bypass flag and the sidechain
 /// source's bus index. `Engine::process` walks these through the
-/// `process_fx` hook — the C-179 EQ/Limiter and C-180 Reverb/Delay
-/// DSP plus a passthrough placeholder until C-181 lands Compressor.
+/// `process_fx` hook — the C-179 EQ/Limiter, C-180 Reverb/Delay and
+/// C-181 feed-forward Compressor DSP.
 #[derive(Debug, Clone)]
 pub struct FxSlot {
     /// The doc's `Effect::id` — the key [`crate::fx::FxStates`]
@@ -309,8 +309,7 @@ pub struct BusStrip {
     pub gain_r: f32,
     /// Post-fader sends into return buses, resolved to bus indices.
     pub sends: Vec<Send>,
-    /// Insert chain in signal order (`process_fx` — compressor
-    /// passthrough until C-181).
+    /// Insert chain in signal order (`process_fx`).
     pub fx: Vec<FxSlot>,
     /// A muted bus routes nothing. Authoritative on returns/master;
     /// on track buses it can only reinforce the compile-time
@@ -336,6 +335,14 @@ pub struct Mixer {
     pub tracks: u32,
     /// How many `buses` after the tracks are return buses.
     pub returns: u32,
+    /// Track-bus render order for the mixer pass: a stable
+    /// topological sort by compressor sidechain dependencies — a
+    /// keyed bus's source runs before it, so the detector reads the
+    /// source's post-insert signal from the same sub-chunk —
+    /// ascending index otherwise (see [`track_render_order`]). A
+    /// permutation of `0..tracks`; return buses always run after
+    /// every track bus, in index order.
+    pub track_order: Vec<u32>,
 }
 
 impl Mixer {
@@ -635,6 +642,47 @@ fn compile_strip(
     }
 }
 
+/// The track-bus render order [`Mixer::track_order`]: a stable
+/// topological sort by compressor sidechain dependencies — every
+/// keyed bus's source before it, so the detector reads the source's
+/// post-insert signal from the same sub-chunk — ascending index
+/// otherwise. Runs at compile time, off the audio thread.
+///
+/// `set_compressor_sidechain` refuses cycles and materialize breaks
+/// merged ones, so a cycle can only come from a hand-built
+/// [`Mixer`]: the loop members then land at the tail in index order
+/// and the engine's runtime key check self-keys whichever edge ends
+/// up backwards — never a panic, never an unbounded loop.
+fn track_render_order(buses: &[BusStrip], n_tracks: u32) -> Vec<u32> {
+    let n = (n_tracks as usize).min(buses.len());
+    // deps[a] = the track buses a's slots key on — deduped, in range,
+    // never self (a self-keyed compressor is the None case anyway).
+    let mut deps: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (a, strip) in buses.iter().enumerate().take(n) {
+        for slot in &strip.fx {
+            let Some(b) = slot.sidechain else {
+                continue;
+            };
+            if (b as usize) < n && b as usize != a && !deps[a].contains(&b) {
+                deps[a].push(b);
+            }
+        }
+    }
+    let mut placed = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    // Each round takes the lowest-indexed unplaced bus whose deps all
+    // placed — plain ascending index whenever nothing constrains it.
+    while let Some(a) = (0..n).find(|&a| !placed[a] && deps[a].iter().all(|&b| placed[b as usize]))
+    {
+        placed[a] = true;
+        order.push(a as u32);
+    }
+    // Cycle leftovers — unreachable from `compile`'s checked input —
+    // keep index order; the engine self-keys the backwards edge.
+    order.extend((0..n as u32).filter(|&a| !placed[a as usize]));
+    order
+}
+
 /// Warp a pattern-relative start `t` (ticks) by a pattern's swing:
 /// inside each 8th-note cell of 480 ticks (measured from the pattern
 /// start) the map is piecewise-linear — `[0,240]→[0,240+d]` and
@@ -722,6 +770,7 @@ pub fn compile_with_audio(
             buses: Vec::new(),
             tracks: 0,
             returns: 0,
+            track_order: Vec::new(),
         },
     };
     // Ticks → frames with the same rounding every event uses, so the
@@ -1327,6 +1376,7 @@ pub fn compile_with_audio(
             &track_ids,
         )))
         .collect();
+    ep.mixer.track_order = track_render_order(&ep.mixer.buses, n_tracks);
 
     // Metronome clicks live in the same buffer table so they trigger
     // through the voice pool like any one-shot (synthesized once

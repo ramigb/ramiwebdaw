@@ -782,3 +782,7 @@
 {"ts":"2026-11-21T14:57:50.560Z","op":"set","id":"C-177","by":"orchestrator","cycle":29,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-21T15:17:28.236Z","op":"set","id":"C-177","by":"orchestrator","cycle":29,"column":"done"}
 {"ts":"2026-11-21T15:17:28.239Z","op":"comment","id":"C-177","text":"automation lanes: model + doc (validated materialize), add_automation_lane/set_automation_points/remove_automation_lane, dangling lanes dropped with their target; 12 core tests; regenerated ui/src/gen","by":"orchestrator","cycle":29}
+{"ts":"2026-11-21T15:23:34.568Z","op":"set","id":"C-181","by":"orchestrator","cycle":30,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T15:23:34.841Z","op":"set","id":"C-184","by":"orchestrator","cycle":30,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T15:35:11.941Z","op":"set","id":"C-181","by":"orchestrator","cycle":30,"column":"done"}
+{"ts":"2026-11-21T15:35:11.944Z","op":"comment","id":"C-181","text":"Compressor DSP (soft knee, attack/release, makeup) + sidechain keyed by source track post-insert; Mixer.track_order topo-sorts sources first; tests/fx_compressor.rs 4 tests; no_alloc extended","by":"orchestrator","cycle":30}

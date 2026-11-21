@@ -2,8 +2,8 @@
 //! [`Engine::process`](crate::Engine::process) walks behind
 //! [`process_fx`] — C-179 lands the RBJ-cookbook EQ and a
 //! zero-latency peak limiter; C-180 lands the tempo-synced stereo
-//! delay and the 8-line FDN reverb; the compressor slot stays
-//! passthrough until its own card.
+//! delay and the 8-line FDN reverb; C-181 lands the feed-forward,
+//! sidechain-capable compressor.
 //!
 //! Audio-thread rules for everything on this page: no allocation, no
 //! locks, no I/O, no logging. Slot state is preallocated OFF the
@@ -543,6 +543,165 @@ impl LimiterState {
     }
 }
 
+/// `compressor`'s params clamped per [`param`]. `PartialEq` drives
+/// the derived-coefficient refresh, like [`DelayParams`]. The
+/// sidechain source is not a param — `FxSlot::sidechain` resolves it
+/// to a bus index, [`process_fx`] hands the key over.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CompParams {
+    threshold_db: f64,
+    ratio: f64,
+    attack_ms: f64,
+    release_ms: f64,
+    makeup_db: f64,
+    knee_db: f64,
+}
+
+impl CompParams {
+    fn read(params: &BTreeMap<String, f64>) -> Self {
+        let p = |id: &str| param(params, EffectKind::Compressor, id);
+        Self {
+            threshold_db: p("threshold_db"),
+            ratio: p("ratio"),
+            attack_ms: p("attack_ms"),
+            release_ms: p("release_ms"),
+            makeup_db: p("makeup_db"),
+            knee_db: p("knee_db"),
+        }
+    }
+}
+
+/// Live `compressor` slot state: the stereo-linked gain-reduction
+/// envelope in dB plus the coefficients the clamped params derive.
+///
+/// Feed-forward and zero-latency like the limiter (the C-181 card
+/// rules out look-ahead — it would delay every graph-routed signal,
+/// same lesson the limiter learned): the detector reads the CURRENT
+/// frame's stereo peak — the slot's own input, or the sidechain
+/// bus's post-insert signal when `key` is passed — and the gain
+/// lands on the same frame. The static curve is the standard
+/// soft-knee one and the reduction itself is smoothed by an
+/// attack/release one-pole in the dB domain, so even a 0.1 ms attack
+/// stays click-free and the release eases back exponentially.
+#[derive(Debug)]
+pub struct CompressorState {
+    /// Smoothed gain reduction in dB — always `<= 0`.
+    env_db: f32,
+    /// One-pole coefficients from the cached attack/release times —
+    /// `e^{−1000/(ms·fs)}`, the limiter's convention.
+    att: f32,
+    rel: f32,
+    /// Static-curve constants from the cached params: threshold in
+    /// dB, `1 − 1/ratio`, the knee width in dB and the linear makeup
+    /// gain.
+    thr: f32,
+    slope: f32,
+    knee_w: f32,
+    makeup: f32,
+    /// The clamped params the coefficients were built from.
+    cached: CompParams,
+    /// Output rate the state was built for — attack/release math.
+    fs: f64,
+}
+
+impl CompressorState {
+    /// Fresh state for `params` at `sample_rate`; called by
+    /// [`FxStates::for_mixer`] off the audio thread.
+    fn new(params: &BTreeMap<String, f64>, sample_rate: u32) -> Self {
+        let p = CompParams::read(params);
+        let mut state = Self {
+            env_db: 0.0,
+            att: 1.0,
+            rel: 1.0,
+            thr: 0.0,
+            slope: 0.0,
+            knee_w: 0.0,
+            makeup: 1.0,
+            cached: p,
+            fs: f64::from(sample_rate),
+        };
+        state.retarget(&p);
+        state
+    }
+
+    /// Re-derive the static curve and the one-pole coefficients when
+    /// the clamped params change — never allocates.
+    fn retarget(&mut self, p: &CompParams) {
+        self.thr = p.threshold_db as f32;
+        self.slope = (1.0 - 1.0 / p.ratio) as f32;
+        self.knee_w = p.knee_db as f32;
+        self.makeup = db_to_lin(p.makeup_db);
+        self.att = (-1000.0 / (p.attack_ms * self.fs)).exp() as f32;
+        self.rel = (-1000.0 / (p.release_ms * self.fs)).exp() as f32;
+    }
+
+    /// Process the interleaved stereo sub-chunk in place. `key` is
+    /// the sidechain detector input — another bus's post-insert
+    /// signal for THIS sub-chunk; `None` (no sidechain, an
+    /// unresolved index or a source that has not rendered yet)
+    /// self-keys the detector on `buf`. `bypass` leaves every sample
+    /// untouched but still feeds the detector, so re-engaging does
+    /// not snap from a stale envelope — same contract as the
+    /// limiter.
+    fn process(
+        &mut self,
+        buf: &mut [f32],
+        key: Option<&[f32]>,
+        params: &BTreeMap<String, f64>,
+        bypass: bool,
+    ) {
+        let p = CompParams::read(params);
+        if p != self.cached {
+            self.retarget(&p);
+            self.cached = p;
+        }
+        let (thr, slope, knee_w, knee_hw) = (self.thr, self.slope, self.knee_w, self.knee_w * 0.5);
+        let (att, rel, makeup) = (self.att, self.rel, self.makeup);
+        for (i, f) in buf.chunks_exact_mut(2).enumerate() {
+            // Stereo-linked peak detection on the current frame — the
+            // key when sidechained (bounds-safe: a short or absent
+            // slice falls back to the strip's own input), the strip's
+            // own input otherwise. `abs`/`max` never propagate a NaN
+            // detector value: a NaN sample reads as silence.
+            let (dl, dr) = match key.and_then(|k| k.get(2 * i..2 * i + 2)) {
+                Some(kf) => (kf[0], kf[1]),
+                None => (f[0], f[1]),
+            };
+            let peak = dl.abs().max(dr.abs());
+            // Level in dB, floored at −140 so silence lands below
+            // every threshold — never a NaN, never a log(0).
+            let in_db = 20.0 * peak.max(1e-7).log10();
+            // Standard soft-knee static curve → target gain reduction
+            // in dB, `<= 0`. `knee_w` = 0 makes the quadratic branch
+            // unreachable — the curve is the hard-knee one and no
+            // division by zero can happen.
+            let over = in_db - thr;
+            let gr = if over <= -knee_hw {
+                0.0
+            } else if over < knee_hw {
+                -slope * (over + knee_hw) * (over + knee_hw) / (2.0 * knee_w)
+            } else {
+                -slope * over
+            };
+            // Attack when the reduction deepens, release when it
+            // recovers — one pole in the dB domain.
+            let coef = if gr < self.env_db { att } else { rel };
+            self.env_db = gr + (self.env_db - gr) * coef;
+            // Snap the sub-0.1-mdB residue to exact 0: a decaying
+            // envelope can't stall or crawl into denormals.
+            if self.env_db.abs() < 1e-4 {
+                self.env_db = 0.0;
+            }
+            if bypass {
+                continue;
+            }
+            let g = makeup * 10f32.powf(self.env_db / 20.0);
+            f[0] *= g;
+            f[1] *= g;
+        }
+    }
+}
+
 /// Delay line cap: 4 s at the build rate. The effective delay —
 /// synced (`time_div` beats × 60/BPM) or free (`time_ms`) — clamps
 /// into this buffer, so a long division at a slow tempo lands under
@@ -972,9 +1131,7 @@ fn hadamard8(v: &mut [f32; FDN_LINES]) {
 
 /// One insert slot's mutable DSP state — allocated off the audio
 /// thread by [`FxStates::for_mixer`] and carried across project swaps
-/// by [`FxStates::carry_from`]. The variant for the kind whose
-/// processor has not landed yet (compressor) is a placeholder: that
-/// slot passes audio through.
+/// by [`FxStates::carry_from`].
 // Inline rather than boxed: the states are preallocated once per
 // project, and the audio path prefers one flat block over a second
 // heap hop per slot.
@@ -987,8 +1144,9 @@ pub enum FxState {
     Reverb(ReverbState),
     /// [`DelayState`] for `EffectKind::Delay` — tempo-synced.
     Delay(DelayState),
-    /// Compressor — lands in a later card; passthrough today.
-    Compressor,
+    /// [`CompressorState`] for `EffectKind::Compressor` —
+    /// feed-forward, optionally sidechained.
+    Compressor(CompressorState),
     /// [`LimiterState`] for `EffectKind::Limiter` — zero-latency.
     Limiter(LimiterState),
 }
@@ -1000,7 +1158,9 @@ impl FxState {
             EffectKind::Eq => Self::Eq(EqState::new(&slot.params, sample_rate)),
             EffectKind::Reverb => Self::Reverb(ReverbState::new(&slot.params, sample_rate)),
             EffectKind::Delay => Self::Delay(DelayState::new(&slot.params, sample_rate)),
-            EffectKind::Compressor => Self::Compressor,
+            EffectKind::Compressor => {
+                Self::Compressor(CompressorState::new(&slot.params, sample_rate))
+            }
             EffectKind::Limiter => Self::Limiter(LimiterState::new(&slot.params, sample_rate)),
         }
     }
@@ -1094,11 +1254,13 @@ impl FxStates {
 /// One insert slot over a bus sub-chunk, in place. `state` is the
 /// slot's preallocated [`FxState`] — `None` (a hand-built
 /// [`FxStates`] that ran short) is plain passthrough, and so is a
-/// state whose variant does not match the slot's kind. Compressor
-/// slots (no DSP yet — C-181) passthrough too. Bypassed slots pass
-/// audio untouched; the limiter still feeds its detector and the
-/// delay/reverb keep draining their lines, so re-engaging never
-/// snaps from stale state.
+/// state whose variant does not match the slot's kind. `key` is the
+/// compressor's resolved sidechain detector input — the source bus's
+/// post-insert signal for this same sub-chunk; `None` self-keys it —
+/// and is ignored by every other kind. Bypassed slots pass audio
+/// untouched; the limiter and compressor still feed their detectors
+/// and the delay/reverb keep draining their lines, so re-engaging
+/// never snaps from stale state.
 ///
 /// `sample_rate` is the output rate the state was built for (a
 /// mismatched hand-built `FxStates` still works — coefficients simply
@@ -1110,6 +1272,7 @@ pub fn process_fx(
     slot: &FxSlot,
     state: Option<&mut FxState>,
     buf: &mut [f32],
+    key: Option<&[f32]>,
     sample_rate: u32,
     tempo_bpm: f64,
 ) {
@@ -1127,6 +1290,9 @@ pub fn process_fx(
         }
         (EffectKind::Delay, FxState::Delay(delay)) => {
             delay.process(buf, &slot.params, tempo_bpm, slot.bypass);
+        }
+        (EffectKind::Compressor, FxState::Compressor(comp)) => {
+            comp.process(buf, key, &slot.params, slot.bypass);
         }
         (EffectKind::Limiter, FxState::Limiter(limiter)) => {
             limiter.process(buf, &slot.params, f64::from(sample_rate), slot.bypass);

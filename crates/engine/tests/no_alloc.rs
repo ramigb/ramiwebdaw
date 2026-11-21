@@ -530,7 +530,7 @@ fn busy_project() -> (Project, AudioBuffers) {
         .to_string();
     core.dispatch(
         Command::SetEffectParam {
-            track: first_track,
+            track: first_track.clone(),
             effect: delay,
             param: "time_ms".to_string(),
             value: 90.0,
@@ -538,6 +538,43 @@ fn busy_project() -> (Project, AudioBuffers) {
         user(),
     )
     .expect("set_effect_param time_ms");
+
+    // C-181: a compressor on the kit track sidechained to the audio
+    // track — a HIGHER bus index — so the guarded render walks the
+    // source-first track order and the disjoint key slice. The spare
+    // project in `renderer_never_allocates` changes `ratio`, so the
+    // swap also exercises the compressor's param retarget under the
+    // guard.
+    let r = core
+        .dispatch(
+            Command::AddEffect {
+                track: first_track.clone(),
+                kind: "compressor".to_string(),
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_effect compressor");
+    let comp = r.value["effect_id"]
+        .as_str()
+        .expect("effect_id")
+        .to_string();
+    let source_track = core
+        .project()
+        .tracks
+        .last()
+        .expect("audio track")
+        .id
+        .clone();
+    core.dispatch(
+        Command::SetCompressorSidechain {
+            track: first_track,
+            effect: comp,
+            source: Some(source_track),
+        },
+        user(),
+    )
+    .expect("set_compressor_sidechain");
 
     let project = core.project();
     let audio: AudioBuffers = project
@@ -628,12 +665,19 @@ fn renderer_never_allocates() {
     // old `Arc` through the return ring. C-180: the second spare
     // changes the delay insert's `time_ms` (same effect id + kind),
     // so the swap exercises the carried-over delay state's smoothed
-    // retarget under the guard.
+    // retarget under the guard. C-181: same for the sidechained
+    // compressor's `ratio`.
     let mut project_b = project.clone();
     for t in &mut project_b.tracks {
         for fx in &mut t.strip.fx {
-            if fx.kind == rdaw_core::EffectKind::Delay {
-                fx.params.insert("time_ms".to_string(), 140.0);
+            match fx.kind {
+                rdaw_core::EffectKind::Delay => {
+                    fx.params.insert("time_ms".to_string(), 140.0);
+                }
+                rdaw_core::EffectKind::Compressor => {
+                    fx.params.insert("ratio".to_string(), 8.0);
+                }
+                _ => {}
             }
         }
     }

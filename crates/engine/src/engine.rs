@@ -1461,16 +1461,57 @@ impl Engine {
     }
 }
 
+/// `true` when `order` is a permutation of `0..n` — the shape
+/// compile's `track_render_order` guarantees. A hand-built [`Mixer`]
+/// whose order fails the check renders its track buses in index
+/// order instead: still safe — the runtime key check self-keys
+/// whatever has not run yet — just possibly keyed on a source's
+/// pre-insert signal. Alloc-free: bounds plus an exact no-duplicate
+/// bitmask for `n <= 64`; beyond that a sum and sum-of-squares
+/// cross-check (a pathological order that fools both would render
+/// some buses oddly — inserts run twice, a skipped bus never summed —
+/// but can never panic: every bus slice stays bounds-checked).
+fn valid_track_order(order: &[u32], n: usize) -> bool {
+    if order.len() != n || order.iter().any(|&b| b as usize >= n) {
+        return false;
+    }
+    if n <= 64 {
+        let mut seen = 0u64;
+        for &b in order {
+            let bit = 1u64 << b;
+            if seen & bit != 0 {
+                return false;
+            }
+            seen |= bit;
+        }
+        true
+    } else {
+        let (mut s1, mut s2) = (0u128, 0u128);
+        for &b in order {
+            let b = u128::from(b);
+            s1 += b;
+            s2 += b * b;
+        }
+        let n = n as u128;
+        s1 == n * (n - 1) / 2 && s2 == n * (n - 1) * (2 * n - 1) / 6
+    }
+}
+
 /// Run one sub-chunk of the compiled strip graph — the
-/// docs/architecture.md §4 order, per bus in ascending index order:
-/// insert chain → post-fader sends → fader/pan into master → (master
-/// bus) master inserts → master fader/pan into `out`. Track buses run
-/// before return buses before master, so a return's own inserts and
-/// fader see every send already routed into it from lower-indexed
-/// buses; a send targeting an earlier bus is simply late by a
-/// sub-chunk — deterministic, never feedback. The master bus's own
-/// sends are not routed — a send leaving master would loop back
-/// through a return on a one-sub-chunk delay.
+/// docs/architecture.md §4 order: insert chain → post-fader sends →
+/// fader/pan into master → (master bus) master inserts → master
+/// fader/pan into `out`. Track buses run in the compiled
+/// [`Mixer::track_order`] — a stable topological sort by compressor
+/// sidechain dependencies, so a keyed bus's source has already run
+/// its inserts when its signal is read as a key (sources render
+/// first); a `track_order` that is not a permutation of the track
+/// buses — a hand-built Mixer — falls back to ascending index order.
+/// Return buses then run in ascending index order, so a return's own
+/// inserts and fader see every send already routed into it; a send
+/// targeting an earlier bus is simply late by a sub-chunk —
+/// deterministic, never feedback. The master bus's own sends are not
+/// routed — a send leaving master would loop back through a return
+/// on a one-sub-chunk delay.
 ///
 /// `scratch` holds each bus's interleaved stereo sub-chunk
 /// (`bus * stride`, `stride = frames * 2`); `n_buses` caps it to what
@@ -1481,7 +1522,8 @@ impl Engine {
 /// against it. `meters` gets each bus's post-fader absolute peak the
 /// moment its block is final — inside the same pass that sums it
 /// downstream, so metering adds no extra walk over the buffer. A
-/// muted strip feeds nothing and reports nothing.
+/// muted strip feeds nothing and reports nothing; its inserts still
+/// run, so a compressor sidechained to a muted strip keeps keying.
 #[allow(clippy::too_many_arguments)]
 fn run_mixer(
     mixer: &Mixer,
@@ -1500,64 +1542,61 @@ fn run_mixer(
     }
     let scratch = &mut scratch[..n_buses * stride];
 
-    for (bus, strip) in mixer.buses.iter().enumerate().take(master) {
-        // Inserts run on this bus's accumulated signal — for a return
-        // bus that includes every send already routed into it.
-        run_fx_slots(
-            strip,
-            fx_states.buses.get_mut(bus),
-            &mut scratch[bus * stride..bus * stride + stride],
+    // `rendered` marks each bus once its inserts ran — it is what
+    // makes a sidechain key "post-insert": a slot whose source has
+    // not run yet this sub-chunk (a backwards edge in a hand-built
+    // graph, an out-of-range index) self-keys instead, never panics,
+    // never reads stale scratch.
+    let n_tracks = (mixer.tracks as usize).min(master);
+    let mut rendered = 0u64;
+    if valid_track_order(&mixer.track_order, n_tracks) {
+        for (pos, &b) in mixer.track_order.iter().enumerate() {
+            run_bus(
+                mixer,
+                fx_states,
+                scratch,
+                stride,
+                b as usize,
+                master,
+                Some(&mixer.track_order[..pos]),
+                &mut rendered,
+                sample_rate,
+                tempo_bpm,
+                meters,
+            );
+        }
+    } else {
+        for bus in 0..n_tracks {
+            run_bus(
+                mixer,
+                fx_states,
+                scratch,
+                stride,
+                bus,
+                master,
+                None,
+                &mut rendered,
+                sample_rate,
+                tempo_bpm,
+                meters,
+            );
+        }
+    }
+    // Return buses: every track bus has run — index order, as before.
+    for bus in n_tracks..master {
+        run_bus(
+            mixer,
+            fx_states,
+            scratch,
+            stride,
+            bus,
+            master,
+            None,
+            &mut rendered,
             sample_rate,
             tempo_bpm,
+            meters,
         );
-        if strip.mute {
-            continue;
-        }
-        let (gl, gr) = (strip.gain * strip.gain_l, strip.gain * strip.gain_r);
-        // Post-fader sends: the signal AFTER inserts and volume/pan,
-        // scaled by the send gain — turning a track down lowers what
-        // it sends.
-        for send in &strip.sends {
-            let target = send.bus as usize;
-            if target >= n_buses || target == bus || send.gain == 0.0 {
-                continue;
-            }
-            // Source and target bus slices are disjoint (self-sends
-            // were dropped at compile); `split_at_mut` keeps both
-            // borrows safe.
-            let (src, dst) = if target > bus {
-                let (a, b) = scratch.split_at_mut(target * stride);
-                (&a[bus * stride..bus * stride + stride], &mut b[..stride])
-            } else {
-                let (a, b) = scratch.split_at_mut(bus * stride);
-                (
-                    &b[..stride],
-                    &mut a[target * stride..target * stride + stride],
-                )
-            };
-            for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
-                d[0] += s[0] * gl * send.gain;
-                d[1] += s[1] * gr * send.gain;
-            }
-        }
-        // Fader + balance pan into the master buffer; a muted bus
-        // routes nothing. Track mute/solo already filtered the events
-        // at compile time — this covers returns and reinforces a
-        // muted track strip. The strip's meter reads this same
-        // post-fader signal (its absolute peak over the sub-chunk).
-        let (buses, master_buf) = scratch.split_at_mut(master * stride);
-        let mut peak = (0.0f32, 0.0f32);
-        for (d, s) in master_buf[..stride]
-            .chunks_exact_mut(2)
-            .zip(buses[bus * stride..bus * stride + stride].chunks_exact(2))
-        {
-            let (l, r) = (s[0] * gl, s[1] * gr);
-            peak.0 = peak.0.max(l.abs());
-            peak.1 = peak.1.max(r.abs());
-            d[0] += l;
-            d[1] += r;
-        }
-        meters.report(bus, peak.0, peak.1);
     }
     // Master inserts on the summed signal, then the master fader/pan
     // into `out` — unless master is muted.
@@ -1565,7 +1604,11 @@ fn run_mixer(
     run_fx_slots(
         strip,
         fx_states.buses.get_mut(master),
-        &mut scratch[master * stride..master * stride + stride],
+        scratch,
+        master,
+        stride,
+        None,
+        rendered,
         sample_rate,
         tempo_bpm,
     );
@@ -1587,19 +1630,125 @@ fn run_mixer(
     meters.report(master, peak.0, peak.1);
 }
 
-/// Walk one strip's insert chain over its bus sub-chunk: `slot`
-/// carries the compiled effect id/kind/params/bypass/sidechain and
-/// `states` the matching preallocated [`FxState`] list (a short or
+/// Run one non-master strip over its accumulated bus sub-chunk:
+/// inserts (with sidechain-key resolution) → post-fader sends →
+/// fader/pan into the master buffer → meter. `prefix` is this bus's
+/// prefix inside the render order — `Some(order[..pos])` under the
+/// compiled order, `None` under index order — used to resolve
+/// sidechain keys on buses `>= 64` that `rendered` cannot bit-mark;
+/// under `None` "already rendered" means "lower bus index", which is
+/// exactly what the index-order loops guarantee. `rendered` is
+/// updated once this bus's inserts ran — a muted strip still marks:
+/// its post-insert signal is a valid key even though it feeds
+/// nothing downstream.
+#[allow(clippy::too_many_arguments)]
+fn run_bus(
+    mixer: &Mixer,
+    fx_states: &mut FxStates,
+    scratch: &mut [f32],
+    stride: usize,
+    bus: usize,
+    master: usize,
+    prefix: Option<&[u32]>,
+    rendered: &mut u64,
+    sample_rate: u32,
+    tempo_bpm: f64,
+    meters: &SharedMeters,
+) {
+    let strip = &mixer.buses[bus];
+    // Inserts run on this bus's accumulated signal — for a return
+    // bus that includes every send already routed into it.
+    run_fx_slots(
+        strip,
+        fx_states.buses.get_mut(bus),
+        scratch,
+        bus,
+        stride,
+        prefix,
+        *rendered,
+        sample_rate,
+        tempo_bpm,
+    );
+    if bus < 64 {
+        *rendered |= 1 << bus;
+    }
+    if strip.mute {
+        return;
+    }
+    let (gl, gr) = (strip.gain * strip.gain_l, strip.gain * strip.gain_r);
+    // Post-fader sends: the signal AFTER inserts and volume/pan,
+    // scaled by the send gain — turning a track down lowers what
+    // it sends.
+    for send in &strip.sends {
+        let target = send.bus as usize;
+        if target * stride + stride > scratch.len() || target == bus || send.gain == 0.0 {
+            continue;
+        }
+        // Source and target bus slices are disjoint (self-sends
+        // were dropped at compile); `split_at_mut` keeps both
+        // borrows safe.
+        let (src, dst) = if target > bus {
+            let (a, b) = scratch.split_at_mut(target * stride);
+            (&a[bus * stride..bus * stride + stride], &mut b[..stride])
+        } else {
+            let (a, b) = scratch.split_at_mut(bus * stride);
+            (
+                &b[..stride],
+                &mut a[target * stride..target * stride + stride],
+            )
+        };
+        for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+            d[0] += s[0] * gl * send.gain;
+            d[1] += s[1] * gr * send.gain;
+        }
+    }
+    // Fader + balance pan into the master buffer; a muted bus
+    // routes nothing. Track mute/solo already filtered the events
+    // at compile time — this covers returns and reinforces a
+    // muted track strip. The strip's meter reads this same
+    // post-fader signal (its absolute peak over the sub-chunk).
+    let (buses, master_buf) = scratch.split_at_mut(master * stride);
+    let mut peak = (0.0f32, 0.0f32);
+    for (d, s) in master_buf[..stride]
+        .chunks_exact_mut(2)
+        .zip(buses[bus * stride..bus * stride + stride].chunks_exact(2))
+    {
+        let (l, r) = (s[0] * gl, s[1] * gr);
+        peak.0 = peak.0.max(l.abs());
+        peak.1 = peak.1.max(r.abs());
+        d[0] += l;
+        d[1] += r;
+    }
+    meters.report(bus, peak.0, peak.1);
+}
+
+/// Walk one strip's insert chain over its bus sub-chunk inside
+/// `scratch` (`bus * stride` .. `+ stride`): `slot` carries the
+/// compiled effect id/kind/params/bypass/sidechain and `states` the
+/// matching preallocated [`crate::fx::FxState`] list (a short or
 /// absent list — untrusted — leaves those slots passthrough). Every
 /// slot is iterated, bypassed ones included — DSP lives in
-/// [`crate::fx`]; the compressor stays passthrough until C-181.
-/// `tempo_bpm` feeds the synced delay's time resolution. Sidechain
-/// reads will extend the signature when the compressor needs a
-/// foreign bus.
+/// [`crate::fx`]. `tempo_bpm` feeds the synced delay's time
+/// resolution.
+///
+/// A compressor's `sidechain` names its detector bus: the key is
+/// that bus's post-insert signal for THIS sub-chunk, read through a
+/// disjoint scratch slice — resolvable only when the source already
+/// ran (bit-marked in `rendered` for buses < 64, or found in the
+/// `prefix` order prefix past that). A `None` sidechain, an
+/// out-of-range index, a self-key or a source that has not rendered
+/// yet — a backwards edge in a hand-built graph — self-keys the
+/// detector on the strip's own input instead: deterministic, never
+/// a panic, never a borrow conflict.
+#[allow(clippy::too_many_arguments)]
 fn run_fx_slots(
     strip: &crate::compile::BusStrip,
     states: Option<&mut Vec<crate::fx::FxState>>,
-    buf: &mut [f32],
+    scratch: &mut [f32],
+    bus: usize,
+    stride: usize,
+    prefix: Option<&[u32]>,
+    rendered: u64,
     sample_rate: u32,
     tempo_bpm: f64,
 ) {
@@ -1608,7 +1757,42 @@ fn run_fx_slots(
         let state = states
             .as_deref_mut()
             .and_then(|bus_states| bus_states.get_mut(s));
-        process_fx(slot, state, buf, sample_rate, tempo_bpm);
+        let key_bus = slot.sidechain.and_then(|k| {
+            let k = k as usize;
+            let ready = k != bus
+                && k * stride + stride <= scratch.len()
+                && if k < 64 {
+                    rendered & (1u64 << k) != 0
+                } else {
+                    match prefix {
+                        Some(p) => p.contains(&(k as u32)),
+                        None => k < bus,
+                    }
+                };
+            ready.then_some(k)
+        });
+        // Key and bus slices are disjoint (self-keys resolved to
+        // None above); `split_at_mut` keeps both borrows safe, like
+        // the sends code — `buf` is always this bus's own slice,
+        // `key` the source's.
+        let (key, buf) = match key_bus {
+            Some(k) if k > bus => {
+                let (a, b) = scratch.split_at_mut(k * stride);
+                (
+                    Some(&b[..stride] as &[f32]),
+                    &mut a[bus * stride..bus * stride + stride],
+                )
+            }
+            Some(k) => {
+                let (a, b) = scratch.split_at_mut(bus * stride);
+                (
+                    Some(&a[k * stride..k * stride + stride] as &[f32]),
+                    &mut b[..stride],
+                )
+            }
+            None => (None, &mut scratch[bus * stride..bus * stride + stride]),
+        };
+        process_fx(slot, state, buf, key, sample_rate, tempo_bpm);
     }
 }
 
