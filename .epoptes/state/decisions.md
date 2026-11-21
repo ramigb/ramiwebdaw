@@ -146,3 +146,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · Slicer slices compile through pad_params (frac × len, floored) and slicer_to_kit stores start/end as marker/duration with SLICER_EDGE_MS attack/release · so Convert to kit renders bit-identical (<1e-6) to the slicer
 2026-11-21 · Doc-comment 'Example:' must be the LAST line of a command's doc (parity test takes everything after it); extra examples go above as inline text · parity failure on auto_slice
 2026-11-21 · C-169 Slicer view lives in the docked detail strip (InstrumentPanel → SlicerView), not a new main view · core's show has no 'slicer' view; keeps Steps visible to play slices; no Rust change
+2026-11-21 · M8 stays open on the critic's high fix (no UI path to create a slicer) · parity is a non-negotiable; the Windows check 'drop a breakbeat, auto-slice' needs it

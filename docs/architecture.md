@@ -170,7 +170,7 @@ Agent results are compact JSON: rounded numbers, lists capped at ~200, summary f
 - SolidJS + Vite + TS. `TauriTransport` in the app, `WsTransport` (to headless) in dev/Playwright.
 - Store: a read-only mirror updated from change events (re-query changed entities). A gesture preview is local until release.
 - Canvas 2D for the piano roll, playlist, waveforms, automation, energy lane, velocity lane, and history scrubber. DOM for the step sequencer, mixer, browser, chat, and stack popover.
-- Layout (fixed docking): top transport bar · left browser · center main view (Playlist home / Pattern editor / Mixer / Slicer) · bottom: detail strip + history scrubber · right: agent panel (collapsed by default) · peer avatars in the top bar.
+- Layout (fixed docking): top transport bar · left browser · center main view (Playlist home / Pattern editor / Mixer) · bottom: detail strip (instrument strip; the Slicer view lives here) + history scrubber · right: agent panel (collapsed by default) · peer avatars in the top bar.
 - Theme tokens in one CSS file. Dark only. One accent color. 8 px grid. Text ≥ 12 px. 12 track colors. Each peer gets a color for cursors and edits.
 - Performance target: 60 fps on the piano roll with 5,000 notes and the playlist with 500 clips. The history scrubber handles 100k ops.
 
@@ -232,3 +232,4 @@ _(Build sessions: log any change from this doc here: date, what, why.)_
 - 2026-11-21 · core depends on rdaw-analysis · normalize_clips/strip_silence need peak_db + silences on the clip's source region inside the Command so UI, agent and MCP share one implementation
 - 2026-11-21 · Latency compensation drops the first offset×sr frames at write time and lands the take at the engine-stamped tick of the first captured frame (§144 says 'record start minus the offset') · equivalent, but frame-exact (no ms→tick rounding) and never needs a negative start tick. The offset is a runtime setting (not persisted across launches yet).
 - 2026-11-21 · The live mic input (cpal_in) captures only at the engine rate — a device that cannot run at 48 kHz is skipped with an error, no input resampling (same `shortcut:` as kit buffers) · one resampler serves both directions later if needed.
+- 2026-11-21 · The Slicer view lives in the docked detail strip (InstrumentPanel → SlicerView), not the center main view (§8 layout) · core's `show` has no "slicer" view, and Steps must stay visible so slices can be played from steps.
