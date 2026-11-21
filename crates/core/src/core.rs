@@ -25,7 +25,7 @@ use loro::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::command::{Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
+use crate::command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
 use crate::conflict::{self, Conflict};
 use crate::dice;
 use crate::doc::{
@@ -35,14 +35,14 @@ use crate::doc::{
 };
 use crate::media;
 use crate::model::{
-    slicer_max_markers, ChatRole, Clip, Instrument, Pad, PadMode, Pattern, PatternOrigin, Project,
-    SamplerMode, Slot, Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
-    CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY,
-    FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
-    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
-    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
-    PATTERN_LEN_STEP, PPQ, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS, TEMPO_MAX,
-    TEMPO_MIN, TRACK_COLOR_COUNT,
+    slicer_max_markers, AudioFile, ChatRole, Clip, Instrument, Pad, PadMode, Pattern,
+    PatternOrigin, Project, SamplerMode, Slot, Take, Track, TrackKind, TrackRole,
+    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
+    DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS,
+    PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
+    PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS,
+    PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ,
+    SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -1123,6 +1123,12 @@ impl Core {
                 track,
                 markers_sec,
             } => self.set_slice_markers(&track, &markers_sec, &origin),
+            Command::AutoSlice {
+                track,
+                method,
+                sensitivity,
+                count,
+            } => self.auto_slice(&track, method, sensitivity, count, &origin),
             Command::Play {} => {
                 self.transport.playing = true;
                 Ok(DispatchOk {
@@ -6240,41 +6246,20 @@ impl Core {
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
-        let tr = project
-            .tracks
-            .iter()
-            .find(|t| t.id == track)
-            .ok_or_else(|| unknown_track_err(&project, track))?;
-        let TrackKind::Instrument { instrument } = &tr.kind else {
-            return Err(not_instrument_track_err(&project, tr));
-        };
-        let Instrument::Slicer {
-            audio,
-            markers_sec: current,
-            root_key,
-            ..
-        } = instrument
-        else {
-            return Err(non_slicer_track_err(&project, tr, instrument));
-        };
+        let (tr, audio, current, root_key) = slicer_parts(&project, track)?;
         if markers_sec.is_empty() {
             return Err(invalid_args(format!(
                 "markers_sec must hold at least one slice start — an empty list would leave zero slices. Example: {{\"track\":\"{track}\",\"markers_sec\":[0.0]}}"
             )));
         }
-        let max = slicer_max_markers(*root_key);
+        let max = slicer_max_markers(root_key);
         if markers_sec.len() > max {
             return Err(invalid_args(format!(
                 "markers_sec holds {} markers but this slicer takes at most {max} (slice i plays at root_key {root_key} + i, which must stay ≤ 127, capped at {SLICER_MAX_MARKERS} slices). Send fewer markers",
                 markers_sec.len()
             )));
         }
-        let file = project.audio.get(audio).ok_or_else(|| {
-            invalid_args(format!(
-                "the slicer on track \"{track}\" references audio \"{audio}\", which is not in project.audio — re-set it with set_instrument: {{\"track\":\"{track}\",\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}}. Imported audio: {}",
-                audio_id_list(&project)
-            ))
-        })?;
+        let file = slicer_audio_file(&project, track, audio)?;
         let dur = file.frames as f64 / f64::from(file.sample_rate);
         for (i, m) in markers_sec.iter().enumerate() {
             if !m.is_finite() || *m < 0.0 || *m >= dur {
@@ -6288,7 +6273,7 @@ impl Core {
                 "markers_sec must be strictly increasing — sort ascending and remove duplicates (got {markers_sec:?})"
             )));
         }
-        if markers_sec == current.as_slice() {
+        if markers_sec == current {
             return Ok(DispatchOk {
                 value: json!({ "track_id": track, "markers_sec": markers_sec, "slices": markers_sec.len() }),
                 changed: false,
@@ -6316,6 +6301,95 @@ impl Core {
             value: json!({ "track_id": track, "markers_sec": markers_sec, "slices": count }),
             changed: true,
         })
+    }
+
+    /// `auto_slice`: resolves the track's slicer and its audio (the
+    /// same [`slicer_parts`]/[`slicer_audio_file`] errors as
+    /// `set_slice_markers`), computes the marker list per `method` —
+    /// [`rdaw_analysis::onsets`] over the file's mono mixdown for
+    /// `"transients"`, `i × duration / count` for `"grid"` — then
+    /// hands it to [`set_slice_markers`](Self::set_slice_markers) so
+    /// the write is the same one-commit, one-undo-step swap (with its
+    /// `changed:false` no-op). The reply is `set_slice_markers`'s plus
+    /// `"method"` and, for `"transients"`, `"truncated"`.
+    fn auto_slice(
+        &mut self,
+        track: &str,
+        method: AutoSliceMethod,
+        sensitivity: Option<f64>,
+        count: Option<u32>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let (_tr, audio, _current, root_key) = slicer_parts(&project, track)?;
+        let max = slicer_max_markers(root_key);
+        let mut truncated = false;
+        let markers: Vec<f64> = match method {
+            AutoSliceMethod::Transients => {
+                if count.is_some() {
+                    return Err(invalid_args(format!(
+                        "method \"transients\" takes no \"count\" — drop it (\"count\" is for method \"grid\"). Example: {{\"track\":\"{track}\",\"method\":\"transients\"}}"
+                    )));
+                }
+                let sens = sensitivity.unwrap_or(0.5);
+                if !sens.is_finite() || !(0.0..=1.0).contains(&sens) {
+                    return Err(invalid_args(format!(
+                        "sensitivity must be between 0 and 1 (got {sens})"
+                    )));
+                }
+                let file = slicer_audio_file(&project, track, audio)?;
+                let dur = file.frames as f64 / f64::from(file.sample_rate);
+                let (mono, rate) = self.decode_audio_blob(file, audio)?;
+                let mut times = rdaw_analysis::onsets(&mono, rate, sens as f32);
+                // An onset is always inside the file, but a remote
+                // doc's `frames` can disagree with the decoded length —
+                // keep only markers set_slice_markers would accept.
+                times.retain(|&t| t >= 0.0 && t < dur);
+                times.sort_by(f64::total_cmp);
+                times.dedup();
+                if times.is_empty() {
+                    return Err(invalid_args(format!(
+                        "no transients detected in audio \"{audio}\" at sensitivity {sens} — raise it (try 0.8: {{\"track\":\"{track}\",\"method\":\"transients\",\"sensitivity\":0.8}}) or slice an even grid instead: {{\"track\":\"{track}\",\"method\":\"grid\",\"count\":16}}"
+                    )));
+                }
+                truncated = times.len() > max;
+                times.truncate(max);
+                times
+            }
+            AutoSliceMethod::Grid => {
+                if sensitivity.is_some() {
+                    return Err(invalid_args(format!(
+                        "method \"grid\" takes no \"sensitivity\" — drop it (\"sensitivity\" is for method \"transients\"). Example: {{\"track\":\"{track}\",\"method\":\"grid\",\"count\":16}}"
+                    )));
+                }
+                let n = count.ok_or_else(|| {
+                    invalid_args(format!(
+                        "method \"grid\" needs \"count\" — how many equal slices, 1..={max} on this slicer (root_key {root_key} + i must stay ≤ 127). Example: {{\"track\":\"{track}\",\"method\":\"grid\",\"count\":16}}"
+                    ))
+                })? as usize;
+                if n == 0 || n > max {
+                    return Err(invalid_args(format!(
+                        "count must be between 1 and {max} — this slicer takes at most {max} markers (slice i plays at root_key {root_key} + i, which must stay ≤ 127). Got {n}"
+                    )));
+                }
+                let file = slicer_audio_file(&project, track, audio)?;
+                let dur = file.frames as f64 / f64::from(file.sample_rate);
+                let step = dur / n as f64;
+                let mut markers: Vec<f64> = (0..n).map(|i| round_dec(i as f64 * step, 6)).collect();
+                // Rounding to 1e-6 s can only collide or reach `dur` on
+                // a degenerate file — keep the list valid for
+                // set_slice_markers either way.
+                markers.retain(|&m| m < dur);
+                markers.dedup();
+                markers
+            }
+        };
+        let mut ok = self.set_slice_markers(track, &markers, origin)?;
+        ok.value["method"] = json!(method);
+        if method == AutoSliceMethod::Transients {
+            ok.value["truncated"] = json!(truncated);
+        }
+        Ok(ok)
     }
 
     /// `set_loop`: `{start,end}` writes `loop_region`, `{clear:true}`
@@ -7187,6 +7261,39 @@ impl Core {
         }))
     }
 
+    /// The whole blob behind `file` decoded and mixed down to mono —
+    /// the shared audio-id decode of `analyze_audio` and `auto_slice`
+    /// (`"transients"`). `audio_not_synced` while the blob is still
+    /// being fetched (retry, the caller cannot fix the id),
+    /// `audio_decode` when it cannot be read; `source` names the
+    /// audio id in both errors.
+    fn decode_audio_blob(
+        &self,
+        file: &AudioFile,
+        source: &str,
+    ) -> Result<(Vec<f32>, u32), CoreError> {
+        let path = self.media_dir.join(&file.hash);
+        if !path.is_file() {
+            return Err(CoreError::new(
+                "audio_not_synced",
+                format!(
+                    "audio \"{source}\" (\"{}\") has not synced to this machine yet — its blob is still being fetched. Retry once sync finishes",
+                    file.name
+                ),
+            ));
+        }
+        let (rate, channels, interleaved) = media::decode(&path).map_err(|e| {
+            CoreError::new(
+                "audio_decode",
+                format!("cannot decode audio \"{source}\": {e}"),
+            )
+        })?;
+        Ok((
+            mixdown_channels(&interleaved, usize::from(channels.max(1))),
+            rate,
+        ))
+    }
+
     /// `analyze_audio`: decode the source — an audio id's whole blob
     /// (same `audio_not_synced`/`audio_decode` contract as
     /// `audio_peaks`) or an audio clip's played region of its active
@@ -7202,26 +7309,7 @@ impl Core {
     ) -> Result<Value, CoreError> {
         let project = self.doc.materialize().project;
         let (mono, rate) = if let Some(file) = project.audio.get(source) {
-            let path = self.media_dir.join(&file.hash);
-            if !path.is_file() {
-                return Err(CoreError::new(
-                    "audio_not_synced",
-                    format!(
-                        "audio \"{source}\" (\"{}\") has not synced to this machine yet — its blob is still being fetched. Retry once sync finishes",
-                        file.name
-                    ),
-                ));
-            }
-            let (rate, channels, interleaved) = media::decode(&path).map_err(|e| {
-                CoreError::new(
-                    "audio_decode",
-                    format!("cannot decode audio \"{source}\": {e}"),
-                )
-            })?;
-            (
-                mixdown_channels(&interleaved, usize::from(channels.max(1))),
-                rate,
-            )
+            self.decode_audio_blob(file, source)?
         } else {
             match find_clip(&project, source) {
                 Some((_, clip @ Clip::AudioClip { .. })) => {
@@ -8194,6 +8282,53 @@ fn is_slicer_track(t: &Track) -> bool {
             instrument: Instrument::Slicer { .. },
         }
     )
+}
+
+/// The slicer fields `set_slice_markers`/`auto_slice` validate and
+/// write: `(track, audio id, current markers, root_key)` of the
+/// track's `Instrument::Slicer`. Shared error contract: unknown id →
+/// [`unknown_track_err`], a non-instrument track →
+/// [`not_instrument_track_err`], another instrument →
+/// [`non_slicer_track_err`].
+fn slicer_parts<'p>(
+    project: &'p Project,
+    track: &str,
+) -> Result<(&'p Track, &'p str, &'p [f64], u8), CoreError> {
+    let tr = project
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .ok_or_else(|| unknown_track_err(project, track))?;
+    let TrackKind::Instrument { instrument } = &tr.kind else {
+        return Err(not_instrument_track_err(project, tr));
+    };
+    let Instrument::Slicer {
+        audio,
+        markers_sec,
+        root_key,
+        ..
+    } = instrument
+    else {
+        return Err(non_slicer_track_err(project, tr, instrument));
+    };
+    Ok((tr, audio, markers_sec, *root_key))
+}
+
+/// The slicer's audio file in `project.audio` — the shared
+/// `set_slice_markers`/`auto_slice` dangling-id error: names the
+/// track and the fix (`set_instrument` preset `"slicer"` with a valid
+/// audio id; the imported ids are listed).
+fn slicer_audio_file<'p>(
+    project: &'p Project,
+    track: &str,
+    audio: &str,
+) -> Result<&'p AudioFile, CoreError> {
+    project.audio.get(audio).ok_or_else(|| {
+        invalid_args(format!(
+            "the slicer on track \"{track}\" references audio \"{audio}\", which is not in project.audio — re-set it with set_instrument: {{\"track\":\"{track}\",\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}}. Imported audio: {}",
+            audio_id_list(project)
+        ))
+    })
 }
 
 /// `invalid_args` for `set_slice_markers` on a track whose instrument

@@ -5,7 +5,8 @@
 
 use loro::{LoroList, LoroMap, LoroMovableList};
 use rdaw_core::{
-    Command, Core, CoreError, Instrument, Origin, ProjectDoc, Query, TrackKind, SLICER_ROOT_DEFAULT,
+    AutoSliceMethod, Command, Core, CoreError, Instrument, Origin, ProjectDoc, Query, TrackKind,
+    SLICER_ROOT_DEFAULT,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -463,6 +464,278 @@ fn materialize_sanitizes_bad_remote_markers() {
             m.warnings
         );
     }
+}
+
+/// A 48kHz mono i16 WAV of exponentially decaying noise bursts —
+/// `hits` as `(start_sec, peak amplitude)` — over a −70 dBFS floor,
+/// so `auto_slice` `"transients"` has real transients to find. Same
+/// constructions as the analysis truth tests (golden-ratio weyl
+/// floor, `add_burst` clicks).
+fn write_hits_wav(dir: &Path, name: &str, hits: &[(f64, f64)], secs: f64) -> PathBuf {
+    let path = dir.join(format!("{name}.wav"));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let frames = (secs * 48_000.0) as usize;
+    let mut pcm: Vec<f64> = (0..frames)
+        .map(|i| {
+            let h = (i as u32).wrapping_mul(2_654_435_761);
+            f64::from(3.16e-4 * ((h >> 8) as f32 / 8_388_608.0 - 1.0))
+        })
+        .collect();
+    for (k, &(start, amp)) in hits.iter().enumerate() {
+        let t0 = (start * 48_000.0) as usize;
+        // 5 ms burst, 1.5 ms decay constant — a percussive click.
+        for i in 0..(0.005 * 48_000.0) as usize {
+            let h = (i as u32).wrapping_mul(747_796_405).wrapping_add(k as u32);
+            let n = f64::from((h >> 8) as f32 / 8_388_608.0 - 1.0);
+            if let Some(s) = pcm.get_mut(t0 + i) {
+                *s += amp * n * (-(i as f64) / 72.0).exp();
+            }
+        }
+    }
+    let mut w = hound::WavWriter::create(&path, spec).unwrap();
+    for s in pcm {
+        w.write_sample((s.clamp(-1.0, 1.0) * f64::from(i16::MAX)) as i16)
+            .unwrap();
+    }
+    w.finalize().unwrap();
+    path
+}
+
+fn auto_slice(
+    core: &mut Core,
+    track: &str,
+    method: AutoSliceMethod,
+    sensitivity: Option<f64>,
+    count: Option<u32>,
+) -> Result<Value, CoreError> {
+    cmd(
+        core,
+        Command::AutoSlice {
+            track: track.to_string(),
+            method,
+            sensitivity,
+            count,
+        },
+    )
+}
+
+#[test]
+fn auto_slice_transients_within_5ms() {
+    let dir = temp_dir("autoslice-transients");
+    let mut core = Core::new();
+    // Seven hits, varied amplitudes, off the grid, none at 0.
+    let hits = [
+        (0.183, 0.8),
+        (0.437, 0.45),
+        (0.782, 0.65),
+        (1.121, 0.35),
+        (1.467, 0.75),
+        (1.834, 0.5),
+        (2.195, 0.6),
+    ];
+    let src = write_hits_wav(&dir, "break", &hits, 2.6);
+    let audio_id = cmd(
+        &mut core,
+        Command::ImportAudio {
+            path: src.to_string_lossy().into_owned(),
+        },
+    )
+    .unwrap()["audio_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tid = add_track(&mut core);
+    set_slicer(&mut core, &tid, &audio_id);
+
+    let v = auto_slice(&mut core, &tid, AutoSliceMethod::Transients, None, None).unwrap();
+    assert_eq!(v["method"], json!("transients"));
+    assert_eq!(v["truncated"], json!(false));
+    let markers: Vec<f64> = v["markers_sec"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_f64().unwrap())
+        .collect();
+    assert_eq!(
+        markers.len(),
+        hits.len(),
+        "one marker per hit, no extras: {markers:?}"
+    );
+    for &(t, _) in &hits {
+        let err = markers
+            .iter()
+            .map(|&m| (m - t).abs())
+            .fold(f64::MAX, f64::min);
+        assert!(
+            err <= 0.005,
+            "no marker within 5 ms of hit {t}: {markers:?}"
+        );
+    }
+    for &m in &markers {
+        let err = hits
+            .iter()
+            .map(|&(t, _)| (m - t).abs())
+            .fold(f64::MAX, f64::min);
+        assert!(err <= 0.005, "marker {m} is > 5 ms off a hit: {markers:?}");
+    }
+    let (_, doc_markers, _) = slicer(&core, &tid);
+    assert_eq!(doc_markers, markers, "the doc holds the reply's markers");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_slice_grid_evenly_spaced() {
+    let dir = temp_dir("autoslice-grid");
+    let mut core = Core::new();
+    let audio_id = import_audio(&mut core, &dir, "loop", 96_000); // 2.0 s
+    let tid = add_track(&mut core);
+    set_slicer(&mut core, &tid, &audio_id);
+
+    let v = auto_slice(&mut core, &tid, AutoSliceMethod::Grid, None, Some(8)).unwrap();
+    assert_eq!(v["method"], json!("grid"));
+    assert!(
+        v.get("truncated").is_none(),
+        "grid has no truncated field: {v}"
+    );
+    assert_eq!(v["slices"], json!(8));
+    let markers: Vec<f64> = v["markers_sec"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_f64().unwrap())
+        .collect();
+    assert_eq!(markers.len(), 8);
+    let dur = 96_000f64 / 48_000.0;
+    let step = dur / 8.0;
+    for (i, &m) in markers.iter().enumerate() {
+        assert!(
+            (m - i as f64 * step).abs() <= 1e-6,
+            "marker {i} = {m}, expected {}",
+            i as f64 * step
+        );
+    }
+    for w in markers.windows(2) {
+        assert!(
+            (w[1] - w[0] - step).abs() <= 1e-6,
+            "spacing {} ≠ {step}",
+            w[1] - w[0]
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_slice_is_one_undo_step() {
+    let dir = temp_dir("autoslice-undo");
+    let mut core = Core::new();
+    let audio_id = import_audio(&mut core, &dir, "loop", 96_000); // 2.0 s
+    let tid = add_track(&mut core);
+    set_slicer(&mut core, &tid, &audio_id);
+    set_markers(&mut core, &tid, &[0.0, 0.25]).unwrap();
+
+    let undo_before = core.undo_count();
+    auto_slice(&mut core, &tid, AutoSliceMethod::Grid, None, Some(4)).unwrap();
+    assert_eq!(
+        core.undo_count(),
+        undo_before + 1,
+        "auto_slice is one undo step"
+    );
+    let (_, markers, _) = slicer(&core, &tid);
+    assert_eq!(markers.len(), 4);
+
+    cmd(&mut core, Command::Undo {}).unwrap();
+    let (_, markers, _) = slicer(&core, &tid);
+    assert_eq!(
+        markers,
+        vec![0.0, 0.25],
+        "one undo restores the previous markers exactly"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_slice_errors_are_fixable() {
+    let dir = temp_dir("autoslice-errors");
+    let mut core = Core::new();
+    let audio_id = import_audio(&mut core, &dir, "loop", 96_000);
+    let tid = add_track(&mut core);
+    set_slicer(&mut core, &tid, &audio_id);
+
+    // A kit track → the same error set_slice_markers gives: it names
+    // the actual instrument and lists the slicer track ids.
+    let kit = core
+        .project()
+        .tracks
+        .iter()
+        .find(|t| {
+            matches!(
+                &t.kind,
+                TrackKind::Instrument {
+                    instrument: Instrument::Sampler { .. },
+                }
+            )
+        })
+        .expect("the default project ships a kit track")
+        .id
+        .clone();
+    let e = auto_slice(&mut core, &kit, AutoSliceMethod::Transients, None, None).unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("kit sampler") && e.message.contains(&tid),
+        "the error names the instrument and lists the slicer track: {}",
+        e.message
+    );
+
+    // Grid without count → names the arg and its range.
+    let e = auto_slice(&mut core, &tid, AutoSliceMethod::Grid, None, None).unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("\"count\""), "{}", e.message);
+    assert!(
+        e.message.contains("92"),
+        "the error names the max: {}",
+        e.message
+    );
+
+    // Count over the cap → names the max.
+    let e = auto_slice(&mut core, &tid, AutoSliceMethod::Grid, None, Some(93)).unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("92"), "{}", e.message);
+
+    // Sensitivity on grid → says which arg to drop.
+    let e = auto_slice(&mut core, &tid, AutoSliceMethod::Grid, Some(0.8), Some(8)).unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("sensitivity") && e.message.contains("drop"),
+        "{}",
+        e.message
+    );
+
+    // Count on transients → says which arg to drop.
+    let e = auto_slice(&mut core, &tid, AutoSliceMethod::Transients, None, Some(8)).unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(
+        e.message.contains("count") && e.message.contains("drop"),
+        "{}",
+        e.message
+    );
+
+    // Sensitivity out of range → names the range.
+    let e = auto_slice(
+        &mut core,
+        &tid,
+        AutoSliceMethod::Transients,
+        Some(1.5),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("between 0 and 1"), "{}", e.message);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

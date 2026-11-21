@@ -1,6 +1,21 @@
 {
   "Command": {
     "$defs": {
+      "AutoSliceMethod": {
+        "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+        "oneOf": [
+          {
+            "const": "transients",
+            "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+            "type": "string"
+          },
+          {
+            "const": "grid",
+            "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+            "type": "string"
+          }
+        ]
+      },
       "NewNote": {
         "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
         "properties": {
@@ -2643,6 +2658,56 @@
           },
           "cmd": {
             "const": "set_slice_markers",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set a slicer track's slice markers automatically.\n\n`track`: id of a slicer-instrument track (same target as\n`set_slice_markers`: a `get_track` → `kind.instrument.type ==\n\"slicer\"` track — another instrument kind errors naming it and\nlisting the slicer tracks). `method`: where the markers come\nfrom —\n\n- `\"transients\"`: onset detection over the sliced file's mono\n  mixdown — one marker per detected hit, each sitting on a\n  real transient (nothing is forced at 0: audio before the\n  first onset simply belongs to no slice's start). Args:\n  `sensitivity` 0.0–1.0, default 0.5 — higher catches fainter\n  hits; `count` does not apply — sending it errors, drop it.\n  No detectable transients errors saying to raise sensitivity\n  or use `\"grid\"`. More onsets than the marker cap keeps the\n  first `cap` and reports `\"truncated\":true`. Needs the audio\n  blob on this machine (`audio_not_synced` while it fetches).\n- `\"grid\"`: `count` evenly spaced markers —\n  `i × duration / count` for i in 0..count, so slice 0 always\n  starts at 0. `count` is required: 1 to the track's marker\n  cap (`128 - root_key`, 92 on a default-root slicer — the\n  error names the max). `sensitivity` does not apply —\n  sending it errors, drop it.\n\nWrites through the same path as `set_slice_markers`: one\ncommit, one undo step, `changed:false` when the computed\nmarkers equal the current ones. Returns\n`{\"track_id\":\"<id>\",\"markers_sec\":[...],\"slices\":<N>,\"method\":\"<method>\"}`\nplus `\"truncated\":true|false` for `\"transients\"`. Undoable.\nGrid call: `{\"cmd\":\"auto_slice\",\"args\":{\"track\":\"t3f9k1\",\"method\":\"grid\",\"count\":16}}`.\n\nExample: `{\"cmd\":\"auto_slice\",\"args\":{\"track\":\"t3f9k1\",\"method\":\"transients\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "count": {
+                "default": null,
+                "description": "`\"grid\"` only, required: how many equal slices — 1 to the\ntrack's marker cap (`128 - root_key`). Omit for\n`\"transients\"`.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "method": {
+                "$ref": "#/$defs/AutoSliceMethod",
+                "description": "`\"transients\"` (onset detection) or `\"grid\"` (evenly\nspaced markers)."
+              },
+              "sensitivity": {
+                "default": null,
+                "description": "`\"transients\"` only: onset sensitivity 0.0–1.0, default\n0.5. Omit for `\"grid\"`.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "track": {
+                "description": "Id of a slicer track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "method"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "auto_slice",
             "type": "string"
           }
         },

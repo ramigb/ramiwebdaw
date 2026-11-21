@@ -15,7 +15,7 @@ pub use crate::core::{
     analyze_features, AnalyzeOpts, AudioDeviceInfo, Core, CoreError, DispatchOk, PreviewSource,
     RecordingState, TransportState, ViewState, ANALYZE_FEATURES,
 };
-pub use command::{Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
+pub use command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
 pub use doc::{DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc};
 pub use model::{
     slicer_max_markers, AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Instrument,

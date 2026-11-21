@@ -1573,6 +1573,56 @@ pub enum Command {
         markers_sec: Vec<f64>,
     },
 
+    /// Set a slicer track's slice markers automatically.
+    ///
+    /// `track`: id of a slicer-instrument track (same target as
+    /// `set_slice_markers`: a `get_track` → `kind.instrument.type ==
+    /// "slicer"` track — another instrument kind errors naming it and
+    /// listing the slicer tracks). `method`: where the markers come
+    /// from —
+    ///
+    /// - `"transients"`: onset detection over the sliced file's mono
+    ///   mixdown — one marker per detected hit, each sitting on a
+    ///   real transient (nothing is forced at 0: audio before the
+    ///   first onset simply belongs to no slice's start). Args:
+    ///   `sensitivity` 0.0–1.0, default 0.5 — higher catches fainter
+    ///   hits; `count` does not apply — sending it errors, drop it.
+    ///   No detectable transients errors saying to raise sensitivity
+    ///   or use `"grid"`. More onsets than the marker cap keeps the
+    ///   first `cap` and reports `"truncated":true`. Needs the audio
+    ///   blob on this machine (`audio_not_synced` while it fetches).
+    /// - `"grid"`: `count` evenly spaced markers —
+    ///   `i × duration / count` for i in 0..count, so slice 0 always
+    ///   starts at 0. `count` is required: 1 to the track's marker
+    ///   cap (`128 - root_key`, 92 on a default-root slicer — the
+    ///   error names the max). `sensitivity` does not apply —
+    ///   sending it errors, drop it.
+    ///
+    /// Writes through the same path as `set_slice_markers`: one
+    /// commit, one undo step, `changed:false` when the computed
+    /// markers equal the current ones. Returns
+    /// `{"track_id":"<id>","markers_sec":[...],"slices":<N>,"method":"<method>"}`
+    /// plus `"truncated":true|false` for `"transients"`. Undoable.
+    /// Grid call: `{"cmd":"auto_slice","args":{"track":"t3f9k1","method":"grid","count":16}}`.
+    ///
+    /// Example: `{"cmd":"auto_slice","args":{"track":"t3f9k1","method":"transients"}}`
+    AutoSlice {
+        /// Id of a slicer track.
+        track: String,
+        /// `"transients"` (onset detection) or `"grid"` (evenly
+        /// spaced markers).
+        method: AutoSliceMethod,
+        /// `"transients"` only: onset sensitivity 0.0–1.0, default
+        /// 0.5. Omit for `"grid"`.
+        #[serde(default)]
+        sensitivity: Option<f64>,
+        /// `"grid"` only, required: how many equal slices — 1 to the
+        /// track's marker cap (`128 - root_key`). Omit for
+        /// `"transients"`.
+        #[serde(default)]
+        count: Option<u32>,
+    },
+
     /// Start playback.
     ///
     /// Runtime state only: not saved, not synced to peers, NOT undoable.
@@ -2000,6 +2050,7 @@ impl Command {
             Command::SetInstrument { .. } => "set_instrument",
             Command::SetInstrumentParam { .. } => "set_instrument_param",
             Command::SetSliceMarkers { .. } => "set_slice_markers",
+            Command::AutoSlice { .. } => "auto_slice",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
             Command::StartRecording {} => "start_recording",
@@ -2083,9 +2134,23 @@ impl Command {
                 | Command::SetInstrument { .. }
                 | Command::SetInstrumentParam { .. }
                 | Command::SetSliceMarkers { .. }
+                | Command::AutoSlice { .. }
                 | Command::ImportAudio { .. }
         )
     }
+}
+
+/// `auto_slice`'s `method` — where the slice markers come from.
+/// Serializes as the snake_case strings `"transients"`/`"grid"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoSliceMethod {
+    /// Onset detection (`rdaw_analysis::onsets`) over the sliced
+    /// file's mono mixdown — one marker per detected transient.
+    Transients,
+    /// `count` evenly spaced markers across the file's duration,
+    /// starting at 0.
+    Grid,
 }
 
 /// One note for [`Command::AddNotes`] — see that command's description for

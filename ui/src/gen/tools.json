@@ -606,6 +606,21 @@
       "description": "Append notes to a pattern.\n\n`pattern`: id of an existing pattern (a key of\n`get_context` → `project.patterns`, or `create_pattern` →\n`pattern_id`; an unknown id errors and lists the valid ones).\n`notes`: note objects appended in order — `key` is a MIDI note\n0–127 (starter kit GM keys 35–70), `start` the offset in ticks from\nthe pattern start with 0 ≤ start < the pattern's `length_ticks`,\n`len` ≥ 1 ticks (PPQ 960, 4/4: 1 bar = 3840, one 16th step = 240),\n`vel` 0–1 default 0.8, `detune` semitones default 0. The whole call\nis validated first: one bad note rejects everything and the error\nnames `notes[<index>]` plus the valid range. Returns\n`{\"note_ids\":[...]}` in input order. Undoable.\n\nExample: `{\"cmd\":\"add_notes\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"key\":36,\"start\":0,\"len\":240},{\"key\":36,\"start\":960,\"len\":240,\"vel\":0.9}]}}`",
       "input_schema": {
         "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
           "NewNote": {
             "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
             "properties": {
@@ -805,6 +820,21 @@
       "description": "Change fields of existing notes in a pattern.\n\n`pattern`: id of an existing pattern. `updates`: objects\n`{id, key?, start?, len?, vel?, detune?}` — the `id` of an existing\nnote plus only the fields to change. Unknown ids or out-of-range\nvalues reject the whole call; the error names `updates[<index>]`\nand the valid range (same rules as `add_notes`: key 0–127, start\n< the pattern's `length_ticks`, len ≥ 1, vel 0–1, detune finite).\nReturns `{\"updated\":<count>}`. Undoable.\n\nExample: `{\"cmd\":\"update_notes\",\"args\":{\"pattern\":\"p3f9k1\",\"updates\":[{\"id\":\"t1-3\",\"vel\":0.5},{\"id\":\"t1-4\",\"start\":480}]}}`",
       "input_schema": {
         "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
           "NewNote": {
             "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
             "properties": {
@@ -1892,6 +1922,21 @@
       "description": "Add a pad to a kit-sampler track.\n\n`track`: id of a track whose instrument is a kit sampler (a\n`project.tracks[].id` from `get_context`; an unknown id errors and\nlists the kit track ids). `key`: MIDI note 0–127 that triggers the\npad; it must be free on that kit — if it is taken the error lists\nthe used keys (change that pad with `update_pad` instead).\n`sample`: what the pad plays. Accepted values are `\"kit:<name>\"`\nwhere `<name>` is a starter-kit sample — valid refs:\n`\"kit:kick\"`, `\"kit:kick_808\"`, `\"kit:snare\"`, `\"kit:clap\"`,\n`\"kit:rim\"`, `\"kit:hat_closed\"`, `\"kit:hat_open\"`, `\"kit:shaker\"`,\n`\"kit:tom\"`, `\"kit:perc_1\"`, `\"kit:perc_2\"`, `\"kit:crash\"` (an\nunknown ref errors and lists them). Imported-audio refs arrive\nwith `import_audio`; folder paths are never stored in the doc —\npeers must never receive local paths.\n\nOptional fields default like a fresh pad: `gain_db` −60–12 dB\n(0), `pan` −1–1 (0 = center), `pitch` −24–24 semitones (0),\n`start`/`end` 0–1 fractions of the sample with `start < end`\n(0, 1 = the whole sample), `attack_ms`/`decay_ms` 0–5000 (0),\n`sustain` 0–1 (1), `release_ms` 0–10000 (5), `choke` group 0–16\n(0 = none; pads in the same group cut each other), `mode`\n`\"one_shot\"` (play to the end) or `\"gated\"` (stop at note-off;\ndefault `\"one_shot\"`). Returns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_pad\",\"args\":{\"track\":\"t3f9k1\",\"key\":50,\"sample\":\"kit:rim\",\"choke\":2}}`",
       "input_schema": {
         "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
           "NewNote": {
             "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
             "properties": {
@@ -2172,6 +2217,21 @@
       "description": "Change fields of an existing pad on a kit-sampler track.\n\n`track`: id of a kit-sampler track. `pad`: id of a pad on that kit\n(`get_track` → `track.kind.instrument.mode.pads[].id`; an unknown\nid errors and lists the kit's pads with their keys and samples).\nPass at least one of `key`, `sample`, `gain_db`, `pan`, `pitch`,\n`start`, `end`, `attack_ms`, `decay_ms`, `sustain`, `release_ms`,\n`choke`, `mode` — a call with none errors and lists the field\nnames. Ranges and defaults are the same as `add_pad`. Moving\n`key` onto a key another pad already uses errors and lists the\nused keys; an unknown `sample` errors and lists the valid\n`\"kit:<name>\"` refs. `start`/`end` are checked as a pair against\nthe pad's other value: the effective start must stay < the\neffective end. Fields not passed keep their current value.\nReturns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"update_pad\",\"args\":{\"track\":\"t3f9k1\",\"pad\":\"p8c2d0\",\"pitch\":-2,\"choke\":1}}`",
       "input_schema": {
         "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
           "NewNote": {
             "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
             "properties": {
@@ -2568,6 +2628,210 @@
       "name": "set_slice_markers"
     },
     {
+      "description": "Set a slicer track's slice markers automatically.\n\n`track`: id of a slicer-instrument track (same target as\n`set_slice_markers`: a `get_track` → `kind.instrument.type ==\n\"slicer\"` track — another instrument kind errors naming it and\nlisting the slicer tracks). `method`: where the markers come\nfrom —\n\n- `\"transients\"`: onset detection over the sliced file's mono\n  mixdown — one marker per detected hit, each sitting on a\n  real transient (nothing is forced at 0: audio before the\n  first onset simply belongs to no slice's start). Args:\n  `sensitivity` 0.0–1.0, default 0.5 — higher catches fainter\n  hits; `count` does not apply — sending it errors, drop it.\n  No detectable transients errors saying to raise sensitivity\n  or use `\"grid\"`. More onsets than the marker cap keeps the\n  first `cap` and reports `\"truncated\":true`. Needs the audio\n  blob on this machine (`audio_not_synced` while it fetches).\n- `\"grid\"`: `count` evenly spaced markers —\n  `i × duration / count` for i in 0..count, so slice 0 always\n  starts at 0. `count` is required: 1 to the track's marker\n  cap (`128 - root_key`, 92 on a default-root slicer — the\n  error names the max). `sensitivity` does not apply —\n  sending it errors, drop it.\n\nWrites through the same path as `set_slice_markers`: one\ncommit, one undo step, `changed:false` when the computed\nmarkers equal the current ones. Returns\n`{\"track_id\":\"<id>\",\"markers_sec\":[...],\"slices\":<N>,\"method\":\"<method>\"}`\nplus `\"truncated\":true|false` for `\"transients\"`. Undoable.\nGrid call: `{\"cmd\":\"auto_slice\",\"args\":{\"track\":\"t3f9k1\",\"method\":\"grid\",\"count\":16}}`.\n\nExample: `{\"cmd\":\"auto_slice\",\"args\":{\"track\":\"t3f9k1\",\"method\":\"transients\"}}`",
+      "input_schema": {
+        "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
+          "NewNote": {
+            "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "len": {
+                "description": "Note length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Start offset in ticks from the pattern start, < the pattern's\n`length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "start",
+              "len"
+            ],
+            "type": "object"
+          },
+          "NoteUpdate": {
+            "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "New pitch offset in semitones.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Id of the note to change (from `add_notes` → `note_ids` or\n`get_pattern` → `notes[].id`).",
+                "type": "string"
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "len": {
+                "default": null,
+                "description": "New length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New start offset in ticks, < the pattern's `length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "vel": {
+                "default": null,
+                "description": "New velocity, 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "PadMode": {
+            "description": "How a pad plays its sample. Serializes as `\"one_shot\"` or `\"gated\"`.",
+            "oneOf": [
+              {
+                "const": "one_shot",
+                "description": "Play the sample to the end regardless of the note length (default).",
+                "type": "string"
+              },
+              {
+                "const": "gated",
+                "description": "Stop the sample at note-off (the release stage still applies).",
+                "type": "string"
+              }
+            ]
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "default": null,
+            "description": "`\"grid\"` only, required: how many equal slices — 1 to the\ntrack's marker cap (`128 - root_key`). Omit for\n`\"transients\"`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "method": {
+            "$ref": "#/$defs/AutoSliceMethod",
+            "description": "`\"transients\"` (onset detection) or `\"grid\"` (evenly\nspaced markers)."
+          },
+          "sensitivity": {
+            "default": null,
+            "description": "`\"transients\"` only: onset sensitivity 0.0–1.0, default\n0.5. Omit for `\"grid\"`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "track": {
+            "description": "Id of a slicer track.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "method"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "auto_slice"
+    },
+    {
       "description": "Start playback.\n\nRuntime state only: not saved, not synced to peers, NOT undoable.\nSets `playing` true (see `get_transport`); the playhead keeps its\nposition — use `set_playhead` to move it.\n\nExample: `{\"cmd\":\"play\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
@@ -2895,6 +3159,21 @@
       "description": "Focus a UI view — the playlist, step sequencer, piano roll, or\nmixer.\n\n`view`: `\"playlist\"` | `\"steps\"` | `\"piano\"` | `\"mixer\"`; any\nother value errors and lists the four. `target`: the id of the\npattern or track the view shows (an unknown id errors and lists\nthe valid pattern and track ids); omit it to keep the current\ntarget, pass `null` to clear it. `range`: the visible tick\nrange `{start,end}` with `end` > `start` (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240); omit it to keep the current range,\npass `null` to clear it.\n\nRuntime view state only: never written to the document, never\nsynced to peers, NOT undoable and no history entry — safe to\ncall inside `begin_tx`…`end_tx` (it never joins the undo group).\nReturns `{\"view\":{view,target,range,selection}}` — the full\nview state (`selection` is set with `select`).\n\nExample: `{\"cmd\":\"show\",\"args\":{\"view\":\"steps\",\"target\":\"p3f9k1\"}}`",
       "input_schema": {
         "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
           "NewNote": {
             "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
             "properties": {

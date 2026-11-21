@@ -223,6 +223,7 @@ mod tests {
                 "set_instrument",
                 "set_instrument_param",
                 "set_slice_markers",
+                "auto_slice",
                 "play",
                 "stop",
                 "start_recording",
