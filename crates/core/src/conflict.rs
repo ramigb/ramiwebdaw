@@ -942,6 +942,24 @@ fn write_instrument(im: &LoroMap, instrument: &Instrument) -> LoroResult<()> {
             mode.insert("sample", sample.clone())?;
             mode.insert("root", i64::from(*root))?;
         }
+        Instrument::Slicer {
+            audio,
+            markers_sec,
+            root_key,
+            params,
+        } => {
+            im.insert("type", "slicer")?;
+            im.insert("audio", audio.clone())?;
+            let ml = im.insert_container("markers_sec", LoroList::new())?;
+            for m in markers_sec {
+                ml.push(*m)?;
+            }
+            im.insert("root_key", i64::from(*root_key))?;
+            let pm = im.insert_container("params", LoroMap::new())?;
+            for (id, v) in params {
+                pm.insert(id, *v)?;
+            }
+        }
     }
     Ok(())
 }

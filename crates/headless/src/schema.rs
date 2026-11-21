@@ -222,6 +222,7 @@ mod tests {
                 "remove_pad",
                 "set_instrument",
                 "set_instrument_param",
+                "set_slice_markers",
                 "play",
                 "stop",
                 "start_recording",

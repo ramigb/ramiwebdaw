@@ -35,13 +35,14 @@ use crate::doc::{
 };
 use crate::media;
 use crate::model::{
-    ChatRole, Clip, Instrument, Pad, PadMode, Pattern, PatternOrigin, Project, SamplerMode, Slot,
-    Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
-    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, FADE_CURVES,
-    MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
-    PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    PPQ, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    slicer_max_markers, ChatRole, Clip, Instrument, Pad, PadMode, Pattern, PatternOrigin, Project,
+    SamplerMode, Slot, Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
+    CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY,
+    FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
+    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, PPQ, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS, TEMPO_MAX,
+    TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -1108,14 +1109,20 @@ impl Core {
                 &origin,
             ),
             Command::RemovePad { track, pad } => self.remove_pad(&track, &pad, &origin),
-            Command::SetInstrument { track, preset } => {
-                self.set_instrument(&track, &preset, &origin)
-            }
+            Command::SetInstrument {
+                track,
+                preset,
+                audio,
+            } => self.set_instrument(&track, &preset, audio.as_deref(), &origin),
             Command::SetInstrumentParam {
                 track,
                 param,
                 value,
             } => self.set_instrument_param(&track, &param, &value, &origin),
+            Command::SetSliceMarkers {
+                track,
+                markers_sec,
+            } => self.set_slice_markers(&track, &markers_sec, &origin),
             Command::Play {} => {
                 self.transport.playing = true;
                 Ok(DispatchOk {
@@ -2651,6 +2658,11 @@ impl Core {
                 preset_id_list()
             )));
         };
+        if matches!(preset_row.body, PresetBody::Slicer) {
+            return Err(invalid_args(format!(
+                "instrument_preset \"{preset}\" needs an imported audio file — add_track cannot take one. Add a plain instrument track first: {{\"kind\":\"instrument\"}}, then set_instrument: {{\"track\":\"<track_id>\",\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}} (audio ids come from import_audio / get_context → project.audio)"
+            )));
+        }
         let project = self.doc.materialize().project;
         let existing: HashSet<&str> = project.tracks.iter().map(|t| t.name.as_str()).collect();
         let name = match name {
@@ -2686,7 +2698,7 @@ impl Core {
                 tm.insert("role", role)?;
                 tm.insert("kind", "instrument")?;
                 let im = tm.insert_container("instrument", LoroMap::new())?;
-                write_instrument_body(&im, body, &pads)?;
+                write_instrument_body(&im, body, &pads, None)?;
                 tm.insert_container("clips", LoroList::new())?;
                 tm.insert("mute", false)?;
                 tm.insert("solo", false)?;
@@ -6011,12 +6023,14 @@ impl Core {
     /// `set_instrument`: validates the track and preset id, then swaps
     /// the track's whole `instrument` map for the preset's body — the
     /// same writer `add_track` uses — inside ONE commit (one undo
-    /// step). The track's name, role, patterns, slots and clips are
-    /// untouched; kit bodies get fresh pad ids.
+    /// step). The `"slicer"` preset also needs `audio`, an id from
+    /// `project.audio`. The track's name, role, patterns, slots and
+    /// clips are untouched; kit bodies get fresh pad ids.
     fn set_instrument(
         &mut self,
         track: &str,
         preset: &str,
+        audio: Option<&str>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
@@ -6033,6 +6047,21 @@ impl Core {
                 "unknown preset \"{preset}\". Valid presets: {} (see list_instruments_and_presets). Example: {{\"track\":\"{track}\",\"preset\":\"808\"}}",
                 preset_id_list()
             )));
+        };
+        let slicer_audio = match (matches!(preset_row.body, PresetBody::Slicer), audio) {
+            (true, Some(a)) => {
+                if !project.audio.contains_key(a) {
+                    return Err(unknown_audio_err(&project, a));
+                }
+                Some(a.to_string())
+            }
+            (true, None) => return Err(slicer_needs_audio_err(&project)),
+            (false, Some(_)) => {
+                return Err(invalid_args(format!(
+                    "\"audio\" only applies to preset \"slicer\" — omit it. Example: {{\"track\":\"{track}\",\"preset\":\"{preset}\"}}"
+                )))
+            }
+            (false, None) => None,
         };
         let name = tr.name.clone();
         let preset_name = preset_row.name;
@@ -6055,7 +6084,7 @@ impl Core {
                 // the swap atomic; the old container stays in the
                 // oplog so one undo step restores it.
                 let im = tm.insert_container("instrument", LoroMap::new())?;
-                write_instrument_body(&im, body, &pads)
+                write_instrument_body(&im, body, &pads, slicer_audio.as_deref())
             },
         )?;
         let project = self.doc.materialize().project;
@@ -6192,7 +6221,101 @@ impl Core {
             Instrument::Sampler {
                 mode: SamplerMode::Kit { .. },
             } => Err(kit_track_param_err(&project, tr)),
+            Instrument::Slicer { .. } => Err(invalid_args(format!(
+                "track \"{track}\" (\"{name}\") is a slicer — it has no set_instrument_param params yet. Its slices are set with set_slice_markers: {{\"track\":\"{track}\",\"markers_sec\":[0.0, 0.5]}}"
+            ))),
         }
+    }
+
+    /// `set_slice_markers`: validates the track is a slicer and every
+    /// marker is finite, ≥ 0, below the audio duration, strictly
+    /// increasing as given (the caller sorts — commands never re-order
+    /// silently), and within [`slicer_max_markers`], then swaps the
+    /// `markers_sec` list inside ONE commit (one undo step). A
+    /// same-markers set is a no-op: `changed:false`.
+    fn set_slice_markers(
+        &mut self,
+        track: &str,
+        markers_sec: &[f64],
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument { instrument } = &tr.kind else {
+            return Err(not_instrument_track_err(&project, tr));
+        };
+        let Instrument::Slicer {
+            audio,
+            markers_sec: current,
+            root_key,
+            ..
+        } = instrument
+        else {
+            return Err(non_slicer_track_err(&project, tr, instrument));
+        };
+        if markers_sec.is_empty() {
+            return Err(invalid_args(format!(
+                "markers_sec must hold at least one slice start — an empty list would leave zero slices. Example: {{\"track\":\"{track}\",\"markers_sec\":[0.0]}}"
+            )));
+        }
+        let max = slicer_max_markers(*root_key);
+        if markers_sec.len() > max {
+            return Err(invalid_args(format!(
+                "markers_sec holds {} markers but this slicer takes at most {max} (slice i plays at root_key {root_key} + i, which must stay ≤ 127, capped at {SLICER_MAX_MARKERS} slices). Send fewer markers",
+                markers_sec.len()
+            )));
+        }
+        let file = project.audio.get(audio).ok_or_else(|| {
+            invalid_args(format!(
+                "the slicer on track \"{track}\" references audio \"{audio}\", which is not in project.audio — re-set it with set_instrument: {{\"track\":\"{track}\",\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}}. Imported audio: {}",
+                audio_id_list(&project)
+            ))
+        })?;
+        let dur = file.frames as f64 / f64::from(file.sample_rate);
+        for (i, m) in markers_sec.iter().enumerate() {
+            if !m.is_finite() || *m < 0.0 || *m >= dur {
+                return Err(invalid_args(format!(
+                    "markers_sec[{i}] must be a finite number ≥ 0 and below the audio duration {dur:.3}s (got {m}). Example: {{\"track\":\"{track}\",\"markers_sec\":[0.0]}}"
+                )));
+            }
+        }
+        if markers_sec.windows(2).any(|w| w[1] <= w[0]) {
+            return Err(invalid_args(format!(
+                "markers_sec must be strictly increasing — sort ascending and remove duplicates (got {markers_sec:?})"
+            )));
+        }
+        if markers_sec == current.as_slice() {
+            return Ok(DispatchOk {
+                value: json!({ "track_id": track, "markers_sec": markers_sec, "slices": markers_sec.len() }),
+                changed: false,
+            });
+        }
+        let name = tr.name.clone();
+        let tid = track.to_string();
+        let markers: Vec<f64> = markers_sec.to_vec();
+        let count = markers.len();
+        self.commit(
+            origin.clone(),
+            &format!("Set {count} slice markers on \"{name}\""),
+            move |root| {
+                let im = instrument_map(root, &tid)?;
+                // A fresh container keeps the swap to one op; the old
+                // list stays in the oplog so undo restores it.
+                let ml = im.insert_container("markers_sec", LoroList::new())?;
+                for m in markers {
+                    ml.push(m)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "markers_sec": markers_sec, "slices": count }),
+            changed: true,
+        })
     }
 
     /// `set_loop`: `{start,end}` writes `loop_region`, `{clear:true}`
@@ -6986,6 +7109,13 @@ impl Core {
                 reject_pad_arg(tr, instrument, pad)?;
                 melodic_param_descriptors()
             }
+            Instrument::Slicer { .. } => {
+                reject_pad_arg(tr, instrument, pad)?;
+                // No registered params yet — the model field is a
+                // placeholder for gain/envelope params; slices are
+                // set with `set_slice_markers`.
+                json!([])
+            }
         };
         Ok(json!({ "params": params }))
     }
@@ -7440,6 +7570,12 @@ enum PresetBody<'a> {
         /// MIDI key the sample plays unpitched at.
         root: u8,
     },
+    /// An imported audio file chopped at slice markers. The audio id
+    /// is call-site data (a runtime `AudioId`, not a `&'static` ref), so
+    /// [`write_instrument_body`] takes it as `slicer_audio` —
+    /// `add_track` never writes this body (it errors on the preset
+    /// first); only `set_instrument` does.
+    Slicer,
 }
 
 /// `synth_basic`'s overrides on [`SYNTH_PARAMS`] defaults: a saw through
@@ -7504,6 +7640,14 @@ const INSTRUMENT_PRESETS: &[InstrumentPreset] = &[
             sample: "kit:kick_808",
             root: 35,
         },
+    },
+    InstrumentPreset {
+        id: "slicer",
+        name: "Slicer",
+        kind: "slicer",
+        track_name: "Slicer",
+        role: "drums",
+        body: PresetBody::Slicer,
     },
 ];
 
@@ -7661,6 +7805,7 @@ fn instrument_desc(instrument: &Instrument) -> &'static str {
             mode: SamplerMode::Melodic { .. },
         } => "melodic sampler",
         Instrument::Synth { .. } => "synth",
+        Instrument::Slicer { .. } => "slicer",
     }
 }
 
@@ -8041,6 +8186,72 @@ fn non_kit_track_err(project: &Project, tr: &Track, instrument: &Instrument) -> 
     })
 }
 
+/// Whether the track's instrument is a slicer.
+fn is_slicer_track(t: &Track) -> bool {
+    matches!(
+        &t.kind,
+        TrackKind::Instrument {
+            instrument: Instrument::Slicer { .. },
+        }
+    )
+}
+
+/// `invalid_args` for `set_slice_markers` on a track whose instrument
+/// is not a slicer: names the track's actual instrument, says to
+/// `set_instrument` preset `"slicer"` first, and lists the slicer
+/// tracks that would work.
+fn non_slicer_track_err(project: &Project, tr: &Track, instrument: &Instrument) -> CoreError {
+    let slicers = project
+        .tracks
+        .iter()
+        .filter(|t| is_slicer_track(t))
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let what = instrument_desc(instrument);
+    let how = format!(
+        "set one first with set_instrument: {{\"track\":\"{}\",\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}}",
+        tr.id
+    );
+    invalid_args(if slicers.is_empty() {
+        format!(
+            "track \"{}\" (\"{}\") is a {what}, not a slicer — this command only works on slicer tracks; {how}. The project has no slicer tracks yet",
+            tr.id, tr.name
+        )
+    } else {
+        format!(
+            "track \"{}\" (\"{}\") is a {what}, not a slicer — this command only works on slicer tracks; {how}. Slicer tracks: {slicers}",
+            tr.id, tr.name
+        )
+    })
+}
+
+/// `invalid_args` for `set_instrument` preset `"slicer"` with no
+/// `audio` arg: the slicer needs an imported file to chop, so the
+/// error lists the imported audio ids (or how to import one).
+fn slicer_needs_audio_err(project: &Project) -> CoreError {
+    invalid_args(format!(
+        "preset \"slicer\" needs an \"audio\" arg — an audio id from import_audio. Imported audio: {}. Example: {{\"track\":\"<track_id>\",\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}}",
+        audio_id_list(project)
+    ))
+}
+
+/// The imported audio ids for error messages: `id ("name")` pairs, or
+/// the import hint when the project has none.
+fn audio_id_list(project: &Project) -> String {
+    let known = project
+        .audio
+        .values()
+        .map(|a| format!("{} (\"{}\")", a.id, a.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if known.is_empty() {
+        "none — import a file first with import_audio: {\"path\":\"/abs/file.wav\"}".to_string()
+    } else {
+        known
+    }
+}
+
 /// `invalid_args` for a pad id not on this kit: lists the kit's pads
 /// with their keys and samples (or how to add the first pad).
 fn unknown_pad_err(track: &str, pads: &[Pad], pad: &str) -> CoreError {
@@ -8164,11 +8375,14 @@ fn pads_container(root: &LoroMap, track_id: &str) -> LoroResult<LoroList> {
 /// `add_track_with_instrument` (a new track's map) and `set_instrument`
 /// (replacing the instrument on an existing track). `pads` are the
 /// pre-generated `(pad id, key, sample ref, choke)` rows kit bodies
-/// need (empty for other bodies).
+/// need (empty for other bodies). `slicer_audio` is the `AudioId` a
+/// [`PresetBody::Slicer`] writes (`set_instrument` already validated
+/// it); `None` there is a bug and errors instead of writing garbage.
 fn write_instrument_body(
     im: &LoroMap,
     body: PresetBody<'_>,
     pads: &[(String, u8, String, u8)],
+    slicer_audio: Option<&str>,
 ) -> LoroResult<()> {
     match body {
         PresetBody::Kit(_) => {
@@ -8201,6 +8415,19 @@ fn write_instrument_body(
             mode.insert("type", "melodic")?;
             mode.insert("sample", sample)?;
             mode.insert("root", i64::from(root))?;
+        }
+        PresetBody::Slicer => {
+            let Some(audio) = slicer_audio else {
+                return Err(LoroError::ArgErr(
+                    "slicer preset requires an audio id".into(),
+                ));
+            };
+            im.insert("type", "slicer")?;
+            im.insert("audio", audio)?;
+            let ml = im.insert_container("markers_sec", LoroList::new())?;
+            ml.push(0.0_f64)?;
+            im.insert("root_key", i64::from(SLICER_ROOT_DEFAULT))?;
+            im.insert_container("params", LoroMap::new())?;
         }
     }
     Ok(())

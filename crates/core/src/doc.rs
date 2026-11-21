@@ -142,15 +142,16 @@ use serde::Deserialize;
 
 use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
-    AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion,
-    Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project, SamplerMode, Section, Slot,
-    Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
-    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE,
-    DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY, FADE_CURVES,
-    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
-    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    slicer_max_markers, AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Instrument,
+    KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project,
+    SamplerMode, Section, Slot, Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS,
+    CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE,
+    DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO,
+    DEFAULT_VELOCITY, FADE_CURVES, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
+    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, SCHEMA_VERSION, SLICER_ROOT_DEFAULT, STEP_TICKS, TEMPO_MAX, TEMPO_MIN,
+    TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -768,10 +769,9 @@ impl ProjectDoc {
 
         // Tracks first (their clips are cross-checked once slots exist),
         // then patterns, then slots whose cross-references are validated
-        // against both. Audio clips validate their takes against the
-        // audio ids read just above.
-        let audio_ids: HashSet<&str> = project.audio.keys().map(String::as_str).collect();
-        let mut tracks = read_tracks(&root, &mut warnings, &audio_ids);
+        // against both. Audio clips and slicer instruments validate their
+        // audio refs against the files read just above.
+        let mut tracks = read_tracks(&root, &mut warnings, &project.audio);
         project.patterns = read_patterns(&root, &mut warnings);
         let track_ids: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
         let pattern_ids: HashSet<&str> = project.patterns.keys().map(String::as_str).collect();
@@ -1555,7 +1555,7 @@ fn read_chat_chips(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Vec<St
 fn read_tracks(
     root: &LoroMap,
     warnings: &mut Vec<String>,
-    audio_ids: &HashSet<&str>,
+    media: &BTreeMap<String, AudioFile>,
 ) -> Vec<Track> {
     let ml = match root.get(K_TRACKS) {
         None | Some(ValueOrContainer::Value(LoroValue::Null)) => return Vec::new(),
@@ -1572,7 +1572,7 @@ fn read_tracks(
     let mut seen: HashSet<String> = HashSet::new();
     let mut pos = 0usize;
     ml.for_each(|el| {
-        if let Some(t) = read_track(&el, pos, warnings, audio_ids) {
+        if let Some(t) = read_track(&el, pos, warnings, media) {
             if seen.insert(t.id.clone()) {
                 tracks.push(t);
             } else {
@@ -1588,7 +1588,7 @@ fn read_track(
     el: &ValueOrContainer,
     pos: usize,
     warnings: &mut Vec<String>,
-    audio_ids: &HashSet<&str>,
+    media: &BTreeMap<String, AudioFile>,
 ) -> Option<Track> {
     let pos_ctx = format!("project.{K_TRACKS}[{pos}]");
     let m = element_map(el, &pos_ctx, warnings)?;
@@ -1622,7 +1622,7 @@ fn read_track(
     };
     let kind = match m.get("kind") {
         Some(ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == "instrument" => {
-            let instrument = read_instrument(m, &ctx, warnings)?;
+            let instrument = read_instrument(m, &ctx, warnings, media)?;
             TrackKind::Instrument { instrument }
         }
         Some(ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == "audio" => {
@@ -1659,7 +1659,7 @@ fn read_track(
         &ctx,
         warnings,
         matches!(kind, TrackKind::Audio { .. }),
-        audio_ids,
+        media,
     );
     Some(Track {
         id,
@@ -1679,7 +1679,12 @@ fn parse_role(s: &str) -> Option<TrackRole> {
 
 /// `instrument` on a track map → `Instrument`; `None` + warning on any
 /// structural problem (the caller drops the track).
-fn read_instrument(tm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Option<Instrument> {
+fn read_instrument(
+    tm: &LoroMap,
+    ctx: &str,
+    warnings: &mut Vec<String>,
+    media: &BTreeMap<String, AudioFile>,
+) -> Option<Instrument> {
     let im = req_map(tm, "instrument", ctx, warnings)?;
     let ictx = format!("{ctx}.instrument");
     match opt_str(&im, "type", &ictx, warnings).as_deref() {
@@ -1690,15 +1695,16 @@ fn read_instrument(tm: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Optio
         Some("synth") => Some(Instrument::Synth {
             params: read_synth_params(&im, &ictx, warnings),
         }),
+        Some("slicer") => Some(read_slicer(&im, &ictx, warnings, media)),
         Some(other) => {
             warnings.push(format!(
-                "{ictx}.type is \"{other}\", expected \"sampler\" or \"synth\"; dropped"
+                "{ictx}.type is \"{other}\", expected \"sampler\", \"synth\" or \"slicer\"; dropped"
             ));
             None
         }
         None => {
             warnings.push(format!(
-                "{ictx}.type is missing, expected \"sampler\" or \"synth\"; dropped"
+                "{ictx}.type is missing, expected \"sampler\", \"synth\" or \"slicer\"; dropped"
             ));
             None
         }
@@ -1754,6 +1760,181 @@ fn read_sampler_mode(im: &LoroMap, ictx: &str, warnings: &mut Vec<String>) -> Op
             None
         }
     }
+}
+
+/// A `"slicer"` instrument map → `Instrument::Slicer`. The instrument
+/// is always kept — a missing or empty `audio` field and an id not in
+/// `project.audio` (a blob still syncing) only warn, like the other
+/// fields' repairs; nothing here can panic on untrusted ops.
+fn read_slicer(
+    im: &LoroMap,
+    ictx: &str,
+    warnings: &mut Vec<String>,
+    media: &BTreeMap<String, AudioFile>,
+) -> Instrument {
+    let audio = match opt_str(im, "audio", ictx, warnings) {
+        Some(a) if a.is_empty() => {
+            warnings.push(format!("{ictx}.audio is empty; kept"));
+            a
+        }
+        Some(a) => {
+            if !media.contains_key(a.as_str()) {
+                warnings.push(format!(
+                    "{ictx}.audio is \"{a}\", not in project.audio; kept"
+                ));
+            }
+            a
+        }
+        None => {
+            warnings.push(format!(
+                "{ictx}.audio is missing, expected an audio id; kept empty"
+            ));
+            String::new()
+        }
+    };
+    // The duration bound for marker validation only exists when the
+    // audio metadata did — the media map may legitimately lag the ops.
+    let dur = media
+        .get(audio.as_str())
+        .map(|f| f.frames as f64 / f64::from(f.sample_rate));
+    let root_key = match opt_i64(im, "root_key", ictx, warnings) {
+        Some(v) if (0..=127).contains(&v) => v as u8,
+        Some(v) => {
+            let clamped = v.clamp(0, 127) as u8;
+            warnings.push(format!(
+                "{ictx}.root_key is {v}, outside 0–127; clamped to {clamped}"
+            ));
+            clamped
+        }
+        None => {
+            warnings.push(format!(
+                "{ictx}.root_key is missing; using {SLICER_ROOT_DEFAULT}"
+            ));
+            SLICER_ROOT_DEFAULT
+        }
+    };
+    let markers_sec = read_slicer_markers(im, ictx, warnings, dur, root_key);
+    let params = read_slicer_params(im, ictx, warnings);
+    Instrument::Slicer {
+        audio,
+        markers_sec,
+        root_key,
+        params,
+    }
+}
+
+/// `markers_sec` on a slicer instrument map → the sanitized marker
+/// list. Non-numbers, non-finite, negative and past-the-audio-end
+/// values drop with a warning; the survivors sort + dedupe (a warning
+/// when that changed the input) and truncate to
+/// [`slicer_max_markers`]`(root_key)`. Nothing usable → `[0.0]`, the
+/// new-slicer default. `dur` is `None` when the audio id did not
+/// resolve — no duration bound then.
+fn read_slicer_markers(
+    im: &LoroMap,
+    ictx: &str,
+    warnings: &mut Vec<String>,
+    dur: Option<f64>,
+    root_key: u8,
+) -> Vec<f64> {
+    let mctx = format!("{ictx}.markers_sec");
+    let Some(list) = opt_list(im, "markers_sec", ictx, warnings) else {
+        warnings.push(format!("{mctx} is missing; using [0.0]"));
+        return vec![0.0];
+    };
+    let mut raw: Vec<f64> = Vec::new();
+    let mut i = 0usize;
+    list.for_each(|el| {
+        let v = match el {
+            ValueOrContainer::Value(LoroValue::I64(v)) => v as f64,
+            ValueOrContainer::Value(LoroValue::Double(v)) => v,
+            other => {
+                warnings.push(format!(
+                    "{mctx}[{i}] is {}, expected a number; dropped",
+                    describe(&other)
+                ));
+                i += 1;
+                return;
+            }
+        };
+        if !v.is_finite() || v < 0.0 {
+            warnings.push(format!(
+                "{mctx}[{i}] is {v}, must be finite and ≥ 0; dropped"
+            ));
+        } else if let Some(d) = dur.filter(|d| v >= *d) {
+            warnings.push(format!(
+                "{mctx}[{i}] is {v}, at or past the audio duration {d:.3}s; dropped"
+            ));
+        } else {
+            raw.push(v);
+        }
+        i += 1;
+    });
+    let mut sorted = raw.clone();
+    sorted.sort_by(f64::total_cmp);
+    sorted.dedup();
+    if sorted != raw {
+        warnings.push(format!(
+            "{mctx} was not strictly increasing; sorted and deduplicated"
+        ));
+    }
+    let max = slicer_max_markers(root_key);
+    if sorted.len() > max {
+        warnings.push(format!(
+            "{mctx} holds {} markers, over the {max}-slice cap for root_key {root_key}; keeping the first {max}",
+            sorted.len()
+        ));
+        sorted.truncate(max);
+    }
+    if sorted.is_empty() {
+        warnings.push(format!("{mctx} has no usable markers; using [0.0]"));
+        vec![0.0]
+    } else {
+        sorted
+    }
+}
+
+/// `params` on a slicer instrument map → the stored params. No slicer
+/// params are registered yet, so this keeps finite numbers as-is and
+/// drops non-numbers and non-finite values with a warning — a
+/// placeholder until descriptors land.
+fn read_slicer_params(
+    im: &LoroMap,
+    ictx: &str,
+    warnings: &mut Vec<String>,
+) -> BTreeMap<String, f64> {
+    let mut params = BTreeMap::new();
+    let pctx = format!("{ictx}.params");
+    let pm = match im.get("params") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return params,
+        Some(ValueOrContainer::Container(Container::Map(m))) => m,
+        Some(other) => {
+            warnings.push(format!(
+                "{pctx} is {}, expected a map; using {{}}",
+                describe(&other)
+            ));
+            return params;
+        }
+    };
+    pm.for_each(|key, el| {
+        let v = match el {
+            ValueOrContainer::Value(LoroValue::I64(v)) => v as f64,
+            ValueOrContainer::Value(LoroValue::Double(v)) => v,
+            other => {
+                warnings.push(format!(
+                    "{pctx}.{key} is {}, expected a number; dropped",
+                    describe(&other)
+                ));
+                return;
+            }
+        };
+        if v.is_finite() {
+            params.insert(key.to_string(), v);
+        } else {
+            warnings.push(format!("{pctx}.{key} is {v}, must be finite; dropped"));
+        }
+    });
+    params
 }
 
 /// `params` on a synth instrument map → the full param map. Every
@@ -1981,7 +2162,7 @@ fn read_clips(
     ctx: &str,
     warnings: &mut Vec<String>,
     is_audio: bool,
-    audio_ids: &HashSet<&str>,
+    media: &BTreeMap<String, AudioFile>,
 ) -> Vec<Clip> {
     let Some(list) = opt_list(tm, "clips", ctx, warnings) else {
         return Vec::new();
@@ -1989,13 +2170,7 @@ fn read_clips(
     let mut clips = Vec::new();
     let mut i = 0usize;
     list.for_each(|el| {
-        if let Some(c) = read_clip(
-            &el,
-            &format!("{ctx}.clips[{i}]"),
-            warnings,
-            is_audio,
-            audio_ids,
-        ) {
+        if let Some(c) = read_clip(&el, &format!("{ctx}.clips[{i}]"), warnings, is_audio, media) {
             clips.push(c);
         }
         i += 1;
@@ -2012,7 +2187,7 @@ fn read_clip(
     ctx: &str,
     warnings: &mut Vec<String>,
     is_audio: bool,
-    audio_ids: &HashSet<&str>,
+    media: &BTreeMap<String, AudioFile>,
 ) -> Option<Clip> {
     let m = element_map(el, ctx, warnings)?;
     match opt_str(m, "type", ctx, warnings).as_deref() {
@@ -2032,7 +2207,7 @@ fn read_clip(
                 ));
                 return None;
             }
-            read_audio_clip(m, ctx, warnings, audio_ids)
+            read_audio_clip(m, ctx, warnings, media)
         }
         Some(other) => {
             warnings.push(format!(
@@ -2108,8 +2283,8 @@ fn read_pattern_clip(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Opti
 }
 
 /// An `audio_clip` map → `Clip::AudioClip`. Takes whose `audio` id is
-/// missing from `audio_ids` (the keys of `Project::audio`, already
-/// materialized) are dropped; a clip left with no usable takes is
+/// missing from `media` (`Project::audio`, already materialized) are
+/// dropped; a clip left with no usable takes is
 /// dropped. `active` past the takes range clamps to 0, negative or
 /// non-finite `src_offset_sec` clamps to 0, `gain_db` clamps to
 /// [`CLIP_GAIN_MIN_DB`]..=[`CLIP_GAIN_MAX_DB`] (non-finite → 0), an
@@ -2119,7 +2294,7 @@ fn read_audio_clip(
     m: &LoroMap,
     ctx: &str,
     warnings: &mut Vec<String>,
-    audio_ids: &HashSet<&str>,
+    media: &BTreeMap<String, AudioFile>,
 ) -> Option<Clip> {
     let id = req_id(m, ctx, warnings)?;
     let start = clip_start_field(m, ctx, warnings);
@@ -2135,7 +2310,7 @@ fn read_audio_clip(
                     Some(a) if a.is_empty() => {
                         warnings.push(format!("{tctx}.audio is empty; take dropped"));
                     }
-                    Some(a) if !audio_ids.contains(a.as_str()) => {
+                    Some(a) if !media.contains_key(a.as_str()) => {
                         warnings.push(format!(
                             "{tctx}.audio is \"{a}\", not in project.audio; take dropped"
                         ));

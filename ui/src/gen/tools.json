@@ -317,7 +317,7 @@
       "name": "resolve_conflict"
     },
     {
-      "description": "Add a track to the project.\n\n`kind`: `\"instrument\"` or `\"audio\"`. `instrument_preset`: which\ninstrument the track loads — `\"starter_kit\"` (default; a 12-pad\ndrum kit on GM keys: kick, 808 kick, snare, clap, rim,\nclosed/open hat, shaker, tom, two percs, crash), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), or `\"sampler_melodic\"` (one sample pitched across\nthe keyboard); instrument tracks only — passing it for an audio\ntrack errors. `name`: display name, 1–100 characters; defaults\nper preset to `\"Drums\"`, `\"Synth\"`, `\"808\"`, `\"Sampler\"`, or\n`\"Audio\"` for an audio track (then `\" 2\"`, …). `index`:\ninsertion position in the track list, 0 = first; defaults to\nappending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",
+      "description": "Add a track to the project.\n\n`kind`: `\"instrument\"` or `\"audio\"`. `instrument_preset`: which\ninstrument the track loads — `\"starter_kit\"` (default; a 12-pad\ndrum kit on GM keys: kick, 808 kick, snare, clap, rim,\nclosed/open hat, shaker, tom, two percs, crash), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), or `\"sampler_melodic\"` (one sample pitched across\nthe keyboard); instrument tracks only — passing it for an audio\ntrack errors. `\"slicer\"` is NOT accepted here — it needs an\nimported audio file; add a plain instrument track, then\n`set_instrument` with `{\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}`.\n`name`: display name, 1–100 characters; defaults\nper preset to `\"Drums\"`, `\"Synth\"`, `\"808\"`, `\"Sampler\"`, or\n`\"Audio\"` for an audio track (then `\" 2\"`, …). `index`:\ninsertion position in the track list, 0 = first; defaults to\nappending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -2483,12 +2483,20 @@
       "name": "remove_pad"
     },
     {
-      "description": "Replace a track's instrument with an instrument preset.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`preset`: a preset id from `list_instruments_and_presets` —\n`\"starter_kit\"` (a 12-pad drum kit on GM keys), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), or `\"sampler_melodic\"` (one sample pitched across\nthe keyboard); an unknown id errors and lists the valid\npresets. The track keeps its name, role, patterns, slots and\nclips — only the instrument is swapped (a kit swap rebuilds the\npads with fresh pad ids). Returns\n`{\"track_id\":\"<id>\",\"instrument\":{...}}` — the new materialized\ninstrument. Undoable, one undo step.\n\nExample: `{\"cmd\":\"set_instrument\",\"args\":{\"track\":\"t3f9k1\",\"preset\":\"808\"}}`",
+      "description": "Replace a track's instrument with an instrument preset.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`preset`: a preset id from `list_instruments_and_presets` —\n`\"starter_kit\"` (a 12-pad drum kit on GM keys), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), `\"sampler_melodic\"` (one sample pitched across\nthe keyboard), or `\"slicer\"` (an imported audio file chopped at\nslice markers; slice i plays at key root + i); an unknown id\nerrors and lists the valid presets. `audio`: required for\n`\"slicer\"` — an audio id from `import_audio` or\n`get_context` → `project.audio` (a missing or unknown id\nerrors listing the valid ids); it does not apply to other\npresets — passing it errors. A new slicer starts with markers\n`[0.0]` — one slice playing the whole file at root key 36 —\nedit them with `set_slice_markers`. The track keeps its name,\nrole, patterns, slots and clips — only the instrument is\nswapped (a kit swap rebuilds the pads with fresh pad ids).\nReturns `{\"track_id\":\"<id>\",\"instrument\":{...}}` — the new\nmaterialized instrument. Undoable, one undo step.\n\nExample: `{\"cmd\":\"set_instrument\",\"args\":{\"track\":\"t3f9k1\",\"preset\":\"slicer\",\"audio\":\"a4f2c1\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "audio": {
+            "default": null,
+            "description": "Audio id the `\"slicer\"` preset chops — an\n`import_audio`/`get_context` → `project.audio` id. Required\nfor `\"slicer\"`; omit for other presets.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "preset": {
-            "description": "Instrument preset id from `list_instruments_and_presets`:\n`\"starter_kit\"`, `\"synth_basic\"`, `\"808\"` or\n`\"sampler_melodic\"`.",
+            "description": "Instrument preset id from `list_instruments_and_presets`:\n`\"starter_kit\"`, `\"synth_basic\"`, `\"808\"`,\n`\"sampler_melodic\"` or `\"slicer\"`.",
             "type": "string"
           },
           "track": {
@@ -2531,6 +2539,33 @@
       },
       "kind": "command",
       "name": "set_instrument_param"
+    },
+    {
+      "description": "Replace a slicer track's slice markers.\n\n`track`: id of a slicer-instrument track (a `get_track` →\n`kind.instrument.type == \"slicer\"` track — make one with\n`set_instrument` preset `\"slicer\"`; another instrument kind\nerrors naming it). `markers_sec`: the slice START times in\nseconds — send them sorted ascending with no duplicates\n(unsorted or duplicated input errors; it is never re-sorted\nfor you). Every marker must be a finite number ≥ 0 and below\nthe audio file's duration. Slice i spans\n`[markers_sec[i], markers_sec[i+1])` and the last slice runs\nto the audio end, so N markers give N slices; slice i plays\nat MIDI key `root_key + i` (36 + i on a fresh slicer), so the\ncount is capped at `128 - root_key` — 92 at the default root\n— and the error names the max. An empty list errors: a\nslicer needs at least one slice. Setting the same markers is\na no-op: `changed:false`, no undo step. Returns\n`{\"track_id\":\"<id>\",\"markers_sec\":[...],\"slices\":<N>}`.\nUndoable, one undo step.\n\nExample: `{\"cmd\":\"set_slice_markers\",\"args\":{\"track\":\"t3f9k1\",\"markers_sec\":[0.0,0.512,1.024]}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "markers_sec": {
+            "description": "Slice start times in seconds, sorted ascending, no\nduplicates — 1 to 92 values on a default-root slicer.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "track": {
+            "description": "Id of a slicer track.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "markers_sec"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_slice_markers"
     },
     {
       "description": "Start playback.\n\nRuntime state only: not saved, not synced to peers, NOT undoable.\nSets `playing` true (see `get_transport`); the playhead keeps its\nposition — use `set_playhead` to move it.\n\nExample: `{\"cmd\":\"play\",\"args\":{}}`",

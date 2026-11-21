@@ -40,7 +40,7 @@ fn list_instruments_and_presets_lists_every_kind() {
         .iter()
         .map(|i| i["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(kinds, ["kit", "synth", "sampler_melodic"]);
+    assert_eq!(kinds, ["kit", "synth", "sampler_melodic", "slicer"]);
 
     let presets = instruments[0]["presets"].as_array().unwrap();
     assert_eq!(presets.len(), 1);
@@ -59,6 +59,11 @@ fn list_instruments_and_presets_lists_every_kind() {
     let presets = instruments[2]["presets"].as_array().unwrap();
     assert_eq!(presets.len(), 1);
     assert_eq!(presets[0]["id"], json!("sampler_melodic"));
+    assert!(presets[0].get("pads").is_none());
+
+    let presets = instruments[3]["presets"].as_array().unwrap();
+    assert_eq!(presets.len(), 1);
+    assert_eq!(presets[0]["id"], json!("slicer"));
     assert!(presets[0].get("pads").is_none());
 }
 

@@ -81,6 +81,18 @@ pub const CHAT_CHIP_MAX_CHARS: usize = 160;
 /// Default melodic-sampler root when the doc does not carry one: MIDI 60
 /// (C4), the conventional sample-root mapping.
 pub const MELODIC_ROOT_DEFAULT: u8 = 60;
+/// Default slicer root key: MIDI 36 (C1) — the starter kit's first pad
+/// (kick), so slice rows line up with the kit's.
+pub const SLICER_ROOT_DEFAULT: u8 = 36;
+/// Hard cap on a slicer's marker count — `set_slice_markers` also
+/// enforces `root_key + index <= 127`, which binds first for root > 0.
+pub const SLICER_MAX_MARKERS: usize = 128;
+
+/// The most markers a slicer rooted at `root_key` can hold: slice i
+/// plays at `root_key + i`, which must stay ≤ 127.
+pub fn slicer_max_markers(root_key: u8) -> usize {
+    SLICER_MAX_MARKERS.min(128usize.saturating_sub(root_key as usize))
+}
 
 /// A materialized RamiWebDAW project (M1–M5 subset of §3.1: header
 /// fields, sections, tracks, patterns, slots, loop region, metronome,
@@ -381,6 +393,26 @@ pub enum Instrument {
     Synth {
         /// Synth params by id (`"wave"`, `"cutoff_hz"`, …), each inside
         /// its descriptor's range. See [`crate::params::SYNTH_PARAMS`].
+        params: BTreeMap<String, f64>,
+    },
+    /// An imported audio file chopped at slice markers: slice i spans
+    /// `[markers_sec[i], markers_sec[i+1])` (the last runs to the audio
+    /// end) and plays at MIDI key `root_key + i` — N markers give N
+    /// slices.
+    Slicer {
+        /// The sliced file: an `AudioId` (a key of
+        /// [`Project::audio`]) from `import_audio`.
+        audio: String,
+        /// Slice START times in seconds — finite, ≥ 0, below the
+        /// audio duration, strictly increasing, at most
+        /// [`slicer_max_markers`]`(root_key)` entries.
+        markers_sec: Vec<f64>,
+        /// MIDI note 0–127 slice 0 plays at; slice i plays
+        /// `root_key + i` (≤ 127 by the marker-count cap).
+        root_key: u8,
+        /// Slicer params by id — none are registered yet, so a
+        /// materialized map is empty; the field is here so gain,
+        /// envelope, … params can land without a schema change.
         params: BTreeMap<String, f64>,
     },
 }

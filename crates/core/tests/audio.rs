@@ -258,6 +258,7 @@ fn instrument_commands_on_audio_track_list_instrument_tracks() {
         Command::SetInstrument {
             track: audio_id.clone(),
             preset: "808".to_string(),
+            audio: None,
         },
         Command::SetInstrumentParam {
             track: audio_id.clone(),

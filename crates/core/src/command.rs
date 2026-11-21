@@ -345,7 +345,10 @@ pub enum Command {
     /// (a saw-wave subtractive synth), `"808"` (a mono gliding sine
     /// bass synth), or `"sampler_melodic"` (one sample pitched across
     /// the keyboard); instrument tracks only — passing it for an audio
-    /// track errors. `name`: display name, 1–100 characters; defaults
+    /// track errors. `"slicer"` is NOT accepted here — it needs an
+    /// imported audio file; add a plain instrument track, then
+    /// `set_instrument` with `{"preset":"slicer","audio":"<audio_id>"}`.
+    /// `name`: display name, 1–100 characters; defaults
     /// per preset to `"Drums"`, `"Synth"`, `"808"`, `"Sampler"`, or
     /// `"Audio"` for an audio track (then `" 2"`, …). `index`:
     /// insertion position in the track list, 0 = first; defaults to
@@ -1472,22 +1475,34 @@ pub enum Command {
     /// `preset`: a preset id from `list_instruments_and_presets` —
     /// `"starter_kit"` (a 12-pad drum kit on GM keys), `"synth_basic"`
     /// (a saw-wave subtractive synth), `"808"` (a mono gliding sine
-    /// bass synth), or `"sampler_melodic"` (one sample pitched across
-    /// the keyboard); an unknown id errors and lists the valid
-    /// presets. The track keeps its name, role, patterns, slots and
-    /// clips — only the instrument is swapped (a kit swap rebuilds the
-    /// pads with fresh pad ids). Returns
-    /// `{"track_id":"<id>","instrument":{...}}` — the new materialized
-    /// instrument. Undoable, one undo step.
+    /// bass synth), `"sampler_melodic"` (one sample pitched across
+    /// the keyboard), or `"slicer"` (an imported audio file chopped at
+    /// slice markers; slice i plays at key root + i); an unknown id
+    /// errors and lists the valid presets. `audio`: required for
+    /// `"slicer"` — an audio id from `import_audio` or
+    /// `get_context` → `project.audio` (a missing or unknown id
+    /// errors listing the valid ids); it does not apply to other
+    /// presets — passing it errors. A new slicer starts with markers
+    /// `[0.0]` — one slice playing the whole file at root key 36 —
+    /// edit them with `set_slice_markers`. The track keeps its name,
+    /// role, patterns, slots and clips — only the instrument is
+    /// swapped (a kit swap rebuilds the pads with fresh pad ids).
+    /// Returns `{"track_id":"<id>","instrument":{...}}` — the new
+    /// materialized instrument. Undoable, one undo step.
     ///
-    /// Example: `{"cmd":"set_instrument","args":{"track":"t3f9k1","preset":"808"}}`
+    /// Example: `{"cmd":"set_instrument","args":{"track":"t3f9k1","preset":"slicer","audio":"a4f2c1"}}`
     SetInstrument {
         /// Id of an existing track.
         track: String,
         /// Instrument preset id from `list_instruments_and_presets`:
-        /// `"starter_kit"`, `"synth_basic"`, `"808"` or
-        /// `"sampler_melodic"`.
+        /// `"starter_kit"`, `"synth_basic"`, `"808"`,
+        /// `"sampler_melodic"` or `"slicer"`.
         preset: String,
+        /// Audio id the `"slicer"` preset chops — an
+        /// `import_audio`/`get_context` → `project.audio` id. Required
+        /// for `"slicer"`; omit for other presets.
+        #[serde(default)]
+        audio: Option<String>,
     },
 
     /// Change one parameter of a track's synth or melodic-sampler
@@ -1527,6 +1542,35 @@ pub enum Command {
         /// `int` params), or a `"kit:<name>"` string for a melodic
         /// sampler's `sample`.
         value: serde_json::Value,
+    },
+
+    /// Replace a slicer track's slice markers.
+    ///
+    /// `track`: id of a slicer-instrument track (a `get_track` →
+    /// `kind.instrument.type == "slicer"` track — make one with
+    /// `set_instrument` preset `"slicer"`; another instrument kind
+    /// errors naming it). `markers_sec`: the slice START times in
+    /// seconds — send them sorted ascending with no duplicates
+    /// (unsorted or duplicated input errors; it is never re-sorted
+    /// for you). Every marker must be a finite number ≥ 0 and below
+    /// the audio file's duration. Slice i spans
+    /// `[markers_sec[i], markers_sec[i+1])` and the last slice runs
+    /// to the audio end, so N markers give N slices; slice i plays
+    /// at MIDI key `root_key + i` (36 + i on a fresh slicer), so the
+    /// count is capped at `128 - root_key` — 92 at the default root
+    /// — and the error names the max. An empty list errors: a
+    /// slicer needs at least one slice. Setting the same markers is
+    /// a no-op: `changed:false`, no undo step. Returns
+    /// `{"track_id":"<id>","markers_sec":[...],"slices":<N>}`.
+    /// Undoable, one undo step.
+    ///
+    /// Example: `{"cmd":"set_slice_markers","args":{"track":"t3f9k1","markers_sec":[0.0,0.512,1.024]}}`
+    SetSliceMarkers {
+        /// Id of a slicer track.
+        track: String,
+        /// Slice start times in seconds, sorted ascending, no
+        /// duplicates — 1 to 92 values on a default-root slicer.
+        markers_sec: Vec<f64>,
     },
 
     /// Start playback.
@@ -1955,6 +1999,7 @@ impl Command {
             Command::RemovePad { .. } => "remove_pad",
             Command::SetInstrument { .. } => "set_instrument",
             Command::SetInstrumentParam { .. } => "set_instrument_param",
+            Command::SetSliceMarkers { .. } => "set_slice_markers",
             Command::Play {} => "play",
             Command::Stop {} => "stop",
             Command::StartRecording {} => "start_recording",
@@ -2037,6 +2082,7 @@ impl Command {
                 | Command::RemovePad { .. }
                 | Command::SetInstrument { .. }
                 | Command::SetInstrumentParam { .. }
+                | Command::SetSliceMarkers { .. }
                 | Command::ImportAudio { .. }
         )
     }

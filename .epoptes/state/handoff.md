@@ -1,19 +1,13 @@
-# Handoff (end of cycle 23)
-Current milestone: M7 "Recording + audio editing + analysis".
-M7 done-when: all 4 now have passing tests (not yet gated in milestones-check):
-- analysis truth (crates/analysis tests, c21-22) · hero 2 scripted plan: `PASS hero2` in evals/turns.mjs (c23 C-152)
-- fake-input recording at the right tick after compensation: headless dispatch tests fake_input_recording_lands_at_right_tick, recording_while_playing_stamps_engine_tick, compensated_loopback_recording_lands_aligned, calibration_measures_fake_loopback (C-154, C-149)
-- recording twice → 2 takes: headless record_twice_gives_two_takes (C-154)
-Done this cycle: C-154 engine recorder + fake input, C-151 arm/monitor/R UI, C-149 latency offset + calibration, C-150 part 3 take picker, C-152 hero 2, C-157 latency Settings UI.
-Next 3:
-- C-153 M7-check: fill check_M7 in scripts/milestones-check.sh (scripts/milestones-check.sh:590; copy the M6 pattern: expect_ok on the test names above + analysis truth test names + `PASS hero2` from turns.mjs). Run it yourself, then the M7 critic review.
-- C-156 cpal mic input stream + input monitoring (needed for the M7 Windows check "record your voice"; engine InputSource::Ring is the plug-in point).
-- C-155 [low] render_and_analyze moment?/branch? args.
+# Handoff (end of cycle 24)
+M7 DONE (c24): milestones-check M7 PASS, critic no high (scores line c24). Rami notified, Windows check ready.
+Current milestone: M8 "Slicer". Done-when (docs/milestones.md:136): hero 1 scripted plan passes (markers ±5 ms, every slice triggers) + an eval exists for hero 1. 0/2 pass yet.
+Done this cycle: C-153 check_M7, C-156 live cpal mic + input monitoring, C-158 take-alignment race (StartRecording now rolls the transport in the same control drain), C-163 docs, C-164 Slicer model.
+M8 cards (in order): C-165 engine slice playback (reuse Kit pad voice: start/end fractions keyed root+i) · C-166 auto_slice (transients|grid, analysis onsets, ±5 ms test) · C-167 slicer_to_kit · C-168 ui step rows + fake.ts mirrors · C-169 Slicer view + Playwright · C-170 hero 1 plan + evals/hero1 + `PASS hero1` · C-171 M8-check.
+Pairing: C-165 (engineer, cargo) can run with C-168 (frontend, vitest only — schema already regenerated in c24).
+Next 3: C-165 + C-168 in one round, then C-166.
+Slicer facts (C-164): markers_sec = slice START times, sorted strictly, < audio duration; new slicer = [0.0]; root default 36; max 128 slices; add_track can't make a slicer (needs audio) — use set_instrument preset "slicer" with `audio`. Engine currently skips Slicer silently (let-else in compile.rs).
 Gotchas:
-- R key = audio record only while an audio track is armed, else piano key (decisions.md c23).
-- Latency: writer skips the first offset frames, take lands at the engine-stamped tick (Deviations). Offset not persisted across launches.
-- Engine capture now runs AFTER process per chunk (C-149, for loopback); Buffer input is index-based so alignment holds.
-- fake.ts run_latency_calibration / normalize / strip are deterministic stand-ins.
-- evals/hero2/ambient.ts declares minimal node:* types (no @types/node in ui/).
-- Devin can't redirect to target/; orchestrator re-verifies. After every command change: cargo fmt --all, bash scripts/gen-schema.sh, check.sh (~10 min).
-Open non-M7 cards (not blocking): C-121/C-140 (med), C-123/C-141 (low), older M1–M5 med/low.
+- Windows clippy gate needs CARGO_FEATURE_PURE=1 (blake3 MASM; in M1 section of milestones-check).
+- Live mic: no resampling; device must run at engine rate (Deviations). Verified only by Rami on Windows.
+- Devin can't redirect to target/ or run gen-schema/check.sh reliably; orchestrator: cargo fmt --all, bash scripts/gen-schema.sh, check.sh (~10 min).
+Open M7 follow-ups (med/low, not blocking): C-159 no_alloc recording cycle, C-160 RecShared retire, C-161 hero2 source-untouched check, C-162 abort sends stop.

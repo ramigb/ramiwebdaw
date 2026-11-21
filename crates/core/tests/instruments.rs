@@ -436,6 +436,7 @@ fn set_instrument_kit_to_808_keeps_name_and_patterns_one_undo_restores() {
             Command::SetInstrument {
                 track: tid.clone(),
                 preset: "808".to_string(),
+                audio: None,
             },
             user(),
         )
@@ -484,6 +485,7 @@ fn set_instrument_unknown_preset_lists_presets() {
             Command::SetInstrument {
                 track: tid,
                 preset: "tb303".to_string(),
+                audio: None,
             },
             user(),
         )
@@ -507,6 +509,7 @@ fn set_instrument_unknown_track_lists_track_ids() {
             Command::SetInstrument {
                 track: "nope".to_string(),
                 preset: "808".to_string(),
+                audio: None,
             },
             user(),
         )
