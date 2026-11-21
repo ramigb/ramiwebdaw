@@ -85,9 +85,9 @@ const AUTOMATION_LANES_MAX = 64;
 const TICKS_I64_MAX = 9223372036854775807;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, preview_sample, audition_note, add_chat_message, show, select";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks";
+  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -102,6 +102,9 @@ const HISTORY_MAX_LIMIT = 1000;
 const HISTORY_ERROR_ID_COUNT = 5;
 /** `create_branch`'s name bound, like core's BRANCH_NAME_MAX_CHARS. */
 const BRANCH_NAME_MAX_CHARS = 64;
+/** `undo_history` bounds, like core's UNDO_HISTORY_*_LIMIT. */
+const UNDO_HISTORY_DEFAULT_LIMIT = 20;
+const UNDO_HISTORY_MAX_LIMIT = 200;
 
 /** Canonical sharp spellings by pitch class, like theory::ROOT_NAMES. */
 const ROOT_NAMES = [
@@ -1806,19 +1809,24 @@ const parseAutomationTarget = (v: unknown): FakeAutomationTarget | null => {
   }
 };
 
+/** The fake's ground-state document — the fake starts with no seed
+ * track (unlike core's `seed_default_project`, which the UI tests do
+ * not rely on); `new_project` returns to this same state. */
+const newDoc = (): Snapshot => ({
+  name: "Untitled",
+  tempo_bpm: 90,
+  key: { root: DEFAULT_KEY_ROOT, scale: DEFAULT_KEY_SCALE },
+  sections: [],
+  tracks: [],
+  patterns: {},
+  slots: {},
+  audio: {},
+  returns: [],
+  master: defaultStrip(),
+});
+
 export class FakeTransport implements Transport {
-  private project: Snapshot = {
-    name: "Untitled",
-    tempo_bpm: 90,
-    key: { root: DEFAULT_KEY_ROOT, scale: DEFAULT_KEY_SCALE },
-    sections: [],
-    tracks: [],
-    patterns: {},
-    slots: {},
-    audio: {},
-    returns: [],
-    master: defaultStrip(),
-  };
+  private project: Snapshot = newDoc();
   // Runtime transport state (playing/playhead/audio device) lives outside
   // the doc — like the core it reports changed:false and fires no onChange.
   // Loop and metronome are doc fields (changed:true) that undo skips.
@@ -1848,6 +1856,11 @@ export class FakeTransport implements Transport {
   private libraryDirs: Set<string> | null;
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
+  // Labels mirroring the snapshot stacks (core's `undo_labels`/
+  // `redo_labels`): pushed by dispatch once per commit(), carried
+  // across undo/redo, reported by `undo_history`.
+  private undoLabels: string[] = [];
+  private redoLabels: string[] = [];
   private chat: FakeChatMsg[] = [];
   private openTx: string | null = null;
   private listeners = new Set<() => void>();
@@ -1882,6 +1895,16 @@ export class FakeTransport implements Transport {
     this.libraryFiles = [...(opts.library?.files ?? [])];
     this.libraryDirs =
       opts.library?.dirs === undefined ? null : new Set(opts.library.dirs);
+    this.seedStock();
+  }
+
+  /**
+   * The stock mixer and the initial "main" branch of a fresh document —
+   * the constructor's `seed_default_project` stand-in, re-run by
+   * `new_project` (callers reset `this.project`, `this.branches` and
+   * `this.currentBranch` first).
+   */
+  private seedStock(): void {
     // Like `seed_default_project`'s mixer commit in core.rs: the stock
     // "Reverb"/"Delay" returns — each fully wet (`mix` 1.0) — and the
     // master strip's −0.3 dBFS limiter exist before the first undoable
@@ -1926,9 +1949,14 @@ export class FakeTransport implements Transport {
     if (result.ok && this.commitCount > commitsBefore) {
       // A doc commit clears any active preview and is itself a moment —
       // recorded here, post-mutation, so its snapshot is the state the
-      // commit produced (what preview/restore return to).
+      // commit produced (what preview/restore return to). One undo label
+      // per commit() call keeps undoLabels level with undoStack.
+      const label = this.pendingLabel ?? this.historyLabel(cmd);
+      for (let i = commitsBefore; i < this.commitCount; i++) {
+        this.undoLabels.push(label);
+      }
       this.previewing = null;
-      this.recordMoment(this.pendingLabel ?? this.historyLabel(cmd), opts);
+      this.recordMoment(label, opts);
       this.pendingLabel = null;
     }
     if (result.ok && result.changed) this.emit();
@@ -1947,50 +1975,8 @@ export class FakeTransport implements Transport {
           ? undefined
           : this.history.find((e) => e.id === this.previewing)?.snapshot;
       const shown = previewed ?? this.project;
-      // Like core's context(): audio files report a derived `seconds`,
-      // and audio clips carry the active take's audio id and source
-      // offset as flat fields next to the full `takes` list.
-      const tracks = clone(shown.tracks);
-      for (const t of tracks) {
-        // Like materialize: a missing strip defaults, and on track
-        // strips `mute`/`solo` mirror the track fields.
-        t.strip ??= defaultStrip();
-        t.strip.mute = t.mute;
-        t.strip.solo = t.solo;
-        t.automation ??= [];
-        for (const c of t.clips) {
-          if (c.type !== "audio_clip") continue;
-          const take = c.takes[c.active] ?? c.takes[0];
-          if (take !== undefined) {
-            (c as { audio?: string }).audio = take.audio;
-            (c as { src_offset_sec?: number }).src_offset_sec =
-              take.src_offset_sec;
-          }
-        }
-      }
-      const audio = clone(shown.audio);
-      for (const a of Object.values(audio)) {
-        if (a.sample_rate > 0) {
-          (a as { seconds?: number }).seconds =
-            Math.round((a.frames / a.sample_rate) * 1000) / 1000;
-        }
-      }
       return Promise.resolve({
-        project: {
-          name: shown.name,
-          tempo_bpm: shown.tempo_bpm,
-          key: { ...shown.key },
-          schema_version: SCHEMA_VERSION,
-          sections: clone(shown.sections),
-          tracks,
-          patterns: clone(shown.patterns),
-          slots: clone(shown.slots),
-          audio,
-          loop_region: this.loopRegion && { ...this.loopRegion },
-          metronome: { ...this.metronome },
-          returns: clone(shown.returns),
-          master: clone(shown.master),
-        },
+        project: this.projectJson(shown),
         view: clone(this.view),
         can_undo: this.undoStack.length > 0,
         can_redo: this.redoStack.length > 0,
@@ -2060,6 +2046,35 @@ export class FakeTransport implements Transport {
     if (name === "scale_notes") {
       return Promise.resolve().then(() => this.scaleNotes(args));
     }
+    if (name === "undo_history") {
+      // `undo_history` in core.rs: the undo/redo stacks as labels,
+      // newest first. The fake's stacks are per-command (no tx
+      // grouping), so labels mirror historyLabel's messages.
+      return Promise.resolve().then(() => {
+        const limit = args.limit ?? UNDO_HISTORY_DEFAULT_LIMIT;
+        if (
+          typeof limit !== "number" ||
+          !Number.isInteger(limit) ||
+          limit < 1 ||
+          limit > UNDO_HISTORY_MAX_LIMIT
+        ) {
+          throw new Error(
+            `limit must be between 1 and ${UNDO_HISTORY_MAX_LIMIT} (got ${JSON.stringify(args.limit)}). Example: {"limit":20}`,
+          );
+        }
+        const labels = (stack: string[]) =>
+          stack
+            .slice(-limit)
+            .reverse()
+            .map((label) => ({ label }));
+        return {
+          can_undo: this.undoStack.length > 0,
+          can_redo: this.redoStack.length > 0,
+          undo: labels(this.undoLabels),
+          redo: labels(this.redoLabels),
+        };
+      });
+    }
     if (name === "get_chat") {
       const limit = args.limit ?? CHAT_HISTORY_DEFAULT_LIMIT;
       if (
@@ -2112,6 +2127,57 @@ export class FakeTransport implements Transport {
         `unknown query ${JSON.stringify(name)}. Valid queries: ${QUERIES}`,
       ),
     );
+  }
+
+  /**
+   * The `project` block of `get_context` (and `new_project`'s reply).
+   * `shown` is the live project or a previewed moment's snapshot;
+   * `loop_region`/`metronome` stay live runtime state either way.
+   */
+  private projectJson(shown: Snapshot): Record<string, unknown> {
+    // Like core's context(): audio files report a derived `seconds`,
+    // and audio clips carry the active take's audio id and source
+    // offset as flat fields next to the full `takes` list.
+    const tracks = clone(shown.tracks);
+    for (const t of tracks) {
+      // Like materialize: a missing strip defaults, and on track
+      // strips `mute`/`solo` mirror the track fields.
+      t.strip ??= defaultStrip();
+      t.strip.mute = t.mute;
+      t.strip.solo = t.solo;
+      t.automation ??= [];
+      for (const c of t.clips) {
+        if (c.type !== "audio_clip") continue;
+        const take = c.takes[c.active] ?? c.takes[0];
+        if (take !== undefined) {
+          (c as { audio?: string }).audio = take.audio;
+          (c as { src_offset_sec?: number }).src_offset_sec =
+            take.src_offset_sec;
+        }
+      }
+    }
+    const audio = clone(shown.audio);
+    for (const a of Object.values(audio)) {
+      if (a.sample_rate > 0) {
+        (a as { seconds?: number }).seconds =
+          Math.round((a.frames / a.sample_rate) * 1000) / 1000;
+      }
+    }
+    return {
+      name: shown.name,
+      tempo_bpm: shown.tempo_bpm,
+      key: { ...shown.key },
+      schema_version: SCHEMA_VERSION,
+      sections: clone(shown.sections),
+      tracks,
+      patterns: clone(shown.patterns),
+      slots: clone(shown.slots),
+      audio,
+      loop_region: this.loopRegion && { ...this.loopRegion },
+      metronome: { ...this.metronome },
+      returns: clone(shown.returns),
+      master: clone(shown.master),
+    };
   }
 
   /**
@@ -3117,6 +3183,37 @@ export class FakeTransport implements Transport {
         this.commit();
         this.project = { ...this.project, name };
         return ok({ name }, true);
+      }
+      case "new_project": {
+        const tx = this.requireNoTx("new_project");
+        if (tx !== null) return tx;
+        // `*self = Core::new()` in core.rs: the whole doc AND runtime
+        // reset — chat, undo/redo, history, branches, preview,
+        // conflicts, transport and view all return to defaults. Only
+        // host-injected settings (device list, sample library)
+        // survive. NOT undoable and no history entry: the defaults are
+        // the new doc's ground state.
+        this.project = newDoc();
+        this.playing = false;
+        this.playheadTicks = 0;
+        this.recording = null;
+        this.loopRegion = null;
+        this.metronome = { enabled: false };
+        this.audioDevice = null;
+        this.latencyOffsetMs = 0;
+        this.view = null;
+        this.undoStack = [];
+        this.redoStack = [];
+        this.undoLabels = [];
+        this.redoLabels = [];
+        this.chat = [];
+        this.history = [];
+        this.previewing = null;
+        this.branches = new Map();
+        this.currentBranch = "main";
+        this.conflicts = [];
+        this.seedStock();
+        return ok({ project: this.projectJson(this.project) }, true);
       }
       case "add_track": {
         if (args.kind === "audio") {
@@ -5849,6 +5946,26 @@ export class FakeTransport implements Transport {
         }
         return ok({ folders: [...this.libraryFolders] }, false);
       }
+      case "remove_library_folder": {
+        // `remove_library_folder` in core.rs: matched by canonical path;
+        // the fake has no filesystem, so the literal string must match.
+        // Runtime only — changed:false like add_library_folder.
+        const path = args.path;
+        const i =
+          typeof path === "string" ? this.libraryFolders.indexOf(path) : -1;
+        if (i === -1) {
+          const known =
+            this.libraryFolders.length === 0
+              ? "(none)"
+              : this.libraryFolders.join(", ");
+          return err(
+            "invalid_args",
+            `unknown library folder ${JSON.stringify(path)}. Current folders: ${known}. Pass one of those paths.`,
+          );
+        }
+        this.libraryFolders.splice(i, 1);
+        return ok({ folders: [...this.libraryFolders] }, false);
+      }
       // Runtime-only preview commands: they validate like the core but
       // change nothing (changed:false), matching the real preview voice.
       case "preview_sample": {
@@ -6130,6 +6247,46 @@ export class FakeTransport implements Transport {
         };
         return ok({ view: clone(this.view) }, true);
       }
+      // Runtime view state (core's `select`): replaces the selection
+      // with validated entity ids — view-local like `show`, never
+      // undoable, no history entry.
+      case "select": {
+        const entities = args.entities;
+        if (
+          !Array.isArray(entities) ||
+          entities.some((e) => typeof e !== "string")
+        ) {
+          return err(
+            "invalid_args",
+            'entities must be a list of entity ids (track, pattern, slot or note ids). Pass [] to clear the selection. Example: {"entities":["<track_id>"]}',
+          );
+        }
+        const valid = new Set<string>([
+          ...this.project.tracks.map((t) => t.id),
+          ...Object.keys(this.project.patterns),
+          ...Object.keys(this.project.slots),
+          ...Object.values(this.project.patterns).flatMap((p) =>
+            p.notes.map((n) => n.id),
+          ),
+        ]);
+        const unknown = entities.filter((e) => !valid.has(e));
+        if (unknown.length > 0) {
+          return err(
+            "invalid_args",
+            `unknown entity ids ${JSON.stringify(unknown)}. Valid ids: track ids (get_context → project.tracks[].id), pattern ids (keys of project.patterns), slot ids (keys of project.slots) and note ids (get_pattern → notes[].id). Pass an empty entities list to clear the selection`,
+          );
+        }
+        // Core's ViewState always exists (default view "playlist"); the
+        // fake only reports a view after the first `show`, so a select
+        // arriving first materializes that same default.
+        this.view = {
+          view: this.view?.view ?? "playlist",
+          target: this.view?.target ?? null,
+          range: this.view?.range ?? null,
+          selection: entities,
+        };
+        return ok({ view: clone(this.view) }, true);
+      }
       case "set_metronome": {
         const enabled = args.enabled;
         if (typeof enabled !== "boolean") {
@@ -6195,7 +6352,9 @@ export class FakeTransport implements Transport {
       case "undo": {
         const prev = this.undoStack.pop();
         if (!prev) return ok({ undone: false }, false);
+        const label = this.undoLabels.pop() ?? "change";
         this.redoStack.push(clone(this.project));
+        this.redoLabels.push(label);
         this.project = prev;
         // Undo is itself a doc commit in core: it clears any preview and
         // lands a new moment (history stays append-only).
@@ -6206,7 +6365,9 @@ export class FakeTransport implements Transport {
       case "redo": {
         const next = this.redoStack.pop();
         if (!next) return ok({ redone: false }, false);
+        const label = this.redoLabels.pop() ?? "change";
         this.undoStack.push(clone(this.project));
+        this.undoLabels.push(label);
         this.project = next;
         this.previewing = null;
         this.recordMoment("Redo", opts);
@@ -6394,6 +6555,8 @@ export class FakeTransport implements Transport {
         // the old doc and its open conflicts go stale.
         this.undoStack = [];
         this.redoStack = [];
+        this.undoLabels = [];
+        this.redoLabels = [];
         this.previewing = null;
         this.conflicts = [];
         return ok({ current: id, name: target.name }, true);
@@ -6937,6 +7100,7 @@ export class FakeTransport implements Transport {
   private commit(): void {
     this.undoStack.push(clone(this.project));
     this.redoStack = [];
+    this.redoLabels = [];
     this.commitCount++;
   }
 
