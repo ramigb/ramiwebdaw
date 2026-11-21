@@ -541,6 +541,12 @@ select:focus {
   text-align: center;
 }
 
+/* Record-arm reads red (the convention), not accent blue. */
+.pl-arm[aria-pressed="true"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .pl-role {
   flex: 1;
   min-width: 0;

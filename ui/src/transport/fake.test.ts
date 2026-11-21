@@ -1322,3 +1322,174 @@ describe("FakeTransport pads", () => {
     }
   });
 });
+
+describe("FakeTransport arm/monitor + recording", () => {
+  const audioTrack = async (t: FakeTransport) => {
+    const r = await cmd(t, "add_track", { kind: "audio" });
+    if (!r.ok) throw new Error(r.error.message);
+    return (r.value as { track_id: string }).track_id;
+  };
+  const instrumentTrack = async (t: FakeTransport) => {
+    const r = await cmd(t, "add_track", { kind: "instrument" });
+    if (!r.ok) throw new Error(r.error.message);
+    return (r.value as { track_id: string }).track_id;
+  };
+  interface TransportReply {
+    playing: boolean;
+    recording: { start_tick: number; tracks: string[] } | null;
+  }
+  const getTransport = (t: FakeTransport) =>
+    t.query({ query: "get_transport", args: {} }) as Promise<TransportReply>;
+  const kindOf = async (t: FakeTransport, track: string) => {
+    const ctx = (await t.query({ query: "get_context", args: {} })) as {
+      project: {
+        tracks: {
+          id: string;
+          kind: { type: string; arm?: boolean; monitor?: boolean };
+        }[];
+      };
+    };
+    return ctx.project.tracks.find((x) => x.id === track)?.kind;
+  };
+
+  it("set_track_arm/set_track_monitor flip the flags, no-op on same value, and undo", async () => {
+    const t = new FakeTransport();
+    const track = await audioTrack(t);
+
+    const arm = await cmd(t, "set_track_arm", { track, arm: true });
+    expect(arm).toEqual({
+      ok: true,
+      value: { track_id: track, arm: true },
+      changed: true,
+    });
+    expect((await kindOf(t, track))?.arm).toBe(true);
+
+    // Setting the current value is a no-op: changed:false, no undo step.
+    const noop = await cmd(t, "set_track_arm", { track, arm: true });
+    expect(noop).toEqual({
+      ok: true,
+      value: { track_id: track, arm: true },
+      changed: false,
+    });
+
+    const mon = await cmd(t, "set_track_monitor", {
+      track,
+      monitor: true,
+    });
+    expect(mon).toEqual({
+      ok: true,
+      value: { track_id: track, monitor: true },
+      changed: true,
+    });
+    expect((await kindOf(t, track))?.monitor).toBe(true);
+
+    // Each change was one undo step, like the other track settings.
+    await t.dispatch({ cmd: "undo", args: {} });
+    expect((await kindOf(t, track))?.monitor).toBe(false);
+    await t.dispatch({ cmd: "undo", args: {} });
+    expect((await kindOf(t, track))?.arm).toBe(false);
+  });
+
+  it("arm/monitor on an instrument track errors naming the audio track ids", async () => {
+    const t = new FakeTransport();
+    const inst = await instrumentTrack(t);
+    const audio = await audioTrack(t);
+
+    for (const name of ["set_track_arm", "set_track_monitor"] as const) {
+      const r = await cmd(t, name, {
+        track: inst,
+        [name === "set_track_arm" ? "arm" : "monitor"]: true,
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.code).toBe("invalid_args");
+        expect(r.error.message).toContain(
+          "only audio tracks can be record-armed and monitored",
+        );
+        expect(r.error.message).toContain(audio);
+      }
+    }
+
+    // An unknown id lists every track, like unknown_track_err.
+    const bad = await cmd(t, "set_track_arm", { track: "nope", arm: true });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.message).toContain('unknown track "nope"');
+      expect(bad.error.message).toContain(inst);
+      expect(bad.error.message).toContain(audio);
+    }
+  });
+
+  it("start_recording needs an armed track, reports the take, and stop_recording clears it", async () => {
+    const t = new FakeTransport();
+    const a = await audioTrack(t);
+    const b = await audioTrack(t);
+
+    // Nothing armed → the error names the audio ids and the fix.
+    const none = await cmd(t, "start_recording", {});
+    expect(none.ok).toBe(false);
+    if (!none.ok) {
+      expect(none.error.message).toContain("no audio track is armed");
+      expect(none.error.message).toContain("set_track_arm");
+      expect(none.error.message).toContain(a);
+      expect(none.error.message).toContain(b);
+    }
+
+    await cmd(t, "set_track_arm", { track: a, arm: true });
+    await cmd(t, "set_playhead", { ticks: 960 });
+    const start = await cmd(t, "start_recording", {});
+    expect(start).toEqual({
+      ok: true,
+      value: { recording: true, start_tick: 960, tracks: [a], playing: true },
+      changed: false,
+    });
+    // get_transport reports the running take (only armed tracks land on it).
+    expect(await getTransport(t)).toMatchObject({
+      playing: true,
+      recording: { start_tick: 960, tracks: [a] },
+    });
+
+    // A second start while a take runs is rejected.
+    const again = await cmd(t, "start_recording", {});
+    expect(again.ok).toBe(false);
+    if (!again.ok) {
+      expect(again.error.message).toContain("already recording since tick 960");
+      expect(again.error.message).toContain(a);
+    }
+
+    const stop = await cmd(t, "stop_recording", {});
+    expect(stop).toEqual({
+      ok: true,
+      value: { start_tick: 960, tracks: [a] },
+      changed: false,
+    });
+    const after = await getTransport(t);
+    expect(after.recording).toBeNull();
+    // Playback keeps its state — stop is a separate command.
+    expect(after.playing).toBe(true);
+  });
+
+  it("start_recording with no audio tracks at all says to create one", async () => {
+    const t = new FakeTransport();
+    await instrumentTrack(t);
+    const r = await cmd(t, "start_recording", {});
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.message).toContain(
+        "no audio track is armed and the project has no audio tracks",
+      );
+      expect(r.error.message).toContain('add_track: {"kind":"audio"}');
+    }
+  });
+
+  it("stop_recording errors when not recording", async () => {
+    const t = new FakeTransport();
+    const r = await cmd(t, "stop_recording", {});
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.code).toBe("invalid_args");
+      expect(r.error.message).toContain("not recording");
+      expect(r.error.message).toContain("start_recording");
+    }
+  });
+});

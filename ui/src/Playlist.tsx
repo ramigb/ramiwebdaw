@@ -133,6 +133,9 @@ interface TrackView {
   audio: boolean;
   mute: boolean;
   solo: boolean;
+  /** Record-arm / input-monitor flags (audio tracks only). */
+  arm: boolean;
+  monitor: boolean;
   clips: ClipView[];
 }
 
@@ -388,6 +391,8 @@ export default function Playlist(props: {
           audio: t.kind?.type === "audio",
           mute: raw.mute === true,
           solo: raw.solo === true,
+          arm: t.kind?.arm === true,
+          monitor: t.kind?.monitor === true,
           clips: parseClips(t),
         },
       ];
@@ -1825,6 +1830,43 @@ export default function Playlist(props: {
                     >
                       S
                     </button>
+                    <Show when={track.audio}>
+                      <button
+                        type="button"
+                        class="pl-flag pl-arm"
+                        data-testid={`track-arm-${track.id}`}
+                        aria-label={`Arm ${track.name}`}
+                        aria-pressed={track.arm}
+                        title="Arm this track for recording — Rec or R then records onto it."
+                        onClick={() =>
+                          run({
+                            cmd: "set_track_arm",
+                            args: { track: track.id, arm: !track.arm },
+                          })
+                        }
+                      >
+                        ●
+                      </button>
+                      <button
+                        type="button"
+                        class="pl-flag"
+                        data-testid={`track-monitor-${track.id}`}
+                        aria-label={`Monitor ${track.name}`}
+                        aria-pressed={track.monitor}
+                        title="Monitor this track's input — hear the armed source while recording."
+                        onClick={() =>
+                          run({
+                            cmd: "set_track_monitor",
+                            args: {
+                              track: track.id,
+                              monitor: !track.monitor,
+                            },
+                          })
+                        }
+                      >
+                        I
+                      </button>
+                    </Show>
                   </div>
                   <div class="pl-head-row">
                     <select

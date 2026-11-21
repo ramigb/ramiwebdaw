@@ -46,7 +46,7 @@ const STRIP_FADE_MS = 5;
 const STRIP_FADE_MAX_MS = 5000;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -1163,6 +1163,10 @@ export class FakeTransport implements Transport {
   // Loop and metronome are doc fields (changed:true) that undo skips.
   private playing = false;
   private playheadTicks = 0;
+  // `start_recording`/`stop_recording` runtime state — like the core's
+  // `transport.recording` it never enters the doc, is not undoable, and
+  // fires no onChange (the replies report changed:false).
+  private recording: { start_tick: number; tracks: string[] } | null = null;
   private loopRegion: { start: number; end: number } | null = null;
   private metronome = { enabled: false };
   private audioDevice: string | null = null;
@@ -1333,6 +1337,7 @@ export class FakeTransport implements Transport {
         loop_region: this.loopRegion && { ...this.loopRegion },
         metronome: { ...this.metronome },
         audio_device: this.audioDevice,
+        recording: this.recording === null ? null : clone(this.recording),
       });
     }
     if (name === "list_audio_devices") {
@@ -1443,17 +1448,17 @@ export class FakeTransport implements Transport {
       : `track "${track.id}" ("${track.name}") is an audio track — this command only works on instrument tracks. Instrument tracks: ${instruments}`;
   }
 
-  /** `not_audio_track_err`: `add_audio_clip` needs an audio track but
-   * got an instrument track — lists the audio track ids or how to add
-   * one. */
-  private notAudioTrackMessage(track: FakeTrack): string {
+  /** `not_audio_track_err`: a command that needs an audio track got an
+   * instrument track — names the track, states the purpose, and lists
+   * the audio track ids or how to add one. */
+  private notAudioTrackMessage(track: FakeTrack, purpose: string): string {
     const audioTracks = this.project.tracks
       .filter((t) => t.kind.type === "audio")
       .map((t) => `${t.id} ("${t.name}")`)
       .join(", ");
     return audioTracks === ""
-      ? `track "${track.id}" ("${track.name}") is an instrument track — audio clips only go on audio tracks. The project has no audio tracks; create one with add_track: {"kind":"audio"}`
-      : `track "${track.id}" ("${track.name}") is an instrument track — audio clips only go on audio tracks. Audio tracks: ${audioTracks}`;
+      ? `track "${track.id}" ("${track.name}") is an instrument track — ${purpose}. The project has no audio tracks; create one with add_track: {"kind":"audio"}`
+      : `track "${track.id}" ("${track.name}") is an instrument track — ${purpose}. Audio tracks: ${audioTracks}`;
   }
 
   /** `unknown_audio_err`: an audio id that is not a key of
@@ -1544,7 +1549,7 @@ export class FakeTransport implements Transport {
       if (hit.clip.type !== "pattern_clip") {
         return err(
           "invalid_args",
-          "audio clip alternatives are takes, not slot variants — set_active_take arrives with recording (M7). Pass a pattern clip or a slot id",
+          'audio clip alternatives are takes, not slot variants — use set_active_take: {"clip":"<clip_id>","take":<index>}. Pass a pattern clip or a slot id',
         );
       }
       const s = this.project.slots[hit.clip.slot];
@@ -2263,6 +2268,47 @@ export class FakeTransport implements Transport {
         track.solo = solo;
         return ok({ track_id: track.id, solo }, true);
       }
+      case "set_track_arm":
+      case "set_track_monitor": {
+        // `set_audio_track_flag` — audio tracks only; a same-value set
+        // is a no-op (changed:false), a real change is one undo step.
+        const flag = cmd.cmd === "set_track_arm" ? "arm" : "monitor";
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (!track) {
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        if (track.kind.type !== "audio") {
+          return err(
+            "invalid_args",
+            this.notAudioTrackMessage(
+              track,
+              "only audio tracks can be record-armed and monitored",
+            ),
+          );
+        }
+        const value = args[flag];
+        if (typeof value !== "boolean") {
+          return err(
+            "invalid_args",
+            `${flag} must be true or false (got ${JSON.stringify(value)}). Example: {"track":"${track.id}","${flag}":true}`,
+          );
+        }
+        if (track.kind[flag] === value) {
+          return ok({ track_id: track.id, [flag]: value }, false);
+        }
+        const label =
+          flag === "arm"
+            ? value
+              ? "Arm"
+              : "Disarm"
+            : value
+              ? "Enable monitor on"
+              : "Disable monitor on";
+        this.pendingLabel = `${label} track "${track.name}"`;
+        this.commit();
+        track.kind[flag] = value;
+        return ok({ track_id: track.id, [flag]: value }, true);
+      }
       case "create_pattern": {
         const found = this.project.tracks.find((t) => t.id === args.track);
         if (found === undefined) {
@@ -2685,7 +2731,13 @@ export class FakeTransport implements Transport {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
         if (track.kind.type !== "audio") {
-          return err("invalid_args", this.notAudioTrackMessage(track));
+          return err(
+            "invalid_args",
+            this.notAudioTrackMessage(
+              track,
+              "audio clips only go on audio tracks",
+            ),
+          );
         }
         const file = this.project.audio[args.audio as string];
         if (file === undefined) {
@@ -4048,6 +4100,54 @@ export class FakeTransport implements Transport {
       case "stop": {
         this.playing = false;
         return ok({ playing: false }, false);
+      }
+      case "start_recording": {
+        // Runtime state only — changed:false like `play`, never in the
+        // doc. Recording starts at the playhead on every armed audio
+        // track and starts playback.
+        if (this.recording !== null) {
+          return err(
+            "invalid_args",
+            `already recording since tick ${this.recording.start_tick} on tracks [${this.recording.tracks.join(", ")}]. Stop it first with stop_recording`,
+          );
+        }
+        const armed = this.project.tracks.filter(
+          (t) => t.kind.type === "audio" && t.kind.arm,
+        );
+        if (armed.length === 0) {
+          const audioTracks = this.project.tracks
+            .filter((t) => t.kind.type === "audio")
+            .map((t) => `${t.id} ("${t.name}")`)
+            .join(", ");
+          return err(
+            "invalid_args",
+            audioTracks === ""
+              ? 'no audio track is armed and the project has no audio tracks. Create one with add_track: {"kind":"audio"} then arm it with set_track_arm: {"track":"<id>","arm":true}'
+              : `no audio track is armed — arm one first with set_track_arm: {"track":"<id>","arm":true}. Audio tracks: ${audioTracks}`,
+          );
+        }
+        const start_tick = this.playheadTicks;
+        const tracks = armed.map((t) => t.id);
+        this.recording = { start_tick, tracks };
+        this.playing = true;
+        return ok(
+          { recording: true, start_tick, tracks, playing: true },
+          false,
+        );
+      }
+      case "stop_recording": {
+        // Clears the running take and reports where it began; the fake
+        // lands nothing (the core's host drops files on the armed
+        // tracks). Playback keeps its state.
+        const r = this.recording;
+        if (r === null) {
+          return err(
+            "invalid_args",
+            "not recording — start one first with start_recording",
+          );
+        }
+        this.recording = null;
+        return ok({ start_tick: r.start_tick, tracks: r.tracks }, false);
       }
       case "set_playhead": {
         const ticks = args.ticks;

@@ -236,6 +236,10 @@ export interface TransportView {
   loop_region: { start: number; end: number } | null;
   metronome: { enabled: boolean };
   audio_device: string | null;
+  /** The running recording (`start_recording` sets it,
+   * `stop_recording` clears it): the tick it began on and the audio
+   * track ids armed at that moment. Null when not recording. */
+  recording: { start_tick: number; tracks: string[] } | null;
 }
 
 // jsdom in tests may lack rAF; a ~60 fps timeout keeps the same polling pace.

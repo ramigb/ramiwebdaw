@@ -81,6 +81,31 @@ export default function App(props: { transport?: Transport }) {
       args: { enabled: !metronomeOn() },
     });
 
+  // Audio recording (M7): with any audio track armed, the Rec button
+  // and the R key dispatch start_recording/stop_recording. The running
+  // state comes only from the get_transport mirror's `recording` field
+  // — never a UI-local signal. With nothing armed, Rec stays the
+  // piano-key note-record toggle and R stays a piano key.
+  const anyAudioArmed = () =>
+    context()?.project.tracks?.some(
+      (t) => t.kind?.type === "audio" && t.kind?.arm === true,
+    ) === true;
+  const recordingNow = () => transportView.state()?.recording != null;
+  const toggleAudioRecording = () =>
+    runTransport(
+      recordingNow()
+        ? { cmd: "stop_recording", args: {} }
+        : { cmd: "start_recording", args: {} },
+    );
+
+  const onRecordClick = () => {
+    if (anyAudioArmed()) {
+      toggleAudioRecording();
+    } else {
+      setRecordArmed((on) => !on);
+    }
+  };
+
   // The playhead bar shows the position inside the loop region, or inside
   // the first bar when no loop is set.
   const playheadRange = () => loopRegion() ?? { start: 0, end: TICKS_PER_BAR };
@@ -305,6 +330,13 @@ export default function App(props: { transport?: Transport }) {
         setOctaveBase((b) => shiftOctave(b, 1));
         return;
       }
+      // R is also a piano key (FL layout); while any audio track is
+      // armed it toggles audio recording instead and plays no note.
+      if (event.code === "KeyR" && anyAudioArmed()) {
+        event.preventDefault();
+        toggleAudioRecording();
+        return;
+      }
       const note = noteForCode(event.code, octaveBase());
       if (note !== null) {
         event.preventDefault();
@@ -409,10 +441,10 @@ export default function App(props: { transport?: Transport }) {
         <button
           type="button"
           aria-label="Record"
-          aria-pressed={recordArmed()}
+          aria-pressed={anyAudioArmed() ? recordingNow() : recordArmed()}
           data-testid="record-toggle"
-          title="Arm recording: while playing, piano keys write a note at the playhead, quantized to the 16th grid."
-          onClick={() => setRecordArmed((on) => !on)}
+          title="Record: with an armed audio track it starts and stops audio recording (R does the same); otherwise it arms piano-key recording, writing a note at the playhead while playing."
+          onClick={onRecordClick}
         >
           Rec
         </button>

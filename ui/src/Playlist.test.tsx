@@ -360,6 +360,69 @@ describe("playlist track headers", () => {
     );
   });
 
+  it("audio tracks get Arm/Monitor toggles; instrument tracks do not", async () => {
+    const transport = new FakeTransport();
+    const audio = (
+      await dispatch(transport, {
+        cmd: "add_track",
+        args: { kind: "audio" },
+      })
+    ).track_id as string;
+    const inst = await addTrack(transport);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // Only audio lanes show the record-arm / input-monitor flags.
+    expect(queryByTestId(`track-arm-${inst}`)).toBeNull();
+    expect(queryByTestId(`track-monitor-${inst}`)).toBeNull();
+
+    const name = getByTestId(`track-name-${audio}`).textContent ?? "";
+    const arm = getByTestId(`track-arm-${audio}`);
+    expect(arm.getAttribute("aria-label")).toBe(`Arm ${name}`);
+    expect(
+      getByTestId(`track-monitor-${audio}`).getAttribute("aria-label"),
+    ).toBe(`Monitor ${name}`);
+    expect(arm.getAttribute("aria-pressed")).toBe("false");
+    expect(
+      getByTestId(`track-monitor-${audio}`).getAttribute("aria-pressed"),
+    ).toBe("false");
+
+    fireEvent.click(arm);
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_track_arm",
+      args: { track: audio, arm: true },
+    });
+    // The mirror drives the pressed state, like mute/solo.
+    await waitFor(() =>
+      expect(
+        getByTestId(`track-arm-${audio}`).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+
+    // Re-query after the mirror re-render — the row is rebuilt.
+    fireEvent.click(getByTestId(`track-monitor-${audio}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_track_monitor",
+      args: { track: audio, monitor: true },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`track-monitor-${audio}`).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+
+    fireEvent.click(getByTestId(`track-arm-${audio}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_track_arm",
+      args: { track: audio, arm: false },
+    });
+    await waitFor(() =>
+      expect(
+        getByTestId(`track-arm-${audio}`).getAttribute("aria-pressed"),
+      ).toBe("false"),
+    );
+  });
+
   it("rename commits one rename_track on Enter and nothing on Esc", async () => {
     const transport = new FakeTransport();
     const track = await addTrack(transport);
