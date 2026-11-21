@@ -64,3 +64,4 @@ One row per round, newest at the bottom.
 | c21 | 0h14m | C-142 C-65 | ok | clip gain+fades commands/engine; Steps pad strip; M7 split into 12 cards |
 | c21 | 0h20m | C-143 C-114 | ok | analysis levels/LUFS/silences/bands; piano toolbar buttons |
 | c21 | 0h29m | C-144 C-122 | ok | onsets+bpm truth tests; Tauri drop vitest |
+| c22 | 0h22m | C-145 C-150(1) C-146 | ok | YIN pitch+key; clip gain/fades UI; normalize/strip/delete_range |

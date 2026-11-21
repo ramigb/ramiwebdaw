@@ -1184,6 +1184,141 @@ describe("playlist clip gain + fades", () => {
   });
 });
 
+describe("playlist normalize + strip silence", () => {
+  const clickClip = (
+    utils: { getByTestId: (id: string) => HTMLElement },
+    clip: string,
+    opts: { shiftKey?: boolean } = {},
+  ) => {
+    fireEvent.mouseDown(utils.getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+      shiftKey: opts.shiftKey ?? false,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+  };
+
+  it("the controls hide with no selection or a pattern-only selection and show for an audio clip", async () => {
+    const transport = new FakeTransport();
+    const { clip: patternClip } = await seedClip(transport);
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId, queryByTestId } = utils;
+
+    // Nothing selected → the group stays out of the toolbar.
+    expect(queryByTestId("clip-normalize")).toBeNull();
+    expect(queryByTestId("clip-strip-silence")).toBeNull();
+
+    // A pattern clip is no normalize/strip target either.
+    clickClip(utils, patternClip);
+    expect(queryByTestId("clip-normalize")).toBeNull();
+    expect(queryByTestId("clip-strip-silence")).toBeNull();
+
+    // An audio clip docks the controls with the core's defaults.
+    clickClip(utils, clip);
+    await waitFor(() => getByTestId("clip-normalize"));
+    getByTestId("clip-strip-silence");
+    expect(
+      (getByTestId("clip-normalize-target") as HTMLInputElement).value,
+    ).toBe("-1");
+    expect((getByTestId("strip-threshold") as HTMLInputElement).value).toBe(
+      "-50",
+    );
+    expect(
+      (getByTestId("strip-min-silence") as HTMLInputElement).value,
+    ).toBe("200");
+    expect((getByTestId("strip-pad") as HTMLInputElement).value).toBe("10");
+    expect((getByTestId("strip-fade") as HTMLInputElement).value).toBe("5");
+  });
+
+  it("Normalize dispatches exactly one normalize_clips with only the audio clip ids", async () => {
+    const transport = new FakeTransport();
+    const { clip: patternClip } = await seedClip(transport);
+    const { track, clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId } = utils;
+    // A mixed selection: the pattern clip never reaches the dispatch.
+    clickClip(utils, patternClip);
+    clickClip(utils, clip, { shiftKey: true });
+    await waitFor(() => getByTestId("clip-normalize"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.input(getByTestId("clip-normalize-target"), {
+      target: { value: "-3" },
+    });
+    fireEvent.click(getByTestId("clip-normalize"));
+    const norms = callsOf(spy, "normalize_clips");
+    expect(norms).toHaveLength(1);
+    expect(norms[0][0]).toEqual({
+      cmd: "normalize_clips",
+      args: { ids: [clip], target_db: -3 },
+    });
+    // The fake assumes a 0 dBFS peak: gain_db lands on the target.
+    const tr = (await transport.query({
+      query: "get_track",
+      args: { track },
+    })) as { track: { clips: { id: string; gain_db?: number }[] } };
+    expect(tr.track.clips.find((c) => c.id === clip)?.gain_db).toBe(-3);
+  });
+
+  it("Strip silence dispatches one strip_silence with the four field values and selects the returned ids", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId } = utils;
+    clickClip(utils, clip);
+    await waitFor(() => getByTestId("clip-strip-silence"));
+
+    fireEvent.input(getByTestId("strip-threshold"), {
+      target: { value: "-40" },
+    });
+    fireEvent.input(getByTestId("strip-min-silence"), {
+      target: { value: "150" },
+    });
+    fireEvent.input(getByTestId("strip-pad"), { target: { value: "20" } });
+    fireEvent.input(getByTestId("strip-fade"), { target: { value: "8" } });
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId("clip-strip-silence"));
+    const strips = callsOf(spy, "strip_silence");
+    expect(strips).toHaveLength(1);
+    expect(strips[0][0]).toEqual({
+      cmd: "strip_silence",
+      args: {
+        ids: [clip],
+        threshold_db: -40,
+        min_silence_ms: 150,
+        pad_ms: 20,
+        fade_ms: 8,
+      },
+    });
+    // The fake reports "nothing silent" — the empty replacement list
+    // clears the selection.
+    await waitFor(() =>
+      expect(
+        getByTestId(`playlist-clip-${clip}`).classList.contains("selected"),
+      ).toBe(false),
+    );
+  });
+
+  it("a fade under 5 ms is refused locally — no dispatch, the range is named", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId } = utils;
+    clickClip(utils, clip);
+    await waitFor(() => getByTestId("strip-fade"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.input(getByTestId("strip-fade"), { target: { value: "3" } });
+    fireEvent.click(getByTestId("clip-strip-silence"));
+    expect(callsOf(spy, "strip_silence")).toHaveLength(0);
+    await waitFor(() => getByTestId("playlist-error"));
+    expect(getByTestId("playlist-error").textContent).toContain("fade_ms");
+    expect(getByTestId("playlist-error").textContent).toContain("5");
+  });
+});
+
 describe("playlist audio clip waveforms", () => {
   it("audio clip draws a waveform from audio_peaks — fetched once per audio id", async () => {
     const transport = new FakeTransport();

@@ -27,7 +27,12 @@
  * is a view-local setting applied to every gesture. Selecting exactly
  * one audio clip docks its gain (dB) and fade-in/out (ms) + curve
  * fields into the toolbar; each field commits ONE `set_clip_gain` /
- * `set_clip_fades` on change.
+ * `set_clip_fades` on change. A selection holding at least one audio
+ * clip also docks the Normalize and Strip silence controls into the
+ * toolbar: Normalize commits ONE `normalize_clips`, Strip silence ONE
+ * `strip_silence` with its threshold/min-silence/pad/fade fields —
+ * both act on the selected AUDIO clips only, and a strip's returned
+ * new clip ids become the selection.
  */
 import {
   createEffect,
@@ -68,6 +73,20 @@ const FADE_CURVES = ["linear", "equal_power", "exponential"];
  * field's bounds. */
 const CLIP_GAIN_MIN_DB = -60;
 const CLIP_GAIN_MAX_DB = 24;
+/** `NORMALIZE_TARGET_DB`/`NORMALIZE_TARGET_MIN_DB` in core.rs — the
+ * normalize target field's default and bounds (−60..=0 dBFS). */
+const NORMALIZE_TARGET_DB = -1;
+const NORMALIZE_TARGET_MIN_DB = -60;
+/** `STRIP_*` in core.rs + `DB_FLOOR` in analysis — the strip-silence
+ * fields' defaults and bounds. */
+const STRIP_THRESHOLD_DB = -50;
+const STRIP_THRESHOLD_MIN_DB = -120;
+const STRIP_MIN_SILENCE_MS = 200;
+const STRIP_MIN_SILENCE_MAX_MS = 600000;
+const STRIP_PAD_MS = 10;
+const STRIP_PAD_MAX_MS = 10000;
+const STRIP_FADE_MS = 5;
+const STRIP_FADE_MAX_MS = 5000;
 /** PPQ — ticks per beat, for the fade fields' ms↔ticks conversion. */
 const PPQ = 960;
 
@@ -486,6 +505,13 @@ export default function Playlist(props: {
     return s.length === 1 && s[0].kind === "audio" ? s[0] : undefined;
   };
 
+  /** The selected AUDIO clips — what Normalize and Strip silence act
+   * on. Pattern clips in the selection are ignored (the commands take
+   * audio clips only), so the group shows whenever at least one is
+   * audio. */
+  const selAudioClips = () =>
+    selClips().filter((c) => c.kind === "audio");
+
   /** Fade ticks → whole milliseconds at the current tempo — what the
    * fade fields display. */
   const fadeTicksToMs = (ticks: number): number =>
@@ -555,6 +581,113 @@ export default function Playlist(props: {
       { cmd: "set_clip_fades", args: { clip: clip.id, curve } },
       undefined,
       { input: el, mirror: () => selAudioClip()?.fadeCurve ?? "linear" },
+    );
+  };
+
+  // Normalize / Strip silence fields: uncontrolled inputs holding
+  // action parameters (the defaults are the core's), read and
+  // validated to the same bounds core enforces at click time — an
+  // out-of-range value refuses the click with no dispatch and says
+  // the range on the same playlist-error line failed dispatches use.
+  let normalizeTargetEl: HTMLInputElement | undefined;
+  let stripThresholdEl: HTMLInputElement | undefined;
+  let stripMinSilenceEl: HTMLInputElement | undefined;
+  let stripPadEl: HTMLInputElement | undefined;
+  let stripFadeEl: HTMLInputElement | undefined;
+
+  // Normalize: ONE normalize_clips over the selected audio clips.
+  const normalizeSelection = () => {
+    const ids = selAudioClips().map((c) => c.id);
+    if (ids.length === 0) return;
+    const raw = (normalizeTargetEl?.value ?? "").trim();
+    const target = Number(raw);
+    if (
+      raw === "" ||
+      !Number.isFinite(target) ||
+      target < NORMALIZE_TARGET_MIN_DB ||
+      target > 0
+    ) {
+      setError(
+        `target_db must be between ${NORMALIZE_TARGET_MIN_DB} and 0 dBFS (got "${raw}")`,
+      );
+      return;
+    }
+    run({ cmd: "normalize_clips", args: { ids, target_db: target } });
+  };
+
+  // Strip silence: ONE strip_silence over the selected audio clips;
+  // the returned replacement clip ids become the (view-local)
+  // selection.
+  const stripSilenceSelection = () => {
+    const ids = selAudioClips().map((c) => c.id);
+    if (ids.length === 0) return;
+    const readField = (
+      el: HTMLInputElement | undefined,
+      name: string,
+      lo: number,
+      hi: number,
+      unit: string,
+      hint = "",
+    ): number | undefined => {
+      const raw = (el?.value ?? "").trim();
+      const v = Number(raw);
+      if (raw === "" || !Number.isFinite(v) || v < lo || v > hi) {
+        setError(
+          `${name} must be between ${lo} and ${hi}${unit} (got "${raw}")${hint}`,
+        );
+        return undefined;
+      }
+      return v;
+    };
+    const threshold = readField(
+      stripThresholdEl,
+      "threshold_db",
+      STRIP_THRESHOLD_MIN_DB,
+      0,
+      " dBFS",
+    );
+    if (threshold === undefined) return;
+    const minSilence = readField(
+      stripMinSilenceEl,
+      "min_silence_ms",
+      1,
+      STRIP_MIN_SILENCE_MAX_MS,
+      " ms",
+    );
+    if (minSilence === undefined) return;
+    const pad = readField(stripPadEl, "pad_ms", 0, STRIP_PAD_MAX_MS, " ms");
+    if (pad === undefined) return;
+    const fade = readField(
+      stripFadeEl,
+      "fade_ms",
+      STRIP_FADE_MS,
+      STRIP_FADE_MAX_MS,
+      " ms",
+      ` — under ${STRIP_FADE_MS} ms a cut clicks`,
+    );
+    if (fade === undefined) return;
+    run(
+      {
+        cmd: "strip_silence",
+        args: {
+          ids,
+          threshold_db: threshold,
+          min_silence_ms: minSilence,
+          pad_ms: pad,
+          fade_ms: fade,
+        },
+      },
+      (r) => {
+        const stripped = (r.value as { stripped?: unknown }).stripped;
+        if (!Array.isArray(stripped)) return;
+        const newIds = stripped.flatMap((s) => {
+          const cids = (s as { clip_ids?: unknown } | null)?.clip_ids;
+          return Array.isArray(cids)
+            ? cids.filter((i): i is string => typeof i === "string")
+            : [];
+        });
+        setSelected(new Set(newIds));
+      },
     );
   };
 
@@ -1377,6 +1510,96 @@ export default function Playlist(props: {
               </label>
             </span>
           )}
+        </Show>
+        <Show when={selAudioClips().length > 0}>
+          <span class="pl-clip-audio" data-testid="clip-audio-actions">
+            <button
+              type="button"
+              data-testid="clip-normalize"
+              title="Normalize the selected audio clips — sets each clip's gain so its peak hits the target."
+              onClick={normalizeSelection}
+            >
+              Normalize
+            </button>
+            <label class="pl-field">
+              to
+              <input
+                type="number"
+                data-testid="clip-normalize-target"
+                ref={normalizeTargetEl}
+                min={NORMALIZE_TARGET_MIN_DB}
+                max={0}
+                step={0.5}
+                value={NORMALIZE_TARGET_DB}
+                title="Normalize target peak in dBFS (−60 to 0; default −1)."
+              />
+              dB
+            </label>
+            <button
+              type="button"
+              data-testid="clip-strip-silence"
+              title="Strip silence from the selected audio clips — removes the silent spans and splits the rest into new clips."
+              onClick={stripSilenceSelection}
+            >
+              Strip silence
+            </button>
+            <label class="pl-field">
+              below
+              <input
+                type="number"
+                data-testid="strip-threshold"
+                ref={stripThresholdEl}
+                min={STRIP_THRESHOLD_MIN_DB}
+                max={0}
+                step={1}
+                value={STRIP_THRESHOLD_DB}
+                title="Silence threshold in dBFS (−120 to 0) — audio quieter than this counts as silence."
+              />
+              dB
+            </label>
+            <label class="pl-field">
+              min
+              <input
+                type="number"
+                data-testid="strip-min-silence"
+                ref={stripMinSilenceEl}
+                min={1}
+                max={STRIP_MIN_SILENCE_MAX_MS}
+                step={10}
+                value={STRIP_MIN_SILENCE_MS}
+                title="Minimum silence length in ms — quiet spans shorter than this are kept."
+              />
+              ms
+            </label>
+            <label class="pl-field">
+              pad
+              <input
+                type="number"
+                data-testid="strip-pad"
+                ref={stripPadEl}
+                min={0}
+                max={STRIP_PAD_MAX_MS}
+                step={1}
+                value={STRIP_PAD_MS}
+                title="Padding kept around each non-silent span in ms — keeps the edges from cutting into sound."
+              />
+              ms
+            </label>
+            <label class="pl-field">
+              fade
+              <input
+                type="number"
+                data-testid="strip-fade"
+                ref={stripFadeEl}
+                min={STRIP_FADE_MS}
+                max={STRIP_FADE_MAX_MS}
+                step={1}
+                value={STRIP_FADE_MS}
+                title="Fade-in/out length on each new clip in ms (5 to 5000) — under 5 ms a cut clicks."
+              />
+              ms
+            </label>
+          </span>
         </Show>
         <Show when={error() !== null}>
           <p class="field-error" data-testid="playlist-error" role="alert">

@@ -599,3 +599,7 @@
 {"ts":"2026-11-21T05:14:25.892Z","op":"set","id":"C-146","by":"orchestrator","cycle":22,"column":"review"}
 {"ts":"2026-11-21T05:18:16.161Z","op":"set","id":"C-146","by":"orchestrator","cycle":22,"column":"done"}
 {"ts":"2026-11-21T05:18:16.163Z","op":"comment","id":"C-146","text":"normalize_clips, strip_silence, delete_range (no ripple); split/trim fade fixes; core→analysis dep; check.sh green","by":"orchestrator","cycle":22}
+{"ts":"2026-11-21T05:19:29.092Z","op":"set","id":"C-147","by":"orchestrator","cycle":22,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T05:19:29.374Z","op":"set","id":"C-150","by":"orchestrator","cycle":22,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T05:24:37.375Z","op":"comment","id":"C-150","text":"Part 2 done in c22: Normalize + Strip silence toolbar actions, fake.ts mirror (deterministic stand-in success). Part 3 = take picker, after C-148.","by":"orchestrator","cycle":22}
+{"ts":"2026-11-21T05:24:37.665Z","op":"set","id":"C-150","by":"orchestrator","cycle":22,"column":"todo"}

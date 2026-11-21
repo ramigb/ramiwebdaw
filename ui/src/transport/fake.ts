@@ -30,9 +30,23 @@ const CLIP_GAIN_MAX_DB = 24;
  * `set_clip_fades` accepts, in order, and the one clips start with. */
 const FADE_CURVES = ["linear", "equal_power", "exponential"];
 const DEFAULT_FADE_CURVE = "linear";
+/** `NORMALIZE_TARGET_DB`/`NORMALIZE_TARGET_MIN_DB` in core.rs — the
+ * `normalize_clips` default target and its −60..=0 dBFS bound. */
+const NORMALIZE_TARGET_DB = -1;
+const NORMALIZE_TARGET_MIN_DB = -60;
+/** `STRIP_*` in core.rs + `DB_FLOOR` in analysis — the `strip_silence`
+ * defaults and bounds. */
+const STRIP_THRESHOLD_DB = -50;
+const STRIP_THRESHOLD_MIN_DB = -120;
+const STRIP_MIN_SILENCE_MS = 200;
+const STRIP_MIN_SILENCE_MAX_MS = 600000;
+const STRIP_PAD_MS = 10;
+const STRIP_PAD_MAX_MS = 10000;
+const STRIP_FADE_MS = 5;
+const STRIP_FADE_MAX_MS = 5000;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, play, stop, set_playhead, set_loop, set_metronome, set_audio_device, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -1677,6 +1691,51 @@ export class FakeTransport implements Transport {
     return { track: hit.track, clip: hit.clip };
   }
 
+  /** `resolve_audio_clips`: every id to `(track, clip)` in input order
+   * — the `normalize_clips`/`strip_silence` resolver. An empty list, a
+   * pattern clip and an unknown id all reject the whole call before
+   * anything is written; repeated ids resolve once. */
+  private resolveAudioClips(
+    ids: unknown,
+  ): { track: FakeTrack; clip: FakeAudioClip }[] | DispatchResult {
+    if (!Array.isArray(ids)) {
+      return err(
+        "invalid_args",
+        `ids must be an array of clip ids (got ${JSON.stringify(ids)}). Example: {"ids":["<clip_id>"]}`,
+      );
+    }
+    if (ids.length === 0) {
+      return err(
+        "invalid_args",
+        `ids must contain at least one clip id. ${this.audioClipGroups()}`,
+      );
+    }
+    const seen = new Set<string>();
+    const out: { track: FakeTrack; clip: FakeAudioClip }[] = [];
+    const missing: unknown[] = [];
+    for (const id of ids) {
+      const hit = this.findClip(id);
+      if (hit === null) {
+        missing.push(id);
+      } else if (hit.clip.type !== "audio_clip") {
+        return err(
+          "invalid_args",
+          `clip ${JSON.stringify(id)} is a pattern clip — this command applies to audio clips only. ${this.audioClipGroups()}`,
+        );
+      } else if (!seen.has(hit.clip.id)) {
+        seen.add(hit.clip.id);
+        out.push({ track: hit.track, clip: hit.clip });
+      }
+    }
+    if (missing.length > 0) {
+      return err(
+        "invalid_args",
+        `unknown audio clip ids ${JSON.stringify(missing)}. ${this.audioClipGroups()}`,
+      );
+    }
+    return out;
+  }
+
   /** `clip_pattern_len`: the clip's slot's active variant's length —
    * the loop `offset` wraps into; null when it doesn't resolve or the
    * clip is an audio clip (audio clips have no slot). */
@@ -3050,6 +3109,84 @@ export class FakeTransport implements Transport {
           },
           true,
         );
+      }
+      case "normalize_clips": {
+        const target =
+          args.target_db === undefined || args.target_db === null
+            ? NORMALIZE_TARGET_DB
+            : args.target_db;
+        // The range check comes before clip resolution, like core.
+        if (
+          typeof target !== "number" ||
+          !Number.isFinite(target) ||
+          target < NORMALIZE_TARGET_MIN_DB ||
+          target > 0
+        ) {
+          return err(
+            "invalid_args",
+            `target_db must be between ${NORMALIZE_TARGET_MIN_DB} and 0 dBFS (got ${JSON.stringify(args.target_db)}). Example: {"ids":["<clip_id>"],"target_db":${NORMALIZE_TARGET_DB}}`,
+          );
+        }
+        const clips = this.resolveAudioClips(args.ids);
+        if (!Array.isArray(clips)) return clips;
+        // shortcut: fake has no samples, so it assumes a 0 dBFS peak —
+        // the computed gain is target_db for every clip; real behavior
+        // is covered by core tests.
+        const normalized = clips.map(({ clip }) => ({
+          clip: clip.id,
+          gain_db: target,
+        }));
+        const writes = clips.filter(
+          ({ clip }) => Math.abs(clip.gain_db - target) > 1e-6,
+        );
+        if (writes.length === 0) {
+          return ok({ normalized }, false);
+        }
+        this.pendingLabel = `Normalize ${writes.length} clip(s)`;
+        this.commit();
+        for (const { clip } of writes) clip.gain_db = target;
+        return ok({ normalized }, true);
+      }
+      case "strip_silence": {
+        const pick = (v: unknown, dflt: number): unknown =>
+          v === undefined || v === null ? dflt : v;
+        const threshold = pick(args.threshold_db, STRIP_THRESHOLD_DB);
+        const minSilence = pick(args.min_silence_ms, STRIP_MIN_SILENCE_MS);
+        const pad = pick(args.pad_ms, STRIP_PAD_MS);
+        const fade = pick(args.fade_ms, STRIP_FADE_MS);
+        const inRange = (v: unknown, lo: number, hi: number): v is number =>
+          typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
+        // All four range checks run before clip resolution, like core.
+        if (!inRange(threshold, STRIP_THRESHOLD_MIN_DB, 0)) {
+          return err(
+            "invalid_args",
+            `threshold_db must be between ${STRIP_THRESHOLD_MIN_DB} and 0 dBFS (got ${JSON.stringify(threshold)})`,
+          );
+        }
+        if (!inRange(minSilence, 1, STRIP_MIN_SILENCE_MAX_MS)) {
+          return err(
+            "invalid_args",
+            `min_silence_ms must be between 1 and ${STRIP_MIN_SILENCE_MAX_MS} ms (got ${JSON.stringify(minSilence)})`,
+          );
+        }
+        if (!inRange(pad, 0, STRIP_PAD_MAX_MS)) {
+          return err(
+            "invalid_args",
+            `pad_ms must be between 0 and ${STRIP_PAD_MAX_MS} ms (got ${JSON.stringify(pad)})`,
+          );
+        }
+        if (!inRange(fade, STRIP_FADE_MS, STRIP_FADE_MAX_MS)) {
+          return err(
+            "invalid_args",
+            `fade_ms must be between ${STRIP_FADE_MS} and ${STRIP_FADE_MAX_MS} ms (got ${JSON.stringify(fade)}) — under ${STRIP_FADE_MS} ms a cut clicks`,
+          );
+        }
+        const clips = this.resolveAudioClips(args.ids);
+        if (!Array.isArray(clips)) return clips;
+        // shortcut: fake has no samples, so no clip ever registers a
+        // silent span — `stripped` comes back empty and nothing
+        // changes; real behavior is covered by core tests.
+        return ok({ stripped: [] }, false);
       }
       case "make_slot_unique": {
         const hit = this.resolveClip(args.clip);
@@ -5139,6 +5276,8 @@ export class FakeTransport implements Transport {
         return `Set clip gain: ${args.gain_db} dB`;
       case "set_clip_fades":
         return "Set clip fades";
+      case "strip_silence":
+        return "Strip silence";
       case "add_section":
         return `Add section: ${args.name}`;
       case "undo":

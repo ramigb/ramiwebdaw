@@ -597,6 +597,221 @@ describe("FakeTransport clip gain + fades", () => {
   });
 });
 
+describe("FakeTransport normalize + strip silence", () => {
+  /** An audio track with one 1-bar audio clip; returns {track, clip}. */
+  const seedAudioClip = async (t: FakeTransport) => {
+    const tr = await cmd(t, "add_track", { kind: "audio" });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const audio = t.seedAudio({
+      name: "a.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    const made = await cmd(t, "add_audio_clip", {
+      track,
+      audio,
+      start: 0,
+      len: 3840,
+    });
+    if (!made.ok) throw new Error(made.error.message);
+    return { track, clip: (made.value as { clip_id: string }).clip_id };
+  };
+
+  /** One instrument track with one pattern clip — the wrong-kind id. */
+  const seedPatternClip = async (t: FakeTransport) => {
+    const tr = await cmd(t, "add_track", { kind: "instrument" });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const pat = await cmd(t, "create_pattern", { track });
+    if (!pat.ok) throw new Error(pat.error.message);
+    const { slot_id } = pat.value as { slot_id: string };
+    const made = await cmd(t, "add_pattern_clip", {
+      track,
+      slot: slot_id,
+      start: 0,
+    });
+    if (!made.ok) throw new Error(made.error.message);
+    return (made.value as { clip_id: string }).clip_id;
+  };
+
+  const clipOf = async (t: FakeTransport, track: string, clip: string) => {
+    const ctx = (await t.query({ query: "get_track", args: { track } })) as {
+      track: { clips: Record<string, unknown>[] };
+    };
+    return ctx.track.clips.find((c) => c.id === clip)!;
+  };
+
+  it("normalize_clips sets gain_db to the target, validates range and ids, and undoes in one step", async () => {
+    const t = new FakeTransport();
+    const { track, clip } = await seedAudioClip(t);
+
+    const r = await cmd(t, "normalize_clips", {
+      ids: [clip],
+      target_db: -3,
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: { normalized: [{ clip, gain_db: -3 }] },
+      changed: true,
+    });
+    expect((await clipOf(t, track, clip)).gain_db).toBe(-3);
+
+    // The commit lands one "Normalize 1 clip(s)" moment, like core.
+    const hist = await cmd(t, "list_history", {});
+    expect(hist.ok).toBe(true);
+    if (hist.ok) {
+      const messages = (
+        hist.value as { entries: { message: string }[] }
+      ).entries.map((e) => e.message);
+      expect(messages).toContain("Normalize 1 clip(s)");
+    }
+
+    // The default target is −1 dBFS.
+    const d = await cmd(t, "normalize_clips", { ids: [clip] });
+    expect(d).toEqual({
+      ok: true,
+      value: { normalized: [{ clip, gain_db: -1 }] },
+      changed: true,
+    });
+
+    // Already at the target → changed:false, no undo step.
+    const noop = await cmd(t, "normalize_clips", { ids: [clip] });
+    expect(noop).toEqual({
+      ok: true,
+      value: { normalized: [{ clip, gain_db: -1 }] },
+      changed: false,
+    });
+
+    // One undo step restores the previous gain.
+    const u = await cmd(t, "undo", {});
+    expect(u.ok).toBe(true);
+    expect((await clipOf(t, track, clip)).gain_db).toBe(-3);
+
+    // Out-of-range targets name the −60..0 dBFS bound.
+    for (const target_db of [-61, 1]) {
+      const bad = await cmd(t, "normalize_clips", {
+        ids: [clip],
+        target_db,
+      });
+      expect(bad.ok).toBe(false);
+      if (!bad.ok) {
+        expect(bad.error.code).toBe("invalid_args");
+        expect(bad.error.message).toContain("-60");
+        expect(bad.error.message).toContain("dBFS");
+      }
+    }
+
+    const pclip = await seedPatternClip(t);
+
+    // An empty ids array is refused; an unknown id lists the valid
+    // audio clip ids; a pattern clip is rejected; repeated ids
+    // resolve once.
+    const empty = await cmd(t, "normalize_clips", { ids: [] });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) {
+      expect(empty.error.message).toContain("at least one clip id");
+    }
+    const nope = await cmd(t, "normalize_clips", { ids: ["id999"] });
+    expect(nope.ok).toBe(false);
+    if (!nope.ok) {
+      expect(nope.error.message).toContain("id999");
+      expect(nope.error.message).toContain(clip);
+    }
+    const wrong = await cmd(t, "normalize_clips", { ids: [pclip] });
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) {
+      expect(wrong.error.message).toContain("pattern clip");
+      expect(wrong.error.message).toContain("audio clips only");
+    }
+    const dup = await cmd(t, "normalize_clips", {
+      ids: [clip, clip],
+      target_db: -6,
+    });
+    expect(dup.ok).toBe(true);
+    if (dup.ok) {
+      expect(
+        (dup.value as { normalized: unknown[] }).normalized,
+      ).toHaveLength(1);
+    }
+  });
+
+  it("strip_silence validates the four ranges and ids, and reports nothing silent with no undo step", async () => {
+    const t = new FakeTransport();
+    const { track, clip } = await seedAudioClip(t);
+
+    // shortcut: the fake has no samples, so no clip registers a
+    // silent span — stripped comes back empty and nothing changes.
+    const r = await cmd(t, "strip_silence", { ids: [clip] });
+    expect(r).toEqual({ ok: true, value: { stripped: [] }, changed: false });
+
+    // Each of the four fields names its range; range checks run
+    // before id resolution, like core.
+    const cases: [Record<string, unknown>, string[]][] = [
+      [{ threshold_db: -121 }, ["-120", "0"]],
+      [{ threshold_db: 0.5 }, ["-120", "0"]],
+      [{ min_silence_ms: 0 }, ["1", "600000"]],
+      [{ min_silence_ms: 600001 }, ["1", "600000"]],
+      [{ pad_ms: -1 }, ["0", "10000"]],
+      [{ pad_ms: 10001 }, ["0", "10000"]],
+      [{ fade_ms: 4 }, ["5", "5000"]],
+      [{ fade_ms: 5001 }, ["5", "5000"]],
+    ];
+    for (const [args, bounds] of cases) {
+      const bad = await cmd(t, "strip_silence", { ids: [clip], ...args });
+      expect(bad.ok).toBe(false);
+      if (!bad.ok) {
+        expect(bad.error.code).toBe("invalid_args");
+        for (const b of bounds) {
+          expect(bad.error.message).toContain(b);
+        }
+      }
+    }
+    const order = await cmd(t, "strip_silence", {
+      ids: ["id999"],
+      fade_ms: 1,
+    });
+    expect(order.ok).toBe(false);
+    if (!order.ok) expect(order.error.message).toContain("fade_ms");
+
+    const pclip = await seedPatternClip(t);
+
+    // An empty ids array is refused; an unknown id lists the valid
+    // audio clip ids; a pattern clip is rejected.
+    const empty = await cmd(t, "strip_silence", { ids: [] });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) {
+      expect(empty.error.message).toContain("at least one clip id");
+    }
+    const nope = await cmd(t, "strip_silence", { ids: ["id999"] });
+    expect(nope.ok).toBe(false);
+    if (!nope.ok) {
+      expect(nope.error.message).toContain("id999");
+      expect(nope.error.message).toContain(clip);
+    }
+    const wrong = await cmd(t, "strip_silence", { ids: [pclip] });
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) {
+      expect(wrong.error.message).toContain("pattern clip");
+      expect(wrong.error.message).toContain("audio clips only");
+    }
+
+    // No undo step: undo pops the add_pattern_clip commit (the last
+    // write), not a strip write — the audio clip is untouched.
+    const u = await cmd(t, "undo", {});
+    expect(u).toEqual({ ok: true, value: { undone: true }, changed: true });
+    expect((await clipOf(t, track, clip)).id).toBe(clip);
+    const hist = await cmd(t, "list_history", {});
+    if (hist.ok) {
+      const messages = (
+        hist.value as { entries: { message: string }[] }
+      ).entries.map((e) => e.message);
+      expect(messages).not.toContain("Strip silence");
+    }
+  });
+});
+
 describe("FakeTransport stacks", () => {
   /** A track with one pattern clip: returns ids + the slot it plays. */
   const seed = async (t: FakeTransport) => {

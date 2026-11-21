@@ -132,3 +132,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · clip gain range -60..+24 dB (was clamped ≥ 0) · normalize to -1 dBFS must be able to lower a hot take.
 2026-11-21 · take stack rule: a recording whose range overlaps an existing audio clip on the armed track adds a take to that clip (else a new clip) · "recording over the same range stacks takes" (product.md:181); done-when only needs same range → 2 takes.
 2026-11-21 · rustfft (MIT/Apache) for onsets/key · AGPL-compatible, no approval needed; add to THIRD_PARTY.md.
+2026-11-21 · delete_range is no-ripple: later clips keep their absolute positions · simplest, matches "delete" (not "ripple delete") in most DAWs; ripple can be a later flag.
+2026-11-21 · C-150 split in 3 parts (gain/fades → normalize/strip → take picker) · each part only needs commands that already exist; part 3 waits on C-148.
+2026-11-21 · render_and_analyze is a core Query intercepted by the headless dispatcher (core returns engine_required) · core has no engine dep; the Query still auto-becomes a tool. moment/branch args deferred to a later card.
+2026-11-21 · fake.ts normalize/strip_silence have no samples: deterministic stand-in success · real behaviour is covered by core tests + hero 2 on real headless.
