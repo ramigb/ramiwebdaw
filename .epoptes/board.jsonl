@@ -692,3 +692,7 @@
 {"ts":"2026-11-21T08:16:06.100Z","op":"set","id":"C-169","by":"orchestrator","cycle":26,"column":"review"}
 {"ts":"2026-11-21T08:16:06.403Z","op":"set","id":"C-169","by":"orchestrator","cycle":26,"column":"done"}
 {"ts":"2026-11-21T08:16:06.404Z","op":"comment","id":"C-169","text":"SlicerView in detail strip: waveform+markers add/move/delete (one set_slice_markers on release), auto-slice, convert to kit; fake.ts auto_slice+slicer_to_kit; e2e slicer story (markers ±5 ms, onsets per slice)","by":"orchestrator","cycle":26}
+{"ts":"2026-11-21T08:16:12.115Z","op":"set","id":"C-170","by":"orchestrator","cycle":26,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T08:22:48.401Z","op":"set","id":"C-170","by":"orchestrator","cycle":26,"column":"review"}
+{"ts":"2026-11-21T08:22:48.709Z","op":"set","id":"C-170","by":"orchestrator","cycle":26,"column":"done"}
+{"ts":"2026-11-21T08:22:48.711Z","op":"comment","id":"C-170","text":"hero1 scripted plan + evals/hero1 (markers ±5 ms both ways, note per slice, rendered onset per step; slicer or kit result) + turns.mjs PASS hero1","by":"orchestrator","cycle":26}
