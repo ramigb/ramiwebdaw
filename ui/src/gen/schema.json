@@ -411,6 +411,59 @@
         "type": "object"
       },
       {
+        "description": "Preview a history moment without touching the live project.\n\n`moment`: an `id` from `list_history` (a change's\n`\"<counter>@<peer>\"` id; an unknown id errors and lists the\nnewest valid ids — call `list_history` to pick one). While a\npreview is active the engine plays the project exactly as it\nwas at that moment and `get_context` reports\n`\"previewing\":\"<id>\"`; the live document is never modified.\nPass `null` (or omit `moment`) to exit the preview and return\nto the live project.\n\nVIEW command: no document write, NOT undoable, no history\nentry, safe inside a `begin_tx`…`end_tx` group. Any later\ncommand that changes the document clears the preview\nautomatically; transport commands (`play`, `stop`,\n`set_playhead`, `set_loop`, `set_metronome`) keep it, so you\ncan play the moment back. Returns\n`{\"previewing\":\"<id>\"|null,\"message\":\"<label>\"}` — `message` is\nthe moment's commit label.\n\nExample: `{\"cmd\":\"preview_moment\",\"args\":{\"moment\":\"12@9876543210\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "moment": {
+                "default": null,
+                "description": "A history `id` from `list_history`, or `null` to exit the\npreview.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "cmd": {
+            "const": "preview_moment",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Restore the project to a history moment, as new ops.\n\n`moment`: an `id` from `list_history` (an unknown id errors and\nlists the newest valid ids — call `list_history` to pick one).\nThe project becomes exactly what it was right after that\nchange: tracks, patterns, clips, tempo, key, sections. History\nstays append-only — nothing is deleted or rewritten, so the\nmoment's entries and everything after them are still there\n(undo brings the pre-restore project back). Chat messages\nposted after the moment are kept. Returns\n`{\"restored\":\"<id>\",\"label\":\"<label>\"}` — `label` is the\nmoment's commit label. Undoable: ONE undo step, committed as\n`Restore: <label>`.\n\nExample: `{\"cmd\":\"restore_moment\",\"args\":{\"moment\":\"12@9876543210\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "moment": {
+                "description": "A history `id` from `list_history`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "moment"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "restore_moment",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Add a track to the project.\n\n`kind`: `\"instrument\"` or `\"audio\"`. `instrument_preset`: which\ninstrument the track loads — `\"starter_kit\"` (default; a 12-pad\ndrum kit on GM keys: kick, 808 kick, snare, clap, rim,\nclosed/open hat, shaker, tom, two percs, crash), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), or `\"sampler_melodic\"` (one sample pitched across\nthe keyboard); instrument tracks only — passing it for an audio\ntrack errors. `name`: display name, 1–100 characters; defaults\nper preset to `\"Drums\"`, `\"Synth\"`, `\"808\"`, `\"Sampler\"`, or\n`\"Audio\"` for an audio track (then `\" 2\"`, …). `index`:\ninsertion position in the track list, 0 = first; defaults to\nappending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",
         "properties": {
           "args": {

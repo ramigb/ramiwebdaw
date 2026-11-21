@@ -132,9 +132,11 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::str::FromStr;
 
+use loro::event::{Diff, DiffBatch};
 use loro::{
-    ChangeMeta, CommitOptions, Container, ExportMode, LoroDoc, LoroEncodeError, LoroError,
-    LoroList, LoroMap, LoroMapValue, LoroResult, LoroValue, ValueOrContainer, VersionVector,
+    ChangeMeta, CommitOptions, Container, ContainerTrait, ExportMode, Frontiers, LoroDoc,
+    LoroEncodeError, LoroError, LoroList, LoroMap, LoroMapValue, LoroResult, LoroValue,
+    ValueOrContainer, VersionVector, ID,
 };
 use serde::Deserialize;
 
@@ -301,6 +303,24 @@ pub struct Materialized {
     pub warnings: Vec<String>,
 }
 
+/// A `list_history` id resolved to a checkout target: the version
+/// right after that change, its label, and whether the change is
+/// hidden from project history (`chat` commits — not project
+/// moments). `preview_moment`/`restore_moment` validate their `moment`
+/// arg against this.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moment {
+    /// Frontiers naming the doc version right after the change (the
+    /// change's LAST op) — the `fork_at`/`diff` argument.
+    pub frontiers: Frontiers,
+    /// The change's commit label (never empty — [`history_entry`]'s
+    /// fallback covers unlabeled foreign commits).
+    pub message: String,
+    /// `true` for commits hidden from `list_history` (`chat:`) — not a
+    /// project-history moment.
+    pub hidden: bool,
+}
+
 /// One entry in the change history, as returned by [`ProjectDoc::history`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryEntry {
@@ -442,6 +462,26 @@ impl ProjectDoc {
         Self { doc }
     }
 
+    /// Forks this document at `frontiers`: a new [`ProjectDoc`] (new
+    /// random peer id) holding only the history up to that version —
+    /// the read-only snapshot `preview_moment` materializes (see
+    /// architecture §3.2). The source doc is untouched.
+    ///
+    /// `Err` for frontiers this doc does not know — callers resolve
+    /// them through [`ProjectDoc::moment`], which only yields frontiers
+    /// from this doc's own history.
+    pub fn fork_at(&self, frontiers: &Frontiers) -> Result<Self, DocError> {
+        let doc = self.doc.fork_at(frontiers).map_err(DocError::Loro)?;
+        doc.set_record_timestamp(true);
+        doc.set_change_merge_interval(-1);
+        Ok(Self { doc })
+    }
+
+    /// The current state frontiers — the "now" end of a restore diff.
+    pub fn state_frontiers(&self) -> Frontiers {
+        self.doc.state_frontiers()
+    }
+
     /// Runs `write` against the root `"project"` map inside ONE Loro
     /// transaction, then commits it with `origin` (both as the Loro commit
     /// origin and embedded in the persisted commit message envelope) and
@@ -535,6 +575,103 @@ impl ProjectDoc {
         let _ = self.doc.travel_change_ancestors(&ids, &mut visit);
         entries.reverse();
         entries
+    }
+
+    /// Resolves a `list_history` id (`"<counter>@<peer>"`, a change's
+    /// FIRST op) to its [`Moment`]: the frontiers right after the
+    /// change, its label, and its hidden flag.
+    ///
+    /// `None` for ids that do not parse, that name no change this doc
+    /// knows, or that land mid-change (moment ids are change starts,
+    /// exactly what `history`/`list_history` report). Never panics on
+    /// bad input — callers turn `None` into an error listing the valid
+    /// ids.
+    pub fn moment(&self, id: &str) -> Option<Moment> {
+        let id = ID::try_from(id).ok()?;
+        let meta = self.doc.get_change(id)?;
+        // `get_change` resolves any op id inside a change to that
+        // change; a moment id must name the change's first op.
+        if meta.id != id {
+            return None;
+        }
+        let last = meta
+            .id
+            .counter
+            .saturating_add(meta.len.min(i32::MAX as usize) as i32 - 1);
+        let (_, message, hidden) = parse_commit_envelope(meta.message.as_deref().unwrap_or(""));
+        Some(Moment {
+            frontiers: Frontiers::from_id(ID::new(meta.id.peer, last)),
+            message: label_or_fallback(message, meta.id),
+            hidden,
+        })
+    }
+
+    /// `diff(from, to)` minus every op touching `project.chat`: the
+    /// batch `restore_moment` applies so chat messages posted after the
+    /// moment survive — restore rewrites project state only.
+    ///
+    /// Chat is a mergeable list on the root map: the list's own diff
+    /// entry is dropped by its container id, and the `"chat"` key is
+    /// stripped from the root map's delta (the marker the first message
+    /// created — deleting it would orphan the list). Diffs on chat
+    /// children (message maps) become unreachable and `apply_diff`
+    /// skips them. `is_full_state` is preserved so re-activated
+    /// mergeable children apply exactly like a plain
+    /// [`LoroDoc::diff`] batch.
+    pub(crate) fn diff_without_chat(
+        &self,
+        from: &Frontiers,
+        to: &Frontiers,
+    ) -> Result<DiffBatch, DocError> {
+        let batch = self.doc.diff(from, to).map_err(DocError::Loro)?;
+        let root = self.doc.get_map(ROOT_PROJECT);
+        let root_id = root.id();
+        let chat_id = match root.get(K_CHAT) {
+            Some(ValueOrContainer::Container(c)) => Some(c.id()),
+            _ => None,
+        };
+        let mut out = DiffBatch::default();
+        out.set_full_state(batch.is_full_state());
+        for (cid, diff) in batch.iter() {
+            if Some(cid) == chat_id.as_ref() {
+                continue;
+            }
+            let diff = match (cid == &root_id, diff) {
+                (true, Diff::Map(delta)) => {
+                    let mut delta = delta.clone();
+                    delta.updated.remove(K_CHAT);
+                    Diff::Map(delta)
+                }
+                (_, d) => d.clone(),
+            };
+            // `push` only fails on a duplicate container id, which the
+            // batch's own iteration can never yield.
+            let _ = out.push(cid.clone(), diff);
+        }
+        Ok(out)
+    }
+
+    /// Applies `diff` as ONE commit carrying `origin` + `message` — the
+    /// way `restore_moment` writes the reverted state as new ops
+    /// through the normal commit path: one change, one history entry,
+    /// one undo step. `apply_diff` is all-or-nothing, so `Err` leaves
+    /// the doc (and the staged commit options) untouched.
+    pub(crate) fn commit_diff(
+        &self,
+        origin: Origin,
+        message: &str,
+        diff: DiffBatch,
+    ) -> Result<(), DocError> {
+        let raw = self.raw_doc();
+        raw.set_next_commit_options(self.commit_options(&origin, message));
+        if let Err(e) = raw.apply_diff(diff) {
+            // The batch rolled back; drop the staged options so they
+            // cannot leak into an unrelated commit.
+            raw.clear_next_commit_options();
+            return Err(DocError::Loro(e));
+        }
+        raw.commit();
+        Ok(())
     }
 
     /// Materializes the doc into a typed [`Project`].
@@ -765,10 +902,22 @@ fn history_entry(meta: &ChangeMeta) -> HistoryEntry {
     HistoryEntry {
         id: meta.id.to_string(),
         origin,
-        message,
+        message: label_or_fallback(message, meta.id),
         timestamp: meta.timestamp,
         peer: meta.id.peer,
         hidden,
+    }
+}
+
+/// A change's display label: the envelope `msg`, or a
+/// `"Change <counter>@<peer>"` fallback when the commit carried no
+/// label (a foreign tool committing without our envelope, or an
+/// envelope missing `msg`) — `list_history` never shows a blank row.
+fn label_or_fallback(message: String, id: ID) -> String {
+    if message.is_empty() {
+        format!("Change {id}")
+    } else {
+        message
     }
 }
 

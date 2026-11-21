@@ -175,6 +175,54 @@ pub enum Command {
         limit: Option<u32>,
     },
 
+    /// Preview a history moment without touching the live project.
+    ///
+    /// `moment`: an `id` from `list_history` (a change's
+    /// `"<counter>@<peer>"` id; an unknown id errors and lists the
+    /// newest valid ids — call `list_history` to pick one). While a
+    /// preview is active the engine plays the project exactly as it
+    /// was at that moment and `get_context` reports
+    /// `"previewing":"<id>"`; the live document is never modified.
+    /// Pass `null` (or omit `moment`) to exit the preview and return
+    /// to the live project.
+    ///
+    /// VIEW command: no document write, NOT undoable, no history
+    /// entry, safe inside a `begin_tx`…`end_tx` group. Any later
+    /// command that changes the document clears the preview
+    /// automatically; transport commands (`play`, `stop`,
+    /// `set_playhead`, `set_loop`, `set_metronome`) keep it, so you
+    /// can play the moment back. Returns
+    /// `{"previewing":"<id>"|null,"message":"<label>"}` — `message` is
+    /// the moment's commit label.
+    ///
+    /// Example: `{"cmd":"preview_moment","args":{"moment":"12@9876543210"}}`
+    PreviewMoment {
+        /// A history `id` from `list_history`, or `null` to exit the
+        /// preview.
+        #[serde(default)]
+        moment: Option<String>,
+    },
+
+    /// Restore the project to a history moment, as new ops.
+    ///
+    /// `moment`: an `id` from `list_history` (an unknown id errors and
+    /// lists the newest valid ids — call `list_history` to pick one).
+    /// The project becomes exactly what it was right after that
+    /// change: tracks, patterns, clips, tempo, key, sections. History
+    /// stays append-only — nothing is deleted or rewritten, so the
+    /// moment's entries and everything after them are still there
+    /// (undo brings the pre-restore project back). Chat messages
+    /// posted after the moment are kept. Returns
+    /// `{"restored":"<id>","label":"<label>"}` — `label` is the
+    /// moment's commit label. Undoable: ONE undo step, committed as
+    /// `Restore: <label>`.
+    ///
+    /// Example: `{"cmd":"restore_moment","args":{"moment":"12@9876543210"}}`
+    RestoreMoment {
+        /// A history `id` from `list_history`.
+        moment: String,
+    },
+
     /// Add a track to the project.
     ///
     /// `kind`: `"instrument"` or `"audio"`. `instrument_preset`: which
@@ -1452,6 +1500,8 @@ impl Command {
             Command::SaveProject { .. } => "save_project",
             Command::OpenProject { .. } => "open_project",
             Command::ListHistory { .. } => "list_history",
+            Command::PreviewMoment { .. } => "preview_moment",
+            Command::RestoreMoment { .. } => "restore_moment",
             Command::AddTrack { .. } => "add_track",
             Command::RemoveTrack { .. } => "remove_track",
             Command::RenameTrack { .. } => "rename_track",
@@ -1520,6 +1570,7 @@ impl Command {
             Command::SetTempo { .. }
                 | Command::SetKey { .. }
                 | Command::RenameProject { .. }
+                | Command::RestoreMoment { .. }
                 | Command::AddTrack { .. }
                 | Command::RemoveTrack { .. }
                 | Command::RenameTrack { .. }
@@ -2033,6 +2084,13 @@ mod tests {
                 "open_project",
             ),
             (Command::ListHistory { limit: None }, "list_history"),
+            (Command::PreviewMoment { moment: None }, "preview_moment"),
+            (
+                Command::RestoreMoment {
+                    moment: String::new(),
+                },
+                "restore_moment",
+            ),
             (
                 Command::AddTrack {
                     kind: String::new(),
@@ -2474,6 +2532,9 @@ mod tests {
             Command::ImportAudio {
                 path: String::new(),
             },
+            Command::RestoreMoment {
+                moment: String::new(),
+            },
         ] {
             assert!(cmd.undoable(), "{}", cmd.name());
         }
@@ -2490,6 +2551,7 @@ mod tests {
                 path: String::new(),
             },
             Command::ListHistory { limit: None },
+            Command::PreviewMoment { moment: None },
             Command::Play {},
             Command::Stop {},
             Command::SetPlayhead { ticks: 0 },

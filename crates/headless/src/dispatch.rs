@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rdaw_core::{
-    AudioDeviceInfo, Command, Core, CoreError, DispatchOk, Origin, PreviewSource, Query,
+    AudioDeviceInfo, Command, Core, CoreError, DispatchOk, Origin, PreviewSource, Project, Query,
     TransportState, BAR_TICKS, DEFAULT_VELOCITY, PPQ,
 };
 use rdaw_engine::{
@@ -221,7 +221,7 @@ impl Dispatcher {
     /// `audio_decode_failed` so a bad file is not re-decoded on every
     /// dispatch.
     fn compile_for_engine(&mut self, sample_rate: u32) -> EngineProject {
-        let project = self.core.project();
+        let project = self.project_for_engine();
         for (id, file) in &project.audio {
             if self.audio_decode_failed.contains(&file.hash)
                 || self
@@ -250,6 +250,16 @@ impl Dispatcher {
             .map(|((hash, _), buf)| (hash.clone(), Arc::clone(buf)))
             .collect();
         compile_with_audio(&project, sample_rate, &audio)
+    }
+
+    /// The project the engine should play right now: the previewed
+    /// history moment while `preview_moment` is active, else the live
+    /// project. What [`Dispatcher::compile_for_engine`] compiles.
+    pub fn project_for_engine(&self) -> Project {
+        self.core
+            .preview_project()
+            .cloned()
+            .unwrap_or_else(|| self.core.project())
     }
 
     /// Test-only: how many decoded buffers the engine cache holds.
@@ -554,7 +564,11 @@ impl Dispatcher {
             return Ok(());
         };
         let before = before.unwrap_or_default();
-        if ok.changed {
+        // `preview_moment` is a view command (`changed:false`) but it
+        // still swaps what the engine plays — the moment snapshot or,
+        // on `preview_moment(null)`, the live project again.
+        let push_project = ok.changed || matches!(cmd, Command::PreviewMoment { .. });
+        if push_project {
             // Consume the switch intent right after the command that
             // recorded it — a stale intent can never leak into an
             // unrelated command's swap.
@@ -718,6 +732,8 @@ mod tests {
                 "save_project",
                 "open_project",
                 "list_history",
+                "preview_moment",
+                "restore_moment",
                 "add_track",
                 "remove_track",
                 "rename_track",

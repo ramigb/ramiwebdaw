@@ -28,9 +28,9 @@ use serde_json::{json, Value};
 use crate::command::{Command, NewNote, NoteUpdate, Query, TickRange};
 use crate::dice;
 use crate::doc::{
-    insert_forcing_op, key_value, DocError, Materialized, Origin, ProjectDoc, CHAT_ORIGIN_PREFIX,
-    K_AUDIO, K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SECTIONS, K_SLOTS, K_TRACKS,
-    TRANSPORT_ORIGIN_PREFIX,
+    insert_forcing_op, key_value, DocError, Materialized, Moment, Origin, ProjectDoc,
+    CHAT_ORIGIN_PREFIX, K_AUDIO, K_CHAT, K_KEY, K_LOOP_REGION, K_METRONOME, K_PATTERNS, K_SECTIONS,
+    K_SLOTS, K_TRACKS, TRANSPORT_ORIGIN_PREFIX,
 };
 use crate::media;
 use crate::model::{
@@ -283,6 +283,13 @@ pub struct Core {
     /// already carries the new `active` index; this is the intent the
     /// engine bridge reads to schedule the quantized switch (C-126).
     last_switch: Option<(String, String)>,
+    /// Active history preview: `(moment_id, project materialized at
+    /// that moment)`. Runtime only — never in the doc, never synced.
+    /// Set by `preview_moment`, cleared by `preview_moment(null)`,
+    /// `restore_moment`, and any command that lands ops on the live
+    /// doc (the UI is read-only while previewing). The engine bridge
+    /// compiles this project instead of the live one while it is set.
+    preview: Option<(String, Project)>,
 }
 
 impl Default for Core {
@@ -339,6 +346,7 @@ impl Core {
             tx_undo_start: 0,
             peaks_cache: RefCell::new(HashMap::new()),
             last_switch: None,
+            preview: None,
         }
     }
 
@@ -407,6 +415,21 @@ impl Core {
     /// The materialized typed project (always valid; clamps/warns inside).
     pub fn project(&self) -> Project {
         self.doc.materialize().project
+    }
+
+    /// The materialized project of the history moment being previewed,
+    /// or `None` when no `preview_moment` is active. The host compiles
+    /// this — never [`Core::project`] — while it is set, so the engine
+    /// plays the snapshot without touching the live doc.
+    pub fn preview_project(&self) -> Option<&Project> {
+        self.preview.as_ref().map(|(_, project)| project)
+    }
+
+    /// Read access to the underlying [`ProjectDoc`] — history
+    /// traversal (`history`, `moment`, `fork_at`) for hosts and tests.
+    /// Mutations still go through `dispatch`; the doc is `&`.
+    pub fn doc(&self) -> &ProjectDoc {
+        &self.doc
     }
 
     /// The directory this project was last saved to / opened from.
@@ -531,7 +554,13 @@ impl Core {
         self.doc.import_updates(bytes).map_err(|e| {
             CoreError::new("invalid_updates", format!("cannot merge remote ops: {e}"))
         })?;
-        Ok(self.doc.version() != before)
+        let changed = self.doc.version() != before;
+        if changed {
+            // Remote ops moved the live doc — a preview snapshot built
+            // from the old version is stale.
+            self.preview = None;
+        }
+        Ok(changed)
     }
 
     /// Branches this project: identical content and history under a NEW Loro
@@ -622,7 +651,22 @@ impl Core {
     ///
     /// A failed command writes nothing to the document.
     pub fn dispatch(&mut self, cmd: Command, origin: Origin) -> Result<DispatchOk, CoreError> {
-        match cmd {
+        // Transport commands drive the preview's playback and view
+        // commands never touch the doc, so a `changed` result from
+        // them keeps an active history preview. Every other command
+        // that lands ops drops it — the live doc moved on.
+        let keeps_preview = matches!(
+            cmd,
+            Command::Play {}
+                | Command::Stop {}
+                | Command::SetPlayhead { .. }
+                | Command::SetLoop { .. }
+                | Command::SetMetronome { .. }
+                | Command::SetAudioDevice { .. }
+                | Command::Show { .. }
+                | Command::Select { .. }
+        );
+        let result = match cmd {
             Command::SetTempo { bpm } => self.set_tempo(bpm, &origin),
             Command::SetKey { root, scale } => self.set_key(&root, &scale, &origin),
             Command::RenameProject { name } => self.rename_project(&name, &origin),
@@ -634,6 +678,8 @@ impl Core {
             Command::SaveProject { path } => self.save_project(path.as_deref()),
             Command::OpenProject { path } => self.open_project(&path),
             Command::ListHistory { limit } => self.list_history(limit),
+            Command::PreviewMoment { moment } => self.preview_moment(moment.as_deref()),
+            Command::RestoreMoment { moment } => self.restore_moment(&moment, &origin),
             Command::AddTrack {
                 kind,
                 instrument_preset,
@@ -874,7 +920,15 @@ impl Core {
                 range,
             } => self.show(&view, target, range),
             Command::Select { entities } => self.select(&entities),
+        };
+        if !keeps_preview {
+            if let Ok(ok) = &result {
+                if ok.changed {
+                    self.preview = None;
+                }
+            }
         }
+        result
     }
 
     /// The one way command fns write undoable state: one
@@ -890,16 +944,26 @@ impl Core {
     {
         let before = self.doc.version();
         self.doc.commit(origin, message, write)?;
+        self.note_committed(&before, message);
+        Ok(())
+    }
+
+    /// The bookkeeping after a commit that may have landed ops:
+    /// `before` is `self.doc.version()` from before it. Any recorded
+    /// local change clears the redo stack (the `UndoManager`'s own
+    /// bookkeeping does the same) and pushes `message` onto
+    /// `undo_labels` — unless a `begin_tx` group is open, in which
+    /// case `end_tx` pushes the tx label once per recorded item.
+    /// Returns whether the doc version actually moved.
+    fn note_committed(&mut self, before: &[u8], message: &str) -> bool {
         if self.doc.version() == before {
-            return Ok(());
+            return false;
         }
-        // Any recorded local change clears the redo stack — the
-        // UndoManager's own bookkeeping does the same.
         self.redo_labels.clear();
         if self.open_tx.is_none() {
             self.undo_labels.push(message.to_string());
         }
-        Ok(())
+        true
     }
 
     fn set_tempo(&mut self, bpm: f64, origin: &Origin) -> Result<DispatchOk, CoreError> {
@@ -1293,6 +1357,108 @@ impl Core {
             value: json!({ "entries": entries }),
             changed: false,
         })
+    }
+
+    /// `preview_moment`: resolves `moment` to a doc version and
+    /// materializes it through [`ProjectDoc::fork_at`] — the
+    /// materialized [`Project`] becomes the active preview the host
+    /// compiles for the engine ([`Core::preview_project`]). A VIEW
+    /// command: no doc write, not undoable, no history entry. `None`
+    /// (or a missing `moment`) exits the preview.
+    fn preview_moment(&mut self, moment: Option<&str>) -> Result<DispatchOk, CoreError> {
+        let Some(id) = moment else {
+            self.preview = None;
+            return Ok(DispatchOk {
+                value: json!({ "previewing": null, "message": "Live project" }),
+                changed: false,
+            });
+        };
+        let m = self.resolve_moment(id)?;
+        let project = self
+            .doc
+            .fork_at(&m.frontiers)
+            .map_err(|e| CoreError::new("loro", format!("cannot preview moment \"{id}\": {e}")))?
+            .materialize()
+            .project;
+        self.preview = Some((id.to_string(), project));
+        Ok(DispatchOk {
+            value: json!({ "previewing": id, "message": m.message }),
+            changed: false,
+        })
+    }
+
+    /// `restore_moment`: writes the project state at `moment` back as
+    /// NEW ops — one commit labeled `"Restore: <label>"`, one undo
+    /// step; history stays append-only (nothing is deleted or
+    /// rewritten). The applied diff skips `project.chat` so messages
+    /// posted after the moment survive ([`ProjectDoc::diff_without_chat`]);
+    /// every other root moves to the moment's state. Clears any active
+    /// preview.
+    fn restore_moment(&mut self, moment: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let m = self.resolve_moment(moment)?;
+        let current = self.doc.state_frontiers();
+        let diff = self
+            .doc
+            .diff_without_chat(&current, &m.frontiers)
+            .map_err(|e| {
+                CoreError::new("loro", format!("cannot restore moment \"{moment}\": {e}"))
+            })?;
+        let message = format!("Restore: {}", m.message);
+        let before = self.doc.version();
+        self.doc
+            .commit_diff(origin.clone(), &message, diff)
+            .map_err(|e| {
+                CoreError::new("loro", format!("cannot restore moment \"{moment}\": {e}"))
+            })?;
+        let changed = self.note_committed(&before, &message);
+        // The live doc now holds the restored state: exit any preview.
+        self.preview = None;
+        Ok(DispatchOk {
+            value: json!({ "restored": moment, "label": m.message }),
+            changed,
+        })
+    }
+
+    /// Validates a `preview_moment`/`restore_moment` `moment` arg: the
+    /// id must name a change's first op in this doc and be a
+    /// non-hidden (project) change — a hidden `chat` commit is "not a
+    /// project moment". Both errors list the newest valid ids so an
+    /// LLM can fix the call through `list_history`.
+    fn resolve_moment(&self, id: &str) -> Result<Moment, CoreError> {
+        match self.doc.moment(id) {
+            Some(m) if m.hidden => Err(invalid_args(format!(
+                "\"{id}\" is not a project moment — it is a hidden commit (chat). Pick one of the non-hidden list_history entries ({{\"cmd\":\"list_history\",\"args\":{{}}}}). Newest valid ids: {}",
+                self.recent_moment_ids(5)
+            ))),
+            Some(m) => Ok(m),
+            None => Err(invalid_args(format!(
+                "unknown history moment \"{id}\" — call list_history for the valid ids ({{\"cmd\":\"list_history\",\"args\":{{}}}}). Newest: {}",
+                self.recent_moment_ids(5)
+            ))),
+        }
+    }
+
+    /// The `n` newest non-hidden history ids with their labels, for
+    /// [`Core::resolve_moment`] errors — `"<id> (<label>)"` joined by
+    /// `", "`, or `"(none)"`.
+    fn recent_moment_ids(&self, n: usize) -> String {
+        let mut entries: Vec<_> = self
+            .doc
+            .history()
+            .into_iter()
+            .filter(|e| !e.hidden)
+            .collect();
+        entries.reverse();
+        let ids: Vec<String> = entries
+            .iter()
+            .take(n)
+            .map(|e| format!("{} (\"{}\")", e.id, e.message))
+            .collect();
+        if ids.is_empty() {
+            "(none)".to_string()
+        } else {
+            ids.join(", ")
+        }
     }
 
     /// `import_audio`: validates the source is a supported audio file
@@ -4820,6 +4986,7 @@ impl Core {
         }
         let mut value = json!({
             "project": project,
+            "previewing": self.preview.as_ref().map(|(id, _)| id.as_str()),
             "view": self.view,
             "can_undo": self.undo.can_undo(),
             "can_redo": self.undo.can_redo(),

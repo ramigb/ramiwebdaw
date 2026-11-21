@@ -168,6 +168,8 @@ mod tests {
                 "save_project",
                 "open_project",
                 "list_history",
+                "preview_moment",
+                "restore_moment",
                 "add_track",
                 "remove_track",
                 "rename_track",
