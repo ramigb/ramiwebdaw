@@ -1555,7 +1555,8 @@ input[type="password"]:focus {
   text-align: center;
 }
 
-/* C-188 slot: the insert chain — names only until effect controls land. */
+/* C-188: the insert chain — one compact docked list per strip;
+ * params expand inline under the selected effect. */
 .strip-fx {
   display: flex;
   flex-direction: column;
@@ -1567,7 +1568,26 @@ input[type="password"]:focus {
   border-radius: var(--radius-1);
 }
 
-.strip-fx-name {
+.fx {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fx-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fx-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0 2px;
+  border: none;
+  background: none;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1575,9 +1595,71 @@ input[type="password"]:focus {
   font-size: var(--text-xs);
 }
 
-.strip-fx-name.bypassed {
+.fx-name.expanded {
+  color: var(--accent);
+}
+
+.fx-name.bypassed {
   color: var(--text-muted);
   text-decoration: line-through;
+}
+
+.fx-ctl {
+  flex: none;
+  padding: 0 2px;
+  font-size: var(--text-xs);
+  line-height: 1;
+}
+
+.fx-ctl[aria-pressed="true"] {
+  color: var(--danger);
+}
+
+.fx-params {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+}
+
+.fx-param {
+  display: flex;
+  flex-direction: column;
+}
+
+.fx-param-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.fx-param-slider {
+  width: 100%;
+}
+
+.fx-sidechain {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fx-sidechain select,
+.fx-add {
+  width: 100%;
+  font-size: var(--text-xs);
+}
+
+.fx-add {
+  color: var(--text-secondary);
+}
+
+.strip-error {
+  overflow-wrap: anywhere;
 }
 
 .strip-fx-empty {

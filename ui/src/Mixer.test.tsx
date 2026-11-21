@@ -90,8 +90,11 @@ describe("mixer view", () => {
     expect(getByTestId(`strip-${returns[1].id}`).textContent).toContain(
       "Delay",
     );
-    // The master strip carries its stock limiter.
-    expect(getByTestId("strip-master").textContent).toContain("limiter");
+    // The master strip carries its stock limiter — shown under its
+    // display name once list_effect_kinds lands.
+    await waitFor(() =>
+      expect(getByTestId("strip-master").textContent).toContain("Limiter"),
+    );
   });
 
   it("dragging a fader previews locally and dispatches exactly one set_track_volume on release", async () => {
@@ -277,5 +280,290 @@ describe("mixer view", () => {
     await dispatch(transport, { cmd: "undo", args: {} });
     await waitFor(() => getByTestId(`strip-${reverb}`));
     expect(getByTestId(`strip-${reverb}`).textContent).toContain("Reverb");
+  });
+});
+
+describe("mixer insert chains", () => {
+  interface Fx {
+    id: string;
+    kind: string;
+    params: Record<string, number>;
+    bypass: boolean;
+    sidechain: string | null;
+  }
+  const stripFx = async (t: FakeTransport, strip: string): Promise<Fx[]> => {
+    const ctx = (await t.query({
+      query: "get_context",
+      args: {},
+    })) as {
+      project: {
+        tracks: { id: string; strip: { fx: Fx[] } }[];
+        returns: { id: string; strip: { fx: Fx[] } }[];
+        master: { fx: Fx[] };
+      };
+    };
+    if (strip === "master") return ctx.project.master.fx;
+    const track = ctx.project.tracks.find((x) => x.id === strip);
+    if (track !== undefined) return track.strip.fx;
+    return ctx.project.returns.find((x) => x.id === strip)!.strip.fx;
+  };
+  const addFx = async (
+    transport: FakeTransport,
+    track: string,
+    kind: string,
+  ) => {
+    const { effect_id } = await dispatch(transport, {
+      cmd: "add_effect",
+      args: { track, kind },
+    });
+    return effect_id as string;
+  };
+  /** Expand an effect's params: the name button inside `fx-<id>`. */
+  const expand = (
+    utils: { getByTestId: (id: string) => HTMLElement },
+    id: string,
+  ) =>
+    fireEvent.click(utils.getByTestId(`fx-${id}`).querySelector(".fx-name")!);
+
+  it("the kind picker dispatches add_effect and the effect lands on the strip", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const { getByTestId } = await renderMixer(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const picker = getByTestId(`fx-add-${track}`) as HTMLSelectElement;
+    // list_effect_kinds feeds the options once the query lands.
+    await waitFor(() =>
+      expect([...picker.options].map((o) => o.value)).toEqual([
+        "",
+        "eq",
+        "reverb",
+        "delay",
+        "compressor",
+        "limiter",
+      ]),
+    );
+    fireEvent.change(picker, { target: { value: "eq" } });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "add_effect",
+      args: { track, kind: "eq" },
+    });
+    const [fx] = await waitFor(async () => {
+      const fx = await stripFx(transport, track);
+      expect(fx).toHaveLength(1);
+      return fx;
+    });
+    expect(fx.kind).toBe("eq");
+    await waitFor(() => getByTestId(`fx-${fx.id}`));
+    // The picker resets to its placeholder after the pick.
+    expect(picker.value).toBe("");
+  });
+
+  it("params expand inline; a drag dispatches one set_effect_param on release; double-click resets", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const fx = await addFx(transport, track, "eq");
+    const utils = await renderMixer(transport);
+    const { getByTestId, queryByTestId } = utils;
+
+    // Collapsed: no param sliders until the effect is selected.
+    expect(queryByTestId(`fx-param-${fx}-hpf_hz`)).toBeNull();
+    expand(utils, fx);
+    // The param rows appear once list_effect_kinds lands.
+    await waitFor(() => getByTestId(`fx-param-${fx}-hpf_hz`));
+    const slider = getByTestId(`fx-param-${fx}-hpf_hz`) as HTMLInputElement;
+    const spy = vi.spyOn(transport, "dispatch");
+    const sets = () =>
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "set_effect_param",
+      );
+
+    fireEvent.input(slider, { target: { value: "80" } });
+    fireEvent.input(slider, { target: { value: "100" } });
+    // Preview only — nothing committed mid-gesture.
+    expect(sets()).toHaveLength(0);
+    fireEvent.pointerUp(slider);
+    expect(sets()).toHaveLength(1);
+    expect(sets()[0][0]).toEqual({
+      cmd: "set_effect_param",
+      args: { track, effect: fx, param: "hpf_hz", value: 100 },
+    });
+    await waitFor(async () => {
+      const [e] = await stripFx(transport, track);
+      expect(e.params.hpf_hz).toBe(100);
+    });
+
+    // The mirror refresh re-creates the row — re-acquire the slider.
+    const slider2 = getByTestId(`fx-param-${fx}-hpf_hz`) as HTMLInputElement;
+    // Double-click resets to the descriptor default (20) as one command.
+    fireEvent.dblClick(slider2);
+    expect(sets()).toHaveLength(2);
+    expect(sets()[1][0]).toEqual({
+      cmd: "set_effect_param",
+      args: { track, effect: fx, param: "hpf_hz", value: 20 },
+    });
+    await waitFor(async () => {
+      const [e] = await stripFx(transport, track);
+      expect(e.params.hpf_hz).toBe(20);
+    });
+
+    // pointercancel drops the preview without a dispatch.
+    const slider3 = getByTestId(`fx-param-${fx}-hpf_hz`) as HTMLInputElement;
+    fireEvent.input(slider3, { target: { value: "500" } });
+    fireEvent.pointerCancel(slider3);
+    expect(sets()).toHaveLength(2);
+  });
+
+  it("bypass toggles, ↑/↓ move reorders, × removes — each one command", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const eq = await addFx(transport, track, "eq");
+    const delay = await addFx(transport, track, "delay");
+    const { getByTestId, queryByTestId } = await renderMixer(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId(`fx-bypass-${eq}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_effect_bypass",
+      args: { track, effect: eq, bypass: true },
+    });
+    await waitFor(() =>
+      expect(getByTestId(`fx-bypass-${eq}`).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+
+    // ↑ on the second effect moves it to index 0.
+    fireEvent.click(getByTestId(`fx-up-${delay}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "move_effect",
+      args: { track, effect: delay, index: 0 },
+    });
+    await waitFor(async () => {
+      const fx = await stripFx(transport, track);
+      expect(fx.map((e) => e.id)).toEqual([delay, eq]);
+    });
+    // Now delay is first: its ↑ is disabled, ↓ moves it back to 1.
+    await waitFor(() =>
+      expect(
+        (getByTestId(`fx-up-${delay}`) as HTMLButtonElement).disabled,
+      ).toBe(true),
+    );
+    fireEvent.click(getByTestId(`fx-down-${delay}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "move_effect",
+      args: { track, effect: delay, index: 1 },
+    });
+
+    fireEvent.click(getByTestId(`fx-remove-${delay}`));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "remove_effect",
+      args: { track, effect: delay },
+    });
+    await waitFor(() => expect(queryByTestId(`fx-${delay}`)).toBeNull());
+    const fx = await stripFx(transport, track);
+    expect(fx.map((e) => e.id)).toEqual([eq]);
+  });
+
+  it("a 9th add shows the max-8 error inline on the strip", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    for (let i = 0; i < 8; i++) {
+      await addFx(transport, track, "eq");
+    }
+    const { getByTestId } = await renderMixer(transport);
+
+    const picker = getByTestId(`fx-add-${track}`) as HTMLSelectElement;
+    await waitFor(() => expect(picker.options.length).toBeGreaterThan(1));
+    fireEvent.change(picker, {
+      target: { value: "reverb" },
+    });
+    await waitFor(() => getByTestId(`strip-error-${track}`));
+    expect(getByTestId(`strip-error-${track}`).textContent).toContain(
+      "8 effects",
+    );
+    // A successful dispatch clears the strip error.
+    const first = (await stripFx(transport, track))[0].id;
+    fireEvent.click(getByTestId(`fx-remove-${first}`));
+    await waitFor(() =>
+      expect(
+        document.querySelector(`[data-testid="strip-error-${track}"]`),
+      ).toBeNull(),
+    );
+  });
+
+  it("a compressor's sidechain select dispatches set_compressor_sidechain; a cycle shows the error inline", async () => {
+    const transport = new FakeTransport();
+    const kick = await addTrack(transport, "Kick");
+    const bass = await addTrack(transport, "Bass");
+    const comp = await addFx(transport, bass, "compressor");
+    const utils = await renderMixer(transport);
+    const { getByTestId } = utils;
+    expand(utils, comp);
+
+    const picker = getByTestId(`fx-sidechain-${comp}`) as HTMLSelectElement;
+    // Tracks only — returns and "master" are not options.
+    expect([...picker.options].map((o) => o.value)).toEqual(["", kick, bass]);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.change(picker, { target: { value: kick } });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_compressor_sidechain",
+      args: { track: bass, effect: comp, source: kick },
+    });
+    await waitFor(async () => {
+      const [e] = await stripFx(transport, bass);
+      expect(e.sidechain).toBe(kick);
+    });
+
+    // The strip's own track would close a cycle — the core's
+    // sidechain_cycle error lands inline on the strip.
+    fireEvent.change(picker, { target: { value: bass } });
+    await waitFor(() => getByTestId(`strip-error-${bass}`));
+    expect(getByTestId(`strip-error-${bass}`).textContent).toContain("cycle");
+    const [e] = await stripFx(transport, bass);
+    expect(e.sidechain).toBe(kick);
+  });
+
+  it("undo restores a removed effect and its sidechain", async () => {
+    const transport = new FakeTransport();
+    const a = await addTrack(transport, "A");
+    const b = await addTrack(transport, "B");
+    const comp = await addFx(transport, a, "compressor");
+    await dispatch(transport, {
+      cmd: "set_compressor_sidechain",
+      args: { track: a, effect: comp, source: b },
+    });
+    const { getByTestId, queryByTestId } = await renderMixer(transport);
+
+    fireEvent.click(getByTestId(`fx-remove-${comp}`));
+    await waitFor(() => expect(queryByTestId(`fx-${comp}`)).toBeNull());
+
+    await dispatch(transport, { cmd: "undo", args: {} });
+    await waitFor(() => getByTestId(`fx-${comp}`));
+    const [e] = await stripFx(transport, a);
+    expect(e.kind).toBe("compressor");
+    expect(e.sidechain).toBe(b);
+  });
+
+  it("the stock Reverb/Delay returns and master Limiter show their params", async () => {
+    const transport = new FakeTransport();
+    const { getByTestId } = await renderMixer(transport);
+    const utils = { getByTestId };
+    const { returns } = (await context(transport)).project;
+
+    const reverb = (await stripFx(transport, returns[0].id))[0];
+    expand(utils, reverb.id);
+    await waitFor(() => getByTestId(`fx-param-${reverb.id}-size`));
+    getByTestId(`fx-param-${reverb.id}-mix`);
+
+    const delay = (await stripFx(transport, returns[1].id))[0];
+    expand(utils, delay.id);
+    await waitFor(() => getByTestId(`fx-param-${delay.id}-sync`));
+    getByTestId(`fx-param-${delay.id}-feedback`);
+
+    const limiter = (await stripFx(transport, "master"))[0];
+    expand(utils, limiter.id);
+    await waitFor(() => getByTestId(`fx-param-${limiter.id}-ceiling_db`));
   });
 });

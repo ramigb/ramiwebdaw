@@ -2395,3 +2395,465 @@ describe("FakeTransport mixer", () => {
     expect(ctx.project.tracks[0].strip.sends[rid]).toBe(-9);
   });
 });
+
+describe("FakeTransport effects", () => {
+  interface FxCtx {
+    project: {
+      tracks: {
+        id: string;
+        strip: {
+          fx: {
+            id: string;
+            kind: string;
+            params: Record<string, number>;
+            bypass: boolean;
+            sidechain: string | null;
+          }[];
+        };
+      }[];
+      returns: { id: string; name: string }[];
+      master: { fx: { kind: string }[] };
+    };
+  }
+  const fxCtx = (t: FakeTransport) =>
+    t.query({ query: "get_context", args: {} }) as Promise<FxCtx>;
+  const addTrack = async (t: FakeTransport, name?: string) => {
+    const r = await cmd(t, "add_track", {
+      kind: "instrument",
+      ...(name !== undefined ? { name } : {}),
+    });
+    expect(r.ok).toBe(true);
+    if (r.ok) return (r.value as { track_id: string }).track_id;
+    throw new Error("unreachable");
+  };
+  const addFx = async (t: FakeTransport, track: string, kind: string) => {
+    const r = await cmd(t, "add_effect", { track, kind });
+    expect(r.ok).toBe(true);
+    if (r.ok) return (r.value as { effect_id: string }).effect_id;
+    throw new Error("unreachable");
+  };
+  const trackFx = async (t: FakeTransport, track: string) =>
+    (await fxCtx(t)).project.tracks.find((x) => x.id === track)!.strip.fx;
+
+  it("list_effect_kinds returns the five kinds with their descriptor tables", async () => {
+    const t = new FakeTransport();
+    const r = (await t.query({
+      query: "list_effect_kinds",
+      args: {},
+    })) as {
+      kinds: {
+        kind: string;
+        name: string;
+        params: {
+          name: string;
+          kind: string;
+          min: number;
+          max: number;
+          default: number;
+          unit?: string;
+        }[];
+      }[];
+    };
+    expect(r.kinds.map((k) => k.kind)).toEqual([
+      "eq",
+      "reverb",
+      "delay",
+      "compressor",
+      "limiter",
+    ]);
+    expect(r.kinds.map((k) => k.name)).toEqual([
+      "EQ",
+      "Reverb",
+      "Delay",
+      "Compressor",
+      "Limiter",
+    ]);
+    const eq = r.kinds[0];
+    const hpf = eq.params.find((p) => p.name === "hpf_hz")!;
+    expect(hpf).toMatchObject({
+      kind: "float",
+      min: 20,
+      max: 20000,
+      default: 20,
+      unit: "Hz",
+    });
+    const delay = r.kinds[2];
+    expect(delay.params.find((p) => p.name === "sync")!.kind).toBe("int");
+    const comp = r.kinds[3];
+    expect(comp.params.find((p) => p.name === "threshold_db")).toMatchObject({
+      min: -60,
+      max: 0,
+      default: -18,
+    });
+    const lim = r.kinds[4];
+    expect(lim.params.find((p) => p.name === "ceiling_db")!.default).toBe(-0.3);
+  });
+
+  it("add_effect appends a stock-params slot; index inserts; undo drops it", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+
+    const r = await cmd(t, "add_effect", { track, kind: "eq" });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const { effect_id, index } = r.value as {
+      effect_id: string;
+      index: number;
+    };
+    expect(index).toBe(0);
+
+    let fx = await trackFx(t, track);
+    expect(fx).toHaveLength(1);
+    expect(fx[0].id).toBe(effect_id);
+    expect(fx[0].kind).toBe("eq");
+    expect(fx[0].bypass).toBe(false);
+    expect(fx[0].sidechain).toBeNull();
+    // Stock params come from the descriptor defaults.
+    expect(fx[0].params.hpf_hz).toBe(20);
+    expect(fx[0].params.peak1_q).toBe(1);
+
+    // `index` inserts at a position, not only at the end.
+    const id2 = await addFx(t, track, "reverb");
+    const mid = await cmd(t, "add_effect", {
+      track,
+      kind: "delay",
+      index: 1,
+    });
+    expect(mid.ok).toBe(true);
+    fx = await trackFx(t, track);
+    expect(fx.map((e) => e.kind)).toEqual(["eq", "delay", "reverb"]);
+    expect(fx[2].id).toBe(id2);
+
+    // Out-of-range index states the valid range.
+    const bad = await cmd(t, "add_effect", {
+      track,
+      kind: "delay",
+      index: 9,
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.code).toBe("invalid_args");
+      expect(bad.error.message).toContain("between 0 and 3");
+    }
+
+    // An unknown kind lists the valid kinds.
+    const badKind = await cmd(t, "add_effect", { track, kind: "phaser" });
+    expect(badKind.ok).toBe(false);
+    if (!badKind.ok) {
+      for (const k of ["eq", "reverb", "delay", "compressor", "limiter"]) {
+        expect(badKind.error.message).toContain(k);
+      }
+    }
+
+    const u = await cmd(t, "undo", {});
+    expect(u.ok).toBe(true);
+    fx = await trackFx(t, track);
+    expect(fx.map((e) => e.kind)).toEqual(["eq", "reverb"]);
+  });
+
+  it("a strip holds at most 8 effects — the 9th add errors naming the chain", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    for (let i = 0; i < 8; i++) {
+      await addFx(t, track, i % 2 === 0 ? "eq" : "reverb");
+    }
+    const ninth = await cmd(t, "add_effect", { track, kind: "delay" });
+    expect(ninth.ok).toBe(false);
+    if (!ninth.ok) {
+      expect(ninth.error.code).toBe("invalid_args");
+      expect(ninth.error.message).toContain("8 effects");
+      // The message names the chain so the caller can remove one.
+      const fx = await trackFx(t, track);
+      expect(ninth.error.message).toContain(fx[0].id);
+    }
+  });
+
+  it("remove_effect and move_effect reorder the chain; unknown effect ids list the chain", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const a = await addFx(t, track, "eq");
+    const b = await addFx(t, track, "reverb");
+    const c = await addFx(t, track, "compressor");
+
+    const moved = await cmd(t, "move_effect", {
+      track,
+      effect: c,
+      index: 0,
+    });
+    expect(moved).toEqual({
+      ok: true,
+      value: { track, effect: c, index: 0 },
+      changed: true,
+    });
+    let fx = await trackFx(t, track);
+    expect(fx.map((e) => e.id)).toEqual([c, a, b]);
+
+    // Moving to the same slot is a no-op: changed:false, no undo step.
+    const noop = await cmd(t, "move_effect", {
+      track,
+      effect: c,
+      index: 0,
+    });
+    expect(noop.ok).toBe(true);
+    if (noop.ok) expect(noop.changed).toBe(false);
+
+    // An unknown effect id lists the chain's id (kind) pairs.
+    const bad = await cmd(t, "remove_effect", { track, effect: "nope" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      for (const e of [c, a, b]) {
+        expect(bad.error.message).toContain(e);
+      }
+    }
+
+    const gone = await cmd(t, "remove_effect", { track, effect: a });
+    expect(gone).toEqual({
+      ok: true,
+      value: { track, removed: true },
+      changed: true,
+    });
+    fx = await trackFx(t, track);
+    expect(fx.map((e) => e.id)).toEqual([c, b]);
+
+    const u = await cmd(t, "undo", {});
+    expect(u.ok).toBe(true);
+    fx = await trackFx(t, track);
+    expect(fx.map((e) => e.id)).toEqual([c, a, b]);
+  });
+
+  it("set_effect_bypass toggles; same state is a no-op; undo restores", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const fx = await addFx(t, track, "delay");
+
+    const r = await cmd(t, "set_effect_bypass", {
+      track,
+      effect: fx,
+      bypass: true,
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: { track, effect: fx, bypass: true },
+      changed: true,
+    });
+    expect((await trackFx(t, track))[0].bypass).toBe(true);
+
+    const noop = await cmd(t, "set_effect_bypass", {
+      track,
+      effect: fx,
+      bypass: true,
+    });
+    expect(noop.ok).toBe(true);
+    if (noop.ok) expect(noop.changed).toBe(false);
+
+    await cmd(t, "undo", {});
+    expect((await trackFx(t, track))[0].bypass).toBe(false);
+  });
+
+  it("set_effect_param validates range and int-ness, writes on success", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const comp = await addFx(t, track, "compressor");
+    const del = await addFx(t, track, "delay");
+
+    const r = await cmd(t, "set_effect_param", {
+      track,
+      effect: comp,
+      param: "threshold_db",
+      value: -24,
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: {
+        track,
+        effect: comp,
+        param: "threshold_db",
+        value: -24,
+      },
+      changed: true,
+    });
+    let fx = await trackFx(t, track);
+    expect(fx[0].params.threshold_db).toBe(-24);
+
+    // Same value is a no-op.
+    const noop = await cmd(t, "set_effect_param", {
+      track,
+      effect: comp,
+      param: "threshold_db",
+      value: -24,
+    });
+    expect(noop.ok).toBe(true);
+    if (noop.ok) expect(noop.changed).toBe(false);
+
+    // Out of range states the min..max.
+    const bad = await cmd(t, "set_effect_param", {
+      track,
+      effect: comp,
+      param: "threshold_db",
+      value: -70,
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.message).toContain("-60");
+      expect(bad.error.message).toContain("0");
+    }
+
+    // An int param must be a whole number.
+    const frac = await cmd(t, "set_effect_param", {
+      track,
+      effect: del,
+      param: "sync",
+      value: 0.5,
+    });
+    expect(frac.ok).toBe(false);
+    if (!frac.ok) {
+      expect(frac.error.message).toContain("whole number");
+    }
+
+    // An unknown param lists the kind's params with ranges.
+    const badParam = await cmd(t, "set_effect_param", {
+      track,
+      effect: comp,
+      param: "nonsense",
+      value: 1,
+    });
+    expect(badParam.ok).toBe(false);
+    if (!badParam.ok) {
+      expect(badParam.error.message).toContain("threshold_db");
+      expect(badParam.error.message).toContain("ratio");
+    }
+
+    await cmd(t, "undo", {});
+    fx = await trackFx(t, track);
+    expect(fx[0].params.threshold_db).toBe(-18);
+  });
+
+  it("set_compressor_sidechain: tracks only, cycles error sidechain_cycle, null clears", async () => {
+    const t = new FakeTransport();
+    const a = await addTrack(t, "Kick");
+    const b = await addTrack(t, "Bass");
+    const comp = await addFx(t, a, "compressor");
+
+    // A non-compressor refuses and names the kind.
+    const eq = await addFx(t, a, "eq");
+    const wrong = await cmd(t, "set_compressor_sidechain", {
+      track: a,
+      effect: eq,
+      source: b,
+    });
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) {
+      expect(wrong.error.message).toContain("eq");
+      expect(wrong.error.message).toContain("compressor");
+    }
+
+    // Source must be a track — a return id or "master" gets the
+    // sidechain_source error listing the tracks; an unknown id gets
+    // unknown_track.
+    const returns = (await fxCtx(t)).project.returns;
+    const fromBus = await cmd(t, "set_compressor_sidechain", {
+      track: a,
+      effect: comp,
+      source: returns[0].id,
+    });
+    expect(fromBus.ok).toBe(false);
+    if (!fromBus.ok) {
+      expect(fromBus.error.message).toContain(a);
+      expect(fromBus.error.message).toContain(b);
+    }
+    const fromMaster = await cmd(t, "set_compressor_sidechain", {
+      track: a,
+      effect: comp,
+      source: "master",
+    });
+    expect(fromMaster.ok).toBe(false);
+    const unknown = await cmd(t, "set_compressor_sidechain", {
+      track: a,
+      effect: comp,
+      source: "nope",
+    });
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) {
+      expect(unknown.error.message).toContain("unknown track");
+    }
+
+    // The strip's own track closes a cycle: sidechain_cycle naming
+    // the path and the cycle-free sources.
+    const selfLoop = await cmd(t, "set_compressor_sidechain", {
+      track: a,
+      effect: comp,
+      source: a,
+    });
+    expect(selfLoop.ok).toBe(false);
+    if (!selfLoop.ok) {
+      expect(selfLoop.error.code).toBe("sidechain_cycle");
+      expect(selfLoop.error.message).toContain(a);
+      expect(selfLoop.error.message).toContain(b);
+    }
+
+    const ok = await cmd(t, "set_compressor_sidechain", {
+      track: a,
+      effect: comp,
+      source: b,
+    });
+    expect(ok).toEqual({
+      ok: true,
+      value: { track: a, effect: comp, source: b },
+      changed: true,
+    });
+    let fx = await trackFx(t, a);
+    expect(fx[0].sidechain).toBe(b);
+
+    // B's compressor may not sidechain back to A — that closes a
+    // cycle through B → A → B.
+    const compB = await addFx(t, b, "compressor");
+    const back = await cmd(t, "set_compressor_sidechain", {
+      track: b,
+      effect: compB,
+      source: a,
+    });
+    expect(back.ok).toBe(false);
+    if (!back.ok) expect(back.error.code).toBe("sidechain_cycle");
+
+    // Same source is a no-op; null clears.
+    const noop = await cmd(t, "set_compressor_sidechain", {
+      track: a,
+      effect: comp,
+      source: b,
+    });
+    expect(noop.ok).toBe(true);
+    if (noop.ok) expect(noop.changed).toBe(false);
+    const cleared = await cmd(t, "set_compressor_sidechain", {
+      track: a,
+      effect: comp,
+      source: null,
+    });
+    expect(cleared.ok).toBe(true);
+    fx = await trackFx(t, a);
+    expect(fx[0].sidechain).toBeNull();
+
+    await cmd(t, "undo", {});
+    fx = await trackFx(t, a);
+    expect(fx[0].sidechain).toBe(b);
+  });
+
+  it("remove_track clears sidechains pointing at the removed track; undo restores", async () => {
+    const t = new FakeTransport();
+    const a = await addTrack(t, "Kick");
+    const b = await addTrack(t, "Bass");
+    const comp = await addFx(t, a, "compressor");
+    await cmd(t, "set_compressor_sidechain", {
+      track: a,
+      effect: comp,
+      source: b,
+    });
+
+    await cmd(t, "remove_track", { track: b });
+    let fx = await trackFx(t, a);
+    expect(fx[0].sidechain).toBeNull();
+
+    await cmd(t, "undo", {});
+    fx = await trackFx(t, a);
+    expect(fx[0].sidechain).toBe(b);
+  });
+});

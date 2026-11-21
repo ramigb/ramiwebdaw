@@ -55,6 +55,9 @@ const SEND_MIN_DB = -120;
 const SEND_MAX_DB = 6;
 const MASTER_LIMITER_CEILING_DB = -0.3;
 const MASTER_LIMITER_ID = "master-limiter";
+/** `STRIP_FX_MAX` in crates/core/src/model.rs — a strip's insert
+ * chain holds at most this many effects. */
+const STRIP_FX_MAX = 8;
 /** `SLICER_ROOT_DEFAULT`/`SLICER_MAX_MARKERS`/`SLICER_EDGE_MS` in
  * model.rs — a new slicer's root key, the hard cap on its marker
  * count, and the ~2 ms edge fade `slicer_to_kit` writes as each pad's
@@ -68,9 +71,9 @@ const slicerMaxMarkers = (rootKey: number) =>
   Math.min(SLICER_MAX_MARKERS, Math.max(0, 128 - rootKey));
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
+  "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -1233,41 +1236,375 @@ const diceChangedNotes = (before: FakeNote[], after: FakeNote[]): number => {
   return total;
 };
 
-/** `effects::default_effect` — the stock params each insert kind
- * builds with (docs/product.md §6.6). */
-const defaultEffect = (kind: string, id: string): FakeEffect => {
-  const params: [string, number][] =
-    kind === "reverb"
-      ? [
-          ["size", 0.5],
-          ["decay_s", 1.8],
-          ["damping", 0.5],
-          ["predelay_ms", 20],
-          ["mix", 0.3],
-        ]
-      : kind === "delay"
-        ? [
-            ["sync", 1],
-            ["time_ms", 350],
-            ["time_div", 0.75],
-            ["feedback", 0.35],
-            ["ping_pong", 1],
-            ["filter_hz", 4000],
-            ["mix", 0.3],
-          ]
-        : kind === "limiter"
-          ? [
-              ["ceiling_db", MASTER_LIMITER_CEILING_DB],
-              ["release_ms", 50],
-            ]
-          : [];
-  return {
-    id,
-    kind,
-    params: Object.fromEntries(params),
-    bypass: false,
-    sidechain: null,
+/** `EffectKind::ALL` in model.rs — the insert kinds `add_effect`
+ * accepts, in order. */
+const EFFECT_KINDS = ["eq", "reverb", "delay", "compressor", "limiter"];
+
+/** `EffectKind::display_name` per kind — the `name` field of
+ * `list_effect_kinds`. */
+const EFFECT_NAMES: Record<string, string> = {
+  eq: "EQ",
+  reverb: "Reverb",
+  delay: "Delay",
+  compressor: "Compressor",
+  limiter: "Limiter",
+};
+
+/** `effects::effect_params` — the one descriptor table every kind
+ * reads: `default_effect` seeds from it, `set_effect_param` validates
+ * against it, `list_effect_kinds` describes it (crates/core/src/effects.rs). */
+const EFFECT_PARAMS: Record<string, FakeParamDesc[]> = {
+  eq: [
+    {
+      id: "hpf_hz",
+      name: "High-pass frequency",
+      min: 20,
+      max: 20000,
+      default: 20,
+      unit: "Hz",
+      kind: "float",
+    },
+    {
+      id: "lpf_hz",
+      name: "Low-pass frequency",
+      min: 20,
+      max: 20000,
+      default: 20000,
+      unit: "Hz",
+      kind: "float",
+    },
+    {
+      id: "low_shelf_hz",
+      name: "Low shelf frequency",
+      min: 20,
+      max: 1000,
+      default: 100,
+      unit: "Hz",
+      kind: "float",
+    },
+    {
+      id: "low_shelf_db",
+      name: "Low shelf gain",
+      min: -24,
+      max: 24,
+      default: 0,
+      unit: "dB",
+      kind: "float",
+    },
+    {
+      id: "peak1_hz",
+      name: "Peak 1 frequency",
+      min: 20,
+      max: 20000,
+      default: 500,
+      unit: "Hz",
+      kind: "float",
+    },
+    {
+      id: "peak1_db",
+      name: "Peak 1 gain",
+      min: -24,
+      max: 24,
+      default: 0,
+      unit: "dB",
+      kind: "float",
+    },
+    {
+      id: "peak1_q",
+      name: "Peak 1 Q",
+      min: 0.1,
+      max: 10,
+      default: 1,
+      kind: "float",
+    },
+    {
+      id: "peak2_hz",
+      name: "Peak 2 frequency",
+      min: 20,
+      max: 20000,
+      default: 2500,
+      unit: "Hz",
+      kind: "float",
+    },
+    {
+      id: "peak2_db",
+      name: "Peak 2 gain",
+      min: -24,
+      max: 24,
+      default: 0,
+      unit: "dB",
+      kind: "float",
+    },
+    {
+      id: "peak2_q",
+      name: "Peak 2 Q",
+      min: 0.1,
+      max: 10,
+      default: 1,
+      kind: "float",
+    },
+    {
+      id: "high_shelf_hz",
+      name: "High shelf frequency",
+      min: 1000,
+      max: 20000,
+      default: 8000,
+      unit: "Hz",
+      kind: "float",
+    },
+    {
+      id: "high_shelf_db",
+      name: "High shelf gain",
+      min: -24,
+      max: 24,
+      default: 0,
+      unit: "dB",
+      kind: "float",
+    },
+  ],
+  reverb: [
+    { id: "size", name: "Size", min: 0, max: 1, default: 0.5, kind: "float" },
+    {
+      id: "decay_s",
+      name: "Decay",
+      min: 0.1,
+      max: 20,
+      default: 1.8,
+      unit: "s",
+      kind: "float",
+    },
+    {
+      id: "damping",
+      name: "Damping",
+      min: 0,
+      max: 1,
+      default: 0.5,
+      kind: "float",
+    },
+    {
+      id: "predelay_ms",
+      name: "Pre-delay",
+      min: 0,
+      max: 250,
+      default: 20,
+      unit: "ms",
+      kind: "float",
+    },
+    { id: "mix", name: "Mix", min: 0, max: 1, default: 0.3, kind: "float" },
+  ],
+  delay: [
+    {
+      id: "sync",
+      name: "Tempo sync (0 free, 1 synced)",
+      min: 0,
+      max: 1,
+      default: 1,
+      kind: "int",
+    },
+    {
+      id: "time_ms",
+      name: "Time (free mode)",
+      min: 1,
+      max: 2000,
+      default: 350,
+      unit: "ms",
+      kind: "float",
+    },
+    {
+      id: "time_div",
+      name: "Time (synced)",
+      min: 0.0625,
+      max: 4,
+      default: 0.75,
+      unit: "beats",
+      kind: "float",
+    },
+    {
+      id: "feedback",
+      name: "Feedback",
+      min: 0,
+      max: 0.95,
+      default: 0.35,
+      kind: "float",
+    },
+    {
+      id: "ping_pong",
+      name: "Ping-pong (0 off, 1 on)",
+      min: 0,
+      max: 1,
+      default: 1,
+      kind: "int",
+    },
+    {
+      id: "filter_hz",
+      name: "Filter cutoff",
+      min: 200,
+      max: 20000,
+      default: 4000,
+      unit: "Hz",
+      kind: "float",
+    },
+    { id: "mix", name: "Mix", min: 0, max: 1, default: 0.3, kind: "float" },
+  ],
+  compressor: [
+    {
+      id: "threshold_db",
+      name: "Threshold",
+      min: -60,
+      max: 0,
+      default: -18,
+      unit: "dB",
+      kind: "float",
+    },
+    {
+      id: "ratio",
+      name: "Ratio",
+      min: 1,
+      max: 20,
+      default: 4,
+      unit: ":1",
+      kind: "float",
+    },
+    {
+      id: "attack_ms",
+      name: "Attack",
+      min: 0.1,
+      max: 100,
+      default: 10,
+      unit: "ms",
+      kind: "float",
+    },
+    {
+      id: "release_ms",
+      name: "Release",
+      min: 10,
+      max: 1000,
+      default: 120,
+      unit: "ms",
+      kind: "float",
+    },
+    {
+      id: "makeup_db",
+      name: "Makeup gain",
+      min: 0,
+      max: 24,
+      default: 0,
+      unit: "dB",
+      kind: "float",
+    },
+    {
+      id: "knee_db",
+      name: "Knee",
+      min: 0,
+      max: 12,
+      default: 6,
+      unit: "dB",
+      kind: "float",
+    },
+  ],
+  limiter: [
+    {
+      id: "ceiling_db",
+      name: "Ceiling",
+      min: -12,
+      max: 0,
+      default: MASTER_LIMITER_CEILING_DB,
+      unit: "dB",
+      kind: "float",
+    },
+    {
+      id: "release_ms",
+      name: "Release",
+      min: 1,
+      max: 500,
+      default: 50,
+      unit: "ms",
+      kind: "float",
+    },
+  ],
+};
+
+/** `effects::default_effect` — a fresh chain slot with the kind's
+ * descriptor-default params, un-bypassed, no sidechain (a return bus
+ * overrides `mix` to 1.0 — the caller's job, like `wet()` above). */
+const defaultEffect = (kind: string, id: string): FakeEffect => ({
+  id,
+  kind,
+  params: Object.fromEntries(
+    (EFFECT_PARAMS[kind] ?? []).map((d) => [d.id, d.default]),
+  ),
+  bypass: false,
+  sidechain: null,
+});
+
+/** `effect_chain_desc` — `"e1 (reverb), e2 (delay)"` for error lists. */
+const effectChainDesc = (strip: FakeStrip): string =>
+  strip.fx.map((e) => `${e.id} (${e.kind})`).join(", ");
+
+/** `unknown_effect_err` — an `effect` arg not on the resolved strip:
+ * lists the chain's `id (kind)` pairs, or how to add the first effect. */
+const unknownEffectMessage = (
+  track: unknown,
+  strip: FakeStrip,
+  effect: unknown,
+): string => {
+  const chain = effectChainDesc(strip);
+  return chain === ""
+    ? `unknown effect ${JSON.stringify(effect)} on strip ${JSON.stringify(track)} — the chain is empty. Add one with add_effect: {"track":${JSON.stringify(track)},"kind":"reverb"}`
+    : `unknown effect ${JSON.stringify(effect)} on strip ${JSON.stringify(track)}. Its fx chain: ${chain}`;
+};
+
+/** `effect_param_list` — every param id of a kind with its range,
+ * joined for `set_effect_param` errors: `threshold_db -60–0, sync 0–1 (int)`. */
+const effectParamList = (descs: FakeParamDesc[]): string =>
+  descs
+    .map((d) => `${d.id} ${d.min}–${d.max}${d.kind === "int" ? " (int)" : ""}`)
+    .join(", ");
+
+/** `effects::sidechain_edges` — "track X depends on source S" for
+ * every compressor on X's strip with sidechain S. Only tracks are
+ * cycle members: returns and the master render after all tracks. */
+const sidechainEdges = (tracks: FakeTrack[]): Map<string, string[]> => {
+  const edges = new Map<string, string[]>();
+  for (const t of tracks) {
+    for (const fx of t.strip.fx) {
+      if (fx.kind === "compressor" && fx.sidechain !== null) {
+        const list = edges.get(t.id);
+        if (list === undefined) edges.set(t.id, [fx.sidechain]);
+        else list.push(fx.sidechain);
+      }
+    }
+  }
+  return edges;
+};
+
+/** `effects::sidechain_path` — a `from` → `to` path through sidechain
+ * edges, both endpoints inclusive (`[from]` for a self-loop); null
+ * when `to` is unreachable. */
+const sidechainPath = (
+  edges: Map<string, string[]>,
+  from: string,
+  to: string,
+): string[] | null => {
+  if (from === to) return [from];
+  const visited = new Set([from]);
+  const path = [from];
+  const walk = (cur: string): boolean => {
+    for (const next of edges.get(cur) ?? []) {
+      if (next === to) {
+        path.push(next);
+        return true;
+      }
+      if (!visited.has(next)) {
+        visited.add(next);
+        path.push(next);
+        if (walk(next)) return true;
+        path.pop();
+      }
+    }
+    return false;
   };
+  return walk(from) ? path : null;
 };
 
 /** `Strip::default` — unity gain, centered, empty sends and chain. */
@@ -1560,6 +1897,26 @@ export class FakeTransport implements Transport {
     if (name === "list_param_descriptors") {
       return Promise.resolve().then(() => this.paramDescriptors(args));
     }
+    if (name === "list_effect_kinds") {
+      // `list_effect_kinds` in core.rs: `kind` (the add_effect value),
+      // `name` (the display name) and the kind's whole descriptor
+      // table in param_desc_json shape ({name, kind, min, max,
+      // default, unit?}) — the param descriptor's "name" is its id.
+      return Promise.resolve({
+        kinds: EFFECT_KINDS.map((k) => ({
+          kind: k,
+          name: EFFECT_NAMES[k],
+          params: (EFFECT_PARAMS[k] ?? []).map((d) => ({
+            name: d.id,
+            kind: d.kind,
+            min: d.min,
+            max: d.max,
+            default: d.default,
+            ...(d.unit !== undefined ? { unit: d.unit } : {}),
+          })),
+        })),
+      });
+    }
     if (name === "audio_peaks") {
       return Promise.resolve().then(() => this.audioPeaks(args));
     }
@@ -1725,6 +2082,18 @@ export class FakeTransport implements Transport {
     return tracks === ""
       ? `${JSON.stringify(got)} is not a track — only tracks send (returns and the master receive). The project has no tracks; create one with add_track: {"kind":"instrument"}`
       : `${JSON.stringify(got)} is not a track — only tracks send (returns and the master receive). Tracks: ${tracks}`;
+  }
+
+  /** `sidechain_source_err`: `set_compressor_sidechain`'s `source`
+   * named `"master"`, a return bus or a non-string — only tracks can
+   * be sidechain sources. Lists the track ids. */
+  private sidechainSourceMessage(got: unknown): string {
+    const tracks = this.project.tracks
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    return tracks === ""
+      ? `${JSON.stringify(got)} is not a track — a compressor sidechain source must be a track id, or null to clear. The project has no tracks; create one with add_track: {"kind":"instrument"}`
+      : `${JSON.stringify(got)} is not a track — a compressor sidechain source must be a track id, or null to clear. Tracks: ${tracks}`;
   }
 
   /** `unknown_audio_err`: an audio id that is not a key of
@@ -2611,6 +2980,19 @@ export class FakeTransport implements Transport {
         }
         for (const id of dropPatterns) {
           delete this.project.patterns[id];
+        }
+        // Like materialize's fix_sidechains: a sidechain source that
+        // no longer names a materialized track clears, on every
+        // strip — inside the same commit so one undo restores all.
+        const strips = [
+          ...this.project.tracks.map((t) => t.strip),
+          ...this.project.returns.map((r) => r.strip),
+          this.project.master,
+        ];
+        for (const strip of strips) {
+          for (const fx of strip.fx) {
+            if (fx.sidechain === trackId) fx.sidechain = null;
+          }
         }
         return ok({ removed: true }, true);
       }
@@ -4768,6 +5150,232 @@ export class FakeTransport implements Transport {
         }
         delete this.project.master.sends[bus.id];
         return ok({ removed: true }, true);
+      }
+      case "add_effect": {
+        // `kind` parses before the strip resolves, like core's
+        // EffectKind::parse in add_effect.
+        const kind =
+          typeof args.kind === "string" && EFFECT_KINDS.includes(args.kind)
+            ? args.kind
+            : null;
+        if (kind === null) {
+          return err(
+            "invalid_args",
+            `unknown effect kind ${JSON.stringify(args.kind)}. Valid kinds: ${EFFECT_KINDS.join(", ")} (list_effect_kinds describes their params). Example: {"track":"<track id>","kind":"compressor"}`,
+          );
+        }
+        const target = this.stripTarget(args.track);
+        if ("error" in target) return target.error;
+        const strip = target.strip;
+        if (strip.fx.length >= STRIP_FX_MAX) {
+          return err(
+            "invalid_args",
+            `strip ${JSON.stringify(args.track)} already has ${STRIP_FX_MAX} effects — the maximum. Remove one first with remove_effect: {"track":${JSON.stringify(args.track)},"effect":"<effect_id>"}. Its fx chain: ${effectChainDesc(strip)}`,
+          );
+        }
+        const len = strip.fx.length;
+        const index =
+          args.index === undefined || args.index === null ? len : args.index;
+        if (
+          typeof index !== "number" ||
+          !Number.isInteger(index) ||
+          index < 0 ||
+          index > len
+        ) {
+          return err(
+            "invalid_args",
+            `index must be between 0 and ${len} — the chain has ${len} effects and index ${len} appends at the end (got ${JSON.stringify(args.index)}). Example: {"track":${JSON.stringify(args.track)},"kind":"${kind}","index":${len}}`,
+          );
+        }
+        const effect_id = this.nextId();
+        this.pendingLabel = `Add ${kind} to ${target.label}`;
+        this.commit();
+        strip.fx.splice(index, 0, defaultEffect(kind, effect_id));
+        return ok({ track: args.track, effect_id, index }, true);
+      }
+      case "remove_effect": {
+        const target = this.stripTarget(args.track);
+        if ("error" in target) return target.error;
+        const i = target.strip.fx.findIndex((e) => e.id === args.effect);
+        if (i < 0) {
+          return err(
+            "invalid_args",
+            unknownEffectMessage(args.track, target.strip, args.effect),
+          );
+        }
+        const kname = target.strip.fx[i].kind;
+        this.pendingLabel = `Remove ${kname} ${JSON.stringify(args.effect)} from ${target.label}`;
+        this.commit();
+        target.strip.fx.splice(i, 1);
+        return ok({ track: args.track, removed: true }, true);
+      }
+      case "move_effect": {
+        const target = this.stripTarget(args.track);
+        if ("error" in target) return target.error;
+        const strip = target.strip;
+        const from = strip.fx.findIndex((e) => e.id === args.effect);
+        if (from < 0) {
+          return err(
+            "invalid_args",
+            unknownEffectMessage(args.track, strip, args.effect),
+          );
+        }
+        const len = strip.fx.length;
+        const index = args.index;
+        if (
+          typeof index !== "number" ||
+          !Number.isInteger(index) ||
+          index < 0 ||
+          index >= len
+        ) {
+          return err(
+            "invalid_args",
+            `index must be between 0 and ${len - 1} — the chain has ${len} effects (got ${JSON.stringify(index)}). Example: {"track":${JSON.stringify(args.track)},"effect":${JSON.stringify(args.effect)},"index":${len - 1}}`,
+          );
+        }
+        if (from === index) {
+          return ok({ track: args.track, effect: args.effect, index }, false);
+        }
+        this.pendingLabel = `Move effect ${JSON.stringify(args.effect)} on ${target.label} to position ${index}`;
+        this.commit();
+        const [fx] = strip.fx.splice(from, 1);
+        strip.fx.splice(index, 0, fx);
+        return ok({ track: args.track, effect: args.effect, index }, true);
+      }
+      case "set_effect_bypass": {
+        const target = this.stripTarget(args.track);
+        if ("error" in target) return target.error;
+        const fx = target.strip.fx.find((e) => e.id === args.effect);
+        if (fx === undefined) {
+          return err(
+            "invalid_args",
+            unknownEffectMessage(args.track, target.strip, args.effect),
+          );
+        }
+        const bypass = args.bypass;
+        if (typeof bypass !== "boolean") {
+          return err(
+            "invalid_args",
+            `bypass must be true or false (got ${JSON.stringify(bypass)}). Example: {"track":${JSON.stringify(args.track)},"effect":${JSON.stringify(args.effect)},"bypass":true}`,
+          );
+        }
+        if (fx.bypass === bypass) {
+          return ok({ track: args.track, effect: args.effect, bypass }, false);
+        }
+        this.pendingLabel = `${bypass ? "Bypass" : "Un-bypass"} ${fx.kind} on ${target.label}`;
+        this.commit();
+        fx.bypass = bypass;
+        return ok({ track: args.track, effect: args.effect, bypass }, true);
+      }
+      case "set_effect_param": {
+        const target = this.stripTarget(args.track);
+        if ("error" in target) return target.error;
+        const fx = target.strip.fx.find((e) => e.id === args.effect);
+        if (fx === undefined) {
+          return err(
+            "invalid_args",
+            unknownEffectMessage(args.track, target.strip, args.effect),
+          );
+        }
+        const descs = EFFECT_PARAMS[fx.kind] ?? [];
+        const d = descs.find((p) => p.id === args.param);
+        if (d === undefined) {
+          return err(
+            "invalid_args",
+            `unknown param ${JSON.stringify(args.param)} on a ${fx.kind}. Its params: ${effectParamList(descs)}. Example: {"track":${JSON.stringify(args.track)},"effect":${JSON.stringify(args.effect)},"param":"${descs[0]?.id ?? ""}","value":${descs[0]?.default ?? 0}}`,
+          );
+        }
+        const value = args.value;
+        // Commands never clamp — out-of-range or non-finite is
+        // rejected with the param's min–max (core.rs set_effect_param).
+        if (
+          typeof value !== "number" ||
+          !Number.isFinite(value) ||
+          value < d.min ||
+          value > d.max
+        ) {
+          return err(
+            "invalid_args",
+            `${d.id} must be between ${d.min} and ${d.max} (got ${JSON.stringify(value)}). Example: {"track":${JSON.stringify(args.track)},"effect":${JSON.stringify(args.effect)},"param":"${d.id}","value":${d.default}}`,
+          );
+        }
+        if (d.kind === "int" && value % 1 !== 0) {
+          return err(
+            "invalid_args",
+            `${d.id} is an int param ${d.min}–${d.max} and must be a whole number (got ${value})`,
+          );
+        }
+        if (fx.params[d.id] === value) {
+          return ok(
+            { track: args.track, effect: args.effect, param: d.id, value },
+            false,
+          );
+        }
+        this.pendingLabel = `Set ${d.id} of ${fx.kind} on ${target.label} to ${value}`;
+        this.commit();
+        fx.params[d.id] = value;
+        return ok(
+          { track: args.track, effect: args.effect, param: d.id, value },
+          true,
+        );
+      }
+      case "set_compressor_sidechain": {
+        const target = this.stripTarget(args.track);
+        if ("error" in target) return target.error;
+        const fx = target.strip.fx.find((e) => e.id === args.effect);
+        if (fx === undefined) {
+          return err(
+            "invalid_args",
+            unknownEffectMessage(args.track, target.strip, args.effect),
+          );
+        }
+        if (fx.kind !== "compressor") {
+          return err(
+            "invalid_args",
+            `effect ${JSON.stringify(args.effect)} is a ${fx.kind} — only a compressor takes a sidechain source. Add one with add_effect: {"track":${JSON.stringify(args.track)},"kind":"compressor"}`,
+          );
+        }
+        const source = args.source === undefined ? null : args.source;
+        if (source !== null) {
+          if (
+            typeof source !== "string" ||
+            source === "master" ||
+            this.project.returns.some((r) => r.id === source)
+          ) {
+            return err("invalid_args", this.sidechainSourceMessage(source));
+          }
+          if (!this.project.tracks.some((t) => t.id === source)) {
+            return err("invalid_args", this.unknownTrackMessage(source));
+          }
+          // A cycle needs the sidechained strip to be a track —
+          // returns and the master render after all tracks, so a
+          // track→return/master edge can never close.
+          const tid = this.project.tracks.find((t) => t.id === args.track)?.id;
+          if (tid !== undefined) {
+            const edges = sidechainEdges(this.project.tracks);
+            const path = sidechainPath(edges, source, tid);
+            if (path !== null) {
+              const valid = this.project.tracks
+                .filter((t) => sidechainPath(edges, t.id, tid) === null)
+                .map((t) => `${t.id} ("${t.name}")`)
+                .join(", ");
+              return err(
+                "sidechain_cycle",
+                `sidechain source "${source}" on track "${tid}" would close a cycle: ${tid} → ${path.join(" → ")}. Clear one with set_compressor_sidechain source null, or pick another source — valid sources without a cycle: ${valid === "" ? "none — every track would close a cycle" : valid}`,
+              );
+            }
+          }
+        }
+        if (fx.sidechain === source) {
+          return ok({ track: args.track, effect: args.effect, source }, false);
+        }
+        this.pendingLabel =
+          source === null
+            ? `Clear sidechain on ${target.label} compressor`
+            : `Sidechain ${target.label} compressor to "${this.project.tracks.find((t) => t.id === source)?.name ?? source}"`;
+        this.commit();
+        fx.sidechain = source;
+        return ok({ track: args.track, effect: args.effect, source }, true);
       }
       case "add_library_folder": {
         const path = args.path;

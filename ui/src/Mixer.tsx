@@ -12,9 +12,15 @@
  * master has no command yet, so those strips show no M/S buttons —
  * no UI-only state.
  *
- * Insert chains and peak meters are a later card (C-188): every strip
- * keeps a `.strip-fx` slot (the mirrored chain names for now) and an
- * empty `.strip-meter` slot so the layout doesn't move when they land.
+ * Insert chains (C-188): each strip's `.strip-fx` lists the mirrored
+ * `strip.fx` chain — a kind picker fed by `list_effect_kinds` adds,
+ * bypass/move/remove buttons dispatch the effect commands, params
+ * expand inline under the selected effect and commit one
+ * `set_effect_param` on release. Compressors get a sidechain source
+ * select (`set_compressor_sidechain`, tracks only, "none" clears).
+ * Dispatch errors (e.g. a sidechain cycle) show inline on the strip.
+ * Peak meters are a later card (C-190): every strip keeps an empty
+ * `.strip-meter` slot so the layout doesn't move when they land.
  */
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js";
 import type { Command, Transport } from "./transport";
@@ -32,9 +38,34 @@ interface StripView {
   volume_db: number;
   pan: number;
   sends: Record<string, number>;
-  fx: { id: string; kind: string; bypass: boolean }[];
+  fx: {
+    id: string;
+    kind: string;
+    params: Record<string, number>;
+    bypass: boolean;
+    sidechain: string | null;
+  }[];
   mute: boolean;
   solo: boolean;
+}
+
+/** One param descriptor inside `list_effect_kinds` — `param_desc_json`
+ * shape, where `name` is the param id (`set_effect_param`'s `param`). */
+interface EffectParamDesc {
+  name: string;
+  kind: "float" | "int";
+  min: number;
+  max: number;
+  default: number;
+  unit?: string;
+}
+
+/** One entry of `list_effect_kinds`: the `add_effect` kind value, its
+ * display name and its param descriptor table. */
+interface EffectKindDesc {
+  kind: string;
+  name: string;
+  params: EffectParamDesc[];
 }
 
 interface StripRow {
@@ -73,11 +104,30 @@ function parseStrip(raw: unknown): StripView {
   const fx = Array.isArray(o.fx)
     ? o.fx.flatMap((e) => {
         const f = e as Record<string, unknown> | null;
-        return f !== null &&
-          typeof f.id === "string" &&
-          typeof f.kind === "string"
-          ? [{ id: f.id, kind: f.kind, bypass: f.bypass === true }]
-          : [];
+        if (
+          f === null ||
+          typeof f.id !== "string" ||
+          typeof f.kind !== "string"
+        ) {
+          return [];
+        }
+        const params: Record<string, number> = {};
+        if (f.params !== null && typeof f.params === "object") {
+          for (const [k, v] of Object.entries(
+            f.params as Record<string, unknown>,
+          )) {
+            if (typeof v === "number" && Number.isFinite(v)) params[k] = v;
+          }
+        }
+        return [
+          {
+            id: f.id,
+            kind: f.kind,
+            params,
+            bypass: f.bypass === true,
+            sidechain: typeof f.sidechain === "string" ? f.sidechain : null,
+          },
+        ];
       })
     : [];
   return {
@@ -88,6 +138,53 @@ function parseStrip(raw: unknown): StripView {
     mute: o.mute === true,
     solo: o.solo === true,
   };
+}
+
+/** `list_effect_kinds` reply → the kind table (untrusted data — every
+ * field is checked and hostile entries dropped). */
+function parseEffectKinds(raw: unknown): EffectKindDesc[] {
+  const kinds = (raw as { kinds?: unknown } | undefined)?.kinds;
+  if (!Array.isArray(kinds)) return [];
+  const out: EffectKindDesc[] = [];
+  for (const k of kinds) {
+    const o = k as Record<string, unknown> | null;
+    if (
+      o === null ||
+      typeof o.kind !== "string" ||
+      typeof o.name !== "string"
+    ) {
+      continue;
+    }
+    const params: EffectParamDesc[] = [];
+    if (Array.isArray(o.params)) {
+      for (const p of o.params) {
+        const d = p as Record<string, unknown> | null;
+        if (
+          d === null ||
+          typeof d.name !== "string" ||
+          (d.kind !== "float" && d.kind !== "int") ||
+          typeof d.min !== "number" ||
+          !Number.isFinite(d.min) ||
+          typeof d.max !== "number" ||
+          !Number.isFinite(d.max) ||
+          typeof d.default !== "number" ||
+          !Number.isFinite(d.default)
+        ) {
+          continue;
+        }
+        params.push({
+          name: d.name,
+          kind: d.kind,
+          min: d.min,
+          max: d.max,
+          default: d.default,
+          unit: typeof d.unit === "string" ? d.unit : undefined,
+        });
+      }
+    }
+    out.push({ kind: o.kind, name: o.name, params });
+  }
+  return out;
 }
 
 /** `project.returns` → ids + names in mixer order (untrusted). */
@@ -110,6 +207,22 @@ const dbLabel = (v: number | null): string =>
 const panLabel = (p: number): string =>
   p === 0 ? "C" : `${p < 0 ? "L" : "R"}${Math.round(Math.abs(p) * 100)}`;
 
+/** Param readout: int params show whole numbers, floats up to two
+ * decimals, the unit attaches (a leading ":" means no space — "4:1"). */
+const paramLabel = (v: number, d: EffectParamDesc): string => {
+  const n =
+    d.kind === "int"
+      ? String(Math.round(v))
+      : Number.isInteger(v)
+        ? String(v)
+        : v.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  return d.unit === undefined
+    ? n
+    : d.unit.startsWith(":")
+      ? `${n}${d.unit}`
+      : `${n} ${d.unit}`;
+};
+
 /**
  * One commit-on-release range control: `input` previews in a local
  * signal, `change`/`pointerup` dispatch once (deduped), `pointercancel`
@@ -121,6 +234,7 @@ function CommitSlider(props: {
   class?: string;
   min: number;
   max: number;
+  step?: string;
   value: () => number;
   /** Rendered next to the control; the drag preview shows live. */
   format: (v: number) => string;
@@ -151,7 +265,7 @@ function CommitSlider(props: {
         data-testid={props.testid}
         min={props.min}
         max={props.max}
-        step="any"
+        step={props.step ?? "any"}
         value={shown()}
         title={props.title}
         disabled={props.disabled}
@@ -183,15 +297,41 @@ export default function Mixer(props: {
   // remove_track in the playlist header.
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
 
+  // The kind table feeds the add pickers and the param sliders —
+  // queried once, the registry is static for the session.
+  const [effectKinds, setEffectKinds] = createSignal<EffectKindDesc[]>([]);
+  // The effect whose params are expanded: `${stripId}:${effectId}` —
+  // one expanded at a time, never a popup.
+  const [expandedFx, setExpandedFx] = createSignal<string | null>(null);
+  // Per-strip dispatch errors (a full chain, a sidechain cycle, …)
+  // render inline under the strip's chain, keyed by strip id.
+  const [stripErrors, setStripErrors] = createSignal<Record<string, string>>(
+    {},
+  );
+
+  props.transport
+    .query({ query: "list_effect_kinds", args: {} })
+    .then((v) => setEffectKinds(parseEffectKinds(v)))
+    .catch(() => {});
+
   // A history preview makes the view read-only — gestures dispatch
   // nothing (same rule as the playlist/piano views).
   const readOnly = () => props.context()?.previewing != null;
 
-  const run = (command: Command) => {
+  const run = (command: Command, stripId?: string) => {
     if (readOnly()) return;
     props.transport.dispatch(command).then((r) => {
-      if (!r.ok) setError(r.error.message);
-      else setError(null);
+      if (stripId === undefined) {
+        if (!r.ok) setError(r.error.message);
+        else setError(null);
+        return;
+      }
+      setStripErrors((prev) => {
+        const next = { ...prev };
+        if (r.ok) delete next[stripId];
+        else next[stripId] = r.error.message;
+        return next;
+      });
     });
   };
 
@@ -250,6 +390,20 @@ export default function Mixer(props: {
   });
 
   const anySolo = () => strips().some((s) => s.kind === "track" && s.solo);
+
+  /** Track strips — the only valid compressor sidechain sources. */
+  const trackRows = () => strips().filter((s) => s.kind === "track");
+
+  /** Display name of an insert kind from `list_effect_kinds`
+   * ("EQ", "Compressor", …); falls back to the raw kind id. */
+  const kindName = (kind: string): string =>
+    effectKinds().find((k) => k.kind === kind)?.name ?? kind;
+
+  /** The param descriptor table of an insert kind ([] for a kind the
+   * registry doesn't know — e.g. an effect added before the query
+   * landed or a kind from a newer core). */
+  const paramsFor = (kind: string): EffectParamDesc[] =>
+    effectKinds().find((k) => k.kind === kind)?.params ?? [];
 
   const addReturn = () => {
     const name = newReturnName().trim() || `Return ${returns().length + 1}`;
@@ -376,24 +530,252 @@ export default function Mixer(props: {
                 </div>
               </Show>
 
-              {/* C-188 slot: the insert chain, shown as names until
-                  effect controls land. */}
+              {/* C-188: the insert chain — a compact docked list;
+                  params expand inline under the selected effect. */}
               <div
                 class="strip-fx"
-                title="Insert FX chain — effect controls land in a later milestone."
+                title="Insert FX chain — audio passes top to bottom."
               >
                 <For each={s.strip.fx}>
-                  {(f) => (
-                    <span
-                      class="strip-fx-name"
-                      classList={{ bypassed: f.bypass }}
-                    >
-                      {f.kind}
-                    </span>
-                  )}
+                  {(f, i) => {
+                    const key = () => `${s.id}:${f.id}`;
+                    const expanded = () => expandedFx() === key();
+                    return (
+                      <div class="fx" data-testid={`fx-${f.id}`}>
+                        <div class="fx-head">
+                          <button
+                            type="button"
+                            class="fx-name"
+                            classList={{
+                              bypassed: f.bypass,
+                              expanded: expanded(),
+                            }}
+                            title={`${kindName(f.kind)} on "${s.name}" — click to ${expanded() ? "collapse" : "expand"} its parameters.`}
+                            onClick={() =>
+                              setExpandedFx(expanded() ? null : key())
+                            }
+                          >
+                            {kindName(f.kind)}
+                          </button>
+                          <button
+                            type="button"
+                            class="fx-ctl"
+                            data-testid={`fx-bypass-${f.id}`}
+                            aria-pressed={f.bypass}
+                            disabled={readOnly()}
+                            title={`${f.bypass ? "Un-bypass" : "Bypass"} this ${kindName(f.kind)} — a bypassed slot passes audio through untouched (undoable).`}
+                            onClick={() =>
+                              run(
+                                {
+                                  cmd: "set_effect_bypass",
+                                  args: {
+                                    track: s.id,
+                                    effect: f.id,
+                                    bypass: !f.bypass,
+                                  },
+                                },
+                                s.id,
+                              )
+                            }
+                          >
+                            ⏻
+                          </button>
+                          <button
+                            type="button"
+                            class="fx-ctl"
+                            data-testid={`fx-up-${f.id}`}
+                            disabled={readOnly() || i() === 0}
+                            title="Move this effect one slot earlier in the chain (undoable)."
+                            onClick={() =>
+                              run(
+                                {
+                                  cmd: "move_effect",
+                                  args: {
+                                    track: s.id,
+                                    effect: f.id,
+                                    index: i() - 1,
+                                  },
+                                },
+                                s.id,
+                              )
+                            }
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            class="fx-ctl"
+                            data-testid={`fx-down-${f.id}`}
+                            disabled={
+                              readOnly() || i() === s.strip.fx.length - 1
+                            }
+                            title="Move this effect one slot later in the chain (undoable)."
+                            onClick={() =>
+                              run(
+                                {
+                                  cmd: "move_effect",
+                                  args: {
+                                    track: s.id,
+                                    effect: f.id,
+                                    index: i() + 1,
+                                  },
+                                },
+                                s.id,
+                              )
+                            }
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            class="fx-ctl"
+                            data-testid={`fx-remove-${f.id}`}
+                            disabled={readOnly()}
+                            title={`Remove this ${kindName(f.kind)} from the chain (undoable).`}
+                            onClick={() =>
+                              run(
+                                {
+                                  cmd: "remove_effect",
+                                  args: { track: s.id, effect: f.id },
+                                },
+                                s.id,
+                              )
+                            }
+                          >
+                            ×
+                          </button>
+                        </div>
+                        <Show when={expanded()}>
+                          <div class="fx-params">
+                            <For each={paramsFor(f.kind)}>
+                              {(d) => (
+                                <div class="fx-param">
+                                  <span
+                                    class="fx-param-name"
+                                    title={`${d.name} on this ${kindName(f.kind)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
+                                  >
+                                    {d.name}
+                                  </span>
+                                  <CommitSlider
+                                    testid={`fx-param-${f.id}-${d.name}`}
+                                    class="fx-param-slider"
+                                    min={d.min}
+                                    max={d.max}
+                                    step={d.kind === "int" ? "1" : "any"}
+                                    value={() => f.params[d.name] ?? d.default}
+                                    format={(v) => paramLabel(v, d)}
+                                    title={`${d.name} on this ${kindName(f.kind)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
+                                    disabled={readOnly()}
+                                    onCommit={(v) =>
+                                      run(
+                                        {
+                                          cmd: "set_effect_param",
+                                          args: {
+                                            track: s.id,
+                                            effect: f.id,
+                                            param: d.name,
+                                            value: v,
+                                          },
+                                        },
+                                        s.id,
+                                      )
+                                    }
+                                    onReset={() =>
+                                      run(
+                                        {
+                                          cmd: "set_effect_param",
+                                          args: {
+                                            track: s.id,
+                                            effect: f.id,
+                                            param: d.name,
+                                            value: d.default,
+                                          },
+                                        },
+                                        s.id,
+                                      )
+                                    }
+                                  />
+                                </div>
+                              )}
+                            </For>
+                            <Show when={f.kind === "compressor"}>
+                              <div class="fx-sidechain">
+                                <span
+                                  class="fx-param-name"
+                                  title="Sidechain source — the track whose level drives this compressor; 'none' follows the strip's own signal."
+                                >
+                                  sidechain
+                                </span>
+                                <select
+                                  data-testid={`fx-sidechain-${f.id}`}
+                                  title="Sidechain source — the track whose level drives this compressor; 'none' follows the strip's own signal."
+                                  value={f.sidechain ?? ""}
+                                  disabled={readOnly()}
+                                  onChange={(e) => {
+                                    const v = e.currentTarget.value;
+                                    run(
+                                      {
+                                        cmd: "set_compressor_sidechain",
+                                        args: {
+                                          track: s.id,
+                                          effect: f.id,
+                                          source: v === "" ? null : v,
+                                        },
+                                      },
+                                      s.id,
+                                    );
+                                  }}
+                                >
+                                  <option value="">none</option>
+                                  <For each={trackRows()}>
+                                    {(t) => (
+                                      <option value={t.id}>{t.name}</option>
+                                    )}
+                                  </For>
+                                </select>
+                              </div>
+                            </Show>
+                          </div>
+                        </Show>
+                      </div>
+                    );
+                  }}
                 </For>
                 <Show when={s.strip.fx.length === 0}>
                   <span class="strip-fx-empty">—</span>
+                </Show>
+                <select
+                  class="fx-add"
+                  data-testid={`fx-add-${s.id}`}
+                  title="Add an insert effect to this strip's chain (undoable; a chain holds at most 8)."
+                  value=""
+                  disabled={readOnly()}
+                  onChange={(e) => {
+                    const kind = e.currentTarget.value;
+                    e.currentTarget.value = "";
+                    if (kind !== "") {
+                      run(
+                        { cmd: "add_effect", args: { track: s.id, kind } },
+                        s.id,
+                      );
+                    }
+                  }}
+                >
+                  <option value="" disabled>
+                    + FX
+                  </option>
+                  <For each={effectKinds()}>
+                    {(k) => <option value={k.kind}>{k.name}</option>}
+                  </For>
+                </select>
+                <Show when={stripErrors()[s.id] !== undefined}>
+                  <p
+                    class="field-error strip-error"
+                    data-testid={`strip-error-${s.id}`}
+                    role="alert"
+                  >
+                    {stripErrors()[s.id]}
+                  </p>
                 </Show>
               </div>
 

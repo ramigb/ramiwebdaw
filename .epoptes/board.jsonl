@@ -751,3 +751,10 @@
 {"ts":"2026-11-21T13:33:27.930Z","op":"set","id":"C-176","by":"orchestrator","cycle":28,"column":"review"}
 {"ts":"2026-11-21T13:33:28.215Z","op":"set","id":"C-176","by":"orchestrator","cycle":28,"column":"done"}
 {"ts":"2026-11-21T13:33:28.217Z","op":"comment","id":"C-176","text":"6 effect commands + list_effect_kinds + full param table; sidechain_cycle rejected with path + fix; materialize breaks merged cycles; check.sh OK target/check-c28.log","by":"orchestrator","cycle":28}
+{"ts":"2026-11-21T13:33:37.603Z","op":"add","id":"C-190","title":"M9-9c ui: Mixer strip peak meters polling get_meters while playing (fills the .strip-meter slot); fake.ts get_meters; vitest (after C-189)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M9","assignee":"frontend","cycle":28}
+{"ts":"2026-11-21T13:33:37.890Z","op":"comment","id":"C-188","text":"c28: C-188 = insert chains only. Meters UI moved to the new M9-9c card (needs C-189 get_meters).","by":"orchestrator","cycle":28}
+{"ts":"2026-11-21T13:33:55.652Z","op":"set","id":"C-178","by":"orchestrator","cycle":28,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T13:33:55.929Z","op":"set","id":"C-188","by":"orchestrator","cycle":28,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T13:41:36.254Z","op":"set","id":"C-188","by":"orchestrator","cycle":28,"column":"review"}
+{"ts":"2026-11-21T13:41:36.542Z","op":"set","id":"C-188","by":"orchestrator","cycle":28,"column":"done"}
+{"ts":"2026-11-21T13:41:36.544Z","op":"comment","id":"C-188","text":"Mixer insert chains: add/remove/move/bypass/params/sidechain via commands, inline errors; fake.ts mirrors 6 effect commands + list_effect_kinds; 7 vitest","by":"orchestrator","cycle":28}
