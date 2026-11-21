@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use rdaw_core::{BAR_TICKS, PPQ};
 
-use crate::compile::{EngineProject, Event};
+use crate::compile::{EngineProject, Event, FadeCurve};
 use crate::preview::Preview;
 use crate::synth::SynthPool;
 
@@ -119,6 +119,17 @@ struct Voice {
     /// the same block base as `delay`, so it lands exactly on
     /// `off_frame`). `None` for one-shots, which ignore note-off.
     off: Option<u32>,
+    /// Audio-clip voices only: output frames rendered since the clip's
+    /// start — the fade-in progress counter (a chase seeds it with the
+    /// mid-clip offset). Increments once per rendered frame.
+    clip_pos: u64,
+    /// Audio-clip fade lengths in output frames; 0 = that fade is off
+    /// (pattern/preview voices always carry 0, so the checks cost
+    /// two compares).
+    fade_in: u32,
+    fade_out: u32,
+    /// The curve the fades follow.
+    fade_curve: FadeCurve,
     /// Monotonically increasing trigger stamp; lowest is stolen first.
     seq: u64,
 }
@@ -191,6 +202,14 @@ struct VoiceSpec {
     choke: u8,
     group_scope: u32,
     off: Option<u32>,
+    /// Output frames into the clip at the first rendered frame — 0 for
+    /// a scheduled event (the delay positions it at the clip start),
+    /// the mid-clip offset for a chase. Pattern/preview voices carry 0.
+    clip_pos: u64,
+    /// Audio-clip fade lengths in output frames; 0 = off.
+    fade_in: u32,
+    fade_out: u32,
+    fade_curve: FadeCurve,
 }
 
 impl VoiceSpec {
@@ -217,6 +236,10 @@ impl VoiceSpec {
                     .saturating_add(u64::from(delay))
                     .min(u64::from(u32::MAX)) as u32
             }),
+            clip_pos: 0,
+            fade_in: event.fade_in,
+            fade_out: event.fade_out,
+            fade_curve: event.fade_curve,
         }
     }
 
@@ -237,6 +260,10 @@ impl VoiceSpec {
             choke: 0,
             group_scope: 0,
             off: None,
+            clip_pos: 0,
+            fade_in: 0,
+            fade_out: 0,
+            fade_curve: FadeCurve::Linear,
         }
     }
 }
@@ -649,6 +676,16 @@ impl Engine {
                 if voice.off == Some(0) {
                     voice.off = None;
                     if voice.stage != Stage::Release {
+                        // A clip with a real fade-out is already at
+                        // gain 0 here — the fade ended on the last
+                        // frame before `off_frame`, so entering Release
+                        // would reopen the envelope at full level and
+                        // click. Without one, the release IS the
+                        // anti-click fade (MIN_FADE).
+                        if voice.fade_out > 0 {
+                            voice.active = false;
+                            continue;
+                        }
                         let release = voice.release;
                         voice.begin_release(release);
                     }
@@ -689,10 +726,29 @@ impl Engine {
                 } else {
                     1.0
                 };
-                let s = s * env * tail;
+                let mut g = env * tail;
+                // Audio-clip fades: the fade-in runs from the clip
+                // start (`clip_pos`), the fade-out lands on the last
+                // rendered frame — `off` counts the frames left before
+                // `off_frame`, so it ends the fade exactly at the
+                // (possibly loop-capped) clip end.
+                if voice.fade_in > 0 && voice.clip_pos < u64::from(voice.fade_in) {
+                    g *= voice
+                        .fade_curve
+                        .gain(voice.clip_pos as f32 / voice.fade_in as f32);
+                }
+                if voice.fade_out > 0 {
+                    if let Some(off) = voice.off {
+                        if off < voice.fade_out {
+                            g *= voice.fade_curve.gain(off as f32 / voice.fade_out as f32);
+                        }
+                    }
+                }
+                let s = s * g;
                 stereo[0] += s * voice.gain_l;
                 stereo[1] += s * voice.gain_r;
                 voice.pos += voice.rate;
+                voice.clip_pos += 1;
             }
             // Synth voices emit mono, panned center — same sample on
             // both channels.
@@ -852,6 +908,13 @@ impl Engine {
                         .saturating_add(u64::from(delay))
                         .min(u64::from(u32::MAX)) as u32,
                 ),
+                // The chase enters mid-clip: the fade-in progress
+                // continues from the entry offset, the fade-out is
+                // already covered by `off` counting to `off_frame`.
+                clip_pos: pos - event.frame,
+                fade_in: event.fade_in,
+                fade_out: event.fade_out,
+                fade_curve: event.fade_curve,
             };
             self.trigger_audio(Arc::clone(buffer), spec);
         }
@@ -1027,6 +1090,10 @@ impl Engine {
             choke: spec.choke,
             group_scope: spec.group_scope,
             off: spec.off,
+            clip_pos: spec.clip_pos,
+            fade_in: spec.fade_in,
+            fade_out: spec.fade_out,
+            fade_curve: spec.fade_curve,
             seq: *seq,
         };
         *seq += 1;
@@ -1069,6 +1136,10 @@ impl Engine {
             choke: 1,
             group_scope: PREVIEW_SCOPE,
             off: None,
+            clip_pos: 0,
+            fade_in: 0,
+            fade_out: 0,
+            fade_curve: FadeCurve::Linear,
         };
         Self::trigger_in(
             &mut self.preview_voices,

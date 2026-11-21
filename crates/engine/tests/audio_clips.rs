@@ -13,6 +13,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+// The disabler is installed so `clip_fades_no_alloc`'s
+// `assert_no_alloc` guard can catch heap traffic in `process`
+// (permissive outside guards — the other tests are unaffected).
+#[cfg(debug_assertions)]
+#[global_allocator]
+static A: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
 use rdaw_core::{Command, Core, DispatchOk, Origin, BAR_TICKS};
 use rdaw_engine::{compile_with_audio, decode_mono, render_offline, AudioBuffers, Engine};
 
@@ -558,5 +565,152 @@ fn mp3_audio_clip_plays() {
         onset <= 64,
         "MP3 sounds late: first |s|>0.1 {} frames after clip start",
         onset
+    );
+}
+
+// ─── C-142 M7-1: clip gain + fades render ────────────────────────────
+
+/// Peak |x| over a slice.
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+}
+
+#[test]
+fn clip_gain_minus_6db_halves_peak() {
+    let dir = tempfile::TempDir::new().unwrap();
+    // 1 s of constant 0.5 at 48 kHz; the clip plays it for 1920 ticks.
+    let wav = write_wav(dir.path(), "tone.wav", SR, SR, |_| 0.5);
+    let (mut core, _track, clip) = audio_project(&wav, 0, Some(TICKS_PER_SEC));
+    dispatch(
+        &mut core,
+        Command::SetClipGain {
+            clip,
+            gain_db: -6.02,
+        },
+    );
+
+    let frames = (TICKS_PER_SEC as usize) * SPT as usize; // 48 000
+    let x = render(&core, frames + 2048);
+    let p = peak(&x[..frames]);
+    // −6.02 dB ≈ ×0.500 on a 0.5 source → 0.25.
+    assert!((p - 0.25).abs() < 0.005, "peak ≈ 0.25, got {p}");
+    assert!(all_zero(&x[frames + 128..]), "silent after the clip end");
+}
+
+#[test]
+fn clip_fade_in_ramps_from_zero() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = write_wav(dir.path(), "tone.wav", SR, SR, |_| 0.5);
+    let (mut core, _track, clip) = audio_project(&wav, 0, Some(TICKS_PER_SEC));
+    // 96-tick fade-in = 2400 frames at SPT 25.
+    dispatch(
+        &mut core,
+        Command::SetClipFades {
+            clip,
+            fade_in: Some(96),
+            fade_out: None,
+            curve: None,
+        },
+    );
+
+    let frames = (TICKS_PER_SEC as usize) * SPT as usize;
+    let x = render(&core, frames);
+    assert_eq!(x[0], 0.0, "the fade starts at 0: {}", x[0]);
+    assert!(
+        x[..600].iter().all(|&s| s < 0.5 * 0.5),
+        "first quarter of the fade stays below half: {}",
+        x[600]
+    );
+    assert!(
+        (x[1200] - 0.25).abs() < 0.02,
+        "mid-fade ≈ half level: {}",
+        x[1200]
+    );
+    assert!(
+        (x[2400] - 0.5).abs() < 0.01,
+        "fade complete at 2400 frames: {}",
+        x[2400]
+    );
+    assert!(
+        x[3000..frames - 128]
+            .iter()
+            .all(|&s| (s - 0.5).abs() < 0.01),
+        "body holds the source level after the fade"
+    );
+}
+
+#[test]
+fn clip_fade_out_reaches_zero_at_clip_end() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = write_wav(dir.path(), "tone.wav", SR, SR, |_| 0.5);
+    let (mut core, _track, clip) = audio_project(&wav, 0, Some(TICKS_PER_SEC));
+    // 96-tick fade-out ending at the clip end (frame 48 000).
+    dispatch(
+        &mut core,
+        Command::SetClipFades {
+            clip,
+            fade_in: None,
+            fade_out: Some(96),
+            curve: None,
+        },
+    );
+
+    let frames = (TICKS_PER_SEC as usize) * SPT as usize; // clip end frame
+    let x = render(&core, frames + 2048);
+    assert!(
+        (x[frames - 2400] - 0.5).abs() < 0.01,
+        "full level at the fade start: {}",
+        x[frames - 2400]
+    );
+    assert!(
+        (x[frames - 1200] - 0.25).abs() < 0.02,
+        "mid-fade ≈ half level: {}",
+        x[frames - 1200]
+    );
+    assert_eq!(x[frames - 1], 0.0, "0 at the last clip frame");
+    assert!(
+        all_zero(&x[frames..]),
+        "silent from the clip end — no release tail re-opens the envelope"
+    );
+}
+
+/// The fade math is per-sample but allocation-free: `process` renders
+/// a faded clip inside `assert_no_alloc` like every other voice path.
+#[cfg(debug_assertions)]
+#[test]
+fn clip_fades_no_alloc() {
+    use assert_no_alloc::{assert_no_alloc, reset_violation_count, violation_count};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = write_wav(dir.path(), "tone.wav", SR, SR, |_| 0.5);
+    let (mut core, _track, clip) = audio_project(&wav, 0, Some(TICKS_PER_SEC));
+    dispatch(
+        &mut core,
+        Command::SetClipFades {
+            clip,
+            fade_in: Some(96),
+            fade_out: Some(96),
+            curve: Some("equal_power".to_string()),
+        },
+    );
+
+    // Everything that may allocate is built before the guarded section.
+    let audio = buffers(&core);
+    let ep = compile_with_audio(&core.project(), SR, &audio);
+    let mut engine = Engine::new(SR);
+    engine.set_project(Arc::new(ep));
+    engine.play();
+    let mut buf = vec![0.0f32; 8192];
+
+    reset_violation_count();
+    assert_no_alloc(|| {
+        for _ in 0..8 {
+            engine.process(&mut buf);
+        }
+    });
+    assert_eq!(
+        violation_count(),
+        0,
+        "process() allocated while rendering clip fades"
     );
 }

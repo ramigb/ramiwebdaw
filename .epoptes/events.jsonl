@@ -108,3 +108,7 @@
 {"ts":"2026-11-21T03:53:03.704Z","run":"r1","cycle":20,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-21T04:07:01.212Z","run":"r1","cycle":20,"src":"orchestrator","type":"round","n":2}
 {"ts":"2026-11-21T04:17:46.074Z","run":"r1","cycle":20,"src":"orchestrator","type":"round","n":3}
+{"ts":"2026-11-21T04:24:57.163Z","run":"r1","cycle":20,"src":"orchestrator","type":"milestone","active_s":48598,"text":"M6: Explore works: stacks + quantized flips, Dice, history scrubber with read-only preview/playback + restore, branches with merge conflicts + branch picker; check_M6 PASS, critic no high fixes"}
+{"ts":"2026-11-21T04:25:08.246Z","run":"r1","cycle":20,"src":"runner","type":"cycle.end","exit":"ok","duration_s":1925,"cost_usd":3.3607121999999983,"turns":72}
+{"ts":"2026-11-21T04:25:08.247Z","run":"r1","cycle":20,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
+{"ts":"2026-11-21T04:25:23.254Z","run":"r1","cycle":21,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}

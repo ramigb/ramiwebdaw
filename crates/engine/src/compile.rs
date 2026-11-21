@@ -5,7 +5,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use rdaw_core::{Clip, Instrument, PadMode, Project, SamplerMode, TrackKind, PPQ};
+use rdaw_core::{
+    Clip, Instrument, PadMode, Project, SamplerMode, TrackKind, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
+    PPQ,
+};
 
 use crate::{click, kit};
 
@@ -77,6 +80,54 @@ pub struct Event {
     /// mid-source (chase). Pattern events are `false` — they never
     /// chase.
     pub chase: bool,
+    /// Audio-clip events only: fade-in length in output frames from
+    /// `frame`; 0 = none. Pattern events always carry 0.
+    pub fade_in: u32,
+    /// Audio-clip events only: fade-out length in output frames ending
+    /// at `off_frame`; 0 = the voice's fixed anti-click release at
+    /// note-off (pattern events always carry 0).
+    pub fade_out: u32,
+    /// The curve an audio clip's fades follow; `Linear` for pattern
+    /// events and fade-less clips.
+    pub fade_curve: FadeCurve,
+}
+
+/// The gain shape an audio clip's fades follow — compiled from the
+/// clip's `fade_curve` id (`rdaw_core::FADE_CURVES`); an unknown id
+/// falls back to linear, never errors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FadeCurve {
+    /// `g = x`.
+    #[default]
+    Linear,
+    /// `g = √x` — equal-power.
+    EqualPower,
+    /// `g = x²`.
+    Exponential,
+}
+
+impl FadeCurve {
+    /// Maps a `fade_curve` id to a curve; unknown or empty ids are
+    /// linear (materialize already repairs them — this guards
+    /// hand-built projects).
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "equal_power" => Self::EqualPower,
+            "exponential" => Self::Exponential,
+            _ => Self::Linear,
+        }
+    }
+
+    /// Fade level at progress `x` (0 = the silent end, 1 = full
+    /// level). Audio-thread safe: two branches, no allocation.
+    pub fn gain(self, x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => x,
+            Self::EqualPower => x.sqrt(),
+            Self::Exponential => x * x,
+        }
+    }
 }
 
 /// One scheduled synth note: `frame` is note-on, `off_frame` note-off
@@ -638,6 +689,9 @@ pub fn compile_with_audio(
                                 group_scope: track_index as u32,
                                 off_frame: if pad.gated { Some(off_frame) } else { None },
                                 chase: false,
+                                fade_in: 0,
+                                fade_out: 0,
+                                fade_curve: FadeCurve::Linear,
                             }
                         }
                         SamplerVoice::Melodic { sample, root, len } => Event {
@@ -666,6 +720,9 @@ pub fn compile_with_audio(
                             // stops at the note end.
                             off_frame: Some(off_frame),
                             chase: false,
+                            fade_in: 0,
+                            fade_out: 0,
+                            fade_curve: FadeCurve::Linear,
                         },
                     };
                     ep.events.push(event);
@@ -782,8 +839,7 @@ pub fn compile_with_audio(
     // can't resolve (active take out of range, missing AudioFile,
     // buffer not in `audio`, an AudioClip a hand-built Project put on
     // an instrument track — materialize drops those) stays silent,
-    // never a panic. fade_in/fade_out are ignored until their M7
-    // commands land.
+    // never a panic.
     // AudioFile hash → index in ep.samples, deduped like kit_indices.
     let mut audio_indices: HashMap<&str, u32> = HashMap::new();
     for (track_index, track) in project.tracks.iter().enumerate() {
@@ -800,6 +856,9 @@ pub fn compile_with_audio(
                 start,
                 len,
                 gain_db,
+                fade_in,
+                fade_out,
+                fade_curve,
                 muted,
                 ..
             } = clip
@@ -837,16 +896,35 @@ pub fn compile_with_audio(
             let frame = ep.tick_to_frame(*start);
             let off = ep.tick_to_frame(start.saturating_add(*len));
             // The same loop-end capping as pattern events: a clip must
-            // not gate past the wrap point.
+            // not gate past the wrap point. A capped off_frame ends
+            // the fade-out early too — it is measured back from the
+            // gate the voice actually gets.
             let off_frame = match ep.loop_region {
                 Some(l) if frame < l.end => off.min(l.end),
                 _ => off,
             };
+            // Ticks → frames through the same absolute-tick mapping
+            // `frame`/`off_frame` use, so a swing-free clip's fades
+            // line up exactly with its edges.
+            let fade_in_frames = ep
+                .tick_to_frame(start.saturating_add(*fade_in))
+                .saturating_sub(frame)
+                .min(u64::from(u32::MAX)) as u32;
+            let fade_out_frames = off
+                .saturating_sub(
+                    ep.tick_to_frame(start.saturating_add(*len).saturating_sub(*fade_out)),
+                )
+                .min(u64::from(u32::MAX)) as u32;
             ep.audio_events.push(Event {
                 tick: *start,
                 frame,
                 sample: index,
-                gain: db_to_lin(clamp_finite(f64::from(*gain_db), 0.0, 60.0, 0.0)),
+                gain: db_to_lin(clamp_finite(
+                    f64::from(*gain_db),
+                    CLIP_GAIN_MIN_DB,
+                    CLIP_GAIN_MAX_DB,
+                    0.0,
+                )),
                 pan_l: 1.0,
                 pan_r: 1.0,
                 rate: 1.0,
@@ -862,6 +940,9 @@ pub fn compile_with_audio(
                 group_scope: track_index as u32,
                 off_frame: Some(off_frame),
                 chase: true,
+                fade_in: fade_in_frames,
+                fade_out: fade_out_frames,
+                fade_curve: FadeCurve::from_id(fade_curve),
             });
         }
     }

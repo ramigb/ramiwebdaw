@@ -145,11 +145,12 @@ use crate::model::{
     AudioDerivation, AudioFile, ChatMsg, ChatRole, Clip, Instrument, KeySignature, LoopRegion,
     Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project, SamplerMode, Section, Slot,
     Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
-    DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
-    DEFAULT_TEMPO, DEFAULT_VELOCITY, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
-    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
-    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
-    PATTERN_LEN_STEP, SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE,
+    DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY, FADE_CURVES,
+    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
+    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
+    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
+    SCHEMA_VERSION, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -2110,8 +2111,10 @@ fn read_pattern_clip(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Opti
 /// missing from `audio_ids` (the keys of `Project::audio`, already
 /// materialized) are dropped; a clip left with no usable takes is
 /// dropped. `active` past the takes range clamps to 0, negative or
-/// non-finite `src_offset_sec`/`gain_db` clamp to 0 — untrusted ops
-/// are repaired, never panicked on.
+/// non-finite `src_offset_sec` clamps to 0, `gain_db` clamps to
+/// [`CLIP_GAIN_MIN_DB`]..=[`CLIP_GAIN_MAX_DB`] (non-finite → 0), an
+/// unknown `fade_curve` falls back to [`DEFAULT_FADE_CURVE`] —
+/// untrusted ops are repaired, never panicked on.
 fn read_audio_clip(
     m: &LoroMap,
     ctx: &str,
@@ -2179,11 +2182,23 @@ fn read_audio_clip(
         None => 0,
     };
     let gain_db = match opt_f64(m, "gain_db", ctx, warnings) {
-        Some(v) if !(v.is_finite() && v >= 0.0) => {
+        Some(v) if !v.is_finite() => {
             warnings.push(format!(
-                "clip \"{id}\" gain_db is {v}, must be finite and ≥ 0; clamped to 0"
+                "clip \"{id}\" gain_db is {v}, must be finite; clamped to 0"
             ));
             0.0_f32
+        }
+        Some(v) if v < CLIP_GAIN_MIN_DB => {
+            warnings.push(format!(
+                "clip \"{id}\" gain_db is {v}, below {CLIP_GAIN_MIN_DB}; clamped"
+            ));
+            CLIP_GAIN_MIN_DB as f32
+        }
+        Some(v) if v > CLIP_GAIN_MAX_DB => {
+            warnings.push(format!(
+                "clip \"{id}\" gain_db is {v}, above {CLIP_GAIN_MAX_DB}; clamped"
+            ));
+            CLIP_GAIN_MAX_DB as f32
         }
         Some(v) => v as f32,
         None => 0.0,
@@ -2191,11 +2206,18 @@ fn read_audio_clip(
     let fade_in = clip_fade_field(m, "fade_in", &id, ctx, warnings);
     let fade_out = clip_fade_field(m, "fade_out", &id, ctx, warnings);
     let fade_curve = match opt_str(m, "fade_curve", ctx, warnings) {
-        Some(s) if !s.is_empty() => s,
-        Some(_) => {
-            warnings.push(format!(
-                "clip \"{id}\" fade_curve is empty; using \"{DEFAULT_FADE_CURVE}\""
-            ));
+        Some(s) if !s.is_empty() && FADE_CURVES.contains(&s.as_str()) => s,
+        Some(s) => {
+            if s.is_empty() {
+                warnings.push(format!(
+                    "clip \"{id}\" fade_curve is empty; using \"{DEFAULT_FADE_CURVE}\""
+                ));
+            } else {
+                warnings.push(format!(
+                    "clip \"{id}\" fade_curve is \"{s}\", not one of {}; using \"{DEFAULT_FADE_CURVE}\"",
+                    FADE_CURVES.join(", ")
+                ));
+            }
             DEFAULT_FADE_CURVE.to_string()
         }
         None => DEFAULT_FADE_CURVE.to_string(),

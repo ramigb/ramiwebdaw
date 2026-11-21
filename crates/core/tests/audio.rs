@@ -1005,15 +1005,16 @@ fn materialize_drops_garbage_audio_clips() {
     // Mixed takes: the dangling one drops, the good one keeps the clip.
     raw_audio_clip(&clips, "c-mixed", 3840, &["ghost", "a1"]);
     // Everything clampable: active out of range, negative and NaN
-    // src_offset_sec, negative and NaN gain_db, negative fades.
+    // src_offset_sec, out-of-range gain_db, negative fades.
     let (c, take_maps) = raw_audio_clip(&clips, "c-clamps", 3840, &["a1"]);
     c.insert("active", 7_i64).unwrap();
-    c.insert("gain_db", -3.0_f64).unwrap();
+    c.insert("gain_db", -70.0_f64).unwrap();
     c.insert("fade_in", -10_i64).unwrap();
     c.insert("fade_out", -10_i64).unwrap();
     take_maps[0].insert("src_offset_sec", -1.5_f64).unwrap();
-    // A NaN src_offset in another clip's take.
-    let (_, take_maps) = raw_audio_clip(&clips, "c-nan", 3840, &["a1"]);
+    // A NaN src_offset and NaN gain in another clip.
+    let (c, take_maps) = raw_audio_clip(&clips, "c-nan", 3840, &["a1"]);
+    c.insert("gain_db", f64::NAN).unwrap();
     take_maps[0].insert("src_offset_sec", f64::NAN).unwrap();
 
     // An audio clip on an instrument track → the whole clip drops.
@@ -1070,14 +1071,15 @@ fn materialize_drops_garbage_audio_clips() {
     };
     assert_eq!(*active, 0, "active 7 with 1 take clamps to 0");
     assert_eq!(takes[0].src_offset_sec, 0.0, "negative offset clamps to 0");
-    assert_eq!(*gain_db, 0.0, "negative gain clamps to 0");
+    assert_eq!(*gain_db, -60.0, "gain below the -60 dB floor clamps to it");
     assert_eq!(*fade_in, 0);
     assert_eq!(*fade_out, 0);
-    // c-nan: NaN src_offset_sec clamps to 0.
-    let Clip::AudioClip { takes, .. } = &audio_track.clips[2] else {
+    // c-nan: NaN src_offset_sec and gain_db clamp to 0.
+    let Clip::AudioClip { takes, gain_db, .. } = &audio_track.clips[2] else {
         panic!("audio clip")
     };
     assert_eq!(takes[0].src_offset_sec, 0.0, "NaN offset clamps to 0");
+    assert_eq!(*gain_db, 0.0, "NaN gain clamps to 0");
     // The instrument track kept no clips.
     assert!(
         m.project.tracks[1].clips.is_empty(),

@@ -37,10 +37,11 @@ use crate::media;
 use crate::model::{
     ChatRole, Clip, Instrument, Pad, PadMode, Pattern, PatternOrigin, Project, SamplerMode, Slot,
     Take, Track, TrackKind, TrackRole, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
-    DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
-    PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN,
-    PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX,
-    PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, FADE_CURVES,
+    MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS,
+    PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
+    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
+    PPQ, STEP_TICKS, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -840,6 +841,13 @@ impl Core {
             }
             Command::DeleteClips { clips } => self.delete_clips(&clips, &origin),
             Command::SetClipMuted { clips, muted } => self.set_clip_muted(&clips, muted, &origin),
+            Command::SetClipGain { clip, gain_db } => self.set_clip_gain(&clip, gain_db, &origin),
+            Command::SetClipFades {
+                clip,
+                fade_in,
+                fade_out,
+                curve,
+            } => self.set_clip_fades(&clip, fade_in, fade_out, curve.as_deref(), &origin),
             Command::MakeSlotUnique { clip } => self.make_slot_unique(&clip, &origin),
             Command::AddAlternative {
                 slot,
@@ -3894,6 +3902,121 @@ impl Core {
         )?;
         Ok(DispatchOk {
             value: json!({ "updated": need, "muted": muted }),
+            changed: true,
+        })
+    }
+
+    /// `set_clip_gain`: validates the dB range, resolves an AUDIO clip
+    /// (a pattern clip or unknown id errors fix-it style) and writes
+    /// `gain_db` inside ONE commit. Same value → `changed:false`, no
+    /// undo step (like `set_tempo`).
+    fn set_clip_gain(
+        &mut self,
+        clip: &str,
+        gain_db: f64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if !gain_db.is_finite() || !(CLIP_GAIN_MIN_DB..=CLIP_GAIN_MAX_DB).contains(&gain_db) {
+            return Err(invalid_args(format!(
+                "gain_db must be between {CLIP_GAIN_MIN_DB} and {CLIP_GAIN_MAX_DB} dB (got {gain_db}). Example: {{\"clip\":\"{clip}\",\"gain_db\":-6.0}}"
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let (_, c) = resolve_audio_clip(&project, clip)?;
+        let Clip::AudioClip {
+            gain_db: current, ..
+        } = c
+        else {
+            unreachable!("resolve_audio_clip only yields audio clips")
+        };
+        if *current as f64 == gain_db {
+            return Ok(DispatchOk {
+                value: json!({ "clip_id": clip, "gain_db": gain_db }),
+                changed: false,
+            });
+        }
+        let cid = clip.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Set clip \"{clip}\" gain to {gain_db} dB"),
+            move |root| {
+                clip_map(root, &cid)?.insert("gain_db", gain_db)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "clip_id": clip, "gain_db": gain_db }),
+            changed: true,
+        })
+    }
+
+    /// `set_clip_fades`: resolves an AUDIO clip, merges the given fields
+    /// over the current ones, validates `fade_in + fade_out <= len` and
+    /// the curve id against [`FADE_CURVES`], then writes the changed
+    /// fields inside ONE commit. Same values → `changed:false`.
+    fn set_clip_fades(
+        &mut self,
+        clip: &str,
+        fade_in: Option<u64>,
+        fade_out: Option<u64>,
+        curve: Option<&str>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if fade_in.is_none() && fade_out.is_none() && curve.is_none() {
+            return Err(invalid_args(
+                "set_clip_fades needs at least one of \"fade_in\", \"fade_out\" or \"curve\". Example: {\"clip\":\"<clip_id>\",\"fade_in\":48,\"fade_out\":96,\"curve\":\"equal_power\"}",
+            ));
+        }
+        if let Some(c) = curve {
+            if !FADE_CURVES.contains(&c) {
+                return Err(invalid_args(format!(
+                    "unknown fade curve \"{c}\". Valid curves: {}",
+                    FADE_CURVES.join(", ")
+                )));
+            }
+        }
+        let project = self.doc.materialize().project;
+        let (_, c) = resolve_audio_clip(&project, clip)?;
+        let Clip::AudioClip {
+            len,
+            fade_in: cur_in,
+            fade_out: cur_out,
+            fade_curve: cur_curve,
+            ..
+        } = c
+        else {
+            unreachable!("resolve_audio_clip only yields audio clips")
+        };
+        let new_in = fade_in.unwrap_or(*cur_in);
+        let new_out = fade_out.unwrap_or(*cur_out);
+        let new_curve = curve.unwrap_or(cur_curve.as_str()).to_string();
+        if new_in.saturating_add(new_out) > *len {
+            return Err(invalid_args(format!(
+                "fade_in + fade_out must be at most the clip's len {len} ticks (got {new_in} + {new_out} = {}); the maximum total fade for clip \"{clip}\" is {len} ticks",
+                new_in.saturating_add(new_out)
+            )));
+        }
+        if new_in == *cur_in && new_out == *cur_out && new_curve == *cur_curve {
+            return Ok(DispatchOk {
+                value: json!({ "clip_id": clip, "fade_in": new_in, "fade_out": new_out, "curve": new_curve }),
+                changed: false,
+            });
+        }
+        let cid = clip.to_string();
+        let curve_write = new_curve.clone();
+        self.commit(
+            origin.clone(),
+            &format!("Set clip \"{clip}\" fades"),
+            move |root| {
+                let cm = clip_map(root, &cid)?;
+                cm.insert("fade_in", new_in as i64)?;
+                cm.insert("fade_out", new_out as i64)?;
+                cm.insert("fade_curve", curve_write)?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "clip_id": clip, "fade_in": new_in, "fade_out": new_out, "curve": new_curve }),
             changed: true,
         })
     }
@@ -7745,6 +7868,53 @@ fn resolve_clips<'p>(
 /// commands' resolver.
 fn resolve_clip<'p>(project: &'p Project, id: &str) -> Result<(&'p Track, &'p Clip), CoreError> {
     find_clip(project, id).ok_or_else(|| unknown_clips_err(project, &[id]))
+}
+
+/// The valid AUDIO clip ids per track for error messages — same shape
+/// as [`clip_groups`] but filtered to `audio_clip` entries, since
+/// `set_clip_gain`/`set_clip_fades` only apply to them.
+fn audio_clip_groups(project: &Project) -> String {
+    let groups = project
+        .tracks
+        .iter()
+        .filter(|t| t.clips.iter().any(|c| matches!(c, Clip::AudioClip { .. })))
+        .map(|t| {
+            let ids = t
+                .clips
+                .iter()
+                .filter(|c| matches!(c, Clip::AudioClip { .. }))
+                .map(clip_id)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("track \"{}\" (\"{}\"): {ids}", t.id, t.name)
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if groups.is_empty() {
+        "the project has no audio clips; place one with add_audio_clip: {\"track\":\"<audio_track_id>\",\"audio\":\"<audio_id>\",\"start\":0}".to_string()
+    } else {
+        format!("Audio clips by track: {groups}")
+    }
+}
+
+/// Resolves one clip id to `(track, clip)` for the audio-clip-only
+/// commands: an unknown id lists the valid audio clip ids, a pattern
+/// clip errors saying so.
+fn resolve_audio_clip<'p>(
+    project: &'p Project,
+    id: &str,
+) -> Result<(&'p Track, &'p Clip), CoreError> {
+    match find_clip(project, id) {
+        Some(tc @ (_, Clip::AudioClip { .. })) => Ok(tc),
+        Some((_, Clip::PatternClip { .. })) => Err(invalid_args(format!(
+            "clip \"{id}\" is a pattern clip — this command applies to audio clips only. {}",
+            audio_clip_groups(project)
+        ))),
+        None => Err(invalid_args(format!(
+            "unknown audio clip id \"{id}\". {}",
+            audio_clip_groups(project)
+        ))),
+    }
 }
 
 /// The slot a `slot`/`clip` argument pair points at — the resolver the

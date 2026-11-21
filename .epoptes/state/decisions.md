@@ -127,3 +127,8 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c20 · BranchPicker = dropdown panel anchored under the top-bar control (closes on Esc/outside click, not draggable) · same pattern as the StackPopover product.md allows; not a floating window (critic M6 agreed).
 2026-11-21 · c20 · all read queries (get_context/get_track/get_pattern/get_slot/get_transport loop+metronome) answer from the previewed moment; commands always write the live doc · the story found Steps stuck on "Loading…" for a moment whose pattern was later deleted.
 2026-11-21 · c20 · orchestrator fixed explore.spec.ts's read-only assertion itself (1 line): it read the live keeper pattern while previewing, which C-139 correctly makes invisible; now checks the moment's pattern + that previewing survives the click.
+2026-11-21 · M7 split into 12 cards (C-142..C-153); spectrogram_png stays in M10 (milestones.md M10 owns it) · M7 done-when needs no PNG.
+2026-11-21 · normalize_clips/strip_silence/analyze_audio live in core, which gains a dep on rdaw-analysis (pure, no deps); render_and_analyze lives in headless (needs the engine, which depends on core) · keeps commands in core for parity without a core→engine cycle. Log in architecture Deviations when C-146 lands.
+2026-11-21 · clip gain range -60..+24 dB (was clamped ≥ 0) · normalize to -1 dBFS must be able to lower a hot take.
+2026-11-21 · take stack rule: a recording whose range overlaps an existing audio clip on the armed track adds a take to that clip (else a new clip) · "recording over the same range stacks takes" (product.md:181); done-when only needs same range → 2 takes.
+2026-11-21 · rustfft (MIT/Apache) for onsets/key · AGPL-compatible, no approval needed; add to THIRD_PARTY.md.

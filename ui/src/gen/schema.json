@@ -1509,6 +1509,92 @@
         "type": "object"
       },
       {
+        "description": "Set an audio clip's gain in dB.\n\n`clip`: id of an existing AUDIO clip (a `\"type\":\"audio_clip\"`\nentry of `get_track` → `track.clips[]` — a pattern clip id\nerrors saying so; an unknown id errors and lists the valid\naudio clip ids). `gain_db`: −60..=+24 dB, finite — 0 is unity,\nnegative attenuates (−6 ≈ half amplitude, −60 ≈ silence),\npositive boosts. Out of range or non-finite errors naming the\nvalid range. Setting the current value is a no-op:\n`changed:false`, no undo step. Returns\n`{\"clip_id\":\"<id>\",\"gain_db\":<db>}`. Undoable.\n\nExample: `{\"cmd\":\"set_clip_gain\",\"args\":{\"clip\":\"c3f9k1\",\"gain_db\":-6.0}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "clip": {
+                "description": "Id of the audio clip.",
+                "type": "string"
+              },
+              "gain_db": {
+                "description": "New clip gain in dB, −60..=+24.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "clip",
+              "gain_db"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_clip_gain",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set an audio clip's fades.\n\n`clip`: id of an existing AUDIO clip (a `\"type\":\"audio_clip\"`\nentry of `get_track` → `track.clips[]` — a pattern clip id\nerrors saying so; an unknown id errors and lists the valid\naudio clip ids). `fade_in`: fade-in length in ticks from the\nclip start (PPQ 960; 0 = none). `fade_out`: fade-out length in\nticks ending at the clip end (0 = none — the engine still\napplies its own short anti-click fade). `curve`: the shape both\nfades follow — one of `\"linear\"`, `\"equal_power\"`,\n`\"exponential\"`; an unknown id errors and lists them.\n`fade_in + fade_out` must be ≤ the clip's `len` (the error\nnames that maximum). Omitted fields keep their current values;\nall three omitted errors with an example. Setting the current\nvalues is a no-op: `changed:false`, no undo step. Returns\n`{\"clip_id\":\"<id>\",\"fade_in\":<ticks>,\"fade_out\":<ticks>,\"curve\":\"<id>\"}`.\nUndoable.\n\nExample: `{\"cmd\":\"set_clip_fades\",\"args\":{\"clip\":\"c3f9k1\",\"fade_in\":48,\"fade_out\":96,\"curve\":\"equal_power\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "clip": {
+                "description": "Id of the audio clip.",
+                "type": "string"
+              },
+              "curve": {
+                "default": null,
+                "description": "Fade curve id: `\"linear\"`, `\"equal_power\"` or\n`\"exponential\"`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "fade_in": {
+                "default": null,
+                "description": "Fade-in length in ticks from the clip start (0 = none).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "fade_out": {
+                "default": null,
+                "description": "Fade-out length in ticks ending at the clip end (0 = none).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "clip"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_clip_fades",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Give one clip its own stack of alternatives (break the link).\n\n`clip`: id of an existing clip. Linked clips share a slot, so\nediting its pattern changes all of them — this command forks\nthe slot: a new slot on the same track whose variants are fresh\ncopies of the old slot's patterns (same active and keeper\nindex), and only this clip is repointed to it. Editing the new\npatterns then changes this clip alone; every other clip keeps\nplaying the old slot. Returns\n`{\"slot_id\":\"<id>\",\"pattern_ids\":[...]}` — the new slot and its\npattern copies in variant order. Undoable — slot, patterns and\nthe repoint land in one undo step.\n\nExample: `{\"cmd\":\"make_slot_unique\",\"args\":{\"clip\":\"c3f9k1\"}}`",
         "properties": {
           "args": {

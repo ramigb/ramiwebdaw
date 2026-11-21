@@ -584,3 +584,285 @@ fn make_slot_unique_forks_only_that_clip() {
     assert!(!project.slots.contains_key(&new_slot));
     assert!(!project.patterns.contains_key(new_pat));
 }
+
+// ─── C-142 M7-1: set_clip_gain + set_clip_fades (audio clips) ────────
+
+/// A tiny constant-level mono WAV (24 000 frames = 0.5 s at 48 kHz).
+fn write_wav(dir: &std::path::Path, name: &str, frames: u32) -> std::path::PathBuf {
+    let path = dir.join(format!("{name}.wav"));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(&path, spec).unwrap();
+    for _ in 0..frames {
+        w.write_sample((0.5f32 * f32::from(i16::MAX)) as i16)
+            .unwrap();
+    }
+    w.finalize().unwrap();
+    path
+}
+
+fn add_audio_track(core: &mut Core) -> String {
+    dispatch(
+        core,
+        Command::AddTrack {
+            kind: "audio".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .expect("track_id")
+        .to_string()
+}
+
+/// `(gain_db, fade_in, fade_out, fade_curve)` of an audio clip.
+fn audio_clip(core: &Core, track: &str, clip: &str) -> (f32, u64, u64, String) {
+    core.project()
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .expect("track")
+        .clips
+        .iter()
+        .find(|c| matches!(c, Clip::AudioClip { id, .. } if id == clip))
+        .map(|c| {
+            let Clip::AudioClip {
+                gain_db,
+                fade_in,
+                fade_out,
+                fade_curve,
+                ..
+            } = c.clone()
+            else {
+                unreachable!("filtered to audio clips")
+            };
+            (gain_db, fade_in, fade_out, fade_curve)
+        })
+        .expect("audio clip")
+}
+
+/// Audio track + imported wav + one 1920-tick clip → (track, clip).
+fn audio_fixture(core: &mut Core, wav: &std::path::Path) -> (String, String) {
+    let audio = dispatch(
+        core,
+        Command::ImportAudio {
+            path: wav.to_string_lossy().into_owned(),
+        },
+    )["audio_id"]
+        .as_str()
+        .expect("audio_id")
+        .to_string();
+    let track = add_audio_track(core);
+    let clip = dispatch(
+        core,
+        Command::AddAudioClip {
+            track: track.clone(),
+            audio,
+            start: 0,
+            len: Some(1920),
+        },
+    )["clip_id"]
+        .as_str()
+        .expect("clip_id")
+        .to_string();
+    (track, clip)
+}
+
+#[test]
+fn set_clip_gain_negative_ok_and_undo() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = write_wav(dir.path(), "tone", 24_000);
+    let mut core = Core::new_empty();
+    let (track, clip) = audio_fixture(&mut core, &wav);
+    assert_eq!(audio_clip(&core, &track, &clip).0, 0.0);
+
+    let v = dispatch(
+        &mut core,
+        Command::SetClipGain {
+            clip: clip.clone(),
+            gain_db: -6.02,
+        },
+    );
+    assert_eq!(v["gain_db"], -6.02);
+    let (g, _, _, _) = audio_clip(&core, &track, &clip);
+    assert!((g - -6.02).abs() < 0.001, "gain_db stored: {g}");
+
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(audio_clip(&core, &track, &clip).0, 0.0, "undo restores 0");
+}
+
+#[test]
+fn set_clip_gain_out_of_range_error_lists_range() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = write_wav(dir.path(), "tone", 24_000);
+    let mut core = Core::new_empty();
+    let (_track, clip) = audio_fixture(&mut core, &wav);
+
+    for bad in [30.0, -61.0, f64::NAN, f64::INFINITY] {
+        let e = err(
+            &mut core,
+            Command::SetClipGain {
+                clip: clip.clone(),
+                gain_db: bad,
+            },
+        );
+        assert!(
+            e.contains("-60") && e.contains("24"),
+            "range named for {bad}: {e}"
+        );
+    }
+
+    // Unknown id lists the valid audio clip ids.
+    let e = err(
+        &mut core,
+        Command::SetClipGain {
+            clip: "ghost".to_string(),
+            gain_db: -3.0,
+        },
+    );
+    assert!(e.contains(&clip), "lists the audio clip id: {e}");
+
+    // A pattern clip id errors saying it is a pattern clip.
+    let track2 = add_track(&mut core);
+    let (_, slot) = create_pattern(&mut core, &track2);
+    let pclip = add_clip(&mut core, &track2, &slot, 0, None);
+    let e = err(
+        &mut core,
+        Command::SetClipGain {
+            clip: pclip,
+            gain_db: -3.0,
+        },
+    );
+    assert!(e.contains("pattern clip"), "says pattern clip: {e}");
+}
+
+#[test]
+fn set_clip_fades_validates_len_and_curve() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = write_wav(dir.path(), "tone", 24_000);
+    let mut core = Core::new_empty();
+    let (track, clip) = audio_fixture(&mut core, &wav); // len 1920
+
+    // All fields omitted → error with an example.
+    let e = err(
+        &mut core,
+        Command::SetClipFades {
+            clip: clip.clone(),
+            fade_in: None,
+            fade_out: None,
+            curve: None,
+        },
+    );
+    assert!(e.contains("Example"), "example in error: {e}");
+
+    // fade_in + fade_out > len → error naming the max (clip len).
+    let e = err(
+        &mut core,
+        Command::SetClipFades {
+            clip: clip.clone(),
+            fade_in: Some(1920),
+            fade_out: Some(1),
+            curve: None,
+        },
+    );
+    assert!(e.contains("1920"), "max named: {e}");
+
+    // Unknown curve → error lists the valid ids.
+    let e = err(
+        &mut core,
+        Command::SetClipFades {
+            clip: clip.clone(),
+            fade_in: None,
+            fade_out: None,
+            curve: Some("wobbly".to_string()),
+        },
+    );
+    for want in ["linear", "equal_power", "exponential"] {
+        assert!(e.contains(want), "lists {want}: {e}");
+    }
+
+    // A pattern clip id errors saying it is a pattern clip.
+    let track2 = add_track(&mut core);
+    let (_, slot) = create_pattern(&mut core, &track2);
+    let pclip = add_clip(&mut core, &track2, &slot, 0, None);
+    let e = err(
+        &mut core,
+        Command::SetClipFades {
+            clip: pclip,
+            fade_in: Some(48),
+            fade_out: None,
+            curve: None,
+        },
+    );
+    assert!(e.contains("pattern clip"), "says pattern clip: {e}");
+
+    // A valid partial set lands and merges with the current values.
+    let v = dispatch(
+        &mut core,
+        Command::SetClipFades {
+            clip: clip.clone(),
+            fade_in: Some(48),
+            fade_out: None,
+            curve: Some("equal_power".to_string()),
+        },
+    );
+    assert_eq!(v["fade_in"], 48);
+    assert_eq!(v["fade_out"], 0);
+    assert_eq!(v["curve"], "equal_power");
+    assert_eq!(
+        audio_clip(&core, &track, &clip),
+        (0.0, 48, 0, "equal_power".to_string())
+    );
+
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(
+        audio_clip(&core, &track, &clip),
+        (0.0, 0, 0, "linear".to_string()),
+        "undo restores the defaults"
+    );
+}
+
+#[test]
+fn set_clip_gain_same_value_no_undo_step() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = write_wav(dir.path(), "tone", 24_000);
+    let mut core = Core::new_empty();
+    let (_track, clip) = audio_fixture(&mut core, &wav); // gain_db already 0
+
+    let undo_before = core.undo_count();
+    let r = core
+        .dispatch(
+            Command::SetClipGain {
+                clip: clip.clone(),
+                gain_db: 0.0,
+            },
+            user(),
+        )
+        .expect("same-value set");
+    assert!(!r.changed, "setting the current value is a no-op");
+    assert_eq!(
+        core.undo_count(),
+        undo_before,
+        "a same-value set pushes no undo entry"
+    );
+
+    // Same for fades: writing the defaults is a no-op too.
+    let r = core
+        .dispatch(
+            Command::SetClipFades {
+                clip,
+                fade_in: Some(0),
+                fade_out: Some(0),
+                curve: Some("linear".to_string()),
+            },
+            user(),
+        )
+        .expect("same-value fades");
+    assert!(!r.changed);
+    assert_eq!(core.undo_count(), undo_before);
+}

@@ -199,6 +199,8 @@ mod tests {
                 "duplicate_clips",
                 "delete_clips",
                 "set_clip_muted",
+                "set_clip_gain",
+                "set_clip_fades",
                 "make_slot_unique",
                 "add_alternative",
                 "set_active_alternative",

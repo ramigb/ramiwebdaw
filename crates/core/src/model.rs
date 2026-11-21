@@ -619,6 +619,18 @@ pub struct Take {
 /// materialize when the doc carries none.
 pub const DEFAULT_FADE_CURVE: &str = "linear";
 
+/// Every fade curve id `set_clip_fades` accepts — `"linear"` (g = x),
+/// `"equal_power"` (g = √x) and `"exponential"` (g = x²). The command
+/// error lists these; materialize replaces an unknown id with
+/// [`DEFAULT_FADE_CURVE`].
+pub const FADE_CURVES: &[&str] = &["linear", "equal_power", "exponential"];
+
+/// Lowest `gain_db` `set_clip_gain` accepts (materialize clamps below).
+pub const CLIP_GAIN_MIN_DB: f64 = -60.0;
+
+/// Highest `gain_db` `set_clip_gain` accepts (materialize clamps above).
+pub const CLIP_GAIN_MAX_DB: f64 = 24.0;
+
 /// A clip placed on a track's timeline. Serde-tagged by `"type"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -662,9 +674,10 @@ pub enum Clip {
         start: u64,
         /// Clip length in ticks; always > 0.
         len: u64,
-        /// Clip gain in dB (0 = unity). Model + default only until the
-        /// M7 gain commands land; materialize clamps negative or
-        /// non-finite values to 0.
+        /// Clip gain in dB (0 = unity), [`CLIP_GAIN_MIN_DB`]..=[`CLIP_GAIN_MAX_DB`]
+        /// — negative attenuates. Materialize clamps a finite value
+        /// outside that range to the nearest bound and a non-finite
+        /// one to 0.
         #[serde(default)]
         gain_db: f32,
         /// Fade-in length in ticks from the clip start; 0 = none.

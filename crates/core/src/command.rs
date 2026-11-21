@@ -856,6 +856,60 @@ pub enum Command {
         muted: bool,
     },
 
+    /// Set an audio clip's gain in dB.
+    ///
+    /// `clip`: id of an existing AUDIO clip (a `"type":"audio_clip"`
+    /// entry of `get_track` → `track.clips[]` — a pattern clip id
+    /// errors saying so; an unknown id errors and lists the valid
+    /// audio clip ids). `gain_db`: −60..=+24 dB, finite — 0 is unity,
+    /// negative attenuates (−6 ≈ half amplitude, −60 ≈ silence),
+    /// positive boosts. Out of range or non-finite errors naming the
+    /// valid range. Setting the current value is a no-op:
+    /// `changed:false`, no undo step. Returns
+    /// `{"clip_id":"<id>","gain_db":<db>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_clip_gain","args":{"clip":"c3f9k1","gain_db":-6.0}}`
+    SetClipGain {
+        /// Id of the audio clip.
+        clip: String,
+        /// New clip gain in dB, −60..=+24.
+        gain_db: f64,
+    },
+
+    /// Set an audio clip's fades.
+    ///
+    /// `clip`: id of an existing AUDIO clip (a `"type":"audio_clip"`
+    /// entry of `get_track` → `track.clips[]` — a pattern clip id
+    /// errors saying so; an unknown id errors and lists the valid
+    /// audio clip ids). `fade_in`: fade-in length in ticks from the
+    /// clip start (PPQ 960; 0 = none). `fade_out`: fade-out length in
+    /// ticks ending at the clip end (0 = none — the engine still
+    /// applies its own short anti-click fade). `curve`: the shape both
+    /// fades follow — one of `"linear"`, `"equal_power"`,
+    /// `"exponential"`; an unknown id errors and lists them.
+    /// `fade_in + fade_out` must be ≤ the clip's `len` (the error
+    /// names that maximum). Omitted fields keep their current values;
+    /// all three omitted errors with an example. Setting the current
+    /// values is a no-op: `changed:false`, no undo step. Returns
+    /// `{"clip_id":"<id>","fade_in":<ticks>,"fade_out":<ticks>,"curve":"<id>"}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"set_clip_fades","args":{"clip":"c3f9k1","fade_in":48,"fade_out":96,"curve":"equal_power"}}`
+    SetClipFades {
+        /// Id of the audio clip.
+        clip: String,
+        /// Fade-in length in ticks from the clip start (0 = none).
+        #[serde(default)]
+        fade_in: Option<u64>,
+        /// Fade-out length in ticks ending at the clip end (0 = none).
+        #[serde(default)]
+        fade_out: Option<u64>,
+        /// Fade curve id: `"linear"`, `"equal_power"` or
+        /// `"exponential"`.
+        #[serde(default)]
+        curve: Option<String>,
+    },
+
     /// Give one clip its own stack of alternatives (break the link).
     ///
     /// `clip`: id of an existing clip. Linked clips share a slot, so
@@ -1644,6 +1698,8 @@ impl Command {
             Command::DuplicateClips { .. } => "duplicate_clips",
             Command::DeleteClips { .. } => "delete_clips",
             Command::SetClipMuted { .. } => "set_clip_muted",
+            Command::SetClipGain { .. } => "set_clip_gain",
+            Command::SetClipFades { .. } => "set_clip_fades",
             Command::MakeSlotUnique { .. } => "make_slot_unique",
             Command::AddAlternative { .. } => "add_alternative",
             Command::SetActiveAlternative { .. } => "set_active_alternative",
@@ -1714,6 +1770,8 @@ impl Command {
                 | Command::DuplicateClips { .. }
                 | Command::DeleteClips { .. }
                 | Command::SetClipMuted { .. }
+                | Command::SetClipGain { .. }
+                | Command::SetClipFades { .. }
                 | Command::MakeSlotUnique { .. }
                 | Command::AddAlternative { .. }
                 | Command::SetActiveAlternative { .. }
@@ -2380,6 +2438,22 @@ mod tests {
                 "set_clip_muted",
             ),
             (
+                Command::SetClipGain {
+                    clip: String::new(),
+                    gain_db: 0.0,
+                },
+                "set_clip_gain",
+            ),
+            (
+                Command::SetClipFades {
+                    clip: String::new(),
+                    fade_in: None,
+                    fade_out: None,
+                    curve: None,
+                },
+                "set_clip_fades",
+            ),
+            (
                 Command::MakeSlotUnique {
                     clip: String::new(),
                 },
@@ -2629,6 +2703,16 @@ mod tests {
             Command::SetClipMuted {
                 clips: vec![],
                 muted: false,
+            },
+            Command::SetClipGain {
+                clip: String::new(),
+                gain_db: 0.0,
+            },
+            Command::SetClipFades {
+                clip: String::new(),
+                fade_in: None,
+                fade_out: None,
+                curve: None,
             },
             Command::MakeSlotUnique {
                 clip: String::new(),
