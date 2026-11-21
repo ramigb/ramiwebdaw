@@ -2124,3 +2124,274 @@ describe("FakeTransport latency offset", () => {
     }
   });
 });
+
+describe("FakeTransport mixer", () => {
+  interface MixerCtx {
+    project: {
+      tracks: {
+        id: string;
+        strip: {
+          volume_db: number;
+          pan: number;
+          sends: Record<string, number>;
+          fx: { kind: string }[];
+        };
+      }[];
+      returns: {
+        id: string;
+        name: string;
+        strip: {
+          volume_db: number;
+          pan: number;
+          sends: Record<string, number>;
+          fx: { kind: string; params: Record<string, number> }[];
+        };
+      }[];
+      master: {
+        volume_db: number;
+        pan: number;
+        sends: Record<string, number>;
+        fx: { kind: string; params: Record<string, number> }[];
+      };
+    };
+  }
+  const mixerCtx = (t: FakeTransport) =>
+    t.query({ query: "get_context", args: {} }) as Promise<MixerCtx>;
+  const addTrack = async (t: FakeTransport) => {
+    const r = await cmd(t, "add_track", { kind: "audio" });
+    expect(r.ok).toBe(true);
+    if (r.ok) return (r.value as { track_id: string }).track_id;
+    throw new Error("unreachable");
+  };
+
+  it("seeds two default returns + a master limiter like the core", async () => {
+    const t = new FakeTransport();
+    const ctx = await mixerCtx(t);
+    expect(ctx.project.returns.map((r) => r.name)).toEqual(["Reverb", "Delay"]);
+    // Core's default buses are fully wet stock effects.
+    expect(ctx.project.returns[0].strip.fx[0].kind).toBe("reverb");
+    expect(ctx.project.returns[0].strip.fx[0].params.mix).toBe(1);
+    expect(ctx.project.returns[1].strip.fx[0].kind).toBe("delay");
+    expect(ctx.project.master.fx[0].kind).toBe("limiter");
+    expect(ctx.project.master.fx[0].params.ceiling_db).toBeCloseTo(-0.3);
+  });
+
+  it("set_track_volume/pan address tracks, returns and master; undo steps once", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const ctx0 = await mixerCtx(t);
+    const bus = ctx0.project.returns[0].id;
+
+    const r = await cmd(t, "set_track_volume", {
+      track,
+      volume_db: -6,
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: { track, volume_db: -6 },
+      changed: true,
+    });
+    const p = await cmd(t, "set_track_pan", { track: "master", pan: 0.5 });
+    expect(p.ok).toBe(true);
+    const b = await cmd(t, "set_track_volume", {
+      track: bus,
+      volume_db: -3,
+    });
+    expect(b.ok).toBe(true);
+
+    const ctx = await mixerCtx(t);
+    expect(ctx.project.tracks[0].strip.volume_db).toBe(-6);
+    expect(ctx.project.master.pan).toBe(0.5);
+    expect(ctx.project.returns[0].strip.volume_db).toBe(-3);
+
+    // Same value is a no-op: not changed, no undo step.
+    const noop = await cmd(t, "set_track_volume", {
+      track,
+      volume_db: -6,
+    });
+    expect(noop.ok).toBe(true);
+    if (noop.ok) expect(noop.changed).toBe(false);
+
+    const u = await cmd(t, "undo", {});
+    expect(u.ok).toBe(true);
+    if (u.ok) expect(u.value).toEqual({ undone: true });
+    const ctx2 = await mixerCtx(t);
+    expect(ctx2.project.returns[0].strip.volume_db).toBe(0);
+    expect(ctx2.project.tracks[0].strip.volume_db).toBe(-6);
+  });
+
+  it("rejects out-of-range volume/pan with the range in the message", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const bad = await cmd(t, "set_track_volume", {
+      track,
+      volume_db: 12,
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.code).toBe("invalid_args");
+      expect(bad.error.message).toContain("-120");
+      expect(bad.error.message).toContain("6");
+    }
+    const badPan = await cmd(t, "set_track_pan", { track, pan: 2 });
+    expect(badPan.ok).toBe(false);
+    if (!badPan.ok) {
+      expect(badPan.error.message).toContain("-1");
+      expect(badPan.error.message).toContain("1");
+    }
+  });
+
+  it("unknown strip targets list track ids, return ids and master", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const ctx = await mixerCtx(t);
+    const bus = ctx.project.returns[0].id;
+    const bad = await cmd(t, "set_track_volume", {
+      track: "nope",
+      volume_db: 0,
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.code).toBe("invalid_args");
+      expect(bad.error.message).toContain(track);
+      expect(bad.error.message).toContain(bus);
+      expect(bad.error.message).toContain("master");
+    }
+  });
+
+  it("set_send routes a track to a return; null removes it; undo restores", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const ctx = await mixerCtx(t);
+    const bus = ctx.project.returns[0].id;
+
+    const r = await cmd(t, "set_send", {
+      track,
+      return_id: bus,
+      level_db: -12,
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: { track, return_id: bus, level_db: -12 },
+      changed: true,
+    });
+    let sends = (await mixerCtx(t)).project.tracks[0].strip.sends;
+    expect(sends[bus]).toBe(-12);
+
+    const off = await cmd(t, "set_send", {
+      track,
+      return_id: bus,
+      level_db: null,
+    });
+    expect(off.ok).toBe(true);
+    sends = (await mixerCtx(t)).project.tracks[0].strip.sends;
+    expect(sends[bus]).toBeUndefined();
+
+    const u = await cmd(t, "undo", {});
+    expect(u.ok).toBe(true);
+    sends = (await mixerCtx(t)).project.tracks[0].strip.sends;
+    expect(sends[bus]).toBe(-12);
+  });
+
+  it("set_send refuses non-track sources and names valid ids", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+    const ctx = await mixerCtx(t);
+    const bus = ctx.project.returns[0].id;
+
+    // Returns/master can't send (no command exists for their sends).
+    const fromMaster = await cmd(t, "set_send", {
+      track: "master",
+      return_id: bus,
+      level_db: 0,
+    });
+    expect(fromMaster.ok).toBe(false);
+    if (!fromMaster.ok) expect(fromMaster.error.message).toContain(track);
+    const fromBus = await cmd(t, "set_send", {
+      track: bus,
+      return_id: bus,
+      level_db: 0,
+    });
+    expect(fromBus.ok).toBe(false);
+    if (!fromBus.ok) expect(fromBus.error.message).toContain(track);
+
+    const badTrack = await cmd(t, "set_send", {
+      track: "nope",
+      return_id: bus,
+      level_db: 0,
+    });
+    expect(badTrack.ok).toBe(false);
+    if (!badTrack.ok) expect(badTrack.error.message).toContain(track);
+
+    const badBus = await cmd(t, "set_send", {
+      track,
+      return_id: "nope",
+      level_db: 0,
+    });
+    expect(badBus.ok).toBe(false);
+    if (!badBus.ok) {
+      expect(badBus.error.message).toContain(bus);
+      expect(badBus.error.message).toContain("Reverb");
+    }
+
+    const badLevel = await cmd(t, "set_send", {
+      track,
+      return_id: bus,
+      level_db: 9,
+    });
+    expect(badLevel.ok).toBe(false);
+    if (!badLevel.ok) expect(badLevel.error.message).toContain("6");
+  });
+
+  it("add_return creates an empty bus; remove_return drops it and its sends; undo restores both", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t);
+
+    const badName = await cmd(t, "add_return", { name: "  " });
+    expect(badName.ok).toBe(false);
+
+    const added = await cmd(t, "add_return", { name: "Chamber" });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const rid = (added.value as { return_id: string }).return_id;
+
+    let ctx = await mixerCtx(t);
+    const bus = ctx.project.returns.find((r) => r.id === rid)!;
+    expect(bus.name).toBe("Chamber");
+    // Added returns start empty: unity gain, centered, no fx.
+    expect(bus.strip.volume_db).toBe(0);
+    expect(bus.strip.pan).toBe(0);
+    expect(bus.strip.fx).toHaveLength(0);
+
+    // Names may repeat — the id is what set_send keys on.
+    const dupe = await cmd(t, "add_return", { name: "Chamber" });
+    expect(dupe.ok).toBe(true);
+
+    await cmd(t, "set_send", { track, return_id: rid, level_db: -9 });
+    const gone = await cmd(t, "remove_return", { return_id: rid });
+    expect(gone).toEqual({
+      ok: true,
+      value: { removed: true },
+      changed: true,
+    });
+    ctx = await mixerCtx(t);
+    expect(ctx.project.returns.find((r) => r.id === rid)).toBeUndefined();
+    expect(ctx.project.tracks[0].strip.sends[rid]).toBeUndefined();
+
+    // Removing an unknown return lists the live ids.
+    const bad = await cmd(t, "remove_return", { return_id: "nope" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      for (const r of ctx.project.returns) {
+        expect(bad.error.message).toContain(r.id);
+      }
+    }
+
+    // One undo step restores the bus AND the send.
+    const u = await cmd(t, "undo", {});
+    expect(u.ok).toBe(true);
+    ctx = await mixerCtx(t);
+    expect(ctx.project.returns.find((r) => r.id === rid)?.name).toBe("Chamber");
+    expect(ctx.project.tracks[0].strip.sends[rid]).toBe(-9);
+  });
+});

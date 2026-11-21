@@ -1451,3 +1451,202 @@ input[type="password"]:focus {
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
+
+/* Mixer (F9): one docked strip per track, then returns, then master —
+ * horizontal strip row inside the main view. Dark, flat, calm. */
+.mixer {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+}
+
+.mixer:focus {
+  outline: none;
+}
+
+.mixer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mixer-toolbar input[type="text"] {
+  width: 160px;
+}
+
+.mixer-strips {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-1);
+  overflow-x: auto;
+  padding-bottom: var(--space-1);
+}
+
+.mixer-strip {
+  flex: none;
+  width: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+}
+
+.mixer-strip.master {
+  border-left: 2px solid var(--accent);
+}
+
+.mixer-strip.dimmed {
+  opacity: 0.45;
+}
+
+.strip-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.strip-swatch {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 2px;
+}
+
+.strip-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.strip-remove {
+  flex: none;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.strip-remove.confirm {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.strip-flags {
+  display: flex;
+  gap: 4px;
+}
+
+.strip-flags button {
+  flex: 1;
+  padding: 0;
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+/* C-188 slot: the insert chain — names only until effect controls land. */
+.strip-fx {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 32px;
+  padding: 4px;
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+}
+
+.strip-fx-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.strip-fx-name.bypassed {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.strip-fx-empty {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+.strip-sends {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.strip-send {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.send-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.send-slider {
+  width: 100%;
+}
+
+/* C-188 slot: peak meter — reserved so the layout doesn't move. */
+.strip-meter {
+  height: 8px;
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+}
+
+.strip-pan {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pan-slider {
+  flex: 1;
+  min-width: 0;
+}
+
+.strip-volume {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.volume-fader {
+  flex: 1;
+  min-height: 96px;
+  writing-mode: vertical-lr;
+  direction: rtl;
+}
+
+.slider-value {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

@@ -44,6 +44,17 @@ const STRIP_PAD_MS = 10;
 const STRIP_PAD_MAX_MS = 10000;
 const STRIP_FADE_MS = 5;
 const STRIP_FADE_MAX_MS = 5000;
+/** `STRIP_*`/`SEND_*`/`STRIP_PAN_*`/`MASTER_LIMITER_*` in
+ * crates/core/src/model.rs — the mixer strip ranges and the stock
+ * master limiter's id and ceiling. */
+const STRIP_VOLUME_MIN_DB = -120;
+const STRIP_VOLUME_MAX_DB = 6;
+const STRIP_PAN_MIN = -1;
+const STRIP_PAN_MAX = 1;
+const SEND_MIN_DB = -120;
+const SEND_MAX_DB = 6;
+const MASTER_LIMITER_CEILING_DB = -0.3;
+const MASTER_LIMITER_ID = "master-limiter";
 /** `SLICER_ROOT_DEFAULT`/`SLICER_MAX_MARKERS`/`SLICER_EDGE_MS` in
  * model.rs — a new slicer's root key, the hard cap on its marker
  * count, and the ~2 ms edge fade `slicer_to_kit` writes as each pad's
@@ -57,7 +68,7 @@ const slicerMaxMarkers = (rootKey: number) =>
   Math.min(SLICER_MAX_MARKERS, Math.max(0, 128 - rootKey));
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, preview_sample, audition_note, add_chat_message, show";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, list_audio_devices, list_library_folders, search_samples, scale_notes, get_chat, list_instruments_and_presets, list_param_descriptors, audio_peaks";
 
@@ -583,6 +594,10 @@ interface FakeTrack {
   role: string;
   kind: FakeTrackKind;
   clips: FakeClip[];
+  /** The track's mixer strip, like `Track::strip` in model.rs. Its
+   * `mute`/`solo` only mirror the track fields — `get_context` reports
+   * the track values; on returns/master they are authoritative. */
+  strip: FakeStrip;
   mute: boolean;
   solo: boolean;
 }
@@ -592,6 +607,34 @@ interface FakeTrack {
 type FakeInstrumentTrack = FakeTrack & {
   kind: { type: "instrument"; instrument: FakeInstrument };
 };
+
+/** One insert effect in a strip's `fx` chain, like `Effect` in
+ * model.rs (`kind` is one of EffectKind's wire strings). */
+interface FakeEffect {
+  id: string;
+  kind: string;
+  params: Record<string, number>;
+  bypass: boolean;
+  sidechain: string | null;
+}
+
+/** A mixer strip, like `Strip` in model.rs: channel volume/pan, send
+ * levels keyed by return-bus id, and the insert FX chain. */
+interface FakeStrip {
+  volume_db: number;
+  pan: number;
+  sends: Record<string, number>;
+  fx: FakeEffect[];
+  mute: boolean;
+  solo: boolean;
+}
+
+/** A send/return bus, like `ReturnBus` in model.rs. */
+interface FakeReturnBus {
+  id: string;
+  name: string;
+  strip: FakeStrip;
+}
 
 interface FakeSlot {
   id: string;
@@ -642,6 +685,10 @@ interface Snapshot {
   patterns: Record<string, FakePattern>;
   slots: Record<string, FakeSlot>;
   audio: Record<string, FakeAudioFile>;
+  /** Send/return buses in mixer order, like `project.returns`. */
+  returns: FakeReturnBus[];
+  /** The master channel strip, like `project.master`. */
+  master: FakeStrip;
 }
 
 /** A `list_history` moment plus the fake's restore payload: the project
@@ -1186,6 +1233,59 @@ const diceChangedNotes = (before: FakeNote[], after: FakeNote[]): number => {
   return total;
 };
 
+/** `effects::default_effect` — the stock params each insert kind
+ * builds with (docs/product.md §6.6). */
+const defaultEffect = (kind: string, id: string): FakeEffect => {
+  const params: [string, number][] =
+    kind === "reverb"
+      ? [
+          ["size", 0.5],
+          ["decay_s", 1.8],
+          ["damping", 0.5],
+          ["predelay_ms", 20],
+          ["mix", 0.3],
+        ]
+      : kind === "delay"
+        ? [
+            ["sync", 1],
+            ["time_ms", 350],
+            ["time_div", 0.75],
+            ["feedback", 0.35],
+            ["ping_pong", 1],
+            ["filter_hz", 4000],
+            ["mix", 0.3],
+          ]
+        : kind === "limiter"
+          ? [
+              ["ceiling_db", MASTER_LIMITER_CEILING_DB],
+              ["release_ms", 50],
+            ]
+          : [];
+  return {
+    id,
+    kind,
+    params: Object.fromEntries(params),
+    bypass: false,
+    sidechain: null,
+  };
+};
+
+/** `Strip::default` — unity gain, centered, empty sends and chain. */
+const defaultStrip = (): FakeStrip => ({
+  volume_db: 0,
+  pan: 0,
+  sends: {},
+  fx: [],
+  mute: false,
+  solo: false,
+});
+
+/** `Strip::default_master` — the default strip plus the stock limiter. */
+const defaultMasterStrip = (): FakeStrip => ({
+  ...defaultStrip(),
+  fx: [defaultEffect("limiter", MASTER_LIMITER_ID)],
+});
+
 export class FakeTransport implements Transport {
   private project: Snapshot = {
     name: "Untitled",
@@ -1196,6 +1296,8 @@ export class FakeTransport implements Transport {
     patterns: {},
     slots: {},
     audio: {},
+    returns: [],
+    master: defaultStrip(),
   };
   // Runtime transport state (playing/playhead/audio device) lives outside
   // the doc — like the core it reports changed:false and fires no onChange.
@@ -1260,6 +1362,31 @@ export class FakeTransport implements Transport {
     this.libraryFiles = [...(opts.library?.files ?? [])];
     this.libraryDirs =
       opts.library?.dirs === undefined ? null : new Set(opts.library.dirs);
+    // Like `seed_default_project`'s mixer commit in core.rs: the stock
+    // "Reverb"/"Delay" returns — each fully wet (`mix` 1.0) — and the
+    // master strip's −0.3 dBFS limiter exist before the first undoable
+    // change.
+    const wet = (kind: string, id: string): FakeEffect => {
+      const fx = defaultEffect(kind, id);
+      fx.params.mix = 1;
+      return fx;
+    };
+    this.project.returns = [
+      {
+        id: this.nextId(),
+        name: "Reverb",
+        strip: { ...defaultStrip(), fx: [wet("reverb", this.nextId())] },
+      },
+      {
+        id: this.nextId(),
+        name: "Delay",
+        strip: { ...defaultStrip(), fx: [wet("delay", this.nextId())] },
+      },
+    ];
+    this.project.master = {
+      ...defaultStrip(),
+      fx: [defaultEffect("limiter", this.nextId())],
+    };
     this.branches.set("main", {
       id: "main",
       name: "main",
@@ -1305,6 +1432,11 @@ export class FakeTransport implements Transport {
       // offset as flat fields next to the full `takes` list.
       const tracks = clone(shown.tracks);
       for (const t of tracks) {
+        // Like materialize: a missing strip defaults, and on track
+        // strips `mute`/`solo` mirror the track fields.
+        t.strip ??= defaultStrip();
+        t.strip.mute = t.mute;
+        t.strip.solo = t.solo;
         for (const c of t.clips) {
           if (c.type !== "audio_clip") continue;
           const take = c.takes[c.active] ?? c.takes[0];
@@ -1335,6 +1467,8 @@ export class FakeTransport implements Transport {
           audio,
           loop_region: this.loopRegion && { ...this.loopRegion },
           metronome: { ...this.metronome },
+          returns: clone(shown.returns),
+          master: clone(shown.master),
         },
         view: clone(this.view),
         can_undo: this.undoStack.length > 0,
@@ -1359,7 +1493,10 @@ export class FakeTransport implements Transport {
       const slots = Object.values(this.project.slots).filter(
         (s) => s.track === track.id,
       );
-      return Promise.resolve({ track: clone(track), slots: clone(slots) });
+      const trackJson = clone(track);
+      trackJson.strip.mute = trackJson.mute;
+      trackJson.strip.solo = trackJson.solo;
+      return Promise.resolve({ track: trackJson, slots: clone(slots) });
     }
     if (name === "get_pattern") {
       const id = args.pattern;
@@ -1528,6 +1665,66 @@ export class FakeTransport implements Transport {
     return audioTracks === ""
       ? `track "${track.id}" ("${track.name}") is an instrument track — ${purpose}. The project has no audio tracks; create one with add_track: {"kind":"audio"}`
       : `track "${track.id}" ("${track.name}") is an instrument track — ${purpose}. Audio tracks: ${audioTracks}`;
+  }
+
+  /** `resolve_strip_target`: which strip `set_track_volume`/
+   * `set_track_pan` write — `"master"` → `project.master`, a track id →
+   * its strip, a return-bus id → the bus's strip. Anything else errors
+   * listing every valid target kind. `label` is the commit-label name
+   * (`strip_label`). */
+  private stripTarget(
+    id: unknown,
+  ): { strip: FakeStrip; label: string } | { error: DispatchResult } {
+    if (id === "master") {
+      return { strip: this.project.master, label: "master" };
+    }
+    const track = this.project.tracks.find((t) => t.id === id);
+    if (track !== undefined) {
+      return { strip: track.strip, label: `"${track.name}"` };
+    }
+    const bus = this.project.returns.find((r) => r.id === id);
+    if (bus !== undefined) {
+      return { strip: bus.strip, label: `return "${bus.name}"` };
+    }
+    return { error: err("invalid_args", this.unknownStripMessage(id)) };
+  }
+
+  /** `unknown_strip_err`: `track` arg that is neither `"master"`, a
+   * track id nor a return-bus id — lists every valid target so the
+   * caller can fix the call. */
+  private unknownStripMessage(target: unknown): string {
+    const known = (list: { id: string; name: string }[], how: string) => {
+      const ids = list.map((e) => `${e.id} ("${e.name}")`).join(", ");
+      return ids === "" ? `none — create one with ${how}` : ids;
+    };
+    return (
+      `unknown strip target ${JSON.stringify(target)} — pass a track id, "master", or a return-bus id. ` +
+      `Tracks: ${known(this.project.tracks, 'add_track: {"kind":"instrument"}')}. ` +
+      `Returns: ${known(this.project.returns, 'add_return: {"name":"Reverb"}')}. ` +
+      `Master: "master". Example: {"track":"master","volume_db":-3}`
+    );
+  }
+
+  /** `unknown_return_err`: a return-bus id not in the project —
+   * lists every existing return `id ("name")`, or how to add one. */
+  private unknownReturnMessage(id: unknown): string {
+    const known = this.project.returns
+      .map((r) => `${r.id} ("${r.name}")`)
+      .join(", ");
+    return known === ""
+      ? `unknown return ${JSON.stringify(id)}: the project has no return buses. Add one with add_return: {"name":"Reverb"}`
+      : `unknown return ${JSON.stringify(id)}. Valid returns: ${known}`;
+  }
+
+  /** `send_source_err`: `set_send`'s `track` arg named the master
+   * strip or a return bus — only tracks send. Lists the track ids. */
+  private sendSourceMessage(got: unknown): string {
+    const tracks = this.project.tracks
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    return tracks === ""
+      ? `${JSON.stringify(got)} is not a track — only tracks send (returns and the master receive). The project has no tracks; create one with add_track: {"kind":"instrument"}`
+      : `${JSON.stringify(got)} is not a track — only tracks send (returns and the master receive). Tracks: ${tracks}`;
   }
 
   /** `unknown_audio_err`: an audio id that is not a key of
@@ -2315,6 +2512,7 @@ export class FakeTransport implements Transport {
             role: "other",
             kind: { type: "audio", arm: false, monitor: false },
             clips: [],
+            strip: defaultStrip(),
             mute: false,
             solo: false,
           };
@@ -2372,6 +2570,7 @@ export class FakeTransport implements Transport {
             instrument: this.buildInstrument(preset.body),
           },
           clips: [],
+          strip: defaultStrip(),
           mute: false,
           solo: false,
         };
@@ -4436,6 +4635,140 @@ export class FakeTransport implements Transport {
           true,
         );
       }
+      case "set_track_volume":
+      case "set_track_pan": {
+        // Same addressing for both: `track` names a track id, a
+        // return-bus id or "master" (`resolve_strip_target` in core).
+        const isVolume = cmd.cmd === "set_track_volume";
+        const target = this.stripTarget(args.track);
+        if ("error" in target) return target.error;
+        const value = args[isVolume ? "volume_db" : "pan"];
+        if (isVolume) {
+          if (
+            typeof value !== "number" ||
+            !Number.isFinite(value) ||
+            value < STRIP_VOLUME_MIN_DB ||
+            value > STRIP_VOLUME_MAX_DB
+          ) {
+            return err(
+              "invalid_args",
+              `volume_db must be between ${STRIP_VOLUME_MIN_DB} and ${STRIP_VOLUME_MAX_DB} dB (got ${JSON.stringify(value)}). Example: {"track":${JSON.stringify(args.track)},"volume_db":-6}`,
+            );
+          }
+        } else if (
+          typeof value !== "number" ||
+          !Number.isFinite(value) ||
+          value < STRIP_PAN_MIN ||
+          value > STRIP_PAN_MAX
+        ) {
+          return err(
+            "invalid_args",
+            `pan must be between ${STRIP_PAN_MIN} and ${STRIP_PAN_MAX} (got ${JSON.stringify(value)}). Example: {"track":${JSON.stringify(args.track)},"pan":-0.25}`,
+          );
+        }
+        const v = value as number;
+        if (target.strip[isVolume ? "volume_db" : "pan"] === v) {
+          return ok(
+            { track: args.track, [isVolume ? "volume_db" : "pan"]: v },
+            false,
+          );
+        }
+        this.pendingLabel = isVolume
+          ? `Set volume of ${target.label} to ${v} dB`
+          : `Set pan of ${target.label} to ${v}`;
+        this.commit();
+        target.strip[isVolume ? "volume_db" : "pan"] = v;
+        return ok(
+          { track: args.track, [isVolume ? "volume_db" : "pan"]: v },
+          true,
+        );
+      }
+      case "set_send": {
+        // Only tracks send — a return id or "master" gets the
+        // send_source_err, an unknown id the unknown_track_err.
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (track === undefined) {
+          if (
+            args.track === "master" ||
+            this.project.returns.some((r) => r.id === args.track)
+          ) {
+            return err("invalid_args", this.sendSourceMessage(args.track));
+          }
+          return err("invalid_args", this.unknownTrackMessage(args.track));
+        }
+        const bus = this.project.returns.find((r) => r.id === args.return_id);
+        if (bus === undefined) {
+          return err("invalid_args", this.unknownReturnMessage(args.return_id));
+        }
+        const level = args.level_db === undefined ? null : args.level_db;
+        if (level !== null) {
+          if (
+            typeof level !== "number" ||
+            !Number.isFinite(level) ||
+            level < SEND_MIN_DB ||
+            level > SEND_MAX_DB
+          ) {
+            return err(
+              "invalid_args",
+              `level_db must be between ${SEND_MIN_DB} and ${SEND_MAX_DB} dB, or null to remove the send (got ${JSON.stringify(level)}). Example: {"track":"${track.id}","return_id":"${bus.id}","level_db":-12}`,
+            );
+          }
+        }
+        const current = track.strip.sends[bus.id] ?? null;
+        if (current === level) {
+          return ok(
+            { track: track.id, return_id: bus.id, level_db: level },
+            false,
+          );
+        }
+        this.pendingLabel =
+          level === null
+            ? `Remove send from "${track.name}" to "${bus.name}"`
+            : `Send track "${track.name}" to "${bus.name}" at ${level} dB`;
+        this.commit();
+        if (level === null) {
+          delete track.strip.sends[bus.id];
+        } else {
+          track.strip.sends[bus.id] = level;
+        }
+        return ok(
+          { track: track.id, return_id: bus.id, level_db: level },
+          true,
+        );
+      }
+      case "add_return": {
+        const name = checkName(args.name, "name");
+        if (isErr(name)) return name;
+        // The new bus is an empty strip: unity gain, centered, unmuted.
+        const id = this.nextId();
+        this.pendingLabel = `Add return "${name}"`;
+        this.commit();
+        this.project.returns.push({ id, name, strip: defaultStrip() });
+        return ok({ return_id: id }, true);
+      }
+      case "remove_return": {
+        const i = this.project.returns.findIndex(
+          (r) => r.id === args.return_id,
+        );
+        if (i < 0) {
+          return err("invalid_args", this.unknownReturnMessage(args.return_id));
+        }
+        const bus = this.project.returns[i];
+        this.pendingLabel = `Remove return "${bus.name}"`;
+        this.commit();
+        this.project.returns.splice(i, 1);
+        // Every send to it drops inside the same commit — from all
+        // tracks, the other returns and the master — so one undo
+        // restores the bus AND the sends.
+        for (const t of this.project.tracks) {
+          delete t.strip.sends[bus.id];
+        }
+        for (const r of this.project.returns) {
+          delete r.strip.sends[bus.id];
+        }
+        delete this.project.master.sends[bus.id];
+        return ok({ removed: true }, true);
+      }
       case "add_library_folder": {
         const path = args.path;
         if (typeof path !== "string" || path.trim() === "") {
@@ -5707,6 +6040,8 @@ export class FakeTransport implements Transport {
       ),
       slots: mergeMapUnion(base.slots, ours.slots, theirs.slots),
       audio: mergeMapUnion(base.audio, ours.audio, theirs.audio),
+      returns: mergeIdUnion(base.returns, ours.returns, theirs.returns),
+      master: mergeFields(base.master, ours.master, theirs.master),
     };
     return { merged, conflicts };
   }

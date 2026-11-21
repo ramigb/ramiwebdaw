@@ -16,6 +16,7 @@ import SettingsPanel from "./SettingsPanel";
 import StepSequencer from "./StepSequencer";
 import PianoRoll from "./PianoRoll";
 import Playlist from "./Playlist";
+import Mixer from "./Mixer";
 import Browser from "./Browser";
 import InstrumentPanel from "./InstrumentPanel";
 import HistoryScrubber from "./HistoryScrubber";
@@ -229,7 +230,7 @@ export default function App(props: { transport?: Transport }) {
 
   // The focused main view is core runtime state (`show`), never a local
   // signal: the get_context mirror's `view.view` decides what renders.
-  const showView = (view: "playlist" | "steps" | "piano") => {
+  const showView = (view: "playlist" | "steps" | "piano" | "mixer") => {
     transport.dispatch({ cmd: "show", args: { view } }).then((r) => {
       if (!r.ok) setCommandError(r.error.message);
     });
@@ -279,6 +280,17 @@ export default function App(props: { transport?: Transport }) {
       event.preventDefault();
       showView("piano");
       setTimeout(() => focusTestId("piano-roll"), 0);
+      return;
+    }
+    if (
+      event.key === "F9" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      showView("mixer");
+      setTimeout(() => focusTestId("mixer"), 0);
       return;
     }
     // Space toggles play/stop unless an editable control (native typing) or
@@ -519,6 +531,8 @@ export default function App(props: { transport?: Transport }) {
           <PianoRoll transport={transport} context={context} />
         ) : viewState(context())?.view === "playlist" ? (
           <Playlist transport={transport} context={context} />
+        ) : viewState(context())?.view === "mixer" ? (
+          <Mixer transport={transport} context={context} />
         ) : (
           <StepSequencer transport={transport} context={context} />
         )}

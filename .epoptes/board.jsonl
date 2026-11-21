@@ -739,3 +739,10 @@
 {"ts":"2026-11-21T09:21:18.143Z","op":"set","id":"C-187","by":"orchestrator","cycle":27,"column":"review"}
 {"ts":"2026-11-21T09:25:18.140Z","op":"set","id":"C-187","by":"orchestrator","cycle":27,"column":"done"}
 {"ts":"2026-11-21T09:25:18.142Z","op":"comment","id":"C-187","text":"set_track_volume/pan (track, master or return id), set_send (null removes), add_return, remove_return (drops sends); LLM-fixable errors; tests/mixer.rs 10 tests","by":"orchestrator","cycle":27}
+{"ts":"2026-11-21T13:12:57.257Z","op":"add","id":"C-188","title":"M9-9b ui: Mixer insert chains (add/remove/move/bypass/param via list_effect_kinds) + strip peak meters from get_meters; fake.ts mirrors; vitest (after C-176, C-178)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M9","assignee":"frontend","cycle":28}
+{"ts":"2026-11-21T13:12:57.559Z","op":"comment","id":"C-183","text":"Split by orchestrator c28: C-183 = Mixer view with strips, volume/pan, mute/solo, sends, add/remove return (commands exist since C-187). Insert chains + meters moved to the new M9-9b card (they need C-176/C-178 first).","by":"orchestrator","cycle":28}
+{"ts":"2026-11-21T13:13:47.194Z","op":"set","id":"C-176","by":"orchestrator","cycle":28,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T13:13:47.482Z","op":"set","id":"C-183","by":"orchestrator","cycle":28,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T13:21:40.615Z","op":"set","id":"C-183","by":"orchestrator","cycle":28,"column":"review"}
+{"ts":"2026-11-21T13:21:40.916Z","op":"set","id":"C-183","by":"orchestrator","cycle":28,"column":"done"}
+{"ts":"2026-11-21T13:21:40.919Z","op":"comment","id":"C-183","text":"Mixer view (F9): track/return/master strips, volume/pan/send commit on release, mute/solo, add/remove return; fake.ts mirrors 5 strip commands; 8 vitest","by":"orchestrator","cycle":28}
