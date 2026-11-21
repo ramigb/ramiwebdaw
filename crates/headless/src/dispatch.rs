@@ -243,6 +243,8 @@ impl Dispatcher {
     /// The finished embedding index for a canonical library `folder`,
     /// once its background job lands — `None` while idle, indexing or
     /// failed. `search_samples`' vibe mode (C-222) reads these.
+    /// `ml` feature only: the return type names `rdaw_ml` directly.
+    #[cfg(feature = "ml")]
     pub fn ml_index(&self, folder: &Path) -> Option<Arc<rdaw_ml::FolderIndex>> {
         ml::folder_index(&self.ml, folder)
     }
@@ -927,7 +929,7 @@ impl Dispatcher {
                     // host-injected folder lists reconcile too.
                     Query::MlStatus {} => {
                         ml::sync_folders(&self.ml, self.core.library_folders());
-                        ml::status(&self.ml)
+                        ml::status(&self.ml)?
                     }
                     other => self.core.query(other)?,
                 };
@@ -2268,6 +2270,7 @@ mod tests {
 
     /// C-211: an unknown model name errors listing the manifest
     /// models — validated before anything is spawned.
+    #[cfg(feature = "ml")]
     #[test]
     fn download_model_rejects_unknown_names() {
         let mut d = dispatcher();
@@ -2282,6 +2285,7 @@ mod tests {
     /// instantly with the documented shape — the folder sits `idle`.
     /// The dispatcher gets explicit tempdir dirs so nothing touches
     /// the real app-data dirs.
+    #[cfg(feature = "ml")]
     #[test]
     fn ml_status_reports_shape_without_model() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2335,6 +2339,7 @@ mod tests {
     /// `crates/ml/tests/runtime.rs`): a tempdir library folder holding
     /// the generated kit indexes in the background to `ready` with all
     /// 12 files, while a dispatch during indexing stays instant.
+    #[cfg(feature = "ml")]
     #[test]
     fn library_folder_indexes_in_background() {
         if !rdaw_ml::runtime_available() {
@@ -2401,5 +2406,29 @@ mod tests {
             .unwrap();
         let v = d.call("ml_status", json!({})).unwrap().value;
         assert_eq!(v["indexing"].as_array().unwrap().len(), 0, "{v:?}");
+    }
+
+    /// C-224: a headless built without the `ml` feature still answers
+    /// `download_model`/`ml_status` — with the same `engine_required`
+    /// code the other host-only tools use, and a message pointing the
+    /// agent at `search_samples` mode "name".
+    #[cfg(not(feature = "ml"))]
+    #[test]
+    fn ml_tools_report_feature_disabled() {
+        let mut d = dispatcher();
+        for name in ["ml_status", "download_model"] {
+            let args = if name == "download_model" {
+                json!({"name": "clap"})
+            } else {
+                json!({})
+            };
+            let e = d.call(name, args).unwrap_err();
+            assert_eq!(e.code, "engine_required", "{name}: {e:?}");
+            assert!(
+                e.message.contains("mode \"name\""),
+                "{name}: message should name the fallback — {}",
+                e.message
+            );
+        }
     }
 }

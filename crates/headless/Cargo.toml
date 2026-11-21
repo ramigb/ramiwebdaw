@@ -12,7 +12,11 @@ rdaw-engine = { version = "0.1.0", path = "../engine" }
 # Pure analysis fns (spectrogram_png) for view_spectrogram renders.
 rdaw-analysis = { path = "../analysis" }
 # Model download + embedding index for download_model / ml_status.
-rdaw-ml = { version = "0.1.0", path = "../ml" }
+# Optional (feature `ml`, default-on): rdaw-ml's ring/ureq/ort C builds
+# need a Windows toolchain (lib.exe/cl.exe) that the WSL msvc type check
+# lacks, so that check builds rdaw-headless with --no-default-features.
+# src-tauri depends on rdaw-headless with default features and keeps it.
+rdaw-ml = { version = "0.1.0", path = "../ml", optional = true }
 futures-util = "0.3"
 rmcp = { version = "3.11", default-features = false, features = [
     "server",
@@ -30,6 +34,11 @@ tokio = { version = "1", features = ["io-util", "process", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["connect"] }
 
 [features]
+default = ["ml"]
+# Local AI: model download + embedding index behind download_model /
+# ml_status. Off under --no-default-features (the WSL msvc type check)
+# because rdaw-ml's ring/ureq C build needs lib.exe/cl.exe.
+ml = ["dep:rdaw-ml"]
 # Live device output via cpal (rdaw-engine's `audio-out`): --ws,
 # --mcp-stdio and the Tauri app play through the real sound card. Off by
 # default: WSL has no ALSA headers, and tests must not need a device.

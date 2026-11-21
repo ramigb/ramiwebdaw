@@ -109,8 +109,16 @@ check_M1() {
     if rustup target list --installed | grep -qx "x86_64-pc-windows-msvc"; then
         echo "== M1 Windows cpal type check =="
         # CARGO_FEATURE_PURE: blake3 skips its MASM build (no ml64.exe in WSL); type check only.
-        if CARGO_FEATURE_PURE=1 cargo clippy -p rdaw-engine -p rdaw-headless --features rdaw-headless/audio-out --target x86_64-pc-windows-msvc -- -D warnings \
+        # headless is checked with --no-default-features so rdaw-ml (feature
+        # `ml`, default-on) stays out: its ring/ureq C build needs lib.exe/cl.exe.
+        if CARGO_FEATURE_PURE=1 cargo clippy -p rdaw-engine --features audio-out --target x86_64-pc-windows-msvc -- -D warnings \
             2>&1 | tee target/ms-M1-windows-clippy.log; then
+            :
+        else
+            status=1
+        fi
+        if CARGO_FEATURE_PURE=1 cargo clippy -p rdaw-headless --no-default-features --features audio-out --target x86_64-pc-windows-msvc -- -D warnings \
+            2>&1 | tee -a target/ms-M1-windows-clippy.log; then
             :
         else
             status=1

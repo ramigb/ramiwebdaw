@@ -201,8 +201,9 @@ pub(crate) fn download_model(state: &Arc<Mutex<MlState>>, name: &str) -> Result<
 /// `ml_status`: an instant snapshot — the runtime flag, one entry per
 /// manifest model, one entry per library folder. Finished jobs are
 /// harvested first so the report is current; running ones contribute
-/// their live progress. Never waits on anything.
-pub(crate) fn status(state: &Arc<Mutex<MlState>>) -> Value {
+/// their live progress. Never waits on anything. `Result` so the
+/// `ml_stub` fallback can share the signature (it always errs).
+pub(crate) fn status(state: &Arc<Mutex<MlState>>) -> Result<Value, CoreError> {
     // OnceLock'd after the first call; kept out of the mutex so a slow
     // one-time dylib load never stalls another lock holder.
     let runtime_available = rdaw_ml::runtime_available();
@@ -259,11 +260,11 @@ pub(crate) fn status(state: &Arc<Mutex<MlState>>) -> Value {
             v
         })
         .collect();
-    json!({
+    Ok(json!({
         "runtime_available": runtime_available,
         "models": models,
         "indexing": indexing,
-    })
+    }))
 }
 
 /// Mirror the core's library folders into the shared state and
