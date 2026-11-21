@@ -172,3 +172,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-21 · c31 M10 view_spectrogram: raw audio id → seconds axis; clip/track/mix render → bars axis; image never stored in chat/Loro, non-vision models get a "use analyze_audio" note.
 2026-11-21 · c32 · hero 5 fixture holds loops + sections + the drawn energy curve; plan = get_context → fill_from_curve, no switch_branch (refused inside the agent's tx); eval switches in afterTurn · "this energy curve" means the user drew it; switch_branch requires no open tx
 2026-11-21 · c32 · split C-202: Fill button moved to C-206 · fill_from_curve was not in gen yet, so the energy lane could run in parallel with C-200
+2026-11-21 · c32 · M10 kept open: critic high C-215 (unbounded fill tiling → OOM from one huge section); M10 closes after C-215 + rerun of milestones-check M10 · untrusted-input non-negotiable
+2026-11-21 · c32 · M11 expanded into C-207..C-214 before M10 closed (planning only) · M10's last open item is one engineer fix; M11 can start alongside it next cycle

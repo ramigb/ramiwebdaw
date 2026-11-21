@@ -95,3 +95,4 @@ One row per round, newest at the bottom.
 | c32 | 0h17m | C-202, C-200 | ok | energy lane UI; fill_from_curve core → new branch |
 | c32 | 0h25m | C-206, C-203 | ok | Fill button + fake mirror; hero5 plan + eval PASS |
 | c32 | 0h32m | C-204, C-205 | ok | energy Playwright story; M10-check PASS (2 helper fix rounds) |
+| c32 | 0h37m | critic M10 | blocked | critic high C-215 (fill tiling cap); M11 cards C-207..214 |
