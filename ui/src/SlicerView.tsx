@@ -218,6 +218,8 @@ export default function SlicerView(props: {
 
   let waveEl: HTMLDivElement | undefined;
   let canvas: HTMLCanvasElement | undefined;
+  let waveObserver: ResizeObserver | undefined;
+  onCleanup(() => waveObserver?.disconnect());
 
   /** Whole-file waveform: one column per canvas pixel, the bucket's
    * min..max bar. No canvas in jsdom: the draw bails and the data
@@ -281,7 +283,9 @@ export default function SlicerView(props: {
   /** Drag a marker: pointermove updates the local preview only; ONE
    * `set_slice_markers` commits on pointerup. The preview tracks the
    * pointer's pixel delta (no snap on grab) and stays strictly between
-   * the neighbors so the committed list is valid. */
+   * the neighbors so the committed list is valid. A pointercancel (the
+   * browser/OS steals the gesture) drops the preview and commits
+   * nothing. */
   const onMarkerPointerDown = (e: PointerEvent, i: number) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -290,6 +294,9 @@ export default function SlicerView(props: {
     // press's default focus — focus explicitly so Delete/Backspace
     // reach this marker's keydown.
     (e.currentTarget as HTMLElement).focus();
+    // Pointer capture keeps the move/up/cancel events aimed at the
+    // marker even off the strip; absent in jsdom, hence `?.`.
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
     const list = markers();
     const orig = list[i];
     const dur = duration();
@@ -313,19 +320,28 @@ export default function SlicerView(props: {
     const fromEvent = (ev: { clientX: number }): number =>
       Math.min(hi, Math.max(lo, orig + (ev.clientX - startX) * durPerPx));
     setDrag({ index: i, sec: orig });
+    const endDrag = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    };
     const onMove = (ev: PointerEvent) => {
       setDrag({ index: i, sec: fromEvent(ev) });
     };
     const onUp = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      endDrag();
       const s = round6(fromEvent(ev));
       setDrag(null);
       if (s === orig) return;
       commitMarkers(list.map((m, j) => (j === i ? s : m)));
     };
+    const onCancel = () => {
+      endDrag();
+      setDrag(null); // gesture stolen — drop the preview, commit nothing
+    };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   };
 
   /** Double-click on empty waveform: insert a marker at that second —
@@ -424,13 +440,19 @@ export default function SlicerView(props: {
         <div
           ref={(el) => {
             waveEl = el;
+            // The strip flexes, so the fixed-resolution canvas redraws
+            // whenever the container's real width changes.
+            waveObserver?.disconnect();
+            if (typeof ResizeObserver !== "undefined") {
+              waveObserver = new ResizeObserver(draw);
+              waveObserver.observe(el);
+            }
           }}
           class="slicer-wave"
           data-testid="slicer-wave"
           style={{
             position: "relative",
-            flex: "0 1 320px",
-            width: "320px",
+            flex: "1 1 auto",
             height: "56px",
             "min-width": "120px",
             overflow: "hidden",

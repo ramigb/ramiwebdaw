@@ -125,6 +125,29 @@ describe("slicer view", () => {
     );
   });
 
+  it("pointercancel during a marker drag commits nothing", async () => {
+    const { transport, getByTestId } = await renderSlicer();
+    const spy = vi.spyOn(transport, "dispatch");
+    const marker = getByTestId("slice-marker-1");
+
+    pointer(marker, "pointerdown", { clientX: 40 });
+    windowPointer("pointermove", 80);
+    // The mid-drag preview moved marker 1 to 1.0 s, display only.
+    await waitFor(() =>
+      expect(getByTestId("slice-marker-1").getAttribute("data-sec")).toBe("1"),
+    );
+
+    // The gesture gets stolen: the preview drops back to the mirror
+    // value and no set_slice_markers ever dispatches.
+    windowPointer("pointercancel", 80);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls(spy, "set_slice_markers")).toHaveLength(0);
+    expect(getByTestId("slicer-view").getAttribute("data-markers")).toBe(
+      "0,0.5,1.5",
+    );
+    expect(getByTestId("slice-marker-1").getAttribute("data-sec")).toBe("0.5");
+  });
+
   it("double-click adds a marker", async () => {
     const { transport, trackId, getByTestId } = await renderSlicer();
     const spy = vi.spyOn(transport, "dispatch");
