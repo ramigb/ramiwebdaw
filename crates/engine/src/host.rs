@@ -167,6 +167,7 @@ pub fn channel(sample_rate: u32) -> (EngineHandle, AudioRenderer) {
         input: None,
         recording: None,
         scratch: vec![0.0; SCRATCH_FRAMES * 2],
+        input_scratch: vec![0.0; SCRATCH_FRAMES],
     };
     (handle, renderer)
 }
@@ -249,12 +250,14 @@ impl EngineHandle {
         self.sample_rate
     }
 
-    /// Install the input source the recorder captures from. Pulled in
-    /// strict lockstep with captured frames only while a recording is
-    /// armed — nothing drains it between takes, so a
-    /// [`InputSource::Buffer`] fake input always plays from frame 0.
-    /// A later live input (cpal) plugs in as [`InputSource::Ring`]:
-    /// its producer stays on the input thread. Replaces any current
+    /// Install the input source the recorder captures from and input
+    /// monitoring listens to. A live [`InputSource::Ring`] (a cpal mic
+    /// pushes from its own thread) is drained every rendered chunk —
+    /// recording or not — so queued audio never piles up: a take starts
+    /// with what the input just produced, and monitoring hears the same
+    /// frames. [`InputSource::Buffer`] and [`InputSource::Loopback`]
+    /// keep being pulled only while a recording is armed — a `Buffer`
+    /// fake input always plays from frame 0. Replaces any current
     /// input; the old one is freed on this thread.
     pub fn set_input(&self, input: InputSource) -> Result<(), ControlSendError> {
         self.send(Control::SetInput(input))
@@ -483,18 +486,21 @@ impl EngineHandle {
 const STOP_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Where the recorder reads input frames, installed by
-/// [`EngineHandle::set_input`]. Pulled strictly in lockstep with
-/// captured frames — input frame k is read on the same rendered frame
-/// that becomes file frame k; a missing or exhausted source reads as
-/// silence. Input is only pulled while a capture is armed.
+/// [`EngineHandle::set_input`]. `Buffer` and `Loopback` are pulled
+/// strictly in lockstep with captured frames — input frame k is read
+/// on the same rendered frame that becomes file frame k; a missing or
+/// exhausted source reads as silence — and only while a capture is
+/// armed. `Ring` is live: it is drained every rendered chunk into a
+/// scratch the capture (and input monitoring) then reads, so audio
+/// pushed while idle never reaches the next take.
 ///
 /// `Send` so it can cross the control ring; a replaced source is
 /// retired through the same return ring as projects (its drop may
 /// free a ring buffer, which must not happen on the audio thread).
 pub enum InputSource {
-    /// A live mono ring filled off-thread — a cpal input callback
-    /// later, a pre-filled fake input today: one `pop` per captured
-    /// frame, an empty ring reads silence.
+    /// A live mono ring filled off-thread — the cpal input callback's
+    /// producer: `pop`ped once per rendered frame every chunk, an
+    /// empty ring reads silence.
     Ring(rtrb::Consumer<f32>),
     /// A fixed buffer (fake input): captured frame k reads `buf[k]`,
     /// frames past the end read silence. Re-reads from frame 0 on
@@ -762,13 +768,20 @@ pub struct AudioRenderer {
     rx: rtrb::Consumer<Control>,
     retire: rtrb::Producer<Garbage>,
     shared: Arc<Shared>,
-    /// The recorder's input source (`EngineHandle::set_input`) — pulled
-    /// only while a capture is armed, one frame per captured frame.
+    /// The recorder's input source (`EngineHandle::set_input`). A
+    /// `Ring` is drained into `input_scratch` every chunk; `Buffer`
+    /// and `Loopback` are pulled only while a capture is armed, one
+    /// frame per captured frame.
     input: Option<InputSource>,
     /// The running capture (`Control::StartRecording`), if any.
     recording: Option<Capture>,
     /// Preallocated interleaved stereo scratch, `SCRATCH_FRAMES` frames.
     scratch: Vec<f32>,
+    /// Preallocated mono scratch for the chunk's live input — the
+    /// `Ring` frames `pull_input` popped this chunk, read the same
+    /// chunk by `capture_input` and the monitor mix. `Buffer` and
+    /// `Loopback` never touch it.
+    input_scratch: Vec<f32>,
 }
 
 impl AudioRenderer {
@@ -942,12 +955,29 @@ impl AudioRenderer {
         }
     }
 
+    /// Drain `frames` of a live [`InputSource::Ring`] into
+    /// `input_scratch` — called every chunk, recording or not, so mic
+    /// audio pushed while idle never piles up (a take then opens on
+    /// what the input just produced, and monitoring mixes exactly the
+    /// frames the capture would read). `Buffer` and `Loopback` keep
+    /// their pull-on-capture semantics and leave the scratch alone.
+    fn pull_input(&mut self, frames: usize) {
+        let Some(InputSource::Ring(rx)) = self.input.as_mut() else {
+            return;
+        };
+        for dst in &mut self.input_scratch[..frames] {
+            *dst = rx.pop().unwrap_or(0.0);
+        }
+    }
+
     /// Pull `frames` input frames into the armed capture — called once
     /// per chunk AFTER `engine.process` (and the loopback feed), so
     /// captured frame k pairs with output frame k of the same chunk.
-    /// The first `skip` pulled frames are discarded at write time
-    /// (input-latency compensation: they are pre-record garbage);
-    /// every later frame is pushed into the ring.
+    /// A `Ring` source was already drained into `input_scratch` by
+    /// `pull_input` this same chunk. The first `skip` pulled frames
+    /// are discarded at write time (input-latency compensation: they
+    /// are pre-record garbage); every later frame is pushed into the
+    /// ring.
     /// Real-time rules: ring pushes never block (a full ring counts a
     /// drop, never waits), input reads are `pop`/index only, and the
     /// retired producer leaves through the return ring.
@@ -957,7 +987,9 @@ impl AudioRenderer {
         };
         for k in 0..frames {
             let sample = match self.input.as_mut() {
-                Some(InputSource::Ring(rx)) => rx.pop().unwrap_or(0.0),
+                // Already popped into the scratch this chunk —
+                // captured frame k is input_scratch[k].
+                Some(InputSource::Ring(_)) => self.input_scratch[k],
                 Some(InputSource::Buffer(buf)) => {
                     buf.get(cap.pulled as usize).copied().unwrap_or(0.0)
                 }
@@ -1012,6 +1044,9 @@ impl AudioRenderer {
                 // The capture stamp must precede `process` — it is the
                 // pre-block playhead tick.
                 self.stamp_capture();
+                // The live ring drains every chunk, idle or armed, so
+                // a take starts on fresh input and monitoring hears it.
+                self.pull_input(n);
                 {
                     let scratch = &mut self.scratch[..n * 2];
                     self.engine.process(scratch);
@@ -1020,6 +1055,19 @@ impl AudioRenderer {
                     // it renders — before the capture pulls.
                     if let Some(InputSource::Loopback(line)) = self.input.as_mut() {
                         line.feed(scratch);
+                    }
+                    // Input monitoring: the chunk's live input into
+                    // every armed+monitored audio track's channel,
+                    // mono into both sides like the track's clips.
+                    if matches!(self.input, Some(InputSource::Ring(_))) {
+                        if let Some((gl, gr)) = self.engine.monitor_gain() {
+                            for (stereo, &s) in
+                                scratch.chunks_exact_mut(2).zip(self.input_scratch.iter())
+                            {
+                                stereo[0] += s * gl;
+                                stereo[1] += s * gr;
+                            }
+                        }
                     }
                     let dst = &mut out[done * channels..(done + n) * channels];
                     match channels {

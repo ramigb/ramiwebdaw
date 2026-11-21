@@ -642,3 +642,7 @@
 {"ts":"2026-11-21T06:43:19.513Z","op":"comment","id":"C-152","text":"hero2 scripted plan (get_context → strip_silence → normalize_clips −1) on a generated 3-burst tone fixture via real headless; check: 3 clips, peaks −1±0.1 via analyze_audio, fades ≥5 ms, onsets kept, source bytes unchanged; PASS hero2 in turns.mjs; vitest of the check","by":"orchestrator","cycle":23}
 {"ts":"2026-11-21T06:43:19.813Z","op":"set","id":"C-157","by":"orchestrator","cycle":23,"column":"done"}
 {"ts":"2026-11-21T06:43:19.814Z","op":"comment","id":"C-157","text":"Settings latency offset field (commit once on Enter/blur) + Calibrate button (pending/measured/error); fake.ts set_latency_offset + latency_offset_ms + deterministic calibration stand-in; 10 vitest","by":"orchestrator","cycle":23}
+{"ts":"2026-11-21T06:45:32.055Z","op":"set","id":"C-153","by":"orchestrator","cycle":24,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-21T06:45:32.358Z","op":"set","id":"C-156","by":"orchestrator","cycle":24,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T06:57:12.154Z","op":"set","id":"C-156","by":"orchestrator","cycle":24,"column":"done"}
+{"ts":"2026-11-21T06:57:12.155Z","op":"comment","id":"C-156","text":"cpal mic input (cpal_in.rs, audio-out), Ring drained every chunk, input monitoring on armed+monitored audio tracks; 4 offline tests + no_alloc; Windows clippy clean","by":"orchestrator","cycle":24}

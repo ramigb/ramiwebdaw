@@ -560,6 +560,26 @@ impl Engine {
         self.sample_rate
     }
 
+    /// The stereo gain input monitoring adds, summed over the sounding
+    /// project's monitored audio tracks (`arm && monitor` in the
+    /// document; mute/solo were already applied at compile time — see
+    /// [`EngineProject::monitors`]). `None` when nothing is monitored
+    /// or no project is loaded. The host reads it once per chunk and
+    /// mixes the live input through it; the fold is trivial work on a
+    /// tiny list and allocates nothing.
+    pub fn monitor_gain(&self) -> Option<(f32, f32)> {
+        let project = self.project.as_ref()?;
+        if project.monitors.is_empty() {
+            return None;
+        }
+        let (mut l, mut r) = (0.0f32, 0.0f32);
+        for m in &project.monitors {
+            l += m.gain_l;
+            r += m.gain_r;
+        }
+        Some((l, r))
+    }
+
     /// Render one block into `out` (interleaved stereo f32,
     /// `out.len() = frames * 2`). Always fills `out` completely: silence
     /// when stopped or when no project is loaded.

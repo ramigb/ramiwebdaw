@@ -192,8 +192,10 @@ async fn main() -> ExitCode {
 
     // Both server modes run a live engine: `start_audio` opens the
     // default device under `audio-out` (else the wall-clock NullOutput,
-    // 48 kHz/256-frame blocks) and the dispatcher keeps the output alive
-    // until `serve` returns.
+    // 48 kHz/256-frame blocks), opens the default mic the same way, and
+    // the dispatcher keeps the output alive until `serve` returns.
+    // `install_input` runs after it on purpose: a --fake-input /
+    // --fake-loopback-ms flag must win over the live mic ring.
     match mode {
         Mode::Ws(addr) => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::User);
@@ -240,6 +242,8 @@ async fn main() -> ExitCode {
 /// `--fake-loopback-ms <ms>`: install the engine's fake loopback
 /// instead — the output fed back as input, delayed `ms` (latency
 /// calibration and compensation tests). A no-op without either flag.
+/// Either overrides the live mic `start_audio` installed (this runs
+/// after it).
 fn install_input(
     d: &mut Dispatcher,
     wav: Option<&str>,

@@ -212,6 +212,19 @@ pub struct SynthPatch {
     pub glide_frames: u32,
 }
 
+/// One audio track's input-monitor route — the live input mixed into
+/// the output through this track's channel (see
+/// [`EngineProject::monitors`]).
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorTrack {
+    /// Left-channel multiplier for the mono input — the same gain the
+    /// track's clips get on L (unity today: audio tracks carry no
+    /// per-track gain/pan field yet).
+    pub gain_l: f32,
+    /// See [`Self::gain_l`].
+    pub gain_r: f32,
+}
+
 /// A loop region converted to output frames: `start` inclusive, `end`
 /// exclusive. The playhead reaching `end` jumps back to `start` —
 /// exactly, since both ends derive from absolute ticks via
@@ -262,6 +275,13 @@ pub struct EngineProject {
     /// Index into `samples` of the accented downbeat click buffer
     /// (beat ticks that are multiples of `BAR_TICKS`).
     pub metronome_accent_click: u32,
+    /// Input-monitor routes, one per audio track that is record-armed
+    /// AND monitored in the document and not muted or solo-ed out —
+    /// mute/solo are compile-time filters here exactly like they are
+    /// for the track's clips, so an entry is already allowed to sound.
+    /// The live path mixes the chunk's mono input into the output once
+    /// per entry.
+    pub monitors: Vec<MonitorTrack>,
 }
 
 impl EngineProject {
@@ -503,6 +523,7 @@ pub fn compile_with_audio(
         metronome_enabled: project.metronome.enabled,
         metronome_click: 0,
         metronome_accent_click: 0,
+        monitors: Vec::new(),
     };
     // Ticks → frames with the same rounding every event uses, so the
     // wrap lands on exactly `round(end * spt)`. A loop with `end <=
@@ -846,9 +867,19 @@ pub fn compile_with_audio(
         if track.mute || (any_solo && !track.solo) {
             continue;
         }
-        let TrackKind::Audio { .. } = &track.kind else {
+        let TrackKind::Audio { arm, monitor } = &track.kind else {
             continue;
         };
+        // Input monitoring: an armed AND monitored track passes the
+        // live input through its channel — the same mute/solo filter
+        // as the track's clips already ran above; unity stereo like
+        // a clip (audio tracks have no gain/pan field yet).
+        if *arm && *monitor {
+            ep.monitors.push(MonitorTrack {
+                gain_l: 1.0,
+                gain_r: 1.0,
+            });
+        }
         for clip in &track.clips {
             let Clip::AudioClip {
                 takes,

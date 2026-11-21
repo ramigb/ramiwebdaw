@@ -154,6 +154,12 @@ pub struct Dispatcher {
     /// `audio-out`, a cpal device stream). Kept alive here for the
     /// dispatcher's lifetime; replaced by [`Dispatcher::switch_output`].
     output: Option<Output>,
+    /// The live mic input stream (feature `audio-out`), kept alive so
+    /// its ring keeps feeding the installed `InputSource::Ring`. Kept
+    /// separate from `output` on purpose: an output device switch must
+    /// not drop the input. Dropping it stops the mic.
+    #[cfg(feature = "audio-out")]
+    input_device: Option<rdaw_engine::cpal_in::CpalInput>,
     /// Decoded audio buffers for the engine, keyed by `(AudioFile::hash,
     /// sample_rate)` — a rate change just adds entries. INVARIANT:
     /// entries are never evicted — every `Arc` handed to a compiled
@@ -191,6 +197,8 @@ impl Dispatcher {
             origin,
             engine: None,
             output: None,
+            #[cfg(feature = "audio-out")]
+            input_device: None,
             audio_buffers: HashMap::new(),
             audio_decode_failed: HashSet::new(),
             recording: None,
@@ -453,6 +461,16 @@ impl Dispatcher {
             ));
         };
         link.handle.set_input(input).map_err(engine_busy)
+    }
+
+    /// Keep a live cpal input stream alive for the dispatcher's
+    /// lifetime — dropping it stops the mic. The ring it feeds is
+    /// installed separately via [`set_input`](Self::set_input); a fake
+    /// input replacing the consumer does not stop the device, so hosts
+    /// that always want fakes should not open one.
+    #[cfg(feature = "audio-out")]
+    pub fn set_input_device(&mut self, input: rdaw_engine::cpal_in::CpalInput) {
+        self.input_device = Some(input);
     }
 
     /// Open an output on a fresh engine channel and attach its handle:

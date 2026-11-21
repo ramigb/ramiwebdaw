@@ -108,7 +108,8 @@ check_M1() {
 
     if rustup target list --installed | grep -qx "x86_64-pc-windows-msvc"; then
         echo "== M1 Windows cpal type check =="
-        if cargo clippy -p rdaw-engine -p rdaw-headless --features rdaw-headless/audio-out --target x86_64-pc-windows-msvc -- -D warnings \
+        # CARGO_FEATURE_PURE: blake3 skips its MASM build (no ml64.exe in WSL); type check only.
+        if CARGO_FEATURE_PURE=1 cargo clippy -p rdaw-engine -p rdaw-headless --features rdaw-headless/audio-out --target x86_64-pc-windows-msvc -- -D warnings \
             2>&1 | tee target/ms-M1-windows-clippy.log; then
             :
         else
@@ -589,8 +590,108 @@ check_M6() {
 
 # M7
 check_M7() {
-    echo "M7: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M7 analysis truth tests =="
+    if cargo test -p rdaw-analysis --test truth 2>&1 | tee target/ms-M7-truth.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M7-truth.log \
+        lufs_sine_1k_minus20_reads_minus23 \
+        lufs_gates_silence \
+        lufs_48k_and_44k1_agree \
+        peak_db_and_rms_db_sine \
+        silences_tone_burst_edges_within_5ms \
+        silences_min_length_respected \
+        bands_sine_1k_peaks_in_1k_band \
+        analysis_never_panics_on_empty_and_nan \
+        onsets_click_train_within_5ms \
+        onsets_tone_bursts_within_5ms \
+        onsets_drum_like_mix \
+        bpm_click_train_120 \
+        bpm_click_train_93 \
+        bpm_click_train_174_within_1 \
+        bpm_none_on_silence \
+        onsets_empty_and_nan_safe \
+        pitch_yin_sines_within_10_cents \
+        pitch_yin_harmonic_tone_within_10_cents \
+        pitch_detuned_reports_cents \
+        pitch_none_on_silence_and_noise \
+        key_c_major_scale \
+        key_a_minor_triads \
+        key_none_on_silence || status=1
+
+    echo "== M7 headless recording tests =="
+    if cargo test -p rdaw-headless --lib 2>&1 | tee target/ms-M7-headless-recording.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M7-headless-recording.log \
+        fake_input_recording_lands_at_right_tick \
+        recording_while_playing_stamps_engine_tick \
+        record_twice_gives_two_takes \
+        calibration_measures_fake_loopback \
+        compensated_loopback_recording_lands_aligned || status=1
+
+    echo "== M7 engine recording tests =="
+    if cargo test -p rdaw-engine --test record 2>&1 | tee target/ms-M7-engine-record.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M7-engine-record.log \
+        recorder_captures_fake_input_bit_exact \
+        stamps_playhead_at_first_captured_frame \
+        stop_recording_acks_and_joins_the_writer \
+        missing_input_records_silence \
+        dropped_recording_still_finalizes_the_file \
+        loopback_returns_output_delayed_exactly \
+        skip_frames_compensates_loopback_delay || status=1
+
+    echo "== M7 render and analyze tests =="
+    if cargo test -p rdaw-headless --test render_analyze 2>&1 | tee target/ms-M7-render-analyze.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M7-render-analyze.log \
+        render_and_analyze_hears_the_beat \
+        render_and_analyze_track_filter_mutes_the_rest \
+        render_and_analyze_leaves_doc_and_history_untouched \
+        render_and_analyze_range_selects_the_span \
+        render_and_analyze_empty_project_says_add_clips || status=1
+
+    echo "== M7 command/query parity tests =="
+    if cargo test -p rdaw-headless --test parity 2>&1 | tee target/ms-M7-parity.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M7-parity.log \
+        every_command_and_query_is_a_valid_tool || status=1
+
+    echo "== M7 agent vs headless =="
+    cargo build -q -p rdaw-headless || status=1
+    if (cd ui && node ../evals/turns.mjs) 2>&1 | tee target/ms-M7-turns.log; then
+        :
+    else
+        status=1
+    fi
+    if ! grep -Fqx "PASS hero2" target/ms-M7-turns.log; then
+        echo "MISSING PASS: hero2" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M8

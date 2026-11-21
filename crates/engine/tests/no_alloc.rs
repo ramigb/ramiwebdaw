@@ -19,7 +19,8 @@ use rdaw_core::{
     BAR_TICKS, STEP_TICKS,
 };
 use rdaw_engine::{
-    channel, compile_with_audio, decode_mono, kit_sample, AudioBuffers, Engine, Preview,
+    channel, compile_with_audio, decode_mono, kit_sample, AudioBuffers, Engine, InputSource,
+    Preview,
 };
 
 #[global_allocator]
@@ -429,6 +430,25 @@ fn busy_project() -> (Project, AudioBuffers) {
         )
         .expect("add_audio_clip");
     }
+    // C-156: arm + monitor it — with a Ring input installed, `render`
+    // then walks the per-chunk live-input drain and the monitor mix
+    // under the guard.
+    core.dispatch(
+        Command::SetTrackArm {
+            track: audio_track.clone(),
+            arm: true,
+        },
+        user(),
+    )
+    .expect("set_track_arm");
+    core.dispatch(
+        Command::SetTrackMonitor {
+            track: audio_track,
+            monitor: true,
+        },
+        user(),
+    )
+    .expect("set_track_monitor");
 
     // One step (240 ticks = 6 000 frames at 120 BPM): a 1 s block wraps
     // eight times mid-block, re-firing all 80 notes each lap.
@@ -543,6 +563,16 @@ fn renderer_never_allocates() {
         })
         .collect::<Vec<Preview>>()
         .into_iter();
+    // C-156: a live ring input on the monitored audio track — drained
+    // every chunk and mixed into the output — under the same guard.
+    let (mut input_tx, input_rx) = rtrb::RingBuffer::<f32>::new(1 << 15);
+    for _ in 0..20_000 {
+        input_tx.push(0.25).expect("input push");
+    }
+    handle
+        .set_input(InputSource::Ring(input_rx))
+        .expect("set_input");
+
     let mut out = vec![0.0f32; 512 * 6];
     let channel_counts = [1usize, 2, 6];
 

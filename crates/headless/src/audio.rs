@@ -21,7 +21,11 @@ use crate::dispatch::Dispatcher;
 #[cfg(feature = "audio-out")]
 use rdaw_core::AudioDeviceInfo;
 #[cfg(feature = "audio-out")]
+use rdaw_engine::cpal_in::CpalInput;
+#[cfg(feature = "audio-out")]
 use rdaw_engine::cpal_out::{default_output_device_name, list_output_devices, CpalOutput};
+#[cfg(feature = "audio-out")]
+use rdaw_engine::InputSource;
 
 /// Sample rate every output channel is built for (the preferred device
 /// rate, docs/architecture.md §4).
@@ -71,6 +75,29 @@ pub fn start_audio(d: &mut Dispatcher) {
             Output::Null(NullOutput::start(renderer, NULL_BLOCK))
         }
     });
+    #[cfg(feature = "audio-out")]
+    open_device_input(d);
+}
+
+/// Open the system default input at the engine rate and install its
+/// mono ring as the recording/monitor input. Any failure (no mic,
+/// permission denied, a device that cannot run at the engine rate)
+/// logs to stderr and the session continues without a live input — a
+/// capture then records silence. Runs after `start_output` so the
+/// engine is attached; a later `--fake-input`/`--fake-loopback-ms`
+/// `set_input` still replaces the ring.
+#[cfg(feature = "audio-out")]
+fn open_device_input(d: &mut Dispatcher) {
+    match CpalInput::open(None, SAMPLE_RATE) {
+        Ok((input, rx)) => {
+            if let Err(e) = d.set_input(InputSource::Ring(rx)) {
+                eprintln!("audio input: cannot install the live input: {}", e.message);
+                return;
+            }
+            d.set_input_device(input);
+        }
+        Err(e) => eprintln!("audio input: {e}; recording captures silence"),
+    }
 }
 
 /// Open `id` (a name from [`list_output_devices`], `None` = the system
