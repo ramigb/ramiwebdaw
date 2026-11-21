@@ -61,3 +61,4 @@ One row per round, newest at the bottom.
 | c20 | 0h13m | C-138 C-137 | ok | get_context shows previewed moment; branch picker + fake branch mirror (1 fix) |
 | c20 | 0h22m | C-134 C-135 | ok | M6 Playwright explore story on real headless; check_M6 PASS |
 | c20 | 0h31m | C-139 + M6 critic | ok | entity queries read the preview; critic: no high fixes; M6 done |
+| c21 | 0h14m | C-142 C-65 | ok | clip gain+fades commands/engine; Steps pad strip; M7 split into 12 cards |

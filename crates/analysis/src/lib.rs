@@ -1,19 +1,26 @@
-//! RamiWebDAW analysis: peaks, rms, lufs, silences, onsets, pitch, key, bpm,
-//! spectrum, spectrogram PNG.
+//! RamiWebDAW analysis: pure level, loudness, silence and band-energy
+//! functions on `&[f32]` mono samples + a sample rate.
 //!
-//! Stub crate — real implementation lands in later milestone cards.
+//! Every function is total: empty, tiny or non-finite input returns
+//! [`DB_FLOOR`] or an empty vec, never a panic. NaN and ±∞ samples
+//! count as 0.
+//!
+//! Later milestones add onsets, pitch, key, bpm and spectrograms on
+//! top of these primitives.
 
-/// Returns this crate's package name.
-pub fn crate_name() -> &'static str {
-    "rdaw-analysis"
-}
+mod bands;
+mod biquad;
+mod levels;
+mod lufs;
+mod silences;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub use bands::{spectrum_bands, BAND_CENTERS};
+pub use levels::{duration, peak_db, peaks, rms_db};
+pub use lufs::lufs_integrated;
+pub use silences::silences;
 
-    #[test]
-    fn analysis_stub_works() {
-        assert_eq!(crate_name(), "rdaw-analysis");
-    }
-}
+/// Level returned when a measurement has no finite answer — empty or
+/// silent input, an all-gated loudness, a band above Nyquist.
+/// −120 dB is below any threshold a caller can plausibly compare
+/// against, so it doubles as "negative infinity" for JSON results.
+pub const DB_FLOOR: f32 = -120.0;

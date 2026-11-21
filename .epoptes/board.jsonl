@@ -571,3 +571,11 @@
 {"ts":"2026-11-21T04:39:33.663Z","op":"comment","id":"C-65","text":"pad strip in Steps (choke, one_shot|gated, remove, add pad) + fake.ts add_pad/remove_pad mirroring core; vitest","by":"orchestrator","cycle":21}
 {"ts":"2026-11-21T04:39:33.967Z","op":"set","id":"C-142","by":"orchestrator","cycle":21,"column":"done"}
 {"ts":"2026-11-21T04:39:33.968Z","op":"comment","id":"C-142","text":"set_clip_gain (-60..+24) + set_clip_fades (linear/equal_power/exponential); engine renders gain + fades; core+engine tests","by":"orchestrator","cycle":21}
+{"ts":"2026-11-21T04:39:40.341Z","op":"set","id":"C-143","by":"orchestrator","cycle":21,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-21T04:39:40.628Z","op":"set","id":"C-114","by":"orchestrator","cycle":21,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-21T04:40:37.776Z","op":"set","id":"C-114","by":"orchestrator","cycle":21,"column":"review"}
+{"ts":"2026-11-21T04:42:21.734Z","op":"set","id":"C-143","by":"orchestrator","cycle":21,"column":"review"}
+{"ts":"2026-11-21T04:45:25.674Z","op":"set","id":"C-143","by":"orchestrator","cycle":21,"column":"done"}
+{"ts":"2026-11-21T04:45:25.676Z","op":"comment","id":"C-143","text":"analysis: peak_db, rms_db, peaks, duration, lufs_integrated (BS.1770-4), silences, spectrum_bands + 8 truth tests","by":"orchestrator","cycle":21}
+{"ts":"2026-11-21T04:45:25.978Z","op":"set","id":"C-114","by":"orchestrator","cycle":21,"column":"done"}
+{"ts":"2026-11-21T04:45:25.980Z","op":"comment","id":"C-114","text":"piano roll Delete/Duplicate toolbar buttons (same handlers as keys) + 3 vitest","by":"orchestrator","cycle":21}
