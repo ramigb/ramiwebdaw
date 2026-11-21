@@ -88,3 +88,6 @@ One row per round, newest at the bottom.
 | c29 | 0h40m | C-189 C-161 | ok | get_meters peak meters; hero2 checks stored blob untouched |
 | c29 | 0h30m | C-190 C-180 | ok | Mixer meter bars; Delay + FDN Reverb DSP (1 fix round UI) |
 | c29 | 0h55m | C-177 | ok | automation lanes core: model, doc, 3 commands |
+| c30 | 0h14m | C-181, C-184 | ok | compressor + sidechain (sources first); automation lanes UI (SVG) |
+| c30 | 0h30m | C-182 | ok | automation playback, ramped gains, volume-ramp RMS test |
+| c30 | 0h50m | C-185, C-186 | ok | mixer e2e found+fixed meter poll bug; M9-check; M9 done |

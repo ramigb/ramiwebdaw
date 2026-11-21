@@ -4,3 +4,4 @@ Rules learned the hard way (≤ 30 lines). Add one only when a mistake cost more
 - Devin's sandbox refuses workspace-wide cargo (fmt, clippy --workspace, test --workspace) and gen-schema: briefs list per-crate test commands; the orchestrator runs fmt + gen-schema + check.sh. Headless tests hold hard-coded command-name lists: every new-command brief must say to update them.
 - Every Playwright spec must leave the shared headless as found (end_tx + new_project at the end); put that line in every e2e brief.
 - DSP briefs that could add latency (look-ahead, FIR, oversampling) must say: never shift existing timing expectations in tests; avoid the latency or compensate it engine-wide. (C-179: a 5 ms look-ahead limiter shifted every onset and broke recording alignment.)
+- Critic briefs must cap exploration ("≤ 20 tool calls, then deliver the report"): the M9 critic hit its turn limit with no report and needed a resume.
