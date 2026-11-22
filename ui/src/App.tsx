@@ -1,3 +1,14 @@
+import {
+  Circle,
+  Metronome,
+  Play,
+  Redo2,
+  Repeat,
+  Settings,
+  Sparkles,
+  Square,
+  Undo2,
+} from "lucide-solid";
 import { createSignal, onCleanup, onMount } from "solid-js";
 import { createMirror, createTransportMirror } from "./store";
 import { pickTransport } from "./transport";
@@ -391,11 +402,12 @@ export default function App(props: { transport?: Transport }) {
         <h1 class="transport-title">RamiWebDAW</h1>
         <button
           type="button"
+          class="icon-btn transport-play"
           aria-label={playing() ? "Stop" : "Play"}
-          title="Start or stop playback (Space)."
+          title="Start or stop playback (Space). Stop returns to where play began."
           onClick={togglePlay}
         >
-          {playing() ? "Stop" : "Play"}
+          {playing() ? <Square /> : <Play />}
         </button>
         <span
           class="position-readout"
@@ -443,19 +455,21 @@ export default function App(props: { transport?: Transport }) {
           type="button"
           aria-label="Loop"
           aria-pressed={loopRegion() !== null}
-          title="Toggle the loop region; enabling it with no loop sets one bar."
+          title="Loop (on/off). Turning it on with no loop set loops one bar; drag on the Playlist ruler to set the range."
+          class="icon-btn"
           onClick={toggleLoop}
         >
-          Loop
+          <Repeat />
         </button>
         <button
           type="button"
           aria-label="Metronome"
           aria-pressed={metronomeOn()}
-          title="Toggle the metronome click during playback."
+          title="Metronome click during playback (on/off)."
+          class="icon-btn"
           onClick={toggleMetronome}
         >
-          Met
+          <Metronome />
         </button>
         <button
           type="button"
@@ -463,9 +477,10 @@ export default function App(props: { transport?: Transport }) {
           aria-pressed={anyAudioArmed() ? recordingNow() : recordArmed()}
           data-testid="record-toggle"
           title="Record: with an armed audio track it starts and stops audio recording (R does the same); otherwise it arms piano-key recording, writing a note at the playhead while playing."
+          class="icon-btn transport-rec"
           onClick={onRecordClick}
         >
-          Rec
+          <Circle />
         </button>
         <span
           class="octave-readout"
@@ -487,27 +502,32 @@ export default function App(props: { transport?: Transport }) {
           aria-expanded={settingsOpen()}
           aria-controls="settings-panel"
           title="Open or close the Settings panel."
+          class="icon-btn"
           onClick={toggleSettings}
         >
-          ⚙
+          <Settings />
         </button>
         <button
           type="button"
           data-testid="undo-button"
+          class="icon-btn"
+          aria-label="Undo"
           disabled={!context()?.can_undo}
           title="Undo the last change (Ctrl+Z)."
           onClick={() => runHistory("undo")}
         >
-          Undo
+          <Undo2 />
         </button>
         <button
           type="button"
           data-testid="redo-button"
+          class="icon-btn"
+          aria-label="Redo"
           disabled={!context()?.can_redo}
           title="Redo the last undone change (Ctrl+Y or Ctrl+Shift+Z)."
           onClick={() => runHistory("redo")}
         >
-          Redo
+          <Redo2 />
         </button>
         <button
           type="button"
@@ -516,6 +536,7 @@ export default function App(props: { transport?: Transport }) {
           title="Open or close the agent panel (Ctrl+K)."
           onClick={toggleAgent}
         >
+          <Sparkles />
           Agent
         </button>
       </header>

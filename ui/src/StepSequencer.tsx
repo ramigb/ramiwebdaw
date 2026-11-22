@@ -29,6 +29,7 @@ import {
 } from "./openPattern";
 import { SAMPLE_DRAG_MIME } from "./Browser";
 import { addInstrumentTrack, newPatternOnTrack } from "./trackActions";
+import { Trash2 } from "lucide-solid";
 
 const STEP_TICKS = 240;
 
@@ -554,10 +555,12 @@ export default function StepSequencer(props: {
                       <button
                         type="button"
                         data-testid={`remove-pad-${row.key}`}
+                        class="icon-btn"
+                        aria-label={`Remove the ${row.label} pad`}
                         title={`Remove the ${row.label} pad (one undoable step).`}
                         onClick={() => removePad(pad)}
                       >
-                        ×
+                        <Trash2 />
                       </button>
                     </>
                   )}

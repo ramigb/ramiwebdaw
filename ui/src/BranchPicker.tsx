@@ -19,6 +19,7 @@
  * `create_branch`/`switch_branch` report `changed:false`/`true`
  * unevenly and the mirror owns `branch`/`conflicts`.
  */
+import { GitBranch } from "lucide-solid";
 import {
   createEffect,
   createSignal,
@@ -165,6 +166,7 @@ export default function BranchPicker(props: {
         title="The current branch — click to list, create, switch or merge branches."
         onClick={() => setOpen((o) => !o)}
       >
+        <GitBranch />
         <span class="branch-name" data-testid="branch-name">
           {currentName()}
         </span>

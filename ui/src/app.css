@@ -18,7 +18,9 @@ body {
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-md);
-  line-height: 1.4;
+  line-height: 1.35;
+  font-feature-settings: "tnum", "cv11";
+  -webkit-font-smoothing: antialiased;
 }
 
 button {
@@ -27,8 +29,31 @@ button {
   background: var(--bg-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
-  padding: var(--space-1);
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
   cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+
+/* Icons inside controls: one size, never shrink, inherit the text color. */
+button svg,
+.icon {
+  width: var(--icon);
+  height: var(--icon);
+  flex: none;
+}
+
+/* A square button holding only an icon (its aria-label names it). */
+button.icon-btn {
+  width: var(--control-h);
+  padding: 0;
 }
 
 button[aria-expanded="true"],
@@ -48,8 +73,9 @@ input[type="number"] {
   background: var(--bg-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
-  padding: var(--space-1);
-  width: 72px;
+  height: var(--control-h);
+  padding: 0 var(--space-2);
+  width: 64px;
 }
 
 input[type="number"]:focus {
@@ -63,7 +89,8 @@ input[type="text"] {
   background: var(--bg-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
-  padding: var(--space-1);
+  height: var(--control-h);
+  padding: 0 var(--space-2);
   min-width: 0;
 }
 
@@ -78,7 +105,8 @@ select {
   background: var(--bg-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
-  padding: var(--space-1);
+  height: var(--control-h);
+  padding: 0 var(--space-1);
 }
 
 select:focus {
@@ -581,6 +609,14 @@ select:focus {
   flex: 1;
   min-width: 0;
   font-size: var(--text-xs);
+}
+
+/* Track-header controls are smaller than toolbar controls. */
+.pl-lane-head button,
+.pl-lane-head select {
+  min-height: 20px;
+  height: 20px;
+  --icon: 13px;
 }
 
 .pl-flag,
@@ -1760,7 +1796,7 @@ input[type="password"]:focus {
 
 .mixer-strip {
   flex: none;
-  width: 96px;
+  width: 128px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -2066,4 +2102,50 @@ input[type="password"]:focus {
 .context-menu-why {
   color: var(--text-muted);
   font-size: var(--text-xs);
+}
+
+/* ---- Visual pass: icons and density (FL-ish creative tool). ---- */
+
+/* Record reads red; filled while armed/recording. */
+.transport-rec {
+  color: var(--danger);
+}
+.transport-rec[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+.transport-play svg {
+  fill: currentColor;
+}
+
+/* Instruments list: icon + name in one row. */
+.browser-instrument {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.browser-icon {
+  color: var(--text-muted);
+}
+.browser-instrument:hover .browser-icon {
+  color: var(--accent);
+}
+
+/* View tabs: a segmented strip, not loose buttons. */
+.view-tabs {
+  gap: 0;
+}
+.view-tabs > button {
+  border-radius: 0;
+  margin-left: -1px;
+}
+.view-tabs > button:first-child {
+  border-radius: var(--radius-1) 0 0 var(--radius-1);
+  margin-left: 0;
+}
+.view-tabs > button:last-child {
+  border-radius: 0 var(--radius-1) var(--radius-1) 0;
+}
+.view-tabs > button[aria-pressed="true"] {
+  position: relative;
+  background: var(--bg-0);
 }

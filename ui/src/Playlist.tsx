@@ -62,6 +62,16 @@ import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
 import { dropAudioFiles } from "./audioDrop";
+import {
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Plus,
+  Scissors,
+  Trash2,
+  Unlink,
+  VolumeX,
+} from "lucide-solid";
 import { openPatternTarget } from "./openPattern";
 import { focusTrack } from "./trackActions";
 import { flipIndex } from "./keyboard";
@@ -2157,6 +2167,7 @@ export default function Playlist(props: {
             title="Split the selected clips at the playhead (Alt+click a clip to split where you click)."
             onClick={() => void splitAtPlayhead()}
           >
+            <Scissors />
             Split
           </button>
           <button
@@ -2169,6 +2180,7 @@ export default function Playlist(props: {
             title="Mute or unmute the selected clips (M)."
             onClick={toggleMuteSelection}
           >
+            <VolumeX />
             Mute
           </button>
           <button
@@ -2178,6 +2190,7 @@ export default function Playlist(props: {
             title="Duplicate the selected clips right after themselves (Ctrl+D); copies stay linked to the same pattern stack."
             onClick={duplicateSelection}
           >
+            <Copy />
             Duplicate
           </button>
           <button
@@ -2187,6 +2200,7 @@ export default function Playlist(props: {
             title="Delete the selected clips (Del)."
             onClick={deleteSelection}
           >
+            <Trash2 />
             Delete
           </button>
           <button
@@ -2201,6 +2215,7 @@ export default function Playlist(props: {
               }
             }}
           >
+            <Unlink />
             Make unique
           </button>
         </span>
@@ -2591,7 +2606,8 @@ export default function Playlist(props: {
                 title="Add a section label over the timeline — covers the loop region when one is set, else the bar under the playhead (1 bar)."
                 onClick={() => void addSection()}
               >
-                + Section
+                <Plus />
+                Section
               </button>
             </div>
             <div class="pl-sections-strip">
@@ -2837,6 +2853,7 @@ export default function Playlist(props: {
                         class="pl-head-btn"
                         data-testid={`track-up-${track.id}`}
                         disabled={index() === 0}
+                        aria-label={`Move ${track.name} up`}
                         title="Move this track up one lane."
                         onClick={() =>
                           run({
@@ -2845,13 +2862,14 @@ export default function Playlist(props: {
                           })
                         }
                       >
-                        ↑
+                        <ChevronUp />
                       </button>
                       <button
                         type="button"
                         class="pl-head-btn"
                         data-testid={`track-down-${track.id}`}
                         disabled={index() === tracks().length - 1}
+                        aria-label={`Move ${track.name} down`}
                         title="Move this track down one lane."
                         onClick={() =>
                           run({
@@ -2860,7 +2878,7 @@ export default function Playlist(props: {
                           })
                         }
                       >
-                        ↓
+                        <ChevronDown />
                       </button>
                       <button
                         type="button"
@@ -2872,9 +2890,14 @@ export default function Playlist(props: {
                             ? "Click again to remove this track and its clips (one undo step)."
                             : "Remove this track — asks for a second click before removing."
                         }
+                        aria-label={
+                          confirmRemove() === track.id
+                            ? "Sure?"
+                            : `Remove ${track.name}`
+                        }
                         onClick={() => onRemoveClick(track)}
                       >
-                        {confirmRemove() === track.id ? "Sure?" : "Remove"}
+                        {confirmRemove() === track.id ? "Sure?" : <Trash2 />}
                       </button>
                       <button
                         type="button"
@@ -2888,7 +2911,8 @@ export default function Playlist(props: {
                           )
                         }
                       >
-                        + lane
+                        <Plus />
+                        lane
                       </button>
                     </div>
                     <Show when={lanePickerFor() === track.id}>

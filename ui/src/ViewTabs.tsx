@@ -6,7 +6,8 @@
  * never a local signal. When no view is reported yet the mirror's
  * fallback matches the main view's own default (Steps).
  */
-import { For } from "solid-js";
+import { For, type JSX } from "solid-js";
+import { Grid3x3, Piano, Rows3, SlidersVertical } from "lucide-solid";
 import { viewState } from "./openPattern";
 import type { ContextMirror } from "./store";
 
@@ -18,11 +19,12 @@ const TABS: ReadonlyArray<{
   keyHint: string;
   /** data-testid of the view root that grabs focus on activation. */
   focus: string;
+  icon: () => JSX.Element;
 }> = [
-  { view: "playlist", label: "Playlist", keyHint: "F5", focus: "playlist" },
-  { view: "steps", label: "Steps", keyHint: "F6", focus: "step-sequencer" },
-  { view: "piano", label: "Piano", keyHint: "F7", focus: "piano-roll" },
-  { view: "mixer", label: "Mixer", keyHint: "F9", focus: "mixer" },
+  { view: "playlist", label: "Playlist", keyHint: "F5", focus: "playlist", icon: () => <Rows3 /> },
+  { view: "steps", label: "Steps", keyHint: "F6", focus: "step-sequencer", icon: () => <Grid3x3 /> },
+  { view: "piano", label: "Piano", keyHint: "F7", focus: "piano-roll", icon: () => <Piano /> },
+  { view: "mixer", label: "Mixer", keyHint: "F9", focus: "mixer", icon: () => <SlidersVertical /> },
 ];
 
 export default function ViewTabs(props: {
@@ -44,6 +46,7 @@ export default function ViewTabs(props: {
             title={`${tab.label} (${tab.keyHint})`}
             onClick={() => props.onActivate(tab.view, tab.focus)}
           >
+            {tab.icon()}
             {tab.label}
           </button>
         )}

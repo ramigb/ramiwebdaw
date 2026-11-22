@@ -46,6 +46,8 @@ date when adding dependencies or pinned model downloads.
 | Name | Version | License | Used by |
 |------|---------|---------|---------|
 | solid-js | 1.9.20 | MIT | ui (UI framework) |
+| lucide-solid | 1.77.0 | ISC | ui (icons: transport, view tabs, track headers, Browser) |
+| @fontsource-variable/inter | 5.3.0 | OFL-1.1 | ui (Inter variable font, bundled so the app works offline) |
 | vite | 8.3.8 | MIT | ui (dev server + build) |
 | vite-plugin-solid | 2.11.17 | MIT | ui (Solid transform for Vite) |
 | typescript | 7.0.2 | Apache-2.0 | ui (`tsc --noEmit` typecheck) |

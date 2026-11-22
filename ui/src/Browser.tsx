@@ -42,8 +42,23 @@ import {
   kindOf,
 } from "./trackActions";
 import { openPatternTarget } from "./openPattern";
+import { AudioWaveform, Drum, KeyboardMusic, Scissors } from "lucide-solid";
 import { dropAudioFiles } from "./audioDrop";
 import ContextMenu, { type MenuItem, type MenuState } from "./ContextMenu";
+
+/** One icon per instrument, so the list reads at a glance. */
+function InstrumentIcon(props: { preset: string }) {
+  switch (props.preset) {
+    case "starter_kit":
+      return <Drum class="icon browser-icon" />;
+    case "sampler_melodic":
+      return <KeyboardMusic class="icon browser-icon" />;
+    case "slicer":
+      return <Scissors class="icon browser-icon" />;
+    default:
+      return <AudioWaveform class="icon browser-icon" />;
+  }
+}
 
 /** dataTransfer type a step-sequencer row accepts on drop. */
 export const SAMPLE_DRAG_MIME = "application/x-rdaw-sample";
@@ -764,8 +779,8 @@ export default function Browser(props: {
                     onClick={() => addInstrumentTrack(p.id, p.name)}
                     onContextMenu={(e) => instrumentMenu(e, p.id, p.name)}
                   >
-                    {p.name}
-                    <span class="browser-tag">{p.kind}</span>
+                    <InstrumentIcon preset={p.id} />
+                    <span class="browser-item-name">{p.name}</span>
                   </li>
                 )}
               </For>
