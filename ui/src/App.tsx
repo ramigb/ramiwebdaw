@@ -8,8 +8,9 @@ import {
   Sparkles,
   Square,
   Undo2,
+  X,
 } from "lucide-solid";
-import { createSignal, onCleanup, onMount } from "solid-js";
+import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { createMirror, createTransportMirror } from "./store";
 import { pickTransport } from "./transport";
 import type { Command, Transport } from "./transport";
@@ -147,6 +148,28 @@ export default function App(props: { transport?: Transport }) {
   // command is dispatched once on commit, never per keystroke.
   const [draft, setDraft] = createSignal<string | null>(null);
   const [commandError, setCommandError] = createSignal<string | null>(null);
+
+  // First-run hint: a slim docked strip naming the three first steps.
+  // Dismissal is a UI preference, not project state — it lives in
+  // localStorage (read once at mount) and never touches the doc.
+  const HINT_KEY = "rdaw.hint.dismissed";
+  const [hintDismissed, setHintDismissed] = createSignal(
+    (() => {
+      try {
+        return localStorage.getItem(HINT_KEY) === "1";
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const dismissHint = () => {
+    setHintDismissed(true);
+    try {
+      localStorage.setItem(HINT_KEY, "1");
+    } catch {
+      // Storage unavailable — the strip stays hidden for this session.
+    }
+  };
 
   const tempoDisplay = () => {
     const d = draft();
@@ -495,7 +518,7 @@ export default function App(props: { transport?: Transport }) {
           data-testid="octave-readout"
           title="PC-keyboard piano octave: the bottom letter row (Z…) plays from this note; - and = shift it."
         >
-          {noteName(octaveBase())}
+          Octave {noteName(octaveBase())}
         </span>
         {commandError() && (
           <p class="field-error" data-testid="tempo-error" role="alert">
@@ -564,6 +587,24 @@ export default function App(props: { transport?: Transport }) {
         aria-label="Main view"
         data-readonly={previewing() || undefined}
       >
+        <Show when={!hintDismissed()}>
+          <div class="first-run-hint" data-testid="first-run-hint">
+            <p class="first-run-hint-text">
+              Click steps to make a beat · Shift+D to roll the dice · Ctrl+K to
+              ask the agent
+            </p>
+            <button
+              type="button"
+              class="icon-btn"
+              data-testid="first-run-hint-dismiss"
+              aria-label="Dismiss hint"
+              title="Dismiss hint"
+              onClick={dismissHint}
+            >
+              <X />
+            </button>
+          </div>
+        </Show>
         <ViewTabs context={context} onActivate={showAndFocus} />
         {viewState(context())?.view === "piano" ? (
           <PianoRoll

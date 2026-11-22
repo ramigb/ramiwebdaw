@@ -173,7 +173,7 @@ describe("automation lanes in the playlist", () => {
     return r.value as Record<string, unknown>;
   };
 
-  it("the + lane control docks a picker listing the track's targets, and picking adds the lane", async () => {
+  it("the + Automation control docks a picker listing the track's targets, and picking adds the lane", async () => {
     const transport = new FakeTransport();
     const { track_id: track } = await dispatch(transport, {
       cmd: "add_track",

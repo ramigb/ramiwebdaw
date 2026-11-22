@@ -110,10 +110,10 @@ describe("PC keyboard as piano", () => {
   it("= shifts the octave: Equal then Z auditions key 60", async () => {
     const { transport, trackId, getByTestId } = await renderProject();
     const spy = vi.spyOn(transport, "dispatch");
-    expect(getByTestId("octave-readout").textContent).toBe("C3");
+    expect(getByTestId("octave-readout").textContent).toBe("Octave C3");
 
     fireEvent.keyDown(window, { code: "Equal", key: "=" });
-    expect(getByTestId("octave-readout").textContent).toBe("C4");
+    expect(getByTestId("octave-readout").textContent).toBe("Octave C4");
 
     fireEvent.keyDown(window, { code: "KeyZ", key: "z" });
     expect(spy).toHaveBeenCalledWith({

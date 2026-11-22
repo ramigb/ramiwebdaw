@@ -278,7 +278,11 @@ export default function HistoryScrubber(props: {
           </button>
         </div>
       </Show>
-      <div class="hist-row">
+      <div
+        class="hist-row"
+        title="Every change you made. Click a point to preview the project at that moment."
+      >
+        <p class="region-label hist-label">History</p>
         <canvas
           ref={(el) => {
             canvas = el;

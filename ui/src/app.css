@@ -374,6 +374,27 @@ select:focus {
   flex-direction: column;
 }
 
+/* The first-run hint: a slim docked strip at the top of the main view
+ * naming the three first steps. Dismissal is a localStorage UI
+ * preference — calm, muted, never animated and never floating. */
+.first-run-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  margin-bottom: var(--space-1);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.first-run-hint-text {
+  flex: 1;
+  margin: 0;
+}
+
 /* The docked view switcher at the top of the main area — the visible
  * counterpart of the F5/F6/F7/F9 keys. Flat buttons; the active one is
  * marked with aria-pressed, which the shared button rule paints accent. */
@@ -673,7 +694,7 @@ select:focus {
   padding-top: 2px;
 }
 
-/* The "+ lane" control and its docked inline target picker — sits in
+/* The "+ Automation" control and its docked inline target picker — sits in
  * the track head like the color palette, never a floating popup. */
 .pl-add-lane {
   flex: none;
@@ -1143,11 +1164,6 @@ input[type="range"] {
   white-space: nowrap;
 }
 
-.step-row-len {
-  width: 56px;
-  flex: none;
-}
-
 .step-cells {
   display: flex;
   gap: 2px;
@@ -1450,6 +1466,10 @@ input[type="range"] {
   align-items: center;
   gap: var(--space-2);
   min-height: 40px;
+}
+
+.hist-label {
+  flex: none;
 }
 
 .hist-canvas {

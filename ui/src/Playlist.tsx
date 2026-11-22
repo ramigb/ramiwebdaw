@@ -656,7 +656,7 @@ export default function Playlist(props: {
     ready: boolean;
     pct: number;
   } | null>(null);
-  // The track whose "+ lane" target picker is docked open; null =
+  // The track whose "+ Automation" target picker is docked open; null =
   // closed. Picking a target dispatches ONE add_automation_lane.
   const [lanePickerFor, setLanePickerFor] = createSignal<string | null>(null);
   // The `list_effect_kinds` table feeds effect-param lane targets and
@@ -2720,6 +2720,7 @@ export default function Playlist(props: {
                           background: `var(--track-${track.color + 1})`,
                         }}
                         aria-expanded={paletteFor() === track.id}
+                        aria-label={`${track.name} color`}
                         title="Track color — click to open the palette row, then pick a color."
                         onClick={() =>
                           setPaletteFor(
@@ -2904,7 +2905,7 @@ export default function Playlist(props: {
                         class="pl-add-lane"
                         data-testid={`track-add-lane-${track.id}`}
                         aria-expanded={lanePickerFor() === track.id}
-                        title="Add an automation lane under this track — pick which parameter it drives."
+                        title="Add an automation lane to this track — pick which parameter it drives."
                         onClick={() =>
                           setLanePickerFor(
                             lanePickerFor() === track.id ? null : track.id,
@@ -2912,7 +2913,7 @@ export default function Playlist(props: {
                         }
                       >
                         <Plus />
-                        lane
+                        Automation
                       </button>
                     </div>
                     <Show when={lanePickerFor() === track.id}>
@@ -2959,6 +2960,7 @@ export default function Playlist(props: {
                               data-testid={`track-palette-${track.id}-${c}`}
                               style={{ background: `var(--track-${c + 1})` }}
                               aria-pressed={track.color === c}
+                              aria-label={`Palette color ${c + 1}`}
                               title={`Set the track's color to palette color ${c + 1}.`}
                               onClick={() => {
                                 setPaletteFor(null);
