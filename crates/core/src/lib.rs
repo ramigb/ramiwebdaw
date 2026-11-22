@@ -1,6 +1,7 @@
 //! RamiWebDAW core: Loro document schema, typed project model,
 //! Command/Query dispatch, undo, branches, history.
 
+pub mod capture;
 pub mod command;
 mod conflict;
 pub mod core;
@@ -12,10 +13,11 @@ pub mod model;
 pub mod params;
 pub mod theory;
 
+pub use crate::capture::{BeatHit, BeatLabel, HumNote};
 pub use crate::core::{
-    analyze_features, base64_encode, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, Core,
-    CoreError, DispatchOk, PreviewSource, RecordingState, StemTrack, TransportState, ViewState,
-    ANALYZE_FEATURES, METER_FLOOR_DB, STEM_NAMES,
+    analyze_features, base64_encode, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, CaptureSource,
+    Core, CoreError, DispatchOk, PreviewSource, RecordingState, StemTrack, TransportState,
+    ViewState, ANALYZE_FEATURES, CAPTURE_RECORD_BARS_MAX, METER_FLOOR_DB, STEM_NAMES,
 };
 pub use command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
 pub use doc::{DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc};

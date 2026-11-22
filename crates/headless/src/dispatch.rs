@@ -1689,6 +1689,8 @@ mod tests {
                 "download_model",
                 "split_stems",
                 "cancel_job",
+                "hum_to_notes",
+                "beatbox_to_pattern",
                 "preview_sample",
                 "audition_note",
                 "add_chat_message",

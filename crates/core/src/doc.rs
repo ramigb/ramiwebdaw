@@ -3486,7 +3486,7 @@ fn read_pattern_origin(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Pa
 /// strength or an unknown focus.
 fn valid_pattern_origin(o: &PatternOrigin) -> bool {
     match o {
-        PatternOrigin::Manual => true,
+        PatternOrigin::Manual | PatternOrigin::Hum | PatternOrigin::Beatbox => true,
         PatternOrigin::Dice {
             parent,
             strength,

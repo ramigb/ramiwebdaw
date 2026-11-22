@@ -6414,6 +6414,13 @@ export class FakeTransport implements Transport {
         this.readyModels.add(name);
         return ok({ status: wasReady ? "ready" : "downloading" }, false);
       }
+      // shortcut: answered like a document-only core; C-252 gives the fake a real landing for the Hum/Beatbox buttons.
+      case "hum_to_notes":
+      case "beatbox_to_pattern":
+        return err(
+          "engine_required",
+          `${cmd.cmd} runs its ML model in the host (the app or rdaw-headless); this in-browser fake can't transcribe audio`,
+        );
       // `split_stems` is a host-side job in core: the model must be
       // downloaded, then the split runs in the background while
       // `job_status` reports progress — the stems land as new audio

@@ -3500,7 +3500,7 @@
       "name": "set_slice_markers"
     },
     {
-      "description": "Set a slicer track's slice markers automatically.\n\n`track`: id of a slicer-instrument track (same target as\n`set_slice_markers`: a `get_track` → `kind.instrument.type ==\n\"slicer\"` track — another instrument kind errors naming it and\nlisting the slicer tracks). `method`: where the markers come\nfrom —\n\n- `\"transients\"`: onset detection over the sliced file's mono\n  mixdown — one marker per detected hit, each sitting on a\n  real transient (nothing is forced at 0: audio before the\n  first onset simply belongs to no slice's start). Args:\n  `sensitivity` 0.0–1.0, default 0.5 — higher catches fainter\n  hits; `count` does not apply — sending it errors, drop it.\n  No detectable transients errors saying to raise sensitivity\n  or use `\"grid\"`. More onsets than the marker cap keeps the\n  first `cap` and reports `\"truncated\":true`. Needs the audio\n  blob on this machine (`audio_not_synced` while it fetches).\n- `\"grid\"`: `count` evenly spaced markers —\n  `i × duration / count` for i in 0..count, so slice 0 always\n  starts at 0. `count` is required: 1 to the track's marker\n  cap (`128 - root_key`, 92 on a default-root slicer — the\n  error names the max). `sensitivity` does not apply —\n  sending it errors, drop it.\n\nWrites through the same path as `set_slice_markers`: one\ncommit, one undo step, `changed:false` when the computed\nmarkers equal the current ones. Returns\n`{\"track_id\":\"<id>\",\"markers_sec\":[...],\"slices\":<N>,\"method\":\"<method>\"}`\nplus `\"truncated\":true|false` for `\"transients\"`. Undoable.\nGrid call: `{\"cmd\":\"auto_slice\",\"args\":{\"track\":\"t3f9k1\",\"method\":\"grid\",\"count\":16}}`.\n\nExample: `{\"cmd\":\"auto_slice\",\"args\":{\"track\":\"t3f9k1\",\"method\":\"transients\"}}`",
+      "description": "Set a slicer track's slice markers automatically.\n\n`track`: id of a slicer-instrument track (same target as\n`set_slice_markers`: a `get_track` → `kind.instrument.type ==\n\"slicer\"` track — another instrument kind errors naming it and\nlisting the slicer tracks). `method`: where the markers come\nfrom —\n\n- `\"transients\"`: onset detection over the sliced file's mono\n  mixdown — one marker per detected hit, each sitting on a\n  real transient (nothing is forced at 0: audio before the\n  first onset simply belongs to no slice's start). Args:\n  `sensitivity` 0.0–1.0, default 0.5 — higher catches fainter\n  hits; `count` does not apply — sending it errors, drop it.\n  On a separated stem (`split_stems`), use sensitivity ≈\n  0.1–0.2: faint bleed from the other stems slices as false\n  hits at 0.5.\n  No detectable transients errors saying to raise sensitivity\n  or use `\"grid\"`. More onsets than the marker cap keeps the\n  first `cap` and reports `\"truncated\":true`. Needs the audio\n  blob on this machine (`audio_not_synced` while it fetches).\n- `\"grid\"`: `count` evenly spaced markers —\n  `i × duration / count` for i in 0..count, so slice 0 always\n  starts at 0. `count` is required: 1 to the track's marker\n  cap (`128 - root_key`, 92 on a default-root slicer — the\n  error names the max). `sensitivity` does not apply —\n  sending it errors, drop it.\n\nWrites through the same path as `set_slice_markers`: one\ncommit, one undo step, `changed:false` when the computed\nmarkers equal the current ones. Returns\n`{\"track_id\":\"<id>\",\"markers_sec\":[...],\"slices\":<N>,\"method\":\"<method>\"}`\nplus `\"truncated\":true|false` for `\"transients\"`. Undoable.\nGrid call: `{\"cmd\":\"auto_slice\",\"args\":{\"track\":\"t3f9k1\",\"method\":\"grid\",\"count\":16}}`.\n\nExample: `{\"cmd\":\"auto_slice\",\"args\":{\"track\":\"t3f9k1\",\"method\":\"transients\"}}`",
       "input_schema": {
         "$defs": {
           "AutoSliceMethod": {
@@ -5093,6 +5093,86 @@
       },
       "kind": "command",
       "name": "cancel_job"
+    },
+    {
+      "description": "Turn a hummed take into notes: a local pitch model transcribes\nthe take, the notes quantize to the 16th grid and land as a\nNEW alternative in the track's slot — the previous pattern\nstays on the stack (flip back with `[` `]` or the stack badge).\n\n`track`: id of a melodic instrument track — a synth, melodic\nsampler or slicer. A kit or audio track errors and lists the\nmelodic track ids with their kinds.\n\nPass exactly one of `audio` or `record_bars` (sending both or\nneither errors saying which to pass):\n- `audio`: an audio id from `get_context` → `project.audio`\n  whose take is transcribed (the source file is never\n  modified).\n- `record_bars`: record this many bars — 1–16 — from the\n  input at the project tempo.\n\n`key_snap`: snap every detected note to the nearest pitch in\nthe project key (default true) — pass false to keep the\ntranscription chromatic.\n\nThe result lands in the slot of the track's earliest clip as\nthe new active alternative — a track with no clip gets a slot\nand a clip at tick 0. Returns `{\"pattern_id\":\"<id>\"}`; the\nlanding is ONE undo step (\"Hum to notes\"). Served by the host\n(the app or `rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"cmd\":\"hum_to_notes\",\"args\":{\"track\":\"t3f9k1\",\"record_bars\":4}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "default": null,
+            "description": "Audio id to transcribe — exactly one of\n`audio`/`record_bars`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key_snap": {
+            "default": null,
+            "description": "Snap detected notes into the project key; default true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "record_bars": {
+            "default": null,
+            "description": "Bars to record from the input, 1–16 — exactly one of\n`audio`/`record_bars`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "track": {
+            "description": "Id of a melodic instrument track (synth, melodic sampler\nor slicer).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "hum_to_notes"
+    },
+    {
+      "description": "Turn a beatboxed take into a drum pattern: a local onset\ndetector + classifier labels each hit kick, snare or hat, the\nhits map onto the kit's pads and quantize to 16th steps,\nlanding as a NEW alternative in the track's slot — the\nprevious pattern stays on the stack.\n\n`track`: id of a kit track (a kit-sampler instrument — make\none with `add_track` preset `\"starter_kit\"`). A synth, slicer\nor audio track errors and lists the kit track ids.\n\nPass exactly one of `audio` or `record_bars` (sending both or\nneither errors saying which to pass):\n- `audio`: an audio id from `get_context` → `project.audio`\n  whose take is transcribed (the source file is never\n  modified).\n- `record_bars`: record this many bars — 1–16 — from the\n  input at the project tempo.\n\nHits land as one-step notes on the kit's kick/snare/hat pads —\nmatched by sample name (`kit:kick`, `kit:snare`,\n`kit:hat_closed`, …); a kit missing a needed pad errors and\nlists its pads. The result is the new active alternative in\nthe slot of the track's earliest clip — a track with no clip\ngets a slot and a clip at tick 0. Returns\n`{\"pattern_id\":\"<id>\"}`; the landing is ONE undo step\n(\"Beatbox to pattern\"). Served by the host (the app or\n`rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"cmd\":\"beatbox_to_pattern\",\"args\":{\"track\":\"t3f9k1\",\"audio\":\"a4f2c1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "default": null,
+            "description": "Audio id to transcribe — exactly one of\n`audio`/`record_bars`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "record_bars": {
+            "default": null,
+            "description": "Bars to record from the input, 1–16 — exactly one of\n`audio`/`record_bars`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "track": {
+            "description": "Id of a kit (drum sampler) track.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "beatbox_to_pattern"
     },
     {
       "description": "Hear a sample once through the engine's preview voice — mixed\nover whatever is playing, also while stopped. Runtime only: no\ndocument write, NOT undoable, never synced.\n\nPass exactly one of `sample` or `path`:\n- `sample`: a `\"kit:<name>\"` starter-kit ref — the same refs\n  `add_pad` accepts (an unknown ref errors and lists them).\n- `path`: an absolute file path as returned by a\n  `search_samples` folder hit (`results[].path`). It must\n  canonicalize to a file under a folder in\n  `list_library_folders`; any other path errors and lists the\n  folders — arbitrary paths are never read. Only `.wav` files\n  preview for now: other extensions error \"preview supports\n  .wav until the M7 decoder; use a kit sample or a .wav\".\n\n`gain_db`: preview loudness, −60–12 dB, default 0. A new\npreview cuts the one still sounding. With no audio engine\nattached (document-only host, no output) the call still\nvalidates and returns `{\"previewing\":\"<name>\"}` — there is\nsimply nothing to play through. Returns\n`{\"previewing\":\"<name>\"}` — the kit sample name or the file\nstem.\n\nExample: `{\"cmd\":\"preview_sample\",\"args\":{\"sample\":\"kit:snare\"}}`",

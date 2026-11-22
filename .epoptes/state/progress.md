@@ -113,3 +113,5 @@ One row per round, newest at the bottom.
 | c37 | 0h30m | C-239, C-237 | blocked | stems Playwright story green; onset fix broke render_analyze, reverted |
 | c37 | 0h40m | C-238 | ok | M12 section of milestones-check filled (fails only on hero4) |
 | c38 | 0h21m | C-239 C-236 M12-critic | ok | onsets energy merge; hero4 PASS; M12 done, 4 critic cards |
+| c38 | 0h40m | C-247 C-246 | ok | hero6 fixture/checker; Basic Pitch 16/16 vowel tones |
+| c38 | 1h15m | C-248 C-242 C-244 | ok | hum/beatbox commands + core landing; auto_slice stem hint |

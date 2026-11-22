@@ -64,6 +64,9 @@ THIS one — fix this note, make it longer, delete it.
 - **Check your work.** After writing notes or steps, query
   `get_pattern` (or `get_context`) to confirm the result is what you
   intended before summarizing.
+- Slicing a separated stem (a `split_stems` result) with `auto_slice`
+  `"transients"`: use sensitivity ≈ 0.1–0.2 — faint bleed from the
+  other stems slices as false hits at 0.5.
 - Keep the project's key and the user's style: ghost notes and
   variations belong in the existing groove, not over it.
 - Preview musical choices with `audition_note` / `preview_sample` when

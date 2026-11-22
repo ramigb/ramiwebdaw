@@ -733,8 +733,8 @@ pub struct Pattern {
     pub origin: PatternOrigin,
 }
 
-/// How a pattern was created. Serde-tagged by `"type"`; agent, hum and
-/// beatbox origins arrive with their milestones.
+/// How a pattern was created. Serde-tagged by `"type"`; the agent
+/// origin arrives with its milestone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PatternOrigin {
@@ -753,6 +753,10 @@ pub enum PatternOrigin {
         /// `"velocity"` | `"all"`.
         focus: String,
     },
+    /// Transcribed from a hummed take by `hum_to_notes`.
+    Hum,
+    /// Transcribed from a beatboxed take by `beatbox_to_pattern`.
+    Beatbox,
 }
 
 /// A single note inside a pattern.

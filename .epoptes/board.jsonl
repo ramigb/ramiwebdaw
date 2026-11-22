@@ -1016,3 +1016,12 @@
 {"ts":"2026-11-22T05:28:28.049Z","op":"set","id":"C-246","by":"orchestrator","cycle":38,"column":"review"}
 {"ts":"2026-11-22T05:29:12.562Z","op":"set","id":"C-246","by":"orchestrator","cycle":38,"column":"done"}
 {"ts":"2026-11-22T05:29:12.565Z","op":"comment","id":"C-246","text":"basic-pitch model (v0.4.0 pinned, sha256), BasicPitch::transcribe port of upstream v0.4.0 inference + note_creation; vowel tones 16/16","by":"orchestrator","cycle":38}
+{"ts":"2026-11-22T05:30:05.565Z","op":"set","id":"C-248","by":"orchestrator","cycle":38,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T05:30:05.851Z","op":"set","id":"C-242","by":"orchestrator","cycle":38,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T05:30:14.542Z","op":"set","id":"C-244","by":"orchestrator","cycle":38,"column":"done"}
+{"ts":"2026-11-22T05:30:14.544Z","op":"comment","id":"C-244","text":"Deviations line added (architecture.md)","by":"orchestrator","cycle":38}
+{"ts":"2026-11-22T05:42:07.434Z","op":"set","id":"C-248","by":"orchestrator","cycle":38,"column":"review"}
+{"ts":"2026-11-22T05:55:05.480Z","op":"set","id":"C-248","by":"orchestrator","cycle":38,"column":"done"}
+{"ts":"2026-11-22T05:55:05.487Z","op":"comment","id":"C-248","text":"hum_to_notes + beatbox_to_pattern commands, PatternOrigin::Hum/Beatbox, Core::land_hum/land_beatbox (1 undo step), 25 tests; schema regen; fake answers engine_required","by":"orchestrator","cycle":38}
+{"ts":"2026-11-22T05:55:05.816Z","op":"set","id":"C-242","by":"orchestrator","cycle":38,"column":"done"}
+{"ts":"2026-11-22T05:55:05.819Z","op":"comment","id":"C-242","text":"auto_slice doc + system.md: sensitivity 0.1-0.2 on separated stems (done inside C-248)","by":"orchestrator","cycle":38}

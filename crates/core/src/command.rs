@@ -1653,6 +1653,9 @@ pub enum Command {
     ///   first onset simply belongs to no slice's start). Args:
     ///   `sensitivity` 0.0–1.0, default 0.5 — higher catches fainter
     ///   hits; `count` does not apply — sending it errors, drop it.
+    ///   On a separated stem (`split_stems`), use sensitivity ≈
+    ///   0.1–0.2: faint bleed from the other stems slices as false
+    ///   hits at 0.5.
     ///   No detectable transients errors saying to raise sensitivity
     ///   or use `"grid"`. More onsets than the marker cap keeps the
     ///   first `cap` and reports `"truncated":true`. Needs the audio
@@ -2313,6 +2316,95 @@ pub enum Command {
         job_id: String,
     },
 
+    /// Turn a hummed take into notes: a local pitch model transcribes
+    /// the take, the notes quantize to the 16th grid and land as a
+    /// NEW alternative in the track's slot — the previous pattern
+    /// stays on the stack (flip back with `[` `]` or the stack badge).
+    ///
+    /// `track`: id of a melodic instrument track — a synth, melodic
+    /// sampler or slicer. A kit or audio track errors and lists the
+    /// melodic track ids with their kinds.
+    ///
+    /// Pass exactly one of `audio` or `record_bars` (sending both or
+    /// neither errors saying which to pass):
+    /// - `audio`: an audio id from `get_context` → `project.audio`
+    ///   whose take is transcribed (the source file is never
+    ///   modified).
+    /// - `record_bars`: record this many bars — 1–16 — from the
+    ///   input at the project tempo.
+    ///
+    /// `key_snap`: snap every detected note to the nearest pitch in
+    /// the project key (default true) — pass false to keep the
+    /// transcription chromatic.
+    ///
+    /// The result lands in the slot of the track's earliest clip as
+    /// the new active alternative — a track with no clip gets a slot
+    /// and a clip at tick 0. Returns `{"pattern_id":"<id>"}`; the
+    /// landing is ONE undo step ("Hum to notes"). Served by the host
+    /// (the app or `rdaw-headless`) — a document-only core answers
+    /// `engine_required`.
+    ///
+    /// Example: `{"cmd":"hum_to_notes","args":{"track":"t3f9k1","record_bars":4}}`
+    HumToNotes {
+        /// Id of a melodic instrument track (synth, melodic sampler
+        /// or slicer).
+        track: String,
+        /// Audio id to transcribe — exactly one of
+        /// `audio`/`record_bars`.
+        #[serde(default)]
+        audio: Option<String>,
+        /// Bars to record from the input, 1–16 — exactly one of
+        /// `audio`/`record_bars`.
+        #[serde(default)]
+        record_bars: Option<u32>,
+        /// Snap detected notes into the project key; default true.
+        #[serde(default)]
+        key_snap: Option<bool>,
+    },
+
+    /// Turn a beatboxed take into a drum pattern: a local onset
+    /// detector + classifier labels each hit kick, snare or hat, the
+    /// hits map onto the kit's pads and quantize to 16th steps,
+    /// landing as a NEW alternative in the track's slot — the
+    /// previous pattern stays on the stack.
+    ///
+    /// `track`: id of a kit track (a kit-sampler instrument — make
+    /// one with `add_track` preset `"starter_kit"`). A synth, slicer
+    /// or audio track errors and lists the kit track ids.
+    ///
+    /// Pass exactly one of `audio` or `record_bars` (sending both or
+    /// neither errors saying which to pass):
+    /// - `audio`: an audio id from `get_context` → `project.audio`
+    ///   whose take is transcribed (the source file is never
+    ///   modified).
+    /// - `record_bars`: record this many bars — 1–16 — from the
+    ///   input at the project tempo.
+    ///
+    /// Hits land as one-step notes on the kit's kick/snare/hat pads —
+    /// matched by sample name (`kit:kick`, `kit:snare`,
+    /// `kit:hat_closed`, …); a kit missing a needed pad errors and
+    /// lists its pads. The result is the new active alternative in
+    /// the slot of the track's earliest clip — a track with no clip
+    /// gets a slot and a clip at tick 0. Returns
+    /// `{"pattern_id":"<id>"}`; the landing is ONE undo step
+    /// ("Beatbox to pattern"). Served by the host (the app or
+    /// `rdaw-headless`) — a document-only core answers
+    /// `engine_required`.
+    ///
+    /// Example: `{"cmd":"beatbox_to_pattern","args":{"track":"t3f9k1","audio":"a4f2c1"}}`
+    BeatboxToPattern {
+        /// Id of a kit (drum sampler) track.
+        track: String,
+        /// Audio id to transcribe — exactly one of
+        /// `audio`/`record_bars`.
+        #[serde(default)]
+        audio: Option<String>,
+        /// Bars to record from the input, 1–16 — exactly one of
+        /// `audio`/`record_bars`.
+        #[serde(default)]
+        record_bars: Option<u32>,
+    },
+
     /// Hear a sample once through the engine's preview voice — mixed
     /// over whatever is playing, also while stopped. Runtime only: no
     /// document write, NOT undoable, never synced.
@@ -2572,6 +2664,8 @@ impl Command {
             Command::DownloadModel { .. } => "download_model",
             Command::SplitStems { .. } => "split_stems",
             Command::CancelJob { .. } => "cancel_job",
+            Command::HumToNotes { .. } => "hum_to_notes",
+            Command::BeatboxToPattern { .. } => "beatbox_to_pattern",
             Command::PreviewSample { .. } => "preview_sample",
             Command::AuditionNote { .. } => "audition_note",
             Command::AddChatMessage { .. } => "add_chat_message",
@@ -3848,6 +3942,23 @@ mod tests {
                 "cancel_job",
             ),
             (
+                Command::HumToNotes {
+                    track: String::new(),
+                    audio: None,
+                    record_bars: None,
+                    key_snap: None,
+                },
+                "hum_to_notes",
+            ),
+            (
+                Command::BeatboxToPattern {
+                    track: String::new(),
+                    audio: None,
+                    record_bars: None,
+                },
+                "beatbox_to_pattern",
+            ),
+            (
                 Command::PreviewSample {
                     sample: None,
                     path: None,
@@ -4144,6 +4255,17 @@ mod tests {
             },
             Command::CancelJob {
                 job_id: String::new(),
+            },
+            Command::HumToNotes {
+                track: String::new(),
+                audio: None,
+                record_bars: None,
+                key_snap: None,
+            },
+            Command::BeatboxToPattern {
+                track: String::new(),
+                audio: None,
+                record_bars: None,
             },
             Command::PreviewSample {
                 sample: None,
