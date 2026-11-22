@@ -993,6 +993,49 @@ describe("playlist sections lane", () => {
     );
   });
 
+  it("an open section rename survives an unrelated context refresh", async () => {
+    const transport = new FakeTransport();
+    const { section_id } = await dispatch(transport, {
+      cmd: "add_section",
+      args: { name: "Chorus", start: 0, end: BAR },
+    });
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.dblClick(
+      getByTestId(`playlist-section-${section_id}`).querySelector(
+        ".pl-section-name",
+      ) as HTMLElement,
+    );
+    const input = getByTestId(
+      `playlist-section-${section_id}-rename`,
+    ) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "Verse 2" } });
+
+    // A context refresh with the same sections but new objects (here
+    // via an unrelated set_loop) must not remount the open input —
+    // the playlist-loop element appearing proves the refresh landed.
+    await dispatch(transport, {
+      cmd: "set_loop",
+      args: { start: 2 * BAR, end: 3 * BAR },
+    });
+    await waitFor(() => getByTestId("playlist-loop"));
+
+    const same = getByTestId(
+      `playlist-section-${section_id}-rename`,
+    ) as HTMLInputElement;
+    expect(same).toBe(input);
+    expect(same.value).toBe("Verse 2");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    const updates = callsOf(spy, "update_section");
+    expect(updates).toHaveLength(1);
+    expect(updates[0][0]).toEqual({
+      cmd: "update_section",
+      args: { section: section_id, name: "Verse 2" },
+    });
+  });
+
   it("clicking a section sets the loop to it", async () => {
     const transport = new FakeTransport();
     const { section_id } = await dispatch(transport, {

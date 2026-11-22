@@ -1290,3 +1290,8 @@
 {"ts":"2026-11-22T22:11:14.976Z","op":"comment","id":"C-321","text":"Slicer markers accent, selected marker 2px light; numbered 16px flags (12px text) match Steps 'Slice N' rows; data-slice-count; 2 vitest; slicer + first-time specs green","by":"orchestrator","cycle":49}
 {"ts":"2026-11-22T22:25:55.239Z","op":"set","id":"C-322","by":"orchestrator","cycle":50,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-22T22:25:55.533Z","op":"set","id":"C-325","by":"orchestrator","cycle":50,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T22:48:03.481Z","op":"set","id":"C-322","by":"orchestrator","cycle":50,"column":"done"}
+{"ts":"2026-11-22T22:48:03.484Z","op":"comment","id":"C-322","text":"dice badge on every slotted clip (opens popover with Dice), energy-empty-hint, role select min-width + grouped move arrows, icon-only add-automation; vitest all green, playwright first-time/playlist/energy green; check.sh red only on C-191 flake (3/3 alone)","by":"orchestrator","cycle":50}
+{"ts":"2026-11-22T22:48:03.787Z","op":"set","id":"C-325","by":"orchestrator","cycle":50,"column":"done"}
+{"ts":"2026-11-22T22:48:03.789Z","op":"comment","id":"C-325","text":"story 2 uses page.mouse.wheel, polls scrollTop within 2 px","by":"orchestrator","cycle":50}
+{"ts":"2026-11-22T22:48:22.596Z","op":"set","id":"C-191","by":"orchestrator","cycle":50,"column":"doing","assignee":"frontend"}

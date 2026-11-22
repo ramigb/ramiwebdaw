@@ -728,11 +728,15 @@ export default function Playlist(props: {
   });
 
   /** `project.sections[]` → validated views, sorted by start like
-   * core materializes them. */
-  const sections = createMemo<SectionView[]>(() => {
+   * core materializes them. An entry whose id, name and range are
+   * unchanged reuses its previous view object — `For` keys rows by
+   * identity, so fresh objects would remount every section (and the
+   * open rename input with it) on any unrelated context refresh. */
+  const sections = createMemo<SectionView[]>((prev) => {
     const list = props.context()?.project.sections;
     if (!Array.isArray(list)) return [];
-    return list
+    const keep = new Map(prev.map((s) => [s.id, s]));
+    const next = list
       .flatMap((s): SectionView[] => {
         const o = s as {
           id?: unknown;
@@ -754,13 +758,22 @@ export default function Playlist(props: {
         ) {
           return [];
         }
-        return [{ id: o.id, name: o.name, start: o.start, end: o.end }];
+        const old = keep.get(o.id);
+        return old !== undefined &&
+          old.name === o.name &&
+          old.start === o.start &&
+          old.end === o.end
+          ? [old]
+          : [{ id: o.id, name: o.name, start: o.start, end: o.end }];
       })
       .sort(
         (a, b) =>
           a.start - b.start || a.end - b.end || a.id.localeCompare(b.id),
       );
-  });
+    return next.length === prev.length && next.every((s, i) => s === prev[i])
+      ? prev
+      : next;
+  }, []);
 
   /** `project.energy[]` → validated lane points (`tick` → the lane
    * editor's `ticks`): malformed or non-finite entries drop out,
