@@ -225,3 +225,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-22 · c45: milestones-check M1 after C-303 does NOT verify src-tauri (it type-checks only rdaw-engine/rdaw-headless for msvc) · flag the dialog plugin for Rami's Windows check instead.
 2026-11-22 · c45 for C-308: story 3 imports through the Slicer Source picker (not the Browser), so no raw audio clip plays along and the "hear the slices" check can't pass on the raw clip.
 2026-11-22 · c45 C-305: first-run hint dismissal lives in localStorage (rdaw.hint.dismissed), not the Loro doc · a UI preference, not project state; parity covers project state only.
+2026-11-22 · c46: M14.5 stays open after its check passed: ux-critic (ux 5) + critic filed 3 high fixes (C-312 Mixer strip clipping, C-313 Slicer panel overflow, C-316 screenshots miss Settings/popovers) · they break M14.5's own done-when items (readable Mixer strips, every view+menu screenshotted, §4.11 reachability)
+2026-11-22 · c46: hum_to_notes_record_bars test failure in check.sh treated as a load flake (3/3 alone, e2e-only diff), card C-311; rerun check.sh green

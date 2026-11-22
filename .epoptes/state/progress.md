@@ -137,3 +137,6 @@ One row per round, newest at the bottom.
 | c45 | 0h35m | C-303 | ok | Import audio button + dialog plugin; check.sh + M1 green |
 | c45 | 0h45m | C-305 | ok | first-run hint, labels, icon-button scan; check.sh green |
 | c45 | 1h12m | C-306 | ok | F-keys capture + uiError sweep + raw-error lint; check.sh green |
+| c46 | 0h22m | C-307 | ok | first-time stories 1+2 + shared helpers; check.sh green |
+| c46 | 0h48m | C-308 | ok | stories 3+4 + slice fixture; check.sh green after C-311 flake rerun |
+| c46 | 0h58m | C-309 | ok | check_M14_5 PASS; ux-critic 5/10 + critic → C-312..C-318 |

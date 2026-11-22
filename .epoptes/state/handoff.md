@@ -1,10 +1,10 @@
-# Handoff (end of cycle 45)
-CURRENT: M14.5 "Usable by a first-time user" (board id M14B; script id M14.5 → check_M14_5, still the "not built yet" placeholder). 0/4 done-when stories exist yet; every M14.5 feature card is done (C-306 too); only stories + check remain.
-M15 (C-276..C-283) PAUSED until M14.5 is done + Rami's Windows check (C-291). M16 cards C-293..C-298 are todo M16; C-26 must absorb them.
-Done c45: C-303 Import audio (Browser button → new audio track clip at tick 0, label "Import audio"; Slicer Source "Import…" → import_audio + set_instrument in one tx; pickPath.ts; latestAudio.ts; full-width Add folder) · C-305 first-run hint (localStorage rdaw.hint.dismissed), History label, "Octave C3", "+ Automation", ui/src/test/iconButtonScan.ts (findUnlabeledIconButtons, no vitest import → reuse in Playwright via page.evaluate).
-Windows-only (flag for Rami): tauri-plugin-dialog 2.8.4 wired in src-tauri (Cargo.toml, lib.rs, capabilities "dialog:allow-open", Cargo.lock refreshed: it was stale since c6). Not verifiable in WSL; milestones-check M1 doesn't cover src-tauri.
-Next (in order):
-Done c45 too: C-306 F-keys in capture phase + ui/src/uiError.ts (uiError(action, err) → {text, detail}; DispatchError keeps codes) on ~75 sites + rawError.lint.test.ts. New on-screen errors MUST use uiError (the lint fails otherwise).
-1. C-307 stories 1+2, then C-308 stories 3+4. Story 3 imports via the Slicer Source picker (Instrument panel: pick Slicer preset → Source → Import… → inline path field in browser mode), NOT the Browser button (its raw clip would play over the slices). Use findUnlabeledIconButtons in every story. Fixture WAV must be generated (ui/e2e/fixtures has only make-capture-input.mjs).
-2. C-309 check + ux-critic.
-Gotchas: the first-run hint strip shows in every e2e test (fresh context); stories can dismiss it. Every UI card can break an e2e spec: grep ui/e2e for its selectors. "Hear it" in WSL = meters/render; story 4 must fail without the reverb send. C-290 flaky device_switch test (rerun check.sh once).
+# Handoff (end of cycle 46)
+CURRENT: M14.5 "Usable by a first-time user" (board M14B; script check_M14_5). All 4 done-when stories exist and pass (ui/e2e/first-time.spec.ts); `bash scripts/milestones-check.sh M14.5` PASS; check.sh green (target/check-c46c.log). NOT done yet: 3 high review fixes keep it open.
+Done c46: C-307 stories 1+2 + ui/e2e/firstTime.helpers.ts (engine, shot, expectNoRawError, expectMenuInViewport, expectIconButtonsLabeled, freshDefaultProject, cleanup, peakDb) · C-308 stories 3+4 + ui/e2e/fixtures/make-slice-input.mjs (target/e2e-slice-input.wav, generated in beforeAll) · C-309 check_M14_5 (4 exact ✓ titles, no skips, ≥12 PNGs in ui/test-results/screens/M14.5).
+Reviews c46: ux-critic ux 5 (target/ux-critic-M14.5.json, all 6 fixes verified on screens), critic coverage 7 (scores.jsonl).
+Next (in order), one heavy process per round:
+1. C-312 [high] Mixer strips: FX names clipped, Delay send hidden, meter labels overlap. C-313 [high] Slicer instrument row overflow ('Convert to kit' unreachable). Both frontend, both touch Playwright → run in sequence, or pair one with C-318 (helper docs, no cargo).
+2. C-310 [med, but do it with the highs] Browser Slicer → Import… → NEW Slicer track (no raw clip, no Drums overwrite), calm hint; then rewrite story 3 to use it (see the card's 2 comments).
+3. C-316 [high] screenshot + expectMenuInViewport for Settings, History, Agent panel and real popovers (ContextMenu, StackPopover, BranchPicker, FX select); check_M14_5 clears the screens dir first.
+Then C-317 (story 4/1 meter assertions), C-314, C-315, C-311 (flake). Rerun ux-critic after the UI fixes, then milestone event + notify (Windows check: the 4 stories by mouse). M15 stays paused until M14.5 is done + Rami's Windows check (C-291).
+Gotchas: test-results/ is wiped on every Playwright run → run ux-critic right after milestones-check M14.5. Devin can't redirect `>` in its shell: the orchestrator reruns acceptance itself. Flakes seen under check.sh load: C-290 (device_switch), C-311 (hum_to_notes record_bars) → rerun check.sh once.
