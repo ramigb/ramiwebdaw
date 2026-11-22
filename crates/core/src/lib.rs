@@ -11,6 +11,7 @@ pub mod effects;
 pub mod media;
 pub mod model;
 pub mod params;
+pub mod taste;
 pub mod theory;
 
 pub use crate::capture::{BeatHit, BeatLabel, HumNote};
@@ -39,6 +40,7 @@ pub use model::{
     STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 pub use params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
+pub use taste::{TasteProfile, TasteStats, TasteStore};
 
 /// Returns this crate's package name.
 pub fn crate_name() -> &'static str {
