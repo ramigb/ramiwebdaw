@@ -5,6 +5,7 @@ mod basic_pitch;
 mod clap;
 mod demucs;
 mod download;
+mod drums;
 mod error;
 mod index;
 mod manifest;
@@ -22,6 +23,7 @@ pub use clap::{
 };
 pub use demucs::{resample_linear, Demucs, DEMUCS_SR, SEGMENT, STEMS};
 pub use download::{download_files, download_model, model_path, model_ready, FileOpener, Progress};
+pub use drums::{zero_shot_drum_scores, DrumPrompts, DRUM_PROMPTS};
 pub use error::MlError;
 pub use index::{
     index_dir, index_file_for, spawn_index, Embedder, FolderIndex, IndexJob, IndexProgress,

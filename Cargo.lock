@@ -2319,6 +2319,7 @@ dependencies = [
  "half",
  "hound",
  "ort",
+ "rdaw-analysis",
  "rdaw-kit-gen",
  "rustfft",
  "serde",

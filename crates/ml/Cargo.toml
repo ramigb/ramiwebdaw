@@ -29,5 +29,6 @@ ort = { version = "2.0.0-rc.15", features = ["load-dynamic"] }
 
 [dev-dependencies]
 hound = "3.5.1"
+rdaw-analysis = { path = "../analysis" }
 rdaw-kit-gen = { path = "../../assets/kit/generate" }
 tempfile = "3"
