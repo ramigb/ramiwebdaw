@@ -1249,3 +1249,7 @@
 {"ts":"2026-11-22T20:38:52.319Z","op":"set","id":"C-313","by":"orchestrator","cycle":47,"column":"review"}
 {"ts":"2026-11-22T20:42:35.801Z","op":"set","id":"C-313","by":"orchestrator","cycle":47,"column":"done"}
 {"ts":"2026-11-22T20:42:35.804Z","op":"comment","id":"C-313","text":"Slicer two-row layout (controls row incl. Source/Import, full-width waveform), no Hum on Slicer, true hint (double-click waveform); Playwright 'slicer panel fits…' green","by":"orchestrator","cycle":47}
+{"ts":"2026-11-22T20:43:06.753Z","op":"set","id":"C-310","by":"orchestrator","cycle":47,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T20:53:01.368Z","op":"set","id":"C-310","by":"orchestrator","cycle":47,"column":"review"}
+{"ts":"2026-11-22T20:54:15.990Z","op":"set","id":"C-310","by":"orchestrator","cycle":47,"column":"done"}
+{"ts":"2026-11-22T20:54:15.993Z","op":"comment","id":"C-310","text":"Browser Slicer with no audio → inline Import… row → NEW Slicer track via addSlicerTrack (one tx, no raw clip); pending panel Slicer pick hides kit controls; story 3 rewritten (title kept, Drums intact); vitest + Playwright green","by":"orchestrator","cycle":47}

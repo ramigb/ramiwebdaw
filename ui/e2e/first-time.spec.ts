@@ -40,7 +40,11 @@ interface CtxReply {
     tracks?: {
       id?: string;
       name?: string;
-      kind?: { instrument?: { type?: string } };
+      kind?: {
+        type?: string;
+        instrument?: { type?: string; mode?: { type?: string } };
+      };
+      clips?: { type?: string }[];
       strip?: { sends?: Record<string, number> };
     }[];
     returns?: { id?: string; name?: string }[];
@@ -319,51 +323,36 @@ test("first-time story 3: import a WAV, slice it, play slices from Steps", async
     // The Browser's Instruments section is where a first-time user
     // looks for a Slicer. Clicking it with nothing imported can't add
     // the track — set_instrument "slicer" needs an audio id — so the
-    // entry answers with the guidance line instead. That line points
-    // at the Browser's "Import audio" button; this story deliberately
-    // does NOT use it: that import lands a raw audio clip on a new
-    // playlist track, which would sound over the slices. The Slicer
-    // Source picker's own "Import…" imports straight into the slicer.
+    // entry opens a calm inline "pick an audio file" step right under
+    // itself: a hint plus an Import… button, not a red error.
     const picker = page.getByTestId("browser-instruments");
     await expectMenuInViewport(page, picker);
     await page.getByTestId("browser-instrument-slicer").click();
-    const guidance = page.getByTestId("browser-track-error");
-    await expect(guidance).toBeVisible();
-    await expect(guidance).toContainText("Import");
-    await shot(page, "10-browser-slicer-needs-audio");
-    await expectNoRawError(page);
-
-    // The Instrument panel (on the open pattern's track) offers the
-    // same pick through its preset select: "Slicer" is held as a
-    // pending pick until a Source names the file, which is exactly
-    // the Source row + "Import…" a first-time user needs. With no
-    // audio imported yet the Source select is replaced by the hint
-    // that names the next step.
-    await expectMenuInViewport(page, page.getByTestId("instrument-panel"));
-    await page.getByTestId("instrument-preset").selectOption("slicer");
-    const sourceImport = page.getByTestId("slicer-audio-import");
-    await expect(sourceImport).toBeVisible();
-    await expect(page.getByTestId("slicer-audio-empty")).toContainText(
-      "Import",
-    );
-    await shot(page, "11-instrument-slicer-source");
-    await expectIconButtonsLabeled(page);
+    const pickRow = page.getByTestId("browser-slicer-row");
+    await expect(pickRow).toBeVisible();
+    await expect(pickRow).toContainText("Pick one");
+    await expect(page.getByTestId("browser-track-error")).toHaveCount(0);
+    await expectMenuInViewport(page, pickRow);
+    await shot(page, "10-browser-slicer-import-row");
     await expectNoRawError(page);
 
     // Outside Tauri there is no native file dialog (pickPaths says
-    // "no-dialog"), so "Import…" opens the docked inline path field —
-    // the visible control a browser user gets for the same gesture.
-    await sourceImport.click();
-    const importRow = page.getByTestId("slicer-import-row");
-    await expect(importRow).toBeVisible();
-    await expectMenuInViewport(page, importRow);
-    await page.getByTestId("slicer-import-input").fill(SLICE_WAV);
-    await shot(page, "12-slicer-import-path");
-    await page.getByTestId("slicer-import-submit").click();
+    // "no-dialog"), so the row's Import… opens the docked inline path
+    // field — the same pattern the Browser's "Import audio" uses, but
+    // this one builds a NEW Slicer track instead of landing a raw
+    // audio clip that would sound over the slices.
+    await page.getByTestId("browser-slicer-import").click();
+    const importField = page.getByTestId("browser-slicer-import-field");
+    await expect(importField).toBeVisible();
+    await page.getByTestId("browser-slicer-import-input").fill(SLICE_WAV);
+    await shot(page, "11-slicer-import-path");
+    await page.getByTestId("browser-slicer-import-submit").click();
 
-    // Import + set_instrument land in ONE undo step: the track turns
-    // into a Slicer and the strip swaps to the slice view over the
-    // file's waveform (a single marker at 0 until it is chopped).
+    // One undo step: import_audio + a NEW "Slicer" track +
+    // set_instrument land together — the row closes, the panel swaps
+    // to the slice view over the file's waveform (a single marker at
+    // 0 until it is chopped).
+    await expect(pickRow).toHaveCount(0);
     const slicerView = page.getByTestId("slicer-view");
     await expect(slicerView).toBeVisible();
     await expect(page.getByTestId("slicer-no-audio")).toHaveCount(0);
@@ -373,7 +362,42 @@ test("first-time story 3: import a WAV, slice it, play slices from Steps", async
         .filter((s) => s !== "")
         .map(Number);
     await expect(page.getByTestId("slice-marker-0")).toBeVisible();
-    await shot(page, "13-slicer-imported");
+    await shot(page, "12-slicer-imported");
+    await expectNoRawError(page);
+    await expectIconButtonsLabeled(page);
+
+    // Truth over the wire: the import made a NEW track named Slicer,
+    // the Drums track kept its kit, and no raw audio track or clip
+    // landed on the playlist — one "Add Slicer" undo step, not an
+    // "Import audio" one.
+    const ctxAfterImport = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    const tracksAfterImport = ctxAfterImport.project?.tracks ?? [];
+    const drums = tracksAfterImport.find((t) => t.name === "Drums");
+    expect(drums, "the Drums track survives untouched").toBeTruthy();
+    expect(drums?.kind?.instrument?.type).toBe("sampler");
+    expect(drums?.kind?.instrument?.mode?.type).toBe("kit");
+    const slicerTrack = tracksAfterImport.find((t) => t.name === "Slicer");
+    expect(slicerTrack?.kind?.instrument?.type).toBe("slicer");
+    expect(
+      tracksAfterImport.filter((t) => t.kind?.type === "audio"),
+      "no raw audio track on the playlist",
+    ).toHaveLength(0);
+    expect(
+      tracksAfterImport
+        .flatMap((t) => t.clips ?? [])
+        .filter((c) => c?.type === "audio_clip"),
+      "no raw audio clip on the playlist",
+    ).toHaveLength(0);
+    const history = (await engine(page, {
+      query: "undo_history",
+      args: { limit: 3 },
+    })) as { undo?: { label?: string }[] };
+    expect(history.undo?.[0]?.label).toBe("Add Slicer");
+    await page.getByTestId("view-tab-playlist").click();
+    await shot(page, "13-playlist-no-raw-clip");
     await expectNoRawError(page);
 
     // "transients" is the visible default method: one click on

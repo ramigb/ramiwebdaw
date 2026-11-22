@@ -90,15 +90,14 @@ test("Browser instruments land ready to use, Slicer guides instead of erroring",
   await expect(page.getByTestId("piano-empty")).toHaveCount(0);
   await page.getByTestId("view-tab-playlist").click();
 
-  // Slicer with no audio: a plain-words hint, no track added.
+  // Slicer with no audio: a calm inline import step under the entry,
+  // no error line, no track added.
   const before = ctx.project.tracks.length;
   await page.getByTestId("browser-instrument-slicer").click();
-  await expect(page.getByTestId("browser-track-error")).toContainText(
-    "Import one first",
-  );
-  await expect(page.getByTestId("browser-track-error")).not.toContainText(
-    "set_instrument",
-  );
+  const slicerRow = page.getByTestId("browser-slicer-row");
+  await expect(slicerRow).toContainText("Pick one");
+  await expect(slicerRow).not.toContainText("set_instrument");
+  await expect(page.getByTestId("browser-track-error")).toHaveCount(0);
   const after = (await engine(page, { query: "get_context", args: {} })) as {
     project: { tracks: unknown[] };
   };
@@ -116,13 +115,16 @@ test("Browser instruments land ready to use, Slicer guides instead of erroring",
     await expect(page.getByTestId("instrument-track")).toHaveText("Slicer");
     await expect(page.getByTestId("slicer-view")).toBeVisible();
     await expect(page.getByTestId("browser-track-error")).toHaveCount(0);
+    await expect(page.getByTestId("browser-slicer-row")).toHaveCount(0);
   } finally {
     rmSync(wav, { force: true });
   }
 
   // A track header click switches the panel.
   const drums = ctx.project.tracks.find((t) => t.name === "Drums")!;
-  await page.getByTestId(`track-header-${drums.id}`).click({ position: { x: 120, y: 6 } });
+  await page
+    .getByTestId(`track-header-${drums.id}`)
+    .click({ position: { x: 120, y: 6 } });
   await expect(page.getByTestId("instrument-track")).toHaveText("Drums");
   await expect(page.getByTestId("instrument-next")).toContainText("Steps (F6)");
 });

@@ -205,7 +205,7 @@ describe("browser", () => {
     ).toHaveLength(0);
   });
 
-  it("clicking Slicer with no imported audio points at Import audio, not drag-and-drop", async () => {
+  it("clicking Slicer with no imported audio opens an inline import row, not an error", async () => {
     const transport = new FakeTransport();
     const ctx = (await transport.query({
       query: "get_context",
@@ -218,10 +218,106 @@ describe("browser", () => {
 
     fireEvent.click(utils.getByTestId("browser-instrument-slicer"));
 
-    const line = await waitFor(() => utils.getByTestId("browser-track-error"));
-    expect(line.textContent).toContain("Import one first");
-    expect(line.textContent).toContain("click Import audio");
-    expect(line.textContent).not.toContain("drag a WAV");
+    // The calm "pick a file" step right under the Slicer entry — and
+    // not a single error-styled element anywhere in the panel.
+    const row = await waitFor(() => utils.getByTestId("browser-slicer-row"));
+    expect(row.textContent).toContain("Pick one");
+    expect(utils.container.querySelector(".field-error")).toBeNull();
+
+    // Outside Tauri the row's Import… reveals the docked path field.
+    fireEvent.click(utils.getByTestId("browser-slicer-import"));
+    const input = await waitFor(() =>
+      utils.getByTestId("browser-slicer-import-input"),
+    );
+
+    // The fake cannot read files: answer import_audio with a seeded
+    // id like a real core would; the rest of the gesture runs for
+    // real.
+    const audioId = transport.seedAudio({
+      name: "loop.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    const real = transport.dispatch.bind(transport);
+    const spy = vi
+      .spyOn(transport, "dispatch")
+      .mockImplementation(
+        (cmd: unknown, opts?: Parameters<FakeTransport["dispatch"]>[1]) =>
+          (cmd as { cmd: string }).cmd === "import_audio"
+            ? Promise.resolve<DispatchResult>({
+                ok: true,
+                value: { audio_id: audioId },
+                changed: true,
+              })
+            : real(cmd, opts),
+      );
+
+    fireEvent.input(input, { target: { value: "/music/loop.wav" } });
+    fireEvent.click(utils.getByTestId("browser-slicer-import-submit"));
+
+    // Success closes the row.
+    await waitFor(() =>
+      expect(utils.queryByTestId("browser-slicer-row")).toBeNull(),
+    );
+
+    // ONE undo step: import_audio → add_track → set_instrument
+    // (slicer) → pattern + clip inside a single begin_tx…end_tx, and
+    // never add_audio_clip — no raw audio clip on the playlist.
+    const calls = spy.mock.calls.map(([c]) => (c as { cmd: string }).cmd);
+    const begin = calls.indexOf("begin_tx");
+    const end = calls.indexOf("end_tx", begin + 1);
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(begin);
+    expect(calls.slice(begin + 1, end)).toEqual([
+      "import_audio",
+      "add_track",
+      "set_instrument",
+      "create_pattern",
+      "add_pattern_clip",
+    ]);
+    expect(calls).not.toContain("add_audio_clip");
+    const setInstrument = spy.mock.calls.find(
+      ([c]) => (c as { cmd: string }).cmd === "set_instrument",
+    );
+    expect((setInstrument![0] as { args: unknown }).args).toEqual(
+      expect.objectContaining({ preset: "slicer", audio: audioId }),
+    );
+  });
+
+  it("a bad path in the Slicer import row shows the friendly import error, no dispatch", async () => {
+    const transport = new FakeTransport();
+    const ctx = (await transport.query({
+      query: "get_context",
+      args: {},
+    })) as ProjectContext;
+    const utils = render(() => (
+      <Browser transport={transport} context={() => ctx} />
+    ));
+    await waitFor(() => utils.getByTestId("browser-instrument-slicer"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(utils.getByTestId("browser-instrument-slicer"));
+    fireEvent.click(
+      await waitFor(() => utils.getByTestId("browser-slicer-import")),
+    );
+    const input = await waitFor(() =>
+      utils.getByTestId("browser-slicer-import-input"),
+    );
+    fireEvent.input(input, { target: { value: "/notes.txt" } });
+    fireEvent.click(utils.getByTestId("browser-slicer-import-submit"));
+
+    const line = await waitFor(() => utils.getByTestId("browser-slicer-error"));
+    expect(line.textContent).toContain("Couldn't import notes.txt");
+    expect(line.textContent).toContain("only WAV and MP3 files work");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "import_audio",
+      ),
+    ).toHaveLength(0);
+    // The row stays open so a corrected path can be submitted.
+    expect(utils.getByTestId("browser-slicer-row")).toBeTruthy();
   });
 
   it("Slicer chops the latest import by order, not map key order", async () => {

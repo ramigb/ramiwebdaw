@@ -281,6 +281,18 @@ export default function Browser(props: {
     text: string;
     detail?: string;
   } | null>(null);
+  // The Slicer entry's own "pick an audio file" step: `row` reveals
+  // the docked hint + Import… under the entry when there is nothing
+  // imported to chop, `field` is the no-dialog inline path field the
+  // Import… button toggles. The error line is a slicer-specific copy
+  // of IMPORT_ERR — the same friendly text, kept next to the row.
+  const [slicerRowOpen, setSlicerRowOpen] = createSignal(false);
+  const [slicerImportPath, setSlicerImportPath] = createSignal("");
+  const [slicerImportFieldOpen, setSlicerImportFieldOpen] = createSignal(false);
+  const [slicerError, setSlicerError] = createSignal<{
+    text: string;
+    detail?: string;
+  } | null>(null);
   const [hits, setHits] = createSignal<SampleHit[] | null>(null);
   const [searchError, setSearchError] = createSignal<UiError | null>(null);
   const [previewError, setPreviewError] = createSignal<UiError | null>(null);
@@ -529,6 +541,10 @@ export default function Browser(props: {
           `Imported ${name} onto a new audio track. Click Slicer to chop it.`,
         );
         setImportPath("");
+        // Audio exists now: any open "the Slicer needs a file" step
+        // and its notice are stale — a click chops this import.
+        setSlicerRowOpen(false);
+        setSlicerError(null);
       },
       (e: unknown) => {
         setImportStatus(null);
@@ -570,21 +586,67 @@ export default function Browser(props: {
       );
   };
 
+  /** The Slicer row's path submit: validate like importAudio, then
+   * addSlicerTrack — import_audio + add_track + set_instrument +
+   * pattern/clip in ONE undo step — and focus the new Slicer track.
+   * No raw audio clip ever lands on the playlist. */
+  const importForSlicer = (path: string) => {
+    const trimmed = path.trim();
+    if (trimmed === "") return;
+    if (!/\.(wav|mp3)$/i.test(trimmed)) {
+      setSlicerError({ text: IMPORT_ERR(baseName(trimmed)) });
+      return;
+    }
+    addSlicerTrack(props.transport, { path: trimmed }).then(
+      (id) => {
+        setSlicerError(null);
+        setSlicerImportPath("");
+        setSlicerImportFieldOpen(false);
+        setSlicerRowOpen(false);
+        setTrackError(null);
+        return focusTrack(props.transport, props.context?.(), id);
+      },
+      (e: unknown) => {
+        setSlicerError({
+          text: IMPORT_ERR(baseName(trimmed)),
+          detail: uiError("import the audio", e).detail,
+        });
+      },
+    );
+  };
+
+  /** The row's Import… button: the native audio-file dialog in
+   * Tauri, the docked inline path field everywhere else. */
+  const onSlicerImportClick = () => {
+    pickPaths("audio").then(
+      (r) => {
+        if (r === "no-dialog") {
+          setSlicerImportFieldOpen((v) => !v);
+          return;
+        }
+        const first = r[0];
+        if (first !== undefined) importForSlicer(first);
+      },
+      () => setSlicerImportFieldOpen(true),
+    );
+  };
+
   // Clicking an instrument preset adds a track loading it (plus a
   // pattern and its clip, so it plays at once) and focuses it so the
   // instrument panel shows it. The Slicer chops an audio file: it loads
-  // the latest imported one (changeable in the panel), or explains how
-  // to import one instead of sending a call the core would reject.
+  // the latest imported one (changeable in the panel); with nothing
+  // imported it opens its own "pick a file" step under the entry —
+  // the next step is right there, never a red tool error.
   const addInstrumentTrack = (preset: string, name: string) => {
     let adding: Promise<string>;
     if (preset === "slicer") {
       const latest = latestAudioId(props.context?.()?.project);
       if (latest === undefined) {
-        setTrackError({
-          text: "The Slicer chops an audio file. Import one first: click Import audio above, then click Slicer again.",
-        });
+        setTrackError(null);
+        setSlicerRowOpen(true);
         return;
       }
+      setSlicerRowOpen(false);
       adding = addSlicerTrack(props.transport, { audio: latest });
     } else {
       adding = addTrackWith(props.transport, preset, name);
@@ -640,14 +702,14 @@ export default function Browser(props: {
         : t.kind?.type !== "instrument"
           ? `${t.name} is an audio track — it can't hold an instrument.`
           : preset === "slicer" && audio === undefined
-            ? "Import an audio file first: click Import audio above."
+            ? "Pick an audio file first — click the Slicer entry to open its Import… step."
             : undefined;
     openMenu(e, name, [
       {
         label: "Add as a new track",
         disabled:
           preset === "slicer" && audio === undefined
-            ? "Import an audio file first: click Import audio above."
+            ? "Pick an audio file first — click the Slicer entry to open its Import… step."
             : undefined,
         run: () => addInstrumentTrack(preset, name),
       },
@@ -982,16 +1044,85 @@ export default function Browser(props: {
             {(group) => (
               <For each={group.presets}>
                 {(p) => (
-                  <li
-                    class="browser-item browser-instrument"
-                    data-testid={`browser-instrument-${p.id}`}
-                    title={`${p.name}: click adds a track with this instrument; right-click for more.`}
-                    onClick={() => addInstrumentTrack(p.id, p.name)}
-                    onContextMenu={(e) => instrumentMenu(e, p.id, p.name)}
-                  >
-                    <InstrumentIcon preset={p.id} />
-                    <span class="browser-item-name">{p.name}</span>
-                  </li>
+                  <>
+                    <li
+                      class="browser-item browser-instrument"
+                      data-testid={`browser-instrument-${p.id}`}
+                      title={`${p.name}: click adds a track with this instrument; right-click for more.`}
+                      onClick={() => addInstrumentTrack(p.id, p.name)}
+                      onContextMenu={(e) => instrumentMenu(e, p.id, p.name)}
+                    >
+                      <InstrumentIcon preset={p.id} />
+                      <span class="browser-item-name">{p.name}</span>
+                    </li>
+                    {/* With nothing imported to chop, the Slicer entry
+                        opens its own docked "pick a file" step right
+                        here: the next step stays visible where the
+                        click happened. */}
+                    <Show when={p.id === "slicer" && slicerRowOpen()}>
+                      <li
+                        class="browser-slicer-row"
+                        data-testid="browser-slicer-row"
+                      >
+                        <span class="browser-note">
+                          The Slicer chops an audio file. Pick one:
+                        </span>
+                        <button
+                          type="button"
+                          class="browser-action"
+                          data-testid="browser-slicer-import"
+                          title="Pick a WAV or MP3 file — it imports and a new Slicer track opens on it in one undo step."
+                          onClick={onSlicerImportClick}
+                        >
+                          <FileUp />
+                          Import…
+                        </button>
+                        <Show when={slicerImportFieldOpen()}>
+                          <div
+                            class="browser-field"
+                            data-testid="browser-slicer-import-field"
+                          >
+                            <input
+                              data-testid="browser-slicer-import-input"
+                              type="text"
+                              placeholder="/path/to/file.wav"
+                              title="The full path of a WAV or MP3 file on this computer."
+                              value={slicerImportPath()}
+                              onInput={(e) => {
+                                setSlicerImportPath(e.currentTarget.value);
+                                setSlicerError(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  importForSlicer(slicerImportPath());
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              data-testid="browser-slicer-import-submit"
+                              title="Import this file and open a new Slicer track on it."
+                              onClick={() =>
+                                importForSlicer(slicerImportPath())
+                              }
+                            >
+                              Import
+                            </button>
+                          </div>
+                        </Show>
+                        <Show when={slicerError() !== null}>
+                          <p
+                            class="field-error"
+                            data-testid="browser-slicer-error"
+                            role="alert"
+                            title={slicerError()!.detail}
+                          >
+                            {slicerError()!.text}
+                          </p>
+                        </Show>
+                      </li>
+                    </Show>
+                  </>
                 )}
               </For>
             )}

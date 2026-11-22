@@ -979,11 +979,21 @@ export default function InstrumentPanel(props: {
               {nextStep()}
             </p>
           </Show>
-          <Show when={showSlicerPick()}>{slicerSourceRow()}</Show>
+          {/* A pending Slicer pick shows ONLY the Source/Import… row
+              and its hint: the track's own controls (kit pads, capture,
+              params) stay hidden until the pick resolves or is
+              abandoned — the strip is not a kit panel anymore. */}
+          <Show when={showSlicerPick()}>
+            <p class="iparam-hint inext" data-testid="slicer-pick-hint">
+              Pick a file to slice — choosing a Source or importing one turns
+              this track into a Slicer (undoable).
+            </p>
+            {slicerSourceRow()}
+          </Show>
           {/* The capture block renders BEFORE the kind-specific
               content (the params strip has flex content that would
               shrink under it, hiding its own controls). */}
-          <Show when={captureKind() !== null}>
+          <Show when={captureKind() !== null && !showSlicerPick()}>
             <div
               class="icapture"
               data-testid={
@@ -1028,7 +1038,7 @@ export default function InstrumentPanel(props: {
               </Show>
             </div>
           </Show>
-          <Show when={kind() === "kit" && pad() !== null}>
+          <Show when={kind() === "kit" && pad() !== null && !showSlicerPick()}>
             <div class="pad-strip" data-testid="pad-strip">
               <label class="iparam">
                 <span class="iparam-name">Pad</span>
@@ -1203,7 +1213,11 @@ export default function InstrumentPanel(props: {
               {slicerSourceRow()}
             </SlicerView>
           </Show>
-          <Show when={kind() === "synth" || kind() === "melodic"}>
+          <Show
+            when={
+              (kind() === "synth" || kind() === "melodic") && !showSlicerPick()
+            }
+          >
             <div class="instrument-params" data-testid="instrument-params">
               <For each={params()}>
                 {(d) =>

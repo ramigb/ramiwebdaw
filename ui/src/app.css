@@ -358,6 +358,15 @@ select:focus {
   gap: var(--space-1);
 }
 
+/* The Slicer entry's docked "pick a file" step (opened when nothing
+ * is imported to chop): hint + Import… + the no-dialog path field. */
+.browser-slicer-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+}
+
 .browser-field input {
   flex: 1;
 }

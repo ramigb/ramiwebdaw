@@ -237,6 +237,31 @@ describe("instrument panel", () => {
     ).toHaveLength(0);
   });
 
+  it("a pending Slicer pick on a kit track shows only the Source row, not the kit controls", async () => {
+    const { getByTestId, queryByTestId } = await renderProject("starter_kit");
+    // Sanity: the kit controls are there before the pick.
+    await waitFor(() => getByTestId("pad-strip"));
+    expect(queryByTestId("capture-beatbox")).toBeTruthy();
+
+    fireEvent.change(getByTestId("instrument-preset"), {
+      target: { value: "slicer" },
+    });
+
+    // The pending pick shows the one-line hint and the Source/Import…
+    // row — and nothing else: no kit pad strip, no Beatbox capture,
+    // no params. The kit is untouched until a file is chosen.
+    await waitFor(() => getByTestId("slicer-pick-hint"));
+    expect(getByTestId("slicer-pick-hint").textContent).toContain(
+      "Pick a file to slice",
+    );
+    expect(getByTestId("slicer-audio-import")).toBeTruthy();
+    expect(getByTestId("slicer-audio-empty")).toBeTruthy();
+    expect(queryByTestId("pad-strip")).toBeNull();
+    expect(queryByTestId("capture-beatbox")).toBeNull();
+    expect(queryByTestId("instrument-params")).toBeNull();
+    expect(queryByTestId("instrument-next")).toBeNull();
+  });
+
   it("the Browser Instruments menu dispatches add_track with the picked preset", async () => {
     const transport = new FakeTransport();
     const utils = render(() => <App transport={transport} />);
