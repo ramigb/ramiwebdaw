@@ -963,3 +963,8 @@
 {"ts":"2026-11-22T03:52:07.896Z","op":"comment","id":"C-233","text":"headless split_stems job: worker Demucs -> temp WAVs, harvest at dispatch/job_status as one undo step, cancel drops late results; real-model tests a/b/c pass (8 s split 14.7 s), no-ml build + clippy green","by":"orchestrator","cycle":36}
 {"ts":"2026-11-22T03:59:06.951Z","op":"set","id":"C-234","by":"orchestrator","cycle":36,"column":"done"}
 {"ts":"2026-11-22T03:59:06.953Z","op":"comment","id":"C-234","text":"Playlist Split stems button + right-click clip menu + docked progress/cancel row polling job_status; fake.ts stems job; Settings downloads every missing model; vitest 461/461, check.sh OK (target/check-c36.log)","by":"orchestrator","cycle":36}
+{"ts":"2026-11-22T04:09:30.620Z","op":"set","id":"C-231","by":"orchestrator","cycle":37,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T04:09:30.905Z","op":"set","id":"C-236","by":"orchestrator","cycle":37,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T04:22:40.538Z","op":"set","id":"C-231","by":"orchestrator","cycle":37,"column":"review"}
+{"ts":"2026-11-22T04:22:40.828Z","op":"set","id":"C-231","by":"orchestrator","cycle":37,"column":"done"}
+{"ts":"2026-11-22T04:22:40.830Z","op":"comment","id":"C-231","text":"scripts/demucs-reference.sh (pinned demucs 4.0.1 venv, deterministic 12 s clip) + demucs_onnx_matches_pytorch_reference: min corr 1.00000 over 4 stems; overlap_add now centers short chunks like TensorChunk.padded","by":"orchestrator","cycle":37}

@@ -64,3 +64,4 @@ date when adding dependencies or pinned model downloads.
 | ring | 0.17 | Apache-2.0 AND ISC | crates/ml (crypto backend for rustls) |
 | rustls-webpki / untrusted | 0.103 / 0.9 | ISC | crates/ml (certificate verification for rustls) |
 | webpki-roots | 1.0 | CDLA-Permissive-2.0 | crates/ml (Mozilla root certificates for model downloads) |
+| demucs (facebookresearch/demucs, PyPI) | 4.0.1 | MIT | scripts/demucs-reference.sh (dev-only: generates the PyTorch reference fixture for the crates/ml ONNX-parity test in a python venv; not bundled) |

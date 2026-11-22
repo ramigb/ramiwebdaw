@@ -12,11 +12,15 @@
 //! The graph only accepts exactly [`SEGMENT`] samples per call, so
 //! [`Demucs::separate`] mirrors demucs' `apply_model(split=True,
 //! overlap=0.25, shifts=0)`: the input is cut into [`SEGMENT`]-sample chunks
-//! strided by `SEGMENT * 3 / 4`, every chunk is run at full length (the tail
-//! chunk, and inputs shorter than one segment, are zero-padded), and the
-//! chunk outputs are overlap-added under the demucs triangular weight —
-//! `cat(arange(1, seg/2 + 1), arange(seg - seg/2, 0, -1))` normalized to max
-//! 1 — then divided by the summed weight. Output length equals input
+//! strided by `SEGMENT * 3 / 4` and every chunk is run at full length.
+//! Chunks shorter than [`SEGMENT`] (the tail, or an input shorter than one
+//! segment) are *centered* in the model window exactly like demucs'
+//! `TensorChunk.padded` + `center_trim`: `delta/2` samples of real context
+//! before the chunk (zeros before sample 0) and the remaining `delta -
+//! delta/2` after it (zeros past the end). The chunk outputs are
+//! overlap-added under the demucs triangular weight —
+//! `cat(arange(1, seg/2 + 1), arange(seg - seg/2, 0, -1))` normalized to
+//! max 1 — then divided by the summed weight. Output length equals input
 //! length.
 //!
 //! Runs on a worker thread only — session setup and inference are both far
@@ -183,11 +187,15 @@ fn triangle_weight() -> Vec<f32> {
 /// the real model.
 ///
 /// Cuts `left`/`right` (equal length) into [`SEGMENT`]-sample chunks at
-/// offsets `0, STRIDE, 2*STRIDE, …` covering `[0, len)`, zero-pads each
-/// chunk to a full [`SEGMENT`], calls `run_chunk` on it, and accumulates
-/// `weight * chunk_out` and `weight` per output position (positions past
-/// the input length are discarded). Finally divides each stem by the
-/// summed weight. Returns `[stem][channel]`, each `len` samples.
+/// offsets `0, STRIDE, 2*STRIDE, …` covering `[0, len)` and calls
+/// `run_chunk` on each. A chunk that is shorter than [`SEGMENT`] is
+/// centered in the model input like demucs' `TensorChunk.padded`:
+/// `delta / 2` samples of context are pulled from *before* the chunk
+/// (zeros if the chunk starts at sample 0) and `delta - delta / 2` are
+/// padded after it (real audio first, then zeros past the end of input).
+/// The model output is `center_trim`med back to the chunk, accumulated
+/// under `weight` per output position, and finally divided by the summed
+/// weight. Returns `[stem][channel]`, each `len` samples.
 fn overlap_add(
     left: &[f32],
     right: &[f32],
@@ -218,12 +226,28 @@ fn overlap_add(
             return Err(MlError::Cancelled);
         }
         let valid = (len - offset).min(SEGMENT);
-        chunk_l[..valid].copy_from_slice(&left[offset..offset + valid]);
-        chunk_l[valid..].fill(0.0);
-        chunk_r[..valid].copy_from_slice(&right[offset..offset + valid]);
-        chunk_r[valid..].fill(0.0);
+        let delta = SEGMENT - valid;
+        // demucs TensorChunk.padded: window start = offset - delta / 2,
+        // so the chunk's first real sample lands at padded index delta / 2.
+        // Positions before sample 0 and past `len` stay zero. `end` is
+        // always > 0 (start >= -SEGMENT / 2), and copy_start <= offset <
+        // len <= copy_end, so ncopy covers the whole chunk.
+        let start = offset as i64 - (delta / 2) as i64;
+        let copy_start = start.max(0) as usize;
+        let copy_end = (start + SEGMENT as i64).min(len as i64) as usize;
+        let pad_left = (copy_start as i64 - start) as usize;
+        let ncopy = copy_end - copy_start;
+        chunk_l[..pad_left].fill(0.0);
+        chunk_l[pad_left..pad_left + ncopy].copy_from_slice(&left[copy_start..copy_end]);
+        chunk_l[pad_left + ncopy..].fill(0.0);
+        chunk_r[..pad_left].fill(0.0);
+        chunk_r[pad_left..pad_left + ncopy].copy_from_slice(&right[copy_start..copy_end]);
+        chunk_r[pad_left + ncopy..].fill(0.0);
 
         let stems = run_chunk(&chunk_l, &chunk_r)?;
+        // demucs center_trim: the chunk maps to output samples
+        // [delta / 2, delta / 2 + valid).
+        let skip = delta / 2;
         for (s, stem) in stems.iter().enumerate() {
             for (c, ch) in stem.iter().enumerate() {
                 if ch.len() != SEGMENT {
@@ -236,7 +260,7 @@ fn overlap_add(
                 }
                 let dst = &mut out[s][c][offset..offset + valid];
                 for (i, d) in dst.iter_mut().enumerate() {
-                    *d += weight[i] * ch[i];
+                    *d += weight[i] * ch[skip + i];
                 }
             }
         }

@@ -15,8 +15,68 @@ const LEN: usize = SR * SECONDS;
 const BEAT: usize = (SR as f32 * 60.0 / BPM) as usize; // 0.5 s at 120 BPM
 const BAR: usize = 4 * BEAT;
 
+/// Version stamp written by `scripts/demucs-reference.sh` into the fixture
+/// dir's `done` file; must match the script's `REF_VERSION`.
+const REF_VERSION: &str = "rdaw-demucs-ref-v1";
+
 fn demucs_ready() -> bool {
     rdaw_ml::runtime_available() && rdaw_ml::model_ready("htdemucs", &rdaw_ml::models_dir())
+}
+
+/// Fixture dir for the PyTorch reference, mirroring
+/// `scripts/demucs-reference.sh`: `$RDAW_DEMUCS_REF_DIR` if set, else
+/// `<data dir>/ramiwebdaw/fixtures/demucs-ref` where the data dir matches
+/// `rdaw_ml`'s (APPDATA on Windows, XDG_DATA_HOME or ~/.local/share).
+fn demucs_ref_dir() -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os("RDAW_DEMUCS_REF_DIR").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(dir);
+    }
+    ref_data_dir().join("fixtures").join("demucs-ref")
+}
+
+#[cfg(windows)]
+fn ref_data_dir() -> std::path::PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+        });
+    base.join("ramiwebdaw")
+}
+
+#[cfg(not(windows))]
+fn ref_data_dir() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local")
+                .join("share")
+        });
+    base.join("ramiwebdaw")
+}
+
+/// Reads a stereo 32-bit float WAV to planar `(left, right)` f32.
+fn read_stereo_wav(path: &Path) -> (Vec<f32>, Vec<f32>) {
+    let mut reader = hound::WavReader::open(path).expect("open wav");
+    let spec = reader.spec();
+    assert_eq!(spec.channels, 2, "reference wavs are stereo");
+    assert_eq!(spec.sample_rate, 44_100, "reference wavs are 44.1 kHz");
+    assert_eq!(spec.sample_format, hound::SampleFormat::Float);
+    assert_eq!(spec.bits_per_sample, 32);
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for (i, s) in reader.samples::<f32>().enumerate() {
+        let s = s.expect("sample");
+        if i % 2 == 0 {
+            left.push(s);
+        } else {
+            right.push(s);
+        }
+    }
+    (left, right)
 }
 
 /// Reads a mono 24-bit int kit WAV to f32 in [-1, 1).
@@ -203,4 +263,89 @@ fn demucs_synthetic_mix_drums_correlate() {
     println!("{table}");
     emit_to_log(&table);
     emit_to_log("DEMUCS_MIX_TEST_RAN\n");
+}
+
+/// M12 done-when: the chunked ONNX pipeline (`Demucs::separate` over a
+/// whole 12 s clip) matches the PyTorch `apply_model` reference generated
+/// by `scripts/demucs-reference.sh` with min stem correlation >= 0.99.
+/// Skips (with a warning) when ONNX Runtime, the model, or the fixture is
+/// missing.
+#[test]
+fn demucs_onnx_matches_pytorch_reference() {
+    if !demucs_ready() {
+        eprintln!(
+            "warning: skipping demucs_onnx_matches_pytorch_reference: ONNX Runtime or the htdemucs model is missing — run scripts/fetch-models.sh and scripts/demucs-reference.sh"
+        );
+        return;
+    }
+    let dir = demucs_ref_dir();
+    let files_ok = [
+        "mix.wav",
+        "drums.wav",
+        "bass.wav",
+        "other.wav",
+        "vocals.wav",
+    ]
+    .iter()
+    .all(|f| dir.join(f).is_file());
+    let stamp_ok = std::fs::read_to_string(dir.join("done"))
+        .map(|s| s.trim() == REF_VERSION)
+        .unwrap_or(false);
+    if !files_ok || !stamp_ok {
+        eprintln!(
+            "warning: skipping demucs_onnx_matches_pytorch_reference: reference fixture missing or stale at {} — run scripts/demucs-reference.sh",
+            dir.display()
+        );
+        return;
+    }
+
+    let (mix_l, mix_r) = read_stereo_wav(&dir.join("mix.wav"));
+    assert_eq!(mix_l.len(), mix_r.len(), "mix channel length mismatch");
+    let len = mix_l.len();
+
+    let mut demucs =
+        rdaw_ml::Demucs::load(&rdaw_ml::models_dir().join("htdemucs")).expect("load htdemucs");
+    let cancel = AtomicBool::new(false);
+    let t0 = Instant::now();
+    let stems = demucs
+        .separate(&mix_l, &mix_r, &mut |_| {}, &cancel)
+        .expect("separate");
+    let elapsed = t0.elapsed();
+
+    let mut table = String::from("stem correlations vs pytorch reference:\n");
+    let mut min_corr = f32::INFINITY;
+    for (s, name) in rdaw_ml::STEMS.iter().enumerate() {
+        assert_eq!(stems[s][0].len(), len, "{name} L length");
+        assert_eq!(stems[s][1].len(), len, "{name} R length");
+        let (ref_l, ref_r) = read_stereo_wav(&dir.join(format!("{name}.wav")));
+        assert_eq!(ref_l.len(), len, "{name} reference L length");
+        assert_eq!(ref_r.len(), len, "{name} reference R length");
+        let ours: Vec<f32> = stems[s][0]
+            .iter()
+            .chain(stems[s][1].iter())
+            .copied()
+            .collect();
+        let reference: Vec<f32> = ref_l.iter().chain(ref_r.iter()).copied().collect();
+        let corr = pearson(&ours, &reference);
+        let rms = (reference
+            .iter()
+            .map(|&x| f64::from(x) * f64::from(x))
+            .sum::<f64>()
+            / reference.len() as f64)
+            .sqrt();
+        table.push_str(&format!("  {name:>7}: corr {corr:.5}  ref RMS {rms:.4}\n"));
+        assert!(
+            rms >= 0.01,
+            "reference {name} stem is near-silent (RMS {rms:.4}) — regenerate the fixture with scripts/demucs-reference.sh"
+        );
+        min_corr = min_corr.min(corr);
+    }
+    table.push_str(&format!("elapsed: {elapsed:.2?}\n"));
+    println!("{table}");
+    emit_to_log(&table);
+    emit_to_log("DEMUCS_REF_TEST_RAN\n");
+    assert!(
+        min_corr >= 0.99,
+        "minimum stem correlation {min_corr:.5} must be >= 0.99"
+    );
 }
