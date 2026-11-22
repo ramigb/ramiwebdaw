@@ -20,6 +20,7 @@ import { hero2Plan } from "./plans/hero2";
 import { hero3Plan } from "./plans/hero3";
 import { hero3Part2Plan } from "./plans/hero3part2";
 import { hero5Plan } from "./plans/hero5";
+import { hero6Plan } from "./plans/hero6";
 import { hero4Plan } from "./plans/hero4";
 import { anotherBasslinePlan } from "./plans/anotherBassline";
 
@@ -292,6 +293,7 @@ export const SCRIPTED_PLANS: Record<string, ScriptedPlanSource> = {
   "hero3-part2": hero3Part2Plan,
   hero4: hero4Plan,
   hero5: hero5Plan,
+  hero6: hero6Plan,
   "another-bassline": anotherBasslinePlan,
   demo: [
     { toolCalls: [{ name: "set_tempo", args: { bpm: 100 } }] },
