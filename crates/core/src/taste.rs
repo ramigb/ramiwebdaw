@@ -49,6 +49,10 @@ pub const TASTE_CENTROID_LEN_MAX: usize = 1024;
 /// The `focus` values `dice` accepts — the only keys `dice_kept` /
 /// `dice_discarded` ever hold.
 pub const DICE_FOCI: &[&str] = &["rhythm", "pitch", "velocity", "all"];
+/// Maximum `.taste` file size `import_taste` reads (1 MiB). Files are
+/// untrusted — the cap is checked on metadata before the file is
+/// touched, so a huge or growing file is rejected up front.
+pub const TASTE_FILE_MAX_BYTES: u64 = 1024 * 1024;
 
 const ACTIVE_FILE: &str = "active.txt";
 const DEFAULT_PROFILE_NAME: &str = "My taste";

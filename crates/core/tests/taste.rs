@@ -847,3 +847,115 @@ fn dice_use_taste_false_ignores_profile() {
         assert_eq!(fps_a, fps_b, "seed {seed}: notes differ");
     }
 }
+
+// ── C-284/C-285: export mix signal + import size cap ───────────────
+
+/// Adds an instrument track, sets its role and fader, optionally
+/// mutes it. Returns the track id.
+fn mix_track(core: &mut Core, role: &str, volume_db: f64, mute: bool) -> String {
+    let track = dispatch(
+        core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .expect("track_id")
+        .to_string();
+    dispatch(
+        core,
+        Command::SetTrackRole {
+            track: track.clone(),
+            role: role.to_string(),
+        },
+    );
+    dispatch(
+        core,
+        Command::SetTrackVolume {
+            track: track.clone(),
+            volume_db,
+        },
+    );
+    if mute {
+        dispatch(
+            core,
+            Command::SetTrackMute {
+                track: track.clone(),
+                mute: true,
+            },
+        );
+    }
+    track
+}
+
+#[test]
+fn export_signal_records_mix_offsets_per_role() {
+    let mut core = Core::new_empty();
+    mix_track(&mut core, "drums", -6.0, false);
+    mix_track(&mut core, "bass", 0.0, false);
+    mix_track(&mut core, "lead", -3.0, true); // muted — not in the mix
+
+    let ops_before = core.export_updates(&[]).unwrap();
+    let history_before = core.query(Query::UndoHistory { limit: None }).unwrap();
+    let warn = core.record_export_signal();
+    assert!(warn.is_none(), "{warn:?}");
+
+    // Mean of the two audible faders: (-6 + 0) / 2 = -3 → drums is
+    // -3 dB under the mean, bass +3 dB over it.
+    let stats = &core.taste().active().stats;
+    let drums = stats.mix_offsets_db.get("drums").expect("drums offset");
+    assert_eq!(drums.n, 1);
+    assert!((drums.mean - -3.0).abs() < 1e-9, "{}", drums.mean);
+    let bass = stats.mix_offsets_db.get("bass").expect("bass offset");
+    assert_eq!(bass.n, 1);
+    assert!((bass.mean - 3.0).abs() < 1e-9, "{}", bass.mean);
+    assert!(!stats.mix_offsets_db.contains_key("lead"));
+
+    // get_taste surfaces the same stats.
+    let t = get_taste(&core);
+    assert_eq!(
+        t["active"]["stats"]["mix_offsets_db"]["drums"]["n"],
+        json!(1)
+    );
+    assert_eq!(
+        t["active"]["stats"]["mix_offsets_db"]["bass"]["n"],
+        json!(1)
+    );
+
+    // App-data only: no doc ops, the undo stack is untouched.
+    assert_eq!(core.export_updates(&[]).unwrap(), ops_before);
+    assert_eq!(
+        core.query(Query::UndoHistory { limit: None }).unwrap(),
+        history_before
+    );
+}
+
+#[test]
+fn import_taste_rejects_oversized_file() {
+    let dir = TempDir::new().unwrap();
+    let mut core = Core::new_empty();
+    let before = get_taste(&core)["profiles"].clone();
+
+    let big = dir.path().join("x.taste");
+    fs::write(
+        &big,
+        vec![b' '; rdaw_core::taste::TASTE_FILE_MAX_BYTES as usize + 1],
+    )
+    .unwrap();
+    let e = core
+        .dispatch(
+            Command::ImportTaste {
+                path: big.to_string_lossy().into_owned(),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("1048576"), "{}", e.message);
+
+    // Nothing was inserted.
+    assert_eq!(get_taste(&core)["profiles"], before);
+}

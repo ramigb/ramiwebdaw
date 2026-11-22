@@ -1308,3 +1308,10 @@
 {"ts":"2026-11-22T23:06:43.857Z","op":"set","id":"C-259","by":"orchestrator","cycle":51,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-22T23:08:01.627Z","op":"set","id":"C-259","by":"orchestrator","cycle":51,"column":"done"}
 {"ts":"2026-11-22T23:08:01.629Z","op":"comment","id":"C-259","text":"Hum block: 'Snap to key' checkbox (default on, tooltip) sends key_snap in the one hum_to_notes dispatch; vitest 7/7","by":"orchestrator","cycle":51}
+{"ts":"2026-11-22T23:09:55.451Z","op":"set","id":"C-284","by":"orchestrator","cycle":51,"column":"review"}
+{"ts":"2026-11-22T23:09:55.754Z","op":"set","id":"C-285","by":"orchestrator","cycle":51,"column":"review"}
+{"ts":"2026-11-22T23:09:56.072Z","op":"comment","id":"C-293","text":"orchestrator c51: when export_mix lands, call Core::record_export_signal() once per finished export (C-284 added it; it feeds taste mix_offsets_db).","by":"orchestrator","cycle":51}
+{"ts":"2026-11-22T23:21:53.330Z","op":"set","id":"C-284","by":"orchestrator","cycle":51,"column":"done"}
+{"ts":"2026-11-22T23:21:53.333Z","op":"comment","id":"C-284","text":"Core::record_export_signal folds per-role fader offset vs mix mean into taste + save_active (M16 export_mix calls it); test export_signal_records_mix_offsets_per_role","by":"orchestrator","cycle":51}
+{"ts":"2026-11-22T23:21:53.639Z","op":"set","id":"C-285","by":"orchestrator","cycle":51,"column":"done"}
+{"ts":"2026-11-22T23:21:53.642Z","op":"comment","id":"C-285","text":"import_taste refuses files > TASTE_FILE_MAX_BYTES (1 MiB) before reading, invalid_args names the limit; test import_taste_rejects_oversized_file","by":"orchestrator","cycle":51}

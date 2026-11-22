@@ -7316,6 +7316,28 @@ impl Core {
         self.taste.save_active().err().map(|e| e.message)
     }
 
+    /// Call once per finished mix export (the M16 `export_mix`
+    /// command calls it). Folds each role's fader offset vs the mix
+    /// mean into the active taste profile: for every non-muted track,
+    /// the offset is its `strip.volume_db` minus the mean
+    /// `volume_db` of all non-muted tracks. Zero eligible tracks
+    /// records nothing. Writes no doc ops — taste is app-data,
+    /// outside the doc — and undo never un-records it. Returns the
+    /// [`TasteStore::save_active`] error text if the save fails, so
+    /// callers report it as a warning without failing the export.
+    pub fn record_export_signal(&mut self) -> Option<String> {
+        let project = self.doc.materialize().project;
+        let tracks: Vec<&Track> = project.tracks.iter().filter(|t| !t.mute).collect();
+        if !tracks.is_empty() {
+            let mean = tracks.iter().map(|t| t.strip.volume_db).sum::<f64>() / tracks.len() as f64;
+            let stats = &mut self.taste.active_mut().stats;
+            for t in &tracks {
+                stats.record_mix_offset(t.role, t.strip.volume_db - mean);
+            }
+        }
+        self.taste.save_active().err().map(|e| e.message)
+    }
+
     /// `clean_stack`: collapses the slot to its keeper — `variants`
     /// becomes `[keeper]`, `active`/`keeper` become 0 — and deletes the
     /// dropped patterns from `K_PATTERNS` (unless another slot still
@@ -9041,6 +9063,21 @@ impl Core {
     /// without activating it. App state only — writes nothing to the
     /// doc.
     fn import_taste(&mut self, path: &str) -> Result<DispatchOk, CoreError> {
+        match fs::metadata(path) {
+            Ok(m) if m.len() > taste::TASTE_FILE_MAX_BYTES => {
+                return Err(invalid_args(format!(
+                    ".taste file \"{path}\" is {} bytes; the limit is {} bytes (1 MiB). Pass a .taste file written by export_taste.",
+                    m.len(),
+                    taste::TASTE_FILE_MAX_BYTES
+                )));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(invalid_args(format!(
+                    "cannot read .taste file \"{path}\": {e}. Pass the path of an existing .taste file written by export_taste."
+                )));
+            }
+        }
         let json = fs::read_to_string(path).map_err(|e| {
             invalid_args(format!(
                 "cannot read .taste file \"{path}\": {e}. Pass the path of an existing .taste file written by export_taste."
