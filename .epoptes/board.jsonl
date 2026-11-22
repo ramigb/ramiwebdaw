@@ -1136,3 +1136,7 @@
 {"ts":"2026-11-22T09:39:29.763Z","op":"comment","id":"C-271","text":"ui/e2e/taste.spec.ts: note → export (no-leak spot check) → import → set active → get_taste round trip on live headless","by":"orchestrator","cycle":43}
 {"ts":"2026-11-22T09:39:30.058Z","op":"set","id":"C-272","by":"orchestrator","cycle":43,"column":"done"}
 {"ts":"2026-11-22T09:39:30.061Z","op":"comment","id":"C-272","text":"check_M14 runs core taste tests, headless round trip, turns PASS taste, taste.spec.ts; M14 PASS","by":"orchestrator","cycle":43}
+{"ts":"2026-11-22T09:39:40.534Z","op":"set","id":"C-274","by":"orchestrator","cycle":43,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T09:51:40.479Z","op":"set","id":"C-274","by":"orchestrator","cycle":43,"column":"review"}
+{"ts":"2026-11-22T10:01:47.228Z","op":"set","id":"C-274","by":"orchestrator","cycle":43,"column":"done"}
+{"ts":"2026-11-22T10:01:47.231Z","op":"comment","id":"C-274","text":"rdaw-net: iroh 1.5 endpoint, ALPN rdaw/sync/1, rdaw1 tickets, constant-time secret check, fallible revoke drops old peers; 4 localhost tests","by":"orchestrator","cycle":43}

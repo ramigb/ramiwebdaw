@@ -9,12 +9,16 @@ date when adding dependencies or pinned model downloads.
 | Name | Version | License | Used by |
 |------|---------|---------|---------|
 | loro | 1.18 | MIT | crates/core (project document CRDT) |
-| serde | 1.0 | MIT OR Apache-2.0 | crates/core (typed model), crates/ml (models.toml manifest) |
+| serde | 1.0 | MIT OR Apache-2.0 | crates/core (typed model), crates/ml (models.toml manifest), crates/net (tickets + wire frames) |
 | serde_json | 1.0 | MIT OR Apache-2.0 | crates/core (commit message envelopes), crates/headless (schema dump) |
 | schemars | 1.2 | MIT OR Apache-2.0 | crates/core, crates/headless (Command/Query → JSON Schema for tools.json) |
 | tempfile | 3.27 | MIT OR Apache-2.0 | crates/core (dev-only: save/open tests), crates/headless (dev-only: --project tests), crates/ml (dev-only: download tests) |
 | proptest | 1.12 | MIT OR Apache-2.0 | crates/core (dev-only: property tests) |
-| tokio | 1.54 | MIT | crates/headless (async runtime for --ws / --mcp-stdio) |
+| tokio | 1.54 | MIT | crates/headless (async runtime for --ws / --mcp-stdio), crates/net (accept loop, handshake timeouts) |
+| iroh | 1.5 | MIT OR Apache-2.0 | crates/net (P2P QUIC endpoint, ALPN rdaw/sync/1, invite handshake) |
+| postcard | 1.1 | MIT OR Apache-2.0 | crates/net (binary wire encoding for frames and tickets) |
+| base64 | 0.22 | MIT OR Apache-2.0 | crates/net (rdaw1 ticket text, base64url) |
+| getrandom | 0.3 | MIT OR Apache-2.0 | crates/net (32-byte invite secrets) |
 | tokio-tungstenite | 0.30 | MIT | crates/headless (WebSocket server for --ws, dev-only client for tests) |
 | futures-util | 0.3 | MIT OR Apache-2.0 | crates/headless (WebSocket stream/sink) |
 | rmcp | 3.11 | Apache-2.0 | crates/headless (MCP stdio server for --mcp-stdio) |

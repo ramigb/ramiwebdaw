@@ -4,3 +4,22 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 description = "P2P sync: iroh endpoint, Loro doc sync, blob sync, invites, presence"
+
+[dependencies]
+# P2P QUIC endpoint, keyed by node public key. Relays + hole punching for
+# real networks; tests run it with relays/discovery off (local_only).
+iroh = "1.5"
+# Async runtime: accept loop, hello timeout, revocation watchers.
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+# Random 32-byte invite secrets.
+getrandom = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+# Compact binary wire encoding for handshake frames and tickets.
+postcard = { version = "1", features = ["alloc"] }
+# URL-safe ticket text (rdaw1 + base64url of postcard bytes).
+base64 = "0.22"
+
+[dev-dependencies]
+# Raw endpoint access for the wrong-ALPN / garbage-hello tests.
+iroh = "1.5"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
