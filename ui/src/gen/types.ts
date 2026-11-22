@@ -1812,7 +1812,7 @@ export type Command =
          */
         key: number;
         /**
-         * Id of the kit-sampler track to audition.
+         * Id of the instrument track to audition.
          */
         track: string;
         /**

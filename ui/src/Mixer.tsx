@@ -32,6 +32,7 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
+import { ArrowDown, ArrowUp, Power, X } from "lucide-solid";
 import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
 
@@ -219,6 +220,8 @@ const METER_POLL_MS = 100;
 const METER_HOT_DB = -6;
 const METER_CLIP_DB = 0;
 const FLOOR_PEAK: readonly [number, number] = [METER_FLOOR_DB, METER_FLOOR_DB];
+/** dB scale ticks drawn beside the meter bars. */
+const METER_TICKS = [0, -6, -12, -24, -48] as const;
 
 /** `get_meters` reply → strip id → [L, R] peak dB (untrusted data —
  * hostile entries are dropped, missing fields read the floor). */
@@ -272,7 +275,7 @@ const dbLabel = (v: number | null): string =>
 
 /** Pan readout: center / left / right percent. */
 const panLabel = (p: number): string =>
-  p === 0 ? "C" : `${p < 0 ? "L" : "R"}${Math.round(Math.abs(p) * 100)}`;
+  p === 0 ? "C" : `${p < 0 ? "L" : "R"} ${Math.round(Math.abs(p) * 100)}`;
 
 /** Param readout: int params show whole numbers, floats up to two
  * decimals, the unit attaches (a leading ":" means no space — "4:1"). */
@@ -591,272 +594,289 @@ export default function Mixer(props: {
                   />
                 </Show>
                 <span class="strip-name">{s.name}</span>
+                {/* Mute/solo exist only for tracks — strip mute/solo on
+                    returns and master has no command yet. They sit in
+                    the head row so every strip keeps the same row grid. */}
+                <Show when={s.kind === "track"}>
+                  <div class="strip-flags">
+                    <button
+                      type="button"
+                      data-testid={`strip-mute-${s.id}`}
+                      aria-pressed={s.mute}
+                      aria-label={`Mute ${s.name}`}
+                      title="Mute this track at playback and render."
+                      onClick={() =>
+                        run({
+                          cmd: "set_track_mute",
+                          args: { track: s.id, mute: !s.mute },
+                        })
+                      }
+                    >
+                      M
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`strip-solo-${s.id}`}
+                      aria-pressed={s.solo}
+                      aria-label={`Solo ${s.name}`}
+                      title="Solo this track — only soloed tracks play."
+                      onClick={() =>
+                        run({
+                          cmd: "set_track_solo",
+                          args: { track: s.id, solo: !s.solo },
+                        })
+                      }
+                    >
+                      S
+                    </button>
+                  </div>
+                </Show>
                 <Show when={s.kind === "return"}>
                   <button
                     type="button"
                     class="strip-remove"
                     classList={{ confirm: armedRemove() === s.id }}
                     data-testid={`remove-return-${s.id}`}
+                    aria-label={`Remove return ${s.name}`}
                     title={`Remove return "${s.name}" and every send to it (undoable); click again to confirm.`}
                     onClick={() => removeReturn(s.id)}
                   >
-                    {armedRemove() === s.id ? "Sure?" : "×"}
+                    {armedRemove() === s.id ? "Sure?" : <X />}
                   </button>
                 </Show>
               </div>
 
-              {/* Mute/solo exist only for tracks — strip mute/solo on
-                  returns and master has no command yet. */}
-              <Show when={s.kind === "track"}>
-                <div class="strip-flags">
-                  <button
-                    type="button"
-                    data-testid={`strip-mute-${s.id}`}
-                    aria-pressed={s.mute}
-                    title="Mute this track at playback and render."
-                    onClick={() =>
-                      run({
-                        cmd: "set_track_mute",
-                        args: { track: s.id, mute: !s.mute },
-                      })
-                    }
-                  >
-                    M
-                  </button>
-                  <button
-                    type="button"
-                    data-testid={`strip-solo-${s.id}`}
-                    aria-pressed={s.solo}
-                    title="Solo this track — only soloed tracks play."
-                    onClick={() =>
-                      run({
-                        cmd: "set_track_solo",
-                        args: { track: s.id, solo: !s.solo },
-                      })
-                    }
-                  >
-                    S
-                  </button>
-                </div>
-              </Show>
-
-              {/* C-188: the insert chain — a compact docked list;
-                  params expand inline under the selected effect. */}
+              {/* C-188: the insert chain — a fixed-height docked list
+                  that scrolls when long; params expand inline under
+                  the selected effect. The picker stays pinned below. */}
               <div
                 class="strip-fx"
                 title="Insert FX chain — audio passes top to bottom."
               >
-                <For each={s.strip.fx}>
-                  {(f, i) => {
-                    const key = () => `${s.id}:${f.id}`;
-                    const expanded = () => expandedFx() === key();
-                    return (
-                      <div class="fx" data-testid={`fx-${f.id}`}>
-                        <div class="fx-head">
-                          <button
-                            type="button"
-                            class="fx-name"
-                            classList={{
-                              bypassed: f.bypass,
-                              expanded: expanded(),
-                            }}
-                            title={`${kindName(f.kind)} on "${s.name}" — click to ${expanded() ? "collapse" : "expand"} its parameters.`}
-                            onClick={() =>
-                              setExpandedFx(expanded() ? null : key())
-                            }
-                          >
-                            {kindName(f.kind)}
-                          </button>
-                          <button
-                            type="button"
-                            class="fx-ctl"
-                            data-testid={`fx-bypass-${f.id}`}
-                            aria-pressed={f.bypass}
-                            disabled={readOnly()}
-                            title={`${f.bypass ? "Un-bypass" : "Bypass"} this ${kindName(f.kind)} — a bypassed slot passes audio through untouched (undoable).`}
-                            onClick={() =>
-                              run(
-                                {
-                                  cmd: "set_effect_bypass",
-                                  args: {
-                                    track: s.id,
-                                    effect: f.id,
-                                    bypass: !f.bypass,
+                <div class="strip-fx-list">
+                  <For each={s.strip.fx}>
+                    {(f, i) => {
+                      const key = () => `${s.id}:${f.id}`;
+                      const expanded = () => expandedFx() === key();
+                      return (
+                        <div class="fx" data-testid={`fx-${f.id}`}>
+                          <div class="fx-head">
+                            <button
+                              type="button"
+                              class="fx-name"
+                              classList={{
+                                bypassed: f.bypass,
+                                expanded: expanded(),
+                              }}
+                              title={`${kindName(f.kind)} on "${s.name}" — click to ${expanded() ? "collapse" : "expand"} its parameters.`}
+                              onClick={() =>
+                                setExpandedFx(expanded() ? null : key())
+                              }
+                            >
+                              {kindName(f.kind)}
+                            </button>
+                            <button
+                              type="button"
+                              class="fx-ctl"
+                              data-testid={`fx-bypass-${f.id}`}
+                              aria-pressed={f.bypass}
+                              aria-label={`${f.bypass ? "Un-bypass" : "Bypass"} ${kindName(f.kind)}`}
+                              disabled={readOnly()}
+                              title={`${f.bypass ? "Un-bypass" : "Bypass"} this ${kindName(f.kind)} — a bypassed slot passes audio through untouched (undoable).`}
+                              onClick={() =>
+                                run(
+                                  {
+                                    cmd: "set_effect_bypass",
+                                    args: {
+                                      track: s.id,
+                                      effect: f.id,
+                                      bypass: !f.bypass,
+                                    },
                                   },
-                                },
-                                s.id,
-                              )
-                            }
-                          >
-                            ⏻
-                          </button>
-                          <button
-                            type="button"
-                            class="fx-ctl"
-                            data-testid={`fx-up-${f.id}`}
-                            disabled={readOnly() || i() === 0}
-                            title="Move this effect one slot earlier in the chain (undoable)."
-                            onClick={() =>
-                              run(
-                                {
-                                  cmd: "move_effect",
-                                  args: {
-                                    track: s.id,
-                                    effect: f.id,
-                                    index: i() - 1,
+                                  s.id,
+                                )
+                              }
+                            >
+                              <Power />
+                            </button>
+                            <button
+                              type="button"
+                              class="fx-ctl"
+                              data-testid={`fx-up-${f.id}`}
+                              aria-label={`Move ${kindName(f.kind)} earlier`}
+                              disabled={readOnly() || i() === 0}
+                              title="Move this effect one slot earlier in the chain (undoable)."
+                              onClick={() =>
+                                run(
+                                  {
+                                    cmd: "move_effect",
+                                    args: {
+                                      track: s.id,
+                                      effect: f.id,
+                                      index: i() - 1,
+                                    },
                                   },
-                                },
-                                s.id,
-                              )
-                            }
-                          >
-                            ↑
-                          </button>
-                          <button
-                            type="button"
-                            class="fx-ctl"
-                            data-testid={`fx-down-${f.id}`}
-                            disabled={
-                              readOnly() || i() === s.strip.fx.length - 1
-                            }
-                            title="Move this effect one slot later in the chain (undoable)."
-                            onClick={() =>
-                              run(
-                                {
-                                  cmd: "move_effect",
-                                  args: {
-                                    track: s.id,
-                                    effect: f.id,
-                                    index: i() + 1,
+                                  s.id,
+                                )
+                              }
+                            >
+                              <ArrowUp />
+                            </button>
+                            <button
+                              type="button"
+                              class="fx-ctl"
+                              data-testid={`fx-down-${f.id}`}
+                              aria-label={`Move ${kindName(f.kind)} later`}
+                              disabled={
+                                readOnly() || i() === s.strip.fx.length - 1
+                              }
+                              title="Move this effect one slot later in the chain (undoable)."
+                              onClick={() =>
+                                run(
+                                  {
+                                    cmd: "move_effect",
+                                    args: {
+                                      track: s.id,
+                                      effect: f.id,
+                                      index: i() + 1,
+                                    },
                                   },
-                                },
-                                s.id,
-                              )
-                            }
-                          >
-                            ↓
-                          </button>
-                          <button
-                            type="button"
-                            class="fx-ctl"
-                            data-testid={`fx-remove-${f.id}`}
-                            disabled={readOnly()}
-                            title={`Remove this ${kindName(f.kind)} from the chain (undoable).`}
-                            onClick={() =>
-                              run(
-                                {
-                                  cmd: "remove_effect",
-                                  args: { track: s.id, effect: f.id },
-                                },
-                                s.id,
-                              )
-                            }
-                          >
-                            ×
-                          </button>
-                        </div>
-                        <Show when={expanded()}>
-                          <div class="fx-params">
-                            <For each={paramsFor(f.kind)}>
-                              {(d) => (
-                                <div class="fx-param">
+                                  s.id,
+                                )
+                              }
+                            >
+                              <ArrowDown />
+                            </button>
+                            <button
+                              type="button"
+                              class="fx-ctl"
+                              data-testid={`fx-remove-${f.id}`}
+                              aria-label={`Remove ${kindName(f.kind)}`}
+                              disabled={readOnly()}
+                              title={`Remove this ${kindName(f.kind)} from the chain (undoable).`}
+                              onClick={() =>
+                                run(
+                                  {
+                                    cmd: "remove_effect",
+                                    args: { track: s.id, effect: f.id },
+                                  },
+                                  s.id,
+                                )
+                              }
+                            >
+                              <X />
+                            </button>
+                          </div>
+                          <Show when={expanded()}>
+                            <div class="fx-params">
+                              <For each={paramsFor(f.kind)}>
+                                {(d) => (
+                                  <div class="fx-param">
+                                    <span
+                                      class="fx-param-name"
+                                      title={`${d.name} on this ${kindName(f.kind)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
+                                    >
+                                      {d.name}
+                                    </span>
+                                    <CommitSlider
+                                      testid={`fx-param-${f.id}-${d.name}`}
+                                      class="fx-param-slider"
+                                      min={d.min}
+                                      max={d.max}
+                                      step={d.kind === "int" ? "1" : "any"}
+                                      value={() =>
+                                        f.params[d.name] ?? d.default
+                                      }
+                                      format={(v) => paramLabel(v, d)}
+                                      title={`${d.name} on this ${kindName(f.kind)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
+                                      disabled={readOnly()}
+                                      onCommit={(v) =>
+                                        run(
+                                          {
+                                            cmd: "set_effect_param",
+                                            args: {
+                                              track: s.id,
+                                              effect: f.id,
+                                              param: d.name,
+                                              value: v,
+                                            },
+                                          },
+                                          s.id,
+                                        )
+                                      }
+                                      onReset={() =>
+                                        run(
+                                          {
+                                            cmd: "set_effect_param",
+                                            args: {
+                                              track: s.id,
+                                              effect: f.id,
+                                              param: d.name,
+                                              value: d.default,
+                                            },
+                                          },
+                                          s.id,
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </For>
+                              <Show when={f.kind === "compressor"}>
+                                <div class="fx-sidechain">
                                   <span
                                     class="fx-param-name"
-                                    title={`${d.name} on this ${kindName(f.kind)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
+                                    title="Sidechain source — the track whose level drives this compressor; 'none' follows the strip's own signal."
                                   >
-                                    {d.name}
+                                    sidechain
                                   </span>
-                                  <CommitSlider
-                                    testid={`fx-param-${f.id}-${d.name}`}
-                                    class="fx-param-slider"
-                                    min={d.min}
-                                    max={d.max}
-                                    step={d.kind === "int" ? "1" : "any"}
-                                    value={() => f.params[d.name] ?? d.default}
-                                    format={(v) => paramLabel(v, d)}
-                                    title={`${d.name} on this ${kindName(f.kind)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
+                                  <select
+                                    data-testid={`fx-sidechain-${f.id}`}
+                                    title="Sidechain source — the track whose level drives this compressor; 'none' follows the strip's own signal."
+                                    value={f.sidechain ?? ""}
                                     disabled={readOnly()}
-                                    onCommit={(v) =>
+                                    onChange={(e) => {
+                                      const v = e.currentTarget.value;
                                       run(
                                         {
-                                          cmd: "set_effect_param",
+                                          cmd: "set_compressor_sidechain",
                                           args: {
                                             track: s.id,
                                             effect: f.id,
-                                            param: d.name,
-                                            value: v,
+                                            source: v === "" ? null : v,
                                           },
                                         },
                                         s.id,
-                                      )
-                                    }
-                                    onReset={() =>
-                                      run(
-                                        {
-                                          cmd: "set_effect_param",
-                                          args: {
-                                            track: s.id,
-                                            effect: f.id,
-                                            param: d.name,
-                                            value: d.default,
-                                          },
-                                        },
-                                        s.id,
-                                      )
-                                    }
-                                  />
+                                      );
+                                    }}
+                                  >
+                                    <option value="">none</option>
+                                    <For each={trackRows()}>
+                                      {(t) => (
+                                        <option value={t.id}>{t.name}</option>
+                                      )}
+                                    </For>
+                                  </select>
                                 </div>
-                              )}
-                            </For>
-                            <Show when={f.kind === "compressor"}>
-                              <div class="fx-sidechain">
-                                <span
-                                  class="fx-param-name"
-                                  title="Sidechain source — the track whose level drives this compressor; 'none' follows the strip's own signal."
-                                >
-                                  sidechain
-                                </span>
-                                <select
-                                  data-testid={`fx-sidechain-${f.id}`}
-                                  title="Sidechain source — the track whose level drives this compressor; 'none' follows the strip's own signal."
-                                  value={f.sidechain ?? ""}
-                                  disabled={readOnly()}
-                                  onChange={(e) => {
-                                    const v = e.currentTarget.value;
-                                    run(
-                                      {
-                                        cmd: "set_compressor_sidechain",
-                                        args: {
-                                          track: s.id,
-                                          effect: f.id,
-                                          source: v === "" ? null : v,
-                                        },
-                                      },
-                                      s.id,
-                                    );
-                                  }}
-                                >
-                                  <option value="">none</option>
-                                  <For each={trackRows()}>
-                                    {(t) => (
-                                      <option value={t.id}>{t.name}</option>
-                                    )}
-                                  </For>
-                                </select>
-                              </div>
-                            </Show>
-                          </div>
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
-                <Show when={s.strip.fx.length === 0}>
-                  <span class="strip-fx-empty">—</span>
-                </Show>
+                              </Show>
+                            </div>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                  <Show when={s.strip.fx.length === 0}>
+                    <span class="strip-fx-empty">—</span>
+                  </Show>
+                </div>
+                {/* The placeholder is a real first option (not disabled):
+                    a disabled selected option falls back to the first
+                    enabled one in Chromium, which made the picker read
+                    "EQ" like a loaded effect. */}
                 <select
                   class="fx-add"
                   data-testid={`fx-add-${s.id}`}
+                  aria-label={`Add an effect to ${s.name}`}
                   title="Add an insert effect to this strip's chain (undoable; a chain holds at most 8)."
                   value=""
                   disabled={readOnly()}
@@ -871,9 +891,7 @@ export default function Mixer(props: {
                     }
                   }}
                 >
-                  <option value="" disabled>
-                    + FX
-                  </option>
+                  <option value="">+ Add FX</option>
                   <For each={effectKinds()}>
                     {(k) => <option value={k.kind}>{k.name}</option>}
                   </For>
@@ -889,64 +907,73 @@ export default function Mixer(props: {
                 </Show>
               </div>
 
-              {/* Sends: tracks only (only tracks send, per set_send). */}
-              <Show when={s.kind === "track"}>
-                <div class="strip-sends">
-                  <For each={returns()}>
-                    {(r) => {
-                      const level = () => s.strip.sends[r.id] ?? null;
-                      return (
-                        <div class="strip-send">
-                          <span
-                            class="send-name"
-                            title={`Send level from "${s.name}" to "${r.name}".`}
-                          >
-                            {r.name}
-                          </span>
-                          <CommitSlider
-                            testid={`send-${s.id}-${r.id}`}
-                            class="send-slider"
-                            min={DB_MIN}
-                            max={DB_MAX}
-                            value={() => level() ?? DB_MIN}
-                            format={(v) =>
-                              level() === null && v === DB_MIN
-                                ? "off"
-                                : dbLabel(v)
-                            }
-                            title={`Send level to "${r.name}" in dB; drag previews, release commits; double-click removes the send.`}
-                            disabled={readOnly()}
-                            onCommit={(v) =>
-                              run({
-                                cmd: "set_send",
-                                args: {
-                                  track: s.id,
-                                  return_id: r.id,
-                                  level_db: v,
-                                },
-                              })
-                            }
-                            onReset={() =>
-                              run({
-                                cmd: "set_send",
-                                args: {
-                                  track: s.id,
-                                  return_id: r.id,
-                                  level_db: null,
-                                },
-                              })
-                            }
-                          />
-                        </div>
-                      );
-                    }}
-                  </For>
-                </div>
-              </Show>
+              {/* Sends: tracks only (only tracks send, per set_send).
+                  The row renders on every strip — an empty spacer of the
+                  same height on returns/master — so meters, pans and
+                  faders line up horizontally across the mixer. */}
+              <div class="strip-sends">
+                <Show when={s.kind === "track"}>
+                  <span class="sends-label">Sends</span>
+                  <div class="strip-sends-list">
+                    <For each={returns()}>
+                      {(r) => {
+                        const level = () => s.strip.sends[r.id] ?? null;
+                        return (
+                          <div class="strip-send">
+                            <span
+                              class="send-name"
+                              title={`Send level from "${s.name}" to "${r.name}".`}
+                            >
+                              {r.name}
+                            </span>
+                            <div class="send-ctl">
+                              <CommitSlider
+                                testid={`send-${s.id}-${r.id}`}
+                                class="send-slider"
+                                min={DB_MIN}
+                                max={DB_MAX}
+                                value={() => level() ?? DB_MIN}
+                                format={(v) =>
+                                  level() === null && v === DB_MIN
+                                    ? "off"
+                                    : dbLabel(v)
+                                }
+                                title={`Send level to "${r.name}" in dB; drag previews, release commits; double-click removes the send.`}
+                                disabled={readOnly()}
+                                onCommit={(v) =>
+                                  run({
+                                    cmd: "set_send",
+                                    args: {
+                                      track: s.id,
+                                      return_id: r.id,
+                                      level_db: v,
+                                    },
+                                  })
+                                }
+                                onReset={() =>
+                                  run({
+                                    cmd: "set_send",
+                                    args: {
+                                      track: s.id,
+                                      return_id: r.id,
+                                      level_db: null,
+                                    },
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
+              </div>
 
-              {/* C-190: live peak meter — two thin bars (L, R).
-                  `data-peak-db` is max(L,R) rounded to 0.1 (the floor
-                  when stopped) so tests can assert the reading. */}
+              {/* C-190: live peak meter — two thin bars (L, R) with a
+                  dB scale beside them. `data-peak-db` is max(L,R)
+                  rounded to 0.1 (the floor when stopped) so tests can
+                  assert the reading. */}
               <div
                 class="strip-meter"
                 data-testid={`strip-meter-${s.id}`}
@@ -956,8 +983,24 @@ export default function Mixer(props: {
                 ).toFixed(1)}
                 title={`Peak level — L ${meterLabel(meterPeaks(s.id)[0])}, R ${meterLabel(meterPeaks(s.id)[1])}.`}
               >
-                <MeterBar db={() => meterPeaks(s.id)[0]} />
-                <MeterBar db={() => meterPeaks(s.id)[1]} />
+                <div class="meter-bars">
+                  <MeterBar db={() => meterPeaks(s.id)[0]} />
+                  <MeterBar db={() => meterPeaks(s.id)[1]} />
+                </div>
+                <div class="meter-scale" aria-hidden="true">
+                  <For each={METER_TICKS}>
+                    {(db) => (
+                      <span
+                        class="meter-tick"
+                        style={{
+                          bottom: `clamp(6px, ${meterFrac(db) * 100}%, calc(100% - 6px))`,
+                        }}
+                      >
+                        {db}
+                      </span>
+                    )}
+                  </For>
+                </div>
               </div>
 
               <div class="strip-pan">

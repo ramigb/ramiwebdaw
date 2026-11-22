@@ -2553,24 +2553,30 @@ pub enum Command {
         gain_db: Option<f64>,
     },
 
-    /// Audition a key on a track through the engine's preview voice:
-    /// plays, once, exactly what a note with that `key` would sound
-    /// like on that track right now — the same pad resolution playback
-    /// uses (kit pad for the key, pad gain/pan/pitch/start-end/ADSR).
-    /// Powers "PC keyboard as piano". Works while stopped and while
-    /// playing (it mixes over the transport). Runtime only: no
-    /// document write, NOT undoable, never synced.
+    /// Audition a key on an instrument track through the engine's
+    /// preview voice: plays, once, exactly what a note with that `key`
+    /// would sound like on that track right now — on a kit the pad
+    /// mapped to the key (pad gain/pan/pitch/start-end/ADSR), on a
+    /// synth or 808 the track's current params rendered live, on a
+    /// melodic sampler its sample pitched to the key, on a slicer the
+    /// slice at `key`. Powers the piano-roll keyboard column and "PC
+    /// keyboard as piano". Works while stopped and while playing (it
+    /// mixes over the transport). Runtime only: no document write, NOT
+    /// undoable, never synced.
     ///
-    /// `track`: id of an existing kit-sampler track (an unknown id
-    /// errors and lists the track ids). `key`: MIDI note 0–127; a key
-    /// with no pad on the kit errors and lists the kit's keys.
-    /// `velocity`: 0–1, default 0.8. A new audition cuts the preview
-    /// still sounding. With no audio engine attached the call still
-    /// validates and returns `{"auditioning":<key>}` — nothing plays.
+    /// `track`: id of an existing instrument track (an unknown or
+    /// audio-track id errors and lists the instrument track ids).
+    /// `key`: MIDI note 0–127; on a kit, a key with no pad errors and
+    /// lists the kit's keys; on a melodic sampler with no playable
+    /// sample the call errors naming `set_instrument_param` to pick
+    /// one. `velocity`: 0–1, default 0.8. A new audition cuts the
+    /// preview still sounding. With no audio engine attached the call
+    /// still validates and returns `{"auditioning":<key>}` — nothing
+    /// plays.
     ///
     /// Example: `{"cmd":"audition_note","args":{"track":"t3f9k1","key":38}}`
     AuditionNote {
-        /// Id of the kit-sampler track to audition.
+        /// Id of the instrument track to audition.
         track: String,
         /// MIDI note number, 0–127.
         key: u8,

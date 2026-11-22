@@ -684,7 +684,7 @@ fn synth_value(params: &BTreeMap<String, f64>, id: &str) -> f64 {
 /// every param by its [`SYNTH_PARAMS`](rdaw_core::SYNTH_PARAMS) id,
 /// ms times → output frames, `gain_db` → linear, and the pitch-env
 /// decay folded into a per-sample exponential coefficient.
-fn synth_patch(params: &BTreeMap<String, f64>, sample_rate: u32) -> SynthPatch {
+pub(crate) fn synth_patch(params: &BTreeMap<String, f64>, sample_rate: u32) -> SynthPatch {
     let get = |id: &str| synth_value(params, id);
     // Time constant in frames: the env decays to 1/e after
     // `pitch_env_decay_ms` (`exp(-1)` per constant).
@@ -714,6 +714,59 @@ fn synth_patch(params: &BTreeMap<String, f64>, sample_rate: u32) -> SynthPatch {
         mono: get("mono") >= 0.5,
         glide_frames: ms_to_frames(get("glide_ms"), 2_000.0, sample_rate),
     }
+}
+
+/// The [`PadParams`] a slicer slice plays as — the synthetic pad
+/// `compile` builds for slice `key − root_key`: buffer frames
+/// `[markers_sec[i], markers_sec[i+1])` (the last slice runs to the
+/// buffer end) with the `SLICER_EDGE_MS` click guard at both edges,
+/// halved for tiny slices. `None` when `key` maps to no playable
+/// slice — the same skips `compile` applies (`key` below `root_key`
+/// or past the markers, a non-finite/out-of-buffer marker, a
+/// non-increasing next marker). Shared by `compile` and
+/// `crate::preview::audition_instrument` so an auditioned slice sounds
+/// exactly like the scheduled one.
+pub(crate) fn slicer_pad_params(
+    markers_sec: &[f64],
+    root_key: u8,
+    key: u8,
+    sample: u32,
+    buf_len: usize,
+    sample_rate: u32,
+) -> Option<PadParams> {
+    let buf_len = buf_len.min(u32::MAX as usize);
+    // Buffer duration in seconds — the marker fractions below are of
+    // the buffer, exactly what a converted pad stores.
+    let dur = buf_len as f64 / f64::from(sample_rate.max(1));
+    let i = usize::from(key.checked_sub(root_key)?);
+    let &start_sec = markers_sec.get(i)?;
+    if !start_sec.is_finite() || start_sec < 0.0 || start_sec >= dur {
+        return None;
+    }
+    let end_sec = match markers_sec.get(i + 1) {
+        Some(&next) if next.is_finite() && next > start_sec => next.min(dur),
+        // Unsorted/non-finite markers make this span unplayable.
+        Some(_) => return None,
+        None => dur,
+    };
+    let pad = Pad {
+        key,
+        start: start_sec / dur,
+        end: end_sec / dur,
+        attack_ms: SLICER_EDGE_MS,
+        release_ms: SLICER_EDGE_MS,
+        ..Default::default()
+    };
+    let mut p = pad_params(&pad, sample, buf_len, sample_rate);
+    // ~2 ms click guard at each slice edge, halved for tiny slices:
+    // `attack` ramps the head in; `release` drives the voice's
+    // trimmed-end tail fade out (a one-shot's Event::fade_out never
+    // applies — it needs a gate, and slices ignore note-off).
+    let edge = ms_to_frames(SLICER_EDGE_MS, SLICER_EDGE_MS, sample_rate)
+        .min(((u64::from(p.end) - u64::from(p.start)) / 2).min(u64::from(u32::MAX)) as u32);
+    p.attack = edge;
+    p.release = edge;
+    Some(p)
 }
 
 /// How a compiled sampler track turns a note into an [`Event`]: a kit
@@ -1205,8 +1258,8 @@ pub fn compile_with_audio(
                 ..
             } => {
                 // Slice i is a pad on `root_key + i` playing buffer
-                // frames [markers_sec[i], markers_sec[i+1]) — the last
-                // slice runs to the buffer end. Each slice goes through
+                // frames [markers_sec[i], markers_sec[i+1]) — see
+                // [`slicer_pad_params`]. Each slice goes through
                 // pad_params — the same fraction→frame mapping a
                 // slicer_to_kit conversion's pads use — so a converted
                 // slicer renders identically.
@@ -1224,47 +1277,22 @@ pub fn compile_with_audio(
                     ep.samples.push(Arc::clone(buf));
                     (ep.samples.len() - 1) as u32
                 });
-                // Buffer duration in seconds — fractions below are of
-                // the buffer, exactly what a converted pad stores.
-                let dur = f64::from(buf_len) / f64::from(sample_rate);
-                // ~2 ms click guard at each slice edge, halved for
-                // tiny slices: `attack` ramps the head in; `release`
-                // drives the voice's trimmed-end tail fade out (a
-                // one-shot's Event::fade_out never applies — it needs
-                // a gate, and slices ignore note-off).
-                let edge_max = ms_to_frames(SLICER_EDGE_MS, SLICER_EDGE_MS, sample_rate);
                 let mut pads_by_key: HashMap<u8, PadParams> = HashMap::new();
-                for (i, &start_sec) in markers_sec.iter().enumerate() {
+                for i in 0..markers_sec.len() {
                     let Ok(key) = u8::try_from(usize::from(*root_key) + i) else {
                         // Keys only grow with i — no later slice maps.
                         break;
                     };
-                    if !start_sec.is_finite() || start_sec < 0.0 || start_sec >= dur {
-                        continue;
-                    }
-                    let end_sec = match markers_sec.get(i + 1) {
-                        Some(&next) if next.is_finite() && next > start_sec => next.min(dur),
-                        // Unsorted/non-finite markers make this span
-                        // unplayable — drop just this slice.
-                        Some(_) => continue,
-                        None => dur,
-                    };
-                    let pad = Pad {
+                    if let Some(p) = slicer_pad_params(
+                        markers_sec,
+                        *root_key,
                         key,
-                        start: start_sec / dur,
-                        end: end_sec / dur,
-                        attack_ms: SLICER_EDGE_MS,
-                        release_ms: SLICER_EDGE_MS,
-                        ..Default::default()
-                    };
-                    let mut p = pad_params(&pad, index, buf.len(), sample_rate);
-                    let edge = edge_max.min(
-                        ((u64::from(p.end) - u64::from(p.start)) / 2).min(u64::from(u32::MAX))
-                            as u32,
-                    );
-                    p.attack = edge;
-                    p.release = edge;
-                    pads_by_key.entry(key).or_insert(p);
+                        index,
+                        buf.len(),
+                        sample_rate,
+                    ) {
+                        pads_by_key.entry(key).or_insert(p);
+                    }
                 }
                 if pads_by_key.is_empty() {
                     continue;

@@ -1815,7 +1815,11 @@ input[type="password"]:focus {
   opacity: 0.45;
 }
 
+/* Every strip row is a fixed height so heads, FX boxes, sends, meters,
+ * pans and faders line up horizontally across tracks, returns and
+ * master — like FL's channel rack. */
 .strip-head {
+  height: 24px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1841,8 +1845,11 @@ input[type="password"]:focus {
 
 .strip-remove {
   flex: none;
+  min-height: 20px;
+  height: 20px;
   padding: 0 var(--space-1);
   font-size: var(--text-xs);
+  --icon: 12px;
 }
 
 .strip-remove.confirm {
@@ -1851,31 +1858,45 @@ input[type="password"]:focus {
 }
 
 .strip-flags {
+  flex: none;
   display: flex;
-  gap: 4px;
+  gap: 2px;
 }
 
 .strip-flags button {
-  flex: 1;
+  width: 22px;
+  min-height: 20px;
+  height: 20px;
   padding: 0;
   font-size: var(--text-xs);
   text-align: center;
 }
 
-/* C-188: the insert chain — one compact docked list per strip;
- * params expand inline under the selected effect. */
+/* C-188: the insert chain — one fixed-height docked list per strip
+ * that scrolls when long; params expand inline under the selected
+ * effect; the kind picker stays pinned below the list. */
 .strip-fx {
+  height: 120px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-height: 32px;
   padding: 4px;
   background: var(--bg-0);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
 }
 
+.strip-fx-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .fx {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1891,6 +1912,8 @@ input[type="password"]:focus {
 .fx-name {
   flex: 1;
   min-width: 0;
+  min-height: 20px;
+  height: 20px;
   padding: 0 2px;
   border: none;
   background: none;
@@ -1913,9 +1936,13 @@ input[type="password"]:focus {
 
 .fx-ctl {
   flex: none;
-  padding: 0 2px;
-  font-size: var(--text-xs);
+  width: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  height: 18px;
+  padding: 0;
   line-height: 1;
+  --icon: 12px;
 }
 
 .fx-ctl[aria-pressed="true"] {
@@ -1975,7 +2002,27 @@ input[type="password"]:focus {
   text-align: center;
 }
 
+/* Sends: a fixed-height row on every strip. Track strips fill it with
+   a "Sends" label and one slider per return; returns and master leave
+   it empty so the meter/pan/fader rows below stay aligned. */
 .strip-sends {
+  height: 88px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+}
+
+.sends-label {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.strip-sends-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1987,6 +2034,19 @@ input[type="password"]:focus {
   gap: 2px;
 }
 
+.send-ctl {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.send-ctl .slider-value {
+  flex: none;
+  width: 48px;
+  overflow: hidden;
+  text-align: right;
+}
+
 .send-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1996,21 +2056,30 @@ input[type="password"]:focus {
 }
 
 .send-slider {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
 }
 
-/* C-190: peak meter — two thin vertical bars (L, R), bottom-anchored;
-   flat colors from the existing palette only. */
+/* C-190: peak meter — two thin vertical bars (L, R), bottom-anchored,
+   with a small dB scale beside them; flat colors from the existing
+   palette only. */
 .strip-meter {
-  height: 48px;
+  height: 124px;
   display: flex;
-  align-items: flex-end;
-  justify-content: center;
   gap: 2px;
   padding: 2px;
   background: var(--bg-0);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
+}
+
+.strip-meter .meter-bars {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
 }
 
 .strip-meter .meter-bar {
@@ -2028,10 +2097,35 @@ input[type="password"]:focus {
   background: var(--danger);
 }
 
+/* The scale column shares the bars' full height; each tick label sits
+   at its dB position on the −60…0 visible range. */
+.strip-meter .meter-scale {
+  flex: none;
+  width: 26px;
+  position: relative;
+}
+
+.strip-meter .meter-tick {
+  position: absolute;
+  right: 0;
+  transform: translateY(50%);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .strip-pan {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.strip-pan .slider-value {
+  flex: none;
+  width: 32px;
+  text-align: right;
 }
 
 .pan-slider {

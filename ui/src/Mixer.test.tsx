@@ -258,6 +258,42 @@ describe("mixer view", () => {
     await waitFor(() => expect(queryByTestId(`strip-${rid}`)).toBeNull());
   });
 
+  it("every strip renders the same row slots (header, fx, sends, meter, pan, fader)", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const { getByTestId } = await renderMixer(transport);
+    const { returns } = (await context(transport)).project;
+
+    const slots = [
+      ".strip-head",
+      ".strip-fx",
+      ".strip-sends",
+      ".strip-meter",
+      ".strip-pan",
+      ".strip-volume",
+    ];
+    for (const id of [track, returns[0].id, returns[1].id, "master"]) {
+      const strip = getByTestId(`strip-${id}`);
+      for (const slot of slots) {
+        expect(
+          strip.querySelector(slot),
+          `${id} is missing ${slot}`,
+        ).toBeTruthy();
+      }
+    }
+    // Only the track strip fills its sends row — and it carries the
+    // "Sends" label above its send sliders.
+    expect(
+      getByTestId(`strip-${track}`).querySelector(".sends-label")?.textContent,
+    ).toBe("Sends");
+    expect(
+      getByTestId(`strip-${returns[0].id}`).querySelectorAll(".strip-send"),
+    ).toHaveLength(0);
+    expect(
+      getByTestId("strip-master").querySelectorAll(".strip-send"),
+    ).toHaveLength(0);
+  });
+
   it("undo restores a fader move and a removed return", async () => {
     const transport = new FakeTransport();
     const track = await addTrack(transport);
@@ -551,6 +587,46 @@ describe("mixer insert chains", () => {
     expect(e.sidechain).toBe(b);
   });
 
+  it("add-effect picker shows + Add FX and resets after adding", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const { getByTestId } = await renderMixer(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const picker = getByTestId(`fx-add-${track}`) as HTMLSelectElement;
+    await waitFor(() => expect(picker.options.length).toBeGreaterThan(1));
+
+    // The placeholder reads "+ Add FX", never an effect name — a
+    // first-time user must not read it as a loaded effect.
+    const shown = () => picker.options[picker.selectedIndex]?.textContent;
+    expect(picker.value).toBe("");
+    expect(shown()).toBe("+ Add FX");
+
+    fireEvent.change(picker, { target: { value: "eq" } });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "add_effect",
+      args: { track, kind: "eq" },
+    });
+    // After the pick the picker resets to the placeholder.
+    await waitFor(() => expect(picker.value).toBe(""));
+    expect(shown()).toBe("+ Add FX");
+  });
+
+  it("bypass button is an icon with aria-label and title", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const eq = await addFx(transport, track, "eq");
+    const { getByTestId } = await renderMixer(transport);
+
+    const btn = getByTestId(`fx-bypass-${eq}`);
+    // A lucide icon, not a text glyph — no missing-glyph box.
+    expect(btn.querySelector("svg")).toBeTruthy();
+    expect(btn.textContent?.trim()).toBe("");
+    expect(btn.getAttribute("aria-label")).toBeTruthy();
+    expect(btn.getAttribute("title")).toBeTruthy();
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("the stock Reverb/Delay returns and master Limiter show their params", async () => {
     const transport = new FakeTransport();
     const { getByTestId } = await renderMixer(transport);
@@ -743,9 +819,7 @@ describe("mixer meters", () => {
       }
       expect(meterCalls().length).toBeGreaterThanOrEqual(3);
       expect(
-        utils
-          .getByTestId(`strip-meter-${track}`)
-          .getAttribute("data-peak-db"),
+        utils.getByTestId(`strip-meter-${track}`).getAttribute("data-peak-db"),
       ).toBe("-12.0");
     } finally {
       vi.useRealTimers();

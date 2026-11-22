@@ -1183,3 +1183,8 @@
 {"ts":"2026-11-22T16:55:47.532Z","op":"comment","id":"C-26","text":"When splitting M16: absorb C-293..C-298 (agent experience) as M16 cards; don't duplicate them.","by":"orchestrator","cycle":44}
 {"ts":"2026-11-22T16:56:42.844Z","op":"set","id":"C-100","by":"orchestrator","cycle":44,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-22T16:56:43.154Z","op":"set","id":"C-302","by":"orchestrator","cycle":44,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T17:02:50.995Z","op":"set","id":"C-302","by":"orchestrator","cycle":44,"column":"review"}
+{"ts":"2026-11-22T17:15:56.866Z","op":"set","id":"C-100","by":"orchestrator","cycle":44,"column":"done"}
+{"ts":"2026-11-22T17:15:56.869Z","op":"comment","id":"C-100","text":"audition_note sounds on synth/808/melodic/slicer tracks (rendered off the audio thread via the real voice code); 4 new core/engine tests + 2 headless; schema regenerated","by":"orchestrator","cycle":44}
+{"ts":"2026-11-22T17:15:57.187Z","op":"set","id":"C-302","by":"orchestrator","cycle":44,"column":"done"}
+{"ts":"2026-11-22T17:15:57.190Z","op":"comment","id":"C-302","text":"Mixer strips: one fixed row grid, lucide bypass/move/remove icons with aria+title, '+ Add FX' picker, Sends label, meter dB ticks; 3 new vitest; mixer.spec green","by":"orchestrator","cycle":44}

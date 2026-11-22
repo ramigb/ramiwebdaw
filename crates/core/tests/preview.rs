@@ -6,7 +6,10 @@
 
 use std::fs;
 
-use rdaw_core::{Command, Core, CoreError, DispatchOk, Origin, PreviewSource};
+use rdaw_core::{
+    AuditionTarget, Command, Core, CoreError, DispatchOk, Instrument, Origin, PreviewSource,
+    ProjectDoc, SamplerMode,
+};
 use tempfile::TempDir;
 
 fn user() -> Origin {
@@ -46,11 +49,30 @@ fn audition(
 }
 
 fn add_track(core: &mut Core) -> String {
+    add_track_preset(core, "starter_kit")
+}
+
+fn add_track_preset(core: &mut Core, preset: &str) -> String {
     let ok = core
         .dispatch(
             Command::AddTrack {
                 kind: "instrument".to_string(),
-                instrument_preset: Some("starter_kit".to_string()),
+                instrument_preset: Some(preset.to_string()),
+                name: None,
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_track");
+    ok.value["track_id"].as_str().expect("track_id").to_string()
+}
+
+fn add_audio_track(core: &mut Core) -> String {
+    let ok = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "audio".to_string(),
+                instrument_preset: None,
                 name: None,
                 index: None,
             },
@@ -250,4 +272,109 @@ fn preview_and_audition_write_nothing() {
     assert_eq!(core.export_updates(&[]).unwrap(), before);
     let v = core.dispatch(Command::Undo {}, user()).unwrap().value;
     assert_eq!(v["undone"], true, "only add_track is on the stack");
+}
+
+/// C-100: `audition_note` works on every instrument track — kit,
+/// synth, 808, melodic sampler — not just kits. The resolved target
+/// is a pad for a kit, the cloned instrument otherwise.
+#[test]
+fn audition_any_instrument_track() {
+    let mut core = Core::new_empty();
+    let kit = add_track(&mut core);
+    let synth = add_track_preset(&mut core, "synth_basic");
+    let bass = add_track_preset(&mut core, "808");
+    let melodic = add_track_preset(&mut core, "sampler_melodic");
+    let audio = add_audio_track(&mut core);
+
+    // Every instrument track auditions.
+    for track in [&synth, &bass, &melodic] {
+        let ok = audition(&mut core, track, 60, None).unwrap();
+        assert_eq!(ok.value["auditioning"], 60);
+        assert!(!ok.changed);
+    }
+
+    // The kit still resolves to its pad; the others to their
+    // instrument for the host to render.
+    match core.audition_target(&kit, 36).unwrap() {
+        AuditionTarget::Pad(pad) => assert_eq!(pad.sample, "kit:kick"),
+        other => panic!("kit must resolve a pad, got {other:?}"),
+    }
+    match core.audition_target(&synth, 60).unwrap() {
+        AuditionTarget::Instrument(Instrument::Synth { .. }) => {}
+        other => panic!("synth must resolve its instrument, got {other:?}"),
+    }
+    match core.audition_target(&bass, 60).unwrap() {
+        AuditionTarget::Instrument(Instrument::Synth { .. }) => {}
+        other => panic!("808 is a synth patch, got {other:?}"),
+    }
+    match core.audition_target(&melodic, 60).unwrap() {
+        AuditionTarget::Instrument(Instrument::Sampler {
+            mode: SamplerMode::Melodic { .. },
+        }) => {}
+        other => panic!("melodic must resolve its instrument, got {other:?}"),
+    }
+
+    // An audio track is not auditionable: the error lists the
+    // instrument track ids.
+    let e = audition(&mut core, &audio, 60, None).unwrap_err();
+    assert!(e.message.contains("instrument"), "{}", e.message);
+    for id in [&kit, &synth, &melodic] {
+        assert!(e.message.contains(id), "{} missing {id}", e.message);
+    }
+
+    // An unknown id lists the instrument tracks too.
+    let e = audition(&mut core, "bogus-track", 60, None).unwrap_err();
+    for id in [&kit, &synth, &melodic] {
+        assert!(e.message.contains(id), "{} missing {id}", e.message);
+    }
+}
+
+/// C-100: a melodic sampler whose `sample` can't play today (only a
+/// remote/crafted doc can hold one — every command writes a valid
+/// `"kit:<name>"`) errors telling the caller to pick a sample with
+/// `set_instrument_param`.
+#[test]
+fn audition_melodic_without_sample_explains() {
+    let doc = ProjectDoc::new();
+    let root = doc.raw_doc().get_map("project");
+    let tracks = root.ensure_mergeable_movable_list("tracks").unwrap();
+    let tm = tracks.insert_container(0, loro::LoroMap::new()).unwrap();
+    tm.insert("id", "t1").unwrap();
+    tm.insert("name", "Sampler").unwrap();
+    tm.insert("kind", "instrument").unwrap();
+    let im = tm
+        .insert_container("instrument", loro::LoroMap::new())
+        .unwrap();
+    im.insert("type", "sampler").unwrap();
+    let mode = im.insert_container("mode", loro::LoroMap::new()).unwrap();
+    mode.insert("type", "melodic").unwrap();
+    // An audio-id-shaped ref no command can write — it resolves to
+    // nothing playback can sound today.
+    mode.insert("sample", "a1b2c3").unwrap();
+    mode.insert("root", 60_i64).unwrap();
+    doc.raw_doc().commit();
+    let bytes = doc
+        .raw_doc()
+        .export(loro::ExportMode::all_updates())
+        .unwrap();
+    let mut core = Core::new_empty();
+    core.import_remote(&bytes).unwrap();
+
+    let e = audition(&mut core, "t1", 60, None).unwrap_err();
+    assert!(e.message.contains("set_instrument_param"), "{}", e.message);
+    assert!(e.message.contains("\"sample\""), "{}", e.message);
+    assert!(e.message.contains("kit:"), "{}", e.message);
+
+    // Picking a sample is the fix the message prescribes.
+    core.dispatch(
+        Command::SetInstrumentParam {
+            track: "t1".to_string(),
+            param: "sample".to_string(),
+            value: serde_json::json!("kit:snare"),
+        },
+        user(),
+    )
+    .unwrap();
+    let ok = audition(&mut core, "t1", 60, None).unwrap();
+    assert_eq!(ok.value["auditioning"], 60);
 }

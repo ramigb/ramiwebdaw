@@ -5311,7 +5311,7 @@
       "name": "preview_sample"
     },
     {
-      "description": "Audition a key on a track through the engine's preview voice:\nplays, once, exactly what a note with that `key` would sound\nlike on that track right now — the same pad resolution playback\nuses (kit pad for the key, pad gain/pan/pitch/start-end/ADSR).\nPowers \"PC keyboard as piano\". Works while stopped and while\nplaying (it mixes over the transport). Runtime only: no\ndocument write, NOT undoable, never synced.\n\n`track`: id of an existing kit-sampler track (an unknown id\nerrors and lists the track ids). `key`: MIDI note 0–127; a key\nwith no pad on the kit errors and lists the kit's keys.\n`velocity`: 0–1, default 0.8. A new audition cuts the preview\nstill sounding. With no audio engine attached the call still\nvalidates and returns `{\"auditioning\":<key>}` — nothing plays.\n\nExample: `{\"cmd\":\"audition_note\",\"args\":{\"track\":\"t3f9k1\",\"key\":38}}`",
+      "description": "Audition a key on an instrument track through the engine's\npreview voice: plays, once, exactly what a note with that `key`\nwould sound like on that track right now — on a kit the pad\nmapped to the key (pad gain/pan/pitch/start-end/ADSR), on a\nsynth or 808 the track's current params rendered live, on a\nmelodic sampler its sample pitched to the key, on a slicer the\nslice at `key`. Powers the piano-roll keyboard column and \"PC\nkeyboard as piano\". Works while stopped and while playing (it\nmixes over the transport). Runtime only: no document write, NOT\nundoable, never synced.\n\n`track`: id of an existing instrument track (an unknown or\naudio-track id errors and lists the instrument track ids).\n`key`: MIDI note 0–127; on a kit, a key with no pad errors and\nlists the kit's keys; on a melodic sampler with no playable\nsample the call errors naming `set_instrument_param` to pick\none. `velocity`: 0–1, default 0.8. A new audition cuts the\npreview still sounding. With no audio engine attached the call\nstill validates and returns `{\"auditioning\":<key>}` — nothing\nplays.\n\nExample: `{\"cmd\":\"audition_note\",\"args\":{\"track\":\"t3f9k1\",\"key\":38}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -5323,7 +5323,7 @@
             "type": "integer"
           },
           "track": {
-            "description": "Id of the kit-sampler track to audition.",
+            "description": "Id of the instrument track to audition.",
             "type": "string"
           },
           "velocity": {

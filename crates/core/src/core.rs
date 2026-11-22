@@ -405,6 +405,21 @@ pub enum PreviewSource {
     Wav(PathBuf),
 }
 
+/// What an `audition_note {track, key}` call resolves to — the
+/// payload a host turns into the engine's preview voice after the
+/// command validates. See [`Core::audition_target`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum AuditionTarget {
+    /// The kit pad mapped to `key` — the host plays its sample with
+    /// the pad's own gain/pan/pitch/trim/ADSR params.
+    Pad(Pad),
+    /// A non-kit instrument track's instrument — synth, melodic
+    /// sampler or slicer — cloned with its current params; the host
+    /// renders one note at `key` through the same voice/compile code
+    /// playback uses.
+    Instrument(Instrument),
+}
+
 /// One named branch of the project (architecture §3.2): a forked
 /// document plus the fork point. `doc` is `None` for the CURRENT
 /// branch — its live document is [`Core::doc`]; `switch_branch` moves
@@ -9036,9 +9051,9 @@ impl Core {
         })
     }
 
-    /// `audition_note`: validate only — the resolved pad is handed to
-    /// the host via [`Core::audition_pad`] and the engine's preview
-    /// voice plays it. No doc write, never undoable.
+    /// `audition_note`: validate only — the resolved target is handed
+    /// to the host via [`Core::audition_target`] and the engine's
+    /// preview voice plays it. No doc write, never undoable.
     fn audition_note(
         &mut self,
         track: &str,
@@ -9051,7 +9066,7 @@ impl Core {
             )));
         }
         check_pad_range("velocity", velocity, 0.0, 1.0)?;
-        self.audition_pad(track, key)?;
+        self.audition_target(track, key)?;
         Ok(DispatchOk {
             value: json!({ "auditioning": key }),
             changed: false,
@@ -9069,6 +9084,52 @@ impl Core {
         path: Option<&str>,
     ) -> Result<PreviewSource, CoreError> {
         self.resolve_preview(sample, path).map(|(s, _)| s)
+    }
+
+    /// What `audition_note {track, key}` resolves to — the same
+    /// validation `dispatch` applies. A kit track yields the pad
+    /// mapped to `key`; a synth, melodic-sampler or slicer track
+    /// yields its cloned [`Instrument`] for the host to render one
+    /// note through. Errors: an unknown id lists the instrument
+    /// track ids, an audio track does the same, an unmapped kit key
+    /// lists the kit's keys, and a melodic sampler whose `sample`
+    /// cannot play today explains how to pick one.
+    pub fn audition_target(&self, track: &str, key: u8) -> Result<AuditionTarget, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| audition_track_err(&project, track))?;
+        let TrackKind::Instrument { instrument } = &tr.kind else {
+            return Err(not_instrument_track_err(&project, tr));
+        };
+        match instrument {
+            Instrument::Sampler {
+                mode: SamplerMode::Kit { pads },
+            } => pads
+                .iter()
+                .find(|p| p.key == key)
+                .cloned()
+                .map(AuditionTarget::Pad)
+                .ok_or_else(|| unmapped_key_err(track, pads, key)),
+            Instrument::Sampler {
+                mode: SamplerMode::Melodic { sample, .. },
+            } => {
+                // Playback resolves `kit:` refs only today (compile
+                // skips anything else), so the audition does too —
+                // an AudioId or a stale name is "no sample loaded".
+                let playable = sample
+                    .strip_prefix("kit:")
+                    .is_some_and(|n| STARTER_KIT.iter().any(|(_, k, _)| *k == n));
+                if playable {
+                    Ok(AuditionTarget::Instrument(instrument.clone()))
+                } else {
+                    Err(melodic_no_sample_err(tr, sample))
+                }
+            }
+            _ => Ok(AuditionTarget::Instrument(instrument.clone())),
+        }
     }
 
     /// The pad `audition_note {track, key}` resolves to: the kit pad
@@ -11127,6 +11188,41 @@ fn unknown_pad_err(track: &str, pads: &[Pad], pad: &str) -> CoreError {
     } else {
         format!("unknown pad \"{pad}\" on track \"{track}\". Pads on this kit: {known}")
     })
+}
+
+/// `invalid_args` for `audition_note`'s `track` arg when no track has
+/// the id: lists the instrument track ids it could have meant (an
+/// audition works on any instrument track, not just kits).
+fn audition_track_err(project: &Project, track: &str) -> CoreError {
+    let instruments = project
+        .tracks
+        .iter()
+        .filter(|t| matches!(t.kind, TrackKind::Instrument { .. }))
+        .map(|t| format!("{} (\"{}\")", t.id, t.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(if instruments.is_empty() {
+        format!(
+            "unknown instrument track \"{track}\": the project has no instrument tracks. Create one with add_track: {{\"kind\":\"instrument\"}}"
+        )
+    } else {
+        format!("unknown instrument track \"{track}\". Instrument tracks: {instruments}")
+    })
+}
+
+/// `invalid_args` for `audition_note` on a melodic sampler whose
+/// `sample` cannot play today (playback resolves `kit:` refs only):
+/// names `set_instrument_param`, the command that picks one.
+fn melodic_no_sample_err(tr: &Track, sample: &str) -> CoreError {
+    let valid = STARTER_KIT
+        .iter()
+        .map(|(_, name, _)| format!("kit:{name}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    invalid_args(format!(
+        "the melodic sampler on track \"{}\" (\"{}\") has no playable sample (\"{sample}\") — pick a starter-kit sample first with set_instrument_param: {{\"track\":\"{}\",\"param\":\"sample\",\"value\":\"kit:snare\"}}. Valid refs: {valid}",
+        tr.id, tr.name, tr.id
+    ))
 }
 
 /// `invalid_args` for `audition_note` when `key` maps to no pad on the

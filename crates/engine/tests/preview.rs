@@ -4,8 +4,10 @@
 
 use std::sync::Arc;
 
-use rdaw_core::{Command, Core, Origin, Pad, Project, DEFAULT_VELOCITY};
-use rdaw_engine::{audition, compile, kit_sample, wav_file, Engine, Preview};
+use rdaw_core::{
+    Command, Core, Instrument, Origin, Pad, Project, SamplerMode, TrackKind, DEFAULT_VELOCITY,
+};
+use rdaw_engine::{audition, audition_instrument, compile, kit_sample, wav_file, Engine, Preview};
 
 const SR: u32 = 48_000;
 /// Frames in the 5 ms choke fade at 48 kHz — a replaced preview keeps
@@ -30,6 +32,34 @@ fn kit_track(core: &mut Core) -> String {
         )
         .expect("add_track");
     ok.value["track_id"].as_str().expect("track_id").to_string()
+}
+
+/// The materialized instrument of a track added with `preset` — the
+/// same `Instrument` `Core::audition_target` hands the host.
+fn preset_instrument(preset: &str) -> Instrument {
+    let mut core = Core::new();
+    let ok = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "instrument".to_string(),
+                instrument_preset: Some(preset.to_string()),
+                name: None,
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_track");
+    let tid = ok.value["track_id"].as_str().expect("track_id");
+    let project = core.project();
+    let track = project
+        .tracks
+        .iter()
+        .find(|t| t.id == tid)
+        .expect("track materializes");
+    let TrackKind::Instrument { instrument } = &track.kind else {
+        panic!("preset {preset} must build an instrument track");
+    };
+    instrument.clone()
 }
 
 #[test]
@@ -237,4 +267,94 @@ fn preview_returns_replaced_buffer() {
     // and returns the oldest slot's buffer.
     assert_eq!(retired.len(), 1, "the steal returned a buffer");
     assert_eq!(retired[0].as_ref(), held[0].as_ref());
+}
+
+/// C-100: `audition_note` on a synth track renders the note through
+/// the playback voice — non-silent, pitched by the key.
+#[test]
+fn audition_synth_track_renders_sound() {
+    let inst = preset_instrument("synth_basic");
+    let p48 = audition_instrument(&inst, 48, 0.8, SR, None).expect("key 48 renders");
+    let p60 = audition_instrument(&inst, 60, 0.8, SR, None).expect("key 60 renders");
+    assert!(
+        p48.buffer.iter().any(|s| s.abs() > 1e-3),
+        "key 48 renders a non-silent note"
+    );
+    assert!(
+        p60.buffer.iter().any(|s| s.abs() > 1e-3),
+        "key 60 renders a non-silent note"
+    );
+
+    // Pitch: strict sign changes inside the sustained window scale
+    // with frequency — an octave up doubles them.
+    let crossings = |buf: &[f32]| -> usize {
+        let a = SR as usize / 10;
+        let b = SR as usize / 5;
+        buf[a..b].windows(2).filter(|w| w[0] * w[1] < 0.0).count()
+    };
+    let (c48, c60) = (crossings(&p48.buffer), crossings(&p60.buffer));
+    assert!(c48 > 0 && c60 > 0, "both notes oscillate: {c48}, {c60}");
+    let ratio = c60 as f64 / c48 as f64;
+    assert!(
+        (ratio - 2.0).abs() < 0.3,
+        "key 60 is an octave above key 48: crossings {c48} → {c60} (ratio {ratio})"
+    );
+
+    // …and the rendered preview sounds through the engine's voice.
+    let mut engine = Engine::new(SR);
+    let mut buf = vec![0.0f32; 8192 * 2];
+    engine.preview(p60);
+    engine.process(&mut buf);
+    assert!(
+        buf.iter().any(|s| s.abs() > 1e-3),
+        "the synth audition produced audio"
+    );
+}
+
+/// C-100: a melodic sampler audition plays its sample pitched to the
+/// key — `rate = 2^((key − root)/12)` — gated ~0.5 s like a scheduled
+/// note, through the same buffer resolution playback uses.
+#[test]
+fn audition_melodic_sampler_track_renders_sound() {
+    let inst = Instrument::Sampler {
+        mode: SamplerMode::Melodic {
+            sample: "kit:kick_808".to_string(),
+            root: 35,
+        },
+    };
+    let p = audition_instrument(&inst, 47, 0.8, SR, None).expect("resolves");
+    // key − root = +12 → rate 2.0; velocity folds into the gain.
+    assert!((p.rate - 2.0).abs() < 1e-6, "rate {}", p.rate);
+    assert!((p.gain - 0.8).abs() < 1e-6, "gain {}", p.gain);
+    // The gate: 0.5 s + the 64-frame release, walked at rate 2 —
+    // capped at the buffer length.
+    let held = (0.5 * f64::from(SR) + 64.0) * 2.0;
+    let expect = (held.round() as u32).clamp(1, p.buffer.len() as u32);
+    assert_eq!(p.end, expect, "the gated end");
+    assert!(
+        p.buffer[..p.end as usize].iter().any(|s| s.abs() > 1e-3),
+        "the auditioned span is not silent"
+    );
+
+    // …and it sounds through the engine's preview voice.
+    let mut engine = Engine::new(SR);
+    let mut buf = vec![0.0f32; 8192 * 2];
+    engine.preview(p);
+    engine.process(&mut buf);
+    assert!(
+        buf.iter().any(|s| s.abs() > 1e-3),
+        "the melodic audition produced audio"
+    );
+
+    // A different key pitches differently; a ref compile can't
+    // resolve stays silent — like the scheduled note would.
+    let down = audition_instrument(&inst, 35, 0.8, SR, None).expect("root key");
+    assert!((down.rate - 1.0).abs() < 1e-6, "root plays unpitched");
+    let bad = Instrument::Sampler {
+        mode: SamplerMode::Melodic {
+            sample: "audio:unloaded".to_string(),
+            root: 60,
+        },
+    };
+    assert!(audition_instrument(&bad, 60, 1.0, SR, None).is_none());
 }

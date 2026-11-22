@@ -89,6 +89,75 @@ fn audition_note_plays_pad_for_key() {
     );
 }
 
+/// C-100: `audition_note` on a Basic Synth track — the note is
+/// rendered through the track's instrument on the control thread and
+/// sounds through the preview voice on a stopped engine.
+#[test]
+fn audition_synth_track_plays() {
+    let (handle, mut renderer) = channel(SR);
+    let mut d = Dispatcher::new(Core::new(), None, OriginKind::Agent);
+    d.attach_engine(handle, SR);
+    let track = d
+        .call(
+            "add_track",
+            json!({"kind": "instrument", "instrument_preset": "synth_basic"}),
+        )
+        .unwrap()
+        .value["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut buf = vec![0.0f32; 8192];
+    renderer.render(&mut buf, 2);
+    assert!(
+        buf.iter().all(|s| *s == 0.0),
+        "stopped engine is silent before the audition"
+    );
+
+    let ok = d
+        .call("audition_note", json!({"track": track, "key": 60}))
+        .unwrap();
+    assert_eq!(ok.value["auditioning"], json!(60));
+    assert!(!ok.changed);
+    renderer.render(&mut buf, 2);
+    assert!(
+        buf.iter().any(|s| s.abs() > 1e-3),
+        "auditioning a synth key produced audio"
+    );
+}
+
+/// C-100: `audition_note` on a Melodic Sampler track — its sample
+/// pitched to the key sounds through the preview voice.
+#[test]
+fn audition_melodic_track_plays() {
+    let (handle, mut renderer) = channel(SR);
+    let mut d = Dispatcher::new(Core::new(), None, OriginKind::Agent);
+    d.attach_engine(handle, SR);
+    let track = d
+        .call(
+            "add_track",
+            json!({"kind": "instrument", "instrument_preset": "sampler_melodic"}),
+        )
+        .unwrap()
+        .value["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut buf = vec![0.0f32; 8192];
+    let ok = d
+        .call("audition_note", json!({"track": track, "key": 60}))
+        .unwrap();
+    assert_eq!(ok.value["auditioning"], json!(60));
+    assert!(!ok.changed);
+    renderer.render(&mut buf, 2);
+    assert!(
+        buf.iter().any(|s| s.abs() > 1e-3),
+        "auditioning a melodic-sampler key produced audio"
+    );
+}
+
 /// A preview keeps sounding over a rolling transport: the kit sample
 /// lands in the same blocks the playhead advances through.
 #[test]

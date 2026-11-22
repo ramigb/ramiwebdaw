@@ -29,7 +29,7 @@ pub(crate) const SYNTH_VOICES: usize = 32;
 
 /// Fade substituted for a 0 ms release so a hard note-off never
 /// clicks — same policy the sampler voices use.
-const MIN_FADE: u32 = 64;
+pub(crate) const MIN_FADE: u32 = 64;
 
 /// Flush-to-zero bound for recursive state (SVF integrators, pitch
 /// env): well above f32 denormal range, far below audibility — keeps

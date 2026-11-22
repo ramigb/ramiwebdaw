@@ -20,14 +20,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rdaw_analysis::{spectrogram_png, SpectrogramOpts, XAxis};
 use rdaw_core::{
-    analyze_features, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, CaptureSource, Clip, Command,
-    Core, CoreError, DispatchOk, Instrument, Origin, PreviewSource, Project, Query, SamplerMode,
-    SecRange, TickRange, TrackKind, TransportState, BAR_TICKS, DEFAULT_VELOCITY, PPQ,
+    analyze_features, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, AuditionTarget,
+    CaptureSource, Clip, Command, Core, CoreError, DispatchOk, Instrument, Origin, PreviewSource,
+    Project, Query, SamplerMode, SecRange, TickRange, TrackKind, TransportState, BAR_TICKS,
+    DEFAULT_VELOCITY, PPQ,
 };
 use rdaw_engine::{
-    audition, channel, compile_with_audio, decode_mono, kit_sample, wav_file, AudioBuffers,
-    AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject, InputSource, NullOutput,
-    Preview, Recording,
+    audition, audition_instrument, channel, compile_with_audio, decode_mono, kit_sample, wav_file,
+    AudioBuffers, AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject,
+    InputSource, NullOutput, Preview, Recording,
 };
 use serde_json::{json, Value};
 
@@ -1373,7 +1374,7 @@ impl Dispatcher {
     /// referenced travel back through the retire ring; the next send's
     /// opportunistic `collect_garbage` frees them here.
     fn push_preview(&mut self, cmd: &Command) -> Result<(), CoreError> {
-        let Some(link) = self.engine.as_mut() else {
+        let Some(sample_rate) = self.engine.as_ref().map(|l| l.sample_rate) else {
             return Ok(());
         };
         let preview = match cmd {
@@ -1389,7 +1390,7 @@ impl Dispatcher {
                 {
                     PreviewSource::Kit(name) => kit_sample(&name, gain_db),
                     PreviewSource::Wav(path) => {
-                        Some(wav_file(&path, gain_db, link.sample_rate).ok_or_else(|| {
+                        Some(wav_file(&path, gain_db, sample_rate).ok_or_else(|| {
                             CoreError::new(
                                 "io",
                                 format!(
@@ -1406,16 +1407,47 @@ impl Dispatcher {
                 key,
                 velocity,
             } => {
-                let pad = self.core.audition_pad(track, *key)?;
-                audition(&pad, velocity.unwrap_or(DEFAULT_VELOCITY), link.sample_rate)
+                let vel = velocity.unwrap_or(DEFAULT_VELOCITY);
+                match self.core.audition_target(track, *key)? {
+                    AuditionTarget::Pad(pad) => audition(&pad, vel, sample_rate),
+                    AuditionTarget::Instrument(instrument) => {
+                        let audio = self.instrument_audio(&instrument, sample_rate);
+                        audition_instrument(&instrument, *key, vel, sample_rate, audio)
+                    }
+                }
             }
             _ => None,
         };
         if let Some(preview) = preview {
+            let link = self.engine.as_mut().expect("sample_rate checked above");
             link.handle.preview(preview).map_err(engine_busy)?;
             link.handle.collect_garbage();
         }
         Ok(())
+    }
+
+    /// The decoded buffer an instrument audition needs — today only a
+    /// slicer's `audio` id: the project's `AudioFile` hash looked up
+    /// in the decode cache, filled through the same [`Self::engine_audio`]
+    /// path a compile uses. `None` for instruments without an
+    /// imported-audio source (a synth or kit-ref melodic sampler needs
+    /// none) and when the blob is unsynced or undecodable — the
+    /// audition then stays silent, like playback.
+    fn instrument_audio(
+        &mut self,
+        instrument: &Instrument,
+        sample_rate: u32,
+    ) -> Option<Arc<[f32]>> {
+        let Instrument::Slicer { audio, .. } = instrument else {
+            return None;
+        };
+        let project = self.core.project();
+        let file = project.audio.get(audio)?;
+        if self.audio_decode_failed.contains(&file.hash) {
+            return None;
+        }
+        let hash = file.hash.clone();
+        self.engine_audio(&project, sample_rate).get(&hash).cloned()
     }
 
     /// `invalid_args` naming the tool and the bad/missing field (serde's
