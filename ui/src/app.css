@@ -130,6 +130,10 @@ select:focus {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  /* The branch menu drops below the bar: don't clip it, and paint above main. */
+  overflow: visible;
+  position: relative;
+  z-index: 20;
 }
 
 .transport-title {
