@@ -1276,3 +1276,7 @@
 {"ts":"2026-11-22T21:40:59.055Z","op":"comment","id":"C-324","text":"firstRunHint.test.tsx asserts Steps, Shift+D dice and Ctrl+K agent tips (3/3 vitest)","by":"orchestrator","cycle":49}
 {"ts":"2026-11-22T21:45:21.033Z","op":"set","id":"C-320","by":"orchestrator","cycle":49,"column":"done"}
 {"ts":"2026-11-22T21:45:21.036Z","op":"comment","id":"C-320","text":"Mixer FX slot gets SlidersHorizontal Edit/Hide parameters button (aria-expanded); strip pan shows 'Pan' label + aria-label; 2 vitest, mixer.spec green","by":"orchestrator","cycle":49}
+{"ts":"2026-11-22T21:46:39.312Z","op":"set","id":"C-319","by":"orchestrator","cycle":49,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T21:46:39.604Z","op":"set","id":"C-315","by":"orchestrator","cycle":49,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T21:49:06.743Z","op":"set","id":"C-315","by":"orchestrator","cycle":49,"column":"done"}
+{"ts":"2026-11-22T21:49:06.746Z","op":"comment","id":"C-315","text":"Melodic Sampler labels capitalized (Sample, Root), root reads as note name (35 → B1); selected track header accent-tinted","by":"orchestrator","cycle":49}

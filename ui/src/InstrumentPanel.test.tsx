@@ -127,6 +127,35 @@ describe("instrument panel", () => {
     });
   });
 
+  it("a melodic sampler shows capitalized labels and its root as a note name", async () => {
+    const { transport, trackId, getByTestId } =
+      await renderProject("sampler_melodic");
+    const params = await waitFor(() => getByTestId("instrument-params"));
+
+    // The wire names stay lowercase; only the visible labels are
+    // capitalized ("Sample", "Root").
+    const names = [...params.querySelectorAll(".iparam-name")].map(
+      (el) => el.textContent,
+    );
+    expect(names).toContain("Sample");
+    expect(names).toContain("Root");
+
+    // Root 35 reads as the note name "B1", not the number.
+    const rootLabel = getByTestId("param-root").closest("label");
+    expect(rootLabel?.querySelector(".iparam-value")?.textContent).toBe("B1");
+
+    // A release still dispatches the MIDI number, not a name.
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.change(getByTestId("param-root"), {
+      target: { value: "60" },
+    });
+    await waitFor(() => expect(paramCalls(spy)).toHaveLength(1));
+    expect(paramCalls(spy)[0][0]).toEqual({
+      cmd: "set_instrument_param",
+      args: { track: trackId, param: "root", value: 60 },
+    });
+  });
+
   it("a kit track shows the next-step hint instead of params", async () => {
     const { getByTestId, queryByTestId } = await renderProject("starter_kit");
     await waitFor(() =>

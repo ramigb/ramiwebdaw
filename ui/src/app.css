@@ -638,8 +638,14 @@ select:focus {
 }
 
 .pl-lane-head[data-selected] {
-  background: var(--bg-2);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-2));
   box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* The selected lane's name reads at full strength; unselected lanes
+ * keep the quieter secondary color. */
+.pl-lane-head[data-selected] .pl-lane-name {
+  color: var(--text-primary);
 }
 
 .pl-head-row {

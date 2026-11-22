@@ -36,6 +36,7 @@ import { baseName, SAMPLE_DRAG_MIME } from "./Browser";
 import { kindOf, type InstrumentKind } from "./trackActions";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
 import { pickPaths } from "./pickPath";
+import { noteName } from "./keyboard";
 import { actionForCmd, DispatchError, uiError, type UiError } from "./uiError";
 import { FileUp, Trash2 } from "lucide-solid";
 import "./steps.css";
@@ -207,6 +208,17 @@ const KIND_LABELS: Record<InstrumentKind, string> = {
 const fmt = (v: number, d: ParamDesc): string =>
   d.kind === "int" ? String(Math.round(v)) : String(Number(v.toFixed(2)));
 
+/** The visible label for a wire param name: first letter upper case.
+ * Ids, data-testids and dispatched args keep the wire name itself. */
+const displayName = (name: string): string =>
+  name === "" ? name : name.charAt(0).toUpperCase() + name.slice(1);
+
+/** Readout text for a numeric param: the melodic sampler's `root` is a
+ * MIDI note, so it reads as a note name (35 → "B1") — the value the
+ * slider dispatches stays a MIDI number. */
+const valueText = (v: number, d: ParamDesc): string =>
+  d.name === "root" ? noteName(Math.round(v)) : fmt(v, d);
+
 /** One numeric param: a slider that previews on `input` and dispatches
  * ONE `set_instrument_param` on release (`change`/`pointerup`). */
 function ParamSlider(props: {
@@ -253,7 +265,7 @@ function ParamSlider(props: {
   };
 
   const label = () =>
-    `${props.desc.name}${props.desc.unit !== null ? ` (${props.desc.unit})` : ""}`;
+    `${displayName(props.desc.name)}${props.desc.unit !== null ? ` (${props.desc.unit})` : ""}`;
   return (
     <label class="iparam">
       <span class="iparam-name">{label()}</span>
@@ -274,7 +286,7 @@ function ParamSlider(props: {
         onChange={(e) => commit(e.currentTarget)}
         onPointerUp={(e) => commit(e.currentTarget)}
       />
-      <span class="iparam-value">{fmt(shown(), props.desc)}</span>
+      <span class="iparam-value">{valueText(shown(), props.desc)}</span>
     </label>
   );
 }
@@ -290,11 +302,11 @@ function ParamEnum(props: {
 }) {
   return (
     <label class="iparam">
-      <span class="iparam-name">{props.desc.name}</span>
+      <span class="iparam-name">{displayName(props.desc.name)}</span>
       <select
         data-testid={`param-${props.desc.name}`}
         value={props.value()}
-        title={`${props.desc.name}: pick a value to commit it to the instrument.`}
+        title={`${displayName(props.desc.name)}: pick a value to commit it to the instrument.`}
         onChange={(e) => {
           const v = e.currentTarget.value;
           const tid = props.trackId();
@@ -322,7 +334,7 @@ function ParamEnum(props: {
         }}
       >
         <Show when={props.value() === ""}>
-          <option value="">Pick a {props.desc.name}…</option>
+          <option value="">Pick a {displayName(props.desc.name)}…</option>
         </Show>
         <For each={props.desc.values}>
           {(v) => <option value={v}>{v.replace(/^kit:/, "")}</option>}
