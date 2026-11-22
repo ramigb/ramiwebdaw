@@ -206,3 +206,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-22 · M14 "export" taste signal (final mix values on export) deferred to M16 export_mix · no export command exists before M16; keep/clean/keeper signals cover the done-when
 2026-11-22 · M14 dice gets a seeded swing mutator · "keeping high-swing dice results" needs dice to vary swing; today it never touches swing
 2026-11-22 · Taste profile id is a fresh random id, never derived from the peer id · exported .taste must contain no peer ids
+2026-11-22 · c41 ran a 4th round past the 3-round/60-min limit · HEAD (1b8fb65) was red on fake.drift.test.ts after C-265; broken work outranks the round limit, never leave HEAD red for the next cycle

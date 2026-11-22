@@ -1089,3 +1089,9 @@
 {"ts":"2026-11-22T08:28:40.108Z","op":"set","id":"C-265","by":"orchestrator","cycle":41,"column":"review"}
 {"ts":"2026-11-22T08:31:42.599Z","op":"set","id":"C-265","by":"orchestrator","cycle":41,"column":"done"}
 {"ts":"2026-11-22T08:31:42.604Z","op":"comment","id":"C-265","text":"6 taste tools (get_taste, add/remove_taste_note, set_active_taste, export/import_taste) on Core's TasteStore; export redacts path/file tokens; no-leak scan + round trip tests; schema regen; check-c41c green","by":"orchestrator","cycle":41}
+{"ts":"2026-11-22T08:34:22.463Z","op":"add","id":"C-273","title":"M14-2b ui: fake.ts implements the 6 taste tools (get_taste, add/remove_taste_note, set_active_taste, export/import_taste) — fixes the fake.drift.test.ts guard broken by C-265 (D1)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M14","assignee":"frontend","priority":"high","cycle":41}
+{"ts":"2026-11-22T08:34:22.742Z","op":"comment","id":"C-269","text":"fake.ts taste commands moved to the M14-2b card (fixes D1 after C-265); C-269 builds on them.","by":"orchestrator","cycle":41}
+{"ts":"2026-11-22T08:34:40.229Z","op":"set","id":"C-273","by":"orchestrator","cycle":41,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T08:38:13.265Z","op":"set","id":"C-273","by":"orchestrator","cycle":41,"column":"review"}
+{"ts":"2026-11-22T08:43:57.823Z","op":"set","id":"C-273","by":"orchestrator","cycle":41,"column":"done"}
+{"ts":"2026-11-22T08:43:57.827Z","op":"comment","id":"C-273","text":"fake.ts implements the 6 taste tools (in-memory profiles, fakeTasteFiles seam, export redaction, sanitized import); 4 vitest; types.ts regen; check-c41e green (real exit=0)","by":"orchestrator","cycle":41}

@@ -4133,3 +4133,140 @@ describe("FakeTransport hum_to_notes / beatbox_to_pattern", () => {
     expect((await getSlot(t, slot_id)).variants).toHaveLength(1);
   });
 });
+
+describe("FakeTransport taste", () => {
+  interface TasteReply {
+    active: {
+      id: string;
+      name: string;
+      stats: Record<string, unknown>;
+      notes: string[];
+    };
+    profiles: { id: string; name: string }[];
+  }
+  const getTaste = (t: FakeTransport) =>
+    t.query({ query: "get_taste", args: {} }) as Promise<TasteReply>;
+
+  it("add_taste_note appends to the active profile and get_taste shows it", async () => {
+    const t = new FakeTransport();
+    const r = await cmd(t, "add_taste_note", { text: " hats ~60% velocity " });
+    expect(r).toEqual({ ok: true, value: { index: 0 }, changed: false });
+
+    const taste = await getTaste(t);
+    expect(taste.active.id).toBe("tp-fake-default");
+    expect(taste.active.name).toBe("My taste");
+    expect(taste.active.notes).toEqual(["hats ~60% velocity"]);
+    expect(taste.profiles).toEqual([
+      { id: "tp-fake-default", name: "My taste" },
+    ]);
+    // Stats arrive in the wire shape with sound_centroids summarized.
+    expect(taste.active.stats.swing).toEqual({ n: 0, mean: 0 });
+    // No undo entry — taste is app data, not project data.
+    expect((await getContext(t)).can_undo).toBe(false);
+
+    // Over-long or empty text names the 1–280 bound (after trimming).
+    for (const text of ["   ", "x".repeat(281)]) {
+      const bad = await cmd(t, "add_taste_note", { text });
+      expect(bad.ok).toBe(false);
+      if (!bad.ok) {
+        expect(bad.error.code).toBe("invalid_args");
+        expect(bad.error.message).toMatch(/1–280/);
+      }
+    }
+  });
+
+  it("remove_taste_note with a bad index lists the valid indices and notes", async () => {
+    const t = new FakeTransport();
+    await cmd(t, "add_taste_note", { text: "likes swung 16ths" });
+    const bad = await cmd(t, "remove_taste_note", { index: 5 });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.code).toBe("invalid_args");
+      expect(bad.error.message).toContain("0..0");
+      expect(bad.error.message).toContain("likes swung 16ths");
+    }
+    const r = await cmd(t, "remove_taste_note", { index: 0 });
+    expect(r).toEqual({ ok: true, value: { index: 0, count: 0 }, changed: false });
+    expect((await getTaste(t)).active.notes).toEqual([]);
+  });
+
+  it("export → import → set_active_taste: get_taste reports the imported profile", async () => {
+    const t = new FakeTransport();
+    await cmd(t, "add_taste_note", { text: "hats ~60% velocity" });
+    const ex = await cmd(t, "export_taste", { path: "/fake/my.taste" });
+    expect(ex).toEqual({
+      ok: true,
+      value: { path: "/fake/my.taste", profile_id: "tp-fake-default" },
+      changed: false,
+    });
+
+    // The exported id is already taken → the import gets a fresh one,
+    // and the profile is NOT activated on import.
+    const im = await cmd(t, "import_taste", { path: "/fake/my.taste" });
+    if (!im.ok) throw new Error(im.error.message);
+    const pid = im.value as { profile_id: string; name: string };
+    expect(pid.profile_id).not.toBe("tp-fake-default");
+    expect(pid.profile_id.startsWith("tp")).toBe(true);
+    expect(pid.name).toBe("My taste");
+    expect((await getTaste(t)).active.id).toBe("tp-fake-default");
+
+    const act = await cmd(t, "set_active_taste", {
+      profile_id: pid.profile_id,
+    });
+    expect(act).toEqual({
+      ok: true,
+      value: { profile_id: pid.profile_id, name: "My taste" },
+      changed: false,
+    });
+    const taste = await getTaste(t);
+    expect(taste.active.id).toBe(pid.profile_id);
+    expect(taste.active.notes).toEqual(["hats ~60% velocity"]);
+    expect(taste.profiles).toHaveLength(2);
+    // Still no undo entry after the whole taste flow.
+    expect((await getContext(t)).can_undo).toBe(false);
+
+    // An unknown profile id lists the valid ids with names.
+    const nope = await cmd(t, "set_active_taste", { profile_id: "tp-nope" });
+    expect(nope.ok).toBe(false);
+    if (!nope.ok) {
+      expect(nope.error.message).toContain("tp-nope");
+      expect(nope.error.message).toContain("tp-fake-default");
+      expect(nope.error.message).toContain(pid.profile_id);
+    }
+
+    // A path not ending in .taste errors with a fixed example.
+    const badPath = await cmd(t, "export_taste", { path: "/fake/my.json" });
+    expect(badPath.ok).toBe(false);
+    if (!badPath.ok) expect(badPath.error.message).toContain(".taste");
+
+    // An unknown import path errors invalid_args like core.
+    const noFile = await cmd(t, "import_taste", {
+      path: "/fake/missing.taste",
+    });
+    expect(noFile.ok).toBe(false);
+    if (!noFile.ok) expect(noFile.error.message).toContain("missing.taste");
+  });
+
+  it("export_taste redacts paths and file names in notes ([file])", async () => {
+    const t = new FakeTransport();
+    await cmd(t, "add_taste_note", {
+      text: "hats from /home/ada/kick.wav and loop.mp3, keep 3.14",
+    });
+    const ex = await cmd(t, "export_taste", { path: "/fake/redact.taste" });
+    expect(ex.ok).toBe(true);
+    const file = t.fakeTasteFiles.get("/fake/redact.taste")!;
+    expect(file).toContain("[file]");
+    expect(file).not.toContain("/home/ada");
+    expect(file).not.toContain("kick.wav");
+    expect(file).not.toContain("loop.mp3");
+    expect(file).toContain("3.14");
+    // The stored profile keeps the full note text — redaction is
+    // export-only.
+    expect((await getTaste(t)).active.notes[0]).toContain(
+      "/home/ada/kick.wav",
+    );
+    // The redacted file imports cleanly.
+    const im = await cmd(t, "import_taste", { path: "/fake/redact.taste" });
+    expect(im.ok).toBe(true);
+  });
+});

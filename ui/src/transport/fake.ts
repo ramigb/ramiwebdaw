@@ -90,10 +90,265 @@ const ENERGY_POINTS_MAX = 512;
  * still catches every oversized value a wire number can hold.) */
 const TICKS_I64_MAX = 9223372036854775807;
 
+/** `TASTE_*`/`DICE_FOCI` bounds from crates/core/src/taste.rs — the note,
+ * notes, name, stats-map and centroid limits the 6 taste tools share. */
+const TASTE_NOTES_MAX = 64;
+const TASTE_NOTE_MAX_CHARS = 280;
+const TASTE_NAME_MAX_CHARS = 64;
+const TASTE_MAP_ENTRIES_MAX = 64;
+const TASTE_CENTROID_LEN_MAX = 1024;
+const TASTE_PROFILE_ID_MAX_CHARS = 40;
+const TASTE_IMPORTED_NAME = "Imported taste";
+const DICE_FOCI = ["rhythm", "pitch", "velocity", "all"];
+
+/** A taste profile like core's `TasteProfile` — `stats` keeps the wire
+ * JSON shape (tempo_hist, swing…), so clone/JSON helpers work as-is. */
+interface FakeTasteProfile {
+  id: string;
+  name: string;
+  stats: Record<string, unknown>;
+  notes: string[];
+}
+
+const emptyTasteStats = (): Record<string, unknown> => ({
+  tempo_hist: {},
+  swing: { n: 0, mean: 0 },
+  velocity: {},
+  dice_kept: {},
+  dice_discarded: {},
+  sound_centroids: {},
+  mix_offsets_db: {},
+});
+
+let tasteIdSeq = 0;
+/** `tp` + 12 chars, like core's `fresh_id` — random there, a counter is
+ * deterministic enough for the fake. */
+const freshTasteId = () =>
+  `tp${(tasteIdSeq++).toString(16).padStart(12, "0")}`;
+
+const truncateTaste = (s: string, max: number) =>
+  [...s].slice(0, max).join("");
+
+/** `kind_str` of taste.rs — the value kind named in parse errors. */
+const tasteKind = (v: unknown): string => {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "an array";
+  switch (typeof v) {
+    case "boolean":
+      return "a boolean";
+    case "number":
+      return "a number";
+    case "string":
+      return "a string";
+    default:
+      return "an object";
+  }
+};
+
+/** `looks_like_filename` of taste.rs: `name.ext` with ext = 2–4 ASCII
+ * alphanumerics including a letter (trailing punctuation trimmed, so
+ * `kick.mp3,` still redacts; `3.14` does not). */
+const looksLikeTasteFilename = (tok: string): boolean => {
+  const t = tok.replace(/[^a-zA-Z0-9]+$/, "");
+  const dot = t.lastIndexOf(".");
+  if (dot === -1) return false;
+  const ext = t.slice(dot + 1);
+  return (
+    ext.length >= 2 &&
+    ext.length <= 4 &&
+    /^[a-zA-Z0-9]+$/.test(ext) &&
+    /[a-zA-Z]/.test(ext)
+  );
+};
+
+/** `redact_text` of taste.rs: a whitespace-separated token becomes
+ * `[file]` when it contains a path separator or looks like a file name. */
+const redactTasteText = (s: string): string =>
+  s
+    .split(/\s+/)
+    .filter((t) => t.length > 0)
+    .map((t) =>
+      t.includes("/") || t.includes("\\") || looksLikeTasteFilename(t)
+        ? "[file]"
+        : t,
+    )
+    .join(" ");
+
+/** `export_json` of taste.rs: pretty-printed profile with redaction
+ * applied to a clone — the stored profile keeps the full note text. */
+const tasteExportJson = (p: FakeTasteProfile): string =>
+  JSON.stringify(
+    {
+      id: p.id,
+      name: redactTasteText(p.name),
+      stats: p.stats,
+      notes: p.notes.map(redactTasteText),
+    },
+    null,
+    2,
+  );
+
+/** `clean_id` of taste.rs: an imported id is kept only when filename-safe
+ * (non-empty, ≤ 40 chars, `[a-zA-Z0-9_-]`); anything else gets a fresh id. */
+const cleanTasteId = (s: string): string | null => {
+  const t = s.trim();
+  return t.length > 0 &&
+    t.length <= TASTE_PROFILE_ID_MAX_CHARS &&
+    /^[a-zA-Z0-9_-]+$/.test(t)
+    ? t
+    : null;
+};
+
+const tasteU64 = (v: unknown): number | null =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null;
+
+const parseTasteMean = (v: unknown): { n: number; mean: number } | null => {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const n = tasteU64(o.n);
+  const mean = typeof o.mean === "number" ? o.mean : null;
+  if (n === null || mean === null || !Number.isFinite(mean)) return null;
+  return { n, mean };
+};
+
+/** `parse_tempo_hist`: `{"120": 3}` — keys must parse to a non-negative
+ * number (u16-saturated like Rust's `as u16`), values must be u32 ints. */
+const parseTasteTempoHist = (v: unknown): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [k, val] of Object.entries(v).slice(0, TASTE_MAP_ENTRIES_MAX)) {
+    const f = Number(k);
+    if (!Number.isFinite(f) || f < 0) continue;
+    const n = tasteU64(val);
+    if (n === null) continue;
+    out[String(Math.min(Math.round(f), 65535))] = Math.min(n, 4294967295);
+  }
+  return out;
+};
+
+const parseTasteVel = (v: unknown): Record<string, unknown> | null => {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const n = tasteU64(o.n);
+  const min = tasteU64(o.min);
+  const max = tasteU64(o.max);
+  const mean = typeof o.mean === "number" ? o.mean : null;
+  if (n === null || min === null || max === null || mean === null) return null;
+  if (
+    min > 255 ||
+    max > 255 ||
+    n === 0 ||
+    min > max ||
+    !Number.isFinite(mean)
+  ) {
+    return null;
+  }
+  return { n, min, max, mean };
+};
+
+const parseTasteCentroid = (v: unknown): Record<string, unknown> | null => {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const n = tasteU64(o.n);
+  const arr = Array.isArray(o.v) ? o.v : null;
+  if (n === null || arr === null) return null;
+  if (n === 0 || arr.length === 0 || arr.length > TASTE_CENTROID_LEN_MAX) {
+    return null;
+  }
+  if (arr.some((x) => typeof x !== "number" || !Number.isFinite(x))) {
+    return null;
+  }
+  return { n, v: arr };
+};
+
+/** `parse_role_map`/`parse_focus_map`: a stats map keyed by valid keys —
+ * unknown keys and malformed values are dropped, never fatal. */
+const parseTasteKeyMap = (
+  v: unknown,
+  valid: readonly string[],
+  f: (x: unknown) => unknown,
+): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [k, val] of Object.entries(v).slice(0, TASTE_MAP_ENTRIES_MAX)) {
+    if (!valid.includes(k)) continue;
+    const x = f(val);
+    if (x !== null) out[k] = x;
+  }
+  return out;
+};
+
+const parseTasteStats = (v: unknown): Record<string, unknown> => {
+  const st = emptyTasteStats();
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return st;
+  const o = v as Record<string, unknown>;
+  st.tempo_hist = parseTasteTempoHist(o.tempo_hist);
+  st.swing = parseTasteMean(o.swing) ?? { n: 0, mean: 0 };
+  st.velocity = parseTasteKeyMap(o.velocity, TRACK_ROLES, parseTasteVel);
+  st.dice_kept = parseTasteKeyMap(o.dice_kept, DICE_FOCI, parseTasteMean);
+  st.dice_discarded = parseTasteKeyMap(
+    o.dice_discarded,
+    DICE_FOCI,
+    parseTasteMean,
+  );
+  st.sound_centroids = parseTasteKeyMap(
+    o.sound_centroids,
+    TRACK_ROLES,
+    parseTasteCentroid,
+  );
+  st.mix_offsets_db = parseTasteKeyMap(
+    o.mix_offsets_db,
+    TRACK_ROLES,
+    parseTasteMean,
+  );
+  return st;
+};
+
+/** `parse_profile` of taste.rs: untrusted `.taste` JSON → a sanitized
+ * profile. Never throws — bad JSON or a non-object root is an
+ * invalid_args-shaped message; oversized/malformed fields are
+ * truncated or dropped. */
+const parseTasteProfile = (
+  json: string,
+): { profile: FakeTasteProfile } | { error: string } => {
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch (e) {
+    return {
+      error: `not a valid .taste file: ${(e as Error).message}. Expected a JSON object like {"name":"My taste","stats":{"swing":{"n":0,"mean":0}},"notes":[]}`,
+    };
+  }
+  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    return {
+      error: `not a valid .taste file: root must be a JSON object, got ${tasteKind(v)}`,
+    };
+  }
+  const obj = v as Record<string, unknown>;
+  const id =
+    typeof obj.id === "string"
+      ? (cleanTasteId(obj.id) ?? freshTasteId())
+      : freshTasteId();
+  const name =
+    typeof obj.name === "string" &&
+    truncateTaste(obj.name.trim(), TASTE_NAME_MAX_CHARS).length > 0
+      ? truncateTaste(obj.name.trim(), TASTE_NAME_MAX_CHARS)
+      : TASTE_IMPORTED_NAME;
+  const notes = Array.isArray(obj.notes)
+    ? obj.notes
+        .filter((n): n is string => typeof n === "string")
+        .slice(0, TASTE_NOTES_MAX)
+        .map((n) => truncateTaste(n, TASTE_NOTE_MAX_CHARS))
+    : [];
+  return {
+    profile: { id, name, stats: parseTasteStats(obj.stats), notes },
+  };
+};
+
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, show, select";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status";
+  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -2077,6 +2332,13 @@ export class FakeTransport implements Transport {
   private libraryFolders: string[];
   private libraryFiles: string[];
   private libraryDirs: Set<string> | null;
+  // Taste memory (taste.rs / docs §6.17): app-level state, never in the
+  // doc — every taste command answers changed:false and skips undo and
+  // history. The fake has no filesystem: `fakeTasteFiles` stands in for
+  // `.taste` files and is a public test seam for pre-seeding imports.
+  private tasteProfiles = new Map<string, FakeTasteProfile>();
+  private activeTaste = "tp-fake-default";
+  readonly fakeTasteFiles = new Map<string, string>();
   /** Models `download_model` has "fetched" — the fake's download and
    * the folder indexing it kicks both finish inside the call. */
   private readyModels = new Set<string>();
@@ -2124,6 +2386,13 @@ export class FakeTransport implements Transport {
     this.libraryFiles = [...(opts.library?.files ?? [])];
     this.libraryDirs =
       opts.library?.dirs === undefined ? null : new Set(opts.library.dirs);
+    // `TasteStore::in_memory`: one empty "My taste" profile, active.
+    this.tasteProfiles.set(this.activeTaste, {
+      id: this.activeTaste,
+      name: "My taste",
+      stats: emptyTasteStats(),
+      notes: [],
+    });
     this.seedStock();
   }
 
@@ -2167,6 +2436,35 @@ export class FakeTransport implements Transport {
       base: [],
       baseSnapshot: clone(this.project),
     });
+  }
+
+  /** `get_taste` mirroring core: the full active profile except
+   * `stats.sound_centroids`, summarized per role as `{n}` instead of
+   * the vectors; `profiles` lists every known (id, name) sorted by id
+   * like core's BTreeMap. Same answer regardless of the open project. */
+  private tasteReply(): unknown {
+    const active = this.tasteProfiles.get(this.activeTaste)!;
+    const stats = clone(active.stats) as Record<string, unknown>;
+    const centroids = stats.sound_centroids as
+      | Record<string, unknown>
+      | undefined;
+    if (centroids !== undefined) {
+      for (const k of Object.keys(centroids)) {
+        const c = centroids[k] as { n?: unknown };
+        centroids[k] = { n: typeof c?.n === "number" ? c.n : 0 };
+      }
+    }
+    return {
+      active: {
+        id: active.id,
+        name: active.name,
+        stats,
+        notes: [...active.notes],
+      },
+      profiles: [...this.tasteProfiles.keys()]
+        .sort()
+        .map((id) => ({ id, name: this.tasteProfiles.get(id)!.name })),
+    };
   }
 
   // `opts` (dispatch origin) only feeds the chat message's origin label:
@@ -2356,6 +2654,9 @@ export class FakeTransport implements Transport {
     }
     if (name === "job_status") {
       return Promise.resolve().then(() => this.jobStatus(args));
+    }
+    if (name === "get_taste") {
+      return Promise.resolve().then(() => this.tasteReply());
     }
     return Promise.reject(
       new Error(
@@ -7621,6 +7922,106 @@ export class FakeTransport implements Transport {
         // doc commit — it clears any active preview.
         this.previewing = null;
         return ok({ id: msg.id }, true);
+      }
+      // The 6 taste tools (core.rs `add_taste_note`…`import_taste`):
+      // app memory, not the project — every answer is changed:false,
+      // no commit, no undo entry, no history moment. Error texts mirror
+      // core so an LLM caller can fix the call the same way.
+      case "add_taste_note": {
+        const text = typeof args.text === "string" ? args.text.trim() : "";
+        const chars = [...text].length;
+        if (chars < 1 || chars > TASTE_NOTE_MAX_CHARS) {
+          return err(
+            "invalid_args",
+            `text must be 1–${TASTE_NOTE_MAX_CHARS} characters after trimming (got ${chars}). Example: {"text":"hats ~60% velocity"}`,
+          );
+        }
+        const p = this.tasteProfiles.get(this.activeTaste)!;
+        if (p.notes.length >= TASTE_NOTES_MAX) {
+          return err(
+            "invalid_args",
+            `the active profile already has ${TASTE_NOTES_MAX} notes (the max). Remove one first with remove_taste_note — valid indices: 0..${p.notes.length - 1}`,
+          );
+        }
+        p.notes.push(text);
+        return ok({ index: p.notes.length - 1 }, false);
+      }
+      case "remove_taste_note": {
+        const p = this.tasteProfiles.get(this.activeTaste)!;
+        const index = args.index;
+        if (
+          typeof index !== "number" ||
+          !Number.isInteger(index) ||
+          index < 0 ||
+          index >= p.notes.length
+        ) {
+          const list = p.notes
+            .map((n, i) => `${i}: ${JSON.stringify(n)}`)
+            .join(", ");
+          return err(
+            "invalid_args",
+            `note index ${JSON.stringify(index)} is out of range — the active profile has ${p.notes.length} note(s). Valid indices: ${p.notes.length === 0 ? "(none)" : `0..${p.notes.length - 1}`}. Notes: ${p.notes.length === 0 ? "(none)" : list}`,
+          );
+        }
+        p.notes.splice(index, 1);
+        return ok({ index, count: p.notes.length }, false);
+      }
+      case "set_active_taste": {
+        const profileId = args.profile_id;
+        if (typeof profileId !== "string" || !this.tasteProfiles.has(profileId)) {
+          const valid = [...this.tasteProfiles.keys()]
+            .sort()
+            .map((id) => `"${id}" (${this.tasteProfiles.get(id)!.name})`)
+            .join(", ");
+          return err(
+            "invalid_args",
+            `unknown taste profile id ${JSON.stringify(profileId)}. Valid profiles: ${valid}. Pass one of those ids — get them from get_taste → profiles[].id.`,
+          );
+        }
+        this.activeTaste = profileId;
+        return ok(
+          {
+            profile_id: profileId,
+            name: this.tasteProfiles.get(profileId)!.name,
+          },
+          false,
+        );
+      }
+      case "export_taste": {
+        const path = args.path;
+        if (typeof path !== "string" || !path.endsWith(".taste")) {
+          return err(
+            "invalid_args",
+            `path must end in .taste (got ${JSON.stringify(path)}). Example: {"path":"/home/ada/my.taste"}`,
+          );
+        }
+        const p = this.tasteProfiles.get(this.activeTaste)!;
+        // The fake's "filesystem": the export lands in fakeTasteFiles so
+        // import_taste can read it back and tests can pre-seed foreign
+        // .taste files.
+        this.fakeTasteFiles.set(path, tasteExportJson(p));
+        return ok({ path, profile_id: p.id }, false);
+      }
+      case "import_taste": {
+        const path = args.path;
+        const json =
+          typeof path === "string" ? this.fakeTasteFiles.get(path) : undefined;
+        if (json === undefined) {
+          return err(
+            "invalid_args",
+            `cannot read .taste file ${JSON.stringify(path)}: file not found. Pass the path of an existing .taste file written by export_taste.`,
+          );
+        }
+        const parsed = parseTasteProfile(json);
+        if ("error" in parsed) return err("invalid_args", parsed.error);
+        const p = parsed.profile;
+        // `TasteStore::insert`: an empty or taken id gets a fresh one;
+        // the profile is added but NOT activated.
+        while (p.id.length === 0 || this.tasteProfiles.has(p.id)) {
+          p.id = freshTasteId();
+        }
+        this.tasteProfiles.set(p.id, p);
+        return ok({ profile_id: p.id, name: p.name }, false);
       }
       default:
         return err(

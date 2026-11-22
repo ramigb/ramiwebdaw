@@ -123,4 +123,5 @@ One row per round, newest at the bottom.
 | c41 | 0h10m | C-257 | ok | flake was a test race (stale playhead); 10/10 under load |
 | c41 | 0h16m | C-255, M13 | ok | check_M13 PASS; critic no high → M13 done; 6 critic cards |
 | c41 | 0h34m | C-24, C-264 | ok | M14 split into 9 cards; core taste module + 7 tests |
-| c41 | 0h55m | C-265 | ok | 6 taste tools; export redacts paths; no-leak scan test |
+| c41 | 0h48m | C-265 | ok | 6 taste tools; export redacts paths; committed with D1 red (types.ts, fake.ts) |
+| c41 | 1h15m | C-273 | ok | fake.ts taste tools + types.ts regen: D1 green again |
