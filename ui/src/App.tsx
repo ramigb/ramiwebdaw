@@ -593,8 +593,18 @@ export default function App(props: { transport?: Transport }) {
         <Show when={!hintDismissed()}>
           <div class="first-run-hint" data-testid="first-run-hint">
             <p class="first-run-hint-text">
-              Click steps to make a beat · Shift+D to roll the dice · Ctrl+K to
-              ask the agent
+              Open{" "}
+              <button
+                type="button"
+                class="first-run-hint-link"
+                data-testid="first-run-hint-steps"
+                title="Open the Steps view (F6)"
+                onClick={() => showAndFocus("steps", "step-sequencer")}
+              >
+                Steps
+              </button>{" "}
+              (F6) and click steps to make a beat · Shift+D to roll the dice ·
+              Ctrl+K to ask the agent
             </p>
             <button
               type="button"

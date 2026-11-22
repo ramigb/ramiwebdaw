@@ -1257,3 +1257,9 @@
 {"ts":"2026-11-22T21:05:56.042Z","op":"set","id":"C-316","by":"orchestrator","cycle":48,"column":"review"}
 {"ts":"2026-11-22T21:09:20.154Z","op":"set","id":"C-316","by":"orchestrator","cycle":48,"column":"done"}
 {"ts":"2026-11-22T21:09:20.157Z","op":"comment","id":"C-316","text":"story 5 opens Settings, Agent, History, Browser menu, StackPopover, BranchPicker, Mixer FX; 26 shots; check_M14_5 clears stale shots","by":"orchestrator","cycle":48}
+{"ts":"2026-11-22T21:09:47.134Z","op":"set","id":"C-317","by":"orchestrator","cycle":48,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T21:09:47.425Z","op":"set","id":"C-314","by":"orchestrator","cycle":48,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T21:15:17.500Z","op":"set","id":"C-314","by":"orchestrator","cycle":48,"column":"done"}
+{"ts":"2026-11-22T21:15:17.503Z","op":"comment","id":"C-314","text":"hint says Open Steps (F6) with a Steps link using the tab's show command; text-primary contrast; vitest; story 1 follows the link","by":"orchestrator","cycle":48}
+{"ts":"2026-11-22T21:15:17.806Z","op":"set","id":"C-317","by":"orchestrator","cycle":48,"column":"done"}
+{"ts":"2026-11-22T21:15:17.808Z","op":"comment","id":"C-317","text":"peakDb fails on missing data-peak-db; story 1 polls Drums strip; story 4 proves drums sound before the Reverb floor check","by":"orchestrator","cycle":48}

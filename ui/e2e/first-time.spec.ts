@@ -87,12 +87,13 @@ async function rowKey(page: Page, label: string): Promise<number> {
   return Number(match![1]);
 }
 
-const peakDb = async (page: Page, stripId: string) =>
-  Number(
-    (await page
-      .getByTestId(`strip-meter-${stripId}`)
-      .getAttribute("data-peak-db")) ?? "-96",
-  );
+const peakDb = async (page: Page, stripId: string) => {
+  const attr = await page
+    .getByTestId(`strip-meter-${stripId}`)
+    .getAttribute("data-peak-db");
+  expect(attr, `strip-meter-${stripId} has no data-peak-db`).not.toBeNull();
+  return Number(attr);
+};
 
 test("first-time story 1: make a beat and play it", async ({ page }) => {
   test.setTimeout(90_000);
@@ -103,16 +104,16 @@ test("first-time story 1: make a beat and play it", async ({ page }) => {
     // read it, then dismiss it through its close button.
     const hint = page.getByTestId("first-run-hint");
     await expect(hint).toBeVisible();
-    await expect(hint).toContainText("Click steps to make a beat");
+    await expect(hint).toContainText("click steps to make a beat");
     await expectMenuInViewport(page, hint);
     await expectIconButtonsLabeled(page);
     await shot(page, "01-default");
+    // Follow the hint: its "Steps" link opens the Steps view.
+    await page.getByTestId("first-run-hint-steps").click();
     await page.getByTestId("first-run-hint-dismiss").click();
     await expect(hint).toHaveCount(0);
     await expectNoRawError(page);
 
-    // The view tabs are the visible counterpart of the F-keys.
-    await page.getByTestId("view-tab-steps").click();
     const grid = page.getByTestId("step-grid");
     await expect(grid).toBeVisible();
     await expectNoRawError(page);
@@ -151,11 +152,23 @@ test("first-time story 1: make a beat and play it", async ({ page }) => {
     await expectNoRawError(page);
 
     // Hear it: on the Mixer the master strip's peak meter leaves the
-    // −96 dBFS floor (any strip would do — master covers all sound).
+    // −96 dBFS floor — and so does the Drums track's own strip, so the
+    // beat is really sounding through its channel, not just the bus.
+    const ctx = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    const drumsTrackId = ctx.project?.tracks?.find(
+      (t) => t.name === "Drums",
+    )?.id;
+    expect(drumsTrackId, "Drums track in get_context").toBeTruthy();
     await page.getByTestId("view-tab-mixer").click();
     await expect(page.getByTestId("mixer")).toBeVisible();
     await expect
       .poll(() => peakDb(page, "master"), { timeout: 15_000 })
+      .toBeGreaterThan(-96);
+    await expect
+      .poll(() => peakDb(page, drumsTrackId!), { timeout: 15_000 })
       .toBeGreaterThan(-96);
     await shot(page, "03-mixer-playing");
     await expectNoRawError(page);
@@ -163,10 +176,6 @@ test("first-time story 1: make a beat and play it", async ({ page }) => {
 
     // Truth over the wire: the one pattern holds exactly the clicked
     // cells (start = step × 240 ticks).
-    const ctx = (await engine(page, {
-      query: "get_context",
-      args: {},
-    })) as CtxReply;
     const patternIds = Object.keys(ctx.project?.patterns ?? {});
     expect(patternIds).toHaveLength(1);
     const reply = (await engine(page, {
@@ -547,15 +556,20 @@ test("first-time story 4: send the drums to Reverb in the Mixer and hear it", as
     await shot(page, "18-mixer-before-send");
     await expectNoRawError(page);
 
-    // Play (+Loop). With the send still off the Reverb bus gets no
-    // signal: its return meter holds the −96 dBFS floor through ~1 s —
-    // the control that makes the movement below caused by the send,
-    // not by the beat.
+    // Play (+Loop). The Drums strip's own meter leaving the floor first
+    // proves audio is actually flowing, so the floor check below means
+    // "send is off", not "nothing plays": with the send still off the
+    // Reverb bus gets no signal and its return meter holds the
+    // −96 dBFS floor through ~1 s — the control that makes the
+    // movement below caused by the send, not by the beat.
     await page.getByRole("button", { name: "Play", exact: true }).click();
     await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
     const loop = page.getByRole("button", { name: "Loop" });
     await loop.click();
     await expect(loop).toHaveAttribute("aria-pressed", "true");
+    await expect
+      .poll(() => peakDb(page, drumsId!), { timeout: 15_000 })
+      .toBeGreaterThan(-96);
     for (let i = 0; i < 7; i++) {
       expect(
         await peakDb(page, reverbId!),

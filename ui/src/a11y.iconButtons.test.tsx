@@ -111,7 +111,7 @@ describe("first-run hint", () => {
 
     const hint = getByTestId("first-run-hint");
     expect(hint.textContent).toContain(
-      "Click steps to make a beat · Shift+D to roll the dice · Ctrl+K to ask the agent",
+      "Open Steps (F6) and click steps to make a beat · Shift+D to roll the dice · Ctrl+K to ask the agent",
     );
 
     fireEvent.click(getByTestId("first-run-hint-dismiss"));

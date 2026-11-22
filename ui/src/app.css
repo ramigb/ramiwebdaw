@@ -395,13 +395,31 @@ select:focus {
   background: var(--bg-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
-  color: var(--text-muted);
+  color: var(--text-primary);
   font-size: var(--text-xs);
 }
 
 .first-run-hint-text {
   flex: 1;
   margin: 0;
+}
+
+/* The "Steps" word inside the hint is a real button (the same `show`
+ * path as the F6 key and the Steps tab) styled as an inline text link:
+ * accent color, underline on hover, inheriting the hint's font size. */
+.first-run-hint-link {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+  color: var(--accent);
+}
+
+.first-run-hint-link:hover:not(:disabled) {
+  border: none;
+  text-decoration: underline;
 }
 
 /* The docked view switcher at the top of the main area — the visible
