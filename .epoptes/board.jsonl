@@ -1253,3 +1253,7 @@
 {"ts":"2026-11-22T20:53:01.368Z","op":"set","id":"C-310","by":"orchestrator","cycle":47,"column":"review"}
 {"ts":"2026-11-22T20:54:15.990Z","op":"set","id":"C-310","by":"orchestrator","cycle":47,"column":"done"}
 {"ts":"2026-11-22T20:54:15.993Z","op":"comment","id":"C-310","text":"Browser Slicer with no audio → inline Import… row → NEW Slicer track via addSlicerTrack (one tx, no raw clip); pending panel Slicer pick hides kit controls; story 3 rewritten (title kept, Drums intact); vitest + Playwright green","by":"orchestrator","cycle":47}
+{"ts":"2026-11-22T20:55:56.032Z","op":"set","id":"C-316","by":"orchestrator","cycle":48,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T21:05:56.042Z","op":"set","id":"C-316","by":"orchestrator","cycle":48,"column":"review"}
+{"ts":"2026-11-22T21:09:20.154Z","op":"set","id":"C-316","by":"orchestrator","cycle":48,"column":"done"}
+{"ts":"2026-11-22T21:09:20.157Z","op":"comment","id":"C-316","text":"story 5 opens Settings, Agent, History, Browser menu, StackPopover, BranchPicker, Mixer FX; 26 shots; check_M14_5 clears stale shots","by":"orchestrator","cycle":48}

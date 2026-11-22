@@ -1400,6 +1400,9 @@ check_M14_5() {
     local status=0
 
     echo "== M14.5 first-time-user stories =="
+    # Stale screenshots from an earlier run must not count toward the
+    # "every view and menu reviewed" done-when — clear before the run.
+    rm -rf ui/test-results/screens/M14.5
     if (cd ui && npx playwright test e2e/first-time.spec.ts) 2>&1 | tee target/ms-M14_5-pw.log; then
         :
     else
@@ -1410,7 +1413,8 @@ check_M14_5() {
         "first-time story 1: make a beat and play it" \
         "first-time story 2: add a Melodic Sampler, pick a sample, draw notes in Piano, hear it" \
         "first-time story 3: import a WAV, slice it, play slices from Steps" \
-        "first-time story 4: send the drums to Reverb in the Mixer and hear it"; do
+        "first-time story 4: send the drums to Reverb in the Mixer and hear it" \
+        "first-time story 5: open every panel and menu"; do
         # Exact title on a ✓ line: no "N passed" fallback (critic M9, C-193).
         if ! grep -F "$title" target/ms-M14_5-pw.log | grep -Fq "✓"; then
             echo "MISSING PASS: $title" >&2
@@ -1423,8 +1427,8 @@ check_M14_5() {
     fi
     local shots
     shots=$(find ui/test-results/screens/M14.5 -name '*.png' 2>/dev/null | wc -l)
-    if [ "$shots" -lt 12 ]; then
-        echo "M14.5: only $shots screenshots in ui/test-results/screens/M14.5 (need ≥ 12)" >&2
+    if [ "$shots" -lt 26 ]; then
+        echo "M14.5: only $shots screenshots in ui/test-results/screens/M14.5 (need ≥ 26)" >&2
         status=1
     fi
 

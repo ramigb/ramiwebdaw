@@ -19,15 +19,19 @@ import {
 // Specs run as ESM ("type": "module") — paths resolve from
 // import.meta.url.
 
-// M14.5 done-when, four stories: a first-time user, starting from the
+// M14.5 done-when, five stories: a first-time user, starting from the
 // default project and using only visible controls (view tabs, step
 // cells, the Browser's instrument list, the Instrument panel's sample,
 // preset and Slicer-source pickers, the piano canvas, transport
 // buttons, the mixer's send slider), can (1) make a beat and hear it,
 // (2) add a Melodic Sampler, pick a sample, draw notes in Piano and
 // hear THAT track play, (3) import a WAV, slice it and play the
-// slices from Steps, and (4) send the drums to Reverb in the Mixer
-// and hear it. engine() only reads truth (get_context/get_pattern)
+// slices from Steps, (4) send the drums to Reverb in the Mixer
+// and hear it, and (5) open every side panel and menu reachable from
+// the default layout (Settings, Agent, History, the Browser's
+// right-click menu, the clip stack popover, the branch picker, the
+// mixer's add-FX picker) with nothing clipped by a panel.
+// engine() only reads truth (get_context/get_pattern)
 // and cleans up — it never changes project state, so every project
 // mutation is a real click or key the UI offers. Every view and
 // picker the stories open is screenshotted to
@@ -584,6 +588,143 @@ test("first-time story 4: send the drums to Reverb in the Mixer and hear it", as
     await expect(
       page.getByRole("button", { name: "Play", exact: true }),
     ).toBeVisible();
+    await expectNoRawError(page);
+  } finally {
+    await cleanup(page);
+  }
+});
+
+test("first-time story 5: open every panel and menu", async ({ page }) => {
+  test.setTimeout(90_000);
+  await freshDefaultProject(page);
+
+  try {
+    // Same clean slate: the hint is back, dismiss it like a person.
+    const hint = page.getByTestId("first-run-hint");
+    await expect(hint).toBeVisible();
+    await page.getByTestId("first-run-hint-dismiss").click();
+    await expect(hint).toHaveCount(0);
+    await expectNoRawError(page);
+
+    // Settings: the gear in the top bar opens the docked side panel;
+    // its own close button folds it away again.
+    const settingsButton = page.getByRole("button", {
+      name: "Settings",
+      exact: true,
+    });
+    await settingsButton.click();
+    const settings = page.getByTestId("settings-panel");
+    await expect(settings).not.toHaveAttribute("data-collapsed", "");
+    await expect(settingsButton).toHaveAttribute("aria-expanded", "true");
+    await shot(page, "story5-settings");
+    await expectNoRawError(page);
+    await page.getByTestId("settings-close").click();
+    await expect(settings).toHaveAttribute("data-collapsed", "");
+
+    // Agent: the top-bar Agent button opens the other docked side
+    // panel (the two share one dock, so Settings is already shut).
+    const agentButton = page.locator('button[aria-controls="agent-panel"]');
+    await agentButton.click();
+    const agent = page.getByTestId("agent-panel");
+    await expect(agent).not.toHaveAttribute("data-collapsed", "");
+    await expect(agentButton).toHaveAttribute("aria-expanded", "true");
+    await shot(page, "story5-agent");
+    await expectNoRawError(page);
+    await agentButton.click();
+    await expect(agent).toHaveAttribute("data-collapsed", "");
+
+    // History: the docked scrubber sits at the bottom always; one
+    // edit — a step click on the Steps grid — puts a moment on it.
+    await page.getByTestId("view-tab-steps").click();
+    await expect(page.getByTestId("step-grid")).toBeVisible();
+    const kick = await rowKey(page, "kick");
+    const cell = page.getByTestId(`step-${kick}-0`);
+    await cell.click();
+    await expect(cell).toHaveAttribute("aria-pressed", "true");
+    const history = page.getByTestId("history-panel");
+    await expect(history).toBeVisible();
+    await expectMenuInViewport(page, history);
+    await expect(page.getByTestId("history-status")).toContainText("moment");
+    await shot(page, "story5-history");
+    await expectNoRawError(page);
+
+    // Browser: right-click a starter-kit row — the anchored menu is
+    // portal + position:fixed so no panel can clip or cover it.
+    const kitRow = page.locator('[data-testid^="kit-sample-"]').first();
+    await expect(kitRow).toBeVisible();
+    await kitRow.click({ button: "right" });
+    const menu = page.getByTestId("context-menu");
+    await expect(menu).toBeVisible();
+    await expectMenuInViewport(page, menu);
+    await shot(page, "story5-browser-menu");
+    await expectNoRawError(page);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+
+    // Stack popover: the clip's stack badge shows only with >1
+    // alternative, so grow one first the way the hint teaches —
+    // double-click the lane to place a clip (its title says so), then
+    // Shift+D rolls the dice onto the slot's stack.
+    await page.getByTestId("view-tab-playlist").click();
+    await expect(page.getByTestId("playlist")).toBeVisible();
+    const ctx = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    const drumsId = ctx.project?.tracks?.find((t) => t.name === "Drums")?.id;
+    expect(drumsId, "Drums track in get_context").toBeTruthy();
+    await page
+      .getByTestId(`playlist-lane-${drumsId}`)
+      .locator(".pl-lane-clips")
+      .dblclick({ position: { x: 8, y: 8 } });
+    // The clip lands under the pointer, so the same gesture's dblclick
+    // can hit it as "edit in Steps" once it materializes — re-open the
+    // playlist (a no-op when the clip was slower than the event).
+    await page.getByTestId("view-tab-playlist").click();
+    await expect(page.getByTestId("playlist")).toBeVisible();
+    const clip = page.locator(".pl-clip");
+    await expect(clip).toHaveCount(1);
+    const clipTestId = await clip.getAttribute("data-testid");
+    const clipId = clipTestId!.slice("playlist-clip-".length);
+    await clip.click();
+    await page.keyboard.press("Shift+D");
+    const badge = page.getByTestId(`playlist-clip-${clipId}-stack`);
+    await expect(badge).toBeVisible();
+    await badge.click();
+    const popover = page.getByTestId("stack-popover");
+    await expect(popover).toBeVisible();
+    await expectMenuInViewport(page, popover);
+    await shot(page, "story5-stack-popover");
+    await expectNoRawError(page);
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+
+    // Branch picker: the top-bar button docks its panel downward
+    // (anchored, never floating); clicking the toggle again closes.
+    await page.getByTestId("branch-toggle").click();
+    const branch = page.getByTestId("branch-panel");
+    await expect(branch).toBeVisible();
+    await expectMenuInViewport(page, branch);
+    await shot(page, "story5-branch-panel");
+    await expectNoRawError(page);
+    await page.getByTestId("branch-toggle").click();
+    await expect(branch).toHaveCount(0);
+
+    // Mixer: the "+ Add FX" picker is a native <select> — its dropdown
+    // is an OS widget Playwright can't screenshot — so the viewport
+    // check runs on the select itself, then a pick loads the effect
+    // onto the strip.
+    await page.getByTestId("view-tab-mixer").click();
+    await expect(page.getByTestId("mixer")).toBeVisible();
+    const drumsStrip = page.getByTestId(`strip-${drumsId}`);
+    await expect(drumsStrip).toBeVisible();
+    const fxAdd = page.getByTestId(`fx-add-${drumsId}`);
+    await expect(fxAdd).toBeVisible();
+    await expect(fxAdd.locator('option[value="eq"]')).toHaveCount(1);
+    await expectMenuInViewport(page, fxAdd);
+    await fxAdd.selectOption("eq");
+    await expect(drumsStrip.locator(".fx")).toHaveCount(1);
+    await shot(page, "story5-mixer-fx");
     await expectNoRawError(page);
   } finally {
     await cleanup(page);
