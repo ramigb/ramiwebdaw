@@ -304,9 +304,10 @@ describe("playlist Fill from curve button", () => {
     // on the playlist error line, not in a popup.
     fireEvent.click(btn());
     await waitFor(() => getByTestId("playlist-error"));
-    expect(getByTestId("playlist-error").textContent).toContain(
-      "add_pattern_clip",
-    );
+    // Plain language on screen; the raw add_pattern_clip hint stays
+    // on the title tooltip.
+    expect(getByTestId("playlist-error").textContent).toContain("Couldn't");
+    expect(getByTestId("playlist-error").title).toContain("add_pattern_clip");
     expect(fillCalls()).toHaveLength(1);
   });
 

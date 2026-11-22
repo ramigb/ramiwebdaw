@@ -12,6 +12,7 @@
  * gesture right.
  */
 import type { Command, Transport } from "./transport";
+import { DispatchError } from "./uiError";
 
 /** File endings `import_audio` accepts, matched case-insensitively on
  * the path's end — the core probes content too, so a renamed file is
@@ -51,7 +52,7 @@ export async function dropAudioFiles(
 
   const send = async (cmd: Command): Promise<unknown> => {
     const r = await transport.dispatch(cmd);
-    if (!r.ok) throw new Error(r.error.message);
+    if (!r.ok) throw new DispatchError(r.error.code, r.error.message);
     return r.value;
   };
 

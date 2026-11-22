@@ -35,6 +35,7 @@ import HistoryScrubber from "./HistoryScrubber";
 import BranchPicker from "./BranchPicker";
 import ViewTabs from "./ViewTabs";
 import { openPatternTarget, viewState } from "./openPattern";
+import { uiError, type UiError } from "./uiError";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
@@ -81,9 +82,9 @@ export default function App(props: { transport?: Transport }) {
 
   // `play`/`stop` report changed:false, so refresh the mirror ourselves
   // once the dispatch lands.
-  const runTransport = (cmd: Command) => {
+  const runTransport = (cmd: Command, action: string) => {
     transport.dispatch(cmd).then((r) => {
-      if (!r.ok) setCommandError(r.error.message);
+      if (!r.ok) setCommandError(uiError(action, r.error));
       transportView.refresh();
     });
   };
@@ -91,6 +92,7 @@ export default function App(props: { transport?: Transport }) {
   const togglePlay = () =>
     runTransport(
       playing() ? { cmd: "stop", args: {} } : { cmd: "play", args: {} },
+      playing() ? "stop playback" : "start playback",
     );
 
   const toggleLoop = () =>
@@ -101,13 +103,17 @@ export default function App(props: { transport?: Transport }) {
             cmd: "set_loop",
             args: { start: 0, end: TICKS_PER_BAR },
           },
+      "set the loop",
     );
 
   const toggleMetronome = () =>
-    runTransport({
-      cmd: "set_metronome",
-      args: { enabled: !metronomeOn() },
-    });
+    runTransport(
+      {
+        cmd: "set_metronome",
+        args: { enabled: !metronomeOn() },
+      },
+      "toggle the metronome",
+    );
 
   // Audio recording (M7): with any audio track armed, the Rec button
   // and the R key dispatch start_recording/stop_recording. The running
@@ -124,6 +130,7 @@ export default function App(props: { transport?: Transport }) {
       recordingNow()
         ? { cmd: "stop_recording", args: {} }
         : { cmd: "start_recording", args: {} },
+      recordingNow() ? "stop the recording" : "start the recording",
     );
 
   const onRecordClick = () => {
@@ -147,7 +154,7 @@ export default function App(props: { transport?: Transport }) {
   // Tempo field: `draft` is the gesture preview while the user types; the
   // command is dispatched once on commit, never per keystroke.
   const [draft, setDraft] = createSignal<string | null>(null);
-  const [commandError, setCommandError] = createSignal<string | null>(null);
+  const [commandError, setCommandError] = createSignal<UiError | null>(null);
 
   // First-run hint: a slim docked strip naming the three first steps.
   // Dismissal is a UI preference, not project state — it lives in
@@ -185,13 +192,13 @@ export default function App(props: { transport?: Transport }) {
     const bpm = d.trim() === "" ? NaN : Number(d);
     if (!Number.isFinite(bpm) || bpm === context()?.project.tempo_bpm) return;
     transport.dispatch({ cmd: "set_tempo", args: { bpm } }).then((r) => {
-      setCommandError(r.ok ? null : r.error.message);
+      setCommandError(r.ok ? null : uiError("set the tempo", r.error));
     });
   };
 
   const runHistory = (cmd: "undo" | "redo") => {
     transport.dispatch({ cmd, args: {} }).then((r) => {
-      if (!r.ok) setCommandError(r.error.message);
+      if (!r.ok) setCommandError(uiError(cmd, r.error));
     });
   };
 
@@ -234,7 +241,7 @@ export default function App(props: { transport?: Transport }) {
         },
       })
       .then((r) => {
-        if (!r.ok) setCommandError(r.error.message);
+        if (!r.ok) setCommandError(uiError("record the note", r.error));
       });
   };
 
@@ -275,7 +282,7 @@ export default function App(props: { transport?: Transport }) {
   // signal: the get_context mirror's `view.view` decides what renders.
   const showView = (view: "playlist" | "steps" | "piano" | "mixer") => {
     transport.dispatch({ cmd: "show", args: { view } }).then((r) => {
-      if (!r.ok) setCommandError(r.error.message);
+      if (!r.ok) setCommandError(uiError("switch the view", r.error));
     });
   };
 
@@ -298,50 +305,35 @@ export default function App(props: { transport?: Transport }) {
     setTimeout(() => focusTestId(testid), 0);
   };
 
+  // F5/F6/F7/F9 switch views through the `show` command — a view-only
+  // action, so they also fire while an editable control has focus.
+  // They run on a separate CAPTURE-phase listener so a focused child
+  // (input, canvas, select) can't swallow the key first, and they
+  // always preventDefault + stopPropagation: WebView2 honors
+  // preventDefault on keydown for its accelerator keys (F5 reload,
+  // F7 caret browsing). The real check is Rami's Windows run.
+  // The rest of the keys stay on the bubble-phase handler — Playlist
+  // and other views call stopPropagation on keys they own, which a
+  // capture listener would have already consumed.
+  const onViewKey = (event: KeyboardEvent) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const target =
+      event.key === "F5"
+        ? (["playlist", "playlist"] as const)
+        : event.key === "F6"
+          ? (["steps", "step-sequencer"] as const)
+          : event.key === "F7"
+            ? (["piano", "piano-roll"] as const)
+            : event.key === "F9"
+              ? (["mixer", "mixer"] as const)
+              : null;
+    if (target === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    showAndFocus(target[0], target[1]);
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
-    // F5/F6/F7/F9 focus views through the `show` command — a view-only
-    // action, so it also fires while an editable control has focus.
-    // The docked view tabs use the same `showAndFocus` path.
-    if (
-      event.key === "F5" &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey
-    ) {
-      event.preventDefault();
-      showAndFocus("playlist", "playlist");
-      return;
-    }
-    if (
-      event.key === "F6" &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey
-    ) {
-      event.preventDefault();
-      showAndFocus("steps", "step-sequencer");
-      return;
-    }
-    if (
-      event.key === "F7" &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey
-    ) {
-      event.preventDefault();
-      showAndFocus("piano", "piano-roll");
-      return;
-    }
-    if (
-      event.key === "F9" &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey
-    ) {
-      event.preventDefault();
-      showAndFocus("mixer", "mixer");
-      return;
-    }
     // Space toggles play/stop unless an editable control (native typing) or
     // a button (native activation) has focus.
     if (
@@ -420,8 +412,14 @@ export default function App(props: { transport?: Transport }) {
     }
   };
 
-  onMount(() => window.addEventListener("keydown", onKeyDown));
-  onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  onMount(() => {
+    window.addEventListener("keydown", onViewKey, { capture: true });
+    window.addEventListener("keydown", onKeyDown);
+  });
+  onCleanup(() => {
+    window.removeEventListener("keydown", onViewKey, { capture: true });
+    window.removeEventListener("keydown", onKeyDown);
+  });
 
   return (
     <div class="app">
@@ -521,8 +519,13 @@ export default function App(props: { transport?: Transport }) {
           Octave {noteName(octaveBase())}
         </span>
         {commandError() && (
-          <p class="field-error" data-testid="tempo-error" role="alert">
-            {commandError()}
+          <p
+            class="field-error"
+            data-testid="tempo-error"
+            role="alert"
+            title={commandError()!.detail}
+          >
+            {commandError()!.text}
           </p>
         )}
         <div class="transport-spacer" />
@@ -618,7 +621,10 @@ export default function App(props: { transport?: Transport }) {
             context={context}
             playhead={playheadTicks}
             seek={(ticks) =>
-              runTransport({ cmd: "set_playhead", args: { ticks } })
+              runTransport(
+                { cmd: "set_playhead", args: { ticks } },
+                "move the playhead",
+              )
             }
           />
         ) : viewState(context())?.view === "mixer" ? (

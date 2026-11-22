@@ -127,9 +127,14 @@ describe("settings taste section", () => {
     fireEvent.click(getByTestId("taste-export"));
 
     await waitFor(() =>
+      // Plain language on screen; the core's raw message stays on the
+      // title tooltip.
       expect(getByTestId("taste-export-status").textContent).toContain(
-        'path must end in .taste (got "/tmp/nope.txt")',
+        "Couldn't export the taste profile.",
       ),
+    );
+    expect(getByTestId("taste-export-status").title).toContain(
+      'path must end in .taste (got "/tmp/nope.txt")',
     );
   });
 

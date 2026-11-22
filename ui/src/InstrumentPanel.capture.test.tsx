@@ -207,7 +207,7 @@ describe("instrument panel capture (hum / beatbox)", () => {
     expect(utils.queryByTestId("capture-start")).toBeNull();
   });
 
-  it("a dispatch error is shown verbatim in capture-status", async () => {
+  it("a dispatch error lands as plain text in capture-status, raw on the title", async () => {
     const transport = new FakeTransport();
     await seedClippedTrack(transport, "synth_basic");
     // A transport that fails only hum_to_notes, like the document
@@ -232,9 +232,13 @@ describe("instrument panel capture (hum / beatbox)", () => {
     fireEvent.click(utils.getByTestId("capture-start"));
 
     await waitFor(() =>
-      expect(utils.getByTestId("capture-status").textContent).toBe(
-        "hum_to_notes needs the app host",
+      expect(utils.getByTestId("capture-status").textContent).toContain(
+        "Couldn't turn the hum into notes.",
       ),
+    );
+    // The raw tool text stays on the title tooltip, never rendered.
+    expect(utils.getByTestId("capture-status").title).toBe(
+      "hum_to_notes needs the app host",
     );
     expect(
       (utils.getByTestId("capture-start") as HTMLButtonElement).disabled,

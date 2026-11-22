@@ -35,6 +35,7 @@ import {
 import { ArrowDown, ArrowUp, Power, X } from "lucide-solid";
 import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
+import { actionForCmd, uiError, type UiError } from "./uiError";
 
 /** `STRIP_*`/`SEND_*` ranges in crates/core/src/model.rs. */
 const DB_MIN = -120;
@@ -365,7 +366,7 @@ export default function Mixer(props: {
    * floor. */
   playing?: () => boolean;
 }) {
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
   const [newReturnName, setNewReturnName] = createSignal("");
   // `remove_return` needs a second click on the armed button, like
   // remove_track in the playlist header.
@@ -379,9 +380,9 @@ export default function Mixer(props: {
   const [expandedFx, setExpandedFx] = createSignal<string | null>(null);
   // Per-strip dispatch errors (a full chain, a sidechain cycle, …)
   // render inline under the strip's chain, keyed by strip id.
-  const [stripErrors, setStripErrors] = createSignal<Record<string, string>>(
-    {},
-  );
+  const [stripErrors, setStripErrors] = createSignal<
+    Record<string, UiError>
+  >({});
 
   props.transport
     .query({ query: "list_effect_kinds", args: {} })
@@ -431,18 +432,19 @@ export default function Mixer(props: {
   const meterPeaks = (id: string): readonly [number, number] =>
     meters()[id] ?? FLOOR_PEAK;
 
-  const run = (command: Command, stripId?: string) => {
+  const run = (command: Command, stripId?: string, action?: string) => {
     if (readOnly()) return;
     props.transport.dispatch(command).then((r) => {
+      const a = action ?? actionForCmd(command.cmd);
       if (stripId === undefined) {
-        if (!r.ok) setError(r.error.message);
+        if (!r.ok) setError(uiError(a, r.error));
         else setError(null);
         return;
       }
       setStripErrors((prev) => {
         const next = { ...prev };
         if (r.ok) delete next[stripId];
-        else next[stripId] = r.error.message;
+        else next[stripId] = uiError(a, r.error);
         return next;
       });
     });
@@ -564,8 +566,13 @@ export default function Mixer(props: {
           + Return
         </button>
         <Show when={error() !== null}>
-          <p class="field-error" data-testid="mixer-error" role="alert">
-            {error()}
+          <p
+            class="field-error"
+            data-testid="mixer-error"
+            role="alert"
+            title={error()!.detail}
+          >
+            {error()!.text}
           </p>
         </Show>
       </div>
@@ -901,8 +908,9 @@ export default function Mixer(props: {
                     class="field-error strip-error"
                     data-testid={`strip-error-${s.id}`}
                     role="alert"
+                    title={stripErrors()[s.id]!.detail}
                   >
-                    {stripErrors()[s.id]}
+                    {stripErrors()[s.id]!.text}
                   </p>
                 </Show>
               </div>

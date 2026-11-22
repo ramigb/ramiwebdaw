@@ -317,7 +317,8 @@ describe("browser", () => {
 
     fireEvent.click(item);
     await waitFor(() =>
-      expect(utils.getByTestId("browser-preview-error").textContent).toContain(
+      // Plain text on screen; the raw path detail stays on the title.
+      expect(utils.getByTestId("browser-preview-error").title).toContain(
         ".wav",
       ),
     );
@@ -426,7 +427,9 @@ describe("browser search mode + indexing", () => {
       target: { value: "punchy" },
     });
     await waitFor(() =>
-      expect(utils.getByTestId("browser-search-error").textContent).toContain(
+      // Plain text on screen; the raw download_model hint stays on
+      // the title tooltip.
+      expect(utils.getByTestId("browser-search-error").title).toContain(
         'download_model {"name":"clap"}',
       ),
     );

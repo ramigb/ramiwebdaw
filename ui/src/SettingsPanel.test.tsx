@@ -149,7 +149,14 @@ describe("settings latency offset", () => {
 
     fireEvent.click(getByTestId("calibrate-latency"));
 
-    await waitFor(() => expect(getByRole("alert").textContent).toBe(message));
+    // The visible line is plain language; the raw hint stays on the
+    // title tooltip.
+    await waitFor(() =>
+      expect(getByRole("alert").textContent).toContain(
+        "Couldn't measure the latency.",
+      ),
+    );
+    expect(getByRole("alert").title).toBe(message);
     expect(queryByTestId("latency-measured")).toBeNull();
   });
 });

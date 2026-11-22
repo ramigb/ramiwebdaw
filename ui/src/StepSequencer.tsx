@@ -35,6 +35,7 @@ import {
 } from "./openPattern";
 import { SAMPLE_DRAG_MIME } from "./Browser";
 import { addInstrumentTrack, newPatternOnTrack } from "./trackActions";
+import { actionForCmd, uiError, type UiError } from "./uiError";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
 import "./steps.css";
 
@@ -131,7 +132,7 @@ export default function StepSequencer(props: {
     key: number;
     step: number;
   } | null>(null);
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
   const [creating, setCreating] = createSignal(false);
 
   // The open pattern — `show`'s view.target when it names one, else the
@@ -242,12 +243,12 @@ export default function StepSequencer(props: {
           setError(null);
           refresh();
         } else {
-          setError(r.error.message);
+          setError(uiError(actionForCmd(cmd.cmd), r.error));
           if (revert) revert.input.value = revert.mirror();
         }
       },
       (e) => {
-        setError(e instanceof Error ? e.message : String(e));
+        setError(uiError(actionForCmd(cmd.cmd), e));
         if (revert) revert.input.value = revert.mirror();
       },
     );
@@ -343,7 +344,7 @@ export default function StepSequencer(props: {
       }
       refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(uiError("create the pattern", e));
     } finally {
       setCreating(false);
     }
@@ -649,8 +650,13 @@ export default function StepSequencer(props: {
         </Show>
       </Show>
       <Show when={error() !== null}>
-        <p class="field-error" data-testid="step-error" role="alert">
-          {error()}
+        <p
+          class="field-error"
+          data-testid="step-error"
+          role="alert"
+          title={error()!.detail}
+        >
+          {error()!.text}
         </p>
       </Show>
     </div>

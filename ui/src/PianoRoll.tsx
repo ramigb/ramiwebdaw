@@ -31,6 +31,7 @@ import {
   type PatternView,
 } from "./openPattern";
 import { newPatternOnTrack } from "./trackActions";
+import { actionForCmd, uiError, type UiError } from "./uiError";
 
 const STEP_TICKS = 240; // 1/16 note at PPQ 960
 const BAR_TICKS = 3840; // 4/4 bar
@@ -141,7 +142,7 @@ export default function PianoRoll(props: {
   onAudition?: (key: number) => void;
 }) {
   const [pattern, setPattern] = createSignal<PatternView | null>(null);
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
   const [snapIdx, setSnapIdx] = createSignal(2); // 1/16
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   // Gesture previews: field overrides applied on top of the mirror while
@@ -398,10 +399,10 @@ export default function PianoRoll(props: {
           refresh();
           if (after) after(r);
         } else {
-          setError(r.error.message);
+          setError(uiError(actionForCmd(cmd.cmd), r.error));
         }
       },
-      (e) => setError(e instanceof Error ? e.message : String(e)),
+      (e) => setError(uiError(actionForCmd(cmd.cmd), e)),
     );
   };
 
@@ -1058,7 +1059,7 @@ export default function PianoRoll(props: {
                     newPatternOnTrack(props.transport, emptyTrack()!.id).then(
                       () => setError(null),
                       (e: unknown) =>
-                        setError(e instanceof Error ? e.message : String(e)),
+                        setError(uiError("create the pattern", e)),
                     )
                   }
                 >
@@ -1262,8 +1263,13 @@ export default function PianoRoll(props: {
         </Show>
       </Show>
       <Show when={error() !== null}>
-        <p class="field-error" data-testid="piano-error" role="alert">
-          {error()}
+        <p
+          class="field-error"
+          data-testid="piano-error"
+          role="alert"
+          title={error()!.detail}
+        >
+          {error()!.text}
         </p>
       </Show>
     </div>

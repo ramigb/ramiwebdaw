@@ -57,6 +57,7 @@ import { dropAudioFiles } from "./audioDrop";
 import { pickPaths } from "./pickPath";
 import { latestAudioId } from "./latestAudio";
 import ContextMenu, { type MenuItem, type MenuState } from "./ContextMenu";
+import { DispatchError, uiError, type UiError } from "./uiError";
 
 /** One icon per instrument, so the list reads at a glance. */
 function InstrumentIcon(props: { preset: string }) {
@@ -281,8 +282,8 @@ export default function Browser(props: {
     detail?: string;
   } | null>(null);
   const [hits, setHits] = createSignal<SampleHit[] | null>(null);
-  const [searchError, setSearchError] = createSignal<string | null>(null);
-  const [previewError, setPreviewError] = createSignal<string | null>(null);
+  const [searchError, setSearchError] = createSignal<UiError | null>(null);
+  const [previewError, setPreviewError] = createSignal<UiError | null>(null);
   // `mode` and `searchText` are view state only — the query they shape
   // always goes through the transport.
   const [mode, setMode] = createSignal<SearchMode>("name");
@@ -291,7 +292,7 @@ export default function Browser(props: {
   const [instruments, setInstruments] = createSignal<
     { kind: string; presets: PresetRow[] }[]
   >([]);
-  const [trackError, setTrackError] = createSignal<string | null>(null);
+  const [trackError, setTrackError] = createSignal<UiError | null>(null);
 
   // A broad name search stands in for a list-kit query: one query per
   // vowel reaches every bundled sample name. Results are deduplicated
@@ -373,7 +374,7 @@ export default function Browser(props: {
         },
         (e) => {
           if (mine !== searchSeq) return;
-          setSearchError(e instanceof Error ? e.message : String(e));
+          setSearchError(uiError("search samples", e));
         },
       );
   };
@@ -480,7 +481,10 @@ export default function Browser(props: {
           // finds out whether there is a job to watch.
           kickMlPoll();
         } else {
-          setFolderError({ text: FOLDER_ERR, detail: r.error.message });
+          setFolderError({
+            text: FOLDER_ERR,
+            detail: uiError("add that folder", r.error).detail,
+          });
         }
       });
   };
@@ -530,7 +534,7 @@ export default function Browser(props: {
         setImportStatus(null);
         setImportError({
           text: IMPORT_ERR(baseName(files[0])),
-          detail: e instanceof Error ? e.message : String(e),
+          detail: uiError("import the audio", e).detail,
         });
       },
     );
@@ -561,7 +565,9 @@ export default function Browser(props: {
   const preview = (args: { sample?: string; path?: string }) => {
     props.transport
       .dispatch({ cmd: "preview_sample", args })
-      .then((r) => setPreviewError(r.ok ? null : r.error.message));
+      .then((r) =>
+        setPreviewError(r.ok ? null : uiError("preview the sample", r.error)),
+      );
   };
 
   // Clicking an instrument preset adds a track loading it (plus a
@@ -574,9 +580,9 @@ export default function Browser(props: {
     if (preset === "slicer") {
       const latest = latestAudioId(props.context?.()?.project);
       if (latest === undefined) {
-        setTrackError(
-          "The Slicer chops an audio file. Import one first: click Import audio above, then click Slicer again.",
-        );
+        setTrackError({
+          text: "The Slicer chops an audio file. Import one first: click Import audio above, then click Slicer again.",
+        });
         return;
       }
       adding = addSlicerTrack(props.transport, { audio: latest });
@@ -589,7 +595,7 @@ export default function Browser(props: {
         return focusTrack(props.transport, props.context?.(), id);
       })
       .catch((e: unknown) =>
-        setTrackError(e instanceof Error ? e.message : String(e)),
+        setTrackError(uiError(`add the ${name} track`, e)),
       );
   };
 
@@ -609,18 +615,21 @@ export default function Browser(props: {
   const latestAudio = (): string | undefined =>
     latestAudioId(props.context?.()?.project);
   /** Run a gesture; a failure lands in the Browser's error line. */
-  const act = (p: Promise<unknown>) =>
+  const act = (p: Promise<unknown>, action: string) =>
     p.then(
       () => setTrackError(null),
-      (e: unknown) => setTrackError(e instanceof Error ? e.message : String(e)),
+      (e: unknown) => setTrackError(uiError(action, e)),
     );
   const send = (cmd: Command) =>
     props.transport.dispatch(cmd).then((r) => {
-      if (!r.ok) throw new Error(r.error.message);
+      if (!r.ok) throw new DispatchError(r.error.code, r.error.message);
       return r.value;
     });
-  const selectNew = (p: Promise<string>) =>
-    act(p.then((id) => focusTrack(props.transport, props.context?.(), id)));
+  const selectNew = (p: Promise<string>, action: string) =>
+    act(
+      p.then((id) => focusTrack(props.transport, props.context?.(), id)),
+      action,
+    );
 
   const instrumentMenu = (e: MouseEvent, preset: string, name: string) => {
     const t = selected();
@@ -654,6 +663,7 @@ export default function Browser(props: {
                   ? { track: t!.id, preset, audio: audio! }
                   : { track: t!.id, preset },
             }),
+            "replace the instrument",
           ),
       },
     ]);
@@ -679,6 +689,7 @@ export default function Browser(props: {
               cmd: "add_pad",
               args: { track: t!.id, key: key!, sample: ref },
             }),
+            "add the pad",
           ),
       },
       {
@@ -697,6 +708,7 @@ export default function Browser(props: {
                 value: ref as unknown as { [k: string]: unknown },
               },
             }),
+            "load the sample",
           ),
       },
       {
@@ -713,6 +725,7 @@ export default function Browser(props: {
                 },
               }),
             ),
+            "add the sampler track",
           ),
       },
     ]);
@@ -735,12 +748,20 @@ export default function Browser(props: {
       {
         label: "Add to the Playlist (new audio track at bar 1)",
         disabled: why,
-        run: () => act(dropAudioFiles(props.transport, [path!], { tick: 0 })),
+        run: () =>
+          act(
+            dropAudioFiles(props.transport, [path!], { tick: 0 }),
+            "import the file",
+          ),
       },
       {
         label: "New Slicer track from this file",
         disabled: why,
-        run: () => selectNew(addSlicerTrack(props.transport, { path: path! })),
+        run: () =>
+          selectNew(
+            addSlicerTrack(props.transport, { path: path! }),
+            "add the slicer track",
+          ),
       },
     ]);
   };
@@ -807,7 +828,10 @@ export default function Browser(props: {
             title="Add to the Playlist as a new audio track at bar 1 (right-click for more)."
             onClick={(e) => {
               e.stopPropagation();
-              act(dropAudioFiles(props.transport, [hit.path!], { tick: 0 }));
+              act(
+                dropAudioFiles(props.transport, [hit.path!], { tick: 0 }),
+                "import the file",
+              );
             }}
           >
             <Plus />
@@ -863,13 +887,23 @@ export default function Browser(props: {
         </p>
       </Show>
       <Show when={searchError() !== null}>
-        <p class="field-error" data-testid="browser-search-error" role="alert">
-          {searchError()}
+        <p
+          class="field-error"
+          data-testid="browser-search-error"
+          role="alert"
+          title={searchError()!.detail}
+        >
+          {searchError()!.text}
         </p>
       </Show>
       <Show when={previewError() !== null}>
-        <p class="field-error" data-testid="browser-preview-error" role="alert">
-          {previewError()}
+        <p
+          class="field-error"
+          data-testid="browser-preview-error"
+          role="alert"
+          title={previewError()!.detail}
+        >
+          {previewError()!.text}
         </p>
       </Show>
 
@@ -967,8 +1001,13 @@ export default function Browser(props: {
           <p class="browser-note">No instruments found.</p>
         </Show>
         <Show when={trackError() !== null}>
-          <p class="field-error" data-testid="browser-track-error" role="alert">
-            {trackError()}
+          <p
+            class="field-error"
+            data-testid="browser-track-error"
+            role="alert"
+            title={trackError()!.detail}
+          >
+            {trackError()!.text}
           </p>
         </Show>
       </section>

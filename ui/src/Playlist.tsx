@@ -74,6 +74,7 @@ import {
 } from "lucide-solid";
 import { openPatternTarget } from "./openPattern";
 import { focusTrack } from "./trackActions";
+import { actionForCmd, uiError, type UiError } from "./uiError";
 import { flipIndex } from "./keyboard";
 import StackPopover from "./StackPopover";
 import AutomationLane from "./AutomationLane";
@@ -136,7 +137,7 @@ const STEM_MODEL_NAME = "htdemucs";
  * row entirely (the new stem tracks arrive through the mirror). */
 type StemRow =
   | { kind: "running"; jobId: string; progress: number }
-  | { kind: "error"; message: string }
+  | { kind: "error"; error: UiError }
   | { kind: "cancelled" };
 
 /** `job_status` → the row's fields (untrusted: clamp progress to
@@ -608,7 +609,7 @@ export default function Playlist(props: {
   const [snap, setSnap] = createSignal<SnapMode>("bar");
   /** The track the editors and instrument panel are showing. */
   const focusedTrack = () => openPatternTarget(props.context()).trackId;
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
   // Local gesture preview while the ruler is being dragged; committed
   // once, on release, via set_loop. Never written into the mirror.
   const [drag, setDrag] = createSignal<{ a: number; b: number } | null>(null);
@@ -1145,9 +1146,10 @@ export default function Playlist(props: {
       target < NORMALIZE_TARGET_MIN_DB ||
       target > 0
     ) {
-      setError(
-        `target_db must be between ${NORMALIZE_TARGET_MIN_DB} and 0 dBFS (got "${raw}")`,
-      );
+      setError({
+        text: `The target must be between ${NORMALIZE_TARGET_MIN_DB} and 0 dBFS (got "${raw}").`,
+        detail: `target_db must be between ${NORMALIZE_TARGET_MIN_DB} and 0 dBFS (got "${raw}")`,
+      });
       return;
     }
     run({ cmd: "normalize_clips", args: { ids, target_db: target } });
@@ -1162,6 +1164,7 @@ export default function Playlist(props: {
     const readField = (
       el: HTMLInputElement | undefined,
       name: string,
+      human: string,
       lo: number,
       hi: number,
       unit: string,
@@ -1170,9 +1173,10 @@ export default function Playlist(props: {
       const raw = (el?.value ?? "").trim();
       const v = Number(raw);
       if (raw === "" || !Number.isFinite(v) || v < lo || v > hi) {
-        setError(
-          `${name} must be between ${lo} and ${hi}${unit} (got "${raw}")${hint}`,
-        );
+        setError({
+          text: `${human} must be between ${lo} and ${hi}${unit} (got "${raw}")${hint}.`,
+          detail: `${name} must be between ${lo} and ${hi}${unit} (got "${raw}")${hint}`,
+        });
         return undefined;
       }
       return v;
@@ -1180,6 +1184,7 @@ export default function Playlist(props: {
     const threshold = readField(
       stripThresholdEl,
       "threshold_db",
+      "The threshold",
       STRIP_THRESHOLD_MIN_DB,
       0,
       " dBFS",
@@ -1188,16 +1193,25 @@ export default function Playlist(props: {
     const minSilence = readField(
       stripMinSilenceEl,
       "min_silence_ms",
+      "The minimum silence",
       1,
       STRIP_MIN_SILENCE_MAX_MS,
       " ms",
     );
     if (minSilence === undefined) return;
-    const pad = readField(stripPadEl, "pad_ms", 0, STRIP_PAD_MAX_MS, " ms");
+    const pad = readField(
+      stripPadEl,
+      "pad_ms",
+      "The pad",
+      0,
+      STRIP_PAD_MAX_MS,
+      " ms",
+    );
     if (pad === undefined) return;
     const fade = readField(
       stripFadeEl,
       "fade_ms",
+      "The fade",
       STRIP_FADE_MS,
       STRIP_FADE_MAX_MS,
       " ms",
@@ -1246,14 +1260,20 @@ export default function Playlist(props: {
       .then(
         (r) => {
           if (!r.ok) {
-            setStemRow({ kind: "error", message: r.error.message });
+            setStemRow({
+              kind: "error",
+              error: uiError("split the stems", r.error),
+            });
             return;
           }
           const v = r.value as { job_id?: unknown } | null;
           if (typeof v?.job_id !== "string") {
             setStemRow({
               kind: "error",
-              message: "split_stems returned no job_id",
+              error: {
+                text: "Couldn't split the stems — the reply was empty. Try again.",
+                detail: "split_stems returned no job_id",
+              },
             });
             return;
           }
@@ -1263,7 +1283,7 @@ export default function Playlist(props: {
         (e) =>
           setStemRow({
             kind: "error",
-            message: e instanceof Error ? e.message : String(e),
+            error: uiError("split the stems", e),
           }),
       );
   };
@@ -1285,7 +1305,10 @@ export default function Playlist(props: {
             stemJobTimer = undefined;
             setStemRow({
               kind: "error",
-              message: "job_status returned an unreadable reply",
+              error: {
+                text: "Couldn't check on the stem split — try again.",
+                detail: "job_status returned an unreadable reply",
+              },
             });
             return;
           }
@@ -1305,7 +1328,7 @@ export default function Playlist(props: {
           } else {
             setStemRow({
               kind: "error",
-              message: st.error ?? "stem split failed",
+              error: uiError("split the stems", st.error ?? "stem split failed"),
             });
           }
         },
@@ -1314,7 +1337,10 @@ export default function Playlist(props: {
           stemJobTimer = undefined;
           setStemRow({
             kind: "error",
-            message: "lost contact with the stem split job",
+            error: {
+              text: "Lost contact with the stem split — it may still be running; check the tracks in a moment.",
+              detail: "lost contact with the stem split job",
+            },
           });
         },
       );
@@ -1330,13 +1356,16 @@ export default function Playlist(props: {
       .then(
         (r) => {
           if (!r.ok) {
-            setStemRow({ kind: "error", message: r.error.message });
+            setStemRow({
+              kind: "error",
+              error: uiError("cancel the stem split", r.error),
+            });
           }
         },
         (e) =>
           setStemRow({
             kind: "error",
-            message: e instanceof Error ? e.message : String(e),
+            error: uiError("cancel the stem split", e),
           }),
       );
   };
@@ -1357,14 +1386,17 @@ export default function Playlist(props: {
           if (r.ok) {
             pollStemModel();
           } else {
-            setStemRow({ kind: "error", message: r.error.message });
+            setStemRow({
+              kind: "error",
+              error: uiError("download the stem model", r.error),
+            });
           }
         },
         (e) => {
           setStemDlPending(false);
           setStemRow({
             kind: "error",
-            message: e instanceof Error ? e.message : String(e),
+            error: uiError("download the stem model", e),
           });
         },
       );
@@ -1523,12 +1555,12 @@ export default function Playlist(props: {
           setError(null);
           if (after) after(r);
         } else {
-          setError(r.error.message);
+          setError(uiError(actionForCmd(cmd.cmd), r.error));
           if (revert) revert.input.value = revert.mirror();
         }
       },
       (e) => {
-        setError(e instanceof Error ? e.message : String(e));
+        setError(uiError(actionForCmd(cmd.cmd), e));
         if (revert) revert.input.value = revert.mirror();
       },
     );
@@ -1561,17 +1593,21 @@ export default function Playlist(props: {
       const v = r.value as { branch_id?: unknown; name?: unknown } | null;
       const branch = v?.branch_id;
       if (typeof branch !== "string") {
-        setError("fill_from_curve returned no branch id");
+        setError({
+          text: "Couldn't fill from the curve — the reply was empty. Try again.",
+          detail: "fill_from_curve returned no branch id",
+        });
         return;
       }
       const name = typeof v?.name === "string" ? v.name : branch;
-      const switchFailed = (message: string) =>
-        setError(
-          `Created ${name}; switching to it failed: ${message}. Switch to it from the branch picker.`,
-        );
+      const switchFailed = (err: unknown) =>
+        setError({
+          text: `Created ${name}; switching to it failed — switch to it from the branch picker.`,
+          detail: uiError("switch to the new branch", err).detail,
+        });
       props.transport.dispatch({ cmd: "switch_branch", args: { branch } }).then(
-        (r) => (r.ok ? setError(null) : switchFailed(r.error.message)),
-        (e) => switchFailed(e instanceof Error ? e.message : String(e)),
+        (r) => (r.ok ? setError(null) : switchFailed(r.error)),
+        (e) => switchFailed(e),
       );
     });
   };
@@ -1643,7 +1679,7 @@ export default function Playlist(props: {
       tick,
     }).then(
       () => setError(null),
-      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+      (e: unknown) => setError(uiError("import the dropped files", e)),
     );
   };
 
@@ -1779,12 +1815,15 @@ export default function Playlist(props: {
         args: { track: track.id },
       });
       if (!r.ok) {
-        setError(r.error.message);
+        setError(uiError("create the pattern", r.error));
         return;
       }
       const v = r.value as { pattern_id?: unknown };
       if (typeof v.pattern_id !== "string") {
-        setError("create_pattern returned no pattern id");
+        setError({
+          text: "Couldn't create the pattern — the reply was empty. Try again.",
+          detail: "create_pattern returned no pattern id",
+        });
         return;
       }
       pattern = v.pattern_id;
@@ -2035,16 +2074,17 @@ export default function Playlist(props: {
       const at = snapTick(typeof ph === "number" ? ph : 0);
       const targets = clips.filter((c) => at > c.start && at < c.start + c.len);
       if (targets.length === 0) {
-        setError(
-          `the playhead (${snap()}-snapped to tick ${at}) is not inside any selected clip — move it first, or Alt+click where you want the split`,
-        );
+        setError({
+          text: "The playhead isn't inside any selected clip — move it first, or Alt+click where you want the split.",
+          detail: `the playhead (${snap()}-snapped to tick ${at}) is not inside any selected clip`,
+        });
         return;
       }
       for (const c of targets) {
         run({ cmd: "split_clip", args: { clip: c.id, at } });
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(uiError("split the clips", e));
     }
   };
 
@@ -2435,13 +2475,14 @@ export default function Playlist(props: {
                 class="field-error"
                 role="alert"
                 data-testid="stem-split-error"
+                title={(stemRow() as { error: UiError }).error.detail}
               >
-                {(stemRow() as { message: string }).message}
+                {(stemRow() as { error: UiError }).error.text}
               </span>
               <Show
-                when={(stemRow() as { message: string }).message.includes(
+                when={(stemRow() as { error: UiError }).error.detail?.includes(
                   "download_model",
-                )}
+                ) === true}
               >
                 <button
                   type="button"
@@ -2501,8 +2542,13 @@ export default function Playlist(props: {
           </span>
         </Show>
         <Show when={error() !== null}>
-          <p class="field-error" data-testid="playlist-error" role="alert">
-            {error()}
+          <p
+            class="field-error"
+            data-testid="playlist-error"
+            role="alert"
+            title={error()!.detail}
+          >
+            {error()!.text}
           </p>
         </Show>
       </div>

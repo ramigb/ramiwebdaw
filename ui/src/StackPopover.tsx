@@ -25,6 +25,7 @@ import {
   type Accessor,
 } from "solid-js";
 import type { Command, Transport } from "./transport";
+import { actionForCmd, uiError, type UiError } from "./uiError";
 import type { ContextNote, ContextSlot, ProjectContext } from "./store";
 
 /** A popover row: one stack variant with its pattern resolved. */
@@ -47,7 +48,7 @@ export default function StackPopover(props: {
   diceStrength: Accessor<number>;
   onDiceStrength(strength: number): void;
   onClose(): void;
-  onError(message: string): void;
+  onError(err: UiError): void;
 }) {
   let rootEl: HTMLDivElement | undefined;
 
@@ -92,10 +93,10 @@ export default function StackPopover(props: {
         if (r.ok) {
           if (after !== undefined) after();
         } else {
-          props.onError(r.error.message);
+          props.onError(uiError(actionForCmd(cmd.cmd), r.error));
         }
       },
-      (e) => props.onError(e instanceof Error ? e.message : String(e)),
+      (e) => props.onError(uiError(actionForCmd(cmd.cmd), e)),
     );
   };
 

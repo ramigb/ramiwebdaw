@@ -520,9 +520,12 @@ describe("mixer insert chains", () => {
       target: { value: "reverb" },
     });
     await waitFor(() => getByTestId(`strip-error-${track}`));
+    // The visible line is plain language; the raw detail (with the
+    // chain limit) stays on the title tooltip.
     expect(getByTestId(`strip-error-${track}`).textContent).toContain(
-      "8 effects",
+      "Couldn't",
     );
+    expect(getByTestId(`strip-error-${track}`).title).toContain("8 effects");
     // A successful dispatch clears the strip error.
     const first = (await stripFx(transport, track))[0].id;
     fireEvent.click(getByTestId(`fx-remove-${first}`));
@@ -561,7 +564,12 @@ describe("mixer insert chains", () => {
     // sidechain_cycle error lands inline on the strip.
     fireEvent.change(picker, { target: { value: bass } });
     await waitFor(() => getByTestId(`strip-error-${bass}`));
-    expect(getByTestId(`strip-error-${bass}`).textContent).toContain("cycle");
+    // Plain-language text; the raw sidechain_cycle message stays on
+    // the title tooltip.
+    expect(getByTestId(`strip-error-${bass}`).textContent).toContain(
+      "feed the strip back",
+    );
+    expect(getByTestId(`strip-error-${bass}`).title).toContain("cycle");
     const [e] = await stripFx(transport, bass);
     expect(e.sidechain).toBe(kick);
   });

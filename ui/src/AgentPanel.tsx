@@ -35,6 +35,7 @@ import {
   type KeyStore,
 } from "./keys";
 import type { Transport } from "./transport";
+import { uiError, type UiError } from "./uiError";
 
 const SCRIPTED_PROVIDER_ID = "scripted";
 const CHAT_MAX_CHIPS = 50;
@@ -105,7 +106,7 @@ export default function AgentPanel(props: {
   const [baseURL, setBaseURL] = createSignal(saved?.baseURL ?? "");
   const [messages, setMessages] = createSignal<ChatMessage[]>([]);
   const [prompt, setPrompt] = createSignal("");
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
   const [running, setRunning] = createSignal(false);
   const [draftText, setDraftText] = createSignal("");
   const [draftChips, setDraftChips] = createSignal<TurnChip[]>([]);
@@ -227,14 +228,14 @@ export default function AgentPanel(props: {
         setKeyDraft("");
         setError(null);
       },
-      (e) => setError(e instanceof Error ? e.message : String(e)),
+      (e) => setError(uiError("save the API key", e)),
     );
   };
 
   const clearKey = () => {
     keyStore.delete(provider()).then(
       () => setKeySaved(false),
-      (e) => setError(e instanceof Error ? e.message : String(e)),
+      (e) => setError(uiError("clear the API key", e)),
     );
   };
 
@@ -292,7 +293,7 @@ export default function AgentPanel(props: {
         args: { role: "user", text },
       });
       if (!added.ok) {
-        setError(added.error.message);
+        setError(uiError("save the message", added.error));
         return;
       }
       setPrompt("");
@@ -313,7 +314,7 @@ export default function AgentPanel(props: {
             ),
           );
         } else if (e.type === "error") {
-          setError(e.message);
+          setError(uiError("run the agent", e.message));
         }
       };
       try {
@@ -342,10 +343,10 @@ export default function AgentPanel(props: {
           cmd: "add_chat_message",
           args: { role: "assistant", text: reply, chips },
         });
-        if (!done.ok) setError(done.error.message);
+        if (!done.ok) setError(uiError("save the reply", done.error));
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(uiError("run the agent", e));
     } finally {
       abort = undefined;
       setRunning(false);
@@ -572,8 +573,13 @@ export default function AgentPanel(props: {
         </Show>
       </form>
       <Show when={error() !== null}>
-        <p class="field-error" data-testid="agent-error" role="alert">
-          {error()}
+        <p
+          class="field-error"
+          data-testid="agent-error"
+          role="alert"
+          title={error()!.detail}
+        >
+          {error()!.text}
         </p>
       </Show>
     </>

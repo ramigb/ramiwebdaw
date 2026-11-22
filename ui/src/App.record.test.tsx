@@ -160,7 +160,10 @@ describe("R / Rec audio recording rule", () => {
     fireEvent.keyDown(window, { code: "KeyR", key: "r" });
     await waitFor(() => {
       const el = getByTestId("tempo-error");
-      expect(el.textContent).toContain("already recording");
+      // Plain-language text; the raw "already recording" detail stays
+      // on the title tooltip.
+      expect(el.textContent).toContain("start the recording");
+      expect(el.title).toContain("already recording");
     });
   });
 });

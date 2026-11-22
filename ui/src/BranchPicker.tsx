@@ -30,6 +30,7 @@ import {
 } from "solid-js";
 import type { Command, Transport } from "./transport";
 import type { ContextMirror } from "./store";
+import { actionForCmd, uiError, type UiError } from "./uiError";
 
 /** One `list_branches` row (`{id,name,base,heads}` — only id/name used). */
 interface BranchRow {
@@ -51,7 +52,7 @@ export default function BranchPicker(props: {
   const [branches, setBranches] = createSignal<BranchRow[]>([]);
   const [currentId, setCurrentId] = createSignal<string | null>(null);
   const [draft, setDraft] = createSignal("");
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
   let rootEl: HTMLDivElement | undefined;
 
   const conflicts = () => props.context()?.conflicts ?? [];
@@ -81,10 +82,10 @@ export default function BranchPicker(props: {
             Array.isArray(v.branches) ? v.branches.filter(isBranchRow) : [],
           );
         } else {
-          setError(r.error.message);
+          setError(uiError("load the branches", r.error));
         }
       },
-      (e) => setError(e instanceof Error ? e.message : String(e)),
+      (e) => setError(uiError("load the branches", e)),
     );
   };
   createEffect(() => {
@@ -102,10 +103,10 @@ export default function BranchPicker(props: {
           props.context.refresh();
           if (after !== undefined) after();
         } else {
-          setError(r.error.message);
+          setError(uiError(actionForCmd(cmd.cmd), r.error));
         }
       },
-      (e) => setError(e instanceof Error ? e.message : String(e)),
+      (e) => setError(uiError(actionForCmd(cmd.cmd), e)),
     );
   };
 
@@ -114,7 +115,9 @@ export default function BranchPicker(props: {
   const createBranch = (fromMoment?: string) => {
     const name = draft().trim();
     if (name === "") {
-      setError("Type a branch name first — 1–64 characters, no path characters.");
+      setError({
+        text: "Type a branch name first — 1–64 characters, no path characters.",
+      });
       return;
     }
     setDraft("");
@@ -307,8 +310,13 @@ export default function BranchPicker(props: {
             </div>
           </Show>
           <Show when={error() !== null}>
-            <p class="field-error" data-testid="branch-error" role="alert">
-              {error()}
+            <p
+              class="field-error"
+              data-testid="branch-error"
+              role="alert"
+              title={error()!.detail}
+            >
+              {error()!.text}
             </p>
           </Show>
         </div>

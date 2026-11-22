@@ -27,6 +27,7 @@ import {
 } from "solid-js";
 import type { Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
+import { uiError, type UiError } from "./uiError";
 
 /** Buckets the whole-file peak table is fetched at — one fetch
  * resolution for the strip's waveform. */
@@ -176,7 +177,7 @@ export default function SlicerView(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
   track: Accessor<ContextTrack | undefined>;
-  onError: (message: string | null) => void;
+  onError: (err: UiError | null) => void;
 }) {
   const [peaks, setPeaks] = createSignal<PeaksView | null>(null);
   /** The marker the last press selected (Delete/right-click target). */
@@ -270,7 +271,9 @@ export default function SlicerView(props: {
         cmd: "set_slice_markers",
         args: { track: tid, markers_sec: list },
       })
-      .then((r) => props.onError(r.ok ? null : r.error.message));
+      .then((r) =>
+        props.onError(r.ok ? null : uiError("move the slice marker", r.error)),
+      );
   };
 
   /** marker i's rendered time — the drag preview while i is mid-drag,
@@ -396,7 +399,9 @@ export default function SlicerView(props: {
           };
     props.transport
       .dispatch({ cmd: "auto_slice", args })
-      .then((r) => props.onError(r.ok ? null : r.error.message));
+      .then((r) =>
+        props.onError(r.ok ? null : uiError("auto-slice the audio", r.error)),
+      );
   };
 
   /** ONE `slicer_to_kit`. */
@@ -405,7 +410,11 @@ export default function SlicerView(props: {
     if (tid === undefined) return;
     props.transport
       .dispatch({ cmd: "slicer_to_kit", args: { track: tid } })
-      .then((r) => props.onError(r.ok ? null : r.error.message));
+      .then((r) =>
+        props.onError(
+          r.ok ? null : uiError("turn the slices into a kit", r.error),
+        ),
+      );
   };
 
   const markerPct = (i: number): number => {

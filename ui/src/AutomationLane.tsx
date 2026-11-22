@@ -20,6 +20,7 @@
 import { createMemo, createSignal, For } from "solid-js";
 import type { AutomationPoint } from "./gen/types";
 import type { Command, Transport } from "./transport";
+import { uiError, type UiError } from "./uiError";
 
 /** Lane height — under the clip row, calm and flat (8 px grid). */
 export const AUTOMATION_LANE_H_PX = 40;
@@ -51,7 +52,7 @@ export default function AutomationLane(props: {
   /** True while a history preview is active — gestures commit nothing. */
   readOnly: () => boolean;
   /** Dispatch errors surface on the playlist's error line. */
-  onError: (message: string | null) => void;
+  onError: (err: UiError | null) => void;
   /** Overrides the default commit (ONE set_automation_points on
    * `track`/`lane`). The energy lane under the ruler reuses this
    * editor and commits ONE set_energy_points instead. */
@@ -133,7 +134,10 @@ export default function AutomationLane(props: {
       return;
     }
     if (props.trackId === undefined) {
-      props.onError("automation lane has no track to commit to");
+      props.onError({
+        text: "Couldn't update the automation — the lane has no track to write to.",
+        detail: "automation lane has no track to commit to",
+      });
       return;
     }
     const cmd: Command = {
@@ -141,8 +145,11 @@ export default function AutomationLane(props: {
       args: { track: props.trackId, lane: props.laneId, points },
     };
     props.transport.dispatch(cmd).then(
-      (r) => props.onError(r.ok ? null : r.error.message),
-      (e: unknown) => props.onError(e instanceof Error ? e.message : String(e)),
+      (r) =>
+        props.onError(
+          r.ok ? null : uiError("update the automation", r.error),
+        ),
+      (e: unknown) => props.onError(uiError("update the automation", e)),
     );
   };
 

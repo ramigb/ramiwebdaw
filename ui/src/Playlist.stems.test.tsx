@@ -288,10 +288,11 @@ describe("playlist split stems", () => {
     selectClip(utils, clip);
     fireEvent.click(await vi.waitFor(() => getByTestId("clip-split-stems")));
 
-    // The failed dispatch docks its error in the row; it names the
-    // download_model fix, so the download button shows.
+    // The failed dispatch docks its error in the row; the raw detail
+    // (title tooltip) names the download_model fix, so the download
+    // button shows.
     const error = await vi.waitFor(() => getByTestId("stem-split-error"));
-    expect(error.textContent).toContain("download_model");
+    expect(error.title).toContain("download_model");
     const spy = vi.spyOn(transport, "dispatch");
     fireEvent.click(getByTestId("stem-download-model"));
     await vi.waitFor(() =>

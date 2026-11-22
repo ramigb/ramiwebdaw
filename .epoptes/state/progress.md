@@ -135,4 +135,5 @@ One row per round, newest at the bottom.
 | c44 | 0h43m | C-300, C-304 | ok | Piano keyboard+ruler; audio import order in core |
 | c44 | 1h02m | C-299, C-301 | ok | Settings side panel; Steps pad settings strip in Instrument panel |
 | c45 | 0h35m | C-303 | ok | Import audio button + dialog plugin; check.sh + M1 green |
-| c45 | 1h00m | C-305 | ok | first-run hint, labels, icon-button scan; check.sh green |
+| c45 | 0h45m | C-305 | ok | first-run hint, labels, icon-button scan; check.sh green |
+| c45 | 1h12m | C-306 | ok | F-keys capture + uiError sweep + raw-error lint; check.sh green |

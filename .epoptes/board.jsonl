@@ -1212,3 +1212,7 @@
 {"ts":"2026-11-22T18:27:42.507Z","op":"set","id":"C-305","by":"orchestrator","cycle":45,"column":"review"}
 {"ts":"2026-11-22T18:35:24.316Z","op":"set","id":"C-305","by":"orchestrator","cycle":45,"column":"done"}
 {"ts":"2026-11-22T18:35:24.320Z","op":"comment","id":"C-305","text":"First-run hint strip (dismiss → localStorage), History label, 'Octave C3', '+ Automation', icon-button aria/title sweep + reusable findUnlabeledIconButtons scan (vitest over every view). check.sh green.","by":"orchestrator","cycle":45}
+{"ts":"2026-11-22T18:36:31.772Z","op":"set","id":"C-306","by":"orchestrator","cycle":45,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T18:54:39.436Z","op":"set","id":"C-306","by":"orchestrator","cycle":45,"column":"review"}
+{"ts":"2026-11-22T19:02:21.775Z","op":"set","id":"C-306","by":"orchestrator","cycle":45,"column":"done"}
+{"ts":"2026-11-22T19:02:21.778Z","op":"comment","id":"C-306","text":"F5/F6/F7/F9 intercepted in capture phase (vitest, real WebView2 = Rami's Windows check); uiError helper + DispatchError keep codes; ~75 on-screen error sites routed through it (raw text in title only); rawError.lint test. check.sh green.","by":"orchestrator","cycle":45}

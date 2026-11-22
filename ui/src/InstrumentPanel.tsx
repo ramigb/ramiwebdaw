@@ -36,6 +36,12 @@ import { baseName, SAMPLE_DRAG_MIME } from "./Browser";
 import { kindOf, type InstrumentKind } from "./trackActions";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
 import { pickPaths } from "./pickPath";
+import {
+  actionForCmd,
+  DispatchError,
+  uiError,
+  type UiError,
+} from "./uiError";
 import { FileUp, Trash2 } from "lucide-solid";
 import "./steps.css";
 
@@ -194,13 +200,6 @@ function parsePads(track: ContextTrack | undefined): PadView[] {
   });
 }
 
-/** Pad-strip error text: the message's first line, capped — a short
- * sentence a person can act on, never raw tool JSON. */
-const shortErr = (m: string): string => {
-  const line = m.split("\n")[0].trim();
-  return line.length > 200 ? `${line.slice(0, 197)}…` : line;
-};
-
 const KIND_LABELS: Record<InstrumentKind, string> = {
   kit: "Kit sampler",
   synth: "Synth",
@@ -220,7 +219,7 @@ function ParamSlider(props: {
   trackId: () => string | undefined;
   desc: ParamDesc;
   value: () => number;
-  onError: (message: string | null) => void;
+  onError: (err: UiError | null) => void;
 }) {
   // `draft` is the gesture preview; `committed` dedupes the
   // pointerup + change pair that ends one gesture.
@@ -249,7 +248,16 @@ function ParamSlider(props: {
           value: v as unknown as { [k: string]: unknown },
         },
       })
-      .then((r) => props.onError(r.ok ? null : r.error.message));
+      .then((r) =>
+        props.onError(
+          r.ok
+            ? null
+            : uiError(
+                `set ${props.desc.name.replace(/_/g, " ")}`,
+                r.error,
+              ),
+        ),
+      );
   };
 
   const label = () =>
@@ -286,7 +294,7 @@ function ParamEnum(props: {
   trackId: () => string | undefined;
   desc: ParamDesc;
   value: () => string;
-  onError: (message: string | null) => void;
+  onError: (err: UiError | null) => void;
 }) {
   return (
     <label class="iparam">
@@ -309,7 +317,16 @@ function ParamEnum(props: {
                 value: v as unknown as { [k: string]: unknown },
               },
             })
-            .then((r) => props.onError(r.ok ? null : r.error.message));
+            .then((r) =>
+              props.onError(
+                r.ok
+                  ? null
+                  : uiError(
+                      `set ${props.desc.name.replace(/_/g, " ")}`,
+                      r.error,
+                    ),
+              ),
+            );
         }}
       >
         <Show when={props.value() === ""}>
@@ -335,7 +352,7 @@ function PadSlider(props: {
   unit: string;
   value: () => number;
   readOnly: () => boolean;
-  onError: (message: string | null) => void;
+  onError: (err: UiError | null) => void;
 }) {
   // `draft` is the gesture preview; `committed` dedupes the
   // pointerup + change pair that ends one gesture.
@@ -360,7 +377,11 @@ function PadSlider(props: {
         cmd: "update_pad",
         args: { track: tid, pad: pid, [props.desc.name]: v },
       })
-      .then((r) => props.onError(r.ok ? null : shortErr(r.error.message)));
+      .then((r) =>
+        props.onError(
+          r.ok ? null : uiError(`set the ${props.label.toLowerCase()}`, r.error),
+        ),
+      );
   };
 
   const label = () =>
@@ -396,7 +417,7 @@ export default function InstrumentPanel(props: {
 }) {
   const [presets, setPresets] = createSignal<PresetOption[]>([]);
   const [params, setParams] = createSignal<ParamDesc[]>([]);
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
 
   const target = createMemo(() => openPatternTarget(props.context()));
   const trackId = () => target().trackId;
@@ -413,7 +434,7 @@ export default function InstrumentPanel(props: {
   );
   const [captureBars, setCaptureBars] = createSignal(4);
   const [capturePending, setCapturePending] = createSignal(false);
-  const [captureStatus, setCaptureStatus] = createSignal<string | null>(null);
+  const [captureStatus, setCaptureStatus] = createSignal<UiError | null>(null);
 
   /** A "Slicer" preset pick waits here until the Source select names
    * an imported file — `set_instrument` "slicer" needs `audio`, so the
@@ -564,7 +585,7 @@ export default function InstrumentPanel(props: {
    * snaps the DOM control back to the mirror value. */
   const runPad = (cmd: Command, revert?: () => void) => {
     props.transport.dispatch(cmd).then((r) => {
-      setError(r.ok ? null : shortErr(r.error.message));
+      setError(r.ok ? null : uiError(actionForCmd(cmd.cmd), r.error));
       if (!r.ok) revert?.();
     });
   };
@@ -593,7 +614,7 @@ export default function InstrumentPanel(props: {
     }
     const bars = captureBars();
     setCapturePending(true);
-    setCaptureStatus(`Recording ${bars} bars…`);
+    setCaptureStatus({ text: `Recording ${bars} bars…` });
     props.transport
       .dispatch({
         cmd: capture === "hum" ? "hum_to_notes" : "beatbox_to_pattern",
@@ -604,7 +625,16 @@ export default function InstrumentPanel(props: {
         // The panel moved to another track while the call was in
         // flight — the landing is real but this status line is not.
         if (trackId() !== tid) return;
-        setCaptureStatus(r.ok ? "New alternative added" : r.error.message);
+        setCaptureStatus(
+          r.ok
+            ? { text: "New alternative added" }
+            : uiError(
+                capture === "hum"
+                  ? "turn the hum into notes"
+                  : "turn the beatbox into a pattern",
+                r.error,
+              ),
+        );
       });
   };
 
@@ -613,7 +643,9 @@ export default function InstrumentPanel(props: {
     if (tid === undefined) return;
     props.transport
       .dispatch({ cmd: "set_instrument", args: { track: tid, preset } })
-      .then((r) => setError(r.ok ? null : r.error.message));
+      .then((r) =>
+        setError(r.ok ? null : uiError("load the preset", r.error)),
+      );
   };
 
   // The picker shows the instrument kind, not the last pick — the doc
@@ -643,12 +675,21 @@ export default function InstrumentPanel(props: {
     const tid = trackId();
     const trimmed = path.trim();
     if (tid === undefined || trimmed === "") return;
+    // Which step failed decides the visible text: only the actual
+    // `import_audio` rejection keeps the "only WAV and MP3" line —
+    // a failed begin_tx/set_instrument (or a malformed reply) is a
+    // different problem and gets its own mapped message.
+    let failedCmd = "import_audio";
     const send = async (cmd: Command) => {
       const r = await props.transport.dispatch(cmd);
-      if (!r.ok) throw new Error(r.error.message);
+      if (!r.ok) {
+        failedCmd = cmd.cmd;
+        throw new DispatchError(r.error.code, r.error.message);
+      }
       return r.value;
     };
     try {
+      failedCmd = "begin_tx";
       await send({
         cmd: "begin_tx",
         args: { label: "Import audio for Slicer" },
@@ -657,7 +698,11 @@ export default function InstrumentPanel(props: {
         const v = await send({ cmd: "import_audio", args: { path: trimmed } });
         const audio = (v as { audio_id?: unknown }).audio_id;
         if (typeof audio !== "string") {
-          throw new Error("import_audio returned no audio_id");
+          failedCmd = "malformed";
+          throw new DispatchError(
+            "malformed_reply",
+            "import_audio returned no audio_id",
+          );
         }
         await send({
           cmd: "set_instrument",
@@ -673,9 +718,21 @@ export default function InstrumentPanel(props: {
       setSlicerImportOpen(false);
       if (slicerPickFor() === tid) setSlicerPickFor(null);
     } catch (e) {
-      setError(
-        `Couldn't import ${baseName(trimmed)}: only WAV and MP3 files work, and the path must be a full path to a file on this computer.`,
-      );
+      if (failedCmd === "import_audio") {
+        setError({
+          text: `Couldn't import ${baseName(trimmed)}: only WAV and MP3 files work, and the path must be a full path to a file on this computer.`,
+          detail: uiError("import the audio", e).detail,
+        });
+      } else {
+        setError(
+          uiError(
+            failedCmd === "malformed"
+              ? "import the audio"
+              : actionForCmd(failedCmd),
+            e,
+          ),
+        );
+      }
     }
   };
 
@@ -713,7 +770,7 @@ export default function InstrumentPanel(props: {
         args: { track: tid, preset: "slicer", audio },
       })
       .then((r) => {
-        setError(r.ok ? null : r.error.message);
+        setError(r.ok ? null : uiError("load the slicer source", r.error));
         if (r.ok && slicerPickFor() === tid) setSlicerPickFor(null);
       });
   };
@@ -745,7 +802,9 @@ export default function InstrumentPanel(props: {
     if (kind() !== "melodic" || !ref || tid === undefined || !d) return;
     e.preventDefault();
     if (!d.values?.includes(ref)) {
-      setError(`Only starter-kit samples load here for now (got ${ref}).`);
+      setError({
+        text: `Only starter-kit samples load here for now (got ${ref}).`,
+      });
       return;
     }
     props.transport
@@ -757,7 +816,9 @@ export default function InstrumentPanel(props: {
           value: ref as unknown as { [k: string]: unknown },
         },
       })
-      .then((r) => setError(r.ok ? null : r.error.message));
+      .then((r) =>
+        setError(r.ok ? null : uiError("load the sample", r.error)),
+      );
   };
 
   /** One line telling the user what to do next with this instrument. */
@@ -952,8 +1013,12 @@ export default function InstrumentPanel(props: {
                 {captureKind() === "hum" ? "Hum" : "Beatbox"}
               </button>
               <Show when={captureStatus() !== null}>
-                <p class="icapture-status" data-testid="capture-status">
-                  {captureStatus()}
+                <p
+                  class="icapture-status"
+                  data-testid="capture-status"
+                  title={captureStatus()!.detail}
+                >
+                  {captureStatus()!.text}
                 </p>
               </Show>
             </div>
@@ -1159,8 +1224,13 @@ export default function InstrumentPanel(props: {
         </Show>
       </Show>
       <Show when={error() !== null}>
-        <p class="field-error" data-testid="instrument-error" role="alert">
-          {error()}
+        <p
+          class="field-error"
+          data-testid="instrument-error"
+          role="alert"
+          title={error()!.detail}
+        >
+          {error()!.text}
         </p>
       </Show>
     </div>

@@ -221,9 +221,14 @@ describe("step sequencer", () => {
     fireEvent.change(getByTestId("pattern-length-input"), {
       target: { value: "0" },
     });
-    await waitFor(() =>
-      expect(getByTestId("step-error").textContent).toContain("length_ticks"),
-    );
+    await waitFor(() => {
+      // Plain language on screen; the raw field name stays on the
+      // title tooltip.
+      expect(getByTestId("step-error").textContent).toContain(
+        "Couldn't set the pattern length",
+      );
+      expect(getByTestId("step-error").title).toContain("length_ticks");
+    });
   });
 
   it("selecting an on-cell opens the docked strip and commits vel via update_notes", async () => {

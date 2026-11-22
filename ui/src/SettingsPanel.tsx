@@ -23,6 +23,7 @@ import {
 } from "solid-js";
 import type { Transport } from "./transport";
 import TasteSection from "./TasteSection";
+import { uiError, type UiError } from "./uiError";
 
 /** `ml_status` poll interval while a model download is in flight. */
 const ML_POLL_MS = 1000;
@@ -98,7 +99,7 @@ export default function SettingsPanel(props: {
   const [latencyDraft, setLatencyDraft] = createSignal<string | null>(null);
   const [calibrating, setCalibrating] = createSignal(false);
   const [measured, setMeasured] = createSignal<string | null>(null);
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
   const [models, setModels] = createSignal<ModelInfo[]>([]);
   const [runtimeAvailable, setRuntimeAvailable] = createSignal(true);
   // In-flight guard so one click dispatches `download_model` once.
@@ -187,7 +188,7 @@ export default function SettingsPanel(props: {
           setError(null);
           refresh();
         } else {
-          setError(r.error.message);
+          setError(uiError("switch the audio device", r.error));
         }
       });
   };
@@ -207,7 +208,7 @@ export default function SettingsPanel(props: {
           setError(null);
           refresh();
         } else {
-          setError(r.error.message);
+          setError(uiError("set the latency offset", r.error));
         }
       });
   };
@@ -229,7 +230,7 @@ export default function SettingsPanel(props: {
           setError(null);
           refresh();
         } else {
-          setError(r.error.message);
+          setError(uiError("measure the latency", r.error));
         }
       });
   };
@@ -261,7 +262,7 @@ export default function SettingsPanel(props: {
           args: { name: m.name },
         });
         if (!r.ok) {
-          setError(r.error.message);
+          setError(uiError(`download the ${m.name} model`, r.error));
           setDownloadPending(false);
           refreshMl();
           return;
@@ -283,7 +284,7 @@ export default function SettingsPanel(props: {
       return `Downloading ${pct}%`;
     }
     if (m.ready) return "Ready";
-    if (m.error !== null) return m.error;
+    if (m.error !== null) return uiError("download the model", m.error).text;
     return "Not downloaded";
   };
 
@@ -358,7 +359,11 @@ export default function SettingsPanel(props: {
         AI models
         <For each={models()}>
           {(m) => (
-            <span class="settings-note" data-testid={`model-status-${m.name}`}>
+            <span
+              class="settings-note"
+              data-testid={`model-status-${m.name}`}
+              title={m.error ?? undefined}
+            >
               {m.name}: {modelStatusText(m)}
             </span>
           )}
@@ -390,8 +395,8 @@ export default function SettingsPanel(props: {
         </p>
       )}
       {error() && (
-        <p class="field-error" role="alert">
-          {error()}
+        <p class="field-error" role="alert" title={error()!.detail}>
+          {error()!.text}
         </p>
       )}
     </>

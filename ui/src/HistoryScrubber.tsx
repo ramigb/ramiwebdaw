@@ -17,6 +17,7 @@
 import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import type { Transport } from "./transport";
 import type { ContextMirror } from "./store";
+import { uiError, type UiError } from "./uiError";
 
 /** A `list_history` entry (`{id, origin, message, timestamp, peer}`). */
 interface HistoryEntry {
@@ -55,7 +56,7 @@ export default function HistoryScrubber(props: {
   // gutter, null when the pointer is gone or over empty space.
   const [hovered, setHovered] = createSignal<number | "now" | null>(null);
   const [previewMessage, setPreviewMessage] = createSignal<string | null>(null);
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
   const [resizeTick, setResizeTick] = createSignal(0);
   let canvas: HTMLCanvasElement | undefined;
 
@@ -88,10 +89,10 @@ export default function HistoryScrubber(props: {
             );
             setError(null);
           } else {
-            setError(r.error.message);
+            setError(uiError("load the history", r.error));
           }
         },
-        (e) => setError(e instanceof Error ? e.message : String(e)),
+        (e) => setError(uiError("load the history", e)),
       );
   };
   onMount(() => {
@@ -115,10 +116,10 @@ export default function HistoryScrubber(props: {
           // follows, so re-query the mirror for `previewing` here.
           props.context.refresh();
         } else {
-          setError(r.error.message);
+          setError(uiError("preview that moment", r.error));
         }
       },
-      (e) => setError(e instanceof Error ? e.message : String(e)),
+      (e) => setError(uiError("preview that moment", e)),
     );
   };
 
@@ -129,10 +130,10 @@ export default function HistoryScrubber(props: {
       .dispatch({ cmd: "restore_moment", args: { moment: id } })
       .then(
         (r) => {
-          if (!r.ok) setError(r.error.message);
+          if (!r.ok) setError(uiError("restore that moment", r.error));
           else setError(null);
         },
-        (e) => setError(e instanceof Error ? e.message : String(e)),
+        (e) => setError(uiError("restore that moment", e)),
       );
   };
 
@@ -315,8 +316,13 @@ export default function HistoryScrubber(props: {
         </p>
       </div>
       <Show when={error() !== null}>
-        <p class="field-error" data-testid="history-error" role="alert">
-          {error()}
+        <p
+          class="field-error"
+          data-testid="history-error"
+          role="alert"
+          title={error()!.detail}
+        >
+          {error()!.text}
         </p>
       </Show>
     </div>

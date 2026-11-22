@@ -7,6 +7,7 @@
 import type { ContextTrack, ProjectContext } from "./store";
 import type { Command, Transport } from "./transport";
 import { viewState } from "./openPattern";
+import { DispatchError } from "./uiError";
 
 export type InstrumentKind = "kit" | "synth" | "melodic" | "slicer" | "none";
 
@@ -33,10 +34,11 @@ export function freePadKey(track: ContextTrack | undefined): number | null {
   return null;
 }
 
-/** Send one command; a rejected one throws its (LLM-shaped) message. */
+/** Send one command; a rejected one throws a DispatchError — code
+ * and message survive so a catching uiError maps the next step. */
 const sender = (transport: Transport) => async (cmd: Command) => {
   const r = await transport.dispatch(cmd);
-  if (!r.ok) throw new Error(r.error.message);
+  if (!r.ok) throw new DispatchError(r.error.code, r.error.message);
   return r.value as Record<string, unknown>;
 };
 type Send = ReturnType<typeof sender>;

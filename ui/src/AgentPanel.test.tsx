@@ -239,7 +239,10 @@ describe("agent panel", () => {
     fireEvent.click(getByTestId("agent-send"));
 
     await waitFor(() => {
-      expect(getByTestId("agent-error").textContent).toMatch(/apiKey/);
+      expect(getByTestId("agent-error").textContent).toContain("Couldn't");
+      // The raw provider hint (apiKey field name) stays on the
+      // title tooltip only — never rendered.
+      expect(getByTestId("agent-error").title).toMatch(/apiKey/);
     });
     // The turn never started: no chat message was appended.
     expect(chatDispatches(transport)).toHaveLength(0);

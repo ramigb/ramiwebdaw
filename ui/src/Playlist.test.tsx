@@ -1540,8 +1540,10 @@ describe("playlist normalize + strip silence", () => {
     fireEvent.click(getByTestId("clip-strip-silence"));
     expect(callsOf(spy, "strip_silence")).toHaveLength(0);
     await waitFor(() => getByTestId("playlist-error"));
-    expect(getByTestId("playlist-error").textContent).toContain("fade_ms");
+    // Plain words on screen; the raw field name stays on the title.
+    expect(getByTestId("playlist-error").textContent).toContain("fade");
     expect(getByTestId("playlist-error").textContent).toContain("5");
+    expect(getByTestId("playlist-error").title).toContain("fade_ms");
   });
 });
 

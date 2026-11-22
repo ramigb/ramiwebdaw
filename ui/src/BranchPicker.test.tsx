@@ -394,10 +394,15 @@ describe("branch picker", () => {
     fireEvent.click(getByTestId(`branch-switch-${id}`));
 
     await waitFor(() => getByTestId("branch-error"));
+    // Plain-language next step; the raw tx_open detail (end_tx hint)
+    // stays on the title tooltip.
     expect(getByTestId("branch-error").textContent).toContain(
+      "wait a moment",
+    );
+    expect(getByTestId("branch-error").title).toContain(
       "cannot run while transaction",
     );
-    expect(getByTestId("branch-error").textContent).toContain("end_tx");
+    expect(getByTestId("branch-error").title).toContain("end_tx");
     expect((await getContext(t)).branch?.id).toBe("main");
   });
 });

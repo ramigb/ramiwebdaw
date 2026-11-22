@@ -18,6 +18,7 @@ import {
   type Accessor,
 } from "solid-js";
 import type { Transport } from "./transport";
+import { uiError, type UiError } from "./uiError";
 
 /** Role/focus display order — the same strings core's TrackRole and
  * `DICE_FOCI` accept (crates/core/src/taste.rs). */
@@ -189,14 +190,16 @@ export default function TasteSection(props: {
   const [noteDraft, setNoteDraft] = createSignal("");
   const [exportPath, setExportPath] = createSignal("");
   const [importPath, setImportPath] = createSignal("");
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<UiError | null>(null);
   const [exportMsg, setExportMsg] = createSignal<{
     ok: boolean;
     text: string;
+    detail?: string;
   } | null>(null);
   const [importMsg, setImportMsg] = createSignal<{
     ok: boolean;
     text: string;
+    detail?: string;
   } | null>(null);
 
   const refresh = () => {
@@ -226,7 +229,7 @@ export default function TasteSection(props: {
           setError(null);
           refresh();
         } else {
-          setError(r.error.message);
+          setError(uiError("switch the taste profile", r.error));
         }
       });
   };
@@ -242,7 +245,7 @@ export default function TasteSection(props: {
           setError(null);
           refresh();
         } else {
-          setError(r.error.message);
+          setError(uiError("add the note", r.error));
         }
       });
   };
@@ -255,7 +258,7 @@ export default function TasteSection(props: {
           setError(null);
           refresh();
         } else {
-          setError(r.error.message);
+          setError(uiError("remove the note", r.error));
         }
       });
   };
@@ -267,7 +270,8 @@ export default function TasteSection(props: {
         if (r.ok) {
           setExportMsg({ ok: true, text: "Exported" });
         } else {
-          setExportMsg({ ok: false, text: r.error.message });
+          const ue = uiError("export the taste profile", r.error);
+          setExportMsg({ ok: false, text: ue.text, detail: ue.detail });
         }
       });
   };
@@ -284,7 +288,8 @@ export default function TasteSection(props: {
           });
           refresh();
         } else {
-          setImportMsg({ ok: false, text: r.error.message });
+          const ue = uiError("import the taste profile", r.error);
+          setImportMsg({ ok: false, text: ue.text, detail: ue.detail });
         }
       });
   };
@@ -420,6 +425,7 @@ export default function TasteSection(props: {
             data-testid="taste-export-status"
             class={m().ok ? "settings-note" : "field-error"}
             role={m().ok ? "status" : "alert"}
+            title={m().ok ? undefined : m().detail}
           >
             {m().text}
           </p>
@@ -452,14 +458,20 @@ export default function TasteSection(props: {
             data-testid="taste-import-status"
             class={m().ok ? "settings-note" : "field-error"}
             role={m().ok ? "status" : "alert"}
+            title={m().ok ? undefined : m().detail}
           >
             {m().text}
           </p>
         )}
       </Show>
       <Show when={error()}>
-        <p class="field-error" data-testid="taste-error" role="alert">
-          {error()}
+        <p
+          class="field-error"
+          data-testid="taste-error"
+          role="alert"
+          title={error()!.detail}
+        >
+          {error()!.text}
         </p>
       </Show>
     </span>
