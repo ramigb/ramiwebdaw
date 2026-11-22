@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 ls "$dir"/*.png >/dev/null 2>&1 || { echo "no .png files in $dir" >&2; exit 2; }
 mkdir -p target
 out="target/ux-critic-$m.json"
-prompt="$(cat .epoptes/agents/ux-critic.md)
+prompt="$(cat .epoptes/bin/ux-critic.md)
 
 Milestone: $m. Screenshots (open each with your file tool; you can't run shell commands):
 $(ls "$dir"/*.png)"
