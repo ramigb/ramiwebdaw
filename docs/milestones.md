@@ -246,7 +246,8 @@ The rest of the usability debt Rami found, before M15 continues. UI-first; avoid
 - `export_mix` WAV + MP3. Complete Settings. The MCP HTTP server (off by default, token).
 - First-run: the default project (the hint itself moved to M14.5).
 - Theme polish (tooltips sweep moved to M14.5), the Windows installer.
+- **Agent experience** (from the first MCP-only beat, 2026-11-22; cards C-293–C-298): an agent can get audio out (`export_mix` as a tool), sees when nothing is audible, isn't tricked by clips shorter than their pattern, gets sane default levels, per-track levels in one call, and key-correct note names.
 
-**Done when:** an exported WAV is sample-identical to the offline render. The MP3 duration is ±1 frame. **All 6 hero evals pass on Claude** (with Rami's OK), and hero 3 passes on one other provider. `check.sh` green. Installer built.
+**Done when:** an exported WAV is sample-identical to the offline render. The MP3 duration is ±1 frame. An MCP-only agent story (no UI) builds a drums + 808 + chords beat and exports a WAV in which every track is audible. **All 6 hero evals pass on Claude** (with Rami's OK), and hero 3 passes on one other provider. `check.sh` green. Installer built.
 
 **Windows check:** a fresh install on a clean user → make a track with and without the agent, use dice + history + a branch, invite a friend, export, share.
