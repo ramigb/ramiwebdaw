@@ -2,6 +2,7 @@
 //! Basic Pitch, embedding index.
 
 mod clap;
+mod demucs;
 mod download;
 mod error;
 mod index;
@@ -15,6 +16,7 @@ pub use clap::{cosine, Clap, EMBED_DIM};
 pub use clap::{
     log_mel_features, mel_filter_edges, pad_to_max_len, CLAP_FRAMES, CLAP_MELS, MAX_SAMPLES,
 };
+pub use demucs::{resample_linear, Demucs, DEMUCS_SR, SEGMENT, STEMS};
 pub use download::{download_files, download_model, model_path, model_ready, FileOpener, Progress};
 pub use error::MlError;
 pub use index::{

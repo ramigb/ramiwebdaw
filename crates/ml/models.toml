@@ -49,3 +49,15 @@ path = "config.json"
 url = "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/c28f2883575e590e04d3146ff0713c2448d691ba/config.json"
 sha256 = "39c6d90fe29cf2cce650dd5c92c38a1e35b130d9ce0bb98585222ad687ad979b"
 size = 699
+
+[[model]]
+name = "htdemucs"
+description = "HT-Demucs v4 4-stem ONNX export (STFT in-graph) by smank, from facebookresearch/demucs"
+license = "MIT"
+homepage = "https://huggingface.co/smank/htdemucs-onnx"
+
+[[model.files]]
+path = "htdemucs.onnx"
+url = "https://huggingface.co/smank/htdemucs-onnx/resolve/fb1fd25aa6260c253d86bbb4aa26b73aebc79f10/htdemucs.onnx"
+sha256 = "d2b401f322558cd57d67a752ed7be3fa55178a0626011eda8ac7bb74e17280c0"
+size = 304321552
