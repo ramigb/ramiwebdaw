@@ -9,7 +9,7 @@
  * (`checkLiveUnchanged`) and the branch list grew by exactly one
  * (the eval diffs `list_branches`, which needs the transport). On the
  * arranged branch every fixture section exists, and each section's
- * sounding set — tracks with ≥1 unmuted clip STARTING inside it,
+ * sounding set — tracks with ≥1 unmuted clip OVERLAPPING it,
  * what a listener hears over that range — follows the drawn energy:
  * the Hook sounds more tracks than the Intro and the Outro and at
  * least as many as the Verse.
@@ -95,8 +95,9 @@ export function tracksOf(context: unknown): TrackView[] {
 }
 
 /**
- * Tracks with ≥1 unmuted clip starting inside `start..end` — the
- * "sounding" set a listener hears over that section (the same rule
+ * Tracks with ≥1 unmuted clip OVERLAPPING `start..end`
+ * (`clip_start < end && clip_end > start`) — the "sounding" set a
+ * listener hears over that section (the same rule
  * crates/core/tests/fill.rs uses).
  */
 export function soundingCount(
@@ -105,7 +106,7 @@ export function soundingCount(
   end: number,
 ): number {
   return tracksOf(context).filter((t) =>
-    t.clips.some((c) => start <= c.start && c.start < end && !c.muted),
+    t.clips.some((c) => c.start < end && c.start + c.len > start && !c.muted),
   ).length;
 }
 
@@ -228,7 +229,7 @@ export function checkHero5(replies: Hero5Replies): CheckResult {
     if (counts[seed.name] === 0) {
       failures.push(
         `no track sounds in "${seed.name}" (${s.start}–${s.end}) — ` +
-          "every section needs at least one unmuted clip starting inside it",
+          "every section needs at least one unmuted clip overlapping it",
       );
     }
   }

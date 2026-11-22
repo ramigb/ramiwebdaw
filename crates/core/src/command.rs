@@ -1364,12 +1364,13 @@ pub enum Command {
     /// roles with `set_track_role`). High-energy sections get more
     /// roles playing, low ones fewer — the count never drops when the
     /// mean rises. Clips of a track inactive in a section are muted
-    /// there (clips start-positioned inside the section); a section
-    /// where an active track has no clip starting gets that track's
-    /// first clip tiled across it (same slot/takes, last copy trimmed
-    /// to the section end). `seed` (default 0) only rotates the order
-    /// BETWEEN tracks of the same role — same seed + same project =
-    /// same arrangement.
+    /// there (a clip spanning a section edge is first split there —
+    /// identical playback — so each piece is judged by its own
+    /// section); a section where an active track has no clip starting
+    /// gets that track's first clip tiled across it (same slot/takes,
+    /// last copy trimmed to the section end). `seed` (default 0) only
+    /// rotates the order BETWEEN tracks of the same role — same seed +
+    /// same project = same arrangement.
     ///
     /// The result always lands in a NEW branch — the live project is
     /// never touched. `name`: optional branch name, unique, 1–64

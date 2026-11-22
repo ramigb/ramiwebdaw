@@ -1321,3 +1321,7 @@
 {"ts":"2026-11-22T23:24:57.403Z","op":"comment","id":"C-46","text":"metronome_clicks_after_loop_wrap asserts the accented click at 48000 + no-loop control test (normal click there)","by":"orchestrator","cycle":51}
 {"ts":"2026-11-22T23:24:57.723Z","op":"set","id":"C-49","by":"orchestrator","cycle":51,"column":"done"}
 {"ts":"2026-11-22T23:24:57.726Z","op":"comment","id":"C-49","text":"loop_not_at_tick_0_wraps_to_loop_start_onsets: bar 2→3 loop repeats bar-2 onsets, bar 1 never sounds","by":"orchestrator","cycle":51}
+{"ts":"2026-11-22T23:25:28.426Z","op":"set","id":"C-216","by":"orchestrator","cycle":51,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T23:32:21.021Z","op":"set","id":"C-216","by":"orchestrator","cycle":51,"column":"review"}
+{"ts":"2026-11-22T23:45:18.829Z","op":"set","id":"C-216","by":"orchestrator","cycle":51,"column":"done"}
+{"ts":"2026-11-22T23:45:18.832Z","op":"comment","id":"C-216","text":"fill_from_curve splits clips at section edges in the fill branch so each piece takes its own section's verdict, no double-play; sounding = overlap in fill tests + hero5 check.ts; test fill_splits_a_clip_spanning_intro_and_hook; M10 gate PASS","by":"orchestrator","cycle":51}

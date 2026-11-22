@@ -144,24 +144,34 @@ fn section<'p>(project: &'p Project, name: &str) -> &'p Section {
         .expect("section exists")
 }
 
-fn clip_pos_muted(c: &Clip) -> (u64, bool) {
+fn clip_id(c: &Clip) -> &str {
     match c {
-        Clip::PatternClip { start, muted, .. } | Clip::AudioClip { start, muted, .. } => {
-            (*start, *muted)
-        }
+        Clip::PatternClip { id, .. } | Clip::AudioClip { id, .. } => id,
     }
 }
 
-/// Track ids with ≥1 unmuted clip STARTING inside `start..end` — the
-/// "sounding" set a listener hears over that range.
+fn clip_pos_muted(c: &Clip) -> (u64, u64, bool) {
+    match c {
+        Clip::PatternClip {
+            start, len, muted, ..
+        }
+        | Clip::AudioClip {
+            start, len, muted, ..
+        } => (*start, *len, *muted),
+    }
+}
+
+/// Track ids with ≥1 unmuted clip OVERLAPPING `start..end`
+/// (`clip_start < end && clip_end > start`) — the "sounding" set a
+/// listener hears over that range.
 fn sounding(project: &Project, start: u64, end: u64) -> Vec<String> {
     project
         .tracks
         .iter()
         .filter(|t| {
             t.clips.iter().any(|c| {
-                let (cs, muted) = clip_pos_muted(c);
-                start <= cs && cs < end && !muted
+                let (cs, cl, muted) = clip_pos_muted(c);
+                cs < end && cs.saturating_add(cl) > start && !muted
             })
         })
         .map(|t| t.id.clone())
@@ -233,7 +243,7 @@ fn fill_high_energy_sections_have_more_active_roles() {
         bass_track
             .clips
             .iter()
-            .any(|c| clip_pos_muted(c) == (0, true)),
+            .any(|c| clip_pos_muted(c) == (0, BAR_TICKS, true)),
         "bass clip should be muted, not removed: {:?}",
         bass_track.clips
     );
@@ -246,7 +256,7 @@ fn fill_high_energy_sections_have_more_active_roles() {
             .clips
             .iter()
             .filter_map(|c| {
-                let (st, m) = clip_pos_muted(c);
+                let (st, _, m) = clip_pos_muted(c);
                 (hook.start <= st && st < hook.end && !m).then_some(st)
             })
             .collect();
@@ -588,9 +598,163 @@ fn fill_at_cap_boundary_ok() {
         .clips
         .iter()
         .filter(|c| {
-            let (st, m) = clip_pos_muted(c);
+            let (st, _, m) = clip_pos_muted(c);
             s.start <= st && st < s.end && !m
         })
         .count();
     assert_eq!(tiles, 4096, "the section should be fully tiled");
+}
+
+/// C-216 (critic M10): a clip spanning a section edge used to be
+/// judged only by where it STARTS — it could sound through a muted
+/// section, or get a tile copy laid over it in the next one. The fill
+/// now splits it at every edge inside the new branch: an 8-bar fx
+/// clip over Intro+Hook (fx is low on the ladder — inactive in the
+/// quiet Intro, active in the loud Hook) becomes a muted Intro piece
+/// plus an unmuted Hook piece, nothing tiles over it, and the pieces
+/// cover the original span exactly. The live doc keeps the one
+/// unsplit clip.
+#[test]
+fn fill_splits_a_clip_spanning_intro_and_hook() {
+    let mut core = Core::new_empty();
+    let drums = add_track_with_role(&mut core, "drums");
+    // A 3-bar pattern makes the split visible in the tail's offset:
+    // 4 bars in = 4·3840 mod (3·3840) = 3840.
+    let fx = ok(
+        &mut core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: None,
+            name: Some("fx".to_string()),
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .expect("track_id")
+        .to_string();
+    ok(
+        &mut core,
+        Command::SetTrackRole {
+            track: fx.clone(),
+            role: "fx".to_string(),
+        },
+    );
+    let pat = ok(
+        &mut core,
+        Command::CreatePattern {
+            track: fx.clone(),
+            name: None,
+            length_ticks: Some(3 * BAR_TICKS),
+        },
+    );
+    let fx_clip = ok(
+        &mut core,
+        Command::AddPatternClip {
+            track: fx.clone(),
+            slot: Some(pat["slot_id"].as_str().expect("slot_id").to_string()),
+            pattern: None,
+            start: 0,
+            len: Some(8 * BAR_TICKS),
+        },
+    )["clip_id"]
+        .as_str()
+        .expect("clip_id")
+        .to_string();
+    shape(&mut core);
+
+    let r = ok(
+        &mut core,
+        Command::FillFromCurve {
+            seed: None,
+            name: None,
+        },
+    );
+    let branch = r["branch_id"].as_str().expect("branch_id").to_string();
+
+    // The original branch is untouched: one unsplit 8-bar clip.
+    let live = core.project();
+    let live_fx = &live.tracks.iter().find(|t| t.id == fx).unwrap().clips;
+    assert_eq!(live_fx.len(), 1, "live doc keeps the unsplit clip");
+    assert_eq!(
+        clip_pos_muted(&live_fx[0]),
+        (0, 8 * BAR_TICKS, false),
+        "live clip unchanged"
+    );
+
+    ok(&mut core, Command::SwitchBranch { branch });
+    let project = core.project();
+    let (intro, hook) = (section(&project, "Intro"), section(&project, "Hook"));
+    let fx_track = project.tracks.iter().find(|t| t.id == fx).unwrap();
+    let mut pieces: Vec<(u64, u64, bool)> = fx_track.clips.iter().map(clip_pos_muted).collect();
+    pieces.sort();
+
+    // Exactly two pieces, covering the original 8-bar span with no
+    // gap or overlap: [0,4 bars) muted in the Intro, [4,8 bars)
+    // unmuted in the Hook.
+    assert_eq!(
+        pieces,
+        vec![
+            (0, 4 * BAR_TICKS, true),
+            (4 * BAR_TICKS, 4 * BAR_TICKS, false)
+        ],
+        "fx clip should split at the Intro/Hook edge into muted+live pieces"
+    );
+    assert_eq!(
+        pieces.iter().map(|(_, l, _)| l).sum::<u64>(),
+        8 * BAR_TICKS,
+        "pieces cover the original span exactly"
+    );
+
+    // No double-play: the Hook piece is the ONLY unmuted fx clip
+    // overlapping the Hook — a tile copy stacked on top would sound
+    // twice.
+    let sounding_fx = fx_track
+        .clips
+        .iter()
+        .filter(|c| {
+            let (cs, cl, m) = clip_pos_muted(c);
+            cs < hook.end && cs.saturating_add(cl) > hook.start && !m
+        })
+        .count();
+    assert_eq!(sounding_fx, 1, "no tile copy may overlap the Hook piece");
+
+    // The tail's pattern offset kept the notes at their absolute
+    // position: 4 bars into a 3-bar loop wraps to offset = 1 bar.
+    let tail = fx_track
+        .clips
+        .iter()
+        .find(|c| {
+            let (cs, _, _) = clip_pos_muted(c);
+            cs == hook.start
+        })
+        .expect("hook piece");
+    match tail {
+        Clip::PatternClip { offset, .. } => assert_eq!(*offset, BAR_TICKS),
+        Clip::AudioClip { .. } => panic!("fx clip is a pattern clip"),
+    }
+
+    // What a listener hears: only drums in the Intro (the fx piece is
+    // muted), drums tiles + the fx piece in the Hook.
+    assert_eq!(
+        sounding(&project, intro.start, intro.end),
+        vec![drums.clone()]
+    );
+    assert_eq!(
+        sounding(&project, hook.start, hook.end).len(),
+        2,
+        "hook should sound drums + fx"
+    );
+    assert!(sounding(&project, hook.start, hook.end).contains(&fx));
+
+    // The head kept the original clip id — the Intro piece IS the old
+    // clip, shortened and muted.
+    let head = fx_track
+        .clips
+        .iter()
+        .find(|c| {
+            let (cs, _, _) = clip_pos_muted(c);
+            cs == 0
+        })
+        .expect("intro piece");
+    assert_eq!(clip_id(head), fx_clip, "head keeps the clip's id");
 }

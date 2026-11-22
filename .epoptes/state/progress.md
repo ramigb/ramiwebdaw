@@ -152,3 +152,6 @@ One row per round, newest at the bottom.
 | c50 | 0h20m | C-322, C-325 | ok | Dice badge on 1-alt clips, energy hint, role select readable; wheel scroll |
 | c50 | 0h35m | C-191 | ok | section rename input survives refresh; check.sh green |
 | c50 | 0h40m | C-290, C-311 | ok | headless transport tests deadline-poll; beatbox test too |
+| c51 | 0h17m | C-284, C-285, C-259 | ok | taste export signal + 1 MiB import cap; Hum Snap-to-key checkbox |
+| c51 | 0h20m | C-46, C-49 | ok | engine tests prove loop wrap (accent click, loop off tick 0) |
+| c51 | 0h50m | C-216 | ok | fill splits clips at section edges; check.sh + M10 green |

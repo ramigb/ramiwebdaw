@@ -7789,9 +7789,11 @@ impl Core {
     /// gives `target = clamp(round(mean·n), 1, n)` and the first
     /// `target` candidates are active — so the count is monotone in
     /// the mean. The branch doc gets ONE "Fill from curve" commit:
-    /// clips starting inside a section take `muted = !active` (a clip
+    /// clips are first split at every section edge they span (the
+    /// `split_clip` rules — identical render), then each piece
+    /// starting inside a section takes `muted = !active` (a piece
     /// inside overlapping sections takes the LAST section's verdict),
-    /// and a section where an active track has no clip starting gets
+    /// and a section where an active track has no piece starting gets
     /// the track's first clip tiled across it — same slot/takes, the
     /// last copy trimmed to the section end.
     fn fill_from_curve(
@@ -7859,14 +7861,81 @@ impl Core {
         // Planning pass — runs BEFORE the fork: a `Clip` per tile is
         // real allocation, so the tile count is capped here, while
         // rejecting a gigantic section is still cheap.
-        // Clip id → muted, keyed so overlapping sections settle on the
-        // LAST one's verdict (sections are start-sorted). BTreeMap for
-        // a deterministic write order.
-        let mut mutes: BTreeMap<String, bool> = BTreeMap::new();
+        // Section edges: in the branch, every clip one of these falls
+        // strictly inside is split there (the `split_clip` rules), so
+        // each piece lies in one section and the start-in-section
+        // verdict below judges the range a listener actually hears —
+        // a clip spanning Intro+Hook can't sound through a muted
+        // Intro or get a tile copy laid over it in the Hook.
+        // Materialized sections always have end > start; the guard
+        // keeps an inverted remote one from adding nonsense edges.
+        let mut edges: Vec<u64> = Vec::with_capacity(project.sections.len() * 2);
+        for s in &project.sections {
+            if s.end > s.start {
+                edges.push(s.start);
+                edges.push(s.end);
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        // Per candidate, the pieces its clips break into at `edges` —
+        // a clip no edge falls inside stays whole (one `head` piece).
+        // `verdict` is filled in by the section loop below; `None`
+        // keeps the clip's own muted.
+        let mut pieces: Vec<Vec<FillPiece>> = Vec::with_capacity(candidates.len());
+        for t in &candidates {
+            let mut tp: Vec<FillPiece> = Vec::new();
+            for c in &t.clips {
+                let (cs, cl) = (clip_start(c), clip_len(c));
+                // A 0-len clip can't come from the clip commands, but
+                // remote ops are untrusted — skip it rather than emit
+                // an empty piece.
+                if cl == 0 {
+                    continue;
+                }
+                let cend = cs.saturating_add(cl);
+                let mut head = true;
+                let mut pos = cs;
+                for &e in &edges {
+                    if e <= pos {
+                        continue;
+                    }
+                    if e >= cend {
+                        break;
+                    }
+                    tp.push(FillPiece {
+                        source: c,
+                        head,
+                        start: pos,
+                        len: e - pos,
+                        verdict: None,
+                    });
+                    head = false;
+                    pos = e;
+                }
+                tp.push(FillPiece {
+                    source: c,
+                    head,
+                    start: pos,
+                    len: cend - pos,
+                    verdict: None,
+                });
+            }
+            pieces.push(tp);
+        }
+        // A `Clip` per split tail is real allocation too — tails share
+        // the tile cap so a doc with absurdly many section edges
+        // errors fast instead of allocating a piece per edge.
+        let mut tile_total: u64 = pieces.iter().flatten().filter(|p| !p.head).count() as u64;
+        if tile_total > Self::FILL_TILES_MAX {
+            return Err(invalid_args(format!(
+                "fill_from_curve would split clips into {tile_total} new pieces (limit {}): the sections have too many edges inside clips. Merge or drop sections with update_section/delete_section (1 bar = {BAR_TICKS} ticks)",
+                Self::FILL_TILES_MAX,
+            )));
+        }
         // (candidate, its template clip, span to tile) jobs in
         // section×candidate order — `adds` keeps its old order.
         let mut tilings: Vec<(&Track, &Clip, u64, u64)> = Vec::new();
-        let mut tile_total = 0u64;
         let mut sections_report: Vec<Value> = Vec::with_capacity(project.sections.len());
         for s in &project.sections {
             let m = mean_energy(&project.energy, s.start, s.end);
@@ -7877,14 +7946,15 @@ impl Core {
                 .iter()
                 .map(|t| t.role.as_str())
                 .collect();
-            for t in &candidates {
+            for (ti, t) in candidates.iter().enumerate() {
                 let is_active = active_tracks.iter().any(|id| id == &t.id);
                 let mut starts_in_section = false;
-                for c in &t.clips {
-                    let start = clip_start(c);
-                    if s.start <= start && start < s.end {
+                for p in &mut pieces[ti] {
+                    if s.start <= p.start && p.start < s.end {
                         starts_in_section = true;
-                        mutes.insert(clip_id(c).to_string(), !is_active);
+                        // Overlapping sections settle on the LAST
+                        // one's verdict (sections are start-sorted).
+                        p.verdict = Some(!is_active);
                     }
                 }
                 if is_active && !starts_in_section {
@@ -7946,9 +8016,72 @@ impl Core {
                 pos += len;
             }
         }
+        // Piece verdicts → branch writes. Clip id → muted in a
+        // BTreeMap for a deterministic write order; a `FillSplit` per
+        // clip an edge cut, head patched in place, tails pushed new.
+        let mut mutes: BTreeMap<String, bool> = BTreeMap::new();
+        let mut splits: Vec<FillSplit> = Vec::new();
+        for tp in &pieces {
+            // Index into `splits` the running clip's tails attach to —
+            // a clip's pieces are contiguous, its head first.
+            let mut open: Option<usize> = None;
+            for (pi, p) in tp.iter().enumerate() {
+                let muted = p.verdict.unwrap_or_else(|| clip_muted(p.source));
+                if p.head {
+                    if p.len == clip_len(p.source) {
+                        // Whole clip — only its mute verdict applies.
+                        if p.verdict.is_some() {
+                            mutes.insert(clip_id(p.source).to_string(), muted);
+                        }
+                        open = None;
+                    } else {
+                        let head_fades = match p.source {
+                            // The head keeps its fade-in only — the
+                            // edge is a fresh cut with no fade-out.
+                            Clip::AudioClip { fade_in, .. } => Some(((*fade_in).min(p.len), 0_u64)),
+                            Clip::PatternClip { .. } => None,
+                        };
+                        splits.push(FillSplit {
+                            source: clip_id(p.source).to_string(),
+                            head_len: p.len,
+                            head_muted: muted,
+                            head_fades,
+                            tails: Vec::new(),
+                        });
+                        open = Some(splits.len() - 1);
+                    }
+                } else if let Some(i) = open {
+                    let last = pi + 1 == tp.len() || tp[pi + 1].head;
+                    let piece_id = branch_core.next_id();
+                    splits[i].tails.push(fill_clip_piece(
+                        &project, p.source, piece_id, p.start, p.len, last, muted,
+                    ));
+                }
+            }
+        }
         branch_core.commit(origin.clone(), "Fill from curve", move |root| {
             for (cid, muted) in &mutes {
                 clip_map(root, cid)?.insert("muted", *muted)?;
+            }
+            for sp in &splits {
+                let (clips, i) = clip_position(root, &sp.source)?.ok_or_else(|| {
+                    LoroError::ArgErr(format!("clip \"{}\" is missing", sp.source).into())
+                })?;
+                let Some(ValueOrContainer::Container(Container::Map(cm))) = clips.get(i) else {
+                    return Err(LoroError::ArgErr(
+                        format!("clip \"{}\" is missing", sp.source).into(),
+                    ));
+                };
+                cm.insert("len", sp.head_len as i64)?;
+                cm.insert("muted", sp.head_muted)?;
+                if let Some((fade_in, fade_out)) = sp.head_fades {
+                    cm.insert("fade_in", fade_in as i64)?;
+                    cm.insert("fade_out", fade_out as i64)?;
+                }
+                for tail in &sp.tails {
+                    let tm = clips.push_container(LoroMap::new())?;
+                    write_clip_fields(&tm, tail)?;
+                }
             }
             for (tid, c) in &adds {
                 let list = clips_container(root, tid)?;
@@ -13320,6 +13453,94 @@ fn clip_tiled(clip: &Clip, id: String, start: u64, len: u64) -> Clip {
             fade_curve: fade_curve.clone(),
             muted: false,
         },
+    }
+}
+
+/// `fill_from_curve`'s planning piece: the `[start, start+len)` slice
+/// of `source` after cutting at every section edge — `head` marks the
+/// slice keeping the clip's own id and start (its map is patched in
+/// place; every other piece is pushed new). `verdict` is the mute
+/// decision of the section the piece starts inside; `None` (start in
+/// no section) keeps the clip's own muted.
+struct FillPiece<'a> {
+    source: &'a Clip,
+    head: bool,
+    start: u64,
+    len: u64,
+    verdict: Option<bool>,
+}
+
+/// `fill_from_curve`'s branch-side split of one clip at section
+/// edges: the head keeps the clip's map — patched `len`, `muted` and
+/// (audio clips) edge fades — and each tail becomes a fresh clip map
+/// on the same track, written whole by [`write_clip_fields`].
+struct FillSplit {
+    /// Id of the clip being split (the head keeps it).
+    source: String,
+    head_len: u64,
+    head_muted: bool,
+    /// Audio clips only: `(fade_in, fade_out)` for the head — it keeps
+    /// `fade_in` clamped to its new length; the cut edge has no fade.
+    head_fades: Option<(u64, u64)>,
+    tails: Vec<Clip>,
+}
+
+/// `fill_from_curve`'s tail piece of `clip` covering `[start,
+/// start+len)` — the `split_clip` rules in a fresh map: a pattern
+/// clip's `offset` advances into the pattern loop so every note keeps
+/// its absolute position, every audio take's `src_offset_sec` shifts
+/// by the distance from the clip start, and fades follow the edges —
+/// the cut edge gets `fade_in` 0 and only the LAST piece keeps
+/// `fade_out`, clamped to its own length.
+fn fill_clip_piece(
+    project: &Project,
+    clip: &Clip,
+    id: String,
+    start: u64,
+    len: u64,
+    last: bool,
+    muted: bool,
+) -> Clip {
+    let delta = start.saturating_sub(clip_start(clip));
+    match clip {
+        Clip::PatternClip { slot, offset, .. } => Clip::PatternClip {
+            id,
+            slot: slot.clone(),
+            start,
+            len,
+            offset: clip_pattern_len(project, clip)
+                .map(|plen| ((*offset as u128 + delta as u128) % plen as u128) as u64)
+                .unwrap_or_else(|| offset.saturating_add(delta)),
+            muted,
+        },
+        Clip::AudioClip {
+            takes,
+            active,
+            gain_db,
+            fade_out,
+            fade_curve,
+            ..
+        } => {
+            let secs = ticks_to_secs(delta, project.tempo_bpm);
+            Clip::AudioClip {
+                id,
+                takes: takes
+                    .iter()
+                    .map(|t| Take {
+                        audio: t.audio.clone(),
+                        src_offset_sec: t.src_offset_sec + secs,
+                    })
+                    .collect(),
+                active: *active,
+                start,
+                len,
+                gain_db: *gain_db,
+                fade_in: 0,
+                fade_out: if last { (*fade_out).min(len) } else { 0 },
+                fade_curve: fade_curve.clone(),
+                muted,
+            }
+        }
     }
 }
 
