@@ -1,9 +1,12 @@
-# Handoff (end of cycle 38)
-M12 DONE (c38; critic no high). Current: M13 hum + beatbox. Done-when: 0 of 4 pass yet (pieces: Basic Pitch 16/16 on vowel tones C-246; hero6 eval exists C-247 but needs the hum tool live).
-Done this cycle: C-239 + C-236 (hero4 PASS), M12 critic → C-242 (done in C-248), C-243/C-245 low, C-244 done. C-246 Basic Pitch, C-247 evals/hero6, C-248 core commands + land_hum/land_beatbox.
+# Handoff (end of cycle 39)
+Current: M13 hum + beatbox. Done-when: 4 of 4 have passing tests, but milestones-check M13 is not filled yet:
+- hero6 fixture ≥90%: headless dispatch test hum_to_notes_lands_vowel_take_as_new_alternative (16/16) + turns.mjs `PASS hero6` (live headless).
+- beatbox fixture ≥85%: rdaw-analysis spectral_labels_beatbox_fixture (32/32 x3), rdaw-ml clap_zero_shot_beatbox_fixture (combined 29/32), headless beatbox_to_pattern_lands_fixture_as_new_alternative (29/32 clap+spectral; spectral-only test 32/32).
+- hero6 scripted plan passes: turns.mjs hero6 case. Eval exists: evals/hero6/eval.ts (run `npm run eval -- --eval hero6 --provider scripted --model hero6` in M13-check, like M10).
+Done this cycle: C-250, C-252, C-249, C-253, C-256 (all committed, check.sh green c39d).
 Next:
-1. C-250 headless (engineer, cargo): serve hum_to_notes/beatbox_to_pattern on the audio arg: decode blob → rdaw_ml::BasicPitch::transcribe → Core::land_hum (crates/core/src/core.rs:3150) / labeler → land_beatbox (:3186); validate first with validate_hum_to_notes/validate_beatbox_to_pattern (:3056/:3072); ml_stub/model-missing errors like split_stems (crates/headless/src/dispatch.rs:885). Synchronous is fine (Basic Pitch ~170 ms on 9 s). Hum path ONLY (no placeholder beatbox code). Round: C-250 (hum) + C-252 (frontend, vitest only).
-2. Next round: C-249 labeler + the beatbox wiring in headless (engineer, cargo; spectral fallback tested on its own, never skip silently) + C-253 hero6 plan (frontend).
-3. Then C-251 record_bars, C-254 e2e, C-255 check. C-252 must replace fake.ts's engine_required shortcut for hum/beatbox (ui/src/transport/fake.ts ~6417).
-Facts: hero6 eval seeds create_pattern + add_pattern_clip on the Synth track, so land_hum targets that slot; checker accepts it (verified c38). basic-pitch URL/sha256/size verified by a real curl in c38. hero6 checker = ≥15/16 notes, same MIDI, start within 240 ticks (PPQ 960, 1/16 at 120 BPM), all notes in C major, +1 variant on a Synth track. key_snap defaults TRUE in hum_to_notes.
-Gotchas: Devin sandbox refuses `> log` redirects and gen-schema → briefs say "run plainly"; orchestrator regens ui/src/gen + runs check.sh. New commands also need a case in ui/src/transport/fake.ts (drift test). check.sh ≈ 12–15 min now.
+1. C-251 record_bars (engineer, cargo): replace both `record_unavailable` shortcuts in crates/headless/src/dispatch.rs (hum + beatbox blocks) with an engine capture of N bars from the input → the same transcribe/land path; test via engine loopback/fake input (see armed_track_with_fake_input in dispatch tests). One undo step total.
+2. C-254 e2e (frontend, Playwright): Hum + Beatbox buttons on live headless. NOTE the buttons dispatch record_bars, so do C-251 first (or the story imports audio and the UI path is tested separately).
+3. C-255 M13-check (fill milestones-check M13: the test names above + turns `PASS hero6` + scripted eval; fail on 'warning: skipping'), then critic M13.
+Also open: C-257 [med] record_twice_gives_two_takes flaky under load (failed once in c39b, 3/3 alone) — likely CPU contention with the new ML tests.
+Gotchas: Devin sandbox refuses `> log` redirects and gen-schema → briefs say "run plainly"; orchestrator runs fmt + check.sh (~15 min). Commit messages: put a BLANK line before the trailer lines (c39 commits got them in the subject). Beatbox CLAP margin 0.12 is fixture-tuned (decisions.md).

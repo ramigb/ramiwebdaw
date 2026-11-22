@@ -953,6 +953,54 @@ impl Dispatcher {
                         }
                     }
                 }
+                // `beatbox_to_pattern` on an imported take is host work
+                // like `hum_to_notes` — the document core answers
+                // `engine_required`. Validation is the shared
+                // `validate_beatbox_to_pattern`; the host decodes the
+                // blob, detects + labels the hits (CLAP zero-shot when
+                // confident, spectral otherwise — the reply's `labeler`
+                // says which ran) and lands them through
+                // `land_beatbox` — one commit, one undo step — pushed
+                // to the engine like a changed command.
+                if let Command::BeatboxToPattern {
+                    track,
+                    audio,
+                    record_bars,
+                } = &cmd
+                {
+                    match self.core.validate_beatbox_to_pattern(
+                        track,
+                        audio.as_deref(),
+                        *record_bars,
+                    )? {
+                        CaptureSource::Audio(source_path) => {
+                            let (hits, labeler) = ml::beatbox_hits(&self.ml, &source_path)?;
+                            let pattern_id = self.core.land_beatbox(track, &hits, &origin)?;
+                            // land_beatbox wrote the doc outside a
+                            // Command dispatch — push the new project
+                            // like the hum landing does.
+                            let ok = DispatchOk {
+                                value: json!({
+                                    "pattern_id": pattern_id,
+                                    "hits": hits.len(),
+                                    "labeler": labeler,
+                                }),
+                                changed: true,
+                            };
+                            self.push_to_engine(&cmd, &ok, before)?;
+                            return Ok(ok);
+                        }
+                        // shortcut: record_bars not wired yet, C-251 adds the engine capture.
+                        CaptureSource::RecordBars(_) => {
+                            return Err(CoreError::new(
+                                "record_unavailable",
+                                "record_bars is not served by this host yet — record or import \
+                                 the take, then call beatbox_to_pattern with {\"track\":..., \
+                                 \"audio\":<id from import_audio>}",
+                            ));
+                        }
+                    }
+                }
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin.clone())?;
                 // A StartRecording arms the engine's capture BEFORE
@@ -3613,5 +3661,337 @@ mod tests {
         let project1 = d.call("get_context", json!({})).unwrap().value["project"].clone();
         assert_eq!(project0, project1, "an error changed the project");
         assert_eq!(undo_depth(&mut d), undo0, "an error pushed an undo step");
+    }
+
+    // -----------------------------------------------------------------
+    // C-256: beatbox_to_pattern through dispatch — label_hits +
+    // CLAP zero-shot → land_beatbox.
+    // -----------------------------------------------------------------
+
+    /// The shared beatbox fixture (seed 1) written as a mono 32-bit
+    /// float WAV (`hound` is an ml dep); returns the `(onset_sec,
+    /// class)` ground truth.
+    #[cfg(feature = "ml")]
+    fn beatbox_wav(path: &Path) -> Vec<(f64, rdaw_analysis::DrumClass)> {
+        let (x, rate, expected) = rdaw_analysis::drums::fixture::beatbox_take(1);
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for s in x {
+            w.write_sample(s).unwrap();
+        }
+        w.finalize().unwrap();
+        expected
+    }
+
+    /// The starter-kit pad key `land_beatbox` maps a class to — its
+    /// sample-name lookup on the preset's pads ("kick" → 36, "snare" →
+    /// 38, "hat_closed" → 42).
+    #[cfg(feature = "ml")]
+    fn beatbox_pad_key(class: rdaw_analysis::DrumClass) -> u64 {
+        match class {
+            rdaw_analysis::DrumClass::Kick => 36,
+            rdaw_analysis::DrumClass::Snare => 38,
+            rdaw_analysis::DrumClass::Hat => 42,
+        }
+    }
+
+    /// Import `wav`, add a starter-kit track with a seeded pattern
+    /// clip at tick 0 — returns `(audio_id, track_id, slot_id,
+    /// seeded_pattern_id)`.
+    #[cfg(feature = "ml")]
+    fn beatbox_setup(d: &mut Dispatcher, wav: &Path) -> (String, String, String, String) {
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let track = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "starter_kit"}),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let created = d
+            .call("create_pattern", json!({"track": track}))
+            .unwrap()
+            .value;
+        let slot = created["slot_id"].as_str().unwrap().to_string();
+        let seeded = created["pattern_id"].as_str().unwrap().to_string();
+        d.call(
+            "add_pattern_clip",
+            json!({"track": track, "pattern": seeded, "start": 0}),
+        )
+        .unwrap();
+        (audio, track, slot, seeded)
+    }
+
+    /// Count `expected` hits that landed as a note on the right
+    /// starter-kit pad within a 16th step (240 ticks) of their
+    /// quantized start — 120 BPM, PPQ 960: seconds → ticks ×1920.
+    #[cfg(feature = "ml")]
+    fn beatbox_correct(
+        d: &mut Dispatcher,
+        pattern_id: &str,
+        expected: &[(f64, rdaw_analysis::DrumClass)],
+    ) -> usize {
+        let notes = d
+            .call("get_pattern", json!({"pattern": pattern_id}))
+            .unwrap()
+            .value["pattern"]["notes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let mut used = vec![false; notes.len()];
+        let mut correct = 0usize;
+        for &(t, want) in expected {
+            let want_tick = (t * 1_920.0).round();
+            let hit = notes.iter().enumerate().find(|(i, n)| {
+                !used[*i]
+                    && n["key"].as_u64() == Some(beatbox_pad_key(want))
+                    && (n["start"].as_f64().unwrap_or(f64::NAN) - want_tick).abs() <= 240.0
+            });
+            if let Some((i, _)) = hit {
+                used[i] = true;
+                correct += 1;
+            }
+        }
+        correct
+    }
+
+    /// C-256 a) end to end on the real tool path: the synthesized
+    /// beatbox fixture lands through `beatbox_to_pattern` as the NEW
+    /// active alternative in the kit track's slot — ≥ 85 % of its 32
+    /// hits on the right pad — in ONE undo step that flips the active
+    /// back. Runs with or without CLAP; when the model is ready the
+    /// reply's labeler must be "clap+spectral".
+    #[cfg(feature = "ml")]
+    #[test]
+    fn beatbox_to_pattern_lands_fixture_as_new_alternative() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("beatbox.wav");
+        let expected = beatbox_wav(&wav);
+        assert_eq!(expected.len(), 32);
+        let clap_ready =
+            rdaw_ml::model_ready("clap", &rdaw_ml::models_dir()) && rdaw_ml::runtime_available();
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: rdaw_ml::models_dir(),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        // The fixture is eighth notes at 120 BPM — the project agrees,
+        // so every hit lands on the 16th grid.
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        let (audio, track, slot, seeded) = beatbox_setup(&mut d, &wav);
+
+        let undo_before = undo_depth(&mut d);
+        let slot0 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let stack0 = slot0["variants"].as_array().unwrap().len();
+
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "audio": audio}),
+            )
+            .unwrap()
+            .value;
+        let pattern_id = v["pattern_id"].as_str().expect("pattern_id").to_string();
+        let labeler = v["labeler"].as_str().expect("labeler").to_string();
+        if clap_ready {
+            assert_eq!(labeler, "clap+spectral", "{v:?}");
+        }
+
+        // The stack gained exactly one alternative and it is active.
+        let slot1 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let variants = slot1["variants"].as_array().unwrap();
+        assert_eq!(variants.len(), stack0 + 1, "{slot1:?}");
+        let active = slot1["active"].as_u64().unwrap() as usize;
+        assert_eq!(
+            variants[active]["pattern_id"],
+            json!(pattern_id),
+            "{slot1:?}"
+        );
+
+        // ≥ 85 % of the 32 expected hits land on the right pad within
+        // a 16th step: hit k is an eighth note starting at 0.5 s, so
+        // expected tick = 960·(k+1).
+        let correct = beatbox_correct(&mut d, &pattern_id, &expected);
+        println!("beatbox_to_pattern: correct {correct}/32 (labeler {labeler})");
+        assert!(
+            correct * 100 >= 85 * 32,
+            "{correct}/32 correct, need ≥ 85% (labeler {labeler})"
+        );
+
+        // ONE undo step — and it restores the previous active
+        // alternative.
+        assert_eq!(undo_depth(&mut d), undo_before + 1, "one undo step");
+        let undone = d.call("undo", json!({})).unwrap().value;
+        assert_eq!(undone["undone"], json!(true), "{undone:?}");
+        let slot2 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let variants = slot2["variants"].as_array().unwrap();
+        assert_eq!(
+            variants.len(),
+            stack0,
+            "undo dropped the alternative: {slot2:?}"
+        );
+        let active = slot2["active"].as_u64().unwrap() as usize;
+        assert_eq!(
+            variants[active]["pattern_id"],
+            json!(seeded),
+            "undo restored the previous active: {slot2:?}"
+        );
+    }
+
+    /// C-256 b): every failure mode teaches the fix (no model needed —
+    /// the tempdir `models_dir` is empty): a synth track lists the kit
+    /// ids, both sources is invalid_args, record_bars alone is
+    /// record_unavailable naming import_audio, and an unknown audio id
+    /// lists the imported ids. Each error leaves project + undo
+    /// untouched.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn beatbox_to_pattern_errors_teach_the_fix() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("tone.wav");
+        write_wav16(&wav, 48_000, &vec![16_384i16; 4_800]);
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: tmp.path().join("models"),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let kit = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "starter_kit"}),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let synth = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "synth_basic"}),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let project0 = d.call("get_context", json!({})).unwrap().value["project"].clone();
+        let undo0 = undo_depth(&mut d);
+
+        // A synth track is not a kit — the error lists the kit ids.
+        let e = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": synth, "audio": audio}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        assert!(e.message.contains(&kit), "{}", e.message);
+
+        // audio + record_bars together → invalid_args.
+        let e = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": kit, "audio": audio, "record_bars": 4}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+
+        // record_bars alone → this host does not record yet; the error
+        // says to import instead.
+        let e = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": kit, "record_bars": 4}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "record_unavailable", "{e:?}");
+        assert!(e.message.contains("import_audio"), "{}", e.message);
+        assert!(e.message.contains("beatbox_to_pattern"), "{}", e.message);
+
+        // Unknown audio id → the imported ids are listed.
+        let e = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": kit, "audio": "bogus"}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        assert!(e.message.contains(&audio), "{}", e.message);
+
+        // Every error above left the project and the undo stack
+        // untouched.
+        let project1 = d.call("get_context", json!({})).unwrap().value["project"].clone();
+        assert_eq!(project0, project1, "an error changed the project");
+        assert_eq!(undo_depth(&mut d), undo0, "an error pushed an undo step");
+    }
+
+    /// C-256 c): the spectral-only path — a dispatcher whose
+    /// `models_dir` is an empty tempdir (no CLAP, so no zero-shot
+    /// pass) still lands the fixture with labeler "spectral" and
+    /// ≥ 85 % of hits on the right pad.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn beatbox_to_pattern_spectral_only_still_lands() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("beatbox.wav");
+        let expected = beatbox_wav(&wav);
+        assert_eq!(expected.len(), 32);
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: tmp.path().join("models"),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        let (audio, track, _, _) = beatbox_setup(&mut d, &wav);
+
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "audio": audio}),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(v["labeler"], json!("spectral"), "{v:?}");
+        let pattern_id = v["pattern_id"].as_str().expect("pattern_id").to_string();
+        let correct = beatbox_correct(&mut d, &pattern_id, &expected);
+        println!("beatbox_to_pattern: correct {correct}/32 (labeler spectral)");
+        assert!(
+            correct * 100 >= 85 * 32,
+            "{correct}/32 correct, need ≥ 85% (labeler spectral)"
+        );
     }
 }

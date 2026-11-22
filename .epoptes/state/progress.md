@@ -115,3 +115,6 @@ One row per round, newest at the bottom.
 | c38 | 0h21m | C-239 C-236 M12-critic | ok | onsets energy merge; hero4 PASS; M12 done, 4 critic cards |
 | c38 | 0h40m | C-247 C-246 | ok | hero6 fixture/checker; Basic Pitch 16/16 vowel tones |
 | c38 | 1h15m | C-248 C-242 C-244 | ok | hum/beatbox commands + core landing; auto_slice stem hint |
+| c39 | 0h20m | C-250 C-252 | ok | hum_to_notes served (16/16 via dispatch); Hum/Beatbox buttons; slicer overlap fixed |
+| c39 | 0h30m | C-249 C-253 | ok | beatbox labeler 32/32 spectral, 29/32 combined; hero6 plan PASS |
+| c39 | 0h55m | C-256 | ok | beatbox_to_pattern served: 29/32 clap+spectral, 32/32 spectral |

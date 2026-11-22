@@ -15,13 +15,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rdaw_analysis::{label_hits, DrumClass};
 use rdaw_core::core::sample_kind;
-use rdaw_core::{media, CoreError, HumNote, Origin, StemTrack};
+use rdaw_core::{media, BeatHit, BeatLabel, CoreError, HumNote, Origin, StemTrack};
 use rdaw_engine::decode_mono_prefix;
 use rdaw_ml::{
-    index_file_for, model_ready, resample_linear, spawn_index, BasicPitch, Clap, Demucs, Embedder,
-    FolderIndex, IndexJob, IndexProgress, MlError, TranscribeOptions, DEMUCS_SR, EMBED_DIM,
-    MAX_SAMPLES, STEMS,
+    index_file_for, model_ready, resample_linear, spawn_index, BasicPitch, Clap, Demucs,
+    DrumPrompts, Embedder, FolderIndex, IndexJob, IndexProgress, MlError, TranscribeOptions,
+    DEMUCS_SR, EMBED_DIM, MAX_SAMPLES, STEMS,
 };
 use serde_json::{json, Value};
 
@@ -147,6 +148,11 @@ pub(crate) struct MlState {
     /// through — same discipline as [`MlState::demucs`]: taken out
     /// under a short lock, transcribed unlocked, handed back.
     basic_pitch: Arc<Mutex<Option<BasicPitch>>>,
+    /// The cached full CLAP session + embedded drum prompts
+    /// `beatbox_hits` scores through — same discipline as
+    /// [`MlState::basic_pitch`]: taken out under a short lock, used
+    /// unlocked, handed back.
+    clap_drums: Arc<Mutex<Option<ClapDrums>>>,
 }
 
 impl MlState {
@@ -172,6 +178,7 @@ pub(crate) fn shared(dirs: MlDirs) -> Arc<Mutex<MlState>> {
         next_stems: 0,
         demucs: Arc::new(Mutex::new(None)),
         basic_pitch: Arc::new(Mutex::new(None)),
+        clap_drums: Arc::new(Mutex::new(None)),
     }));
     // A model already on disk warms its text session in the background
     // so the first vibe query doesn't eat the session load.
@@ -1308,6 +1315,173 @@ fn hum_ml_error(e: MlError) -> CoreError {
     match e {
         MlError::ModelNotDownloaded { .. } => hum_model_missing(),
         other => CoreError::new("ml_error", other.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// beatbox_to_pattern (C-256): onset detection + hit labeling of an
+// imported take, synchronous on the dispatch thread like hum_to_notes.
+// Every hit gets a spectral label from `rdaw_analysis::label_hits`;
+// when the CLAP model and the ONNX runtime are present, a hit whose
+// CLAP zero-shot scores are confident (top beats runner-up by
+// [`CLAP_DRUM_MARGIN`]) takes the CLAP label instead. The returned
+// labeler string always says which ran — spectral-only is a result,
+// never an error and never silent.
+// ---------------------------------------------------------------------------
+
+/// The per-hit audio window CLAP embeds, in seconds at the take's
+/// native rate — the same 0.5 s window the rdaw-ml drums test scores.
+const HIT_WINDOW_SEC: f64 = 0.5;
+
+/// Cosine margin by which CLAP's top drum score must beat the
+/// runner-up before its label overrides the spectral one. The 0.12
+/// value is the rdaw-ml drums test's: synthesized mouth hits sit far
+/// from CLAP's training distribution (its wrong answers carry margins
+/// up to ~0.16, right ones down to ~0.07), so only a confident CLAP is
+/// trusted over the reliable spectral label.
+const CLAP_DRUM_MARGIN: f32 = 0.12;
+
+/// `beatbox_to_pattern` on a `CaptureSource::Audio` path:
+/// [`Core::validate_beatbox_to_pattern`](rdaw_core::Core::validate_beatbox_to_pattern)
+/// already ran — `source_path` is the blob on disk. The file decodes,
+/// mixes down to mono and [`label_hits`] finds + spectrally labels
+/// every hit. When `clap` is ready a hit whose CLAP zero-shot margin
+/// clears [`CLAP_DRUM_MARGIN`] takes the CLAP label instead —
+/// [`MlState::clap_drums`] caches the full [`Clap`] session (both
+/// towers, [`DrumPrompts`] needs the text tower) like
+/// [`MlState::basic_pitch`]. A missing model/runtime just means
+/// `"spectral"`; a CLAP load or score failure falls back to spectral
+/// for the whole take and says so (`"spectral (clap failed: …)"`).
+/// Returns the hits (seconds from the take's start) for
+/// [`Core::land_beatbox`](rdaw_core::Core::land_beatbox) plus the
+/// labeler string the reply reports. An undecodable file is
+/// `invalid_args` naming it.
+pub(crate) fn beatbox_hits(
+    state: &Arc<Mutex<MlState>>,
+    source_path: &Path,
+) -> Result<(Vec<BeatHit>, String), CoreError> {
+    // Two-phase like split_stems: the (one-time, possibly slow)
+    // runtime check never happens under the mutex.
+    let (models_dir, cache) = {
+        let s = lock(state);
+        (s.models_dir.clone(), Arc::clone(&s.clap_drums))
+    };
+    let (rate, channels, interleaved) = media::decode(source_path).map_err(|e| {
+        CoreError::new(
+            "invalid_args",
+            format!(
+                "cannot decode \"{}\": {e} — beatbox_to_pattern needs an imported wav/mp3/flac; import one with import_audio and pass its audio id",
+                source_path.display()
+            ),
+        )
+    })?;
+    // Mono mixdown: a straight channel average.
+    let ch = usize::from(channels).max(1);
+    let mono: Vec<f32> = interleaved
+        .chunks_exact(ch)
+        .map(|frame| frame.iter().sum::<f32>() / ch as f32)
+        .collect();
+    let detected = label_hits(&mono, rate, 0.5);
+
+    let spectral = || detected.iter().map(|&(_, c, _)| c).collect();
+    let (classes, labeler): (Vec<DrumClass>, String) =
+        if model_ready(INDEX_MODEL, &models_dir) && rdaw_ml::runtime_available() {
+            match clap_classes(&mono, rate, &detected, &models_dir, &cache) {
+                Ok(classes) => (classes, "clap+spectral".to_string()),
+                Err(e) => (spectral(), format!("spectral (clap failed: {e})")),
+            }
+        } else {
+            (spectral(), "spectral".to_string())
+        };
+    let hits = detected
+        .iter()
+        .zip(classes)
+        .map(|(&(t, _, v), class)| BeatHit {
+            time_sec: t,
+            label: beat_label(class),
+            velocity: v,
+        })
+        .collect();
+    Ok((hits, labeler))
+}
+
+/// The CLAP session + embedded drum prompts [`MlState::clap_drums`]
+/// caches — `Clap::load` (both towers) because [`DrumPrompts`] embeds
+/// the text prompts once per session.
+struct ClapDrums {
+    clap: Clap,
+    prompts: DrumPrompts,
+}
+
+/// CLAP zero-shot labels for `detected`: each hit's [`HIT_WINDOW_SEC`]
+/// window resamples to [`EMBED_RATE`], scores against the cached
+/// prompts, and the argmax wins only by [`CLAP_DRUM_MARGIN`] — else the
+/// spectral label stands. The session is taken out of `cache` under a
+/// short lock, scored unlocked and handed back (a mid-take score
+/// error still returns it); a cold cache loads here on the dispatch
+/// thread like `hum_to_notes`' Basic Pitch.
+fn clap_classes(
+    mono: &[f32],
+    rate: u32,
+    detected: &[(f64, DrumClass, f32)],
+    models_dir: &Path,
+    cache: &Mutex<Option<ClapDrums>>,
+) -> Result<Vec<DrumClass>, MlError> {
+    /// Score order of [`rdaw_ml::DRUM_PROMPTS`] — `[kick, snare, hat]`.
+    const CLASSES: [DrumClass; 3] = [DrumClass::Kick, DrumClass::Snare, DrumClass::Hat];
+    let mut drums = {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        match cache.take() {
+            Some(d) => d,
+            None => {
+                let mut clap = Clap::load(&models_dir.join(INDEX_MODEL))?;
+                let prompts = DrumPrompts::new(&mut clap)?;
+                ClapDrums { clap, prompts }
+            }
+        }
+    };
+    let mut out = Vec::with_capacity(detected.len());
+    let mut err = None;
+    for &(t, spectral_label, _) in detected {
+        let s0 = (t.max(0.0) * f64::from(rate)) as usize;
+        let s1 = (s0 + (f64::from(rate) * HIT_WINDOW_SEC) as usize).min(mono.len());
+        let window = if s0 < s1 { &mono[s0..s1] } else { &[][..] };
+        let hit_48k = resample_linear(window, rate, EMBED_RATE);
+        match drums.prompts.scores(&mut drums.clap, &hit_48k) {
+            Ok(scores) => {
+                let mut order = [0usize, 1, 2];
+                order.sort_by(|a, b| scores[*b].total_cmp(&scores[*a]));
+                out.push(if scores[order[0]] - scores[order[1]] >= CLAP_DRUM_MARGIN {
+                    CLASSES[order[0]]
+                } else {
+                    spectral_label
+                });
+            }
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    // The session outlives the call — hand it back for the next take.
+    {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.is_none() {
+            *cache = Some(drums);
+        }
+    }
+    match err {
+        Some(e) => Err(e),
+        None => Ok(out),
+    }
+}
+
+/// [`DrumClass`] → the core's [`BeatLabel`] — the same three families.
+fn beat_label(class: DrumClass) -> BeatLabel {
+    match class {
+        DrumClass::Kick => BeatLabel::Kick,
+        DrumClass::Snare => BeatLabel::Snare,
+        DrumClass::Hat => BeatLabel::Hat,
     }
 }
 
