@@ -249,6 +249,7 @@ pub struct TasteProfile {
 /// stores live in a dir holding one `<id>.json` per profile and an
 /// `active.txt` with the active id; [`TasteStore::in_memory`] never
 /// touches the disk. The store always holds at least one profile.
+#[derive(Debug)]
 pub struct TasteStore {
     /// `Some(dir)` for file-backed stores, `None` for in-memory.
     dir: Option<PathBuf>,
@@ -413,10 +414,60 @@ impl TasteStore {
     }
 }
 
-/// Pretty-prints a profile as `.taste` JSON. The output contains only
-/// profile fields — never paths, file names, or peer ids.
+/// Pretty-prints a profile as `.taste` JSON for the export boundary.
+/// The output contains only profile fields with
+/// [`redact_for_export`] applied — never paths, file names, or peer
+/// ids. (The file-backed store serializes verbatim instead, see
+/// [`write_profile`]: notes are the user's own text and must not be
+/// mangled on disk.)
 pub fn export_json(p: &TasteProfile) -> String {
-    serde_json::to_string_pretty(p).unwrap_or_else(|_| "{}".to_string())
+    let mut p = p.clone();
+    redact_for_export(&mut p);
+    serde_json::to_string_pretty(&p).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Redacts path and file-name tokens in `name` and `notes`, for the
+/// `.taste` export boundary only — the stored profile keeps the full
+/// text (call this on a clone made for export). A whitespace-separated
+/// token becomes `"[file]"` when it contains `'/'` or `'\'` (a path)
+/// or ends in `.<2–4 alphanumerics with at least one letter>` (a file
+/// name like `kick.wav`; a bare number like `3.14` is not redacted).
+/// Ids are random and stats carry no strings, so nothing else in the
+/// export can leak a path, a file name, or a peer id.
+pub fn redact_for_export(p: &mut TasteProfile) {
+    p.name = redact_text(&p.name);
+    for note in &mut p.notes {
+        *note = redact_text(note);
+    }
+}
+
+fn redact_text(s: &str) -> String {
+    s.split_whitespace()
+        .map(|tok| {
+            if tok.contains('/') || tok.contains('\\') || looks_like_filename(tok) {
+                "[file]"
+            } else {
+                tok
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `name.ext` where `ext` is 2–4 ASCII alphanumerics including at
+/// least one letter: `kick.wav`, `amen.AIF` — trailing punctuation
+/// (`kick.mp3,`) is ignored so a comma after a file name still
+/// redacts. Numbers like `3.14` and dotted abbreviations without a
+/// letter in the tail are kept.
+fn looks_like_filename(tok: &str) -> bool {
+    let tok = tok.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+    let Some(dot) = tok.rfind('.') else {
+        return false;
+    };
+    let ext = &tok[dot + 1..];
+    (2..=4).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        && ext.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 /// Parses an untrusted `.taste` JSON document into a [`TasteProfile`].
@@ -644,10 +695,15 @@ fn parse_centroid(v: &Value) -> Option<Centroid> {
     Some(Centroid { n, v: vec })
 }
 
+/// Writes the profile's `<id>.json` verbatim — NOT [`export_json`]:
+/// the store keeps the full note text; redaction is only for the
+/// `.taste` file a user shares.
 fn write_profile(dir: &Path, p: &TasteProfile) -> Result<(), CoreError> {
     write_atomic(
         &dir.join(format!("{}.json", p.id)),
-        export_json(p).as_bytes(),
+        serde_json::to_string_pretty(p)
+            .unwrap_or_else(|_| "{}".to_string())
+            .as_bytes(),
     )
 }
 
@@ -885,5 +941,34 @@ mod tests {
         assert_eq!(back.stats.sound_centroids["bass"].v.len(), 3);
         assert_eq!(back.stats.dice_discarded["all"].n, 1);
         assert_eq!(back.notes, p.notes);
+    }
+
+    #[test]
+    fn taste_export_redacts_paths_and_file_names() {
+        let mut p = TasteProfile {
+            id: fresh_id(),
+            name: "from /home/ada".to_string(),
+            stats: TasteStats::default(),
+            notes: vec![
+                "hats ~60% velocity, see /home/ada/secret_kick.wav".to_string(),
+                "win path C:\\samples\\loop.wav and bare kick.mp3, keep 3.14".to_string(),
+            ],
+        };
+        let stored = serde_json::to_string_pretty(&p).unwrap();
+        assert!(stored.contains("/home/ada/secret_kick.wav"));
+        let out = export_json(&p);
+        assert!(!out.contains('/'), "{out}");
+        assert!(!out.contains('\\'), "{out}");
+        assert!(!out.contains("secret_kick"), "{out}");
+        assert!(!out.contains(".wav"), "{out}");
+        assert!(!out.contains("kick.mp3"), "{out}");
+        assert!(out.contains("hats ~60% velocity"), "{out}");
+        assert!(out.contains("3.14"), "{out}");
+        // Redaction works on a clone — the source profile is untouched.
+        assert_eq!(p.name, "from /home/ada");
+        redact_for_export(&mut p);
+        assert_eq!(p.name, "from [file]");
+        let back = parse_profile(&out).unwrap();
+        assert!(back.notes[0].contains("[file]"));
     }
 }

@@ -1085,3 +1085,7 @@
 {"ts":"2026-11-22T08:10:18.439Z","op":"set","id":"C-264","by":"orchestrator","cycle":41,"column":"review"}
 {"ts":"2026-11-22T08:17:21.182Z","op":"set","id":"C-264","by":"orchestrator","cycle":41,"column":"done"}
 {"ts":"2026-11-22T08:17:21.184Z","op":"comment","id":"C-264","text":"crates/core/src/taste.rs: TasteProfile/TasteStats/TasteStore, running-mean updates, atomic file store, sanitized untrusted parse, export_json; 7 unit tests; check-c41b green","by":"orchestrator","cycle":41}
+{"ts":"2026-11-22T08:17:21.793Z","op":"set","id":"C-265","by":"orchestrator","cycle":41,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T08:28:40.108Z","op":"set","id":"C-265","by":"orchestrator","cycle":41,"column":"review"}
+{"ts":"2026-11-22T08:31:42.599Z","op":"set","id":"C-265","by":"orchestrator","cycle":41,"column":"done"}
+{"ts":"2026-11-22T08:31:42.604Z","op":"comment","id":"C-265","text":"6 taste tools (get_taste, add/remove_taste_note, set_active_taste, export/import_taste) on Core's TasteStore; export redacts path/file tokens; no-leak scan + round trip tests; schema regen; check-c41c green","by":"orchestrator","cycle":41}

@@ -3741,6 +3741,138 @@
         "type": "object"
       },
       {
+        "description": "Append a note to the active taste profile.\n\n`text`: 1–280 characters after trimming (longer or empty\nerrors naming the limit); the profile holds at most 64 notes —\nwhen full, the error says to remove one with\n`remove_taste_note` and lists the valid indices. Notes are the\nfree-text part of the user's taste profile (what\n`get_taste` → `active.notes` returns); write short, musical\nobservations (\"hats ~60% velocity\", \"likes swung 16ths\").\nTaste memory lives in the app data dir, not the project:\n`changed:false`, NOT undoable, never synced to peers. Returns\n`{\"index\":<note index>}`.\n\nExample: `{\"cmd\":\"add_taste_note\",\"args\":{\"text\":\"hats ~60% velocity\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "text": {
+                "description": "Note text, 1–280 characters after trimming.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "add_taste_note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Remove one note from the active taste profile by index.\n\n`index`: a note index from `get_taste` → `active.notes`\n(0-based, in list order). An out-of-range index errors and\nlists the valid indices and the current notes. Taste memory is\napp data, not project data: `changed:false`, NOT undoable.\nReturns `{\"index\":<removed index>,\"count\":<notes left>}`.\n\nExample: `{\"cmd\":\"remove_taste_note\",\"args\":{\"index\":0}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "index": {
+                "description": "0-based index into `get_taste` → `active.notes`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "remove_taste_note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Make a taste profile the active one.\n\n`profile_id`: an id from `get_taste` → `profiles[].id` (or the\n`profile_id` `import_taste` returned); an unknown id errors\nand lists the valid ids with their names. The active profile\nis what `get_taste` → `active` reports and what `export_taste`\nwrites. Taste memory is app data, not project data:\n`changed:false`, NOT undoable. Returns\n`{\"profile_id\":<id>,\"name\":<name>}`.\n\nExample: `{\"cmd\":\"set_active_taste\",\"args\":{\"profile_id\":\"tp3f9k1a2b4c6d\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "profile_id": {
+                "description": "Profile id from `get_taste` → `profiles[].id`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "profile_id"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_active_taste",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Export the active taste profile to a `.taste` file.\n\n`path`: where to write the file; must end in `.taste` (any\nother ending errors with a fixed example). The file is a\nshareable JSON snapshot of the ACTIVE profile: name, learned\nstats (tempo histogram, swing mean, per-role velocity ranges,\nkept-vs-discarded dice strengths, favored-sound centroids, mix\noffsets) and notes. It never contains paths, file names, or\npeer ids — ids are random and paths and file names in notes\nare replaced by `[file]`. Share it with `import_taste` on the\nother side. Taste memory is app data, not project data:\n`changed:false`, NOT undoable. Returns\n`{\"path\":<path>,\"profile_id\":<id>}`.\n\nExample: `{\"cmd\":\"export_taste\",\"args\":{\"path\":\"/home/ada/my.taste\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "path": {
+                "description": "Output path ending in `.taste`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "export_taste",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Import a `.taste` file as a new (inactive) taste profile.\n\n`path`: a `.taste` file written by `export_taste`. An\nunreadable file errors naming the problem; a file that is not\na valid `.taste` document errors `invalid_args`. The profile\nis added to the store but NOT activated — call\n`set_active_taste` with the returned id next. If its id is\nalready taken the profile gets a fresh id. Returns\n`{\"profile_id\":<final id>,\"name\":<name>}`. Taste memory is app\ndata, not project data: `changed:false`, NOT undoable.\n\nExample: `{\"cmd\":\"import_taste\",\"args\":{\"path\":\"/home/ada/my.taste\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "path": {
+                "description": "Path of an existing `.taste` file.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "import_taste",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Download an AI model to this machine.\n\n`name`: a model from the manifest — `\"clap\"` (vibe search) or\n`\"htdemucs\"` (stem splitting, see `split_stems`); an unknown\nname errors and lists the valid names. Files are fetched into\nthe app data dir and SHA-256-verified before use; a model whose\nfiles are all on disk is already ready.\n\nThe fetch runs in the background and the call returns at once:\n`{\"status\":\"downloading\"}` when a fetch started or is already\nrunning (a second call never spawns a second download — poll\nprogress with `ml_status` → `models[]`), or `{\"status\":\"ready\"}`\nwhen nothing needed fetching. When the CLAP download finishes,\nthe host starts indexing the library folders in the background.\nRuntime only: not saved in the project, NOT undoable. Served by\nthe host (the app or `rdaw-headless`) — a document-only core\nanswers `engine_required`.\n\nExample: `{\"cmd\":\"download_model\",\"args\":{\"name\":\"clap\"}}`",
         "properties": {
           "args": {
@@ -4350,6 +4482,23 @@
           },
           "query": {
             "const": "list_library_folders",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Read the taste memory: the active profile plus every known\nprofile.\n\nReturns `{\"active\": <profile>, \"profiles\":\n[{\"id\",\"name\"}...]}`. `active` is the full profile —\n`{\"id\",\"name\",\"stats\",\"notes\"}` where `stats` holds the learned\naggregates (tempo histogram, swing `{n,mean}`, per-role\n`velocity` ranges, kept-vs-discarded `dice_*` strengths per\nfocus, `mix_offsets_db` per role) — except\n`stats.sound_centroids`, which is summarized per role as\n`{\"n\": <vectors folded in>}` instead of the 512-float vectors.\n`profiles` lists every stored profile's `id` + `name` (pass an\n`id` to `set_active_taste`). `notes` is the free-text list\n`add_taste_note`/`remove_taste_note` edit. Taste memory lives\nin the app data dir, not the project — the same answer\nregardless of the open project.\n\nExample: `{\"query\":\"get_taste\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "query": {
+            "const": "get_taste",
             "type": "string"
           }
         },

@@ -2232,6 +2232,92 @@ pub enum Command {
         path: String,
     },
 
+    /// Append a note to the active taste profile.
+    ///
+    /// `text`: 1–280 characters after trimming (longer or empty
+    /// errors naming the limit); the profile holds at most 64 notes —
+    /// when full, the error says to remove one with
+    /// `remove_taste_note` and lists the valid indices. Notes are the
+    /// free-text part of the user's taste profile (what
+    /// `get_taste` → `active.notes` returns); write short, musical
+    /// observations ("hats ~60% velocity", "likes swung 16ths").
+    /// Taste memory lives in the app data dir, not the project:
+    /// `changed:false`, NOT undoable, never synced to peers. Returns
+    /// `{"index":<note index>}`.
+    ///
+    /// Example: `{"cmd":"add_taste_note","args":{"text":"hats ~60% velocity"}}`
+    AddTasteNote {
+        /// Note text, 1–280 characters after trimming.
+        text: String,
+    },
+
+    /// Remove one note from the active taste profile by index.
+    ///
+    /// `index`: a note index from `get_taste` → `active.notes`
+    /// (0-based, in list order). An out-of-range index errors and
+    /// lists the valid indices and the current notes. Taste memory is
+    /// app data, not project data: `changed:false`, NOT undoable.
+    /// Returns `{"index":<removed index>,"count":<notes left>}`.
+    ///
+    /// Example: `{"cmd":"remove_taste_note","args":{"index":0}}`
+    RemoveTasteNote {
+        /// 0-based index into `get_taste` → `active.notes`.
+        index: u64,
+    },
+
+    /// Make a taste profile the active one.
+    ///
+    /// `profile_id`: an id from `get_taste` → `profiles[].id` (or the
+    /// `profile_id` `import_taste` returned); an unknown id errors
+    /// and lists the valid ids with their names. The active profile
+    /// is what `get_taste` → `active` reports and what `export_taste`
+    /// writes. Taste memory is app data, not project data:
+    /// `changed:false`, NOT undoable. Returns
+    /// `{"profile_id":<id>,"name":<name>}`.
+    ///
+    /// Example: `{"cmd":"set_active_taste","args":{"profile_id":"tp3f9k1a2b4c6d"}}`
+    SetActiveTaste {
+        /// Profile id from `get_taste` → `profiles[].id`.
+        profile_id: String,
+    },
+
+    /// Export the active taste profile to a `.taste` file.
+    ///
+    /// `path`: where to write the file; must end in `.taste` (any
+    /// other ending errors with a fixed example). The file is a
+    /// shareable JSON snapshot of the ACTIVE profile: name, learned
+    /// stats (tempo histogram, swing mean, per-role velocity ranges,
+    /// kept-vs-discarded dice strengths, favored-sound centroids, mix
+    /// offsets) and notes. It never contains paths, file names, or
+    /// peer ids — ids are random and paths and file names in notes
+    /// are replaced by `[file]`. Share it with `import_taste` on the
+    /// other side. Taste memory is app data, not project data:
+    /// `changed:false`, NOT undoable. Returns
+    /// `{"path":<path>,"profile_id":<id>}`.
+    ///
+    /// Example: `{"cmd":"export_taste","args":{"path":"/home/ada/my.taste"}}`
+    ExportTaste {
+        /// Output path ending in `.taste`.
+        path: String,
+    },
+
+    /// Import a `.taste` file as a new (inactive) taste profile.
+    ///
+    /// `path`: a `.taste` file written by `export_taste`. An
+    /// unreadable file errors naming the problem; a file that is not
+    /// a valid `.taste` document errors `invalid_args`. The profile
+    /// is added to the store but NOT activated — call
+    /// `set_active_taste` with the returned id next. If its id is
+    /// already taken the profile gets a fresh id. Returns
+    /// `{"profile_id":<final id>,"name":<name>}`. Taste memory is app
+    /// data, not project data: `changed:false`, NOT undoable.
+    ///
+    /// Example: `{"cmd":"import_taste","args":{"path":"/home/ada/my.taste"}}`
+    ImportTaste {
+        /// Path of an existing `.taste` file.
+        path: String,
+    },
+
     /// Download an AI model to this machine.
     ///
     /// `name`: a model from the manifest — `"clap"` (vibe search) or
@@ -2671,6 +2757,11 @@ impl Command {
             Command::ImportAudio { .. } => "import_audio",
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
+            Command::AddTasteNote { .. } => "add_taste_note",
+            Command::RemoveTasteNote { .. } => "remove_taste_note",
+            Command::SetActiveTaste { .. } => "set_active_taste",
+            Command::ExportTaste { .. } => "export_taste",
+            Command::ImportTaste { .. } => "import_taste",
             Command::DownloadModel { .. } => "download_model",
             Command::SplitStems { .. } => "split_stems",
             Command::CancelJob { .. } => "cancel_job",
@@ -2991,6 +3082,26 @@ pub enum Query {
     ///
     /// Example: `{"query":"list_library_folders","args":{}}`
     ListLibraryFolders {},
+
+    /// Read the taste memory: the active profile plus every known
+    /// profile.
+    ///
+    /// Returns `{"active": <profile>, "profiles":
+    /// [{"id","name"}...]}`. `active` is the full profile —
+    /// `{"id","name","stats","notes"}` where `stats` holds the learned
+    /// aggregates (tempo histogram, swing `{n,mean}`, per-role
+    /// `velocity` ranges, kept-vs-discarded `dice_*` strengths per
+    /// focus, `mix_offsets_db` per role) — except
+    /// `stats.sound_centroids`, which is summarized per role as
+    /// `{"n": <vectors folded in>}` instead of the 512-float vectors.
+    /// `profiles` lists every stored profile's `id` + `name` (pass an
+    /// `id` to `set_active_taste`). `notes` is the free-text list
+    /// `add_taste_note`/`remove_taste_note` edit. Taste memory lives
+    /// in the app data dir, not the project — the same answer
+    /// regardless of the open project.
+    ///
+    /// Example: `{"query":"get_taste","args":{}}`
+    GetTaste {},
 
     /// Search the starter kit and every library folder for samples.
     ///
@@ -3454,6 +3565,7 @@ impl Query {
             Query::GetMeters {} => "get_meters",
             Query::ListAudioDevices {} => "list_audio_devices",
             Query::ListLibraryFolders {} => "list_library_folders",
+            Query::GetTaste {} => "get_taste",
             Query::SearchSamples { .. } => "search_samples",
             Query::ScaleNotes { .. } => "scale_notes",
             Query::ChordNotes { .. } => "chord_notes",
@@ -3933,6 +4045,31 @@ mod tests {
                 "remove_library_folder",
             ),
             (
+                Command::AddTasteNote {
+                    text: String::new(),
+                },
+                "add_taste_note",
+            ),
+            (Command::RemoveTasteNote { index: 0 }, "remove_taste_note"),
+            (
+                Command::SetActiveTaste {
+                    profile_id: String::new(),
+                },
+                "set_active_taste",
+            ),
+            (
+                Command::ExportTaste {
+                    path: String::new(),
+                },
+                "export_taste",
+            ),
+            (
+                Command::ImportTaste {
+                    path: String::new(),
+                },
+                "import_taste",
+            ),
+            (
                 Command::DownloadModel {
                     name: String::new(),
                 },
@@ -4254,6 +4391,19 @@ mod tests {
                 path: String::new(),
             },
             Command::RemoveLibraryFolder {
+                path: String::new(),
+            },
+            Command::AddTasteNote {
+                text: String::new(),
+            },
+            Command::RemoveTasteNote { index: 0 },
+            Command::SetActiveTaste {
+                profile_id: String::new(),
+            },
+            Command::ExportTaste {
+                path: String::new(),
+            },
+            Command::ImportTaste {
                 path: String::new(),
             },
             Command::DownloadModel {

@@ -54,6 +54,7 @@ use crate::model::{
     TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
+use crate::taste::{self, TasteStore, TASTE_NOTES_MAX, TASTE_NOTE_MAX_CHARS};
 use crate::theory;
 
 /// File name of the Loro snapshot inside a project directory.
@@ -508,6 +509,12 @@ pub struct Core {
     conflicts: Vec<Conflict>,
     /// Monotone counter feeding the `"cf<n>"` conflict ids.
     conflict_seq: u64,
+    /// The taste memory (learned preference profiles; architecture
+    /// §3.5 "Taste profile"). App data, NOT project data: it survives
+    /// `new_project`/`open_project` (both restore it after the
+    /// `*self = …` reset) and lives in the app data dir once the host
+    /// points [`Core::set_taste_dir`] at it. In-memory until then.
+    taste: TasteStore,
 }
 
 impl Default for Core {
@@ -579,6 +586,9 @@ impl Core {
             load_warnings: Vec::new(),
             conflicts: Vec::new(),
             conflict_seq: 0,
+            // Fresh cores start in-memory; `new_project`/`open_project`
+            // carry the caller's store over the `*self =` reset.
+            taste: TasteStore::in_memory(),
         }
     }
 
@@ -761,6 +771,30 @@ impl Core {
         self.library_folders = folders;
     }
 
+    /// Points the taste memory at a directory: replaces the store with
+    /// [`TasteStore::open`] on `dir` (created if missing, corrupt files
+    /// skipped). Host-only (the app/headless injects its app-data dir
+    /// at startup): writes no ops and never enters the doc — like
+    /// [`Core::set_library_folders`], not a `Command`. Until called,
+    /// the store is in-memory only.
+    pub fn set_taste_dir(&mut self, dir: PathBuf) -> Result<(), CoreError> {
+        self.taste = TasteStore::open(dir)?;
+        Ok(())
+    }
+
+    /// The taste memory — read access for `get_taste` and for the
+    /// dice/fill-from-curve readers.
+    pub fn taste(&self) -> &TasteStore {
+        &self.taste
+    }
+
+    /// The taste memory, mutably — for the record-on-keep/mix signals.
+    /// Call [`TasteStore::save_active`] after mutating when the store
+    /// is file-backed.
+    pub fn taste_mut(&mut self) -> &mut TasteStore {
+        &mut self.taste
+    }
+
     /// Syncs the engine's real transport into this core. Called by the
     /// host (headless/Tauri) around dispatches so `get_transport` reports
     /// the live playhead the audio thread publishes. Host-only: not a
@@ -889,6 +923,7 @@ impl Core {
             Query::ListLibraryFolders {} => Ok(json!({
                 "folders": self.library_folders,
             })),
+            Query::GetTaste {} => Ok(self.get_taste()),
             Query::SearchSamples {
                 query,
                 mode,
@@ -1339,6 +1374,11 @@ impl Core {
             Command::ImportAudio { path } => self.import_audio(&path, &origin),
             Command::AddLibraryFolder { path } => self.add_library_folder(&path),
             Command::RemoveLibraryFolder { path } => self.remove_library_folder(&path),
+            Command::AddTasteNote { text } => self.add_taste_note(&text),
+            Command::RemoveTasteNote { index } => self.remove_taste_note(index),
+            Command::SetActiveTaste { profile_id } => self.set_active_taste(&profile_id),
+            Command::ExportTaste { path } => self.export_taste(&path),
+            Command::ImportTaste { path } => self.import_taste(&path),
             // Model download + background indexing are host jobs — the
             // document core has no network or worker threads of its
             // own (like `render_and_analyze`). The host (app,
@@ -1638,7 +1678,11 @@ impl Core {
 
     fn new_project(&mut self) -> Result<DispatchOk, CoreError> {
         self.require_no_tx("new_project")?;
-        *self = Core::new();
+        let mut core = Core::new();
+        // Taste memory is app data, not project data — carry it over
+        // the reset (same for `open_project` below).
+        std::mem::swap(&mut core.taste, &mut self.taste);
+        *self = core;
         Ok(DispatchOk {
             value: json!({ "project": self.project() }),
             changed: true,
@@ -1791,7 +1835,9 @@ impl Core {
             )
         })?;
         let (branches, current_branch, load_warnings) = load_branches(&dir);
-        *self = Core::wrap(doc, Some(dir.clone()));
+        let mut core = Core::wrap(doc, Some(dir.clone()));
+        std::mem::swap(&mut core.taste, &mut self.taste);
+        *self = core;
         self.branches = branches;
         self.current_branch = current_branch;
         self.load_warnings = load_warnings;
@@ -8720,6 +8766,153 @@ impl Core {
         }
         Ok(DispatchOk {
             value: json!({ "folders": self.library_folders }),
+            changed: false,
+        })
+    }
+
+    /// `get_taste`: the active profile plus `(id, name)` of every
+    /// stored profile. `stats.sound_centroids` is summarized to
+    /// `{role: {"n": n}}` — the 512-float vectors would blow the
+    /// agent's context. App data, not project data: the same answer
+    /// regardless of the open project.
+    fn get_taste(&self) -> Value {
+        let mut active = serde_json::to_value(self.taste.active()).unwrap_or_else(|_| json!({}));
+        if let Some(centroids) = active
+            .pointer_mut("/stats/sound_centroids")
+            .and_then(Value::as_object_mut)
+        {
+            for c in centroids.values_mut() {
+                let n = c.get("n").and_then(Value::as_u64).unwrap_or(0);
+                *c = json!({ "n": n });
+            }
+        }
+        let profiles: Vec<Value> = self
+            .taste
+            .list()
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        json!({ "active": active, "profiles": profiles })
+    }
+
+    /// `add_taste_note`: appends a trimmed 1–280 char note to the
+    /// active profile (max [`TASTE_NOTES_MAX`] notes) and persists it
+    /// via [`TasteStore::save_active`] when the store is file-backed.
+    /// App state only — writes nothing to the doc.
+    fn add_taste_note(&mut self, text: &str) -> Result<DispatchOk, CoreError> {
+        let text = text.trim();
+        let chars = text.chars().count();
+        if !(1..=TASTE_NOTE_MAX_CHARS).contains(&chars) {
+            return Err(invalid_args(format!(
+                "text must be 1–{TASTE_NOTE_MAX_CHARS} characters after trimming (got {chars}). Example: {{\"text\":\"hats ~60% velocity\"}}"
+            )));
+        }
+        let notes = &self.taste.active().notes;
+        if notes.len() >= TASTE_NOTES_MAX {
+            return Err(invalid_args(format!(
+                "the active profile already has {TASTE_NOTES_MAX} notes (the max). Remove one first with remove_taste_note — valid indices: 0..{}",
+                notes.len() - 1
+            )));
+        }
+        self.taste.active_mut().notes.push(text.to_string());
+        self.taste.save_active()?;
+        Ok(DispatchOk {
+            value: json!({ "index": self.taste.active().notes.len() - 1 }),
+            changed: false,
+        })
+    }
+
+    /// `remove_taste_note`: removes the note at `index` from the
+    /// active profile; out-of-range errors list the valid indices and
+    /// the notes. App state only — writes nothing to the doc.
+    fn remove_taste_note(&mut self, index: u64) -> Result<DispatchOk, CoreError> {
+        let notes = &self.taste.active().notes;
+        if index as usize >= notes.len() {
+            let list = notes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| format!("{i}: {n:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid_args(format!(
+                "note index {index} is out of range — the active profile has {} note(s). Valid indices: {}. Notes: {}",
+                notes.len(),
+                if notes.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    format!("0..{}", notes.len() - 1)
+                },
+                if notes.is_empty() { "(none)".to_string() } else { list },
+            )));
+        }
+        self.taste.active_mut().notes.remove(index as usize);
+        self.taste.save_active()?;
+        Ok(DispatchOk {
+            value: json!({ "index": index, "count": self.taste.active().notes.len() }),
+            changed: false,
+        })
+    }
+
+    /// `set_active_taste`: makes `profile_id` the active profile;
+    /// unknown ids error listing the valid ids and names.
+    /// [`TasteStore::set_active`] persists `active.txt` for a
+    /// file-backed store. App state only — writes nothing to the doc.
+    fn set_active_taste(&mut self, profile_id: &str) -> Result<DispatchOk, CoreError> {
+        let known = self.taste.list();
+        if !known.iter().any(|(id, _)| id == profile_id) {
+            let valid = known
+                .iter()
+                .map(|(id, name)| format!("\"{id}\" ({name})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid_args(format!(
+                "unknown taste profile id \"{profile_id}\". Valid profiles: {valid}. Pass one of those ids — get them from get_taste → profiles[].id."
+            )));
+        }
+        self.taste.set_active(profile_id)?;
+        let name = self.taste.active().name.clone();
+        Ok(DispatchOk {
+            value: json!({ "profile_id": profile_id, "name": name }),
+            changed: false,
+        })
+    }
+
+    /// `export_taste`: writes [`taste::export_json`] of the ACTIVE
+    /// profile to `path` (must end in `.taste`). The export carries
+    /// only profile fields — paths and file names in the name/notes
+    /// are redacted to `[file]` and ids are random, never peer ids.
+    /// App state only — writes nothing to the doc.
+    fn export_taste(&mut self, path: &str) -> Result<DispatchOk, CoreError> {
+        if !path.ends_with(".taste") {
+            return Err(invalid_args(format!(
+                "path must end in .taste (got \"{path}\"). Example: {{\"path\":\"/home/ada/my.taste\"}}"
+            )));
+        }
+        let active = self.taste.active();
+        fs::write(path, taste::export_json(active)).map_err(|e| {
+            CoreError::new("io", format!("cannot write taste file \"{path}\": {e}"))
+        })?;
+        Ok(DispatchOk {
+            value: json!({ "path": path, "profile_id": active.id }),
+            changed: false,
+        })
+    }
+
+    /// `import_taste`: reads `path`, [`taste::parse_profile`]
+    /// (untrusted — never panics, sanitizes), and inserts the profile
+    /// without activating it. App state only — writes nothing to the
+    /// doc.
+    fn import_taste(&mut self, path: &str) -> Result<DispatchOk, CoreError> {
+        let json = fs::read_to_string(path).map_err(|e| {
+            invalid_args(format!(
+                "cannot read .taste file \"{path}\": {e}. Pass the path of an existing .taste file written by export_taste."
+            ))
+        })?;
+        let profile = taste::parse_profile(&json)?;
+        let name = profile.name.clone();
+        let profile_id = self.taste.insert(profile)?;
+        Ok(DispatchOk {
+            value: json!({ "profile_id": profile_id, "name": name }),
             changed: false,
         })
     }
