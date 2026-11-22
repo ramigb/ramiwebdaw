@@ -655,4 +655,85 @@ describe("Piano view", () => {
       expect(duplicateBtn.disabled).toBe(false);
     });
   });
+
+  it("piano key column labels C4 at key 60", async () => {
+    const { getByTestId } = await renderRoll();
+    const labels = getByTestId("piano-key-labels");
+    expect(labels.querySelector('li[data-key="60"]')?.textContent).toBe("C4");
+    // C-1 = 0, per the M14.5 naming rule.
+    expect(labels.querySelector('li[data-key="0"]')?.textContent).toBe("C-1");
+    expect(labels.querySelector('li[data-key="72"]')?.textContent).toBe("C5");
+    // The column announces what it does for a first-time user.
+    expect(getByTestId("piano-keys").getAttribute("aria-label")).toBe(
+      "Piano keys: click to hear a note",
+    );
+  });
+
+  it("clicking a piano key dispatches audition_note on a synth track", async () => {
+    const transport = new FakeTransport();
+    const tr = await transport.dispatch({
+      cmd: "add_track",
+      args: { kind: "instrument", instrument_preset: "synth_basic" },
+    });
+    const trackId = tr.ok
+      ? (tr.value as { track_id?: string }).track_id
+      : undefined;
+    if (trackId === undefined) throw new Error("add_track failed");
+    await transport.dispatch({
+      cmd: "create_pattern",
+      args: { track: trackId },
+    });
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("step-grid"));
+
+    // C-100: the engine accepts audition_note on a synth track.
+    const direct = await transport.dispatch({
+      cmd: "audition_note",
+      args: { track: trackId, key: 60 },
+    });
+    expect(direct.ok).toBe(true);
+
+    fireEvent.keyDown(window, { key: "F7" });
+    await waitFor(() => utils.getByTestId("piano-canvas"));
+    const spy = vi.spyOn(transport, "dispatch");
+    const keys = utils.getByTestId("piano-keys-canvas");
+
+    // Pointer-down on the C4 key row: one audition_note, no doc write.
+    pointer(keys, "pointerdown", { clientX: 10, clientY: yForKey(60) });
+    await waitFor(() =>
+      expect(calls(spy, "audition_note")).toEqual([
+        { cmd: "audition_note", args: { track: trackId, key: 60 } },
+      ]),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls(spy, "add_notes")).toHaveLength(0);
+    expect(calls(spy, "update_notes")).toHaveLength(0);
+  });
+
+  it("piano canvas exposes geometry data attributes", async () => {
+    const { getByTestId } = await renderRoll();
+    const canvas = getByTestId("piano-canvas");
+    expect(canvas.getAttribute("data-row-h")).toBe("16");
+    expect(canvas.getAttribute("data-px-per-step")).toBe("40");
+    expect(canvas.getAttribute("data-step-ticks")).toBe("240");
+    expect(canvas.getAttribute("data-key-col-w")).toBe("48");
+    expect(canvas.getAttribute("data-ruler-h")).toBe("20");
+  });
+
+  it("ruler shows bar numbers", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const bars = getByTestId("piano-ruler-bars");
+    await waitFor(() =>
+      expect(bars.querySelector('li[data-bar="1"]')).not.toBeNull(),
+    );
+    // Stretch the pattern to two bars and the ruler follows.
+    const r = await transport.dispatch({
+      cmd: "set_pattern_length",
+      args: { pattern: patternId, length_ticks: 7680 },
+    });
+    expect(r.ok).toBe(true);
+    await waitFor(() =>
+      expect(bars.querySelector('li[data-bar="2"]')).not.toBeNull(),
+    );
+  });
 });

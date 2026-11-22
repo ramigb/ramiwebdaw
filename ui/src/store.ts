@@ -73,6 +73,9 @@ export interface ContextAudioFile {
   channels: number;
   frames: number;
   seconds?: number;
+  /** Import order, 1 = first; the latest import has the highest
+   * order; 0 = unknown (older project or a bad remote value). */
+  order?: number;
 }
 
 /** One take of an audio clip: which imported file plays and where in

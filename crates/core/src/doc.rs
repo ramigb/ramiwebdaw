@@ -96,7 +96,8 @@
 //! media dir), `"name"` string (a basename, never a path),
 //! `"sample_rate"`/`"channels"`/`"frames"` `i64` (> 0 for rate and
 //! channels), `"derived_from"` plain value map `{audio, kind}` or
-//! `null`.
+//! `null`, `"order"` `i64` (import order: 1 = first, the latest import
+//! has the highest value; missing or invalid reads as 0 = unknown).
 //!
 //! Instrument map — one of:
 //! - `{type:"sampler", mode:{type:"kit", pads:[pad…]}}`
@@ -3819,6 +3820,10 @@ fn read_energy(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<EnergyPoint> {
     points
 }
 
+/// The largest import `order` a remote peer may claim: past JS's
+/// exact-integer ceiling (2^53) the value is noise.
+const AUDIO_ORDER_MAX: i64 = 1 << 53;
+
 /// `audio` root key (a `LoroMap` audio-id → audio-file map): imported
 /// project media metadata. Every entry is validated strictly — the
 /// `hash` becomes a file name inside the media dir, so anything that is
@@ -3939,6 +3944,19 @@ fn read_audio_file(
             None
         }
     };
+    // `order` is the import sequence. Missing (older projects), a
+    // non-integer (opt_i64 already warned) or an out-of-range value
+    // all read as 0 = "unknown" — the entry itself still loads.
+    let order = match opt_i64(m, "order", &ctx, warnings) {
+        Some(v) if !(0..=AUDIO_ORDER_MAX).contains(&v) => {
+            warnings.push(format!(
+                "audio \"{id}\".order is {v}, expected 0–{AUDIO_ORDER_MAX}; using 0"
+            ));
+            0
+        }
+        Some(v) => v as u64,
+        None => 0,
+    };
     Some(AudioFile {
         id,
         hash,
@@ -3947,6 +3965,7 @@ fn read_audio_file(
         channels,
         frames,
         derived_from,
+        order,
     })
 }
 

@@ -3,7 +3,10 @@
 //! is never given the source dir again so context/snapshot leak checks
 //! can grep for its string.
 
-use rdaw_core::{Clip, Command, Core, CoreError, Origin, ProjectDoc, Query, Track, TrackKind};
+use rdaw_core::model::latest_audio;
+use rdaw_core::{
+    AudioFile, Clip, Command, Core, CoreError, Origin, Project, ProjectDoc, Query, Track, TrackKind,
+};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -182,6 +185,49 @@ fn import_audio_is_undoable_blob_stays() {
     assert!(core.project().audio.is_empty(), "doc entry undone");
     // The copied blob is content-addressed and stays on disk.
     assert!(blob.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_order_increases_per_import() {
+    let dir = temp_dir("order");
+    // Distinct lengths → distinct bytes → three real entries (no dedup).
+    let one = write_wav(&dir, "first", 100);
+    let two = write_wav(&dir, "second", 200);
+    let three = write_wav(&dir, "third", 300);
+
+    let mut core = Core::new();
+    let id1 = import_wav(&mut core, &one);
+    let id2 = import_wav(&mut core, &two);
+    let id3 = import_wav(&mut core, &three);
+
+    let project = core.project();
+    assert_eq!(project.audio[&id1].order, 1);
+    assert_eq!(project.audio[&id2].order, 2);
+    assert_eq!(project.audio[&id3].order, 3);
+    // "Latest imported audio" is the highest order — never key order.
+    assert_eq!(latest_audio(&project).unwrap().id, id3);
+
+    // Order, not the map's key order, decides "latest": the last key
+    // "zzz" loses to a higher order, and an order tie breaks on the
+    // highest id.
+    let mut p = Project::default();
+    for (id, order) in [("zzz", 1u64), ("aaa", 2), ("mmm", 2)] {
+        p.audio.insert(
+            id.to_string(),
+            AudioFile {
+                id: id.to_string(),
+                hash: "e".repeat(64),
+                name: format!("{id}.wav"),
+                sample_rate: 48_000,
+                channels: 2,
+                frames: 1,
+                derived_from: None,
+                order,
+            },
+        );
+    }
+    assert_eq!(latest_audio(&p).unwrap().id, "mmm");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -369,11 +415,20 @@ fn source_paths_never_leak_into_context_or_snapshot() {
     assert!(!ctx_str.contains(&src_dir_str), "{ctx_str}");
     let audio = ctx["project"]["audio"].as_object().unwrap();
     let a = audio.values().next().unwrap();
-    for k in ["id", "name", "sample_rate", "channels", "frames", "seconds"] {
+    for k in [
+        "id",
+        "name",
+        "sample_rate",
+        "channels",
+        "frames",
+        "seconds",
+        "order",
+    ] {
         assert!(a.get(k).is_some(), "context audio has {k}: {a}");
     }
     assert_eq!(a["name"], json!("vox.wav"));
     assert_eq!(a["seconds"], json!(2.0)); // 96000 frames / 48000 Hz
+    assert_eq!(a["order"], json!(1), "the first import is order 1");
 
     // Exported doc bytes: no source dir either.
     let bytes = core.export_updates(&[]).unwrap();
@@ -455,6 +510,75 @@ fn materialize_drops_garbage_audio_entries() {
     let a = m.project.audio.values().next().unwrap();
     assert_eq!(a.id, "a5");
     assert_eq!(a.name, "passwd", "name stripped to basename");
+}
+
+/// An otherwise-valid `audio` map entry for the order tests.
+fn raw_audio_entry(audio: &loro::LoroMap, key: &str) -> loro::LoroMap {
+    let m = audio.insert_container(key, loro::LoroMap::new()).unwrap();
+    m.insert("id", key).unwrap();
+    m.insert("hash", "e".repeat(64)).unwrap();
+    m.insert("name", "x.wav").unwrap();
+    m.insert("sample_rate", 48_000_i64).unwrap();
+    m.insert("channels", 2_i64).unwrap();
+    m.insert("frames", 10_i64).unwrap();
+    m
+}
+
+#[test]
+fn import_order_garbage_from_peer_reads_zero() {
+    let doc = ProjectDoc::new();
+    let root = doc.raw_doc().get_map("project");
+    let audio = root.ensure_mergeable_map("audio").unwrap();
+    // A string order, a negative, a non-integer and an absurd value
+    // past 2^53 all materialize as 0 = unknown — no panic, no drop.
+    raw_audio_entry(&audio, "a_str")
+        .insert("order", "soon")
+        .unwrap();
+    raw_audio_entry(&audio, "a_neg")
+        .insert("order", -7_i64)
+        .unwrap();
+    raw_audio_entry(&audio, "a_frac")
+        .insert("order", 1.5_f64)
+        .unwrap();
+    raw_audio_entry(&audio, "a_huge")
+        .insert("order", 1_i64 << 60)
+        .unwrap();
+    doc.raw_doc().commit();
+
+    let m = doc.materialize();
+    assert_eq!(m.project.audio.len(), 4, "{:?}", m.project.audio);
+    for key in ["a_str", "a_neg", "a_frac", "a_huge"] {
+        assert_eq!(m.project.audio[key].order, 0, "{key}");
+    }
+    assert_eq!(
+        m.warnings.iter().filter(|w| w.contains("order")).count(),
+        4,
+        "{:?}",
+        m.warnings
+    );
+}
+
+#[test]
+fn old_project_without_order_loads() {
+    let doc = ProjectDoc::new();
+    let root = doc.raw_doc().get_map("project");
+    let audio = root.ensure_mergeable_map("audio").unwrap();
+    let a = raw_audio_entry(&audio, "a1");
+    a.insert("name", "loop.wav").unwrap();
+    a.insert("frames", 96_000_i64).unwrap();
+    doc.raw_doc().commit();
+
+    let m = doc.materialize();
+    let f = &m.project.audio["a1"];
+    assert_eq!(f.order, 0, "a pre-order entry reads as unknown");
+    assert_eq!(f.name, "loop.wav");
+    assert_eq!(f.frames, 96_000);
+    // No order warning: a missing field is a normal older project.
+    assert!(
+        m.warnings.iter().all(|w| !w.contains("order")),
+        "{:?}",
+        m.warnings
+    );
 }
 
 // ---------- add_audio_clip + clip gestures on audio clips ----------

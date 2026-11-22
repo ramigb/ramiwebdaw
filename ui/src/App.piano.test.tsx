@@ -52,6 +52,33 @@ const addNotesCalls = (spy: { mock: { calls: unknown[][] } }) =>
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("PC keyboard as piano", () => {
+  it("Z auditions on a synth track too — the kit-only gate is gone", async () => {
+    const transport = new FakeTransport();
+    const tr = await transport.dispatch({
+      cmd: "add_track",
+      args: { kind: "instrument", instrument_preset: "synth_basic" },
+    });
+    const trackId = tr.ok
+      ? (tr.value as { track_id?: string }).track_id
+      : undefined;
+    if (trackId === undefined) throw new Error("add_track failed");
+    await transport.dispatch({
+      cmd: "create_pattern",
+      args: { track: trackId },
+    });
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("step-grid"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.keyDown(window, { code: "KeyZ", key: "z" });
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith({
+        cmd: "audition_note",
+        args: { track: trackId, key: 48 },
+      }),
+    );
+  });
+
   it("Z dispatches audition_note with key 48 on the first track", async () => {
     const { transport, trackId } = await renderProject();
     const spy = vi.spyOn(transport, "dispatch");

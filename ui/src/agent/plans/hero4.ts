@@ -56,8 +56,9 @@ const tracksOf = (context: Record<string, unknown>): unknown[] => {
 
 /**
  * The song to split: the audio id a clip's active take references,
- * else the only imported file in `project.audio` — the same lookup
- * hero1 uses to find the loop.
+ * else the latest imported file in `project.audio` — the entry with
+ * the highest `order` (0 = unknown on older contexts), ties on the
+ * highest id, like core's `latest_audio`.
  */
 const songAudioId = (context: Record<string, unknown>): string | null => {
   for (const t of tracksOf(context)) {
@@ -75,8 +76,17 @@ const songAudioId = (context: Record<string, unknown>): string | null => {
     }
   }
   const audio = obj(obj(context.project)?.audio) ?? {};
-  const ids = Object.keys(audio);
-  return ids.length === 1 ? ids[0] : null;
+  let best: string | null = null;
+  let bestOrder = -1;
+  for (const id of Object.keys(audio)) {
+    const order = obj(audio[id])?.order;
+    const o = typeof order === "number" && Number.isFinite(order) ? order : 0;
+    if (o > bestOrder || (o === bestOrder && best !== null && id > best)) {
+      best = id;
+      bestOrder = o;
+    }
+  }
+  return best;
 };
 
 interface SlicerInfo {

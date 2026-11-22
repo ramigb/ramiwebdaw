@@ -123,11 +123,9 @@ const emptyTasteStats = (): Record<string, unknown> => ({
 let tasteIdSeq = 0;
 /** `tp` + 12 chars, like core's `fresh_id` — random there, a counter is
  * deterministic enough for the fake. */
-const freshTasteId = () =>
-  `tp${(tasteIdSeq++).toString(16).padStart(12, "0")}`;
+const freshTasteId = () => `tp${(tasteIdSeq++).toString(16).padStart(12, "0")}`;
 
-const truncateTaste = (s: string, max: number) =>
-  [...s].slice(0, max).join("");
+const truncateTaste = (s: string, max: number) => [...s].slice(0, max).join("");
 
 /** `kind_str` of taste.rs — the value kind named in parse errors. */
 const tasteKind = (v: unknown): string => {
@@ -2446,8 +2444,7 @@ export class FakeTransport implements Transport {
     const active = this.tasteProfiles.get(this.activeTaste)!;
     const stats = clone(active.stats) as Record<string, unknown>;
     const centroids = stats.sound_centroids as
-      | Record<string, unknown>
-      | undefined;
+      Record<string, unknown> | undefined;
     if (centroids !== undefined) {
       for (const k of Object.keys(centroids)) {
         const c = centroids[k] as { n?: unknown };
@@ -7254,18 +7251,42 @@ export class FakeTransport implements Transport {
         if (!track) {
           return err("invalid_args", this.unknownTrackMessage(args.track));
         }
-        const padsOrErr = this.kitPads(track);
-        if (!Array.isArray(padsOrErr)) return padsOrErr;
-        const pads = padsOrErr;
-        if (!pads.some((p) => p.key === key)) {
-          const keys = pads.map((p) => String(p.key)).join(", ");
-          return err(
-            "invalid_args",
-            keys === ""
-              ? `key ${key} has no pad on track "${track.id}": the kit has no pads. Add one with add_pad: {"track":"${track.id}","key":${key},"sample":"kit:kick"}`
-              : `key ${key} has no pad on track "${track.id}". Keys on this kit: ${keys}`,
-          );
+        if (track.kind.type !== "instrument") {
+          return err("invalid_args", this.notInstrumentTrackMessage(track));
         }
+        const instrument = track.kind.instrument;
+        if (instrument.type === "sampler" && instrument.mode.type === "kit") {
+          const pads = instrument.mode.pads;
+          if (!pads.some((p) => p.key === key)) {
+            const keys = pads.map((p) => String(p.key)).join(", ");
+            return err(
+              "invalid_args",
+              keys === ""
+                ? `key ${key} has no pad on track "${track.id}": the kit has no pads. Add one with add_pad: {"track":"${track.id}","key":${key},"sample":"kit:kick"}`
+                : `key ${key} has no pad on track "${track.id}". Keys on this kit: ${keys}`,
+            );
+          }
+          return ok({ auditioning: key }, false);
+        }
+        if (
+          instrument.type === "sampler" &&
+          instrument.mode.type === "melodic"
+        ) {
+          // Playback resolves `kit:` refs only today, so the audition
+          // does too — anything else is "no playable sample".
+          const sample = instrument.mode.sample;
+          const playable =
+            sample.startsWith("kit:") &&
+            STARTER_KIT.some(([, n]) => n === sample.slice(4));
+          if (!playable) {
+            return err(
+              "invalid_args",
+              `the melodic sampler on track "${track.id}" ("${track.name}") has no playable sample ("${sample}") — pick a starter-kit sample first with set_instrument_param: {"track":"${track.id}","param":"sample","value":"kit:snare"}. Valid refs: ${kitSampleRefs().join(", ")}`,
+            );
+          }
+          return ok({ auditioning: key }, false);
+        }
+        // Synth, 808, slicer: every key plays.
         return ok({ auditioning: key }, false);
       }
       case "play": {
@@ -7968,7 +7989,10 @@ export class FakeTransport implements Transport {
       }
       case "set_active_taste": {
         const profileId = args.profile_id;
-        if (typeof profileId !== "string" || !this.tasteProfiles.has(profileId)) {
+        if (
+          typeof profileId !== "string" ||
+          !this.tasteProfiles.has(profileId)
+        ) {
           const valid = [...this.tasteProfiles.keys()]
             .sort()
             .map((id) => `"${id}" (${this.tasteProfiles.get(id)!.name})`)

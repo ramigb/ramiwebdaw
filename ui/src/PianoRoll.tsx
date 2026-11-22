@@ -1,7 +1,9 @@
 /**
  * Pattern editor "Piano" view — a canvas piano roll over the same open
  * pattern the step sequencer edits (openPatternTarget). DOM is used only
- * for the toolbar; the grid is one canvas inside a scroll container.
+ * for the toolbar and the frame; the grid, keyboard column, bar ruler
+ * and velocity lane are canvases scroll-synced to the grid's one
+ * scroll container.
  *
  * Every edit is a dispatch: clicking empty space writes `add_notes`,
  * note drags and resizes preview locally and commit ONE `update_notes`
@@ -42,6 +44,8 @@ const DRAG_PX = 4;
 const VEL_H = 72;
 const VEL_PAD = 4;
 const VEL_BAR_MIN_W = 4;
+const KEY_COL_W = 48;
+const RULER_H = 20;
 
 /** Snap choices in the toolbar; `ticks: 0` means snap off. */
 const SNAPS = [
@@ -68,8 +72,42 @@ const C_GHOST_EDGE = "rgba(143, 182, 255, 0.4)";
 const C_SCALE_ROW = "rgba(255, 255, 255, 0.05)";
 const C_SCALE_ROOT = "rgba(255, 255, 255, 0.1)";
 const C_VEL_BG = "#14161b";
+const C_PAST_END = "#101114";
+const C_END_LINE = "#6d7280";
+const C_KEY_BG = "#101114";
+const C_KEY_WHITE = "#333a45";
+const C_KEY_BLACK = "#14161b";
+const C_KEY_LABEL = "#a9aeba";
+const C_KEY_LABEL_HOV = "#e7e9ee";
+const C_RULER_BG = "#17191e";
+const C_RULER_TEXT = "#a9aeba";
+const CANVAS_FONT = "12px 'Inter Variable', 'Segoe UI', system-ui, sans-serif";
 
 const BLACK_KEYS = new Set([1, 3, 6, 8, 10]); // C# D# F# G# A# in an octave
+const NOTE_NAMES = [
+  "C",
+  "C#",
+  "D",
+  "D#",
+  "E",
+  "F",
+  "F#",
+  "G",
+  "G#",
+  "A",
+  "A#",
+  "B",
+];
+
+/** "C4"-style note name: key 60 → "C4", so key 0 is "C-1". */
+const noteName = (key: number) =>
+  `${NOTE_NAMES[key % 12]}${Math.floor(key / 12) - 1}`;
+
+/** The keyboard column's C labels (C-1 at key 0 … C9 at key 120). */
+const C_LABELS = Array.from({ length: 11 }, (_, i) => {
+  const key = i * 12;
+  return { key, name: noteName(key) };
+});
 
 const yForKey = (key: number) => (127 - key) * ROW_H;
 const keyAtY = (y: number) =>
@@ -98,6 +136,9 @@ const velFor = (v: number) =>
 export default function PianoRoll(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
+  /** Key-column pointer-down: the same auditionKey path the PC keys
+   * use — one `audition_note` dispatch, no doc write. */
+  onAudition?: (key: number) => void;
 }) {
   const [pattern, setPattern] = createSignal<PatternView | null>(null);
   const [error, setError] = createSignal<string | null>(null);
@@ -121,10 +162,22 @@ export default function PianoRoll(props: {
   // Scale highlight: the project key's pitch classes from scale_notes.
   const [scalePcs, setScalePcs] = createSignal<number[]>([]);
   const [scaleRootPc, setScaleRootPc] = createSignal<number | null>(null);
+  // The key under the pointer (grid or key column): its name shows in
+  // the toolbar and highlights on the keyboard column.
+  const [hoverKey, setHoverKey] = createSignal<number | null>(null);
+  // The scroll viewport's width — the canvas always fills it, so the
+  // grid never leaves dead space past the pattern's end.
+  const [viewW, setViewW] = createSignal(0);
+  const [scrollX, setScrollX] = createSignal(0);
+  const [scrollY, setScrollY] = createSignal(0);
 
   let canvasEl: HTMLCanvasElement | undefined;
   let velCanvasEl: HTMLCanvasElement | undefined;
   let velWrapEl: HTMLDivElement | undefined;
+  let keysCanvasEl: HTMLCanvasElement | undefined;
+  let keysWrapEl: HTMLDivElement | undefined;
+  let rulerCanvasEl: HTMLCanvasElement | undefined;
+  let rulerWrapEl: HTMLDivElement | undefined;
   let scrollEl: HTMLDivElement | undefined;
   let rootEl: HTMLDivElement | undefined;
   let drag: Drag | null = null;
@@ -265,8 +318,23 @@ export default function PianoRoll(props: {
     return p.notes.map((n) => ({ ...n, ...(pv[n.id] ?? {}) }));
   });
 
-  const gridW = () =>
+  /** Width of the pattern itself in pixels (≥ one step, so a zero-
+   * length pattern still draws something). */
+  const patternW = () =>
     Math.max(PX_PER_STEP, Math.ceil(patternLen() * PX_PER_TICK));
+
+  /** Canvas width: the pattern's width or the scroll viewport's,
+   * whichever is bigger — the grid fills the whole view. */
+  const gridW = () => Math.max(patternW(), viewW());
+
+  /** Bar numbers the ruler draws across the whole canvas width. */
+  const rulerBars = createMemo(() => {
+    const count = Math.max(1, Math.ceil(gridW() / (BAR_TICKS * PX_PER_TICK)));
+    return Array.from({ length: count }, (_, i) => ({
+      n: i + 1,
+      tick: i * BAR_TICKS,
+    }));
+  });
 
   const snapTicks = () => SNAPS[snapIdx()].ticks;
 
@@ -341,6 +409,8 @@ export default function PianoRoll(props: {
     const pid = patternId();
     const len = patternLen();
     if (pid === undefined || len <= 0) return;
+    // The shaded area past the pattern's end is not drawing space.
+    if (x >= patternW()) return;
     let noteLen = snapTicks() || STEP_TICKS;
     const key = keyAtY(y);
     let start = snap(x / PX_PER_TICK, bypass);
@@ -486,8 +556,9 @@ export default function PianoRoll(props: {
   };
 
   const onPointerMove = (e: PointerEvent) => {
-    if (drag === null) return;
     const { x, y } = eventPos(e);
+    setHoverKey(keyAtY(y));
+    if (drag === null) return;
     const dx = x - drag.startX;
     const dy = y - drag.startY;
     if (!drag.moved && Math.abs(dx) < DRAG_PX && Math.abs(dy) < DRAG_PX) {
@@ -608,6 +679,28 @@ export default function PianoRoll(props: {
   const onPointerUp = (e: PointerEvent) => finishGesture(e, true);
   const onPointerCancel = (e: PointerEvent) => finishGesture(e, false);
 
+  // The keyboard column auditions through the same path the PC keys
+  // use — one `audition_note`, no doc write; its rows share the grid's
+  // y space, so the same keyAtY mapping applies.
+  const keysPos = (e: PointerEvent) => {
+    const rect = keysCanvasEl?.getBoundingClientRect();
+    return {
+      x: e.clientX - (rect?.left ?? 0),
+      y: e.clientY - (rect?.top ?? 0),
+    };
+  };
+
+  const onKeysPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const { y } = keysPos(e);
+    props.onAudition?.(keyAtY(y));
+  };
+
+  const onKeysPointerMove = (e: PointerEvent) => {
+    setHoverKey(keyAtY(keysPos(e).y));
+  };
+
   /** Note whose velocity bar column contains lane-x `x` (last wins). */
   const hitVelBar = (x: number): NoteView | null => {
     const list = notes();
@@ -713,21 +806,27 @@ export default function PianoRoll(props: {
   };
 
   /** Whole-grid draw; jsdom has no 2d context — skipped under vitest,
-   * where tests assert on the hidden note list instead of pixels. */
+   * where tests assert on the hidden note list instead of pixels. The
+   * canvas always covers the scroll viewport: the area past the
+   * pattern's end (`pw` → `w`) stays dark behind a visible end line
+   * so it's clear where the pattern ends. */
   const draw = () => {
     if (canvasEl === undefined || import.meta.env.MODE === "test") return;
     const g = canvasEl.getContext("2d");
     if (g === null) return;
     const w = gridW();
+    const pw = patternW();
     const len = patternLen();
     const sel = selected();
 
-    g.fillStyle = C_WHITE_ROW;
+    g.fillStyle = C_PAST_END;
     g.fillRect(0, 0, w, GRID_H);
+    g.fillStyle = C_WHITE_ROW;
+    g.fillRect(0, 0, pw, GRID_H);
     for (let key = 0; key < KEY_COUNT; key++) {
       if (!BLACK_KEYS.has(key % 12)) continue;
       g.fillStyle = C_BLACK_ROW;
-      g.fillRect(0, yForKey(key), w, ROW_H);
+      g.fillRect(0, yForKey(key), pw, ROW_H);
     }
     // Scale highlight: in-key rows lighter, root rows a bit stronger.
     const pcs = new Set(scalePcs());
@@ -737,7 +836,7 @@ export default function PianoRoll(props: {
         const pc = key % 12;
         if (!pcs.has(pc)) continue;
         g.fillStyle = pc === rootPc ? C_SCALE_ROOT : C_SCALE_ROW;
-        g.fillRect(0, yForKey(key), w, ROW_H);
+        g.fillRect(0, yForKey(key), pw, ROW_H);
       }
     }
     // C row separators (top edge of each C row) + grid lines.
@@ -755,6 +854,9 @@ export default function PianoRoll(props: {
             : C_STEP_LINE;
       g.fillRect(x, 0, 1, GRID_H);
     }
+    // Where the pattern ends.
+    g.fillStyle = C_END_LINE;
+    g.fillRect(pw - 1, 0, 2, GRID_H);
     // Ghost notes: other patterns on this track, dim and outlined,
     // behind the real notes and never hit-tested.
     if (showGhosts()) {
@@ -793,10 +895,13 @@ export default function PianoRoll(props: {
     const g = velCanvasEl.getContext("2d");
     if (g === null) return;
     const w = gridW();
+    const pw = patternW();
     const len = patternLen();
     const sel = selected();
-    g.fillStyle = C_VEL_BG;
+    g.fillStyle = C_PAST_END;
     g.fillRect(0, 0, w, VEL_H);
+    g.fillStyle = C_VEL_BG;
+    g.fillRect(0, 0, pw, VEL_H);
     for (let t = 0; t <= len; t += STEP_TICKS) {
       const x = t * PX_PER_TICK;
       g.fillStyle =
@@ -807,6 +912,8 @@ export default function PianoRoll(props: {
             : C_STEP_LINE;
       g.fillRect(x, 0, 1, VEL_H);
     }
+    g.fillStyle = C_END_LINE;
+    g.fillRect(pw - 1, 0, 2, VEL_H);
     for (const n of notes()) {
       const x = n.start * PX_PER_TICK;
       const bw = Math.max(VEL_BAR_MIN_W, n.len * PX_PER_TICK);
@@ -814,6 +921,67 @@ export default function PianoRoll(props: {
       g.fillStyle = sel.has(n.id) ? C_NOTE_SEL : C_NOTE;
       g.fillRect(x, VEL_H - VEL_PAD - h, bw, Math.max(1, h));
     }
+  };
+
+  /** Keyboard column: white/black key shading, a label on every C and
+   * on the hovered key. Same test-mode skip as the grid. */
+  const drawKeys = () => {
+    if (keysCanvasEl === undefined || import.meta.env.MODE === "test") {
+      return;
+    }
+    const g = keysCanvasEl.getContext("2d");
+    if (g === null) return;
+    const hov = hoverKey();
+    g.fillStyle = C_KEY_BG;
+    g.fillRect(0, 0, KEY_COL_W, GRID_H);
+    for (let key = 0; key < KEY_COUNT; key++) {
+      const y = yForKey(key);
+      const black = BLACK_KEYS.has(key % 12);
+      const w = black ? KEY_COL_W - 16 : KEY_COL_W - 1;
+      g.fillStyle = key === hov ? C_NOTE : black ? C_KEY_BLACK : C_KEY_WHITE;
+      g.fillRect(0, y, w, ROW_H - 1);
+      if (key % 12 === 0 || key === hov) {
+        g.fillStyle = key === hov ? C_KEY_LABEL_HOV : C_KEY_LABEL;
+        g.font = CANVAS_FONT;
+        g.textAlign = "right";
+        g.textBaseline = "middle";
+        g.fillText(noteName(key), KEY_COL_W - 4, y + ROW_H / 2 + 0.5);
+      }
+    }
+  };
+
+  /** Bar ruler: bar numbers at bar lines, faint beat ticks between.
+   * Same test-mode skip as the grid. */
+  const drawRuler = () => {
+    if (rulerCanvasEl === undefined || import.meta.env.MODE === "test") {
+      return;
+    }
+    const g = rulerCanvasEl.getContext("2d");
+    if (g === null) return;
+    const w = gridW();
+    const pw = patternW();
+    g.fillStyle = C_RULER_BG;
+    g.fillRect(0, 0, w, RULER_H);
+    g.fillStyle = C_PAST_END;
+    g.fillRect(pw, 0, Math.max(0, w - pw), RULER_H);
+    for (const bar of rulerBars()) {
+      const x = bar.tick * PX_PER_TICK;
+      g.fillStyle = C_BAR_LINE;
+      g.fillRect(x, 0, 1, RULER_H);
+      g.fillStyle = C_RULER_TEXT;
+      g.font = CANVAS_FONT;
+      g.textAlign = "left";
+      g.textBaseline = "middle";
+      g.fillText(String(bar.n), x + 4, RULER_H / 2 + 0.5);
+      for (let beat = 1; beat < 4; beat++) {
+        const bx = x + beat * 960 * PX_PER_TICK;
+        if (bx >= w) break;
+        g.fillStyle = C_C_LINE;
+        g.fillRect(bx, RULER_H - 5, 1, 5);
+      }
+    }
+    g.fillStyle = C_END_LINE;
+    g.fillRect(pw - 1, 0, 2, RULER_H);
   };
 
   createEffect(() => {
@@ -824,14 +992,26 @@ export default function PianoRoll(props: {
     showGhosts();
     scalePcs();
     scaleRootPc();
+    hoverKey();
+    gridW();
     draw();
     drawVel();
+    drawKeys();
+    drawRuler();
   });
 
-  // Start the key axis scrolled to around C4 (middle of the C3–C5 band).
+  // Start the key axis scrolled to around C4 (middle of the C3–C5 band),
+  // and keep the canvas covering the scroll viewport as it resizes.
   onMount(() => {
-    if (scrollEl !== undefined) {
-      scrollEl.scrollTop = Math.max(0, yForKey(60) - scrollEl.clientHeight / 2);
+    if (scrollEl === undefined) return;
+    scrollEl.scrollTop = Math.max(0, yForKey(60) - scrollEl.clientHeight / 2);
+    setViewW(scrollEl.clientWidth);
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(() => {
+        if (scrollEl !== undefined) setViewW(scrollEl.clientWidth);
+      });
+      ro.observe(scrollEl);
+      onCleanup(() => ro.disconnect());
     }
   });
 
@@ -864,8 +1044,8 @@ export default function PianoRoll(props: {
                 when={emptyTrack()}
                 fallback={
                   <p>
-                    No instrument track yet — click an instrument in the
-                    Browser to add one.
+                    No instrument track yet — click an instrument in the Browser
+                    to add one.
                   </p>
                 }
               >
@@ -941,46 +1121,123 @@ export default function PianoRoll(props: {
           <span class="piano-value" data-testid="piano-count">
             {notes().length} note{notes().length === 1 ? "" : "s"}
           </span>
+          <span
+            class="piano-value piano-hover-key"
+            data-testid="piano-hover-key"
+            title="The note under the pointer."
+          >
+            {hoverKey() === null ? "" : noteName(hoverKey()!)}
+          </span>
         </div>
-        <div
-          ref={scrollEl}
-          class="piano-scroll"
-          data-testid="piano-scroll"
-          title="Click empty space to draw a note; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
-          onScroll={() => {
-            // The velocity lane tracks the grid's horizontal scroll.
-            if (velWrapEl !== undefined && scrollEl !== undefined) {
-              velWrapEl.scrollLeft = scrollEl.scrollLeft;
-            }
-          }}
-        >
-          <canvas
-            ref={canvasEl}
-            data-testid="piano-canvas"
-            width={gridW()}
-            height={GRID_H}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerCancel}
-          />
+        <div class="piano-frame">
+          <div class="piano-corner" aria-hidden="true" />
+          <div
+            ref={rulerWrapEl}
+            class="piano-ruler-wrap"
+            data-testid="piano-ruler"
+            title="Bar ruler — numbers mark bars, the small ticks mark beats."
+          >
+            <canvas
+              ref={rulerCanvasEl}
+              data-testid="piano-ruler-canvas"
+              width={gridW()}
+              height={RULER_H}
+            />
+          </div>
+          <div
+            ref={keysWrapEl}
+            class="piano-keys"
+            data-testid="piano-keys"
+            role="group"
+            aria-label="Piano keys: click to hear a note"
+            title="Piano keys: click to hear a note"
+          >
+            <canvas
+              ref={keysCanvasEl}
+              data-testid="piano-keys-canvas"
+              width={KEY_COL_W}
+              height={GRID_H}
+              onPointerDown={onKeysPointerDown}
+              onPointerMove={onKeysPointerMove}
+              onPointerLeave={() => setHoverKey(null)}
+            />
+          </div>
+          <div
+            ref={scrollEl}
+            class="piano-scroll"
+            data-testid="piano-scroll"
+            title="Click empty space to draw a note; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
+            onScroll={() => {
+              // The ruler and velocity lane track the grid's horizontal
+              // scroll, the keyboard column its vertical scroll.
+              if (scrollEl === undefined) return;
+              setScrollX(scrollEl.scrollLeft);
+              setScrollY(scrollEl.scrollTop);
+              if (velWrapEl !== undefined) {
+                velWrapEl.scrollLeft = scrollEl.scrollLeft;
+              }
+              if (rulerWrapEl !== undefined) {
+                rulerWrapEl.scrollLeft = scrollEl.scrollLeft;
+              }
+              if (keysWrapEl !== undefined) {
+                keysWrapEl.scrollTop = scrollEl.scrollTop;
+              }
+            }}
+          >
+            <canvas
+              ref={canvasEl}
+              data-testid="piano-canvas"
+              width={gridW()}
+              height={GRID_H}
+              data-row-h={ROW_H}
+              data-px-per-step={PX_PER_STEP}
+              data-step-ticks={STEP_TICKS}
+              data-key-col-w={KEY_COL_W}
+              data-ruler-h={RULER_H}
+              data-scroll-x={scrollX()}
+              data-scroll-y={scrollY()}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerCancel}
+              onPointerLeave={() => setHoverKey(null)}
+            />
+          </div>
+          <div
+            class="piano-vel-label"
+            title="Velocity — how hard each note plays."
+          >
+            Velocity
+          </div>
+          <div
+            ref={velWrapEl}
+            class="piano-vel"
+            title="Velocity lane — drag a bar up or down to set its note's velocity; dragging a selected bar moves every selected note by the same amount."
+          >
+            <canvas
+              ref={velCanvasEl}
+              data-testid="piano-vel-canvas"
+              width={gridW()}
+              height={VEL_H}
+              onPointerDown={onVelPointerDown}
+              onPointerMove={onVelPointerMove}
+              onPointerUp={onVelPointerUp}
+              onPointerCancel={onVelPointerCancel}
+            />
+          </div>
         </div>
-        <div
-          ref={velWrapEl}
-          class="piano-vel"
-          title="Velocity lane — drag a bar up or down to set its note's velocity; dragging a selected bar moves every selected note by the same amount."
-        >
-          <canvas
-            ref={velCanvasEl}
-            data-testid="piano-vel-canvas"
-            width={gridW()}
-            height={VEL_H}
-            onPointerDown={onVelPointerDown}
-            onPointerMove={onVelPointerMove}
-            onPointerUp={onVelPointerUp}
-            onPointerCancel={onVelPointerCancel}
-          />
-        </div>
+        <ul data-testid="piano-key-labels" hidden>
+          <For each={C_LABELS}>{(l) => <li data-key={l.key}>{l.name}</li>}</For>
+        </ul>
+        <ul data-testid="piano-ruler-bars" hidden>
+          <For each={rulerBars()}>
+            {(b) => (
+              <li data-bar={b.n} data-tick={b.tick}>
+                {b.n}
+              </li>
+            )}
+          </For>
+        </ul>
         <ul data-testid="piano-notes" hidden>
           <For each={notes()}>
             {(n) => (

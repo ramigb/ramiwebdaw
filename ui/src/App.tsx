@@ -201,33 +201,27 @@ export default function App(props: { transport?: Transport }) {
       });
   };
 
-  // Whether the open track's instrument is a kit sampler — the only
-  // kind `audition_note` accepts; a key with no pad is unplayable.
-  // Synths and melodic samplers play every key, so record mode writes
-  // them without auditioning (a failed audition must not block a note).
+  // A kit is the one instrument with unplayable keys — a key with no
+  // pad fails its audition and record mode must not write it. Synths,
+  // 808s, slicers and melodic samplers play every key, so on those
+  // tracks a failed audition (a melodic sampler with no playable
+  // sample, say) must not block a note.
   const openTrackIsKit = () => {
     const tid = pianoTrackId();
     const track = context()?.project.tracks?.find((t) => t.id === tid);
     const instrument = track?.kind?.instrument;
-    return (
-      instrument?.type !== "synth" &&
-      !(instrument?.type === "sampler" && instrument.mode?.type === "melodic")
-    );
+    return instrument?.type === "sampler" && instrument.mode?.type === "kit";
   };
 
   const auditionKey = (key: number) => {
     const track = pianoTrackId();
     if (track === undefined) return;
-    if (!openTrackIsKit()) {
-      if (recordArmed() && playing()) recordNote(key);
-      return;
-    }
     transport
       .dispatch({ cmd: "audition_note", args: { track, key } })
       .then((r) => {
-        // A key with no pad on the kit is just "nothing to play" — not an
-        // error worth showing — and record mode must not write it either.
-        if (!r.ok) return;
+        // A failed audition is never an error worth showing; on a kit
+        // it means "no pad on this key" — record mode writes nothing.
+        if (!r.ok && openTrackIsKit()) return;
         if (recordArmed() && playing()) recordNote(key);
       });
   };
@@ -557,13 +551,19 @@ export default function App(props: { transport?: Transport }) {
       >
         <ViewTabs context={context} onActivate={showAndFocus} />
         {viewState(context())?.view === "piano" ? (
-          <PianoRoll transport={transport} context={context} />
+          <PianoRoll
+            transport={transport}
+            context={context}
+            onAudition={auditionKey}
+          />
         ) : viewState(context())?.view === "playlist" ? (
           <Playlist
             transport={transport}
             context={context}
             playhead={playheadTicks}
-            seek={(ticks) => runTransport({ cmd: "set_playhead", args: { ticks } })}
+            seek={(ticks) =>
+              runTransport({ cmd: "set_playhead", args: { ticks } })
+            }
           />
         ) : viewState(context())?.view === "mixer" ? (
           <Mixer transport={transport} context={context} playing={playing} />

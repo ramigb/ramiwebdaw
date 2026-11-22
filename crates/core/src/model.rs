@@ -227,6 +227,10 @@ pub struct AudioFile {
     /// audio file (stem split, bounce, …); `None` for a plain import.
     #[serde(default)]
     pub derived_from: Option<AudioDerivation>,
+    /// Import order, 1 = first; the latest import has the highest
+    /// order; 0 = unknown (older project or a bad remote value).
+    #[serde(default)]
+    pub order: u64,
 }
 
 /// Where a derived [`AudioFile`] came from — e.g. `"stem:drums"` of
@@ -237,6 +241,18 @@ pub struct AudioDerivation {
     pub audio: String,
     /// Derivation kind: `"stem:drums"`, `"stem:bass"`, `"bounce"`, …
     pub kind: String,
+}
+
+/// The latest imported [`AudioFile`] — the `project.audio` entry with
+/// the highest `order`; ties (and all-`0` orders from an older
+/// project) break on the highest id. This is what "latest imported
+/// audio" means wherever a default source is picked — the map's key
+/// order says nothing about import order.
+pub fn latest_audio(project: &Project) -> Option<&AudioFile> {
+    project
+        .audio
+        .values()
+        .max_by(|a, b| (a.order, a.id.as_str()).cmp(&(b.order, b.id.as_str())))
 }
 
 /// Who wrote a chat message. Serializes as `"user"` or `"assistant"`.

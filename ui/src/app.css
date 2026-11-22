@@ -1236,13 +1236,53 @@ input[type="range"] {
   font-size: var(--text-xs);
 }
 
-.piano-scroll {
+/* The editor frame: one bordered block holding the ruler row, the
+ * keyboard column + scrollable grid row, and the velocity row. */
+.piano-frame {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  grid-template-rows: 20px minmax(0, 1fr) 72px;
+  overflow: hidden;
   background: var(--bg-0);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
+}
+
+.piano-corner {
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+/* Bar ruler: docked over the grid, horizontally scroll-synced to it
+ * (its own overflow stays hidden). */
+.piano-ruler-wrap {
+  min-width: 0;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+}
+
+.piano-ruler-wrap canvas {
+  display: block;
+}
+
+/* Keyboard column: docked left of the grid, vertically scroll-synced
+ * to it. Clicking a key auditions it. */
+.piano-keys {
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+}
+
+.piano-keys canvas {
+  display: block;
+  cursor: pointer;
+}
+
+.piano-scroll {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
 }
 
 .piano-scroll canvas {
@@ -1250,20 +1290,32 @@ input[type="range"] {
   cursor: crosshair;
 }
 
+.piano-vel-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  border-top: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+
 /* Velocity lane: a docked strip under the grid, horizontally
  * scroll-synced to it (its own overflow stays hidden). */
 .piano-vel {
-  flex: none;
-  height: 72px;
   overflow: hidden;
-  background: var(--bg-0);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-1);
+  border-top: 1px solid var(--border);
 }
 
 .piano-vel canvas {
   display: block;
   cursor: ns-resize;
+}
+
+.piano-hover-key {
+  min-width: 4ch;
 }
 
 .detail-strip {

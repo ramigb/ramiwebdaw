@@ -2530,13 +2530,17 @@ impl Core {
         }
         let audio_id = self.next_id();
         let PreparedAudio {
-            hash, name, info, ..
+            hash,
+            name,
+            info,
+            next_order,
+            ..
         } = prepared;
         let aid = audio_id.clone();
         self.commit(
             origin.clone(),
             &format!("Import audio \"{name}\""),
-            move |root| write_audio_entry(root, &aid, &hash, &name, &info, None),
+            move |root| write_audio_entry(root, &aid, &hash, &name, &info, None, next_order),
         )?;
         Ok(DispatchOk {
             value: json!({ "audio_id": audio_id }),
@@ -2589,6 +2593,7 @@ impl Core {
             hash,
             name,
             info,
+            next_order: next_audio_order(&project),
         })
     }
 
@@ -2696,6 +2701,7 @@ impl Core {
                     hash,
                     name,
                     info,
+                    next_order,
                 } = prepared;
                 let cid = clip_id.clone();
                 let aid = audio_id.clone();
@@ -2704,7 +2710,7 @@ impl Core {
                     &format!("Land take {take_idx} on clip \"{cid}\""),
                     move |root| {
                         if existing_id.is_none() {
-                            write_audio_entry(root, &aid, &hash, &name, &info, None)?;
+                            write_audio_entry(root, &aid, &hash, &name, &info, None, next_order)?;
                         }
                         let cm = clip_map(root, &cid)?;
                         let takes = match cm.get("takes") {
@@ -2733,6 +2739,7 @@ impl Core {
                     hash,
                     name,
                     info,
+                    next_order,
                 } = prepared;
                 let cid = clip_id.clone();
                 let aid = audio_id.clone();
@@ -2743,7 +2750,7 @@ impl Core {
                     &format!("Land recording on \"{tname}\""),
                     move |root| {
                         if existing_id.is_none() {
-                            write_audio_entry(root, &aid, &hash, &name, &info, None)?;
+                            write_audio_entry(root, &aid, &hash, &name, &info, None, next_order)?;
                         }
                         let clips = clips_container(root, &tid)?;
                         let cm = clips.push_container(LoroMap::new())?;
@@ -2987,12 +2994,16 @@ impl Core {
             name: String,
             audio_id: String,
             write_entry: bool,
+            order: u64,
             track_id: String,
             clip_id: String,
             len: u64,
             prepared: PreparedAudio,
         }
         let mut landings = Vec::with_capacity(prepared.len());
+        // Every entry written in the one commit still gets its own
+        // order: the prepare-time `next_order` plus a per-commit count.
+        let mut written = 0u64;
         for (stem, p) in prepared {
             let kind = format!("stem:{stem}");
             // Reuse the entry only when it IS this stem's provenance
@@ -3012,6 +3023,14 @@ impl Core {
             } else {
                 self.next_id()
             };
+            let write_entry = !reuse;
+            let order = if write_entry {
+                let o = p.next_order.saturating_add(written);
+                written += 1;
+                o
+            } else {
+                0
+            };
             let mut name = format!("{base} {stem}");
             if name.chars().count() > NAME_MAX_CHARS {
                 // Trim the source part so "<base> <stem>" still fits.
@@ -3030,7 +3049,8 @@ impl Core {
                 kind,
                 name,
                 audio_id,
-                write_entry: !reuse,
+                write_entry,
+                order,
                 track_id: self.next_id(),
                 clip_id: self.next_id(),
                 len,
@@ -3058,6 +3078,7 @@ impl Core {
                         name,
                         audio_id,
                         write_entry,
+                        order,
                         track_id,
                         clip_id,
                         len,
@@ -3072,6 +3093,7 @@ impl Core {
                             &prepared.name,
                             &prepared.info,
                             Some((&source_id, &kind)),
+                            order,
                         )?;
                     }
                     // Same layout `add_track` kind:"audio" writes, appended
@@ -13727,6 +13749,25 @@ struct PreparedAudio {
     name: String,
     /// Sniffed header values (sample rate, channels, frames).
     info: media::AudioInfo,
+    /// The `order` a new entry gets if one is written — one above the
+    /// highest `order` in `project.audio` at prepare time.
+    next_order: u64,
+}
+
+/// The `order` the next `project.audio` entry gets: one above the
+/// highest current `order` — 1 when the map is empty or every entry
+/// still reads 0 (an older project or bad remote values). Every
+/// audio-entry writer goes through [`write_audio_entry`] in the same
+/// commit, so the order grows with each landed file (imports, stems,
+/// recording takes).
+fn next_audio_order(project: &Project) -> u64 {
+    project
+        .audio
+        .values()
+        .map(|a| a.order)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
 }
 
 /// Writes an `audio` metadata map inside a commit — the same layout
@@ -13734,7 +13775,9 @@ struct PreparedAudio {
 /// and [`Core::add_stem_tracks`], which land the entry and its
 /// clip/take in the same commit. `derived_from` is `Some((source
 /// audio id, kind))` for derived files (stem splits store
-/// `("stem:<stem>")`); `None` writes the plain-import `null`.
+/// `("stem:<stem>")`); `None` writes the plain-import `null`. `order`
+/// is the entry's import order — the caller's [`next_audio_order`]
+/// plus the count of entries already written in this commit.
 fn write_audio_entry(
     root: &LoroMap,
     id: &str,
@@ -13742,6 +13785,7 @@ fn write_audio_entry(
     name: &str,
     info: &media::AudioInfo,
     derived_from: Option<(&str, &str)>,
+    order: u64,
 ) -> LoroResult<()> {
     let audio = root.ensure_mergeable_map(K_AUDIO)?;
     let am = audio.insert_container(id, LoroMap::new())?;
@@ -13751,6 +13795,7 @@ fn write_audio_entry(
     am.insert("sample_rate", i64::from(info.sample_rate))?;
     am.insert("channels", i64::from(info.channels))?;
     am.insert("frames", i64::try_from(info.frames).unwrap_or(i64::MAX))?;
+    am.insert("order", i64::try_from(order).unwrap_or(i64::MAX))?;
     // Materialize reads `derived_from` as a PLAIN value map
     // (`LoroValue::Map`) or null — a LoroMap container here would be
     // dropped with a warning.
