@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the main window (event listen/emit, agent provider fetch)",
+  "description": "Default capability for the main window (event listen/emit, agent provider fetch, open-file dialog)",
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "dialog:allow-open",
     {
       "identifier": "http:default",
       "allow": [

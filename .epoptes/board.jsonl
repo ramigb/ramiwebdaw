@@ -1204,3 +1204,7 @@
 {"ts":"2026-11-22T17:49:42.616Z","op":"comment","id":"C-299","text":"Settings is a 320 px right side panel; one side panel at a time (Agent/Settings), Esc + close button; 4 new vitest","by":"orchestrator","cycle":44}
 {"ts":"2026-11-22T17:49:42.925Z","op":"set","id":"C-301","by":"orchestrator","cycle":44,"column":"done"}
 {"ts":"2026-11-22T17:49:42.927Z","op":"comment","id":"C-301","text":"Steps rows = pad name + steps with beat numbers/shading; Instrument panel pad strip (gain/pan/pitch/start/end/ADSR/choke/mode/row length/remove), one update_pad per release; new vitest","by":"orchestrator","cycle":44}
+{"ts":"2026-11-22T17:53:50.128Z","op":"set","id":"C-303","by":"orchestrator","cycle":45,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T18:06:09.605Z","op":"set","id":"C-303","by":"orchestrator","cycle":45,"column":"review"}
+{"ts":"2026-11-22T18:18:29.433Z","op":"set","id":"C-303","by":"orchestrator","cycle":45,"column":"done"}
+{"ts":"2026-11-22T18:18:29.436Z","op":"comment","id":"C-303","text":"Import audio button (Browser: new audio track clip, one undo step; Slicer Source: Import… = import_audio + set_instrument in one tx), full-width Add folder, pickPath.ts helper (Tauri dialog / inline path field), latestAudioId by order, actionable errors; tauri-plugin-dialog wired in src-tauri (needs Rami's Windows check). check.sh + milestones-check M1 green.","by":"orchestrator","cycle":45}

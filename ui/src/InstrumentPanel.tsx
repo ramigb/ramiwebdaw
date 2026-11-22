@@ -32,10 +32,11 @@ import {
   type PatternView,
 } from "./openPattern";
 import SlicerView from "./SlicerView";
-import { SAMPLE_DRAG_MIME } from "./Browser";
+import { baseName, SAMPLE_DRAG_MIME } from "./Browser";
 import { kindOf, type InstrumentKind } from "./trackActions";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
-import { Trash2 } from "lucide-solid";
+import { pickPaths } from "./pickPath";
+import { FileUp, Trash2 } from "lucide-solid";
 import "./steps.css";
 
 /** One `list_instruments_and_presets` preset row. */
@@ -629,6 +630,72 @@ export default function InstrumentPanel(props: {
     if (preset !== "slicer") pickPreset(preset);
   };
 
+  /** The Import… button's inline path field in browser mode (outside
+   * Tauri pickPaths says "no-dialog" — there is no native picker). */
+  const [slicerImportPath, setSlicerImportPath] = createSignal("");
+  const [slicerImportOpen, setSlicerImportOpen] = createSignal(false);
+
+  /** Import a file and load it as this track's Slicer source in ONE
+   * undo step — `import_audio` then `set_instrument` inside one
+   * `begin_tx`…`end_tx` (end always sent once begin succeeded, like
+   * dropAudioFiles). Resolves a pending Slicer preset pick too. */
+  const importForSlicer = async (path: string) => {
+    const tid = trackId();
+    const trimmed = path.trim();
+    if (tid === undefined || trimmed === "") return;
+    const send = async (cmd: Command) => {
+      const r = await props.transport.dispatch(cmd);
+      if (!r.ok) throw new Error(r.error.message);
+      return r.value;
+    };
+    try {
+      await send({
+        cmd: "begin_tx",
+        args: { label: "Import audio for Slicer" },
+      });
+      try {
+        const v = await send({ cmd: "import_audio", args: { path: trimmed } });
+        const audio = (v as { audio_id?: unknown }).audio_id;
+        if (typeof audio !== "string") {
+          throw new Error("import_audio returned no audio_id");
+        }
+        await send({
+          cmd: "set_instrument",
+          args: { track: tid, preset: "slicer", audio },
+        });
+      } finally {
+        await props.transport
+          .dispatch({ cmd: "end_tx", args: {} })
+          .catch(() => {});
+      }
+      setError(null);
+      setSlicerImportPath("");
+      setSlicerImportOpen(false);
+      if (slicerPickFor() === tid) setSlicerPickFor(null);
+    } catch (e) {
+      setError(
+        `Couldn't import ${baseName(trimmed)}: only WAV and MP3 files work, and the path must be a full path to a file on this computer.`,
+      );
+    }
+  };
+
+  /** The native file dialog in Tauri; the docked inline path field
+   * everywhere else. */
+  const onSlicerImportClick = () => {
+    pickPaths("audio").then(
+      (r) => {
+        if (r === "no-dialog") {
+          setSlicerImportOpen((v) => !v);
+          return;
+        }
+        const first = r[0];
+        if (first !== undefined) void importForSlicer(first);
+      },
+      // A dead dialog plugin still leaves the inline field.
+      () => setSlicerImportOpen(true),
+    );
+  };
+
   /** The Source pick is the commit: ONE `set_instrument` with both
    * the slicer preset and the chosen file. Picking the blank or the
    * already-set file snaps back without dispatching (re-setting the
@@ -784,18 +851,9 @@ export default function InstrumentPanel(props: {
             </p>
           </Show>
           <Show when={showSlicerPick()}>
-            <Show
-              when={audioEntries().length > 0}
-              fallback={
-                <p class="iparam-hint inext" data-testid="slicer-audio-empty">
-                  Import an audio file first: drag a WAV or MP3 file from your
-                  computer onto the Playlist. Then pick it here as the Slicer's
-                  source.
-                </p>
-              }
-            >
-              <label class="iparam">
-                <span class="iparam-name">Source</span>
+            <div class="iparam">
+              <span class="iparam-name">Source</span>
+              <Show when={audioEntries().length > 0}>
                 <select
                   data-testid="slicer-audio-pick"
                   value={slicerAudio()}
@@ -812,7 +870,48 @@ export default function InstrumentPanel(props: {
                     {(a) => <option value={a().id}>{a().name}</option>}
                   </Index>
                 </select>
-              </label>
+              </Show>
+              <button
+                type="button"
+                data-testid="slicer-audio-import"
+                aria-label="Import an audio file for the Slicer"
+                title="Import an audio file for the Slicer"
+                onClick={onSlicerImportClick}
+              >
+                <FileUp />
+                Import…
+              </button>
+            </div>
+            <Show when={slicerImportOpen()}>
+              <div class="iparam" data-testid="slicer-import-row">
+                <input
+                  type="text"
+                  data-testid="slicer-import-input"
+                  placeholder="/path/to/file.wav"
+                  title="The full path of a WAV or MP3 file on this computer."
+                  value={slicerImportPath()}
+                  onInput={(e) => setSlicerImportPath(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      void importForSlicer(slicerImportPath());
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="slicer-import-submit"
+                  title="Import this file and load it as this track's Slicer source."
+                  onClick={() => void importForSlicer(slicerImportPath())}
+                >
+                  Import
+                </button>
+              </div>
+            </Show>
+            <Show when={audioEntries().length === 0}>
+              <p class="iparam-hint inext" data-testid="slicer-audio-empty">
+                Import an audio file first: click Import… next to Source to pick
+                a WAV or MP3 file.
+              </p>
             </Show>
           </Show>
           {/* The capture block renders BEFORE the kind-specific

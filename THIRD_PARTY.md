@@ -33,6 +33,7 @@ date when adding dependencies or pinned model downloads.
 | tauri | 2 | MIT OR Apache-2.0 | src-tauri (desktop shell, IPC) |
 | tauri-build | 2 | MIT OR Apache-2.0 | src-tauri (build script) |
 | tauri-plugin-http | 2.9 | MIT OR Apache-2.0 | src-tauri (CORS-free fetch for agent providers) |
+| tauri-plugin-dialog | 2.8 | MIT OR Apache-2.0 | src-tauri (native open-file/folder picker for Import audio and Add folder) |
 | keyring | 3.6 | MIT OR Apache-2.0 | src-tauri (provider API keys in the OS keychain) |
 | ort | 2.0.0-rc.15 | MIT OR Apache-2.0 | crates/ml (ONNX Runtime sessions for CLAP/Demucs/Basic Pitch) |
 | ONNX Runtime | 1.32 | MIT | crates/ml (inference runtime; loaded at runtime via ort `load-dynamic` on Linux from `<data dir>/ramiwebdaw/onnxruntime/` or `ORT_DYLIB_PATH`; statically linked elsewhere). Linux dev builds load it from the pinned PyPI wheel via scripts/fetch-models.sh; Windows/macOS link ort's prebuilt. |
@@ -62,6 +63,7 @@ date when adding dependencies or pinned model downloads.
 | @ai-sdk/openai | 4.0.121 | Apache-2.0 | ui/src/agent (LLM providers / tool loop) |
 | @ai-sdk/openai-compatible | 3.0.93 | Apache-2.0 | ui/src/agent (LLM providers / tool loop) |
 | @tauri-apps/plugin-http | 2.9.0 | MIT OR Apache-2.0 | ui (Tauri fetch without CORS) |
+| @tauri-apps/plugin-dialog | 2.8.4 | MIT OR Apache-2.0 | ui (native open-file/folder picker) |
 | ai | 7.0.177 | Apache-2.0 | ui/src/agent (LLM providers / tool loop) |
 | zod | 4.6.7 | MIT | ui/src/agent (LLM providers / tool loop) |
 | CLAP HTSAT-unfused (Xenova ONNX export of laion/clap-htsat-unfused) | rev c28f288 | Apache-2.0 | crates/ml (vibe search audio/text embeddings; downloaded on demand by download_model / scripts/fetch-models.sh, not bundled) |

@@ -378,6 +378,111 @@ describe("instrument panel", () => {
     await waitFor(() => expect(queryByTestId(`step-row-${SNARE}`)).toBeNull());
   });
 
+  it("the Slicer Source Import… button reveals a docked path field and loads the file in one undo step", async () => {
+    const transport = new FakeTransport();
+    // The fake cannot read files: answer import_audio with a seeded
+    // id like a real core would; set_instrument then runs for real.
+    const audio = transport.seedAudio({
+      name: "break.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 176400,
+    });
+    const { track_id } = await dispatch(transport, {
+      cmd: "add_track",
+      args: { kind: "instrument" },
+    });
+    await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track: track_id },
+    });
+    const real = transport.dispatch.bind(transport);
+    const spy = vi
+      .spyOn(transport, "dispatch")
+      .mockImplementation(
+        (cmd: unknown, opts?: Parameters<FakeTransport["dispatch"]>[1]) =>
+          (cmd as { cmd: string }).cmd === "import_audio"
+            ? Promise.resolve({
+                ok: true,
+                value: { audio_id: audio },
+                changed: true,
+              } as const)
+            : real(cmd, opts),
+      );
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("instrument-preset"));
+
+    // A pending Slicer pick shows the Source row with the Import…
+    // button; outside Tauri it reveals the docked path field.
+    fireEvent.change(utils.getByTestId("instrument-preset"), {
+      target: { value: "slicer" },
+    });
+    fireEvent.click(
+      await waitFor(() => utils.getByTestId("slicer-audio-import")),
+    );
+    const input = await waitFor(() => utils.getByTestId("slicer-import-input"));
+    fireEvent.input(input, { target: { value: "/music/break.wav" } });
+    fireEvent.click(utils.getByTestId("slicer-import-submit"));
+
+    await waitFor(() => utils.getByTestId("slicer-view"));
+    const TX_CMDS = new Set([
+      "begin_tx",
+      "import_audio",
+      "set_instrument",
+      "end_tx",
+    ]);
+    const cmds = spy.mock.calls
+      .map(([c]) => (c as { cmd: string }).cmd)
+      .filter((c) => TX_CMDS.has(c));
+    expect(cmds).toEqual([
+      "begin_tx",
+      "import_audio",
+      "set_instrument",
+      "end_tx",
+    ]);
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "begin_tx",
+      args: { label: "Import audio for Slicer" },
+    });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_instrument",
+      args: { track: track_id, preset: "slicer", audio },
+    });
+    // The pick resolved: the Source select shows the new file.
+    expect(
+      (utils.getByTestId("slicer-audio-pick") as HTMLSelectElement).value,
+    ).toBe(audio);
+  });
+
+  it("a rejected Slicer import shows an actionable error, not raw tool text", async () => {
+    const transport = new FakeTransport();
+    const { track_id } = await dispatch(transport, {
+      cmd: "add_track",
+      args: { kind: "instrument" },
+    });
+    await dispatch(transport, {
+      cmd: "create_pattern",
+      args: { track: track_id },
+    });
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("instrument-preset"));
+
+    fireEvent.change(utils.getByTestId("instrument-preset"), {
+      target: { value: "slicer" },
+    });
+    fireEvent.click(
+      await waitFor(() => utils.getByTestId("slicer-audio-import")),
+    );
+    const input = await waitFor(() => utils.getByTestId("slicer-import-input"));
+    fireEvent.input(input, { target: { value: "/gone.wav" } });
+    fireEvent.click(utils.getByTestId("slicer-import-submit"));
+
+    const line = await waitFor(() => utils.getByTestId("instrument-error"));
+    expect(line.textContent).toContain("Couldn't import gone.wav");
+    expect(line.textContent).toContain("only WAV and MP3 files work");
+    expect(line.textContent).not.toContain("import_audio");
+  });
+
   it("record-armed PC keys write notes on a synth track's pattern", async () => {
     const { transport, patternId, getByRole, getByTestId } =
       await renderProject("synth_basic", { playing: true, playhead: 400 });

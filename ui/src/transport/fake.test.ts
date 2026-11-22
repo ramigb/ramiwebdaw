@@ -227,6 +227,45 @@ describe("FakeTransport sections + audio", () => {
     });
   });
 
+  it("seedAudio assigns order like next_audio_order and get_context carries it", async () => {
+    const t = new FakeTransport();
+    const a = t.seedAudio({
+      name: "a.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    const b = t.seedAudio({
+      name: "b.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    // An explicit order seeds an older-project shape; the next
+    // auto-assigned order is still one above the highest existing.
+    const c = t.seedAudio({
+      name: "c.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+      order: 9,
+    });
+    const d = t.seedAudio({
+      name: "d.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+
+    const ctx = (await t.query({ query: "get_context", args: {} })) as {
+      project: { audio: Record<string, { order: number }> };
+    };
+    expect(ctx.project.audio[a].order).toBe(1);
+    expect(ctx.project.audio[b].order).toBe(2);
+    expect(ctx.project.audio[c].order).toBe(9);
+    expect(ctx.project.audio[d].order).toBe(10);
+  });
+
   it("add_audio_clip rejects instrument tracks and unknown audio with valid ids", async () => {
     const t = new FakeTransport();
     const audio = t.seedAudio({

@@ -12,7 +12,9 @@
  * `search_samples` for both the kit listing and live search,
  * `ml_status` for download/index progress, `list_instruments_and_presets`
  * for the Instruments section (clicking a preset dispatches `add_track`
- * with `instrument_preset`), and `preview_sample` when a kit or folder
+ * with `instrument_preset`), `import_audio`/`add_track`/`add_audio_clip`
+ * from the Import audio button (the same transaction `dropAudioFiles`
+ * runs for an OS file drop), and `preview_sample` when a kit or folder
  * hit is clicked. Replies are untrusted and parsed defensively, like
  * the step sequencer.
  *
@@ -42,8 +44,18 @@ import {
   kindOf,
 } from "./trackActions";
 import { openPatternTarget } from "./openPattern";
-import { AudioWaveform, Drum, KeyboardMusic, Plus, Scissors } from "lucide-solid";
+import {
+  AudioWaveform,
+  Drum,
+  FileUp,
+  FolderPlus,
+  KeyboardMusic,
+  Plus,
+  Scissors,
+} from "lucide-solid";
 import { dropAudioFiles } from "./audioDrop";
+import { pickPaths } from "./pickPath";
+import { latestAudioId } from "./latestAudio";
 import ContextMenu, { type MenuItem, type MenuState } from "./ContextMenu";
 
 /** One icon per instrument, so the list reads at a glance. */
@@ -234,13 +246,14 @@ function vibeStatus(reply: unknown): string | null {
   return typeof s === "string" ? s : null;
 }
 
-/** A folder path's last segment for the one-line indexing readout. */
-function shortFolderName(folder: string): string {
-  const trimmed = folder.replace(/[\\/]+$/, "");
+/** A path's last segment — a folder's name in the indexing readout,
+ * a file's name in the import status/error lines. */
+export function baseName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
   const base = trimmed.slice(
     Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1,
   );
-  return base === "" ? folder : base;
+  return base === "" ? path : base;
 }
 
 export default function Browser(props: {
@@ -251,7 +264,22 @@ export default function Browser(props: {
   const [kitLoaded, setKitLoaded] = createSignal(false);
   const [folders, setFolders] = createSignal<string[]>([]);
   const [folderPath, setFolderPath] = createSignal("");
-  const [folderError, setFolderError] = createSignal<string | null>(null);
+  // `open` flags reveal the docked inline path rows in browser mode
+  // (there is no native dialog outside Tauri — pickPaths says
+  // "no-dialog"). `text` is the actionable line; `detail` keeps the
+  // raw core message for the title tooltip only.
+  const [folderFieldOpen, setFolderFieldOpen] = createSignal(false);
+  const [folderError, setFolderError] = createSignal<{
+    text: string;
+    detail?: string;
+  } | null>(null);
+  const [importPath, setImportPath] = createSignal("");
+  const [importFieldOpen, setImportFieldOpen] = createSignal(false);
+  const [importStatus, setImportStatus] = createSignal<string | null>(null);
+  const [importError, setImportError] = createSignal<{
+    text: string;
+    detail?: string;
+  } | null>(null);
   const [hits, setHits] = createSignal<SampleHit[] | null>(null);
   const [searchError, setSearchError] = createSignal<string | null>(null);
   const [previewError, setPreviewError] = createSignal<string | null>(null);
@@ -394,8 +422,7 @@ export default function Browser(props: {
           st.indexing
             .filter((e) => e.state === "indexing")
             .map(
-              (e) =>
-                `Indexing ${e.done}/${e.total} · ${shortFolderName(e.folder)}`,
+              (e) => `Indexing ${e.done}/${e.total} · ${baseName(e.folder)}`,
             ),
         );
         const wasBusy = mlBusy;
@@ -432,11 +459,18 @@ export default function Browser(props: {
     if (mlTimer !== undefined) clearTimeout(mlTimer);
   });
 
-  const addFolder = () => {
-    const path = folderPath().trim();
-    if (path === "") return;
+  // What a failed folder add reads like: actionable, the raw core
+  // message kept only in the line's title tooltip.
+  const FOLDER_ERR =
+    "Couldn't add that folder: type the full path to an existing folder (e.g. /home/you/Samples or C:\\Samples).";
+  const IMPORT_ERR = (name: string) =>
+    `Couldn't import ${name}: only WAV and MP3 files work, and the path must be a full path to a file on this computer.`;
+
+  const addFolder = (path: string) => {
+    const trimmed = path.trim();
+    if (trimmed === "") return;
     props.transport
-      .dispatch({ cmd: "add_library_folder", args: { path } })
+      .dispatch({ cmd: "add_library_folder", args: { path: trimmed } })
       .then((r) => {
         if (r.ok) {
           setFolderError(null);
@@ -446,9 +480,75 @@ export default function Browser(props: {
           // finds out whether there is a job to watch.
           kickMlPoll();
         } else {
-          setFolderError(r.error.message);
+          setFolderError({ text: FOLDER_ERR, detail: r.error.message });
         }
       });
+  };
+
+  /** The full-width button: the native folder dialog in Tauri, the
+   * docked inline path field everywhere else. */
+  const onAddFolderClick = () => {
+    pickPaths("folder").then(
+      (r) => {
+        if (r === "no-dialog") {
+          setFolderFieldOpen((v) => !v);
+          return;
+        }
+        for (const path of r) addFolder(path);
+      },
+      // A dead dialog plugin still leaves the inline field.
+      () => setFolderFieldOpen(true),
+    );
+  };
+
+  /** Import audio files onto a new audio track at bar 1 — the same
+   * one-undo-step transaction an OS file drop runs, with the label
+   * History should read. */
+  const importAudio = (paths: string[]) => {
+    if (paths.every((p) => p.trim() === "")) return;
+    const files = paths.filter((p) => /\.(wav|mp3)$/i.test(p));
+    if (files.length === 0) {
+      setImportStatus(null);
+      setImportError({
+        text: IMPORT_ERR(baseName(paths[0] ?? "that file")),
+      });
+      return;
+    }
+    dropAudioFiles(props.transport, files, { tick: 0 }, "Import audio").then(
+      () => {
+        const name =
+          files.length === 1
+            ? baseName(files[0])
+            : `${baseName(files[0])} and ${files.length - 1} more`;
+        setImportError(null);
+        setImportStatus(
+          `Imported ${name} onto a new audio track. Click Slicer to chop it.`,
+        );
+        setImportPath("");
+      },
+      (e: unknown) => {
+        setImportStatus(null);
+        setImportError({
+          text: IMPORT_ERR(baseName(files[0])),
+          detail: e instanceof Error ? e.message : String(e),
+        });
+      },
+    );
+  };
+
+  /** The full-width button: the native audio-file dialog in Tauri,
+   * the docked inline path field everywhere else. */
+  const onImportClick = () => {
+    pickPaths("audio").then(
+      (r) => {
+        if (r === "no-dialog") {
+          setImportFieldOpen((v) => !v);
+          return;
+        }
+        if (r.length > 0) importAudio(r);
+      },
+      () => setImportFieldOpen(true),
+    );
   };
 
   const onDragStart = (e: DragEvent, sample: string) => {
@@ -472,11 +572,10 @@ export default function Browser(props: {
   const addInstrumentTrack = (preset: string, name: string) => {
     let adding: Promise<string>;
     if (preset === "slicer") {
-      const audio = Object.values(props.context?.()?.project.audio ?? {});
-      const latest = audio[audio.length - 1]?.id;
-      if (typeof latest !== "string") {
+      const latest = latestAudioId(props.context?.()?.project);
+      if (latest === undefined) {
         setTrackError(
-          "The Slicer chops an audio file. Import one first: drag a WAV or MP3 from your computer onto the Playlist, then click Slicer again.",
+          "The Slicer chops an audio file. Import one first: click Import audio above, then click Slicer again.",
         );
         return;
       }
@@ -507,11 +606,8 @@ export default function Browser(props: {
     const id = openPatternTarget(ctx).trackId;
     return ctx?.project.tracks?.find((t) => t.id === id);
   };
-  const latestAudio = (): string | undefined => {
-    const audio = Object.values(props.context?.()?.project.audio ?? {});
-    const id = audio[audio.length - 1]?.id;
-    return typeof id === "string" ? id : undefined;
-  };
+  const latestAudio = (): string | undefined =>
+    latestAudioId(props.context?.()?.project);
   /** Run a gesture; a failure lands in the Browser's error line. */
   const act = (p: Promise<unknown>) =>
     p.then(
@@ -535,14 +631,14 @@ export default function Browser(props: {
         : t.kind?.type !== "instrument"
           ? `${t.name} is an audio track — it can't hold an instrument.`
           : preset === "slicer" && audio === undefined
-            ? "Import an audio file first (drag a WAV or MP3 onto the Playlist)."
+            ? "Import an audio file first: click Import audio above."
             : undefined;
     openMenu(e, name, [
       {
         label: "Add as a new track",
         disabled:
           preset === "slicer" && audio === undefined
-            ? "Import an audio file first (drag a WAV or MP3 onto the Playlist)."
+            ? "Import an audio file first: click Import audio above."
             : undefined,
         run: () => addInstrumentTrack(preset, name),
       },
@@ -579,7 +675,10 @@ export default function Browser(props: {
               : undefined,
         run: () =>
           act(
-            send({ cmd: "add_pad", args: { track: t!.id, key: key!, sample: ref } }),
+            send({
+              cmd: "add_pad",
+              args: { track: t!.id, key: key!, sample: ref },
+            }),
           ),
       },
       {
@@ -636,8 +735,7 @@ export default function Browser(props: {
       {
         label: "Add to the Playlist (new audio track at bar 1)",
         disabled: why,
-        run: () =>
-          act(dropAudioFiles(props.transport, [path!], { tick: 0 })),
+        run: () => act(dropAudioFiles(props.transport, [path!], { tick: 0 })),
       },
       {
         label: "New Slicer track from this file",
@@ -777,6 +875,70 @@ export default function Browser(props: {
 
       <section
         class="browser-section"
+        data-testid="browser-audio"
+        aria-label="Audio"
+      >
+        <h2 class="browser-heading">Audio</h2>
+        <button
+          type="button"
+          class="browser-action"
+          data-testid="browser-import-audio"
+          aria-label="Import audio"
+          title="Import a WAV or MP3 file from your computer onto a new audio track in the Playlist."
+          onClick={onImportClick}
+        >
+          <FileUp />
+          Import audio
+        </button>
+        <Show when={importFieldOpen()}>
+          <div class="browser-field" data-testid="browser-import-row">
+            <input
+              data-testid="browser-import-input"
+              type="text"
+              placeholder="/path/to/file.wav"
+              title="The full path of a WAV or MP3 file on this computer."
+              value={importPath()}
+              onInput={(e) => {
+                setImportPath(e.currentTarget.value);
+                setImportError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") importAudio([importPath().trim()]);
+              }}
+            />
+            <button
+              type="button"
+              data-testid="browser-import-submit"
+              title="Import this file onto a new audio track in the Playlist."
+              onClick={() => importAudio([importPath().trim()])}
+            >
+              Import
+            </button>
+          </div>
+        </Show>
+        <Show when={importStatus() !== null}>
+          <p
+            class="browser-note"
+            role="status"
+            data-testid="browser-import-status"
+          >
+            {importStatus()}
+          </p>
+        </Show>
+        <Show when={importError() !== null}>
+          <p
+            class="field-error"
+            data-testid="browser-import-error"
+            role="alert"
+            title={importError()!.detail}
+          >
+            {importError()!.text}
+          </p>
+        </Show>
+      </section>
+
+      <section
+        class="browser-section"
         data-testid="browser-instruments"
         aria-label="Instruments"
       >
@@ -864,37 +1026,51 @@ export default function Browser(props: {
             No folders yet — add one to index its audio files.
           </p>
         </Show>
-        <div class="browser-add">
-          <input
-            data-testid="browser-folder-input"
-            type="text"
-            placeholder="/path/to/samples"
-            title="Absolute path of a folder of audio files to index."
-            value={folderPath()}
-            onInput={(e) => {
-              setFolderPath(e.currentTarget.value);
-              setFolderError(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") addFolder();
-            }}
-          />
-          <button
-            type="button"
-            data-testid="browser-add-folder"
-            title="Index this folder so its audio files show up in search."
-            onClick={addFolder}
-          >
-            Add
-          </button>
-        </div>
+        <button
+          type="button"
+          class="browser-action"
+          data-testid="browser-add-folder"
+          aria-label="Add folder"
+          title="Pick a folder of audio files to index so its samples show up in search."
+          onClick={onAddFolderClick}
+        >
+          <FolderPlus />
+          Add folder
+        </button>
+        <Show when={folderFieldOpen()}>
+          <div class="browser-field" data-testid="browser-folder-row">
+            <input
+              data-testid="browser-folder-input"
+              type="text"
+              placeholder="/path/to/samples"
+              title="Absolute path of a folder of audio files to index."
+              value={folderPath()}
+              onInput={(e) => {
+                setFolderPath(e.currentTarget.value);
+                setFolderError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") addFolder(folderPath());
+              }}
+            />
+            <button
+              type="button"
+              data-testid="browser-folder-submit"
+              title="Index this folder so its audio files show up in search."
+              onClick={() => addFolder(folderPath())}
+            >
+              Add
+            </button>
+          </div>
+        </Show>
         <Show when={folderError() !== null}>
           <p
             class="field-error"
             data-testid="browser-folder-error"
             role="alert"
+            title={folderError()!.detail}
           >
-            {folderError()}
+            {folderError()!.text}
           </p>
         </Show>
       </section>

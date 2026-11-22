@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import Browser from "./Browser";
 import { FakeTransport } from "./transport/fake";
 import type { Transport } from "./transport/transport";
+import type { DispatchResult } from "./transport";
+import type { ProjectContext } from "./store";
 
 afterEach(cleanup);
 
@@ -50,10 +52,14 @@ describe("browser", () => {
     );
 
     const spy = vi.spyOn(transport, "dispatch");
-    fireEvent.input(utils.getByTestId("browser-folder-input"), {
-      target: { value: "/samples/new" },
-    });
+    // Outside Tauri the Add folder button reveals the docked path
+    // field instead of opening a native dialog.
     fireEvent.click(utils.getByTestId("browser-add-folder"));
+    const input = await waitFor(() =>
+      utils.getByTestId("browser-folder-input"),
+    );
+    fireEvent.input(input, { target: { value: "/samples/new" } });
+    fireEvent.click(utils.getByTestId("browser-folder-submit"));
 
     expect(spy).toHaveBeenCalledWith({
       cmd: "add_library_folder",
@@ -66,20 +72,23 @@ describe("browser", () => {
     );
   });
 
-  it("shows the core's error text when add_library_folder is rejected", async () => {
+  it("shows an actionable error when add_library_folder is rejected", async () => {
     const transport = new FakeTransport({
       library: { folders: [], dirs: [] },
     });
     const utils = render(() => <Browser transport={transport} />);
-    fireEvent.input(utils.getByTestId("browser-folder-input"), {
-      target: { value: "/missing" },
-    });
     fireEvent.click(utils.getByTestId("browser-add-folder"));
-    await waitFor(() =>
-      expect(utils.getByTestId("browser-folder-error").textContent).toContain(
-        "does not exist",
-      ),
+    const input = await waitFor(() =>
+      utils.getByTestId("browser-folder-input"),
     );
+    fireEvent.input(input, { target: { value: "/missing" } });
+    fireEvent.click(utils.getByTestId("browser-folder-submit"));
+
+    const line = await waitFor(() => utils.getByTestId("browser-folder-error"));
+    // The visible line is actionable; the core's raw message lives in
+    // the title tooltip only.
+    expect(line.textContent).toContain("Couldn't add that folder");
+    expect(line.getAttribute("title")).toContain("does not exist");
   });
 
   it("folder results are listed but not draggable", async () => {
@@ -95,14 +104,166 @@ describe("browser", () => {
     // A visible "+" adds it to the Playlist (the right-click menu's
     // "Add to the Playlist" is only a shortcut for it).
     expect(
-      utils.getByTestId("result-folder-add-deep_kick_01").getAttribute(
-        "aria-label",
-      ),
+      utils
+        .getByTestId("result-folder-add-deep_kick_01")
+        .getAttribute("aria-label"),
     ).toBe("Add deep_kick_01 to the Playlist");
 
     // The kit hit on the same search IS draggable.
     const kitItem = utils.getByTestId("result-kit-kick");
     expect(kitItem.getAttribute("draggable")).toBe("true");
+  });
+
+  it("Import audio reveals a docked path field outside Tauri and imports in one undo step", async () => {
+    const transport = new FakeTransport();
+    const audioId = transport.seedAudio({
+      name: "loop.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+    });
+    // The fake cannot read files: answer import_audio with the seeded
+    // id like a real core would; every other command runs for real.
+    const real = transport.dispatch.bind(transport);
+    const spy = vi
+      .spyOn(transport, "dispatch")
+      .mockImplementation(
+        (cmd: unknown, opts?: Parameters<FakeTransport["dispatch"]>[1]) =>
+          (cmd as { cmd: string }).cmd === "import_audio"
+            ? Promise.resolve<DispatchResult>({
+                ok: true,
+                value: { audio_id: audioId },
+                changed: true,
+              })
+            : real(cmd, opts),
+      );
+    const utils = render(() => <Browser transport={transport} />);
+
+    fireEvent.click(utils.getByTestId("browser-import-audio"));
+    const input = await waitFor(() =>
+      utils.getByTestId("browser-import-input"),
+    );
+    fireEvent.input(input, { target: { value: "/music/loop.wav" } });
+    fireEvent.click(utils.getByTestId("browser-import-submit"));
+
+    await waitFor(() =>
+      expect(utils.getByTestId("browser-import-status").textContent).toBe(
+        "Imported loop.wav onto a new audio track. Click Slicer to chop it.",
+      ),
+    );
+    const calls = spy.mock.calls.map(([c]) => c as { cmd: string });
+    expect(calls.map((c) => c.cmd)).toEqual([
+      "begin_tx",
+      "import_audio",
+      "add_track",
+      "add_audio_clip",
+      "end_tx",
+    ]);
+    expect((spy.mock.calls[0][0] as { args: unknown }).args).toEqual({
+      label: "Import audio",
+    });
+  });
+
+  it("a rejected audio import shows an actionable error, not raw tool text", async () => {
+    const transport = new FakeTransport();
+    const utils = render(() => <Browser transport={transport} />);
+
+    fireEvent.click(utils.getByTestId("browser-import-audio"));
+    const input = await waitFor(() =>
+      utils.getByTestId("browser-import-input"),
+    );
+    fireEvent.input(input, { target: { value: "/gone.wav" } });
+    fireEvent.click(utils.getByTestId("browser-import-submit"));
+
+    const line = await waitFor(() => utils.getByTestId("browser-import-error"));
+    expect(line.textContent).toContain("Couldn't import gone.wav");
+    expect(line.textContent).toContain("only WAV and MP3 files work");
+    // The raw dispatch error stays out of the visible line.
+    expect(line.textContent).not.toContain("import_audio");
+    expect(line.getAttribute("title")).toContain("import_audio");
+  });
+
+  it("a non-audio path reports the actionable error without dispatching", async () => {
+    const transport = new FakeTransport();
+    const spy = vi.spyOn(transport, "dispatch");
+    const utils = render(() => <Browser transport={transport} />);
+
+    fireEvent.click(utils.getByTestId("browser-import-audio"));
+    const input = await waitFor(() =>
+      utils.getByTestId("browser-import-input"),
+    );
+    fireEvent.input(input, { target: { value: "/notes.txt" } });
+    fireEvent.click(utils.getByTestId("browser-import-submit"));
+
+    const line = await waitFor(() => utils.getByTestId("browser-import-error"));
+    expect(line.textContent).toContain("Couldn't import notes.txt");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "import_audio",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("clicking Slicer with no imported audio points at Import audio, not drag-and-drop", async () => {
+    const transport = new FakeTransport();
+    const ctx = (await transport.query({
+      query: "get_context",
+      args: {},
+    })) as ProjectContext;
+    const utils = render(() => (
+      <Browser transport={transport} context={() => ctx} />
+    ));
+    await waitFor(() => utils.getByTestId("browser-instrument-slicer"));
+
+    fireEvent.click(utils.getByTestId("browser-instrument-slicer"));
+
+    const line = await waitFor(() => utils.getByTestId("browser-track-error"));
+    expect(line.textContent).toContain("Import one first");
+    expect(line.textContent).toContain("click Import audio");
+    expect(line.textContent).not.toContain("drag a WAV");
+  });
+
+  it("Slicer chops the latest import by order, not map key order", async () => {
+    const transport = new FakeTransport();
+    // Seed so the LAST map key is the OLDER import — map order would
+    // pick "older", order picks "newer".
+    transport.seedAudio({
+      id: "newer",
+      name: "newer.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+      order: 2,
+    });
+    transport.seedAudio({
+      id: "older",
+      name: "older.wav",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100,
+      order: 1,
+    });
+    const ctx = (await transport.query({
+      query: "get_context",
+      args: {},
+    })) as ProjectContext;
+    const utils = render(() => (
+      <Browser transport={transport} context={() => ctx} />
+    ));
+    await waitFor(() => utils.getByTestId("browser-instrument-slicer"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(utils.getByTestId("browser-instrument-slicer"));
+
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cmd: "set_instrument",
+          args: expect.objectContaining({ preset: "slicer", audio: "newer" }),
+        }),
+      ),
+    );
   });
 
   it("clicking a kit sample dispatches preview_sample with the kit ref", async () => {

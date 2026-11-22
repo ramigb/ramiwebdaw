@@ -90,6 +90,18 @@ describe("dropAudioFiles", () => {
     expect(calls[5].args).toEqual({ track: "t9", audio: "a2", start: 7680 });
   });
 
+  it("names the undo step with the caller's label", async () => {
+    const { transport, calls } = stubTransport((call) => {
+      if (call.cmd === "import_audio") return ok({ audio_id: "a1" });
+      if (call.cmd === "add_track") return ok({ track_id: "t9" });
+      return ok({});
+    });
+
+    await dropAudioFiles(transport, ["/a.wav"], { tick: 0 }, "Import audio");
+
+    expect(calls[0].args).toEqual({ label: "Import audio" });
+  });
+
   it("ignores non-audio files without opening a transaction", async () => {
     const { transport, calls } = stubTransport(() => ok({}));
 

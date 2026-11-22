@@ -340,12 +340,25 @@ select:focus {
   font-size: var(--text-xs);
 }
 
-.browser-add {
+/* A full-width panel action that may open the native picker (Tauri)
+ * or reveal its docked inline path row (browser): Import audio,
+ * Add folder. */
+.browser-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  width: 100%;
+}
+
+/* The docked inline path row a full-width action reveals outside
+ * Tauri (no native dialog): a text field plus its submit button. */
+.browser-field {
   display: flex;
   gap: var(--space-1);
 }
 
-.browser-add input {
+.browser-field input {
   flex: 1;
 }
 
@@ -1371,6 +1384,12 @@ input[type="range"] {
 
 .iparam input[type="range"] {
   width: 72px;
+}
+
+/* The Slicer Import… button's docked path field (browser mode —
+ * outside Tauri there is no native file dialog). */
+.iparam input[type="text"] {
+  width: 200px;
 }
 
 .iparam-value {

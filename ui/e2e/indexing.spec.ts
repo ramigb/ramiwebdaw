@@ -179,9 +179,12 @@ test(
       }
 
       // IN THE UI: add the fixture folder through the Browser panel's
-      // real control — the same dispatch the user makes.
-      await page.getByTestId("browser-folder-input").fill(realDir);
+      // real control — the same dispatch the user makes. The full-width
+      // Add folder button reveals the docked path field in browser
+      // mode (there is no native dialog here).
       await page.getByTestId("browser-add-folder").click();
+      await page.getByTestId("browser-folder-input").fill(realDir);
+      await page.getByTestId("browser-folder-submit").click();
 
       // The job exists once ml_status reports the folder mid-build
       // (done < total). Poll over ws — the engine's truth, not the

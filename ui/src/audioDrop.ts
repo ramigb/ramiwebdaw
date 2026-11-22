@@ -7,7 +7,9 @@
  * `add_track` `kind:"audio"` when the drop did not land on an audio
  * lane, `add_audio_clip` per file — grouped in ONE
  * `begin_tx`…`end_tx` so a drop is one undo step. The UI holds no
- * drop state of its own.
+ * drop state of its own. The Browser's Import audio button runs the
+ * same import with `label` "Import audio" so History names the
+ * gesture right.
  */
 import type { Command, Transport } from "./transport";
 
@@ -35,12 +37,14 @@ export interface AudioDropTarget {
  * malformed-reply message) so the caller surfaces it through its
  * usual dispatch-error path. `end_tx` is always sent once `begin_tx`
  * succeeded — a half-applied drop still closes its undo group — and
- * its own result is ignored: the import error matters more.
+ * its own result is ignored: the import error matters more. `label`
+ * names the undo step (`"Drop audio"` for a real drop).
  */
 export async function dropAudioFiles(
   transport: Transport,
   paths: string[],
   target: AudioDropTarget,
+  label = "Drop audio",
 ): Promise<void> {
   const files = paths.filter((p) => AUDIO_PATH.test(p));
   if (files.length === 0) return;
@@ -51,7 +55,7 @@ export async function dropAudioFiles(
     return r.value;
   };
 
-  await send({ cmd: "begin_tx", args: { label: "Drop audio" } });
+  await send({ cmd: "begin_tx", args: { label } });
   try {
     let track = target.track;
     for (const path of files) {

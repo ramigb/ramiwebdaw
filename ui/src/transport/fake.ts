@@ -1021,6 +1021,9 @@ interface FakeAudioFile {
   channels: number;
   frames: number;
   derived_from: { audio: string; kind: string } | null;
+  /** Import order, like `AudioFile.order` in model.rs: 1 = first, the
+   * latest import has the highest, 0 = unknown. */
+  order: number;
 }
 
 /** One doc chat message, mirroring core's `ChatMsg` serialization. */
@@ -2779,6 +2782,9 @@ export class FakeTransport implements Transport {
     channels: number;
     frames: number;
     hash?: string;
+    /** Explicit `order` for tests; defaults to the core's
+     * `next_audio_order` — one above the highest existing order. */
+    order?: number;
   }): string {
     const id = entry.id ?? this.nextId();
     this.project.audio[id] = {
@@ -2789,6 +2795,7 @@ export class FakeTransport implements Transport {
       channels: entry.channels,
       frames: entry.frames,
       derived_from: null,
+      order: entry.order ?? this.nextAudioOrder(),
     };
     this.emit();
     return id;
@@ -2821,6 +2828,17 @@ export class FakeTransport implements Transport {
 
   private nextId(): string {
     return `id${(++this.idCounter).toString(36)}`;
+  }
+
+  /** The `order` the next `project.audio` entry gets — one above the
+   * highest current order, like core's `next_audio_order`. */
+  private nextAudioOrder(): number {
+    return (
+      Object.values(this.project.audio).reduce(
+        (m, a) => Math.max(m, a.order ?? 0),
+        0,
+      ) + 1
+    );
   }
 
   private unknownTrackMessage(id: unknown): string {
@@ -8448,6 +8466,7 @@ export class FakeTransport implements Transport {
           channels: source.channels,
           frames: source.frames,
           derived_from: { audio: job.audio, kind },
+          order: this.nextAudioOrder(),
         };
         this.project.audio[id] = audioEntry;
       }
