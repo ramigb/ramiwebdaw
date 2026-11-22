@@ -1239,3 +1239,6 @@
 {"ts":"2026-11-22T20:01:07.528Z","op":"set","id":"C-309","by":"orchestrator","cycle":46,"column":"review"}
 {"ts":"2026-11-22T20:01:07.830Z","op":"set","id":"C-309","by":"orchestrator","cycle":46,"column":"done"}
 {"ts":"2026-11-22T20:01:07.832Z","op":"comment","id":"C-309","text":"check_M14_5 filled (4 exact ✓ titles, no skips, ≥12 screens), M14.5 PASS; ux-critic ux 5 → C-312..C-315; critic → C-316..C-318","by":"orchestrator","cycle":46}
+{"ts":"2026-11-22T20:02:37.458Z","op":"set","id":"C-318","by":"orchestrator","cycle":47,"column":"done"}
+{"ts":"2026-11-22T20:02:37.460Z","op":"comment","id":"C-318","text":"2 Deviations lines in docs/architecture.md (audio order, audition_note on all instruments); written by the orchestrator","by":"orchestrator","cycle":47}
+{"ts":"2026-11-22T20:03:14.593Z","op":"set","id":"C-312","by":"orchestrator","cycle":47,"column":"doing","assignee":"frontend"}
