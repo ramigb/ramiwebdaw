@@ -1391,8 +1391,44 @@ check_M14() {
 
 # M14.5 (function name uses _ for the dot)
 check_M14_5() {
-    echo "M14.5: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M14.5 first-time-user stories =="
+    if (cd ui && npx playwright test e2e/first-time.spec.ts) 2>&1 | tee target/ms-M14_5-pw.log; then
+        :
+    else
+        status=1
+    fi
+    local title
+    for title in \
+        "first-time story 1: make a beat and play it" \
+        "first-time story 2: add a Melodic Sampler, pick a sample, draw notes in Piano, hear it" \
+        "first-time story 3: import a WAV, slice it, play slices from Steps" \
+        "first-time story 4: send the drums to Reverb in the Mixer and hear it"; do
+        # Exact title on a ✓ line: no "N passed" fallback (critic M9, C-193).
+        if ! grep -F "$title" target/ms-M14_5-pw.log | grep -Fq "✓"; then
+            echo "MISSING PASS: $title" >&2
+            status=1
+        fi
+    done
+    if grep -Eq '[0-9]+ skipped' target/ms-M14_5-pw.log; then
+        echo "M14.5: a first-time story was skipped" >&2
+        status=1
+    fi
+    local shots
+    shots=$(find ui/test-results/screens/M14.5 -name '*.png' 2>/dev/null | wc -l)
+    if [ "$shots" -lt 12 ]; then
+        echo "M14.5: only $shots screenshots in ui/test-results/screens/M14.5 (need ≥ 12)" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M15
