@@ -211,3 +211,4 @@
 {"ts":"2026-11-22T04:54:02.620Z","run":"r1","cycle":37,"src":"runner","type":"cycle.end","exit":"ok","duration_s":2893,"cost_usd":5.209996200000003,"turns":3}
 {"ts":"2026-11-22T04:54:02.627Z","run":"r1","cycle":37,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-22T04:54:17.681Z","run":"r1","cycle":38,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-22T05:15:35.827Z","run":"r1","cycle":38,"src":"orchestrator","type":"milestone","active_s":97235,"text":"M12: stem splitting works: HT-Demucs ONNX matches PyTorch (corr 1.0), split_stems makes linked tracks as one undo step, cancel leaves nothing, hero 4 scripted plan passes"}
