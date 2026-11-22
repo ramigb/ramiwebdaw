@@ -8,3 +8,4 @@ Rules learned the hard way (≤ 30 lines). Add one only when a mistake cost more
 - Luna helper sessions may have only shell + apply_patch, and shell reads get refused: helper briefs for edits must paste the exact text to replace plus the helper functions/pattern to follow (C-205 cost 2 fix rounds).
 - check.sh does not cover the M1 Windows (msvc) type check: any new dependency of rdaw-engine/rdaw-headless with C code (ring, onig, cc builds) breaks milestones-check M1 in WSL. After such a card, run milestones-check (or its M1 section) before closing the round. (C-211 → C-224.)
 - Before closing a change to a shared DSP function (onsets, analysis), grep its callers and run each caller crate's tests, not just the case you fixed (c37: an onset fix passed hero4 but broke headless render_analyze, found only by check.sh).
+- Run the orchestrator's check.sh with Bash run_in_background and timeout ≥ 2700000 ms: the 600000 default kills it mid-run (c40 lost a start).
