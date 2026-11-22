@@ -696,8 +696,8 @@ fn audio_device_and_transport_queries() {
     assert!(!core.transport().playing);
     assert_eq!(
         core.transport().playhead_ticks,
-        240,
-        "stop keeps the playhead"
+        0,
+        "stop returns the playhead to where play began"
     );
     // No doc ops were written by any of these: still nothing to undo.
     let r = core.dispatch(Command::Undo {}, user()).unwrap();

@@ -588,6 +588,10 @@ function fetchPeaks(
 export default function Playlist(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
+  /** Live playhead (ticks) from the app's transport mirror. */
+  playhead?: Accessor<number>;
+  /** Move the playhead (`set_playhead`); a ruler click calls it. */
+  seek?: (ticks: number) => void;
 }) {
   const [snap, setSnap] = createSignal<SnapMode>("bar");
   const [error, setError] = createSignal<string | null>(null);
@@ -1688,7 +1692,7 @@ export default function Playlist(props: {
     }
   };
 
-  // Ruler drag → one set_loop on release. The preview lives in `drag`
+  // Ruler click → seek; ruler drag → one set_loop on release. The preview lives in `drag`
   // (local signal) and shows through the same loop element.
   const onRulerDown = (e: MouseEvent) => {
     if (e.button !== 0) return;
@@ -1708,6 +1712,10 @@ export default function Playlist(props: {
       const end = snapTick(Math.max(a, b));
       if (end > start) {
         run({ cmd: "set_loop", args: { start, end } });
+      } else {
+        // A click: seek to the start of the snap cell under the pointer.
+        const g = snap() === "off" ? 1 : SNAP_TICKS[snap() as Exclude<SnapMode, "off">];
+        props.seek?.(Math.floor(a / g) * g);
       }
     };
     window.addEventListener("mousemove", move);
@@ -2487,7 +2495,7 @@ export default function Playlist(props: {
           <div
             class="pl-ruler"
             data-testid="playlist-ruler"
-            title="Bar ruler — drag to set the transport loop region."
+            title="Bar ruler — click to move the playhead (Stop returns there), drag to set the loop region."
             onMouseDown={onRulerDown}
           >
             <For each={barIndexes()}>
@@ -2514,6 +2522,13 @@ export default function Playlist(props: {
               />
             </Show>
           </div>
+          <Show when={props.playhead}>
+            <div
+              class="pl-playhead"
+              data-testid="playlist-playhead"
+              style={{ left: `${LANE_HEAD_PX + props.playhead!() / TICKS_PER_PX}px` }}
+            />
+          </Show>
           <div class="pl-auto-row pl-energy" data-testid="energy-lane">
             <div class="pl-auto-head">
               <span

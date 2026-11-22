@@ -4819,7 +4819,7 @@
       "name": "remove_automation_lane"
     },
     {
-      "description": "Start playback.\n\nRuntime state only: not saved, not synced to peers, NOT undoable.\nSets `playing` true (see `get_transport`); the playhead keeps its\nposition — use `set_playhead` to move it.\n\nExample: `{\"cmd\":\"play\",\"args\":{}}`",
+      "description": "Start playback.\n\nRuntime state only: not saved, not synced to peers, NOT undoable.\nSets `playing` true (see `get_transport`), starting from the\ncurrent playhead — use `set_playhead` first to start elsewhere.\n`stop` returns the playhead to where this play began.\n\nExample: `{\"cmd\":\"play\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {},
@@ -4829,7 +4829,7 @@
       "name": "play"
     },
     {
-      "description": "Stop playback.\n\nRuntime state only (see `play`): sets `playing` false; the\nplayhead position is unchanged. NOT undoable.\n\nExample: `{\"cmd\":\"stop\",\"args\":{}}`",
+      "description": "Stop playback.\n\nRuntime state only (see `play`): sets `playing` false and moves\nthe playhead back to where the last `play` (or `start_recording`)\nbegan, so play → stop → play repeats the same passage. NOT\nundoable. Returns `{\"playing\":false,\"playhead_ticks\":<ticks>}`.\n\nExample: `{\"cmd\":\"stop\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {},

@@ -381,7 +381,19 @@ select:focus {
 }
 
 .pl-timeline {
+  position: relative; /* anchors .pl-playhead */
   min-width: 100%;
+}
+
+.pl-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .pl-ruler {
@@ -389,7 +401,7 @@ select:focus {
   height: 24px;
   margin-left: 192px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
   border-bottom: 1px solid var(--border);
-  cursor: ew-resize;
+  cursor: pointer;
   user-select: none;
 }
 

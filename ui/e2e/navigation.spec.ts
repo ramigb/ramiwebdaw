@@ -33,3 +33,25 @@ test("view tabs switch views and the branch menu is clickable over main", async 
   await page.getByTestId("branch-create").click();
   await expect(page.getByTestId("branch-list")).toContainText("nav-check");
 });
+
+// Seek + stop-return: clicking the ruler moves the playhead (the line
+// and the readout follow), and Stop brings it back to where Play began.
+test("ruler click seeks, stop returns to the seek point", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTestId("view-tab-playlist").click();
+  const position = page.getByTestId("position");
+
+  const bar3 = page.locator(".pl-ruler-bar", { hasText: /^3$/ });
+  const box = (await bar3.boundingBox())!;
+  await page.mouse.click(box.x + 4, box.y + box.height / 2);
+  await expect(position).toHaveText("3.1.1");
+  const line = page.getByTestId("playlist-playhead");
+  await expect(line).toBeVisible();
+  const lineX = (await line.boundingBox())!.x;
+  expect(Math.abs(lineX - box.x)).toBeLessThan(4);
+
+  await page.getByTestId("transport-bar").getByRole("button", { name: "Play", exact: true }).click();
+  await expect(position).not.toHaveText("3.1.1");
+  await page.getByTestId("transport-bar").getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(position).toHaveText("3.1.1");
+});

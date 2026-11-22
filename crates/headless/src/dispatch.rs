@@ -2161,6 +2161,32 @@ mod tests {
     }
 
     #[test]
+    fn stop_returns_playhead_to_play_start() {
+        let (handle, mut renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.attach_engine(handle, 48_000);
+        let mut buf = vec![0.0f32; 512];
+
+        // play → stop → play repeats the same passage: stop rewinds the
+        // engine to where play began, not where it happened to stop.
+        for _ in 0..2 {
+            d.call("set_playhead", json!({"ticks": 3840})).unwrap();
+            renderer.render(&mut buf, 2);
+            d.call("play", json!({})).unwrap();
+            for _ in 0..8 {
+                renderer.render(&mut buf, 2);
+            }
+            let t = d.call("get_transport", json!({})).unwrap();
+            assert!(t.value["playhead_ticks"].as_u64().unwrap() > 3840, "{t:?}");
+            d.call("stop", json!({})).unwrap();
+            renderer.render(&mut buf, 2);
+            let t = d.call("get_transport", json!({})).unwrap();
+            assert_eq!(t.value["playing"], json!(false), "{t:?}");
+            assert_eq!(t.value["playhead_ticks"], json!(3840), "{t:?}");
+        }
+    }
+
+    #[test]
     fn new_project_stops_engine() {
         let (handle, mut renderer) = rdaw_engine::channel(48_000);
         let mut d = dispatcher();

@@ -538,7 +538,12 @@ export default function App(props: { transport?: Transport }) {
         {viewState(context())?.view === "piano" ? (
           <PianoRoll transport={transport} context={context} />
         ) : viewState(context())?.view === "playlist" ? (
-          <Playlist transport={transport} context={context} />
+          <Playlist
+            transport={transport}
+            context={context}
+            playhead={playheadTicks}
+            seek={(ticks) => runTransport({ cmd: "set_playhead", args: { ticks } })}
+          />
         ) : viewState(context())?.view === "mixer" ? (
           <Mixer transport={transport} context={context} playing={playing} />
         ) : (

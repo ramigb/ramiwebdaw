@@ -2043,16 +2043,19 @@ pub enum Command {
     /// Start playback.
     ///
     /// Runtime state only: not saved, not synced to peers, NOT undoable.
-    /// Sets `playing` true (see `get_transport`); the playhead keeps its
-    /// position — use `set_playhead` to move it.
+    /// Sets `playing` true (see `get_transport`), starting from the
+    /// current playhead — use `set_playhead` first to start elsewhere.
+    /// `stop` returns the playhead to where this play began.
     ///
     /// Example: `{"cmd":"play","args":{}}`
     Play {},
 
     /// Stop playback.
     ///
-    /// Runtime state only (see `play`): sets `playing` false; the
-    /// playhead position is unchanged. NOT undoable.
+    /// Runtime state only (see `play`): sets `playing` false and moves
+    /// the playhead back to where the last `play` (or `start_recording`)
+    /// began, so play → stop → play repeats the same passage. NOT
+    /// undoable. Returns `{"playing":false,"playhead_ticks":<ticks>}`.
     ///
     /// Example: `{"cmd":"stop","args":{}}`
     Stop {},

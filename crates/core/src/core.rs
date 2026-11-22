@@ -446,6 +446,9 @@ pub struct Core {
     id_counter: u64,
     /// Playing flag + playhead; runtime only, never in the doc.
     transport: TransportState,
+    /// Where the last `play`/`start_recording` began; `stop` returns
+    /// the playhead here. Runtime only, never in the doc.
+    play_start_ticks: u64,
     /// Latest per-strip linear peaks `(L, R)` the host pulled from the
     /// engine's meter tap — positional: index `i` is the strip in mixer
     /// bus order (tracks in project order, then returns, then master).
@@ -571,6 +574,7 @@ impl Core {
             open_tx: None,
             id_counter: 0,
             transport: TransportState::default(),
+            play_start_ticks: 0,
             meters: Vec::new(),
             view: ViewState::default(),
             audio_device: None,
@@ -1337,6 +1341,9 @@ impl Core {
                 self.remove_automation_lane(&track, &lane, &origin)
             }
             Command::Play {} => {
+                if !self.transport.playing {
+                    self.play_start_ticks = self.transport.playhead_ticks;
+                }
                 self.transport.playing = true;
                 Ok(DispatchOk {
                     value: json!({ "playing": true }),
@@ -1345,8 +1352,9 @@ impl Core {
             }
             Command::Stop {} => {
                 self.transport.playing = false;
+                self.transport.playhead_ticks = self.play_start_ticks;
                 Ok(DispatchOk {
-                    value: json!({ "playing": false }),
+                    value: json!({ "playing": false, "playhead_ticks": self.play_start_ticks }),
                     changed: false,
                 })
             }
@@ -4822,6 +4830,9 @@ impl Core {
             }));
         }
         let start_tick = self.transport.playhead_ticks;
+        if !self.transport.playing {
+            self.play_start_ticks = start_tick;
+        }
         self.transport.recording = Some(RecordingState {
             start_tick,
             tracks: armed.clone(),
