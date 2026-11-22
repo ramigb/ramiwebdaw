@@ -11,25 +11,60 @@ import {
   trackPatternId,
 } from "./firstTime.helpers";
 
-// M14.5 done-when, stories 1 and 2: a first-time user, starting from the
+// e2e/node.d.ts declares only the fs/os/path calls the temp-WAV specs
+// need; `node:child_process` is typed nowhere and a literal
+// `import("node:child_process")` (or a static import) would fail tsc,
+// so story 3's fixture run keeps the specifier computed — a plain
+// `string`, which TS does not resolve and Node resolves as usual.
+// Specs run as ESM ("type": "module") — paths resolve from
+// import.meta.url.
+
+// M14.5 done-when, four stories: a first-time user, starting from the
 // default project and using only visible controls (view tabs, step
-// cells, the Browser's instrument list, the Instrument panel's sample
-// picker, the piano canvas, transport buttons), can (1) make a beat and
-// hear it and (2) add a Melodic Sampler, pick a sample, draw notes in
-// Piano and hear THAT track play. engine() only reads truth
-// (get_context/get_pattern) and cleans up — it never changes project
-// state, so every project mutation is a real click or key the UI
-// offers. Every view and picker the stories open is screenshotted to
+// cells, the Browser's instrument list, the Instrument panel's sample,
+// preset and Slicer-source pickers, the piano canvas, transport
+// buttons, the mixer's send slider), can (1) make a beat and hear it,
+// (2) add a Melodic Sampler, pick a sample, draw notes in Piano and
+// hear THAT track play, (3) import a WAV, slice it and play the
+// slices from Steps, and (4) send the drums to Reverb in the Mixer
+// and hear it. engine() only reads truth (get_context/get_pattern)
+// and cleans up — it never changes project state, so every project
+// mutation is a real click or key the UI offers. Every view and
+// picker the stories open is screenshotted to
 // ui/test-results/screens/M14.5/ for review.
 
 const STEP_TICKS = 240;
 
 interface CtxReply {
   project?: {
-    tracks?: { id?: string; name?: string }[];
+    tracks?: {
+      id?: string;
+      name?: string;
+      kind?: { instrument?: { type?: string } };
+      strip?: { sends?: Record<string, number> };
+    }[];
+    returns?: { id?: string; name?: string }[];
     patterns?: Record<string, unknown>;
   };
 }
+
+/** The generated WAV story 3 imports, absolute for the inline field. */
+const SLICE_WAV = decodeURIComponent(
+  new URL("../../target/e2e-slice-input.wav", import.meta.url).pathname,
+);
+/** The deterministic WAV writer, run once per file in beforeAll. */
+const SLICE_FIXTURE = decodeURIComponent(
+  new URL("./fixtures/make-slice-input.mjs", import.meta.url).pathname,
+);
+
+test.beforeAll(async () => {
+  // The WAV a person would already have on disk: regenerate it so the
+  // story's import field gets a real, current absolute path.
+  const { execFileSync } = (await import("node:child_process" as string)) as {
+    execFileSync: (file: string, args?: string[]) => unknown;
+  };
+  execFileSync("node", [SLICE_FIXTURE]);
+});
 
 /** Resolve a Steps row's pad key from its rendered label. */
 async function rowKey(page: Page, label: string): Promise<number> {
@@ -254,6 +289,270 @@ test("first-time story 2: add a Melodic Sampler, pick a sample, draw notes in Pi
       .poll(() => peakDb(page, trackId!), { timeout: 15_000 })
       .toBeGreaterThan(-96);
     await shot(page, "08-mixer-sampler");
+    await expectNoRawError(page);
+    await expectIconButtonsLabeled(page);
+
+    await page.getByRole("button", { name: "Stop" }).click();
+    await expect(
+      page.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    await expectNoRawError(page);
+  } finally {
+    await cleanup(page);
+  }
+});
+
+test("first-time story 3: import a WAV, slice it, play slices from Steps", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await freshDefaultProject(page);
+
+  try {
+    const hint = page.getByTestId("first-run-hint");
+    await expect(hint).toBeVisible();
+    await page.getByTestId("first-run-hint-dismiss").click();
+    await expect(hint).toHaveCount(0);
+    await shot(page, "09-default");
+    await expectNoRawError(page);
+
+    // The Browser's Instruments section is where a first-time user
+    // looks for a Slicer. Clicking it with nothing imported can't add
+    // the track — set_instrument "slicer" needs an audio id — so the
+    // entry answers with the guidance line instead. That line points
+    // at the Browser's "Import audio" button; this story deliberately
+    // does NOT use it: that import lands a raw audio clip on a new
+    // playlist track, which would sound over the slices. The Slicer
+    // Source picker's own "Import…" imports straight into the slicer.
+    const picker = page.getByTestId("browser-instruments");
+    await expectMenuInViewport(page, picker);
+    await page.getByTestId("browser-instrument-slicer").click();
+    const guidance = page.getByTestId("browser-track-error");
+    await expect(guidance).toBeVisible();
+    await expect(guidance).toContainText("Import");
+    await shot(page, "10-browser-slicer-needs-audio");
+    await expectNoRawError(page);
+
+    // The Instrument panel (on the open pattern's track) offers the
+    // same pick through its preset select: "Slicer" is held as a
+    // pending pick until a Source names the file, which is exactly
+    // the Source row + "Import…" a first-time user needs. With no
+    // audio imported yet the Source select is replaced by the hint
+    // that names the next step.
+    await expectMenuInViewport(page, page.getByTestId("instrument-panel"));
+    await page.getByTestId("instrument-preset").selectOption("slicer");
+    const sourceImport = page.getByTestId("slicer-audio-import");
+    await expect(sourceImport).toBeVisible();
+    await expect(page.getByTestId("slicer-audio-empty")).toContainText(
+      "Import",
+    );
+    await shot(page, "11-instrument-slicer-source");
+    await expectIconButtonsLabeled(page);
+    await expectNoRawError(page);
+
+    // Outside Tauri there is no native file dialog (pickPaths says
+    // "no-dialog"), so "Import…" opens the docked inline path field —
+    // the visible control a browser user gets for the same gesture.
+    await sourceImport.click();
+    const importRow = page.getByTestId("slicer-import-row");
+    await expect(importRow).toBeVisible();
+    await expectMenuInViewport(page, importRow);
+    await page.getByTestId("slicer-import-input").fill(SLICE_WAV);
+    await shot(page, "12-slicer-import-path");
+    await page.getByTestId("slicer-import-submit").click();
+
+    // Import + set_instrument land in ONE undo step: the track turns
+    // into a Slicer and the strip swaps to the slice view over the
+    // file's waveform (a single marker at 0 until it is chopped).
+    const slicerView = page.getByTestId("slicer-view");
+    await expect(slicerView).toBeVisible();
+    await expect(page.getByTestId("slicer-no-audio")).toHaveCount(0);
+    const markers = async () =>
+      ((await slicerView.getAttribute("data-markers")) ?? "")
+        .split(",")
+        .filter((s) => s !== "")
+        .map(Number);
+    await expect(page.getByTestId("slice-marker-0")).toBeVisible();
+    await shot(page, "13-slicer-imported");
+    await expectNoRawError(page);
+
+    // "transients" is the visible default method: one click on
+    // Auto-slice writes the onset markers — the fixture's six clean
+    // hits must yield at least three slices.
+    await expect(page.getByTestId("slicer-method")).toHaveValue("transients");
+    await page.getByTestId("slicer-auto-slice").click();
+    await expect
+      .poll(async () => (await markers()).length, { timeout: 10_000 })
+      .toBeGreaterThanOrEqual(3);
+    await expect(page.getByTestId("slice-marker-2")).toBeVisible();
+    await shot(page, "14-slicer-auto-sliced");
+    await expectNoRawError(page);
+    const sliceCount = (await markers()).length;
+
+    // Steps: the slicer track's rows are its slices — "Slice 1…N" on
+    // keys 36+. Click a cell on each of the first four rows (all of
+    // them when the chop found only three).
+    await page.getByTestId("view-tab-steps").click();
+    const grid = page.getByTestId("step-grid");
+    await expect(grid).toBeVisible();
+    await expect(page.getByTestId("step-row-36")).toContainText("Slice 1");
+    await expect(page.getByTestId("step-row-37")).toContainText("Slice 2");
+    await expect(page.getByTestId("step-row-38")).toContainText("Slice 3");
+    const clickSteps = [0, 4, 8, 12];
+    const played: Array<[number, number]> = [];
+    for (let i = 0; i < Math.min(4, sliceCount); i++) {
+      const key = 36 + i;
+      const step = clickSteps[i]!;
+      const cell = page.getByTestId(`step-${key}-${step}`);
+      await cell.click();
+      await expect(cell).toHaveAttribute("aria-pressed", "true");
+      played.push([key, step]);
+    }
+    await shot(page, "15-steps-slices");
+    await expectNoRawError(page);
+    await expectIconButtonsLabeled(page);
+
+    // Truth over the wire: the clicked cells sit as notes on the
+    // slicer track's own pattern (its slot's active variant).
+    const ctx = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    const slicerTrackId = ctx.project?.tracks?.find(
+      (t) => t.kind?.instrument?.type === "slicer",
+    )?.id;
+    expect(slicerTrackId, "the slicer track in get_context").toBeTruthy();
+    const patternId = await trackPatternId(page, slicerTrackId!);
+    const pat = (await engine(page, {
+      query: "get_pattern",
+      args: { pattern: patternId },
+    })) as { pattern: { notes: { key: number; start: number }[] } };
+    for (const [key, step] of played) {
+      expect(
+        pat.pattern.notes.some(
+          (n) => n.key === key && n.start === step * STEP_TICKS,
+        ),
+        `no note at key ${key} step ${step}`,
+      ).toBe(true);
+    }
+
+    // Hear the slices: Mixer → the slicer track's strip → Play (+Loop)
+    // → its peak meter leaves the −96 dBFS floor.
+    await page.getByTestId("view-tab-mixer").click();
+    await expect(page.getByTestId("mixer")).toBeVisible();
+    await expect(page.getByTestId(`strip-${slicerTrackId}`)).toBeVisible();
+    await page.getByRole("button", { name: "Play", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+    const loop = page.getByRole("button", { name: "Loop" });
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    await expect
+      .poll(() => peakDb(page, slicerTrackId!), { timeout: 15_000 })
+      .toBeGreaterThan(-96);
+    await shot(page, "16-mixer-slicer-playing");
+    await expectNoRawError(page);
+    await expectIconButtonsLabeled(page);
+
+    await page.getByRole("button", { name: "Stop" }).click();
+    await expect(
+      page.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
+    await expectNoRawError(page);
+  } finally {
+    await cleanup(page);
+  }
+});
+
+test("first-time story 4: send the drums to Reverb in the Mixer and hear it", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await freshDefaultProject(page);
+
+  try {
+    const hint = page.getByTestId("first-run-hint");
+    await expect(hint).toBeVisible();
+    await page.getByTestId("first-run-hint-dismiss").click();
+    await expect(hint).toHaveCount(0);
+    await expectNoRawError(page);
+
+    // A basic beat on the seeded Drums kit — the same clicks story 1
+    // teaches — so the send has something to carry.
+    await page.getByTestId("view-tab-steps").click();
+    await expect(page.getByTestId("step-grid")).toBeVisible();
+    const kick = await rowKey(page, "kick");
+    const snare = await rowKey(page, "snare");
+    const hat = await rowKey(page, "hat_closed");
+    const beat: Array<[number, number]> = [
+      ...[1, 5, 9, 13].map((s): [number, number] => [kick, s - 1]),
+      ...[5, 13].map((s): [number, number] => [snare, s - 1]),
+      ...[1, 3, 5, 7, 9, 11, 13, 15].map((s): [number, number] => [hat, s - 1]),
+    ];
+    for (const [key, step] of beat) {
+      const cell = page.getByTestId(`step-${key}-${step}`);
+      await cell.click();
+      await expect(cell).toHaveAttribute("aria-pressed", "true");
+    }
+    await shot(page, "17-steps-beat");
+    await expectNoRawError(page);
+    await expectIconButtonsLabeled(page);
+
+    // Mixer: every track strip lists one labeled send slider per
+    // return — the Drums strip's "Reverb" row is the control a person
+    // finds. The ids come from the engine mirror (read-only).
+    const ctx = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    const drumsId = ctx.project?.tracks?.find((t) => t.name === "Drums")?.id;
+    const reverbId = ctx.project?.returns?.find((r) => r.name === "Reverb")?.id;
+    expect(drumsId, "Drums track in get_context").toBeTruthy();
+    expect(reverbId, '"Reverb" return in get_context').toBeTruthy();
+
+    await page.getByTestId("view-tab-mixer").click();
+    await expect(page.getByTestId("mixer")).toBeVisible();
+    const drumsStrip = page.getByTestId(`strip-${drumsId}`);
+    await expect(drumsStrip).toBeVisible();
+    await expect(drumsStrip).toContainText("Reverb");
+    const send = page.getByTestId(`send-${drumsId}-${reverbId}`);
+    await expect(send).toBeVisible();
+    await shot(page, "18-mixer-before-send");
+    await expectNoRawError(page);
+
+    // Play (+Loop). With the send still off the Reverb bus gets no
+    // signal: its return meter holds the −96 dBFS floor through ~1 s —
+    // the control that makes the movement below caused by the send,
+    // not by the beat.
+    await page.getByRole("button", { name: "Play", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+    const loop = page.getByRole("button", { name: "Loop" });
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    for (let i = 0; i < 7; i++) {
+      expect(
+        await peakDb(page, reverbId!),
+        "Reverb meter moved while its send was still off",
+      ).toBeLessThanOrEqual(-96);
+      await page.waitForTimeout(150);
+    }
+
+    // Raise the send through the slider — End sets its max and fires
+    // `change`, the release a drag ends with: one set_send commits.
+    await send.press("End");
+    const after = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    const level = after.project?.tracks?.find((t) => t.id === drumsId)?.strip
+      ?.sends?.[reverbId!];
+    expect(level, "send level on the wire").toBeGreaterThan(-120);
+
+    // Hear it: the Reverb return's peak meter leaves the floor — the
+    // send now feeds the return's wet reverb tail.
+    await expect
+      .poll(() => peakDb(page, reverbId!), { timeout: 15_000 })
+      .toBeGreaterThan(-96);
+    await shot(page, "19-mixer-send-raised");
     await expectNoRawError(page);
     await expectIconButtonsLabeled(page);
 
