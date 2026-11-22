@@ -146,3 +146,6 @@ One row per round, newest at the bottom.
 | c48 | 0h15m | C-316 | ok | story 5 shots + viewport checks for every panel and menu |
 | c48 | 0h20m | C-314, C-317 | ok | hint links to Steps; meter checks prove the right strip |
 | c48 | 0h44m | M14.5 gate | ok | check.sh green, M14.5 PASS, critic no high, milestone done |
+| c49 | 0h08m | C-324, C-320 | ok | hint test asserts 3 tips; Mixer FX edit button + Pan label |
+| c49 | 0h22m | C-319, C-315 | ok | Taste file pickers, plain model names; Sampler note-name root |
+| c49 | 0h45m | C-323, C-321 | ok | History click-to-preview hint; numbered Slicer flags; check.sh green |
