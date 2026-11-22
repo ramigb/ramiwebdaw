@@ -9,6 +9,7 @@
  * section never keeps a UI-local copy of profile state. Replies are
  * untrusted: keep only well-formed fields, never assume the shape.
  */
+import { Download, Upload } from "lucide-solid";
 import {
   createEffect,
   createSignal,
@@ -17,6 +18,7 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
+import { pickPaths, pickSavePath } from "./pickPath";
 import type { Transport } from "./transport";
 import { uiError, type UiError } from "./uiError";
 
@@ -190,6 +192,11 @@ export default function TasteSection(props: {
   const [noteDraft, setNoteDraft] = createSignal("");
   const [exportPath, setExportPath] = createSignal("");
   const [importPath, setImportPath] = createSignal("");
+  // The inline path fields stay folded away behind the Export…/Import…
+  // buttons — they only open where the native dialog can't (no Tauri)
+  // or when the dialog plugin is dead.
+  const [exportFieldOpen, setExportFieldOpen] = createSignal(false);
+  const [importFieldOpen, setImportFieldOpen] = createSignal(false);
   const [error, setError] = createSignal<UiError | null>(null);
   const [exportMsg, setExportMsg] = createSignal<{
     ok: boolean;
@@ -263,9 +270,9 @@ export default function TasteSection(props: {
       });
   };
 
-  const doExport = () => {
+  const doExport = (path: string) => {
     props.transport
-      .dispatch({ cmd: "export_taste", args: { path: exportPath().trim() } })
+      .dispatch({ cmd: "export_taste", args: { path } })
       .then((r) => {
         if (r.ok) {
           setExportMsg({ ok: true, text: "Exported" });
@@ -276,9 +283,26 @@ export default function TasteSection(props: {
       });
   };
 
-  const doImport = () => {
+  /** The Export… button: the native save dialog in Tauri, the docked
+   * inline path field everywhere else. */
+  const onExportClick = () => {
+    const name = view().profiles.find((p) => p.id === view().activeId)?.name;
+    pickSavePath(`${name ?? "my-taste"}.taste`).then(
+      (path) => {
+        if (path === "no-dialog") {
+          setExportFieldOpen((v) => !v);
+          return;
+        }
+        if (path !== null) doExport(path);
+      },
+      // A dead dialog plugin still leaves the inline field.
+      () => setExportFieldOpen(true),
+    );
+  };
+
+  const doImport = (path: string) => {
     props.transport
-      .dispatch({ cmd: "import_taste", args: { path: importPath().trim() } })
+      .dispatch({ cmd: "import_taste", args: { path } })
       .then((r) => {
         if (r.ok) {
           const v = asRecord(r.value);
@@ -292,6 +316,23 @@ export default function TasteSection(props: {
           setImportMsg({ ok: false, text: ue.text, detail: ue.detail });
         }
       });
+  };
+
+  /** The Import… button: the native .taste picker in Tauri, the
+   * docked inline path field everywhere else. */
+  const onImportClick = () => {
+    pickPaths("taste").then(
+      (r) => {
+        if (r === "no-dialog") {
+          setImportFieldOpen((v) => !v);
+          return;
+        }
+        const first = r[0];
+        if (first !== undefined) doImport(first);
+      },
+      // A dead dialog plugin still leaves the inline field.
+      () => setImportFieldOpen(true),
+    );
   };
 
   /** Anything learned at all — gates the "no taste yet" hint only; the
@@ -399,26 +440,48 @@ export default function TasteSection(props: {
         </button>
       </span>
       <span class="settings-row">
-        <input
-          data-testid="taste-export-path"
-          type="text"
-          placeholder="/path/to/my.taste"
-          title="Where to write the .taste file — the path must end in .taste."
-          value={exportPath()}
-          onInput={(e) => setExportPath(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") doExport();
-          }}
-        />
         <button
           type="button"
-          data-testid="taste-export"
-          title="Export the active taste profile to a .taste file — notes and names are anonymized."
-          onClick={doExport}
+          data-testid="taste-export-pick"
+          title="Save the active taste profile as a .taste file — notes and names are anonymized."
+          onClick={onExportClick}
         >
-          Export
+          <Download />
+          Export…
+        </button>
+        <button
+          type="button"
+          data-testid="taste-import-pick"
+          title="Pick a .taste file to add as a new profile — it is added but not activated."
+          onClick={onImportClick}
+        >
+          <Upload />
+          Import…
         </button>
       </span>
+      <Show when={exportFieldOpen()}>
+        <span class="settings-row">
+          <input
+            data-testid="taste-export-path"
+            type="text"
+            placeholder="/path/to/my.taste"
+            title="Where to write the .taste file — the path must end in .taste."
+            value={exportPath()}
+            onInput={(e) => setExportPath(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") doExport(exportPath().trim());
+            }}
+          />
+          <button
+            type="button"
+            data-testid="taste-export"
+            title="Export the active taste profile to a .taste file — notes and names are anonymized."
+            onClick={() => doExport(exportPath().trim())}
+          >
+            Export
+          </button>
+        </span>
+      </Show>
       <Show when={exportMsg()}>
         {(m) => (
           <p
@@ -431,27 +494,29 @@ export default function TasteSection(props: {
           </p>
         )}
       </Show>
-      <span class="settings-row">
-        <input
-          data-testid="taste-import-path"
-          type="text"
-          placeholder="/path/to/shared.taste"
-          title="Path of an existing .taste file to add to your profiles."
-          value={importPath()}
-          onInput={(e) => setImportPath(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") doImport();
-          }}
-        />
-        <button
-          type="button"
-          data-testid="taste-import"
-          title="Import a .taste file as a new profile — it is added but not activated."
-          onClick={doImport}
-        >
-          Import
-        </button>
-      </span>
+      <Show when={importFieldOpen()}>
+        <span class="settings-row">
+          <input
+            data-testid="taste-import-path"
+            type="text"
+            placeholder="/path/to/shared.taste"
+            title="Path of an existing .taste file to add to your profiles."
+            value={importPath()}
+            onInput={(e) => setImportPath(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") doImport(importPath().trim());
+            }}
+          />
+          <button
+            type="button"
+            data-testid="taste-import"
+            title="Import a .taste file as a new profile — it is added but not activated."
+            onClick={() => doImport(importPath().trim())}
+          >
+            Import
+          </button>
+        </span>
+      </Show>
       <Show when={importMsg()}>
         {(m) => (
           <p

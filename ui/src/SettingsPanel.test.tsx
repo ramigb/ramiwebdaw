@@ -237,6 +237,46 @@ describe("settings AI models", () => {
     );
   });
 
+  it("model rows show plain names, not manifest ids; unknown ids fall back to the raw name", async () => {
+    const transport = stubMl({
+      runtime_available: true,
+      models: [
+        { name: "clap", ready: true, downloading: false },
+        { name: "htdemucs", ready: false, downloading: false },
+        { name: "basic-pitch", ready: false, downloading: false },
+        { name: "future-model", ready: false, downloading: false },
+      ],
+      indexing: [],
+    });
+    const { getByTestId } = renderPanel(transport);
+
+    await waitFor(() =>
+      expect(getByTestId("model-status-clap").textContent).toBe(
+        "Vibe search: Ready",
+      ),
+    );
+    expect(getByTestId("model-status-htdemucs").textContent).toBe(
+      "Stem splitting: Not downloaded",
+    );
+    expect(getByTestId("model-status-basic-pitch").textContent).toBe(
+      "Hum to notes: Not downloaded",
+    );
+    expect(getByTestId("model-status-future-model").textContent).toBe(
+      "future-model: Not downloaded",
+    );
+  });
+
+  it("'No devices reported' sits right under the Audio device picker", async () => {
+    const transport = stubMl({ runtime_available: true, models: [] });
+    const { getByTestId } = renderPanel(transport);
+
+    const note = await waitFor(() => getByTestId("audio-devices-empty"));
+    expect(note.textContent).toBe("No devices reported");
+    const field = getByTestId("audio-device-select").closest(".settings-field");
+    expect(field).not.toBeNull();
+    expect(field!.nextElementSibling).toBe(note);
+  });
+
   it("shows the ONNX-missing hint and keeps the button disabled when runtime_available is false", async () => {
     const transport = stubMl({
       runtime_available: false,

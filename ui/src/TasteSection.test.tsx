@@ -87,9 +87,54 @@ describe("settings taste section", () => {
     expect((await getTaste(transport)).active.id).toBe("tp-sam");
   });
 
+  it("taste: outside Tauri the inline path rows stay hidden until the Export…/Import… buttons open them", async () => {
+    const transport = new FakeTransport();
+    const { getByTestId, queryByTestId } = renderPanel(transport);
+    await waitFor(() => getByTestId("taste-export-pick"));
+
+    // No native dialog outside Tauri: both rows start folded away.
+    expect(queryByTestId("taste-export-path")).toBeNull();
+    expect(queryByTestId("taste-import-path")).toBeNull();
+
+    fireEvent.click(getByTestId("taste-export-pick"));
+    const exportPath = (await waitFor(() =>
+      getByTestId("taste-export-path"),
+    )) as HTMLInputElement;
+    expect(queryByTestId("taste-import-path")).toBeNull();
+
+    // The revealed row dispatches exactly like before.
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.input(exportPath, { target: { value: "/tmp/mine.taste" } });
+    fireEvent.click(getByTestId("taste-export"));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "export_taste",
+      args: { path: "/tmp/mine.taste" },
+    });
+    await waitFor(() =>
+      expect(getByTestId("taste-export-status").textContent).toBe("Exported"),
+    );
+
+    fireEvent.click(getByTestId("taste-import-pick"));
+    const importPath = (await waitFor(() =>
+      getByTestId("taste-import-path"),
+    )) as HTMLInputElement;
+    fireEvent.input(importPath, { target: { value: "/tmp/mine.taste" } });
+    fireEvent.click(getByTestId("taste-import"));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "import_taste",
+      args: { path: "/tmp/mine.taste" },
+    });
+    await waitFor(() =>
+      expect(getByTestId("taste-import-status").textContent).toContain(
+        "Imported",
+      ),
+    );
+  });
+
   it("taste: export then import shows the imported profile in the picker", async () => {
     const transport = new FakeTransport();
     const { getByTestId } = renderPanel(transport);
+    fireEvent.click(await waitFor(() => getByTestId("taste-export-pick")));
     const exportPath = (await waitFor(() =>
       getByTestId("taste-export-path"),
     )) as HTMLInputElement;
@@ -102,7 +147,10 @@ describe("settings taste section", () => {
       expect(getByTestId("taste-export-status").textContent).toBe("Exported"),
     );
 
-    const importPath = getByTestId("taste-import-path") as HTMLInputElement;
+    fireEvent.click(getByTestId("taste-import-pick"));
+    const importPath = (await waitFor(() =>
+      getByTestId("taste-import-path"),
+    )) as HTMLInputElement;
     fireEvent.input(importPath, { target: { value: "/tmp/mine.taste" } });
     fireEvent.click(getByTestId("taste-import"));
 
@@ -119,6 +167,7 @@ describe("settings taste section", () => {
   it("taste: an export error shows the core's message", async () => {
     const transport = new FakeTransport();
     const { getByTestId } = renderPanel(transport);
+    fireEvent.click(await waitFor(() => getByTestId("taste-export-pick")));
     const exportPath = (await waitFor(() =>
       getByTestId("taste-export-path"),
     )) as HTMLInputElement;

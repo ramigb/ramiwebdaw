@@ -1,19 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pickPaths } from "./pickPath";
+import { pickPaths, pickSavePath } from "./pickPath";
 
 const open = vi.hoisted(() => vi.fn());
+const save = vi.hoisted(() => vi.fn());
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open, save }));
+
+const TASTE_FILTER = { name: "Taste profile", extensions: ["taste"] };
 
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   open.mockReset();
+  save.mockReset();
 });
 
 describe("pickPaths", () => {
   it("returns 'no-dialog' outside Tauri without touching the plugin", async () => {
     await expect(pickPaths("audio")).resolves.toBe("no-dialog");
     await expect(pickPaths("folder")).resolves.toBe("no-dialog");
+    await expect(pickPaths("taste")).resolves.toBe("no-dialog");
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -41,6 +46,7 @@ describe("pickPaths", () => {
 
     await expect(pickPaths("audio")).resolves.toEqual([]);
     await expect(pickPaths("folder")).resolves.toEqual([]);
+    await expect(pickPaths("taste")).resolves.toEqual([]);
   });
 
   it("folder: opens a directory picker", async () => {
@@ -49,5 +55,38 @@ describe("pickPaths", () => {
 
     await expect(pickPaths("folder")).resolves.toEqual(["/samples"]);
     expect(open).toHaveBeenCalledWith({ directory: true });
+  });
+
+  it("taste: opens a single-file picker filtered to .taste", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    open.mockResolvedValue("/profiles/sam.taste");
+
+    await expect(pickPaths("taste")).resolves.toEqual(["/profiles/sam.taste"]);
+    expect(open).toHaveBeenCalledWith({ filters: [TASTE_FILTER] });
+  });
+});
+
+describe("pickSavePath", () => {
+  it("returns 'no-dialog' outside Tauri without touching the plugin", async () => {
+    await expect(pickSavePath("my.taste")).resolves.toBe("no-dialog");
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("opens a save dialog seeded with the default name and .taste filter", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    save.mockResolvedValue("/out/my.taste");
+
+    await expect(pickSavePath("my.taste")).resolves.toBe("/out/my.taste");
+    expect(save).toHaveBeenCalledWith({
+      defaultPath: "my.taste",
+      filters: [TASTE_FILTER],
+    });
+  });
+
+  it("a cancelled save dialog resolves to null", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    save.mockResolvedValue(null);
+
+    await expect(pickSavePath("my.taste")).resolves.toBeNull();
   });
 });

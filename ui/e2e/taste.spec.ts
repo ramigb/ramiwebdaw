@@ -124,7 +124,10 @@ test("taste note round trip: export, import, set active, get_taste returns it", 
     await expect(page.getByTestId("taste-section")).toContainText(note);
     expect(activeNotes(await getTaste(page))).toContain(note);
 
-    // Export the active profile to a real .taste under target/.
+    // Export the active profile to a real .taste under target/. The
+    // native save dialog only exists in the Tauri app — here Export…
+    // reveals the docked inline path row instead.
+    await page.getByTestId("taste-export-pick").click();
     await page.getByTestId("taste-export-path").fill(EXPORT_PATH);
     await page.getByTestId("taste-export").click();
     await expect(page.getByTestId("taste-export-status")).toHaveText(
@@ -138,7 +141,9 @@ test("taste note round trip: export, import, set active, get_taste returns it", 
     expect(exported).not.toContain(EXPORT_PATH);
     expect(exported).not.toContain("target/");
 
-    // Import it back: import_taste adds a profile without activating.
+    // Import it back the same way: Import… reveals the inline row,
+    // and import_taste adds a profile without activating.
+    await page.getByTestId("taste-import-pick").click();
     await page.getByTestId("taste-import-path").fill(EXPORT_PATH);
     await page.getByTestId("taste-import").click();
     await expect(page.getByTestId("taste-import-status")).toContainText(

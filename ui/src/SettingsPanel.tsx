@@ -28,6 +28,17 @@ import { uiError, type UiError } from "./uiError";
 /** `ml_status` poll interval while a model download is in flight. */
 const ML_POLL_MS = 1000;
 
+/** Plain names for the manifest model ids — a first-time user reads
+ * what the model does, not its internal id; unknown ids fall back to
+ * the raw name. */
+const MODEL_LABELS: Record<string, string> = {
+  clap: "Vibe search",
+  htdemucs: "Stem splitting",
+  "basic-pitch": "Hum to notes",
+};
+
+const modelLabel = (name: string) => MODEL_LABELS[name] ?? name;
+
 /** One entry of the `list_audio_devices` reply's `devices` array. */
 interface AudioDeviceInfo {
   id: string;
@@ -325,6 +336,11 @@ export default function SettingsPanel(props: {
           </For>
         </select>
       </label>
+      {devices().length === 0 && (
+        <p class="settings-note" data-testid="audio-devices-empty">
+          No devices reported
+        </p>
+      )}
       <label class="settings-field">
         Latency offset (ms)
         <input
@@ -364,7 +380,7 @@ export default function SettingsPanel(props: {
               data-testid={`model-status-${m.name}`}
               title={m.error ?? undefined}
             >
-              {m.name}: {modelStatusText(m)}
+              {modelLabel(m.name)}: {modelStatusText(m)}
             </span>
           )}
         </For>
@@ -382,11 +398,6 @@ export default function SettingsPanel(props: {
       {!runtimeAvailable() && (
         <p class="settings-note" data-testid="ml-runtime-missing">
           ONNX runtime missing: run scripts/fetch-models.sh
-        </p>
-      )}
-      {devices().length === 0 && (
-        <p class="settings-note" data-testid="audio-devices-empty">
-          No devices reported
         </p>
       )}
       {measured() !== null && (
