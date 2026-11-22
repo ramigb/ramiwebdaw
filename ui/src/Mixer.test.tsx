@@ -294,6 +294,25 @@ describe("mixer view", () => {
     ).toHaveLength(0);
   });
 
+  it("each strip's pan row carries a visible \"Pan\" label and the slider is named", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport, "Bass");
+    const { getByTestId } = await renderMixer(transport);
+    const { returns } = (await context(transport)).project;
+
+    for (const id of [track, returns[0].id, returns[1].id, "master"]) {
+      const label = getByTestId(`strip-${id}`).querySelector(
+        ".strip-pan .pan-label",
+      );
+      expect(label?.textContent, `${id} is missing the Pan label`).toBe(
+        "Pan",
+      );
+    }
+    expect(getByTestId(`strip-pan-${track}`).getAttribute("aria-label")).toBe(
+      "Pan Bass",
+    );
+  });
+
   it("undo restores a fader move and a removed return", async () => {
     const transport = new FakeTransport();
     const track = await addTrack(transport);
@@ -453,6 +472,29 @@ describe("mixer insert chains", () => {
     fireEvent.input(slider3, { target: { value: "500" } });
     fireEvent.pointerCancel(slider3);
     expect(sets()).toHaveLength(2);
+  });
+
+  it("the fx edit button expands/collapses the params — a local toggle, no dispatch", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const fx = await addFx(transport, track, "eq");
+    const { getByTestId, queryByTestId } = await renderMixer(transport);
+
+    const edit = getByTestId(`fx-edit-${fx}`);
+    expect(edit.getAttribute("aria-expanded")).toBe("false");
+    expect(queryByTestId(`fx-param-${fx}-hpf_hz`)).toBeNull();
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(edit);
+    // The same params region the name button opens.
+    await waitFor(() => getByTestId(`fx-param-${fx}-hpf_hz`));
+    expect(edit.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(edit);
+    expect(queryByTestId(`fx-param-${fx}-hpf_hz`)).toBeNull();
+    expect(edit.getAttribute("aria-expanded")).toBe("false");
+    // A view toggle — nothing is dispatched.
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it("bypass toggles, ↑/↓ move reorders, × removes — each one command", async () => {

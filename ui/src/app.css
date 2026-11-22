@@ -2065,8 +2065,8 @@ input[type="password"]:focus {
 }
 
 /* C-312: the kind name sits on its own row at the strip's full width;
-   the four slot controls (bypass/up/down/remove) take a second row so
-   even long names like "Compressor" never clip behind the buttons. */
+   the slot controls (edit-params/bypass/up/down/remove) take a second
+   row so even long names like "Compressor" never clip behind them. */
 .fx-name {
   flex: none;
   width: 100%;
@@ -2305,6 +2305,15 @@ input[type="password"]:focus {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+/* C-320: the pan row says what it is — same dim small text as
+   .sends-label, never wraps or ellipsizes inside the strip. */
+.pan-label {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
 }
 
 .strip-pan .slider-value {

@@ -32,7 +32,13 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
-import { ArrowDown, ArrowUp, Power, X } from "lucide-solid";
+import {
+  ArrowDown,
+  ArrowUp,
+  Power,
+  SlidersHorizontal,
+  X,
+} from "lucide-solid";
 import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
 import { actionForCmd, uiError, type UiError } from "./uiError";
@@ -311,6 +317,9 @@ const paramLabel = (v: number, d: EffectParamDesc): string => {
 function CommitSlider(props: {
   testid: string;
   class?: string;
+  /** Accessible name for the range input (it has no visible label of
+   * its own — the readout beside it is just the value). */
+  label?: string;
   min: number;
   max: number;
   step?: string;
@@ -342,6 +351,7 @@ function CommitSlider(props: {
         type="range"
         class={props.class}
         data-testid={props.testid}
+        aria-label={props.label}
         min={props.min}
         max={props.max}
         step={props.step ?? "any"}
@@ -699,6 +709,23 @@ export default function Mixer(props: {
                             {kindName(f.kind)}
                           </button>
                           <div class="fx-ctls">
+                            {/* C-320: a dedicated expand/collapse button
+                                so the params are findable by sight — the
+                                .fx-name button above does the same local
+                                toggle, no command. */}
+                            <button
+                              type="button"
+                              class="fx-ctl"
+                              data-testid={`fx-edit-${f.id}`}
+                              aria-expanded={expanded()}
+                              aria-label={`${expanded() ? "Hide" : "Edit"} ${kindName(f.kind)} parameters`}
+                              title={`${expanded() ? "Hide" : "Edit"} ${kindName(f.kind)} parameters`}
+                              onClick={() =>
+                                setExpandedFx(expanded() ? null : key())
+                              }
+                            >
+                              <SlidersHorizontal />
+                            </button>
                             <button
                               type="button"
                               class="fx-ctl"
@@ -996,9 +1023,11 @@ export default function Mixer(props: {
               </div>
 
               <div class="strip-pan">
+                <span class="pan-label">Pan</span>
                 <CommitSlider
                   testid={`strip-pan-${s.id}`}
                   class="pan-slider"
+                  label={`Pan ${s.name}`}
                   min={PAN_MIN}
                   max={PAN_MAX}
                   value={() => s.strip.pan}
