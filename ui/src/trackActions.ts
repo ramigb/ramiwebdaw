@@ -4,9 +4,34 @@
  * to play, and giving a track its first pattern. Multi-command gestures
  * run inside one `begin_tx`…`end_tx` so they are one undo step.
  */
-import type { ProjectContext } from "./store";
+import type { ContextTrack, ProjectContext } from "./store";
 import type { Command, Transport } from "./transport";
 import { viewState } from "./openPattern";
+
+export type InstrumentKind = "kit" | "synth" | "melodic" | "slicer" | "none";
+
+/** What a track's instrument is, from the (untrusted) mirror. */
+export const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
+  const i = track?.kind?.instrument;
+  if (i?.type === "synth") return "synth";
+  if (i?.type === "sampler" && i.mode?.type === "melodic") return "melodic";
+  if (i?.type === "sampler" && i.mode?.type === "kit") return "kit";
+  if (i?.type === "slicer") return "slicer";
+  return "none";
+};
+
+/** The lowest MIDI key ≥ 36 no pad on this kit uses, or null when full. */
+export function freePadKey(track: ContextTrack | undefined): number | null {
+  const pads = track?.kind?.instrument?.mode?.pads ?? [];
+  const used = new Set(
+    pads.flatMap((p) => {
+      const k = (p as { key?: unknown } | null)?.key;
+      return typeof k === "number" ? [k] : [];
+    }),
+  );
+  for (let k = 36; k <= 127; k++) if (!used.has(k)) return k;
+  return null;
+}
 
 /** Send one command; a rejected one throws its (LLM-shaped) message. */
 const sender = (transport: Transport) => async (cmd: Command) => {
@@ -14,6 +39,7 @@ const sender = (transport: Transport) => async (cmd: Command) => {
   if (!r.ok) throw new Error(r.error.message);
   return r.value as Record<string, unknown>;
 };
+type Send = ReturnType<typeof sender>;
 
 /** Point the editors and the instrument panel at `track`, keeping the
  * current view (`show` needs one). */
@@ -31,7 +57,7 @@ export function focusTrack(
 /** Give `track` a one-bar pattern and its clip at bar 1 so it plays
  * right away (a pattern alone is silent until a clip uses it). */
 async function addPatternWithClip(
-  send: ReturnType<typeof sender>,
+  send: Send,
   track: string,
 ) {
   const p = await send({ cmd: "create_pattern", args: { track } });
@@ -47,7 +73,7 @@ async function addPatternWithClip(
 async function inTx<T>(
   transport: Transport,
   label: string,
-  body: (send: ReturnType<typeof sender>) => Promise<T>,
+  body: (send: Send) => Promise<T>,
 ): Promise<T> {
   const send = sender(transport);
   await send({ cmd: "begin_tx", args: { label } });
@@ -73,6 +99,8 @@ export function addInstrumentTrack(
   transport: Transport,
   preset: string | null,
   label: string,
+  /** Extra commands on the new track, inside the same undo step. */
+  setup?: (send: Send, track: string) => Promise<unknown>,
 ): Promise<string> {
   return inTx(transport, `Add ${label}`, async (send) => {
     const t = await send({
@@ -85,19 +113,32 @@ export function addInstrumentTrack(
     if (typeof t.track_id !== "string") {
       throw new Error("add_track returned no track_id");
     }
+    await setup?.(send, t.track_id);
     await addPatternWithClip(send, t.track_id);
     return t.track_id;
   });
 }
 
-/** A Slicer track chopping `audio` (an imported audio id), with a
- * pattern and its clip — one undo step. `add_track` can't load a slicer
- * (it needs the file), so the track is added plain, then switched. */
+/** A Slicer track chopping an imported audio id (or a file `path`,
+ * imported first), with a pattern and its clip — one undo step.
+ * `add_track` can't load a slicer (it needs the file), so the track is
+ * added plain, then switched. */
 export function addSlicerTrack(
   transport: Transport,
-  audio: string,
+  source: { audio: string } | { path: string },
 ): Promise<string> {
   return inTx(transport, "Add Slicer", async (send) => {
+    let audio = "audio" in source ? source.audio : undefined;
+    if (audio === undefined) {
+      const v = await send({
+        cmd: "import_audio",
+        args: { path: (source as { path: string }).path },
+      });
+      if (typeof v.audio_id !== "string") {
+        throw new Error("import_audio returned no audio_id");
+      }
+      audio = v.audio_id;
+    }
     const t = await send({
       cmd: "add_track",
       args: { kind: "instrument", name: "Slicer" },

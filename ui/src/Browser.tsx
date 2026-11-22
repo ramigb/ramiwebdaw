@@ -32,13 +32,18 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
-import type { Transport } from "./transport";
+import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import {
   addInstrumentTrack as addTrackWith,
   addSlicerTrack,
   focusTrack,
+  freePadKey,
+  kindOf,
 } from "./trackActions";
+import { openPatternTarget } from "./openPattern";
+import { dropAudioFiles } from "./audioDrop";
+import ContextMenu, { type MenuItem, type MenuState } from "./ContextMenu";
 
 /** dataTransfer type a step-sequencer row accepts on drop. */
 export const SAMPLE_DRAG_MIME = "application/x-rdaw-sample";
@@ -460,7 +465,7 @@ export default function Browser(props: {
         );
         return;
       }
-      adding = addSlicerTrack(props.transport, latest);
+      adding = addSlicerTrack(props.transport, { audio: latest });
     } else {
       adding = addTrackWith(props.transport, preset, name);
     }
@@ -474,6 +479,159 @@ export default function Browser(props: {
       );
   };
 
+  // ---- Right-click menus: what you can do with this item, given the
+  // selected track. Items that don't fit are disabled with a reason.
+  const [menu, setMenu] = createSignal<MenuState | null>(null);
+  const openMenu = (e: MouseEvent, title: string, items: MenuItem[]) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, title, items });
+  };
+  const selected = () => {
+    const ctx = props.context?.();
+    const id = openPatternTarget(ctx).trackId;
+    return ctx?.project.tracks?.find((t) => t.id === id);
+  };
+  const latestAudio = (): string | undefined => {
+    const audio = Object.values(props.context?.()?.project.audio ?? {});
+    const id = audio[audio.length - 1]?.id;
+    return typeof id === "string" ? id : undefined;
+  };
+  /** Run a gesture; a failure lands in the Browser's error line. */
+  const act = (p: Promise<unknown>) =>
+    p.then(
+      () => setTrackError(null),
+      (e: unknown) => setTrackError(e instanceof Error ? e.message : String(e)),
+    );
+  const send = (cmd: Command) =>
+    props.transport.dispatch(cmd).then((r) => {
+      if (!r.ok) throw new Error(r.error.message);
+      return r.value;
+    });
+  const selectNew = (p: Promise<string>) =>
+    act(p.then((id) => focusTrack(props.transport, props.context?.(), id)));
+
+  const instrumentMenu = (e: MouseEvent, preset: string, name: string) => {
+    const t = selected();
+    const audio = latestAudio();
+    const why =
+      t === undefined
+        ? "Select a track first (click its header in the Playlist)."
+        : t.kind?.type !== "instrument"
+          ? `${t.name} is an audio track — it can't hold an instrument.`
+          : preset === "slicer" && audio === undefined
+            ? "Import an audio file first (drag a WAV or MP3 onto the Playlist)."
+            : undefined;
+    openMenu(e, name, [
+      {
+        label: "Add as a new track",
+        disabled:
+          preset === "slicer" && audio === undefined
+            ? "Import an audio file first (drag a WAV or MP3 onto the Playlist)."
+            : undefined,
+        run: () => addInstrumentTrack(preset, name),
+      },
+      {
+        label: `Replace the instrument on ${t?.name ?? "the selected track"}`,
+        disabled: why,
+        run: () =>
+          act(
+            send({
+              cmd: "set_instrument",
+              args:
+                preset === "slicer"
+                  ? { track: t!.id, preset, audio: audio! }
+                  : { track: t!.id, preset },
+            }),
+          ),
+      },
+    ]);
+  };
+
+  const kitMenu = (e: MouseEvent, ref: string, name: string) => {
+    const t = selected();
+    const kind = kindOf(t);
+    const key = freePadKey(t);
+    openMenu(e, name, [
+      { label: "Preview", run: () => preview({ sample: ref }) },
+      {
+        label: `Add as a new pad on ${kind === "kit" ? t!.name : "the selected kit"}`,
+        disabled:
+          kind !== "kit"
+            ? "Select a drum kit track first (click its header in the Playlist)."
+            : key === null
+              ? `${t!.name} has no free keys left.`
+              : undefined,
+        run: () =>
+          act(
+            send({ cmd: "add_pad", args: { track: t!.id, key: key!, sample: ref } }),
+          ),
+      },
+      {
+        label: `Load into ${kind === "melodic" ? t!.name : "the selected sampler"}`,
+        disabled:
+          kind !== "melodic"
+            ? "Select a Melodic Sampler track first."
+            : undefined,
+        run: () =>
+          act(
+            send({
+              cmd: "set_instrument_param",
+              args: {
+                track: t!.id,
+                param: "sample",
+                value: ref as unknown as { [k: string]: unknown },
+              },
+            }),
+          ),
+      },
+      {
+        label: "New Melodic Sampler track with this sample",
+        run: () =>
+          selectNew(
+            addTrackWith(props.transport, "sampler_melodic", name, (s, track) =>
+              s({
+                cmd: "set_instrument_param",
+                args: {
+                  track,
+                  param: "sample",
+                  value: ref as unknown as { [k: string]: unknown },
+                },
+              }),
+            ),
+          ),
+      },
+    ]);
+  };
+
+  const folderMenu = (e: MouseEvent, hit: SampleHit) => {
+    const path = hit.path;
+    const why =
+      path === null
+        ? "This result has no file path."
+        : !/\.(wav|mp3)$/i.test(path)
+          ? "Only WAV and MP3 files can be imported for now."
+          : undefined;
+    openMenu(e, hit.name, [
+      {
+        label: "Preview",
+        disabled: path === null ? "This result has no file path." : undefined,
+        run: () => preview({ path: path! }),
+      },
+      {
+        label: "Add to the Playlist (new audio track at bar 1)",
+        disabled: why,
+        run: () =>
+          act(dropAudioFiles(props.transport, [path!], { tick: 0 })),
+      },
+      {
+        label: "New Slicer track from this file",
+        disabled: why,
+        run: () => selectNew(addSlicerTrack(props.transport, { path: path! })),
+      },
+    ]);
+  };
+
   const kitItem = (hit: SampleHit) => {
     const ref = kitRef(hit);
     if (ref === null) return null;
@@ -483,9 +641,10 @@ export default function Browser(props: {
         data-testid={`kit-sample-${hit.name}`}
         data-source="kit"
         draggable="true"
-        title={`${hit.name}: click previews it; drag onto a step-sequencer row to use this sample on that pad.`}
+        title={`${hit.name}: click previews it; drag onto a step-sequencer row to use this sample on that pad; right-click for more.`}
         onDragStart={(e) => onDragStart(e, ref)}
         onClick={() => preview({ sample: ref })}
+        onContextMenu={(e) => kitMenu(e, ref, hit.name)}
       >
         {hit.name}
       </li>
@@ -501,9 +660,10 @@ export default function Browser(props: {
           data-testid={`result-kit-${hit.name}`}
           data-source="kit"
           draggable="true"
-          title={`${hit.name}: click previews it; drag onto a step-sequencer row to use this sample on that pad.`}
+          title={`${hit.name}: click previews it; drag onto a step-sequencer row to use this sample on that pad; right-click for more.`}
           onDragStart={(e) => onDragStart(e, ref)}
           onClick={() => preview({ sample: ref })}
+          onContextMenu={(e) => kitMenu(e, ref, hit.name)}
         >
           {hit.name}
         </li>
@@ -522,6 +682,7 @@ export default function Browser(props: {
         onClick={() => {
           if (hit.path !== null) preview({ path: hit.path });
         }}
+        onContextMenu={(e) => folderMenu(e, hit)}
       >
         <span class="browser-item-name">{hit.name}</span>
         <span class="browser-tag">preview only</span>
@@ -530,7 +691,12 @@ export default function Browser(props: {
   };
 
   return (
-    <div class="browser" data-testid="browser">
+    <div
+      class="browser"
+      data-testid="browser"
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <ContextMenu menu={menu} onClose={() => setMenu(null)} />
       <input
         class="browser-search"
         data-testid="browser-search"
@@ -594,8 +760,9 @@ export default function Browser(props: {
                   <li
                     class="browser-item browser-instrument"
                     data-testid={`browser-instrument-${p.id}`}
-                    title={`${p.name}: click adds a track with this instrument.`}
+                    title={`${p.name}: click adds a track with this instrument; right-click for more.`}
                     onClick={() => addInstrumentTrack(p.id, p.name)}
+                    onContextMenu={(e) => instrumentMenu(e, p.id, p.name)}
                   >
                     {p.name}
                     <span class="browser-tag">{p.kind}</span>

@@ -27,6 +27,7 @@ import type { ContextTrack, ProjectContext } from "./store";
 import { openPatternTarget } from "./openPattern";
 import SlicerView from "./SlicerView";
 import { SAMPLE_DRAG_MIME } from "./Browser";
+import { kindOf, type InstrumentKind } from "./trackActions";
 
 /** One `list_instruments_and_presets` preset row. */
 interface PresetOption {
@@ -97,20 +98,10 @@ function parseDescriptors(reply: unknown): ParamDesc[] {
   });
 }
 
-type InstrumentKind = "kit" | "synth" | "melodic" | "slicer" | "none";
 
 /** The `record_bars` choices the capture block offers (core's
  * `CAPTURE_RECORD_BARS_MAX` is 16). */
 const CAPTURE_BARS = Array.from({ length: 16 }, (_, i) => i + 1);
-
-const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
-  const i = track?.kind?.instrument;
-  if (i?.type === "synth") return "synth";
-  if (i?.type === "sampler" && i.mode?.type === "melodic") return "melodic";
-  if (i?.type === "sampler" && i.mode?.type === "kit") return "kit";
-  if (i?.type === "slicer") return "slicer";
-  return "none";
-};
 
 const KIND_LABELS: Record<InstrumentKind, string> = {
   kit: "Kit sampler",
