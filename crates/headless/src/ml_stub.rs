@@ -10,10 +10,10 @@
 //! `sync_folders` is a no-op. `Dispatcher::ml_index` names
 //! `rdaw_ml::FolderIndex` and stays `#[cfg(feature = "ml")]`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rdaw_core::{CoreError, Origin, StemTrack};
+use rdaw_core::{CoreError, HumNote, Origin, StemTrack};
 use serde_json::Value;
 
 /// Same fields as `ml::MlDirs` so `Dispatcher::new`/`new_ml` keep one
@@ -115,11 +115,20 @@ pub(crate) fn stems_landed(_state: &Arc<Mutex<MlState>>, _job_id: &str, _tracks:
 /// Unreachable without `ml` — kept so `dispatch` needs no cfg.
 pub(crate) fn stems_land_failed(_state: &Arc<Mutex<MlState>>, _job_id: &str, _message: String) {}
 
+/// `hum_to_notes` without `ml`: the call is understood (validation
+/// ran) but this host cannot transcribe — same answer as `split_stems`.
+pub(crate) fn hum_to_notes(
+    _state: &Arc<Mutex<MlState>>,
+    _source_path: &Path,
+) -> Result<Vec<HumNote>, CoreError> {
+    Err(feature_missing())
+}
+
 fn feature_missing() -> CoreError {
     CoreError::new(
         "engine_required",
         "this rdaw-headless was built without local AI (the `ml` feature); \
-         download_model/ml_status/split_stems/cancel_job/job_status are unavailable — \
+         download_model/ml_status/split_stems/cancel_job/job_status/hum_to_notes are unavailable — \
          use search_samples with mode \"name\"",
     )
 }

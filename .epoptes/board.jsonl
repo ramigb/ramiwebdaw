@@ -1025,3 +1025,11 @@
 {"ts":"2026-11-22T05:55:05.487Z","op":"comment","id":"C-248","text":"hum_to_notes + beatbox_to_pattern commands, PatternOrigin::Hum/Beatbox, Core::land_hum/land_beatbox (1 undo step), 25 tests; schema regen; fake answers engine_required","by":"orchestrator","cycle":38}
 {"ts":"2026-11-22T05:55:05.816Z","op":"set","id":"C-242","by":"orchestrator","cycle":38,"column":"done"}
 {"ts":"2026-11-22T05:55:05.819Z","op":"comment","id":"C-242","text":"auto_slice doc + system.md: sensitivity 0.1-0.2 on separated stems (done inside C-248)","by":"orchestrator","cycle":38}
+{"ts":"2026-11-22T05:59:02.646Z","op":"set","id":"C-250","by":"orchestrator","cycle":39,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T05:59:02.924Z","op":"set","id":"C-252","by":"orchestrator","cycle":39,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T06:06:36.923Z","op":"set","id":"C-250","by":"orchestrator","cycle":39,"column":"review"}
+{"ts":"2026-11-22T06:06:37.301Z","op":"set","id":"C-252","by":"orchestrator","cycle":39,"column":"review"}
+{"ts":"2026-11-22T06:12:36.424Z","op":"set","id":"C-252","by":"orchestrator","cycle":39,"column":"doing"}
+{"ts":"2026-11-22T06:12:36.787Z","op":"set","id":"C-249","by":"orchestrator","cycle":39,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T06:12:50.003Z","op":"set","id":"C-250","by":"orchestrator","cycle":39,"column":"done"}
+{"ts":"2026-11-22T06:12:50.006Z","op":"comment","id":"C-250","text":"headless serves hum_to_notes on audio: decode → cached BasicPitch → land_hum → push_to_engine, one undo step; model_missing/record_unavailable errors; dispatch tests: vowel take 16/16 + errors teach the fix","by":"orchestrator","cycle":39}

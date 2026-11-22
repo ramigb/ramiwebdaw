@@ -16,11 +16,12 @@ use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rdaw_core::core::sample_kind;
-use rdaw_core::{media, CoreError, Origin, StemTrack};
+use rdaw_core::{media, CoreError, HumNote, Origin, StemTrack};
 use rdaw_engine::decode_mono_prefix;
 use rdaw_ml::{
-    index_file_for, model_ready, resample_linear, spawn_index, Clap, Demucs, Embedder, FolderIndex,
-    IndexJob, IndexProgress, MlError, DEMUCS_SR, EMBED_DIM, MAX_SAMPLES, STEMS,
+    index_file_for, model_ready, resample_linear, spawn_index, BasicPitch, Clap, Demucs, Embedder,
+    FolderIndex, IndexJob, IndexProgress, MlError, TranscribeOptions, DEMUCS_SR, EMBED_DIM,
+    MAX_SAMPLES, STEMS,
 };
 use serde_json::{json, Value};
 
@@ -142,6 +143,10 @@ pub(crate) struct MlState {
     /// puts it back, so a ~1 s graph compile never happens on the
     /// dispatch thread and repeat splits reuse it.
     demucs: Arc<Mutex<Option<Demucs>>>,
+    /// The cached Basic Pitch session `hum_to_notes` transcribes
+    /// through — same discipline as [`MlState::demucs`]: taken out
+    /// under a short lock, transcribed unlocked, handed back.
+    basic_pitch: Arc<Mutex<Option<BasicPitch>>>,
 }
 
 impl MlState {
@@ -166,6 +171,7 @@ pub(crate) fn shared(dirs: MlDirs) -> Arc<Mutex<MlState>> {
         jobs: BTreeMap::new(),
         next_stems: 0,
         demucs: Arc::new(Mutex::new(None)),
+        basic_pitch: Arc::new(Mutex::new(None)),
     }));
     // A model already on disk warms its text session in the background
     // so the first vibe query doesn't eat the session load.
@@ -1198,6 +1204,111 @@ fn unknown_job(s: &MlState, job_id: &str) -> CoreError {
         format!("unknown job \"{job_id}\". Known job ids: {known}")
     };
     CoreError::new("invalid_args", message)
+}
+
+// ---------------------------------------------------------------------------
+// hum_to_notes (C-250): Basic Pitch transcription of an imported take,
+// synchronous on the dispatch thread — hum takes are seconds long and
+// there is no job to poll. The detected notes go to Core::land_hum,
+// which quantizes/snaps them and lands the pattern in one commit.
+// ---------------------------------------------------------------------------
+
+/// The model `hum_to_notes` transcribes with.
+const HUM_MODEL: &str = "basic-pitch";
+
+/// `hum_to_notes` on a `CaptureSource::Audio` path:
+/// [`Core::validate_hum_to_notes`](rdaw_core::Core::validate_hum_to_notes)
+/// already ran — `source_path` is the blob on disk. The file decodes,
+/// mixes down to mono at its native rate (the model resamples) and
+/// transcribes through the cached Basic Pitch session. Returns the
+/// detected notes as [`HumNote`]s (seconds from the take's start) for
+/// [`Core::land_hum`](rdaw_core::Core::land_hum). A missing
+/// model/runtime names the `download_model` fix; an undecodable file
+/// names it and says to import a wav/mp3/flac.
+pub(crate) fn hum_to_notes(
+    state: &Arc<Mutex<MlState>>,
+    source_path: &Path,
+) -> Result<Vec<HumNote>, CoreError> {
+    // Two-phase like split_stems: the (one-time, possibly slow)
+    // runtime check never happens under the mutex.
+    let (models_dir, cache) = {
+        let s = lock(state);
+        (s.models_dir.clone(), Arc::clone(&s.basic_pitch))
+    };
+    if !model_ready(HUM_MODEL, &models_dir) || !rdaw_ml::runtime_available() {
+        return Err(hum_model_missing());
+    }
+    let (rate, channels, interleaved) = media::decode(source_path).map_err(|e| {
+        CoreError::new(
+            "invalid_args",
+            format!(
+                "cannot decode \"{}\": {e} — hum_to_notes needs an imported wav/mp3/flac; import one with import_audio and pass its audio id",
+                source_path.display()
+            ),
+        )
+    })?;
+    // Mono mixdown: a straight channel average.
+    let ch = usize::from(channels).max(1);
+    let mono: Vec<f32> = interleaved
+        .chunks_exact(ch)
+        .map(|frame| frame.iter().sum::<f32>() / ch as f32)
+        .collect();
+    // Take the cached session (never loaded under the lock); a cold
+    // cache pays the ~1 s graph compile here on the dispatch thread.
+    let mut bp = {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        match cache.take() {
+            Some(bp) => bp,
+            None => BasicPitch::load(&models_dir.join(HUM_MODEL)).map_err(hum_ml_error)?,
+        }
+    };
+    let cancel = AtomicBool::new(false);
+    let events = bp.transcribe(
+        &mono,
+        rate,
+        &TranscribeOptions::default(),
+        &mut |_| {},
+        &cancel,
+    );
+    // The session outlives the call — hand it back for the next take.
+    {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.is_none() {
+            *cache = Some(bp);
+        }
+    }
+    let events = events.map_err(hum_ml_error)?;
+    Ok(events
+        .into_iter()
+        .map(|e| HumNote {
+            start_sec: e.start_s,
+            end_sec: e.end_s,
+            midi: e.midi,
+            velocity: e.amplitude,
+        })
+        .collect())
+}
+
+/// The `model_missing` answer for `hum_to_notes` when basic-pitch or
+/// the ONNX runtime is not ready — names the fix exactly.
+fn hum_model_missing() -> CoreError {
+    CoreError::new(
+        "model_missing",
+        "hum_to_notes needs the local Basic Pitch model and the ONNX Runtime, which are not ready \
+         on this machine: call download_model {\"name\":\"basic-pitch\"}, poll ml_status until the \
+         model is ready, then retry hum_to_notes",
+    )
+}
+
+/// An [`MlError`] from `hum_to_notes` as a tool error:
+/// `ModelNotDownloaded` (e.g. the files vanished between the readiness
+/// gate and the load) is the same fix as the gate; anything else is
+/// `ml_error` carrying the model's own message.
+fn hum_ml_error(e: MlError) -> CoreError {
+    match e {
+        MlError::ModelNotDownloaded { .. } => hum_model_missing(),
+        other => CoreError::new("ml_error", other.to_string()),
+    }
 }
 
 #[cfg(test)]

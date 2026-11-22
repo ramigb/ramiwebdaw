@@ -20,8 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rdaw_analysis::{spectrogram_png, SpectrogramOpts, XAxis};
 use rdaw_core::{
-    analyze_features, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, Clip, Command, Core,
-    CoreError, DispatchOk, Origin, PreviewSource, Project, Query, SecRange, TickRange,
+    analyze_features, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, CaptureSource, Clip, Command,
+    Core, CoreError, DispatchOk, Origin, PreviewSource, Project, Query, SecRange, TickRange,
     TransportState, BAR_TICKS, DEFAULT_VELOCITY, PPQ,
 };
 use rdaw_engine::{
@@ -903,6 +903,55 @@ impl Dispatcher {
                         value,
                         changed: landed,
                     });
+                }
+                // `hum_to_notes` on an imported take is host work like
+                // `split_stems` — the document core answers
+                // `engine_required`. Validation is the shared
+                // `validate_hum_to_notes`; the host then decodes the
+                // blob, transcribes it with Basic Pitch and lands the
+                // notes through `land_hum` — one commit, one undo
+                // step — pushed to the engine like a changed command.
+                if let Command::HumToNotes {
+                    track,
+                    audio,
+                    record_bars,
+                    key_snap,
+                } = &cmd
+                {
+                    match self
+                        .core
+                        .validate_hum_to_notes(track, audio.as_deref(), *record_bars)?
+                    {
+                        CaptureSource::Audio(source_path) => {
+                            let notes = ml::hum_to_notes(&self.ml, &source_path)?;
+                            let pattern_id = self.core.land_hum(
+                                track,
+                                &notes,
+                                key_snap.unwrap_or(true),
+                                &origin,
+                            )?;
+                            // land_hum wrote the doc outside a Command
+                            // dispatch — push the new project like the
+                            // stems landing does. HumToNotes never
+                            // matches push_to_engine's PreviewMoment/
+                            // SetActiveAlternative checks.
+                            let ok = DispatchOk {
+                                value: json!({ "pattern_id": pattern_id }),
+                                changed: true,
+                            };
+                            self.push_to_engine(&cmd, &ok, before)?;
+                            return Ok(ok);
+                        }
+                        // shortcut: record_bars not wired yet, C-251 adds the engine capture.
+                        CaptureSource::RecordBars(_) => {
+                            return Err(CoreError::new(
+                                "record_unavailable",
+                                "record_bars is not served by this host yet — record or import \
+                                 the take, then call hum_to_notes with {\"track\":..., \
+                                 \"audio\":<id from import_audio>}",
+                            ));
+                        }
+                    }
                 }
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin.clone())?;
@@ -3212,5 +3261,357 @@ mod tests {
         assert_eq!(e.code, "model_missing", "{e:?}");
         assert!(e.message.contains("download_model"), "{}", e.message);
         assert!(e.message.contains("htdemucs"), "{}", e.message);
+    }
+
+    // -----------------------------------------------------------------
+    // C-250: hum_to_notes through dispatch — Basic Pitch → land_hum.
+    // -----------------------------------------------------------------
+
+    /// The shared "hero 6" fixture, ported exactly from
+    /// crates/ml/tests/basic_pitch.rs: 16 C-major "ah" vowel notes
+    /// (formant harmonics + vibrato + −50 dBFS noise), note k starting
+    /// at 0.5 + 0.5k s and lasting 0.4 s at 44.1 kHz.
+    #[cfg(feature = "ml")]
+    const HERO6_SR: usize = 44_100;
+    /// The fixture's MIDI melody.
+    #[cfg(feature = "ml")]
+    const HERO6_MIDIS: [u8; 16] = [
+        60, 62, 64, 65, 67, 65, 64, 62, 60, 64, 67, 72, 71, 69, 67, 60,
+    ];
+
+    /// "ah" formant gain at `freq` — the hero-6 recipe.
+    #[cfg(feature = "ml")]
+    fn hero6_formant_gain(freq: f32) -> f32 {
+        const FORMANTS: [(f32, f32, f32); 3] = [
+            (800.0, 80.0, 1.0),
+            (1150.0, 90.0, 0.5),
+            (2900.0, 120.0, 0.25),
+        ];
+        FORMANTS
+            .iter()
+            .map(|&(f, bw, g)| g / (1.0 + ((freq - f) / bw).powi(2)))
+            .sum()
+    }
+
+    /// One 0.4 s vowel note (before envelope), normalized to peak 0.5.
+    #[cfg(feature = "ml")]
+    fn hero6_vowel_note(midi: u8) -> Vec<f32> {
+        const NOTE_LEN: usize = (HERO6_SR as f64 * 0.4) as usize; // 17640
+        const ATTACK: usize = HERO6_SR / 50; // 20 ms
+        const RELEASE: usize = (HERO6_SR as f64 * 0.06) as usize; // 60 ms
+        let f0 = 440.0f32 * 2f32.powf((f32::from(midi) - 69.0) / 12.0);
+        let gains: Vec<f32> = (1..=20)
+            .map(|h| hero6_formant_gain(h as f32 * f0))
+            .collect();
+        let mut phase = [0.0f64; 21];
+        let mut note = Vec::with_capacity(NOTE_LEN);
+        for n in 0..NOTE_LEN {
+            let t = n as f32 / HERO6_SR as f32;
+            let ratio = 2f32.powf(15.0 / 1200.0 * (std::f32::consts::TAU * 5.5 * t).sin());
+            let mut v = 0.0f32;
+            for h in 1..=20usize {
+                phase[h] +=
+                    f64::from(std::f32::consts::TAU * h as f32 * f0 * ratio / HERO6_SR as f32);
+                v += gains[h - 1] * (phase[h] as f32).sin();
+            }
+            note.push(v);
+        }
+        let peak = note.iter().fold(0.0f32, |p, &s| p.max(s.abs()));
+        if peak > 0.0 {
+            for s in &mut note {
+                *s *= 0.5 / peak;
+            }
+        }
+        for (n, s) in note.iter_mut().enumerate() {
+            let attack = (n as f32 / ATTACK as f32).min(1.0);
+            let release = ((NOTE_LEN - n) as f32 / RELEASE as f32).min(1.0);
+            *s *= attack.min(release);
+        }
+        note
+    }
+
+    /// The full 9 s take: 16 notes + deterministic xorshift32 noise.
+    #[cfg(feature = "ml")]
+    fn hero6_synth() -> Vec<f32> {
+        let mut out = vec![0.0f32; HERO6_SR * 9];
+        for (k, &midi) in HERO6_MIDIS.iter().enumerate() {
+            let note = hero6_vowel_note(midi);
+            let at = ((0.5 + 0.5 * k as f64) * HERO6_SR as f64) as usize;
+            for (i, &s) in note.iter().enumerate() {
+                if let Some(d) = out.get_mut(at + i) {
+                    *d += s;
+                }
+            }
+        }
+        let mut state: u32 = 0x6d2b79f5;
+        let amp = 10f32.powf(-50.0 / 20.0);
+        for s in out.iter_mut() {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *s += ((state as f64 / u32::MAX as f64) as f32 * 2.0 - 1.0) * amp;
+        }
+        out
+    }
+
+    /// The take as a mono 32-bit float WAV (`hound` is an ml dep).
+    #[cfg(feature = "ml")]
+    fn hero6_wav(path: &Path) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: HERO6_SR as u32,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for s in hero6_synth() {
+            w.write_sample(s).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// Depth of the dispatcher's undo stack.
+    fn undo_depth(d: &mut Dispatcher) -> usize {
+        d.call("undo_history", json!({})).unwrap().value["undo"]
+            .as_array()
+            .unwrap()
+            .len()
+    }
+
+    /// C-250 a) end to end on the real Basic Pitch model (skipped with
+    /// a warning when the model or the ONNX runtime is missing): the
+    /// hero-6 vowel take transcribes through dispatch and lands as the
+    /// NEW active alternative in the track's slot — ≥ 15/16 notes
+    /// right — in ONE undo step that flips the active back.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn hum_to_notes_lands_vowel_take_as_new_alternative() {
+        if !rdaw_ml::model_ready("basic-pitch", &rdaw_ml::models_dir())
+            || !rdaw_ml::runtime_available()
+        {
+            eprintln!(
+                "warning: skipping hum_to_notes_lands_vowel_take_as_new_alternative: basic-pitch model or ONNX Runtime missing — run scripts/fetch-models.sh"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("hero6.wav");
+        hero6_wav(&wav);
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: rdaw_ml::models_dir(),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        // The fixture is a 120 BPM C-major melody — the project agrees,
+        // so every note lands on the grid and the default key_snap
+        // (true) is a no-op on pitch.
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        d.call("set_key", json!({"root": "C", "scale": "major"}))
+            .unwrap();
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let track = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "synth_basic"}),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let created = d
+            .call("create_pattern", json!({"track": track}))
+            .unwrap()
+            .value;
+        let slot = created["slot_id"].as_str().unwrap().to_string();
+        let seeded = created["pattern_id"].as_str().unwrap().to_string();
+        d.call(
+            "add_pattern_clip",
+            json!({"track": track, "pattern": seeded, "start": 0}),
+        )
+        .unwrap();
+
+        let undo_before = undo_depth(&mut d);
+        let slot0 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let stack0 = slot0["variants"].as_array().unwrap().len();
+
+        let v = d
+            .call("hum_to_notes", json!({"track": track, "audio": audio}))
+            .unwrap()
+            .value;
+        let pattern_id = v["pattern_id"].as_str().expect("pattern_id").to_string();
+
+        // The stack gained exactly one alternative and it is active.
+        let slot1 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let variants = slot1["variants"].as_array().unwrap();
+        assert_eq!(variants.len(), stack0 + 1, "{slot1:?}");
+        let active = slot1["active"].as_u64().unwrap() as usize;
+        assert_eq!(
+            variants[active]["pattern_id"],
+            json!(pattern_id),
+            "{slot1:?}"
+        );
+
+        // ≥ 15/16 of the fixture's notes land with the same MIDI and a
+        // start within a 16th step of expected: note k starts at tick
+        // 960·(k+1) (120 BPM, PPQ 960 — one beat = 960 ticks).
+        let notes = d
+            .call("get_pattern", json!({"pattern": pattern_id}))
+            .unwrap()
+            .value["pattern"]["notes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let mut used = vec![false; notes.len()];
+        let mut matched = 0usize;
+        for (k, &midi) in HERO6_MIDIS.iter().enumerate() {
+            let want = 960.0 * (k + 1) as f64;
+            let hit = notes.iter().enumerate().find(|(i, n)| {
+                !used[*i]
+                    && n["key"].as_u64() == Some(u64::from(midi))
+                    && (n["start"].as_f64().unwrap_or(f64::NAN) - want).abs() <= 240.0
+            });
+            if let Some((i, _)) = hit {
+                used[i] = true;
+                matched += 1;
+            }
+        }
+        println!("hum_to_notes: matched {matched}/16");
+        // key_snap's default (true) kept every landed note in C major.
+        for n in &notes {
+            let pc = n["key"].as_u64().unwrap() % 12;
+            assert!(
+                [0, 2, 4, 5, 7, 9, 11].contains(&pc),
+                "pitch class {pc} is not in C major: {n:?}"
+            );
+        }
+        assert!(matched >= 15, "matched {matched}/16, need ≥ 15: {notes:?}");
+
+        // ONE undo step — and it restores the previous active
+        // alternative.
+        assert_eq!(undo_depth(&mut d), undo_before + 1, "one undo step");
+        let undone = d.call("undo", json!({})).unwrap().value;
+        assert_eq!(undone["undone"], json!(true), "{undone:?}");
+        let slot2 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let variants = slot2["variants"].as_array().unwrap();
+        assert_eq!(
+            variants.len(),
+            stack0,
+            "undo dropped the alternative: {slot2:?}"
+        );
+        let active = slot2["active"].as_u64().unwrap() as usize;
+        assert_eq!(
+            variants[active]["pattern_id"],
+            json!(seeded),
+            "undo restored the previous active: {slot2:?}"
+        );
+    }
+
+    /// C-250 b): every failure mode teaches the fix (no model needed —
+    /// the tempdir `models_dir` is empty): a kit track lists the
+    /// melodic ids, both sources is invalid_args, record_bars alone is
+    /// record_unavailable naming import_audio, an unknown audio id
+    /// lists the imported ids, and a valid call without basic-pitch
+    /// names download_model. Each error leaves project + undo
+    /// untouched.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn hum_to_notes_errors_teach_the_fix() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("tone.wav");
+        write_wav16(&wav, 48_000, &vec![16_384i16; 4_800]);
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: tmp.path().join("models"),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let kit = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "starter_kit"}),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let synth = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "synth_basic"}),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let project0 = d.call("get_context", json!({})).unwrap().value["project"].clone();
+        let undo0 = undo_depth(&mut d);
+
+        // A kit track is not melodic — the error lists the melodic ids.
+        let e = d
+            .call("hum_to_notes", json!({"track": kit, "audio": audio}))
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        assert!(e.message.contains(&synth), "{}", e.message);
+
+        // audio + record_bars together → invalid_args.
+        let e = d
+            .call(
+                "hum_to_notes",
+                json!({"track": synth, "audio": audio, "record_bars": 4}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+
+        // record_bars alone → this host does not record yet; the error
+        // says to import instead.
+        let e = d
+            .call("hum_to_notes", json!({"track": synth, "record_bars": 4}))
+            .unwrap_err();
+        assert_eq!(e.code, "record_unavailable", "{e:?}");
+        assert!(e.message.contains("import_audio"), "{}", e.message);
+
+        // Unknown audio id → the imported ids are listed.
+        let e = d
+            .call("hum_to_notes", json!({"track": synth, "audio": "bogus"}))
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        assert!(e.message.contains(&audio), "{}", e.message);
+
+        // A valid call with an empty models dir → names the download fix.
+        let e = d
+            .call("hum_to_notes", json!({"track": synth, "audio": audio}))
+            .unwrap_err();
+        assert_eq!(e.code, "model_missing", "{e:?}");
+        assert!(e.message.contains("download_model"), "{}", e.message);
+        assert!(e.message.contains("basic-pitch"), "{}", e.message);
+
+        // Every error above left the project and the undo stack
+        // untouched.
+        let project1 = d.call("get_context", json!({})).unwrap().value["project"].clone();
+        assert_eq!(project0, project1, "an error changed the project");
+        assert_eq!(undo_depth(&mut d), undo0, "an error pushed an undo step");
     }
 }
