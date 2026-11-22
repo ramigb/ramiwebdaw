@@ -8,7 +8,10 @@
  * A step is either a literal `{text, toolCalls}` or a function that sees
  * the previous tool results — so a later step can use an ID an earlier
  * tool returned (e.g. `create_pattern` using the track `add_track` made).
- * When the plan is exhausted the model streams a short "Done." and stops.
+ * A step may also poll a background job: `repeat` re-runs the same step
+ * on the next model call instead of advancing, and `delayMs` makes the
+ * model wait before streaming the step. When the plan is exhausted the
+ * model streams a short "Done." and stops.
  */
 import type { LanguageModel } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
@@ -17,6 +20,7 @@ import { hero2Plan } from "./plans/hero2";
 import { hero3Plan } from "./plans/hero3";
 import { hero3Part2Plan } from "./plans/hero3part2";
 import { hero5Plan } from "./plans/hero5";
+import { hero4Plan } from "./plans/hero4";
 import { anotherBasslinePlan } from "./plans/anotherBassline";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
@@ -35,6 +39,22 @@ export interface ScriptedStepResult {
   text?: string;
   /** Tool calls emitted this step, dispatched in order. */
   toolCalls?: ScriptedToolCall[];
+  /**
+   * When true, THIS step runs again on the next model call instead of
+   * the plan advancing — how a plan polls a background job: the step
+   * re-reads the fresh tool results and decides each call whether to
+   * poll once more or move on. Only meaningful on a step that emits
+   * tool calls; a tool-less step ends the turn either way.
+   */
+  repeat?: boolean;
+  /**
+   * Milliseconds the scripted model waits before streaming this step —
+   * how a polling step spaces its calls (one `job_status` per second
+   * instead of a busy loop). The wait honours the call's abortSignal:
+   * a Stop during it ends the stream promptly with an interrupted
+   * finish, never a hang.
+   */
+  delayMs?: number;
 }
 
 export interface ScriptedStepContext {
@@ -52,6 +72,14 @@ export type ScriptedStep =
   ScriptedStepResult | ((ctx: ScriptedStepContext) => ScriptedStepResult);
 
 export type ScriptedPlan = ScriptedStep[];
+
+/**
+ * What `SCRIPTED_PLANS` holds: a plan, or a factory that builds a fresh
+ * plan per model. A factory is the right shape for a plan with per-run
+ * state (a poll counter, a job id): the closures are created inside
+ * `scriptedModel`, so two runs of the same plan never share them.
+ */
+export type ScriptedPlanSource = ScriptedPlan | (() => ScriptedPlan);
 
 const USAGE = {
   inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
@@ -128,26 +156,62 @@ const abortableStream = (
   });
 };
 
+/** What an aborted call streams: a start and an interrupted finish. */
+const interruptedStream = (): StreamResult["stream"] =>
+  convertArrayToReadableStream([
+    { type: "stream-start", warnings: [] },
+    fin("interrupted"),
+  ] as StreamPart[]);
+
+/**
+ * Sleep `ms`; resolves `false` the moment `signal` aborts, so a delayed
+ * step never outlives a Stop.
+ */
+const waitDelay = (ms: number, signal?: AbortSignal): Promise<boolean> =>
+  new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    if (signal?.aborted === true) {
+      onAbort();
+    } else {
+      signal?.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+
 /**
  * Build a LanguageModel that replays `plan`, one step per model call.
  * `modelId` is the plan name so tool chips and telemetry read sensibly.
+ * A factory `plan` is called once here, so per-run closures start
+ * fresh for every model.
  */
 export function scriptedModel(
-  plan: ScriptedPlan,
+  plan: ScriptedPlanSource,
   modelId = "scripted",
 ): LanguageModel {
+  const steps: ScriptedPlan = typeof plan === "function" ? plan() : plan;
   let stepIndex = 0;
   let callIndex = 0;
 
   const resolveStep = (options: CallOptions): ScriptedStepResult => {
-    if (stepIndex >= plan.length) return { text: "Done." };
-    const step = plan[stepIndex++];
-    return typeof step === "function"
-      ? step({
-          lastToolResults: lastToolResults(options.prompt),
-          prompt: lastUserText(options.prompt),
-        })
-      : step;
+    if (stepIndex >= steps.length) return { text: "Done." };
+    const step = steps[stepIndex];
+    const result =
+      typeof step === "function"
+        ? step({
+            lastToolResults: lastToolResults(options.prompt),
+            prompt: lastUserText(options.prompt),
+          })
+        : step;
+    // `repeat` holds the plan on this step (polling); anything else
+    // advances it.
+    if (result.repeat !== true) stepIndex++;
+    return result;
   };
 
   const stepParts = (
@@ -169,24 +233,25 @@ export function scriptedModel(
   return new MockLanguageModelV4({
     provider: "scripted",
     modelId,
-    doStream: (options) => {
+    doStream: async (options) => {
       // An already-aborted call streams nothing but an interrupted finish;
       // mid-stream aborts close early in `pull` above.
       if (options.abortSignal?.aborted === true) {
-        return Promise.resolve({
-          stream: convertArrayToReadableStream([
-            { type: "stream-start", warnings: [] },
-            fin("interrupted"),
-          ] as StreamPart[]),
-        });
+        return { stream: interruptedStream() };
       }
       const step = resolveStep(options);
-      return Promise.resolve({
+      // A delayed step waits before streaming; an abort during the wait
+      // ends the call promptly, just like a pre-aborted one.
+      if (typeof step.delayMs === "number" && step.delayMs > 0) {
+        const waited = await waitDelay(step.delayMs, options.abortSignal);
+        if (!waited) return { stream: interruptedStream() };
+      }
+      return {
         stream: abortableStream(
           stepParts(step, `txt_${stepIndex}`),
           options.abortSignal,
         ),
-      });
+      };
     },
     doGenerate: (options) => {
       const step = resolveStep(options);
@@ -220,11 +285,12 @@ export function scriptedModel(
  * a key into this registry; evals and Playwright stories register their
  * hero plans here (e.g. `SCRIPTED_PLANS["hero3-1"] = [...]`).
  */
-export const SCRIPTED_PLANS: Record<string, ScriptedPlan> = {
+export const SCRIPTED_PLANS: Record<string, ScriptedPlanSource> = {
   hero1: hero1Plan,
   hero2: hero2Plan,
   hero3: hero3Plan,
   "hero3-part2": hero3Part2Plan,
+  hero4: hero4Plan,
   hero5: hero5Plan,
   "another-bassline": anotherBasslinePlan,
   demo: [

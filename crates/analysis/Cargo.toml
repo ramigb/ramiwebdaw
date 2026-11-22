@@ -7,3 +7,6 @@ description = "Audio analysis: peaks, rms, lufs, silences, onsets, pitch, key, b
 
 [dependencies]
 rustfft = "6.4"
+
+[dev-dependencies]
+hound = "3.5.1"

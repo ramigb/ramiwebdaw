@@ -226,4 +226,117 @@ describe("scripted model", () => {
     expect(t.dispatches("end_tx")).toHaveLength(1);
     expect(events.at(-1)).toEqual({ type: "done", stopped: true });
   });
+
+  it("re-runs a repeat step until the step lets the plan advance", async () => {
+    const t = new RecordingTransport();
+    let polls = 0;
+    t.dispatchHandler = (cmd) =>
+      cmd.cmd === "set_tempo"
+        ? { ok: true, value: { n: ++polls }, changed: true }
+        : { ok: true, value: {}, changed: true };
+
+    let runs = 0;
+    const plan: ScriptedPlan = [
+      (ctx) => {
+        runs++;
+        const last = ctx.lastToolResults.at(-1) as { n?: number } | undefined;
+        const n = typeof last?.n === "number" ? last.n : 0;
+        return n < 3
+          ? {
+              repeat: true,
+              toolCalls: [{ name: "set_tempo", args: { bpm: 90 + n } }],
+            }
+          : { toolCalls: [{ name: "play", args: {} }] };
+      },
+      { text: "done" },
+    ];
+
+    await runTurn({
+      transport: t,
+      model: scriptedModel(plan),
+      system: "sys",
+      prompt: "poll",
+    });
+
+    expect(runs).toBe(4);
+    expect(t.dispatches().map((d) => d.name)).toEqual([
+      "begin_tx",
+      "set_tempo",
+      "set_tempo",
+      "set_tempo",
+      "play",
+      "end_tx",
+    ]);
+  });
+
+  it("waits delayMs before streaming the step", async () => {
+    const model = scriptedModel([{ delayMs: 40, text: "hi" }]) as unknown as {
+      doStream: (o: {
+        prompt: unknown[];
+        abortSignal?: AbortSignal;
+      }) => Promise<{ stream: ReadableStream<unknown> }>;
+    };
+    const t0 = Date.now();
+    const result = await model.doStream({ prompt: [] });
+    const parts = (await convertReadableStreamToArray(result.stream)) as Array<{
+      type: string;
+    }>;
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(30);
+    expect(parts.some((p) => p.type === "text-delta")).toBe(true);
+  });
+
+  it("ends promptly when aborted during the delay", async () => {
+    const model = scriptedModel([
+      {
+        delayMs: 60_000,
+        toolCalls: [{ name: "set_tempo", args: { bpm: 90 } }],
+      },
+    ]) as unknown as {
+      doStream: (o: {
+        prompt: unknown[];
+        abortSignal?: AbortSignal;
+      }) => Promise<{ stream: ReadableStream<unknown> }>;
+    };
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const pending = model.doStream({ prompt: [], abortSignal: ac.signal });
+    setTimeout(() => ac.abort(), 20);
+    const result = await pending;
+    const parts = (await convertReadableStreamToArray(result.stream)) as Array<{
+      type: string;
+      finishReason?: { unified: string };
+    }>;
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(parts.some((p) => p.type === "tool-call")).toBe(false);
+    expect(parts.at(-1)?.finishReason?.unified).toBe("interrupted");
+  });
+
+  it("a Stop during a delayed poll still closes the transaction", async () => {
+    const t = new RecordingTransport();
+    const { events, onEvent } = collect();
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const done = runTurn({
+      transport: t,
+      model: scriptedModel([
+        {
+          repeat: true,
+          delayMs: 60_000,
+          toolCalls: [{ name: "set_tempo", args: { bpm: 90 } }],
+        },
+      ]),
+      system: "sys",
+      prompt: "poll",
+      signal: ac.signal,
+      onEvent,
+    });
+    setTimeout(() => ac.abort(), 30);
+    await done;
+
+    expect(Date.now() - t0).toBeLessThan(5000);
+    // The delayed step's call never reached the transport; the tx closed.
+    expect(t.dispatches("set_tempo")).toHaveLength(0);
+    expect(t.dispatches("end_tx")).toHaveLength(1);
+    expect(events.at(-1)).toEqual({ type: "done", stopped: true });
+  });
 });

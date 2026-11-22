@@ -353,6 +353,153 @@ fn onsets_drum_like_mix() {
     );
 }
 
+#[test]
+fn onsets_prefers_stronger_peak_inside_gap() {
+    // Stem-bleed scenario (the hero4 failure): a faint pre-echo
+    // 25 ms ahead of the real hit. Both flux peaks fall inside the
+    // ~30 ms gap — the stronger one (the real hit) must win, so the
+    // onset lands at 1.000 s, not 0.975 s. Both events are click
+    // transients: a kick's flux peak is its attack click — a
+    // sustained tail would only add spectral-leakage jitter that
+    // reads as spurious micro-onsets.
+    let secs = |s: f64| (s * RATE as f64) as usize;
+    let mut x = vec![0.0f32; 2 * RATE as usize];
+    add_burst(&mut x, secs(0.975), 0.08, 0.008, 0.0025, 7);
+    add_burst(&mut x, secs(1.0), 0.8, 0.005, 0.0015, 13);
+    add_burst(&mut x, secs(1.5), 0.6, 0.005, 0.0015, 21);
+
+    for &sens in &[0.5f32, 0.1] {
+        let got = onsets(&x, RATE, sens);
+        eprintln!("gap pick (sens {sens}): {got:?}");
+        let near: Vec<f64> = got
+            .iter()
+            .copied()
+            .filter(|&t| (0.95..=1.05).contains(&t))
+            .collect();
+        assert_eq!(near.len(), 1, "sens {sens}: onsets {got:?}");
+        assert!(
+            (near[0] - 1.0).abs() <= 0.005,
+            "sens {sens}: onset {} not within 5 ms of 1.000 s",
+            near[0]
+        );
+        assert!(
+            got.iter().any(|&t| (t - 1.5).abs() <= 0.005),
+            "sens {sens}: no onset within 5 ms of 1.5 s, got {got:?}"
+        );
+        assert_eq!(got.len(), 2, "sens {sens}: extra onsets {got:?}");
+    }
+}
+
+#[test]
+fn onsets_gap_still_dedups_equal_hits() {
+    // Two equal-strength hits 20 ms apart still merge inside the
+    // ~30 ms gap: exactly one onset, at either hit's position.
+    let secs = |s: f64| (s * RATE as f64) as usize;
+    let mut x = vec![0.0f32; 2 * RATE as usize];
+    add_burst(&mut x, secs(1.0), 0.5, 0.003, 0.0008, 3);
+    add_burst(&mut x, secs(1.02), 0.5, 0.003, 0.0008, 4);
+
+    for &sens in &[0.5f32, 0.1] {
+        let got = onsets(&x, RATE, sens);
+        eprintln!("dedup (sens {sens}): {got:?}");
+        assert_eq!(got.len(), 1, "sens {sens}: onsets {got:?}");
+        assert!(
+            (0.995..=1.03).contains(&got[0]),
+            "sens {sens}: onset {} outside the merged-hit range",
+            got[0]
+        );
+    }
+}
+
+#[test]
+fn onsets_keeps_kick_attack_not_body() {
+    // A rendered-kick-like hit at 0.5 s: hard attack, 60 Hz body
+    // decaying with tau 60 ms, peak 0.8, on a −70 dB floor. The
+    // body's flux peak arrives a few ms after the attack's, but its
+    // energy is well under 4× the attack window's — the single onset
+    // must stay within 5 ms of the attack.
+    let secs = |s: f64| (s * RATE as f64) as usize;
+    let mut x = noise_at(2 * RATE as usize, 3.16e-4);
+    let t0 = secs(0.5);
+    let dur = secs(0.25);
+    for (i, s) in x[t0..t0 + dur].iter_mut().enumerate() {
+        let g = (-(i as f64) / (0.06 * RATE as f64)).exp() as f32;
+        *s += g * 0.8 * (2.0 * PI * 60.0 * i as f32 / RATE as f32).sin();
+    }
+
+    for &sens in &[0.5f32, 0.1] {
+        let got = onsets(&x, RATE, sens);
+        eprintln!("kick attack (sens {sens}): {got:?}");
+        let near: Vec<f64> = got
+            .iter()
+            .copied()
+            .filter(|&t| (t - 0.5).abs() <= 0.005)
+            .collect();
+        assert_eq!(near.len(), 1, "sens {sens}: onsets {got:?}");
+    }
+}
+
+/// The actual Demucs drum stem from the hero4 scripted plan (16 hits
+/// at 0.25 + 0.5·k s, 44.1 kHz stereo float). Demucs pre-echo sits
+/// 20–30 ms ahead of the kicks; markers must land on the real hits.
+#[test]
+fn onsets_on_hero4_drum_stem() {
+    let dir = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local/share")
+        });
+    let path = dir.join("ramiwebdaw/fixtures/hero4-drums-stem.wav");
+    let Ok(reader) = hound::WavReader::open(&path) else {
+        eprintln!(
+            "warning: skipping onsets_on_hero4_drum_stem: fixture missing at {}",
+            path.display()
+        );
+        return;
+    };
+    let spec = reader.spec();
+    let ch = spec.channels.max(1) as usize;
+    let rate = spec.sample_rate;
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader
+            .into_samples::<f32>()
+            .collect::<Result<_, _>>()
+            .expect("float samples"),
+        hound::SampleFormat::Int => {
+            let scale = (1u64 << spec.bits_per_sample.saturating_sub(1).min(31)) as f32;
+            reader
+                .into_samples::<i32>()
+                .collect::<Result<Vec<i32>, _>>()
+                .expect("int samples")
+                .into_iter()
+                .map(|s| s as f32 / scale)
+                .collect()
+        }
+    };
+    let x: Vec<f32> = samples
+        .chunks(ch)
+        .map(|c| c.iter().sum::<f32>() / ch as f32)
+        .collect();
+
+    let got = onsets(&x, rate, 0.1);
+    eprintln!("hero4 stem: {} onsets: {got:?}", got.len());
+    let hits: Vec<f64> = (0..16).map(|k| 0.25 + 0.5 * f64::from(k)).collect();
+    for &t in &hits {
+        let err = got.iter().map(|&g| (g - t).abs()).fold(f64::MAX, f64::min);
+        assert!(
+            err <= 0.010,
+            "no onset within 10 ms of hit at {t:.3}s, got {got:?}"
+        );
+    }
+    let real: Vec<f64> = got.iter().copied().filter(|&g| g > 0.01).collect();
+    assert_eq!(real.len(), 16, "expected 16 onsets, got {got:?}");
+    for &g in &real {
+        let err = hits.iter().map(|&t| (g - t).abs()).fold(f64::MAX, f64::min);
+        assert!(err <= 0.010, "extra onset at {g:.4}s, got {got:?}");
+    }
+}
+
 /// Click track: 5 ms noise bursts every `bpm` interval for `secs`.
 fn click_track(bpm: f64, secs: f64) -> Vec<f32> {
     let mut x = noise_at((secs * RATE as f64) as usize, 3.16e-4);

@@ -2252,6 +2252,7 @@ dependencies = [
 name = "rdaw-analysis"
 version = "0.1.0"
 dependencies = [
+ "hound",
  "rustfft",
 ]
 

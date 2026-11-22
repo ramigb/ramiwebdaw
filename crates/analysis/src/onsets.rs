@@ -64,10 +64,12 @@ pub fn onset_strength(x: &[f32], rate: u32) -> (Vec<f32>, f64) {
     (env, hop_sec)
 }
 
-/// Frames of `env` that qualify as onsets at `sensitivity`: local
-/// maxima over a moving-median + scaled-mean threshold, at least
-/// ~30 ms apart. `hop_sec` comes from [`onset_strength`].
-pub(crate) fn flux_peaks(env: &[f32], hop_sec: f64, sensitivity: f32) -> Vec<usize> {
+/// Every frame of `env` that qualifies as an onset *candidate* at
+/// `sensitivity`: local maxima over a moving-median + scaled-mean
+/// threshold, with no minimum-gap rule — dedup is left to callers
+/// ([`flux_peaks`] keeps the first of a cluster, [`onsets`] merges
+/// clusters by energy).
+fn flux_candidates(env: &[f32], hop_sec: f64, sensitivity: f32) -> Vec<usize> {
     if env.len() < 3 || hop_sec <= 0.0 {
         return Vec::new();
     }
@@ -84,16 +86,24 @@ pub(crate) fn flux_peaks(env: &[f32], hop_sec: f64, sensitivity: f32) -> Vec<usi
         f64::from(srt[srt.len() / 2])
     };
     let delta = (4.0 * (1.0 - s) * g_med) as f32 + f32::EPSILON;
+    let mut cands = Vec::new();
+    for n in 1..env.len() - 1 {
+        if env[n] > med[n] + delta && env[n] >= env[n - 1] && env[n] > env[n + 1] {
+            cands.push(n);
+        }
+    }
+    cands
+}
+
+/// Frames of `env` that qualify as onsets at `sensitivity`: candidate
+/// peaks (see [`flux_candidates`]) at least ~30 ms apart — the first
+/// peak of a cluster wins. `hop_sec` comes from [`onset_strength`].
+pub(crate) fn flux_peaks(env: &[f32], hop_sec: f64, sensitivity: f32) -> Vec<usize> {
     let min_gap = (0.03 / hop_sec).ceil() as usize; // ~30 ms
     let mut peaks = Vec::new();
     let mut last = 0usize;
-    for n in 1..env.len() - 1 {
-        let thr = med[n] + delta;
-        if env[n] > thr
-            && env[n] >= env[n - 1]
-            && env[n] > env[n + 1]
-            && (peaks.is_empty() || n - last >= min_gap)
-        {
+    for n in flux_candidates(env, hop_sec, sensitivity) {
+        if peaks.is_empty() || n - last >= min_gap {
             peaks.push(n);
             last = n;
         }
@@ -104,10 +114,14 @@ pub(crate) fn flux_peaks(env: &[f32], hop_sec: f64, sensitivity: f32) -> Vec<usi
 /// Onset times of mono `x` at `rate` Hz, in **seconds**, ascending.
 /// Spectral-flux peaks are backtracked to the sample-resolution
 /// energy rise, so each reported time is the transient start — good
-/// to ~±5 ms on percussive material. `sensitivity` in `0..=1` scales
-/// the adaptive threshold: `1.0` accepts faint onsets, `0.0` keeps
-/// only the strongest (clamped). Empty input or `rate == 0` returns
-/// an empty vec. Non-finite samples count as 0.
+/// to ~±5 ms on percussive material. Peaks closer than ~30 ms merge
+/// into one onset: the earliest stands, unless a later peak's local
+/// energy is ≥ ~12 dB above it, so faint stem pre-echo or bleed just
+/// ahead of a real hit yields while a hit's own body never displaces
+/// its attack. `sensitivity` in `0..=1` scales the adaptive
+/// threshold: `1.0` accepts faint onsets, `0.0` keeps only the
+/// strongest (clamped). Empty input or `rate == 0` returns an empty
+/// vec. Non-finite samples count as 0.
 ///
 /// Example: `onsets(&x, 48000, 0.5)` → `[0.4993, 1.1127, …]`.
 pub fn onsets(x: &[f32], rate: u32, sensitivity: f32) -> Vec<f64> {
@@ -116,8 +130,69 @@ pub fn onsets(x: &[f32], rate: u32, sensitivity: f32) -> Vec<f64> {
         return Vec::new();
     }
     let (win, hop) = frame_geom(rate);
-    let peaks = flux_peaks(&env, hop_sec, sensitivity);
+    let peaks = merge_onset_peaks(x, rate, &env, hop_sec, sensitivity, hop);
     refine(x, rate, &peaks, win, hop)
+}
+
+/// Flux-peak frames for [`onsets`]: like [`flux_peaks`] but the ~30 ms
+/// merge is decided by **energy**, not arrival order. Candidates
+/// closer than the gap form a cluster; the earliest kept candidate is
+/// replaced by a later one only when the later one's energy is ≥
+/// `GAP_REPL` louder (4× RMS ≈ +12 dB).
+///
+/// Each candidate's energy is the block-RMS peak over the span it
+/// would *represent* if kept: from its own frame until the next
+/// candidate's frame (never past it), capped at one min-gap. A faint
+/// pre-echo candidate's span ends where the real hit's flux starts,
+/// so it cannot borrow the hit's energy; and when a hit's own flux is
+/// masked by the pre-echo (no candidate on the attack), the last
+/// pre-echo candidate's span legitimately reaches the hit's energy
+/// and wins the cluster, so [`refine`] anchors on the real hit.
+fn merge_onset_peaks(
+    x: &[f32],
+    rate: u32,
+    env: &[f32],
+    hop_sec: f64,
+    sensitivity: f32,
+    hop: usize,
+) -> Vec<usize> {
+    let cands = flux_candidates(env, hop_sec, sensitivity);
+    if cands.len() < 2 {
+        return cands;
+    }
+    let min_gap = (0.03 / hop_sec).ceil() as usize; // ~30 ms
+    let bs = (rate as usize / 1500).max(1);
+    let rms = block_rms(x, bs);
+    let ahead = min_gap * hop;
+    let energy = |i: usize| -> f64 {
+        let s0 = cands[i] * hop;
+        let mut s1 = (s0 + ahead).min(x.len());
+        if let Some(&nf) = cands.get(i + 1) {
+            s1 = s1.min(nf * hop);
+        }
+        let b0 = s0 / bs;
+        let b1 = (s1.max(s0 + 1) - 1) / bs;
+        rms.get(b0..=b1)
+            .map(|w| w.iter().fold(0.0f64, |a, &v| a.max(v)))
+            .unwrap_or(0.0)
+    };
+    /// RMS ratio (≈ +12 dB) at which an in-gap candidate replaces the
+    /// kept one: a −20 dB pre-echo yields, a hit's own body does not.
+    const GAP_REPL: f64 = 4.0;
+    let mut kept: Vec<(usize, f64)> = Vec::with_capacity(cands.len());
+    for (i, &n) in cands.iter().enumerate() {
+        let e = energy(i);
+        match kept.last_mut() {
+            Some((lf, le)) if n - *lf < min_gap => {
+                if e >= GAP_REPL * *le {
+                    *lf = n;
+                    *le = e;
+                }
+            }
+            _ => kept.push((n, e)),
+        }
+    }
+    kept.into_iter().map(|(f, _)| f).collect()
 }
 
 /// Backtrack each flux-peak frame to the energy rise at sample

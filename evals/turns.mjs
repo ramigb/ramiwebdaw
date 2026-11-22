@@ -408,6 +408,33 @@ async function heroEval(env, evalDef) {
   return failures;
 }
 
+const HTDEMUCS_MISSING =
+  "warning: skipping hero4: htdemucs model not downloaded (run scripts/fetch-models.sh)";
+
+/**
+ * hero4 splits stems with the local htdemucs model — when the model or
+ * the ONNX runtime isn't installed `split_stems` can't run at all, so
+ * the case prints the exact warning the M12 check greps for (a silent
+ * skip would look like a pass) and returns no failures.
+ */
+async function hero4Case(env) {
+  try {
+    const status = obj(
+      await env.transport.query({ query: "ml_status", args: {} }),
+    );
+    const models = Array.isArray(status.models) ? status.models : [];
+    const htdemucs = models.map(obj).find((m) => m.name === "htdemucs");
+    if (status.runtime_available !== true || obj(htdemucs).ready !== true) {
+      console.log(HTDEMUCS_MISSING);
+      return [];
+    }
+  } catch {
+    console.log(HTDEMUCS_MISSING);
+    return [];
+  }
+  return heroEval(env, env.evalDefs.hero4);
+}
+
 const CASES = [
   ["five_calls_one_undo_step", fiveCallsOneUndoStep],
   ["stop_mid_turn_one_undo_step", stopMidTurnOneUndoStep],
@@ -417,6 +444,7 @@ const CASES = [
   ["another_bassline_adds_to_stack", anotherBasslineAddsToStack],
   ["hero1", (env) => heroEval(env, env.evalDefs.hero1)],
   ["hero5", (env) => heroEval(env, env.evalDefs.hero5)],
+  ["hero4", hero4Case],
 ];
 
 const { server, load } = await startLoader();
@@ -432,6 +460,7 @@ try {
     evalMod3,
     evalMod4,
     evalMod5,
+    evalMod6,
   ] = await Promise.all([
     load("/ui/src/agent/loop.ts"),
     load("/ui/src/agent/scripted.ts"),
@@ -441,6 +470,7 @@ try {
     load("/evals/hero2/eval.ts"),
     load("/evals/hero1/eval.ts"),
     load("/evals/hero5/eval.ts"),
+    load("/evals/hero4/eval.ts"),
   ]);
   const evalDefs = {
     part1: evalMod1.default,
@@ -448,6 +478,7 @@ try {
     hero2: evalMod3.default,
     hero1: evalMod4.default,
     hero5: evalMod5.default,
+    hero4: evalMod6.default,
   };
   headless = await startHeadless();
   const kill = () => killHeadless(headless);

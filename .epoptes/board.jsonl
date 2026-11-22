@@ -985,3 +985,10 @@
 {"ts":"2026-11-22T04:46:30.821Z","op":"add","id":"C-240","title":"C-236's files (ui/src/agent/scripted*.ts, plans/hero4*.ts, evals/turns.mjs) are uncommitted ON PURPOSE: keep them, run C-239 (brief rewritten), then turns.mjs + check.sh and commit C-236 + C-239 together. Don't stash them as interrupted work.","src":"orchestrator","epic":"job-1","column":"backlog","cycle":37}
 {"ts":"2026-11-22T04:48:20.614Z","op":"set","id":"C-240","by":"orchestrator","cycle":37,"column":"done","cut":"superseded: C-236 moved to stash@{0} 'c37 C-236 hero4 plan: pop before verifying C-239'; see handoff"}
 {"ts":"2026-11-22T04:48:20.937Z","op":"add","id":"C-241","title":"C-236 is in stash@{0} ('c37 C-236 hero4 plan: pop before verifying C-239'): pop it after C-239's worker, before turns.mjs; never drop it.","src":"orchestrator","epic":"job-1","column":"backlog","cycle":37}
+{"ts":"2026-11-22T04:54:43.803Z","op":"set","id":"C-239","by":"orchestrator","cycle":38,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T04:54:47.985Z","op":"set","id":"C-241","by":"orchestrator","cycle":38,"column":"done","cut":"duplicate of the handoff note; c38 pops stash@{0} after C-239's worker"}
+{"ts":"2026-11-22T05:01:33.703Z","op":"set","id":"C-239","by":"orchestrator","cycle":38,"column":"review"}
+{"ts":"2026-11-22T05:09:43.872Z","op":"set","id":"C-239","by":"orchestrator","cycle":38,"column":"done"}
+{"ts":"2026-11-22T05:09:43.874Z","op":"comment","id":"C-239","text":"energy-based in-gap onset merge (≥4× RMS) in onsets(); bpm path unchanged; 4 new tests incl. real hero4 stem; render_analyze + turns PASS","by":"orchestrator","cycle":38}
+{"ts":"2026-11-22T05:09:44.147Z","op":"set","id":"C-236","by":"orchestrator","cycle":38,"column":"done"}
+{"ts":"2026-11-22T05:09:44.149Z","op":"comment","id":"C-236","text":"hero4 scripted plan + scripted repeat/delayMs; turns.mjs PASS hero4 + hero1; check.sh OK","by":"orchestrator","cycle":38}
