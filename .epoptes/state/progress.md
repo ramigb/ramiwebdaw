@@ -149,3 +149,6 @@ One row per round, newest at the bottom.
 | c49 | 0h08m | C-324, C-320 | ok | hint test asserts 3 tips; Mixer FX edit button + Pan label |
 | c49 | 0h22m | C-319, C-315 | ok | Taste file pickers, plain model names; Sampler note-name root |
 | c49 | 0h45m | C-323, C-321 | ok | History click-to-preview hint; numbered Slicer flags; check.sh green |
+| c50 | 0h20m | C-322, C-325 | ok | Dice badge on 1-alt clips, energy hint, role select readable; wheel scroll |
+| c50 | 0h35m | C-191 | ok | section rename input survives refresh; check.sh green |
+| c50 | 0h40m | C-290, C-311 | ok | headless transport tests deadline-poll; beatbox test too |

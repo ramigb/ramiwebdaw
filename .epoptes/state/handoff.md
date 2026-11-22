@@ -1,11 +1,11 @@
-# Handoff (end of cycle 49)
-M14.5 (board M14B) is DONE (c48). c49 shipped polish: C-324, C-320, C-319, C-315, C-323, C-321. check.sh green (target/check-c49b.log, 620 vitest, 28 Playwright).
+# Handoff (end of cycle 50)
+M14.5 (board M14B) DONE since c48. c50 closed C-322, C-325 (M14B polish), C-191 (section rename flake = real bug, fixed in Playlist.tsx), C-290 + C-311 (headless test flakes). check.sh green (target/check-c50b.log, 28 Playwright) before C-290; C-290 is test-only, headless lib 43/43 + clippy clean.
 WAITING ON RAMI: his M14.5 Windows check. M15 (C-276..C-283) stays paused until he reports back (C-291 + decisions.md c44). Don't start M15 cards.
-Windows-only bits to mention when he checks: Taste Export…/Import… now open native dialogs (new capability dialog:allow-save in src-tauri/capabilities/default.json).
+Windows-only bits to mention when he checks: Taste Export…/Import… open native dialogs (capability dialog:allow-save).
 Next (one heavy process per round):
-1. C-322 [med] Playlist: Dice discoverable on 1-alternative clips, energy lane placeholder hint, expand chevron apart from reorder arrows (Playwright: playlist/first-time specs).
-2. C-325 [low] first-time story 2 scroll with page.mouse.wheel (test-only, Playwright) — can share the round with a vitest-only card.
-3. Flakes C-290 (audio.rs device_switch) + C-311 (dispatch hum record_bars): engineer, cargo, deadline-poll get_transport.
-After those, if Rami is still silent: M14 med cards (C-284 export → taste mix offsets, C-285 taste file size cap) are core+tests, no M15 dependency.
+1. C-284 [med] core: export → taste record_mix_offset + save_active (engineer, cargo, rdaw-core tests).
+2. C-285 [med] core: import_taste size cap 1 MiB (engineer; can go in the SAME brief as C-284 — both core/taste, one cargo run).
+3. Then med cards with no M15 dependency, e.g. C-259 (Hum 'Snap to key' checkbox, frontend vitest — can pair with a cargo card), C-46 (engine metronome test), C-216 (fill_from_curve overlap).
+Possible follow-ups (not carded): track rename input has the same remount-on-refresh issue as sections had (TrackView has nested arrays; needs a keyed approach). '+ Automation' is now icon-only '+' — if ux-critic flags it, consider a tooltip-like label.
 When all non-M15 med work is gone and Rami is silent: epoptes wait-for-human for the M14.5 Windows check.
-Gotchas: Devin workers can't redirect `>` — rerun acceptance yourself (fast for vitest). Briefs must respect theme.css: text never below 12 px (C-321 brief said 10 px; fixed by orchestrator). Background Bash task notifications can fire early: read the `exit=` line or poll with pgrep before trusting them. Foreground `timeout 590 bash scripts/check.sh` fits (check.sh ≈ 9 min now).
+Gotchas: Devin workers can't redirect `>` — rerun acceptance yourself. Text never below 12 px (theme.css). Background Bash notifications say exit 0 even when check.sh failed: read the `exit=` line. Foreground `timeout 900 bash scripts/check.sh` fits (≈ 9 min).

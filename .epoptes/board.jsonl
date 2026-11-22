@@ -1299,3 +1299,7 @@
 {"ts":"2026-11-22T23:01:28.530Z","op":"comment","id":"C-191","text":"sections memo reuses unchanged SectionView objects so For keeps the rename input; vitest test types Verse 2 across a refresh; check.sh green (check-c50b.log)","by":"orchestrator","cycle":50}
 {"ts":"2026-11-22T23:01:29.395Z","op":"set","id":"C-290","by":"orchestrator","cycle":50,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-22T23:01:29.674Z","op":"set","id":"C-311","by":"orchestrator","cycle":50,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T23:04:36.176Z","op":"set","id":"C-290","by":"orchestrator","cycle":50,"column":"done"}
+{"ts":"2026-11-22T23:04:36.183Z","op":"comment","id":"C-290","text":"wait_transport test helper (dispatch.rs, cfg(test)); device_switch polls before/after switch; headless lib 43/43, clippy clean","by":"orchestrator","cycle":50}
+{"ts":"2026-11-22T23:04:36.479Z","op":"set","id":"C-311","by":"orchestrator","cycle":50,"column":"done"}
+{"ts":"2026-11-22T23:04:36.482Z","op":"comment","id":"C-311","text":"hum + beatbox record_bars tests poll for stopped at 3840 (3 s deadline); no product bug: capture sends the restore before returning","by":"orchestrator","cycle":50}
