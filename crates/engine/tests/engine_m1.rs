@@ -121,6 +121,75 @@ fn kick_project_looped(clip_len: Option<u64>, start: u64, end: u64) -> Project {
     core.project()
 }
 
+/// A two-bar pattern in a two-bar clip whose bars cannot be confused:
+/// bar 1 kicks (GM 36) on the quarter notes, bar 2 rim hits (GM 37)
+/// on the offbeats half a beat later. A render shows bar 1's grid,
+/// bar 2's grid, or nothing — never a mix.
+fn build_two_bars(core: &mut Core) {
+    core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
+        .expect("set_tempo");
+    let r = core
+        .dispatch(
+            Command::AddTrack {
+                kind: "instrument".to_string(),
+                instrument_preset: Some("starter_kit".to_string()),
+                name: None,
+                index: None,
+            },
+            user(),
+        )
+        .expect("add_track");
+    let track = r.value["track_id"].as_str().expect("track_id").to_string();
+
+    let r = core
+        .dispatch(
+            Command::CreatePattern {
+                track: track.clone(),
+                name: None,
+                length_ticks: Some(BAR_TICKS * 2),
+            },
+            user(),
+        )
+        .expect("create_pattern");
+    let pattern = r.value["pattern_id"]
+        .as_str()
+        .expect("pattern_id")
+        .to_string();
+    let slot = r.value["slot_id"].as_str().expect("slot_id").to_string();
+
+    let notes = [0, 960, 1920, 2880]
+        .into_iter()
+        .map(|start| NewNote {
+            key: 36,
+            start,
+            len: 240,
+            vel: None,
+            detune: None,
+        })
+        .chain([480, 1440, 2400, 3360].into_iter().map(|start| NewNote {
+            key: 37,
+            start: BAR_TICKS + start,
+            len: 240,
+            vel: None,
+            detune: None,
+        }))
+        .collect();
+    core.dispatch(Command::AddNotes { pattern, notes }, user())
+        .expect("add_notes");
+
+    core.dispatch(
+        Command::AddPatternClip {
+            track,
+            slot: Some(slot),
+            pattern: None,
+            start: 0,
+            len: Some(BAR_TICKS * 2),
+        },
+        user(),
+    )
+    .expect("add_pattern_clip");
+}
+
 /// Left channel of an interleaved stereo buffer.
 fn mono(stereo: &[f32]) -> Vec<f32> {
     stereo.chunks_exact(2).map(|frame| frame[0]).collect()
@@ -417,6 +486,25 @@ fn peak_in(x: &[f32], start: usize, len: usize) -> f32 {
         .fold(0.0f32, |a, b| a.max(b.abs()))
 }
 
+/// `(peak |x|, rising zero-crossings)` over the first 10 ms after
+/// `onset` — identifies WHICH metronome click sounded: the accent
+/// (2.4 kHz, gain 1.0) is ~2x louder and ~2x higher-pitched than the
+/// normal click (1.2 kHz, gain 0.5).
+fn click_signature(x: &[f32], onset: usize) -> (f32, usize) {
+    let end = (onset + 480).min(x.len());
+    let mut peak = 0.0f32;
+    let mut crossings = 0usize;
+    let mut prev = x[onset];
+    for &v in &x[onset..end] {
+        peak = peak.max(v.abs());
+        if prev <= 0.0 && v > 0.0 {
+            crossings += 1;
+        }
+        prev = v;
+    }
+    (peak, crossings)
+}
+
 #[test]
 fn loop_wraps_sample_accurately() {
     // One-bar loop over a one-bar kick clip → the four kicks repeat
@@ -441,6 +529,49 @@ fn loop_wrap_mid_block_independent_of_block_size() {
         let audio = render_offline(&ep, SR, SR as usize * 4, block);
         assert_eq!(audio, reference, "block size {block} changed the audio");
     }
+}
+
+#[test]
+fn loop_not_at_tick_0_wraps_to_loop_start_onsets() {
+    // Loop covers bar 2 only; the transport starts at the loop start.
+    // Bar 2's offbeat hits (12 000 + n*24 000 inside the bar) must
+    // repeat every 96 000 frames — and bar 1's on-beat hits must never
+    // sound: a wrap to tick 0 (or no wrap) both break this grid.
+    let mut core = Core::new();
+    build_two_bars(&mut core);
+    core.dispatch(
+        Command::SetLoop {
+            start: Some(BAR_TICKS),
+            end: Some(BAR_TICKS * 2),
+            clear: None,
+        },
+        user(),
+    )
+    .expect("set_loop");
+    let ep = compile(&core.project(), SR);
+
+    // `render_offline` always starts at tick 0; drive the engine
+    // directly to start at the loop start instead.
+    let mut engine = Engine::new(SR);
+    engine.set_project(Arc::new(ep));
+    engine.set_playhead(BAR_TICKS);
+    engine.play();
+    let frames = SR as usize * 4; // two loop lengths
+    let mut audio = vec![0.0f32; frames * 2];
+    let mut done = 0;
+    while done < frames {
+        let n = (frames - done).min(333);
+        engine.process(&mut audio[done * 2..(done + n) * 2]);
+        done += n;
+    }
+
+    let onsets = detect_onsets(&mono(&audio));
+    assert_onsets(
+        &onsets,
+        &[
+            12_000, 36_000, 60_000, 84_000, 108_000, 132_000, 156_000, 180_000,
+        ],
+    );
 }
 
 #[test]
@@ -484,7 +615,10 @@ fn metronome_off_is_silent() {
 #[test]
 fn metronome_clicks_after_loop_wrap() {
     // Two-beat loop: beat 2 is the (exclusive) loop end, so the wrap
-    // itself must re-click the loop-start beat at frame 48 000.
+    // itself must re-click the loop-start beat at frame 48 000 — and
+    // tick 0 is a downbeat, so that click must be the ACCENT. The
+    // onset check alone would pass without a wrap (48 000 is beat 3
+    // either way); the click signature is what proves it.
     let mut core = Core::new();
     core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
         .expect("set_tempo");
@@ -501,8 +635,77 @@ fn metronome_clicks_after_loop_wrap() {
     .expect("set_loop");
     let ep = compile(&core.project(), SR);
     let audio = render_offline(&ep, SR, SR as usize * 2, 333);
-    let onsets = detect_onsets(&mono(&audio));
+    let mono_audio = mono(&audio);
+    let onsets = detect_onsets(&mono_audio);
     assert_onsets(&onsets, &[0, 24_000, 48_000, 72_000]);
+
+    // Downbeats on ticks 0 → accents at 0 and (after the wrap) 48 000;
+    // the beats in between (tick 960 each time) stay normal.
+    let accent = click_signature(&mono_audio, 0);
+    let wrapped = click_signature(&mono_audio, 48_000);
+    assert!(
+        (wrapped.0 - accent.0).abs() <= 0.01,
+        "wrapped click peak {} should match the accent's {}",
+        wrapped.0,
+        accent.0
+    );
+    assert_eq!(
+        wrapped.1, accent.1,
+        "wrapped click should be the accent's pitch"
+    );
+    for &onset in &[24_000usize, 72_000] {
+        let normal = click_signature(&mono_audio, onset);
+        assert!(
+            wrapped.0 > normal.0 * 1.5,
+            "wrapped click peak {} should clearly top the normal {}",
+            wrapped.0,
+            normal.0
+        );
+        assert!(
+            normal.1 <= accent.1 / 2,
+            "normal click crossings {} vs accent {}",
+            normal.1,
+            accent.1
+        );
+    }
+}
+
+/// Companion to `metronome_clicks_after_loop_wrap`: without a loop,
+/// frame 48 000 is tick 1 920 — a mid-bar beat — so it must sound the
+/// NORMAL click. If the looped render's 48 000 click matched this
+/// one, the wrap never happened.
+#[test]
+fn metronome_without_loop_plays_normal_click_on_beat_3() {
+    let mut core = Core::new();
+    core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
+        .expect("set_tempo");
+    core.dispatch(Command::SetMetronome { enabled: true }, user())
+        .expect("set_metronome");
+    let ep = compile(&core.project(), SR);
+    let audio = render_offline(&ep, SR, SR as usize * 2, 333);
+    let mono_audio = mono(&audio);
+    let onsets = detect_onsets(&mono_audio);
+    assert_onsets(&onsets, &[0, 24_000, 48_000, 72_000]);
+
+    let accent = click_signature(&mono_audio, 0);
+    let normal = click_signature(&mono_audio, 24_000);
+    let beat3 = click_signature(&mono_audio, 48_000);
+    assert!(
+        (beat3.0 - normal.0).abs() <= 0.01,
+        "beat-3 peak {} should match the normal click's {}",
+        beat3.0,
+        normal.0
+    );
+    assert_eq!(
+        beat3.1, normal.1,
+        "beat-3 click should be the normal click's pitch"
+    );
+    assert!(
+        accent.0 > beat3.0 * 1.5,
+        "beat-3 peak {} must stay well under the accent {}",
+        beat3.0,
+        accent.0
+    );
 }
 
 /// Drive `AudioRenderer::render` in stereo for `frames` output frames

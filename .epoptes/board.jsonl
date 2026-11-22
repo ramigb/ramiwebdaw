@@ -1315,3 +1315,9 @@
 {"ts":"2026-11-22T23:21:53.333Z","op":"comment","id":"C-284","text":"Core::record_export_signal folds per-role fader offset vs mix mean into taste + save_active (M16 export_mix calls it); test export_signal_records_mix_offsets_per_role","by":"orchestrator","cycle":51}
 {"ts":"2026-11-22T23:21:53.639Z","op":"set","id":"C-285","by":"orchestrator","cycle":51,"column":"done"}
 {"ts":"2026-11-22T23:21:53.642Z","op":"comment","id":"C-285","text":"import_taste refuses files > TASTE_FILE_MAX_BYTES (1 MiB) before reading, invalid_args names the limit; test import_taste_rejects_oversized_file","by":"orchestrator","cycle":51}
+{"ts":"2026-11-22T23:21:54.608Z","op":"set","id":"C-46","by":"orchestrator","cycle":51,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T23:21:54.896Z","op":"set","id":"C-49","by":"orchestrator","cycle":51,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T23:24:57.401Z","op":"set","id":"C-46","by":"orchestrator","cycle":51,"column":"done"}
+{"ts":"2026-11-22T23:24:57.403Z","op":"comment","id":"C-46","text":"metronome_clicks_after_loop_wrap asserts the accented click at 48000 + no-loop control test (normal click there)","by":"orchestrator","cycle":51}
+{"ts":"2026-11-22T23:24:57.723Z","op":"set","id":"C-49","by":"orchestrator","cycle":51,"column":"done"}
+{"ts":"2026-11-22T23:24:57.726Z","op":"comment","id":"C-49","text":"loop_not_at_tick_0_wraps_to_loop_start_onsets: bar 2→3 loop repeats bar-2 onsets, bar 1 never sounds","by":"orchestrator","cycle":51}
