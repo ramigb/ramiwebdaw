@@ -145,3 +145,4 @@ One row per round, newest at the bottom.
 | c47 | 0h52m | C-310 | ok | Browser Slicer → Import… → new Slicer track; story 3 rewritten |
 | c48 | 0h15m | C-316 | ok | story 5 shots + viewport checks for every panel and menu |
 | c48 | 0h20m | C-314, C-317 | ok | hint links to Steps; meter checks prove the right strip |
+| c48 | 0h44m | M14.5 gate | ok | check.sh green, M14.5 PASS, critic no high, milestone done |

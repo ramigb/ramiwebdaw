@@ -1,9 +1,10 @@
-# Handoff (end of cycle 47)
-CURRENT: M14.5 "Usable by a first-time user" (board M14B; script check_M14_5). All 4 stories pass (ui/e2e/first-time.spec.ts). Open high fix left: C-316. Full check.sh NOT run this cycle (per-card tsc/vitest/Playwright all green; last full green = target/check-c46c.log).
-Done c47: C-318 (Deviations: audio order, audition_note) · C-312 Mixer strips 160px, FX name own row, sends row sized to returns, meter beside fader, ticks 0/-12/-24/-48 · C-313 Slicer two-row panel, no Hum on Slicer (decisions.md), hint "Double-click the waveform…" · C-310 Browser Slicer no-audio → inline Import… row → NEW Slicer track (addSlicerTrack, one tx); pending panel Slicer pick hides kit controls; story 3 rewritten (asserts Drums intact, undo label "Add Slicer").
-Next (in order), one heavy process per round:
-1. C-316 [high] screenshots + expectMenuInViewport for Settings, History, Agent panel + real popovers (ContextMenu, StackPopover, BranchPicker, FX select); check_M14_5 clears screens/M14.5 first. Touches first-time.spec.ts + scripts/milestones-check.sh.
-2. C-317 [med] meter assertions (story 4 polls strip-meter-<drumsId> > -96 first, data-peak-db required; story 1 polls Drums strip). Same spec file → after C-316. C-314 (first-run hint text/contrast) can pair with it if disjoint (FirstRunHint component, vitest only).
-3. Then: full check.sh (background, timeout ≥ 2700000), milestones-check M14.5, then ux-critic right after (test-results wiped per Playwright run), critic. If no high → milestone event + notify (Windows check: the 4 stories by mouse). Then C-315, C-311, C-290.
-M15 stays paused until M14.5 done + Rami's Windows check (C-291).
-Gotchas: Devin can't redirect `>`: orchestrator reruns acceptance itself (did so for all 3 cards). Fader thumb in new Mixer overlaps a small circle at the top of the fader track (cosmetic, seen in screens/M14.5/mixer-readable.png): watch for it in ux-critic. Flakes under check.sh load: C-290, C-311 → rerun once.
+# Handoff (end of cycle 48)
+M14.5 (board M14B) is DONE: milestone event + Telegram sent c48. check.sh green (target/check-c48b.log), milestones-check M14.5 PASS (5 stories, 26 shots), critic no high (scores line c48), ux-critic ux 7.
+WAITING ON RAMI: his M14.5 Windows check. M15 (C-276..C-283) stays paused until he reports back (C-291 + decisions.md c44). Don't start M15 cards; don't wait-for-human while M14B polish cards remain.
+Done c48: C-316 story 5 (every panel/menu shot + expectMenuInViewport) · C-317 meter assertions · C-314 hint "Open [Steps] (F6) and click steps…" (link has aria-label "Open the Steps view" — same name as the tab broke indexing.spec, see lessons).
+Next (M14B polish, one heavy process per round; frontend cards, pair vitest-only with one Playwright card):
+1. C-324 [med] hint asserts all three tips (vitest only, tiny) + C-315 [low] Sampler root note name / capitalized labels.
+2. C-320 [med] Mixer FX param edit control + Pan label · C-319 [med] Settings: Taste file pickers, plain model names, device status under Audio device.
+3. C-322 [med] Playlist Dice discoverable on 1-alternative clips · C-321 [med] Slicer numbered accent markers · then C-323, C-325 (low), C-290/C-311 flakes.
+If Rami's Windows check comes back OK (a comment on C-291 or a [from the human] card): resume M15 at C-276.
+Gotchas: Devin can't redirect `>` and sometimes can't run tsc/vitest at all: rerun acceptance yourself. Worker-written vitest must not use jest-dom matchers (toHaveAttribute) — not installed. Double-click on an empty Playlist lane places a clip and then the dblclick lands on it and opens Steps (story 5 works around it); check if a real mouse does the same, maybe a low card.
