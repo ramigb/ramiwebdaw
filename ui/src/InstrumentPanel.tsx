@@ -19,6 +19,7 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
   type Accessor,
 } from "solid-js";
 import type { Transport } from "./transport";
@@ -323,12 +324,18 @@ export default function InstrumentPanel(props: {
         },
       );
   };
+  // The scope key is a string so the memo only notifies on a real
+  // track/kind switch — `target()` mints a new object on every mirror
+  // refresh, which would wipe the status line the moment a capture's
+  // own landing pushes project_changed. `refreshParams` reads the
+  // same memos, so it runs untracked or the effect still subscribes
+  // to every context update through it.
+  const captureScope = createMemo(() => `${trackId() ?? ""}${kind()}`);
   createEffect(() => {
-    trackId();
-    kind();
+    captureScope();
     // A track or kind switch retires the last capture's status line.
     setCaptureStatus(null);
-    refreshParams();
+    untrack(refreshParams);
   });
   onCleanup(props.transport.onChange(refreshParams));
 

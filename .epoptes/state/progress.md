@@ -118,3 +118,5 @@ One row per round, newest at the bottom.
 | c39 | 0h20m | C-250 C-252 | ok | hum_to_notes served (16/16 via dispatch); Hum/Beatbox buttons; slicer overlap fixed |
 | c39 | 0h30m | C-249 C-253 | ok | beatbox labeler 32/32 spectral, 29/32 combined; hero6 plan PASS |
 | c39 | 0h55m | C-256 | ok | beatbox_to_pattern served: 29/32 clap+spectral, 32/32 spectral |
+| c40 | 0h19m | C-251 | ok | record_bars served: N-bar capture → hum/beatbox land, one undo |
+| c40 | 1h06m | C-254 | ok | Hum/Beatbox e2e on live headless; C-257 flake → high |

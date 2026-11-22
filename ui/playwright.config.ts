@@ -13,7 +13,11 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: [
     {
-      command: "cargo run -q -p rdaw-headless -- --ws 127.0.0.1:8766",
+      // --fake-input replays the generated take from frame 0 on every
+      // capture (WSL has no mic): one WAV serves the hum + beatbox
+      // stories (ui/e2e/capture.spec.ts). Generated, never committed.
+      command:
+        "node ui/e2e/fixtures/make-capture-input.mjs && cargo run -q -p rdaw-headless -- --ws 127.0.0.1:8766 --fake-input target/e2e-capture-input.wav",
       cwd: "..",
       // Ready when it prints its listen line: the ws server rejects HTTP probes.
       wait: { stdout: /listening ws:\/\// },
