@@ -704,9 +704,20 @@ select:focus {
 
 .pl-role {
   flex: 1;
-  min-width: 0;
+  /* Keep the role word readable — squeezed to a bare arrow it reads
+   * as a third chevron next to the move pair. */
+  min-width: 56px;
   padding: 0 2px;
   font-size: var(--text-xs);
+}
+
+/* The up/down reorder buttons as one pair: a tighter inner gap bonds
+ * them, a wider gap separates the pair from the role select. */
+.pl-move {
+  display: flex;
+  flex: none;
+  gap: 1px;
+  margin-left: var(--space-1);
 }
 
 .pl-remove {
@@ -805,6 +816,20 @@ select:focus {
   flex: 1;
   min-width: 0;
   min-height: 40px; /* AUTOMATION_LANE_H_PX in AutomationLane.tsx */
+  position: relative;
+}
+
+/* The empty energy lane's one-line explainer — muted placeholder text
+ * the first point hides; pointer-events:none so it never eats a draw. */
+.pl-energy-empty {
+  position: absolute;
+  left: var(--space-2);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  pointer-events: none;
+  white-space: nowrap;
 }
 
 .pl-auto-svg {
@@ -949,14 +974,16 @@ select:focus {
   z-index: 1;
 }
 
-/* The stack badge: the clip's slot holds more than one alternative —
- * the count is a button that opens the stack popover under the clip. */
+/* The stack badge: the clip's slot holds alternatives — the count for
+ * more than one, a dice icon for a single one; either way a button
+ * that opens the stack popover under the clip. */
 .pl-clip-stack {
   position: absolute;
   right: 3px;
   bottom: 2px;
   min-width: 16px;
   height: 16px;
+  min-height: 0; /* beat the global button min-height — 16 px tall */
   padding: 0 3px;
   background: var(--bg-0);
   border: 1px solid var(--accent);
@@ -964,8 +991,16 @@ select:focus {
   color: var(--accent);
   font-size: var(--text-xs);
   line-height: 1;
+  --icon: 12px;
   z-index: 3;
   cursor: pointer;
+}
+
+/* A clip carrying both badges (slot + take stack — not a combination
+ * the materializer emits today): lift the stack badge above the take
+ * label's corner so they never overlap. */
+.pl-clip-stack.above-take {
+  bottom: 20px;
 }
 
 /* Invisible 6 px grab zones on the clip's edges — dragging one trims

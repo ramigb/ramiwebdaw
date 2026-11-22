@@ -11,8 +11,9 @@
  * on release: a body drag → `move_clips`, an edge drag → `trim_clip`,
  * Alt+click → `split_clip`, Ctrl+D → `duplicate_clips`, Del →
  * `delete_clips`, M → `set_clip_muted`; selection itself is view-local.
- * A clip whose slot holds more than one alternative shows a stack
- * badge; clicking it docks the StackPopover under the clip, `[`/`]`
+ * A clip whose slot holds any alternatives shows a stack badge — the
+ * count for more than one, a dice icon for a single one — and clicking
+ * it docks the StackPopover under the clip, `[`/`]`
  * flip the selected clip's slot via `set_active_alternative`,
  * Ctrl+Shift+D copies the active alternative via `add_alternative`,
  * and Shift+D rolls a seeded variation via `dice` at the popover's
@@ -66,6 +67,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Dices,
   Plus,
   Scissors,
   Trash2,
@@ -2617,6 +2619,12 @@ export default function Playlist(props: {
               </button>
             </div>
             <div class="pl-auto-area">
+              <Show when={energyPoints().length === 0}>
+                <span class="pl-energy-empty" data-testid="energy-empty-hint">
+                  Draw the song's intensity here — Fill turns it into a new
+                  arranged branch.
+                </span>
+              </Show>
               <AutomationLane
                 transport={props.transport}
                 laneId="energy"
@@ -2895,38 +2903,40 @@ export default function Playlist(props: {
                           {(r) => <option value={r}>{r}</option>}
                         </For>
                       </select>
-                      <button
-                        type="button"
-                        class="pl-head-btn"
-                        data-testid={`track-up-${track.id}`}
-                        disabled={index() === 0}
-                        aria-label={`Move ${track.name} up`}
-                        title="Move this track up one lane."
-                        onClick={() =>
-                          run({
-                            cmd: "move_track",
-                            args: { track: track.id, index: index() - 1 },
-                          })
-                        }
-                      >
-                        <ChevronUp />
-                      </button>
-                      <button
-                        type="button"
-                        class="pl-head-btn"
-                        data-testid={`track-down-${track.id}`}
-                        disabled={index() === tracks().length - 1}
-                        aria-label={`Move ${track.name} down`}
-                        title="Move this track down one lane."
-                        onClick={() =>
-                          run({
-                            cmd: "move_track",
-                            args: { track: track.id, index: index() + 1 },
-                          })
-                        }
-                      >
-                        <ChevronDown />
-                      </button>
+                      <span class="pl-move">
+                        <button
+                          type="button"
+                          class="pl-head-btn"
+                          data-testid={`track-up-${track.id}`}
+                          disabled={index() === 0}
+                          aria-label={`Move ${track.name} up`}
+                          title="Move this track up one lane."
+                          onClick={() =>
+                            run({
+                              cmd: "move_track",
+                              args: { track: track.id, index: index() - 1 },
+                            })
+                          }
+                        >
+                          <ChevronUp />
+                        </button>
+                        <button
+                          type="button"
+                          class="pl-head-btn"
+                          data-testid={`track-down-${track.id}`}
+                          disabled={index() === tracks().length - 1}
+                          aria-label={`Move ${track.name} down`}
+                          title="Move this track down one lane."
+                          onClick={() =>
+                            run({
+                              cmd: "move_track",
+                              args: { track: track.id, index: index() + 1 },
+                            })
+                          }
+                        >
+                          <ChevronDown />
+                        </button>
+                      </span>
                       <button
                         type="button"
                         class="pl-remove"
@@ -2950,6 +2960,7 @@ export default function Playlist(props: {
                         type="button"
                         class="pl-add-lane"
                         data-testid={`track-add-lane-${track.id}`}
+                        aria-label="Add Automation lane"
                         aria-expanded={lanePickerFor() === track.id}
                         title="Add an automation lane to this track — pick which parameter it drives."
                         onClick={() =>
@@ -2959,7 +2970,6 @@ export default function Playlist(props: {
                         }
                       >
                         <Plus />
-                        Automation
                       </button>
                     </div>
                     <Show when={lanePickerFor() === track.id}>
@@ -3097,13 +3107,25 @@ export default function Playlist(props: {
                                 ⇄
                               </span>
                             </Show>
-                            <Show when={stackCount(clip) > 1}>
+                            <Show when={stackCount(clip) >= 1}>
                               <button
                                 type="button"
                                 class="pl-clip-stack"
+                                classList={{
+                                  "above-take": (clip.takes ?? 0) >= 2,
+                                }}
                                 data-stack-badge
                                 data-testid={`playlist-clip-${clip.id}-stack`}
-                                title={`${stackCount(clip)} alternatives — click to list them; flip with [ and ].`}
+                                title={
+                                  stackCount(clip) > 1
+                                    ? `${stackCount(clip)} alternatives — click to list them; flip with [ and ].`
+                                    : "1 alternative — click to roll the dice or list alternatives (Shift+D rolls one)."
+                                }
+                                aria-label={
+                                  stackCount(clip) > 1
+                                    ? undefined
+                                    : "1 alternative — roll the dice or list alternatives"
+                                }
                                 onMouseDown={(e) => {
                                   e.stopPropagation();
                                   rootEl?.focus();
@@ -3116,7 +3138,11 @@ export default function Playlist(props: {
                                   );
                                 }}
                               >
-                                {stackCount(clip)}
+                                {stackCount(clip) > 1 ? (
+                                  stackCount(clip)
+                                ) : (
+                                  <Dices />
+                                )}
                               </button>
                             </Show>
                             <Show

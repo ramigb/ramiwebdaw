@@ -260,10 +260,26 @@ test("first-time story 2: add a Melodic Sampler, pick a sample, draw notes in Pi
       [67, 1920],
     ];
     for (const [key, tick] of notes) {
-      // Scroll the grid to the note's row — what the wheel would do.
-      await scroll.evaluate((el, y) => {
-        el.scrollTop = Math.max(0, y - el.clientHeight / 2);
+      // Scroll the grid to the note's row the way a mouse user does:
+      // hover the piano scroll area and turn the real wheel until the
+      // row is centred (the target clamped to the scroll range).
+      const target = await scroll.evaluate((el, y) => {
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        return Math.min(Math.max(0, y - el.clientHeight / 2), max);
       }, geo.canvasY(key));
+      const sbox = await scroll.boundingBox();
+      expect(sbox, "piano scroll area has a bounding box").not.toBeNull();
+      await page.mouse.move(
+        sbox!.x + sbox!.width / 2,
+        sbox!.y + sbox!.height / 2,
+      );
+      const dy = target - (await scroll.evaluate((el) => el.scrollTop));
+      await page.mouse.wheel(0, dy);
+      await expect
+        .poll(async () =>
+          Math.abs((await scroll.evaluate((el) => el.scrollTop)) - target),
+        )
+        .toBeLessThanOrEqual(2);
       const box = await canvas.boundingBox();
       expect(box, "piano canvas has a bounding box").not.toBeNull();
       // +60 ticks lands inside the step, well short of the snap edge.
@@ -675,10 +691,10 @@ test("first-time story 5: open every panel and menu", async ({ page }) => {
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
 
-    // Stack popover: the clip's stack badge shows only with >1
-    // alternative, so grow one first the way the hint teaches —
-    // double-click the lane to place a clip (its title says so), then
-    // Shift+D rolls the dice onto the slot's stack.
+    // Stack popover: double-click the lane to place a clip (its title
+    // says so). The clip's stack badge shows on ANY slotted clip — a
+    // dice icon for a single alternative, the count for more — so a
+    // mouse-only user sees the dice path without knowing Shift+D.
     await page.getByTestId("view-tab-playlist").click();
     await expect(page.getByTestId("playlist")).toBeVisible();
     const ctx = (await engine(page, {
@@ -700,10 +716,15 @@ test("first-time story 5: open every panel and menu", async ({ page }) => {
     await expect(clip).toHaveCount(1);
     const clipTestId = await clip.getAttribute("data-testid");
     const clipId = clipTestId!.slice("playlist-clip-".length);
-    await clip.click();
-    await page.keyboard.press("Shift+D");
+    // The fresh clip holds one alternative — the dice badge is already
+    // up before any Shift+D.
     const badge = page.getByTestId(`playlist-clip-${clipId}-stack`);
     await expect(badge).toBeVisible();
+    // Shift+D still works too — the hint's path rolls the dice onto
+    // the slot's stack, and the badge flips to the count.
+    await clip.click();
+    await page.keyboard.press("Shift+D");
+    await expect(badge).toHaveText("2");
     await badge.click();
     const popover = page.getByTestId("stack-popover");
     await expect(popover).toBeVisible();

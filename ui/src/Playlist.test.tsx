@@ -1730,8 +1730,17 @@ describe("playlist stacks", () => {
 
     const badge = getByTestId(`playlist-clip-${clip}-stack`);
     expect(badge.textContent).toBe("3");
-    // A one-alternative slot shows no badge.
-    expect(queryByTestId(`playlist-clip-${single}-stack`)).toBeNull();
+
+    // A one-alternative slot shows the dice badge — the mouse path to
+    // the popover's Dice button a keyboard-only Shift+D would roll.
+    const singleBadge = getByTestId(`playlist-clip-${single}-stack`);
+    expect(singleBadge.querySelector("svg")).not.toBeNull();
+    expect(singleBadge.title).toContain("1 alternative");
+    fireEvent.click(singleBadge);
+    await waitFor(() => getByTestId("stack-popover"));
+    expect(getByTestId("stack-dice")).toBeTruthy();
+    fireEvent.click(singleBadge);
+    await waitFor(() => expect(queryByTestId("stack-popover")).toBeNull());
 
     // Clicking it opens the docked popover listing every alternative.
     fireEvent.click(badge);
@@ -1847,14 +1856,16 @@ describe("playlist stacks", () => {
       args: { slot },
     });
     // The stack collapsed to the keeper: one variant, the popover
-    // closed itself and the badge is gone.
+    // closed itself; the badge stays as the single-alternative dice.
     await waitFor(async () =>
       expect((await slotVariants(transport, slot)).variants).toHaveLength(1),
     );
     await waitFor(() => {
       expect(queryByTestId("stack-popover")).toBeNull();
-      expect(queryByTestId(`playlist-clip-${clip}-stack`)).toBeNull();
     });
+    const remaining = getByTestId(`playlist-clip-${clip}-stack`);
+    expect(remaining.querySelector("svg")).not.toBeNull();
+    expect(remaining.title).toContain("1 alternative");
   });
 
   it("the popover flips a variant and removes one through dispatch", async () => {

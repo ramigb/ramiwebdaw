@@ -45,6 +45,24 @@ const pointsOf = (call: [Command]) =>
     .points;
 
 describe("playlist energy lane", () => {
+  it("shows the empty-lane hint until a point commits", async () => {
+    const transport = new FakeTransport();
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+
+    // No curve yet — the lane explains itself (pointer-events:none in
+    // .pl-energy-empty, so drawing on the svg passes through it).
+    const hint = getByTestId("energy-empty-hint");
+    expect(hint.classList.contains("pl-energy-empty")).toBe(true);
+    expect(hint.textContent).toContain("intensity");
+    expect(hint.textContent).toContain("Fill");
+
+    await dispatch(transport, {
+      cmd: "set_energy_points",
+      args: { points: [{ tick: 0, value: 0.5 }] },
+    });
+    await waitFor(() => expect(queryByTestId("energy-empty-hint")).toBeNull());
+  });
+
   it("mounts under the ruler; each draw commits exactly one set_energy_points with the whole sorted curve", async () => {
     const transport = new FakeTransport();
     const { getByTestId } = await renderPlaylist(transport);

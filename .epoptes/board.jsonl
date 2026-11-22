@@ -1288,3 +1288,5 @@
 {"ts":"2026-11-22T22:03:04.221Z","op":"comment","id":"C-323","text":"History status reads 'N moments · click one to preview' when idle; hover still shows the moment label; 2 vitest","by":"orchestrator","cycle":49}
 {"ts":"2026-11-22T22:11:14.973Z","op":"set","id":"C-321","by":"orchestrator","cycle":49,"column":"done"}
 {"ts":"2026-11-22T22:11:14.976Z","op":"comment","id":"C-321","text":"Slicer markers accent, selected marker 2px light; numbered 16px flags (12px text) match Steps 'Slice N' rows; data-slice-count; 2 vitest; slicer + first-time specs green","by":"orchestrator","cycle":49}
+{"ts":"2026-11-22T22:25:55.239Z","op":"set","id":"C-322","by":"orchestrator","cycle":50,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T22:25:55.533Z","op":"set","id":"C-325","by":"orchestrator","cycle":50,"column":"doing","assignee":"frontend"}
