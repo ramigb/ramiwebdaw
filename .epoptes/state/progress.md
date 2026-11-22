@@ -140,3 +140,4 @@ One row per round, newest at the bottom.
 | c46 | 0h22m | C-307 | ok | first-time stories 1+2 + shared helpers; check.sh green |
 | c46 | 0h48m | C-308 | ok | stories 3+4 + slice fixture; check.sh green after C-311 flake rerun |
 | c46 | 0h58m | C-309 | ok | check_M14_5 PASS; ux-critic 5/10 + critic → C-312..C-318 |
+| c47 | 0h27m | C-318, C-312 | ok | Deviations docs; Mixer strips readable (FX names, sends, ticks) |

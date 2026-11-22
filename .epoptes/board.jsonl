@@ -1245,3 +1245,7 @@
 {"ts":"2026-11-22T20:25:33.502Z","op":"set","id":"C-312","by":"orchestrator","cycle":47,"column":"review"}
 {"ts":"2026-11-22T20:29:02.180Z","op":"set","id":"C-312","by":"orchestrator","cycle":47,"column":"done"}
 {"ts":"2026-11-22T20:29:02.183Z","op":"comment","id":"C-312","text":"Mixer strips 160px, FX name on own row + controls below, sends row sized to returns (--sends-h), meter beside fader with ticks 0/-12/-24/-48; new Playwright 'mixer strips are readable…' green","by":"orchestrator","cycle":47}
+{"ts":"2026-11-22T20:29:03.112Z","op":"set","id":"C-313","by":"orchestrator","cycle":47,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T20:38:52.319Z","op":"set","id":"C-313","by":"orchestrator","cycle":47,"column":"review"}
+{"ts":"2026-11-22T20:42:35.801Z","op":"set","id":"C-313","by":"orchestrator","cycle":47,"column":"done"}
+{"ts":"2026-11-22T20:42:35.804Z","op":"comment","id":"C-313","text":"Slicer two-row layout (controls row incl. Source/Import, full-width waveform), no Hum on Slicer, true hint (double-click waveform); Playwright 'slicer panel fits…' green","by":"orchestrator","cycle":47}

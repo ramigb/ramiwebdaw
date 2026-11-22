@@ -24,6 +24,7 @@ import {
   onCleanup,
   Show,
   type Accessor,
+  type JSX,
 } from "solid-js";
 import type { Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
@@ -178,6 +179,11 @@ export default function SlicerView(props: {
   context: Accessor<ProjectContext | undefined>;
   track: Accessor<ContextTrack | undefined>;
   onError: (err: UiError | null) => void;
+  /** The Source controls InstrumentPanel renders ahead of the slice
+   * controls in this view's controls row (the picker's state lives
+   * there — it also drives the pending-pick flow before a slicer
+   * exists). */
+  children?: JSX.Element;
 }) {
   const [peaks, setPeaks] = createSignal<PeaksView | null>(null);
   /** The marker the last press selected (Delete/right-click target). */
@@ -422,6 +428,8 @@ export default function SlicerView(props: {
     return dur > 0 ? (markerSec(i) / dur) * 100 : 0;
   };
 
+  const hasAudio = () => duration() !== undefined && duration()! > 0;
+
   return (
     <div
       class="slicer-view"
@@ -432,14 +440,90 @@ export default function SlicerView(props: {
       data-markers={markers().join(",")}
       style={{
         display: "flex",
-        "align-items": "center",
+        "flex-direction": "column",
+        "align-items": "stretch",
         gap: "var(--space-2)",
         "min-width": "0",
-        flex: "1",
+        // Own line in the strip's flex-wrap so the waveform gets the
+        // full panel width under the controls row.
+        flex: "1 1 100%",
       }}
     >
+      {/* Row 1: the Source controls (the panel's children) + the
+          slice controls, one line — the buttons never wrap. */}
+      <div class="slicer-controls" data-testid="slicer-controls">
+        {props.children}
+        <Show when={hasAudio()}>
+          <label class="iparam" style={{ "flex-shrink": "0" }}>
+            <span class="iparam-name">Slice</span>
+            <select
+              data-testid="slicer-method"
+              value={method()}
+              title="Auto-slice method: 'transients' finds onsets in the audio (sensitivity sets how faint a hit still counts); 'grid' places an even number of markers."
+              onChange={(e) =>
+                setMethod(
+                  e.currentTarget.value === "grid" ? "grid" : "transients",
+                )
+              }
+            >
+              <option value="transients">transients</option>
+              <option value="grid">grid</option>
+            </select>
+          </label>
+          <Show
+            when={method() === "transients"}
+            fallback={
+              <label class="iparam" style={{ "flex-shrink": "0" }}>
+                <span class="iparam-name">count</span>
+                <input
+                  type="number"
+                  data-testid="slicer-count"
+                  min={1}
+                  step={1}
+                  value={count()}
+                  style={{ width: "56px" }}
+                  title="How many equal slices the grid auto-slice writes — one per marker."
+                  onInput={(e) => setCount(Number(e.currentTarget.value))}
+                />
+              </label>
+            }
+          >
+            <label class="iparam" style={{ "flex-shrink": "0" }}>
+              <span class="iparam-name">sensitivity</span>
+              <input
+                type="range"
+                data-testid="slicer-sensitivity"
+                min={0}
+                max={1}
+                step={0.01}
+                value={sensitivity()}
+                title="Onset sensitivity 0–1: higher finds quieter hits. Applies on Auto-slice."
+                onInput={(e) => setSensitivity(Number(e.currentTarget.value))}
+              />
+              <span class="iparam-value">{sensitivity().toFixed(2)}</span>
+            </label>
+          </Show>
+          <button
+            type="button"
+            data-testid="slicer-auto-slice"
+            title="Replace the markers with an auto-slice of the audio — one undoable step."
+            onClick={autoSlice}
+          >
+            Auto-slice
+          </button>
+          <button
+            type="button"
+            data-testid="slicer-to-kit"
+            title="Turn this slicer into a kit sampler — one pad per slice on the same keys, one undoable step."
+            onClick={convertToKit}
+          >
+            Convert to kit
+          </button>
+        </Show>
+      </div>
+      {/* Row 2: the marker waveform at the full strip width. */}
       <Show
-        when={duration() !== undefined && duration()! > 0}
+        when={hasAudio()}
         fallback={
           <p class="iparam-hint" data-testid="slicer-no-audio">
             Slicer has no audio — pick a Source above.
@@ -461,7 +545,9 @@ export default function SlicerView(props: {
           data-testid="slicer-wave"
           style={{
             position: "relative",
-            flex: "1 1 auto",
+            // Column item: stretches to the controls row's width,
+            // fixed strip height.
+            flex: "0 0 auto",
             height: "56px",
             "min-width": "120px",
             overflow: "hidden",
@@ -527,71 +613,6 @@ export default function SlicerView(props: {
             )}
           </For>
         </div>
-        <label class="iparam" style={{ "flex-shrink": "0" }}>
-          <span class="iparam-name">Slice</span>
-          <select
-            data-testid="slicer-method"
-            value={method()}
-            title="Auto-slice method: 'transients' finds onsets in the audio (sensitivity sets how faint a hit still counts); 'grid' places an even number of markers."
-            onChange={(e) =>
-              setMethod(
-                e.currentTarget.value === "grid" ? "grid" : "transients",
-              )
-            }
-          >
-            <option value="transients">transients</option>
-            <option value="grid">grid</option>
-          </select>
-        </label>
-        <Show
-          when={method() === "transients"}
-          fallback={
-            <label class="iparam" style={{ "flex-shrink": "0" }}>
-              <span class="iparam-name">count</span>
-              <input
-                type="number"
-                data-testid="slicer-count"
-                min={1}
-                step={1}
-                value={count()}
-                style={{ width: "56px" }}
-                title="How many equal slices the grid auto-slice writes — one per marker."
-                onInput={(e) => setCount(Number(e.currentTarget.value))}
-              />
-            </label>
-          }
-        >
-          <label class="iparam" style={{ "flex-shrink": "0" }}>
-            <span class="iparam-name">sensitivity</span>
-            <input
-              type="range"
-              data-testid="slicer-sensitivity"
-              min={0}
-              max={1}
-              step={0.01}
-              value={sensitivity()}
-              title="Onset sensitivity 0–1: higher finds quieter hits. Applies on Auto-slice."
-              onInput={(e) => setSensitivity(Number(e.currentTarget.value))}
-            />
-            <span class="iparam-value">{sensitivity().toFixed(2)}</span>
-          </label>
-        </Show>
-        <button
-          type="button"
-          data-testid="slicer-auto-slice"
-          title="Replace the markers with an auto-slice of the audio — one undoable step."
-          onClick={autoSlice}
-        >
-          Auto-slice
-        </button>
-        <button
-          type="button"
-          data-testid="slicer-to-kit"
-          title="Turn this slicer into a kit sampler — one pad per slice on the same keys, one undoable step."
-          onClick={convertToKit}
-        >
-          Convert to kit
-        </button>
       </Show>
     </div>
   );

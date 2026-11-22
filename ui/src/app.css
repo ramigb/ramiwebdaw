@@ -1428,6 +1428,20 @@ input[type="range"] {
   color: var(--text-secondary);
 }
 
+/* Slicer controls row (M14.5): Source picker + slice controls on one
+ * line — buttons never wrap — over the full-width waveform row. */
+.slicer-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.slicer-controls button {
+  white-space: nowrap;
+}
+
 /* Hum/Beatbox capture block (M13): a bars picker + record button with
  * an inline status line, docked in the instrument strip. */
 .icapture {

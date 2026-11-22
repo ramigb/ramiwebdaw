@@ -282,3 +282,137 @@ test("slicer auto-slice plays from steps", async ({ page }) => {
     rmSync(wavPath, { force: true });
   }
 });
+
+// M14.5 layout story (C-313): at 1280x720 the docked Slicer panel is a
+// two-row layout — every control on one row (Source, Import…, Slice
+// mode, sensitivity, Auto-slice, Convert to kit), the marker waveform
+// full-width below — so "Convert to kit" is fully on screen and
+// clickable, and no Hum button shows on a Slicer.
+test("slicer panel fits: Convert to kit and Auto-slice fully in view at 1280x720", async ({
+  page,
+}) => {
+  const wavPath = join(tmpdir(), `rdaw-e2e-slicer-fit-${Date.now()}.wav`);
+  writeClicksWav(wavPath);
+  try {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/");
+
+    // All specs share the run's one headless server: close any tx a
+    // crashed turn left open and reset to the default project.
+    await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+    await engine(page, { cmd: "new_project", args: {} });
+    await page.goto("/");
+    await expect(page.getByTestId("playlist")).toBeVisible();
+
+    // Setup over the ws helper, same as the auto-slice story; the
+    // slicer swap itself goes through the preset + Source picks.
+    const audioId = (
+      (await engine(page, {
+        cmd: "import_audio",
+        args: { path: wavPath },
+      })) as { audio_id: string }
+    ).audio_id;
+    const trackId = (
+      (await engine(page, {
+        cmd: "add_track",
+        args: { kind: "instrument" },
+      })) as { track_id: string }
+    ).track_id;
+    const patternId = (
+      (await engine(page, {
+        cmd: "create_pattern",
+        args: { track: trackId },
+      })) as { pattern_id: string }
+    ).pattern_id;
+    await engine(page, {
+      cmd: "add_pattern_clip",
+      args: { track: trackId, pattern: patternId, start: 0 },
+    });
+    await engine(page, {
+      cmd: "show",
+      args: { view: "steps", target: patternId },
+    });
+
+    await expect(page.getByTestId("step-sequencer")).toBeVisible();
+    await page.getByTestId("instrument-preset").selectOption("slicer");
+    await page.getByTestId("slicer-audio-pick").selectOption(audioId);
+    await expect(page.getByTestId("slicer-view")).toBeVisible();
+
+    // Every named control's box is fully inside the viewport.
+    const boxInside = async (testid: string) => {
+      const box = await page.getByTestId(testid).boundingBox();
+      expect(box, `${testid} has no layout box`).not.toBeNull();
+      expect(
+        box!.x,
+        `${testid} clipped at the left edge`,
+      ).toBeGreaterThanOrEqual(0);
+      expect(
+        box!.x + box!.width,
+        `${testid} clipped at the right edge`,
+      ).toBeLessThanOrEqual(1280);
+      expect(
+        box!.y + box!.height,
+        `${testid} clipped at the bottom edge`,
+      ).toBeLessThanOrEqual(720);
+      return box!;
+    };
+    await boxInside("slicer-audio-pick");
+    await boxInside("slicer-audio-import");
+    await boxInside("slicer-method");
+    const autoSlice = await boxInside("slicer-auto-slice");
+    const toKit = await boxInside("slicer-to-kit");
+
+    // One line tall each — the button labels never wrap.
+    expect(
+      autoSlice.height,
+      "Auto-slice wrapped to 2 lines",
+    ).toBeLessThanOrEqual(32);
+    expect(
+      toKit.height,
+      "Convert to kit wrapped to 2 lines",
+    ).toBeLessThanOrEqual(32);
+
+    // The waveform is the wide row under the controls.
+    const wave = await boxInside("slicer-wave");
+    expect(wave.width, "waveform is narrow").toBeGreaterThanOrEqual(600);
+
+    // A Slicer offers no Hum capture block.
+    await expect(page.getByTestId("capture-hum")).toHaveCount(0);
+
+    // Convert to kit is really reachable: click it and the track
+    // becomes a kit sampler on the same keys.
+    await page.getByTestId("slicer-to-kit").click();
+    await expect
+      .poll(async () => {
+        const ctx = (await engine(page, {
+          query: "get_context",
+          args: {},
+        })) as {
+          project?: {
+            tracks?: {
+              id?: string;
+              kind?: {
+                instrument?: {
+                  type?: string;
+                  mode?: { type?: string };
+                };
+              };
+            }[];
+          };
+        };
+        const t = ctx.project?.tracks?.find((tr) => tr.id === trackId);
+        return `${t?.kind?.instrument?.type ?? ""}/${t?.kind?.instrument?.mode?.type ?? ""}`;
+      })
+      .toBe("sampler/kit");
+    await expect(page.getByTestId("slicer-view")).toHaveCount(0);
+    await expect(page.getByTestId("instrument-preset")).toContainText(
+      "Kit sampler",
+    );
+
+    // Leave the shared engine as found — fresh default project.
+    await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+    await engine(page, { cmd: "new_project", args: {} });
+  } finally {
+    rmSync(wavPath, { force: true });
+  }
+});

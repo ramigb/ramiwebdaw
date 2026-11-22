@@ -153,7 +153,7 @@ describe("instrument panel capture (hum / beatbox)", () => {
     expect((await undoLabels(transport))[0]).toBe("Beatbox to pattern");
   });
 
-  it("on a slicer track the capture block precedes the slicer view, so no control hides under it", async () => {
+  it("a slicer track shows no capture block — Hum stays on melodic instruments", async () => {
     const transport = new FakeTransport();
     const audio = transport.seedAudio({
       name: "break.wav",
@@ -176,13 +176,28 @@ describe("instrument panel capture (hum / beatbox)", () => {
     const utils = render(() => <App transport={transport} />);
     await waitFor(() => utils.getByTestId("slicer-view"));
 
-    // DOM order: capture-hum before slicer-view — the block used to
-    // sit after it and its flex:none squeezed the flex:1 slicer so
-    // its controls overflowed underneath (e2e/slicer.spec.ts).
+    // The slicer row is for slicing: no Hum, no Beatbox, no bars.
+    expect(utils.queryByTestId("capture-hum")).toBeNull();
+    expect(utils.queryByTestId("capture-beatbox")).toBeNull();
+    expect(utils.queryByTestId("capture-bars")).toBeNull();
+    expect(utils.queryByTestId("capture-start")).toBeNull();
+  });
+
+  it("on a melodic sampler track the capture block precedes the param strip, so no control hides under it", async () => {
+    const transport = new FakeTransport();
+    await seedClippedTrack(transport, "sampler_melodic");
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("capture-hum"));
+    await waitFor(() => utils.getByTestId("instrument-params"));
+
+    // DOM order: capture-hum before the param strip — the block used
+    // to sit after the kind-specific content and its flex:none
+    // squeezed the flex:1 content so its controls overflowed
+    // underneath (e2e/slicer.spec.ts).
     const capture = utils.getByTestId("capture-hum");
-    const slicer = utils.getByTestId("slicer-view");
+    const params = utils.getByTestId("instrument-params");
     expect(
-      capture.compareDocumentPosition(slicer) &
+      capture.compareDocumentPosition(params) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });

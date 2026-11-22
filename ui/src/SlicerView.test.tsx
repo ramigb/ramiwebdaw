@@ -96,6 +96,21 @@ describe("slicer view", () => {
     expect(queryByTestId("slice-marker-3")).toBeNull();
   });
 
+  it("the source picker and slice controls sit inside the slicer view's controls row", async () => {
+    const { getByTestId } = await renderSlicer();
+    const controls = getByTestId("slicer-controls");
+    // The panel passes its Source row in as children so every slicer
+    // control shares the one row above the full-width waveform.
+    expect(controls.contains(getByTestId("slicer-audio-pick"))).toBe(true);
+    expect(controls.contains(getByTestId("slicer-audio-import"))).toBe(true);
+    expect(controls.contains(getByTestId("slicer-method"))).toBe(true);
+    expect(controls.contains(getByTestId("slicer-auto-slice"))).toBe(true);
+    expect(controls.contains(getByTestId("slicer-to-kit"))).toBe(true);
+    expect(
+      getByTestId("slicer-view").contains(getByTestId("slicer-wave")),
+    ).toBe(true);
+  });
+
   it("dragging a marker commits one set_slice_markers on release", async () => {
     const { transport, trackId, getByTestId } = await renderSlicer();
     const spy = vi.spyOn(transport, "dispatch");

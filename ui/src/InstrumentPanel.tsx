@@ -36,12 +36,7 @@ import { baseName, SAMPLE_DRAG_MIME } from "./Browser";
 import { kindOf, type InstrumentKind } from "./trackActions";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
 import { pickPaths } from "./pickPath";
-import {
-  actionForCmd,
-  DispatchError,
-  uiError,
-  type UiError,
-} from "./uiError";
+import { actionForCmd, DispatchError, uiError, type UiError } from "./uiError";
 import { FileUp, Trash2 } from "lucide-solid";
 import "./steps.css";
 
@@ -252,10 +247,7 @@ function ParamSlider(props: {
         props.onError(
           r.ok
             ? null
-            : uiError(
-                `set ${props.desc.name.replace(/_/g, " ")}`,
-                r.error,
-              ),
+            : uiError(`set ${props.desc.name.replace(/_/g, " ")}`, r.error),
         ),
       );
   };
@@ -379,7 +371,9 @@ function PadSlider(props: {
       })
       .then((r) =>
         props.onError(
-          r.ok ? null : uiError(`set the ${props.label.toLowerCase()}`, r.error),
+          r.ok
+            ? null
+            : uiError(`set the ${props.label.toLowerCase()}`, r.error),
         ),
       );
   };
@@ -427,10 +421,15 @@ export default function InstrumentPanel(props: {
   const kind = createMemo(() => kindOf(track()));
 
   /** The capture block's flavor: "hum" on melodic tracks (synth,
-   * melodic sampler, slicer), "beatbox" on kit tracks, hidden on
-   * audio/none. */
+   * melodic sampler), "beatbox" on kit tracks, hidden on
+   * slicer/audio/none — a Slicer's docked row is for slicing, so the
+   * mic take stays on the instruments that sing back notes. */
   const captureKind = createMemo((): "hum" | "beatbox" | null =>
-    kind() === "kit" ? "beatbox" : kind() === "none" ? null : "hum",
+    kind() === "kit"
+      ? "beatbox"
+      : kind() === "synth" || kind() === "melodic"
+        ? "hum"
+        : null,
   );
   const [captureBars, setCaptureBars] = createSignal(4);
   const [capturePending, setCapturePending] = createSignal(false);
@@ -461,10 +460,11 @@ export default function InstrumentPanel(props: {
     );
   };
 
-  /** The Source select shows for a pending slicer pick on this track
-   * and for an existing slicer (to change its file). */
+  /** The Source row shows standalone for a pending slicer pick on
+   * this track; on a real slicer the same row lives inside the Slicer
+   * view's controls row (passed in as children). */
   const showSlicerPick = () =>
-    kind() === "slicer" || slicerPickFor() === trackId();
+    kind() !== "slicer" && slicerPickFor() === trackId();
 
   const instrumentLabel = () => KIND_LABELS[kind()];
 
@@ -643,9 +643,7 @@ export default function InstrumentPanel(props: {
     if (tid === undefined) return;
     props.transport
       .dispatch({ cmd: "set_instrument", args: { track: tid, preset } })
-      .then((r) =>
-        setError(r.ok ? null : uiError("load the preset", r.error)),
-      );
+      .then((r) => setError(r.ok ? null : uiError("load the preset", r.error)));
   };
 
   // The picker shows the instrument kind, not the last pick — the doc
@@ -775,6 +773,78 @@ export default function InstrumentPanel(props: {
       });
   };
 
+  /** The Slicer's Source controls: file picker + Import… button, the
+   * Import… toggle's docked path field, and the no-audio-yet hint. One
+   * copy shared by the pending-pick row (standalone in the strip) and
+   * the Slicer view's controls row (passed in as children) — the two
+   * mounts are mutually exclusive, so no testid ever duplicates. */
+  const slicerSourceRow = () => (
+    <>
+      <div class="iparam">
+        <span class="iparam-name">Source</span>
+        <Show when={audioEntries().length > 0}>
+          <select
+            data-testid="slicer-audio-pick"
+            value={slicerAudio()}
+            title="Audio file the slicer chops — picking an imported file commits it to this track's slicer (undoable)."
+            onChange={onSlicerAudioChange}
+          >
+            <option value="">Pick audio to slice…</option>
+            {/* Index (not For): every get_context refresh mints
+                fresh entry objects, and For's reference diff
+                would rebuild the option nodes and drop the
+                select's value. Index keys the nodes by
+                position so the Source pick survives. */}
+            <Index each={audioEntries()}>
+              {(a) => <option value={a().id}>{a().name}</option>}
+            </Index>
+          </select>
+        </Show>
+        <button
+          type="button"
+          data-testid="slicer-audio-import"
+          aria-label="Import an audio file for the Slicer"
+          title="Import an audio file for the Slicer"
+          onClick={onSlicerImportClick}
+        >
+          <FileUp />
+          Import…
+        </button>
+      </div>
+      <Show when={slicerImportOpen()}>
+        <div class="iparam" data-testid="slicer-import-row">
+          <input
+            type="text"
+            data-testid="slicer-import-input"
+            placeholder="/path/to/file.wav"
+            title="The full path of a WAV or MP3 file on this computer."
+            value={slicerImportPath()}
+            onInput={(e) => setSlicerImportPath(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                void importForSlicer(slicerImportPath());
+              }
+            }}
+          />
+          <button
+            type="button"
+            data-testid="slicer-import-submit"
+            title="Import this file and load it as this track's Slicer source."
+            onClick={() => void importForSlicer(slicerImportPath())}
+          >
+            Import
+          </button>
+        </div>
+      </Show>
+      <Show when={audioEntries().length === 0}>
+        <p class="iparam-hint inext" data-testid="slicer-audio-empty">
+          Import an audio file first: click Import… next to Source to pick a WAV
+          or MP3 file.
+        </p>
+      </Show>
+    </>
+  );
+
   const numericValue = (d: ParamDesc): number => {
     const i = track()?.kind?.instrument;
     if (i?.type === "synth") {
@@ -816,9 +886,7 @@ export default function InstrumentPanel(props: {
           value: ref as unknown as { [k: string]: unknown },
         },
       })
-      .then((r) =>
-        setError(r.ok ? null : uiError("load the sample", r.error)),
-      );
+      .then((r) => setError(r.ok ? null : uiError("load the sample", r.error)));
   };
 
   /** One line telling the user what to do next with this instrument. */
@@ -835,7 +903,7 @@ export default function InstrumentPanel(props: {
           ? "1. Pick a sample below, or drag one from the Browser onto this panel.  2. Draw notes in Piano (F7)."
           : "Draw notes in Piano (F7). Drag another Browser sample here to swap it.";
       case "slicer":
-        return "Chop the audio below, then play the slices from Steps (F6) or Piano (F7).";
+        return "Double-click the waveform to add slice markers, or use Auto-slice — then play the slices from Steps (F6) or Piano (F7).";
       default:
         return "No instrument on this track yet: pick one from the list.";
     }
@@ -911,73 +979,10 @@ export default function InstrumentPanel(props: {
               {nextStep()}
             </p>
           </Show>
-          <Show when={showSlicerPick()}>
-            <div class="iparam">
-              <span class="iparam-name">Source</span>
-              <Show when={audioEntries().length > 0}>
-                <select
-                  data-testid="slicer-audio-pick"
-                  value={slicerAudio()}
-                  title="Audio file the slicer chops — picking an imported file commits it to this track's slicer (undoable)."
-                  onChange={onSlicerAudioChange}
-                >
-                  <option value="">Pick audio to slice…</option>
-                  {/* Index (not For): every get_context refresh mints
-                      fresh entry objects, and For's reference diff
-                      would rebuild the option nodes and drop the
-                      select's value. Index keys the nodes by
-                      position so the Source pick survives. */}
-                  <Index each={audioEntries()}>
-                    {(a) => <option value={a().id}>{a().name}</option>}
-                  </Index>
-                </select>
-              </Show>
-              <button
-                type="button"
-                data-testid="slicer-audio-import"
-                aria-label="Import an audio file for the Slicer"
-                title="Import an audio file for the Slicer"
-                onClick={onSlicerImportClick}
-              >
-                <FileUp />
-                Import…
-              </button>
-            </div>
-            <Show when={slicerImportOpen()}>
-              <div class="iparam" data-testid="slicer-import-row">
-                <input
-                  type="text"
-                  data-testid="slicer-import-input"
-                  placeholder="/path/to/file.wav"
-                  title="The full path of a WAV or MP3 file on this computer."
-                  value={slicerImportPath()}
-                  onInput={(e) => setSlicerImportPath(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      void importForSlicer(slicerImportPath());
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  data-testid="slicer-import-submit"
-                  title="Import this file and load it as this track's Slicer source."
-                  onClick={() => void importForSlicer(slicerImportPath())}
-                >
-                  Import
-                </button>
-              </div>
-            </Show>
-            <Show when={audioEntries().length === 0}>
-              <p class="iparam-hint inext" data-testid="slicer-audio-empty">
-                Import an audio file first: click Import… next to Source to pick
-                a WAV or MP3 file.
-              </p>
-            </Show>
-          </Show>
+          <Show when={showSlicerPick()}>{slicerSourceRow()}</Show>
           {/* The capture block renders BEFORE the kind-specific
-              content (SlicerView has flex:1 and would shrink under
-              it, hiding its own controls). */}
+              content (the params strip has flex content that would
+              shrink under it, hiding its own controls). */}
           <Show when={captureKind() !== null}>
             <div
               class="icapture"
@@ -1194,7 +1199,9 @@ export default function InstrumentPanel(props: {
               context={props.context}
               track={track}
               onError={setError}
-            />
+            >
+              {slicerSourceRow()}
+            </SlicerView>
           </Show>
           <Show when={kind() === "synth" || kind() === "melodic"}>
             <div class="instrument-params" data-testid="instrument-params">
