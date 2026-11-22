@@ -270,3 +270,6 @@
 {"ts":"2026-11-22T21:09:47.834Z","run":"r1","cycle":48,"src":"orchestrator","type":"round","n":2}
 {"ts":"2026-11-22T21:15:21.887Z","run":"r1","cycle":48,"src":"orchestrator","type":"round","n":3}
 {"ts":"2026-11-22T21:38:43.673Z","run":"r1","cycle":48,"src":"orchestrator","type":"milestone","active_s":135147,"text":"M14B (M14.5): a first-time user can make a beat, play a Melodic Sampler in Piano, import+slice a WAV, send drums to Reverb; every panel and menu screenshotted and viewport-checked; check.sh green; critic no high (ux 7)"}
+{"ts":"2026-11-22T21:39:03.411Z","run":"r1","cycle":48,"src":"runner","type":"cycle.end","exit":"ok","duration_s":2654,"cost_usd":2.4845812000000005,"turns":57}
+{"ts":"2026-11-22T21:39:03.420Z","run":"r1","cycle":48,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
+{"ts":"2026-11-22T21:39:18.469Z","run":"r1","cycle":49,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}

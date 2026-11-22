@@ -44,4 +44,15 @@ describe("first-run hint Steps link", () => {
     expect(link.getAttribute("type")).toBe("button");
     expect(link.getAttribute("title")).toBe("Open the Steps view (F6)");
   });
+
+  it("shows all three tips a first-time user needs", async () => {
+    const { getByTestId } = render(() => (
+      <App transport={new FakeTransport()} />
+    ));
+    await waitFor(() => getByTestId("first-run-hint"));
+    const text = getByTestId("first-run-hint").textContent ?? "";
+    expect(text).toContain("Steps");
+    expect(text).toContain("Shift+D to roll the dice");
+    expect(text).toContain("Ctrl+K to ask the agent");
+  });
 });
