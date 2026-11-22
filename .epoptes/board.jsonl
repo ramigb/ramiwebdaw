@@ -968,3 +968,11 @@
 {"ts":"2026-11-22T04:22:40.538Z","op":"set","id":"C-231","by":"orchestrator","cycle":37,"column":"review"}
 {"ts":"2026-11-22T04:22:40.828Z","op":"set","id":"C-231","by":"orchestrator","cycle":37,"column":"done"}
 {"ts":"2026-11-22T04:22:40.830Z","op":"comment","id":"C-231","text":"scripts/demucs-reference.sh (pinned demucs 4.0.1 venv, deterministic 12 s clip) + demucs_onnx_matches_pytorch_reference: min corr 1.00000 over 4 stems; overlap_add now centers short chunks like TensorChunk.padded","by":"orchestrator","cycle":37}
+{"ts":"2026-11-22T04:22:45.741Z","op":"set","id":"C-236","by":"orchestrator","cycle":37,"column":"review"}
+{"ts":"2026-11-22T04:26:47.429Z","op":"add","id":"C-239","title":"M12-9 analysis: onsets keep the stronger flux peak inside the 30 ms gap (stem pre-echo/bleed before a hit) + regression test; needed by C-236 hero4 PASS","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M12","assignee":"engineer","cycle":37}
+{"ts":"2026-11-22T04:27:24.134Z","op":"set","id":"C-239","by":"orchestrator","cycle":37,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T04:27:24.421Z","op":"set","id":"C-237","by":"orchestrator","cycle":37,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T04:37:12.493Z","op":"set","id":"C-238","by":"orchestrator","cycle":37,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T04:40:55.947Z","op":"set","id":"C-237","by":"orchestrator","cycle":37,"column":"review"}
+{"ts":"2026-11-22T04:40:56.235Z","op":"set","id":"C-237","by":"orchestrator","cycle":37,"column":"done"}
+{"ts":"2026-11-22T04:40:56.237Z","op":"comment","id":"C-237","text":"ui/e2e/stems.spec.ts: live-headless split via Playlist button (progress, 4 linked stem tracks, one undo step, UI undo) + cancel leaves nothing; 2 passed (target/c237-pw.log)","by":"orchestrator","cycle":37}
