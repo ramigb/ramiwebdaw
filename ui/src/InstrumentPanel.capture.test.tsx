@@ -94,7 +94,7 @@ describe("instrument panel capture (hum / beatbox)", () => {
       [
         {
           cmd: "hum_to_notes",
-          args: { track: trackId, record_bars: 2 },
+          args: { track: trackId, record_bars: 2, key_snap: true },
         },
       ],
     ]);
@@ -104,6 +104,40 @@ describe("instrument panel capture (hum / beatbox)", () => {
     expect(after.active).toBe(after.variants.length - 1);
     expect(after.variants[after.active].origin).toEqual({ type: "hum" });
     expect((await undoLabels(transport))[0]).toBe("Hum to notes");
+  });
+
+  it("unchecking Snap to key sends key_snap false in the one hum_to_notes call", async () => {
+    const transport = new FakeTransport();
+    const { trackId } = await seedClippedTrack(transport, "synth_basic");
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("capture-hum"));
+
+    // Default checked; uncheck before recording.
+    const snap = utils.getByTestId("capture-key-snap") as HTMLInputElement;
+    expect(snap.checked).toBe(true);
+    fireEvent.click(snap);
+    expect(snap.checked).toBe(false);
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(utils.getByTestId("capture-start"));
+
+    await waitFor(() =>
+      expect(utils.getByTestId("capture-status").textContent).toBe(
+        "New alternative added",
+      ),
+    );
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "hum_to_notes",
+      ),
+    ).toEqual([
+      [
+        {
+          cmd: "hum_to_notes",
+          args: { track: trackId, record_bars: 4, key_snap: false },
+        },
+      ],
+    ]);
   });
 
   it("Beatbox on a kit track dispatches one beatbox_to_pattern and lands a new active alternative in one undo step", async () => {
@@ -116,6 +150,8 @@ describe("instrument panel capture (hum / beatbox)", () => {
     const utils = render(() => <App transport={transport} />);
     await waitFor(() => utils.getByTestId("capture-beatbox"));
     expect(utils.queryByTestId("capture-hum")).toBeNull();
+    // Snap to key is hum-only — a kit's beatbox block never shows it.
+    expect(utils.queryByTestId("capture-key-snap")).toBeNull();
     const spy = vi.spyOn(transport, "dispatch");
 
     fireEvent.change(utils.getByTestId("capture-bars"), {

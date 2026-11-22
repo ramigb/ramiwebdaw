@@ -446,6 +446,10 @@ export default function InstrumentPanel(props: {
   const [captureBars, setCaptureBars] = createSignal(4);
   const [capturePending, setCapturePending] = createSignal(false);
   const [captureStatus, setCaptureStatus] = createSignal<UiError | null>(null);
+  /** Hum-only gesture option: snap detected notes to the project key.
+   * Local UI state — it travels in the one hum_to_notes dispatch,
+   * never in the doc. */
+  const [keySnap, setKeySnap] = createSignal(true);
 
   /** A "Slicer" preset pick waits here until the Source select names
    * an imported file — `set_instrument` "slicer" needs `audio`, so the
@@ -630,7 +634,11 @@ export default function InstrumentPanel(props: {
     props.transport
       .dispatch({
         cmd: capture === "hum" ? "hum_to_notes" : "beatbox_to_pattern",
-        args: { track: tid, record_bars: bars },
+        args: {
+          track: tid,
+          record_bars: bars,
+          ...(capture === "hum" ? { key_snap: keySnap() } : {}),
+        },
       })
       .then((r) => {
         setCapturePending(false);
@@ -1027,6 +1035,20 @@ export default function InstrumentPanel(props: {
                   </For>
                 </select>
               </label>
+              <Show when={captureKind() === "hum"}>
+                <label
+                  class="iparam"
+                  title="Snap every detected note to the project key. Uncheck to keep the hum chromatic."
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="capture-key-snap"
+                    checked={keySnap()}
+                    onChange={(e) => setKeySnap(e.currentTarget.checked)}
+                  />
+                  <span class="iparam-name">Snap to key</span>
+                </label>
+              </Show>
               <button
                 data-testid="capture-start"
                 disabled={capturePending()}

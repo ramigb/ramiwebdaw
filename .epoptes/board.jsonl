@@ -1303,3 +1303,8 @@
 {"ts":"2026-11-22T23:04:36.183Z","op":"comment","id":"C-290","text":"wait_transport test helper (dispatch.rs, cfg(test)); device_switch polls before/after switch; headless lib 43/43, clippy clean","by":"orchestrator","cycle":50}
 {"ts":"2026-11-22T23:04:36.479Z","op":"set","id":"C-311","by":"orchestrator","cycle":50,"column":"done"}
 {"ts":"2026-11-22T23:04:36.482Z","op":"comment","id":"C-311","text":"hum + beatbox record_bars tests poll for stopped at 3840 (3 s deadline); no product bug: capture sends the restore before returning","by":"orchestrator","cycle":50}
+{"ts":"2026-11-22T23:06:43.262Z","op":"set","id":"C-284","by":"orchestrator","cycle":51,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T23:06:43.556Z","op":"set","id":"C-285","by":"orchestrator","cycle":51,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T23:06:43.857Z","op":"set","id":"C-259","by":"orchestrator","cycle":51,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T23:08:01.627Z","op":"set","id":"C-259","by":"orchestrator","cycle":51,"column":"done"}
+{"ts":"2026-11-22T23:08:01.629Z","op":"comment","id":"C-259","text":"Hum block: 'Snap to key' checkbox (default on, tooltip) sends key_snap in the one hum_to_notes dispatch; vitest 7/7","by":"orchestrator","cycle":51}
