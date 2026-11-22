@@ -42,7 +42,7 @@ import {
   kindOf,
 } from "./trackActions";
 import { openPatternTarget } from "./openPattern";
-import { AudioWaveform, Drum, KeyboardMusic, Scissors } from "lucide-solid";
+import { AudioWaveform, Drum, KeyboardMusic, Plus, Scissors } from "lucide-solid";
 import { dropAudioFiles } from "./audioDrop";
 import ContextMenu, { type MenuItem, type MenuState } from "./ContextMenu";
 
@@ -691,8 +691,8 @@ export default function Browser(props: {
         data-source="folder"
         title={
           hit.path !== null
-            ? `${hit.path} — click previews it; folder samples can be played but not dropped on a pad yet.`
-            : "Folder samples can be played but not dropped on a pad yet."
+            ? `${hit.path} — click previews it; + adds it to the Playlist; right-click for more.`
+            : "Folder samples can be previewed; right-click for more."
         }
         onClick={() => {
           if (hit.path !== null) preview({ path: hit.path });
@@ -700,7 +700,21 @@ export default function Browser(props: {
         onContextMenu={(e) => folderMenu(e, hit)}
       >
         <span class="browser-item-name">{hit.name}</span>
-        <span class="browser-tag">preview only</span>
+        <Show when={hit.path !== null && /\.(wav|mp3)$/i.test(hit.path)}>
+          <button
+            type="button"
+            class="icon-btn browser-add"
+            data-testid={`result-folder-add-${hit.name}`}
+            aria-label={`Add ${hit.name} to the Playlist`}
+            title="Add to the Playlist as a new audio track at bar 1 (right-click for more)."
+            onClick={(e) => {
+              e.stopPropagation();
+              act(dropAudioFiles(props.transport, [hit.path!], { tick: 0 }));
+            }}
+          >
+            <Plus />
+          </button>
+        </Show>
       </li>
     );
   };

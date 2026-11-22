@@ -1,6 +1,7 @@
 # RamiWebDAW: Phase 0 Milestones
 
 > Do them in order. A milestone is **done** only when `scripts/check.sh` passes, including its Playwright story. Then Rami runs the Windows checklist. Don't build the next milestone's features early. Small fixes to earlier milestones are fine.
+> **Since 2026-11-22 (lesson from M0–M14):** the Playwright story must be a **first-time-user story** (default project, visible controls only, no tool-shaped error text on screen, menus/popovers hit-tested; see architecture.md §11), and the session looks at screenshots of every view it touched. **Rami's Windows check gates the next milestone:** when a milestone is done, notify Rami and work only on that milestone's fixes and the open small cards until he reports the Windows check back.
 > New commands automatically become agent + MCP tools. From M3 on, every milestone's user story also needs a scripted tool-plan test.
 > Hero prompts are in `product.md` §7.
 
@@ -21,6 +22,7 @@
 | M12 | Stem splitting | |
 | M13 | Hum + beatbox | |
 | M14 | Taste memory | Needs M11 embeddings + M6 keep/discard signals |
+| **M14.5** | **Usable by a first-time user** | **Inserted 2026-11-22: Rami couldn't test the app by hand. Comes before finishing M15.** |
 | M15 | Multiplayer | The doc is already mergeable since M0, so this is mostly networking |
 | M16 | Ship Phase 0 | |
 
@@ -199,6 +201,37 @@
 
 ---
 
+## UI rework (2026-11-22, outside the run)
+Rami tested the app by hand for the first time since M0 and couldn't use it: stuck in a view, the branch menu hidden under the main view, Stop didn't return, no way to seek, instruments added with no next step, Slicer showed a raw tool error, no right-click menus, loose web-page spacing. An interactive session fixed these with Rami (commits `10eab0b`, `b071fd5`, `b1185d3`, `fbeafbc`, `53b1130`, plus the docs commit). What changed (also in product.md §4, §5, §6.2, §6.8 and architecture.md §8, §11, Deviations):
+- The branch menu opens above the main view. View tabs switch freely.
+- `stop` returns to where play began; clicking the Playlist ruler seeks; a playhead line spans the Playlist.
+- Clicking a track header selects it; the Instrument panel, Steps and Piano follow. The panel shows a one-line next step per instrument.
+- A Browser instrument click adds a ready-to-play track (pattern + clip at bar 1, one undo step) and selects it. The Slicer loads the latest imported audio or explains how to import one.
+- Context-aware right-click menus in the Browser (`ContextMenu.tsx`).
+- Visual pass: 4 px grid, Inter, Lucide icons, one control height.
+- New e2e stories: `navigation.spec`, `instruments.spec`, `browser-menu.spec`.
+
+---
+
+## M14.5: Usable by a first-time user
+The rest of the usability debt Rami found, before M15 continues. UI-first; avoid Rust changes unless an item needs one (each Rust change costs Rami a Windows rebuild).
+- **Settings** docks as a side panel (or its own view), not the full-width bottom strip that squeezes the main view to a third.
+- **Piano roll:** a keyboard column with note names (C4 = 60) and a bar ruler; clicking a key auditions it.
+- **Steps:** the pad controls (choke, one-shot/gated, row length, remove) get labels or move into a per-pad settings strip in the Instrument panel (gain, pan, pitch, start/end, ADSR: all in product §6.5 but not visible yet).
+- **Mixer:** readable strips: effect slots with full names, fader + meter + pan + sends aligned; FL-ish density.
+- **Import audio button** (Browser + the Slicer's Source picker) using the Tauri dialog plugin, so importing doesn't depend on drag-and-drop.
+- **Slicer default source:** "latest imported audio" must follow import order explicitly (today it relies on `project.audio` key order).
+- **First-run hint** (moved here from M16): "Click steps to make a beat · Shift+D to roll the dice · Ctrl+K to ask the agent", dismissible.
+- **Tooltips everywhere** sweep (moved here from M16), and every icon-only button has `aria-label` + `title`.
+- **F-keys in WebView2:** check F5 (reload in browsers) still switches to the Playlist in the Tauri app; if not, intercept it.
+- Remaining raw-error sweep: grep every `r.error.message` shown in the UI and make sure the UI never triggers an error a person can't act on.
+
+**Done when:** four first-time-user Playwright stories pass, from the default project with visible controls only: (1) make a beat and play it, (2) add a Melodic Sampler, pick a sample, draw notes in Piano, hear it, (3) import a WAV, slice it, play slices from Steps, (4) send the drums to Reverb in the Mixer and hear it. Screenshots of every view and menu reviewed. `check.sh` green.
+
+**Windows check:** Rami does the four stories in `npm run tauri dev` with the mouse only, without help.
+
+---
+
 ## M15: Multiplayer
 - `crates/net`: iroh endpoint, `rdaw/sync/1` op sync, iroh-blobs audio by hash, presence (cursors, selection, playing), invites/revoke/join/leave/follow.
 - UI: Share button, peer avatars, colored cursors and edit highlights, "Sam's agent" labels.
@@ -211,8 +244,8 @@
 
 ## M16: Ship Phase 0
 - `export_mix` WAV + MP3. Complete Settings. The MCP HTTP server (off by default, token).
-- First-run: the default project + the hint "Click steps to make a beat · Shift+D to roll the dice · Ctrl+K to ask the agent".
-- Tooltips everywhere, theme polish, the Windows installer.
+- First-run: the default project (the hint itself moved to M14.5).
+- Theme polish (tooltips sweep moved to M14.5), the Windows installer.
 
 **Done when:** an exported WAV is sample-identical to the offline render. The MP3 duration is ±1 frame. **All 6 hero evals pass on Claude** (with Rami's OK), and hero 3 passes on one other provider. `check.sh` green. Installer built.
 

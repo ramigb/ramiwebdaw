@@ -21,6 +21,17 @@ Device: `list_audio_devices` → `set_audio_device` over the same socket,
 or Settings → audio device in `npm run tauri dev`. Pick ASIO when the
 interface exposes it.
 
+## Every milestone — the UI check (since 2026-11-22)
+
+    cd D:\web\ramiwebdaw-win
+    git pull   # if git says "dubious ownership", run the safe.directory command it prints, once
+    npm install
+    npm run tauri dev
+
+Go through the milestone's first-time-user story with the mouse only. Note
+anything you can't find, can't leave, or that shows an error you can't act
+on. Report back before the next milestone starts.
+
 ## M2+ — later milestones
 
 Headings get filled in as milestones land.

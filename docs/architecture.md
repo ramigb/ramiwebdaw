@@ -171,7 +171,10 @@ Agent results are compact JSON: rounded numbers, lists capped at ~200, summary f
 - Store: a read-only mirror updated from change events (re-query changed entities). A gesture preview is local until release.
 - Canvas 2D for the piano roll, playlist, waveforms, automation, energy lane, velocity lane, and history scrubber. DOM for the step sequencer, mixer, browser, chat, and stack popover.
 - Layout (fixed docking): top transport bar · left browser · center main view (Playlist home / Pattern editor / Mixer) · bottom: detail strip (instrument strip; the Slicer view lives here) + history scrubber · right: agent panel (collapsed by default) · peer avatars in the top bar.
-- Theme tokens in one CSS file. Dark only. One accent color. 8 px grid. Text ≥ 12 px. 12 track colors. Each peer gets a color for cursors and edits.
+- Theme tokens in one CSS file (`theme.css`). Dark only. One accent color. Compact 4 px grid (`--space-1` = 4 px), one control height (`--control-h` 26 px). Inter Variable, bundled (`@fontsource-variable/inter`), tabular numbers. Icons from `lucide-solid`; an icon-only button keeps its name in `aria-label` and `title`. Text ≥ 12 px. 12 track colors. Each peer gets a color for cursors and edits.
+- Shared gestures live in `ui/src/trackActions.ts` (`focusTrack`, `addInstrumentTrack`, `newPatternOnTrack`, `addSlicerTrack`, `kindOf`, `freePadKey`). A gesture of several commands runs in one `begin_tx`…`end_tx` (one undo step).
+- Selection: the selected track is `show`'s `view.target` (a track id); `openPatternTarget` resolves it. Clicking a Playlist track header or adding a track sets it.
+- Menus and popovers: every `.region` has `overflow: hidden`, so anything that sticks out of its panel must render through a portal with `position: fixed` (`ContextMenu.tsx`) or lift its region (the transport bar is `overflow: visible; z-index: 20` for the branch menu).
 - Performance target: 60 fps on the piano roll with 5,000 notes and the playlist with 500 clips. The history scrubber handles 100k ops.
 
 ## 9. Agent (`ui/src/agent/`)
@@ -197,7 +200,7 @@ Agent results are compact JSON: rounded numbers, lists capped at ~200, summary f
 | ml | CLAP: text "kick drum" ranks synthesized kicks above hats. Demucs: on a synthetic mix, the drum stem correlates ≥ 0.8 with the source drums. Basic Pitch: ≥ 90% of synthesized vowel tones transcribed correctly. |
 | net | Two (or three) `rdaw-headless --peer` instances on localhost: join by ticket, concurrent edits converge, missing audio blobs transfer and verify, revoked tickets are rejected, a malformed op is dropped without crashing. |
 | tools | Scripted ideal tool plans (no LLM) for every hero prompt pass their checkers. |
-| UI | vitest for pure logic. Playwright (headless Chromium in WSL) against Vite + headless: each milestone's user story. |
+| UI | vitest for pure logic. Playwright (headless Chromium in WSL) against Vite + headless: each milestone's user story, written as a **first-time-user story**: start from the default project, use only visible controls (no direct engine calls for the steps under test), assert no tool-shaped error text is on screen. Menus/popovers are **hit-tested** with `document.elementFromPoint` before clicking: Playwright scrolls a clipped element into view, which hides clipping bugs. Look at screenshots of every view touched before closing a milestone. |
 | agent (real LLM) | `evals/`, on demand only. State calls × model first and wait for Rami's OK. |
 | Windows | Rami's per-milestone checklist. |
 
@@ -239,4 +242,7 @@ _(Build sessions: log any change from this doc here: date, what, why.)_
 - 2026-11-21 · Fill from curve uses a fixed role ladder (drums → bass → chords → lead → fx → vocal, `other` last) instead of a taste-editable one (§3.5) · taste profiles don't exist yet; the ladder becomes editable when taste lands.
 - 2026-11-21 · `fill_from_curve` takes an optional `name` besides `seed` (§3.4) · lets an agent name the branch it creates ("chorus-heavy") instead of only getting "fill-N".
 - 2026-11-21 · `rdaw-ml` loads ONNX Runtime as a shared library at runtime (ort `load-dynamic` on Linux) instead of ort's statically linked prebuilt (§6) · the prebuilt static archive needs glibc ≥ 2.38 and the WSL build box has 2.31. Lookup: `ORT_DYLIB_PATH` → `<data dir>/ramiwebdaw/onnxruntime/` → OS loader. C-220: dynamic on Linux only (Windows/macOS link ort's prebuilt statically); scripts/fetch-models.sh installs a pinned ONNX Runtime 1.32 dylib on Linux.
+- 2026-11-22 · `stop` returns the playhead to where the last `play`/`start_recording` began (it used to keep the playhead where it stopped) · Rami expects play → stop → play to repeat the same passage (FL behavior); `set_playhead` before `play` picks the start. Runtime-only `play_start_ticks` in core.
+- 2026-11-22 · A Browser instrument click is `add_track` + `create_pattern` + `add_pattern_clip` at bar 1 in one transaction (one undo step, three history moments); the Slicer is `add_track` + `set_instrument {slicer, audio}` + pattern/clip · a track with no pattern or clip made no sound and left a first-time user stuck.
+- 2026-11-22 · UI rework done outside the autonomous run (Rami + an interactive Claude session), commits 10eab0b, b071fd5, b1185d3, fbeafbc, 53b1130 and the docs commit · the app was hard to use and navigate for a person even though check.sh was green. See product.md §4 principle 11 and milestones.md "UI rework".
 - 2026-11-22 · Stem splitting does not reuse `stem-splitter-core` (§6 "reuse it if it fits"); `rdaw_ml::Demucs` runs the htdemucs ONNX itself · it pins ort =2.0.0-rc.11 (we use rc.15; two ort-sys cannot link), pulls reqwest/ndarray/rayon + CUDA/CoreML defaults, keeps the session in global statics, and its model has no license.

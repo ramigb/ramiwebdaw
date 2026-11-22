@@ -92,7 +92,13 @@ describe("browser", () => {
       utils.getByTestId("result-folder-deep_kick_01"),
     );
     expect(item.getAttribute("draggable")).not.toBe("true");
-    expect(item.textContent).toContain("preview only");
+    // A visible "+" adds it to the Playlist (the right-click menu's
+    // "Add to the Playlist" is only a shortcut for it).
+    expect(
+      utils.getByTestId("result-folder-add-deep_kick_01").getAttribute(
+        "aria-label",
+      ),
+    ).toBe("Add deep_kick_01 to the Playlist");
 
     // The kit hit on the same search IS draggable.
     const kitItem = utils.getByTestId("result-kit-kick");

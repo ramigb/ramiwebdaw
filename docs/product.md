@@ -47,11 +47,12 @@ Consequences:
 3. **The agent's ears are analysis tools.** The LLM can't hear. Rust analysis turns audio into facts it can read (silences, onsets, loudness, pitch, key, BPM, spectrum bands). It can also render its own work offline and analyze the result.
 4. **Live edits, one undo.** Agent edits apply live and you watch them happen. One agent turn = one undo step. After each turn the agent writes a short summary of what it changed.
 5. **Non-destructive audio.** Source audio files are never modified. Cut, trim, fade, normalize, and gain are all clip settings.
-6. **Calm UI.** Dark, flat, one accent color, generous spacing. Docked panels only: **no floating windows, ever.** No hidden right-click-only features (a right-click menu can only be a shortcut for a visible control).
+6. **Calm, compact UI.** Dark, flat, one accent color. Compact, consistent spacing on a 4 px grid: a creative tool, not a web page (FL Studio-ish density). Icons where they help, with the name in the tooltip. Docked panels only: **no floating windows, ever.** No hidden right-click-only features (a right-click menu can only be a shortcut for a visible control).
 7. **Track = instrument + mixer strip.** No separate channel-to-mixer-insert wiring (Rami's FL pain point).
 8. **Simple piano roll.** Draw, select, move, resize, delete, velocity. No tool bloat in Phase 0.
 9. **Explore, don't edit.** Nothing is ever really lost: alternatives stack, history scrubs, branches fork. Prefer "add an alternative" over "overwrite" wherever it's natural (the agent's rewrites of an existing pattern go into the stack as a new alternative by default).
 10. **Local first.** Your project, your history, your taste profile, and the AI models live on your machine. The network is only used for the LLM provider you choose and for peers you invite.
+11. **Usable by a first-time user.** Every feature can be reached from the default project by clicking visible controls. The UI always shows the next step (e.g. the Instrument panel says what to do with the selected instrument). Tool-shaped errors (JSON, command names, ids) never appear in the UI: the UI avoids sending a call the core would reject and explains in plain words instead. Added 2026-11-22 after Rami's first hands-on test.
 
 ## 5. Decisions log
 
@@ -78,7 +79,9 @@ Consequences:
 | Tempo / meter | One fixed tempo per project, 4/4 only, in Phase 0 |
 | Note numbering | Tools use MIDI numbers. UI shows names with **C4 = 60**. |
 | Build mode | Autonomous overnight runs in WSL + Rami's manual Windows check per milestone |
-| Look | Dark, flat, calm |
+| Look | Dark, flat, calm, **compact** (FL Studio-ish density): Inter font, Lucide icons, 4 px grid (2026-11-22) |
+| Selection | Click a track header to select the track. The Instrument panel, Steps and Piano follow the selected track (2026-11-22) |
+| Transport | **Stop returns to where Play began.** Click the Playlist ruler to move the playhead; drag it to set the loop (2026-11-22) |
 | **North star** | **Explore, don't edit.** Ambition: **all in**, so every item below is in Phase 0. |
 | Project data | **Loro CRDT document.** Undo, branches, time travel, and multiplayer merging all come from it. |
 | Variations | **Both levels:** stacks of alternatives on any pattern/clip + whole-project branches |
@@ -116,7 +119,8 @@ Consequences:
 - **Pattern clips** reference a pattern. Editing a pattern updates every clip that uses it. "Make unique" forks it. If a clip is longer than its pattern, the pattern loops (this is "loop track").
 - **Audio clips** reference an audio file in the project.
 - Move, resize (trim), split, duplicate, delete, mute clips. Snap to bar/beat/step/off.
-- Transport loop region (drag on the ruler) + metronome.
+- Transport loop region (drag on the ruler) + metronome. **Click the ruler to move the playhead**; a playhead line spans the timeline. **Stop returns the playhead to where Play began**, so play → stop → play repeats the same passage.
+- **Click a track header to select the track:** the header is highlighted and the Instrument panel, Steps and Piano show that track.
 - Add/remove/reorder/rename/recolor tracks.
 - **Sections:** named ranges on the ruler (Intro, Verse, Hook, Bridge, Outro, or custom). Click a section to loop it.
 - This is the **home view**. Clips with alternatives show a stack badge (`3`). The history scrubber sits along the bottom (§6.13).
@@ -152,6 +156,8 @@ Consequences:
 ### 6.8 Browser and files
 - Left panel: **Instruments** (types + presets), **Starter kit**, **Your folders** (user-added sample folders, indexed by filename and basic descriptors).
 - Click a sample to preview it. Drag it onto a pad, a track, or the empty playlist (creates a track).
+- **Click an instrument** to add a track that is ready to play: the instrument, a one-bar pattern and its clip at bar 1 (one undo step); the new track is selected. The Slicer loads the latest imported audio, or explains in plain words how to import one.
+- **Right-click** an instrument or sample for actions that fit the selected track (add as a new track, replace the selected track's instrument, add as a pad, load into the selected sampler, new Slicer from a file…). Items that don't fit stay visible, disabled, with the reason. Every item is a shortcut for a visible control (folder samples have a `+` button that adds them to the Playlist).
 - Drag-and-drop WAV/MP3/FLAC/OGG from the OS. Files are **copied into the project folder**.
 - Project = a folder `Name.rdaw/` with `project.loro` (the document + full history + chat) and `audio/` (files named by content hash).
 - **Vibe search:** type "dusty vinyl snare" or "dark pad with movement". It ranks samples across the starter kit and your folders with a local CLAP model. Filename search still works and is instant.

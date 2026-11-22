@@ -10,12 +10,13 @@ Read before working: `docs/product.md` (what), `docs/architecture.md` (how), `do
 - Exported taste profiles must never contain paths, file names, or peer IDs.
 - **Audio thread:** no allocation, locks, I/O, or logging.
 - **Non-destructive audio:** never modify source audio files.
-- **No floating windows.** Docked panels only. Dark, flat, calm.
+- **No floating windows.** Docked panels only. Dark, flat, calm, compact (4 px grid, `theme.css` tokens, Inter, `lucide-solid` icons).
+- **A first-time user must be able to use it** (product.md §4.11): every feature reachable through visible controls from the default project, a visible next step, never a tool/JSON error on screen. Menus and popovers must not be clipped by a panel (portal + `position: fixed`; hit-test them in Playwright).
 - Tool errors must tell an LLM how to fix the call (list valid IDs/ranges).
 
 ## Workflow
 - Work on the current milestone in `docs/milestones.md`, in order.
-- `scripts/check.sh` must pass before every commit. Add tests with every feature (offline render for sound, Playwright for UI stories).
+- `scripts/check.sh` must pass before every commit. Add tests with every feature (offline render for sound, Playwright for UI stories written as first-time-user stories).
 - Regenerate `ui/src/gen/` after changing commands (`rdaw-headless --dump-schema`). Never hand-edit it.
 - Changing the architecture? Log it under "Deviations" in `docs/architecture.md`.
 - **Real-LLM evals (`evals/`) cost quota/money: never run them without Rami's explicit OK** (state calls × model first).

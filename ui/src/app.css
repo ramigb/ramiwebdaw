@@ -2149,3 +2149,22 @@ input[type="password"]:focus {
   position: relative;
   background: var(--bg-0);
 }
+
+/* Folder hits: name + a small "+" (add to Playlist) on the right. */
+.browser-folder-hit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.browser-folder-hit .browser-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.browser-add {
+  min-height: 20px;
+  height: 20px;
+  width: 20px;
+  --icon: 13px;
+}
