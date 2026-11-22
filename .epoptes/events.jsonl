@@ -196,3 +196,8 @@
 {"ts":"2026-11-21T22:37:52.216Z","run":"r1","cycle":35,"src":"orchestrator","type":"round","n":2}
 {"ts":"2026-11-21T22:52:04.447Z","run":"r1","cycle":35,"src":"orchestrator","type":"round","n":3}
 {"ts":"2026-11-21T22:59:11.339Z","run":"r1","cycle":35,"src":"orchestrator","type":"milestone","active_s":89377,"text":"M11: local AI runtime + vibe search — CLAP model download with hash check, per-folder background embedding index, search_samples name/vibe/both, 10k search 4.8 ms, UI responsive while indexing (Playwright)"}
+{"ts":"2026-11-21T22:59:36.756Z","run":"r1","cycle":35,"src":"runner","type":"cycle.end","exit":"ok","duration_s":3072,"cost_usd":2.6621356000000005,"turns":50}
+{"ts":"2026-11-21T22:59:36.786Z","run":"r1","cycle":35,"src":"runner","type":"run.end","reason":"paused"}
+{"ts":"2026-11-22T03:05:01.014Z","run":"r1","cycle":null,"src":"user","type":"control","action":"resume"}
+{"ts":"2026-11-22T03:05:02.754Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":true,"job":null}
+{"ts":"2026-11-22T03:05:02.762Z","run":"r1","cycle":36,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
