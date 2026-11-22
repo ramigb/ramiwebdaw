@@ -1282,3 +1282,7 @@
 {"ts":"2026-11-22T21:49:06.746Z","op":"comment","id":"C-315","text":"Melodic Sampler labels capitalized (Sample, Root), root reads as note name (35 → B1); selected track header accent-tinted","by":"orchestrator","cycle":49}
 {"ts":"2026-11-22T22:01:11.499Z","op":"set","id":"C-319","by":"orchestrator","cycle":49,"column":"done"}
 {"ts":"2026-11-22T22:01:11.502Z","op":"comment","id":"C-319","text":"Taste Export…/Import… use native save/open dialogs (inline field fallback outside Tauri), dialog:allow-save capability; AI models show Vibe search/Stem splitting/Hum to notes; No devices note under Audio device; check.sh green c49","by":"orchestrator","cycle":49}
+{"ts":"2026-11-22T22:01:54.327Z","op":"set","id":"C-321","by":"orchestrator","cycle":49,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T22:01:54.633Z","op":"set","id":"C-323","by":"orchestrator","cycle":49,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T22:03:04.218Z","op":"set","id":"C-323","by":"orchestrator","cycle":49,"column":"done"}
+{"ts":"2026-11-22T22:03:04.221Z","op":"comment","id":"C-323","text":"History status reads 'N moments · click one to preview' when idle; hover still shows the moment label; 2 vitest","by":"orchestrator","cycle":49}

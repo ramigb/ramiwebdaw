@@ -312,7 +312,7 @@ export default function HistoryScrubber(props: {
             ? hoverText()
             : entries().length === 0
               ? "No history yet"
-              : `${entries().length} moment${entries().length === 1 ? "" : "s"}`}
+              : `${entries().length} moment${entries().length === 1 ? "" : "s"} · click one to preview`}
         </p>
       </div>
       <Show when={error() !== null}>

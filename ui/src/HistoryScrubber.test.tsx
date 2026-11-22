@@ -50,11 +50,39 @@ const waitForMoments = async (
 ) =>
   waitFor(() =>
     expect(getByTestId("history-status").textContent).toBe(
-      `${n} moment${n === 1 ? "" : "s"}`,
+      `${n} moment${n === 1 ? "" : "s"} · click one to preview`,
     ),
   );
 
 describe("history scrubber", () => {
+  it("idle status line hints to click a moment to preview", async () => {
+    const transport = new FakeTransport();
+    await dispatch(transport, { cmd: "set_tempo", args: { bpm: 120 } });
+    await dispatch(transport, { cmd: "set_tempo", args: { bpm: 140 } });
+    const { getByTestId } = renderApp(transport);
+    await waitForMoments(getByTestId, 2);
+
+    expect(getByTestId("history-status").textContent).toContain(
+      "click one to preview",
+    );
+  });
+
+  it("hovering a moment shows its label instead of the hint", async () => {
+    const transport = new FakeTransport();
+    await dispatch(transport, { cmd: "set_tempo", args: { bpm: 120 } });
+    await dispatch(transport, { cmd: "set_tempo", args: { bpm: 140 } });
+    const { getByTestId } = renderApp(transport);
+    await waitForMoments(getByTestId, 2);
+
+    // x inside the newest moment's bucket (entries index 0).
+    fireEvent.pointerMove(getByTestId("history-canvas"), {
+      clientX: xForIndex(0, 2),
+    });
+    const status = getByTestId("history-status");
+    expect(status.textContent).toContain("Set tempo: 140");
+    expect(status.textContent).not.toContain("click one to preview");
+  });
+
   it("click a moment previews it and shows the banner", async () => {
     const transport = new FakeTransport();
     await dispatch(transport, { cmd: "set_tempo", args: { bpm: 120 } });
