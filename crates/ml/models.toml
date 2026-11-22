@@ -61,3 +61,15 @@ path = "htdemucs.onnx"
 url = "https://huggingface.co/smank/htdemucs-onnx/resolve/fb1fd25aa6260c253d86bbb4aa26b73aebc79f10/htdemucs.onnx"
 sha256 = "d2b401f322558cd57d67a752ed7be3fa55178a0626011eda8ac7bb74e17280c0"
 size = 304321552
+
+[[model]]
+name = "basic-pitch"
+description = "Spotify Basic Pitch ICASSP 2022 polyphonic note transcription (official basic_pitch/saved_models/icassp_2022/nmp.onnx)"
+license = "Apache-2.0"
+homepage = "https://github.com/spotify/basic-pitch"
+
+[[model.files]]
+path = "nmp.onnx"
+url = "https://raw.githubusercontent.com/spotify/basic-pitch/v0.4.0/basic_pitch/saved_models/icassp_2022/nmp.onnx"
+sha256 = "2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec"
+size = 230444

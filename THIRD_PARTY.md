@@ -59,6 +59,7 @@ date when adding dependencies or pinned model downloads.
 | zod | 4.6.7 | MIT | ui/src/agent (LLM providers / tool loop) |
 | CLAP HTSAT-unfused (Xenova ONNX export of laion/clap-htsat-unfused) | rev c28f288 | Apache-2.0 | crates/ml (vibe search audio/text embeddings; downloaded on demand by download_model / scripts/fetch-models.sh, not bundled) |
 | HT-Demucs v4 (smank/htdemucs-onnx ONNX export of facebookresearch/demucs) | rev fb1fd25 | MIT | crates/ml stem splitting (M12); downloaded on demand by download_model / scripts/fetch-models.sh, not bundled — https://huggingface.co/smank/htdemucs-onnx |
+| Basic Pitch nmp.onnx (Spotify basic-pitch, official ICASSP 2022 ONNX export) | tag v0.4.0 | Apache-2.0 | crates/ml hum/note transcription (M13); downloaded on demand by download_model / scripts/fetch-models.sh, not bundled — https://github.com/spotify/basic-pitch |
 | rustls | 0.23 | Apache-2.0 OR ISC OR MIT | crates/ml (TLS for ureq model downloads) |
 | tokenizers | 0.23 | Apache-2.0 | crates/ml (RoBERTa byte-level BPE for CLAP text embeddings; `default-features=false, features=["fancy-regex"]` avoids the onig/esaxx C/C++ builds) |
 | ring | 0.17 | Apache-2.0 AND ISC | crates/ml (crypto backend for rustls) |

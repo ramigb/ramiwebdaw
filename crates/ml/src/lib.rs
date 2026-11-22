@@ -1,6 +1,7 @@
 //! RamiWebDAW local ML: ONNX runtime, model download/verify, CLAP, Demucs,
 //! Basic Pitch, embedding index.
 
+mod basic_pitch;
 mod clap;
 mod demucs;
 mod download;
@@ -11,6 +12,9 @@ mod runtime;
 
 use std::path::PathBuf;
 
+pub use basic_pitch::{
+    BasicPitch, NoteEvent, TranscribeOptions, AUDIO_N_SAMPLES, BASIC_PITCH_SR, FFT_HOP,
+};
 pub use clap::{cosine, Clap, EMBED_DIM};
 #[doc(hidden)]
 pub use clap::{

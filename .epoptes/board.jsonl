@@ -1013,3 +1013,6 @@
 {"ts":"2026-11-22T05:27:26.953Z","op":"set","id":"C-247","by":"orchestrator","cycle":38,"column":"review"}
 {"ts":"2026-11-22T05:27:36.383Z","op":"set","id":"C-247","by":"orchestrator","cycle":38,"column":"done"}
 {"ts":"2026-11-22T05:27:36.385Z","op":"comment","id":"C-247","text":"evals/hero6 fixture (shared vowel recipe), checkHero6 with fix hints, eval.ts; 12 vitest","by":"orchestrator","cycle":38}
+{"ts":"2026-11-22T05:28:28.049Z","op":"set","id":"C-246","by":"orchestrator","cycle":38,"column":"review"}
+{"ts":"2026-11-22T05:29:12.562Z","op":"set","id":"C-246","by":"orchestrator","cycle":38,"column":"done"}
+{"ts":"2026-11-22T05:29:12.565Z","op":"comment","id":"C-246","text":"basic-pitch model (v0.4.0 pinned, sha256), BasicPitch::transcribe port of upstream v0.4.0 inference + note_creation; vowel tones 16/16","by":"orchestrator","cycle":38}
