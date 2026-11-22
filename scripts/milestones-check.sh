@@ -1064,8 +1064,119 @@ check_M11() {
 
 # M12
 check_M12() {
-    echo "M12: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M12 fetch models (sha256 verified, idempotent) =="
+    if bash scripts/fetch-models.sh 2>&1 | tee target/ms-M12-fetch.log; then
+        :
+    else
+        status=1
+    fi
+
+    echo "== M12 demucs reference fixture (idempotent) =="
+    if bash scripts/demucs-reference.sh 2>&1 | tee target/ms-M12-ref.log; then
+        :
+    else
+        status=1
+    fi
+
+    echo "== M12 demucs ONNX tests =="
+    if cargo test -p rdaw-ml --test demucs -- --nocapture 2>&1 | tee target/ms-M12-demucs.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M12-demucs.log \
+        demucs_synthetic_mix_drums_correlate \
+        demucs_onnx_matches_pytorch_reference || status=1
+    if grep -q "warning: skipping" target/ms-M12-demucs.log; then
+        echo "MISSING PASS: demucs tests skipped (run scripts/fetch-models.sh / scripts/demucs-reference.sh)" >&2
+        status=1
+    fi
+    for marker in DEMUCS_MIX_TEST_RAN DEMUCS_REF_TEST_RAN; do
+        if ! grep -q "$marker" target/ms-M12-demucs.log; then
+            echo "MISSING PASS: demucs test did not run ($marker)" >&2
+            status=1
+        fi
+    done
+
+    # `stems` alone does not match cancel_split_leaves_no_tracks_or_media,
+    # so the two filters run separately into the same log.
+    echo "== M12 split stems headless tests =="
+    if cargo test -p rdaw-headless --lib split_stems -- --nocapture 2>&1 | tee target/ms-M12-headless.log; then
+        :
+    else
+        status=1
+    fi
+    if cargo test -p rdaw-headless --lib cancel_split -- --nocapture 2>&1 | tee -a target/ms-M12-headless.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M12-headless.log \
+        split_stems_lands_four_linked_tracks_in_one_undo \
+        cancel_split_leaves_no_tracks_or_media \
+        split_stems_errors_teach_the_fix || status=1
+    if grep -q "warning: skipping" target/ms-M12-headless.log; then
+        echo "MISSING PASS: stems tests skipped (run scripts/fetch-models.sh)" >&2
+        status=1
+    fi
+
+    echo "== M12 hero 4 scripted plan =="
+    if cargo build -q -p rdaw-headless 2>&1 | tee target/ms-M12-headless-build.log; then
+        :
+    else
+        status=1
+    fi
+    if (cd ui && node ../evals/turns.mjs) 2>&1 | tee target/ms-M12-turns.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -Fqx "PASS hero4" target/ms-M12-turns.log; then
+        :
+    else
+        echo "MISSING PASS: hero4" >&2
+        status=1
+    fi
+    if grep -q "warning: skipping hero4" target/ms-M12-turns.log; then
+        echo "MISSING PASS: hero4 skipped (run scripts/fetch-models.sh)" >&2
+        status=1
+    fi
+
+    echo "== M12 hero 4 eval exists =="
+    if test -f evals/hero4/eval.ts && test -f evals/hero4/check.ts; then
+        :
+    else
+        echo "MISSING: evals/hero4" >&2
+        status=1
+    fi
+
+    echo "== M12 stems Playwright story =="
+    if (cd ui && npx playwright test e2e/stems.spec.ts) 2>&1 | tee target/ms-M12-pw.log; then
+        :
+    else
+        status=1
+    fi
+    for title in \
+        "split stems from the playlist (live headless)" \
+        "cancel stem split leaves nothing behind"; do
+        if ! { grep -F "$title" target/ms-M12-pw.log | grep -Fq "✓"; }; then
+            echo "MISSING PASS: $title" >&2
+            status=1
+        fi
+    done
+    if grep -q "skipped" target/ms-M12-pw.log; then
+        echo "MISSING PASS: stems Playwright story skipped (run scripts/fetch-models.sh)" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M13

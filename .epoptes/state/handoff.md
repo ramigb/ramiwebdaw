@@ -1,14 +1,12 @@
-# Handoff (end of cycle 36)
-Current: M12 (stem splitting). Planned into C-230..C-238. Done this cycle: C-230 (Demucs in rdaw-ml), C-235 (evals/hero4), C-232 (core tools + add_stem_tracks), C-233 (headless job), C-234 (Playlist UI).
-M12 done-when: drums corr ≥ 0.8 PASS (0.996, crates/ml/tests/demucs.rs) · cancel leaves nothing PASS (headless cancel_split_leaves_no_tracks_or_media) · eval exists (evals/hero4, runs once the plan exists) · ONNX vs reference ≥ 0.99: TODO C-231 · hero 4 scripted plan: TODO C-236.
-check.sh OK at end of c36 (target/check-c36.log); milestones-check M1 PASS (target/ms-M1-c36.log). All c36 work committed.
+# Handoff (end of cycle 37)
+Current: M12 (stem splitting). M12 done-when: ONNX vs reference ≥ 0.99 PASS (1.00000, C-231) · drums corr ≥ 0.8 PASS · cancel leaves nothing PASS (headless + Playwright C-237) · eval exists PASS · hero 4 scripted plan: FAIL (2 of 16 kick markers ~25 ms early) → C-239.
+UNCOMMITTED ON PURPOSE (C-236, card in review): ui/src/agent/scripted.ts (+repeat/delayMs, abort-aware), scripted.test.ts, plans/hero4.ts (+test), evals/turns.mjs (hero4 case + exact skip warning). vitest 104/104 + tsc + prettier green. Do NOT stash/restore them: they are needed to test C-239. Commit C-236 together with C-239 once check.sh is green.
 Next:
-1. C-231: brief ready at .epoptes/run/briefs/C-231.md (+ C-231-probe.py). Engineer, cargo.
-2. C-236: hero4 scripted plan (ui/src/agent/plans/hero4.ts + scripted.ts + turns.mjs PASS hero4), mirror hero1's plan; split_stems → poll job_status (the agent loop needs a wait between polls: check how loop/scripted handle polling) → drums stem audio id → slicer instrument on that audio → auto_slice transients → slicer_to_kit / steps like hero1. Can run in parallel with C-231 (no cargo; orchestrator runs turns.mjs after). CHECK FIRST: (a) begin_tx → split_stems → poll → end_tx gives ONE "Agent:" undo step (stems land via add_stem_tracks' own commit; if it doesn't fold into the open same-origin tx, that's a core fix); (b) hero4/check.ts marker→seconds math uses the stem's sample_rate (44.1 kHz) from project.audio, not hero1's 48000.
-3. C-237 Playwright story, then C-238 M12-check (copy M11's skip-warning grep so real-model tests can't silently skip), then critic. Then C-227 DirectML (med), C-226.
+1. C-239 (engineer, cargo): brief REWRITTEN at .epoptes/run/briefs/C-239.md — energy-based merge of in-gap onset candidates in onsets() (bpm path untouched). Tried and failed in c37: "stronger flux wins" (breaks headless render_analyze: kick body replaces attack) and "2× flux" (log flux, ratio too small). Old diff: .epoptes/run/briefs/C-239.prev.diff. After the worker: build headless, run turns.mjs (PASS hero1 + hero4), then check.sh, then commit C-236 + C-239.
+2. Then `bash scripts/milestones-check.sh M12` → expect PASS (C-238 filled it; see target/ms-M12-c37.log), then the M12 critic (≤ 20 tool calls), then milestone event + notify.
+3. Then C-227 DirectML (med), C-226, then C-23 M13-plan.
 Facts:
-- Model: smank/htdemucs-onnx (MIT) at ~/.local/share/ramiwebdaw/models/htdemucs; 8 s split ≈ 3 s alone, ~15 s under parallel tests; peak RSS 1.1 GB.
-- API contract (decisions.md 2026-11-22): split_stems {audio, stems?} → {job_id}; job_status; cancel_job. Stems land on the next dispatch or job_status poll, one undo "Split stems: <name>".
-- Settings "Download AI models" now fetches every missing model (clap + htdemucs).
-- vitest: import.meta.url is file:///@fs/<abs> under vitest (evals/hero4/fixture.ts strips it).
-Gotchas: Devin sandbox refuses vitest/tsc/Playwright/fetch-models/gen-schema → orchestrator runs them. Run `bash scripts/milestones-check.sh M1` after any new headless dep (C-233's optional hound: M1 re-checked, PASS).
+- hero4 plan uses auto_slice sensitivity 0.1 (stem bleed at 0.5 = many extra slices). With an in-gap fix + 0.1, hero4 passed in c37 (target/c239-exp-turns.log).
+- Demucs reference: scripts/demucs-reference.sh (idempotent, venv + fixture in ~/.local/share/ramiwebdaw). Deterministic bytes.
+- stems.spec.ts takes ~2.7 min (one split ~15 s + cancel).
+Gotchas: Devin sandbox refuses turns.mjs/Playwright/bash scripts → orchestrator runs them. One check.sh ≈ 25 min.

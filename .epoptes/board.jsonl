@@ -976,3 +976,9 @@
 {"ts":"2026-11-22T04:40:55.947Z","op":"set","id":"C-237","by":"orchestrator","cycle":37,"column":"review"}
 {"ts":"2026-11-22T04:40:56.235Z","op":"set","id":"C-237","by":"orchestrator","cycle":37,"column":"done"}
 {"ts":"2026-11-22T04:40:56.237Z","op":"comment","id":"C-237","text":"ui/e2e/stems.spec.ts: live-headless split via Playlist button (progress, 4 linked stem tracks, one undo step, UI undo) + cancel leaves nothing; 2 passed (target/c237-pw.log)","by":"orchestrator","cycle":37}
+{"ts":"2026-11-22T04:41:39.888Z","op":"set","id":"C-239","by":"orchestrator","cycle":37,"column":"todo","milestone":"M12"}
+{"ts":"2026-11-22T04:41:40.292Z","op":"comment","id":"C-239","text":"c37: 'stronger flux wins' fixed hero4 but broke render_analyze (kick body replaced attack); reverted. Next: energy-based merge, brief rewritten at .epoptes/run/briefs/C-239.md","by":"orchestrator","cycle":37}
+{"ts":"2026-11-22T04:41:40.673Z","op":"comment","id":"C-236","text":"c37: plan + scripted repeat/delayMs written, vitest/tsc green; turns hero4 FAILs on 2 early kick markers until C-239 lands. Files left UNCOMMITTED in the working tree on purpose.","by":"orchestrator","cycle":37}
+{"ts":"2026-11-22T04:46:25.302Z","op":"set","id":"C-238","by":"orchestrator","cycle":37,"column":"review"}
+{"ts":"2026-11-22T04:46:25.617Z","op":"set","id":"C-238","by":"orchestrator","cycle":37,"column":"done"}
+{"ts":"2026-11-22T04:46:25.619Z","op":"comment","id":"C-238","text":"check_M12 filled: fetch-models + demucs reference, demucs tests (no skips, ran markers), headless split/cancel tests, turns PASS hero4 (no skip), eval files, stems Playwright 2 ✓. c37 run: all pass except hero4 (waits on C-239)","by":"orchestrator","cycle":37}

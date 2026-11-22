@@ -109,3 +109,6 @@ One row per round, newest at the bottom.
 | c36 | 0h12m | C-22, C-230, C-235 | ok | M12 planned; Demucs ONNX corr 1.0 vs PyTorch; hero4 eval files |
 | c36 | 0h29m | C-232 | ok | split_stems/job_status/cancel_job tools + add_stem_tracks one undo |
 | c36 | 0h58m | C-233, C-234 | ok | headless stems job + cancel; Playlist split button, progress, cancel |
+| c37 | 0h15m | C-231, C-236 | ok | ONNX vs PyTorch reference corr 1.0; hero4 plan written (FAIL: onsets) |
+| c37 | 0h30m | C-239, C-237 | blocked | stems Playwright story green; onset fix broke render_analyze, reverted |
+| c37 | 0h40m | C-238 | ok | M12 section of milestones-check filled (fails only on hero4) |
