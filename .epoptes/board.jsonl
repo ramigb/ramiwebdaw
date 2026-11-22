@@ -1216,3 +1216,7 @@
 {"ts":"2026-11-22T18:54:39.436Z","op":"set","id":"C-306","by":"orchestrator","cycle":45,"column":"review"}
 {"ts":"2026-11-22T19:02:21.775Z","op":"set","id":"C-306","by":"orchestrator","cycle":45,"column":"done"}
 {"ts":"2026-11-22T19:02:21.778Z","op":"comment","id":"C-306","text":"F5/F6/F7/F9 intercepted in capture phase (vitest, real WebView2 = Rami's Windows check); uiError helper + DispatchError keep codes; ~75 on-screen error sites routed through it (raw text in title only); rawError.lint test. check.sh green.","by":"orchestrator","cycle":45}
+{"ts":"2026-11-22T19:03:53.115Z","op":"set","id":"C-307","by":"orchestrator","cycle":46,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T19:27:38.861Z","op":"set","id":"C-307","by":"orchestrator","cycle":46,"column":"review"}
+{"ts":"2026-11-22T19:27:39.155Z","op":"set","id":"C-307","by":"orchestrator","cycle":46,"column":"done"}
+{"ts":"2026-11-22T19:27:39.157Z","op":"comment","id":"C-307","text":"ui/e2e/first-time.spec.ts stories 1+2 + firstTime.helpers.ts (shot, expectNoRawError, expectMenuInViewport, expectIconButtonsLabeled, cleanup); 8 screens; check.sh green","by":"orchestrator","cycle":46}
