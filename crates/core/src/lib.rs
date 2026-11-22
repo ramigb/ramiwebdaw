@@ -14,8 +14,8 @@ pub mod theory;
 
 pub use crate::core::{
     analyze_features, base64_encode, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, Core,
-    CoreError, DispatchOk, PreviewSource, RecordingState, TransportState, ViewState,
-    ANALYZE_FEATURES, METER_FLOOR_DB,
+    CoreError, DispatchOk, PreviewSource, RecordingState, StemTrack, TransportState, ViewState,
+    ANALYZE_FEATURES, METER_FLOOR_DB, STEM_NAMES,
 };
 pub use command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
 pub use doc::{DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc};

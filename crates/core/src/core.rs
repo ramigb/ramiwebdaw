@@ -209,6 +209,12 @@ const STRIP_PAD_MS: f64 = 10.0;
 /// Default `strip_silence` fade length in ms — also the minimum,
 /// because a shorter cut clicks.
 const STRIP_FADE_MS: f64 = 5.0;
+
+/// The stems `split_stems` can keep, in HT-Demucs model order — a
+/// requested subset is normalized to this order
+/// ([`Core::validate_split_stems`]) and each lands as a
+/// `derived_from` kind `"stem:<name>"` ([`Core::add_stem_tracks`]).
+pub const STEM_NAMES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 /// The focused view of a fresh [`ViewState`].
 const DEFAULT_VIEW: &str = "playlist";
 
@@ -220,6 +226,21 @@ pub struct DispatchOk {
     /// Whether the materialized project may differ from before the call
     /// (UI mirror should re-read it). False for reads, save, and tx framing.
     pub changed: bool,
+}
+
+/// One stem track [`Core::add_stem_tracks`] landed — the shape a
+/// finished `split_stems` job reports under
+/// `job_status` → `result.tracks[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StemTrack {
+    /// Stem name: `"drums"`, `"bass"`, `"other"` or `"vocals"`.
+    pub stem: String,
+    /// The new audio track's id (`project.tracks[].id`).
+    pub track_id: String,
+    /// The stem file's `project.audio` id.
+    pub audio_id: String,
+    /// The one audio clip on the new track.
+    pub clip_id: String,
 }
 
 /// A dispatch/query failure. `message` always explains what was wrong and
@@ -912,6 +933,14 @@ impl Core {
                 "engine_required",
                 "ml_status needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            // Background-job state (worker progress, results) is host
+            // state too — the document core has no job table. The host
+            // intercepts this query before it reaches here, like
+            // `ml_status`; the error says where it runs.
+            Query::JobStatus { .. } => Err(CoreError::new(
+                "engine_required",
+                "job_status needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
         }
     }
 
@@ -934,6 +963,8 @@ impl Core {
                 | Command::SetLatencyOffset { .. }
                 | Command::RunLatencyCalibration {}
                 | Command::DownloadModel { .. }
+                | Command::SplitStems { .. }
+                | Command::CancelJob { .. }
                 | Command::Show { .. }
                 | Command::Select { .. }
         );
@@ -1296,6 +1327,19 @@ impl Core {
             Command::DownloadModel { .. } => Err(CoreError::new(
                 "engine_required",
                 "download_model needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            // `split_stems`/`cancel_job` run on the host's job table —
+            // the document core has no demucs worker or job state of
+            // its own (like `download_model` above). The host (app,
+            // rdaw-headless) intercepts the call before it reaches
+            // here; the error tells the caller where the tool runs.
+            Command::SplitStems { .. } => Err(CoreError::new(
+                "engine_required",
+                "split_stems needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::CancelJob { .. } => Err(CoreError::new(
+                "engine_required",
+                "cancel_job needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
             Command::PreviewSample {
                 sample,
@@ -2389,7 +2433,7 @@ impl Core {
         self.commit(
             origin.clone(),
             &format!("Import audio \"{name}\""),
-            move |root| write_audio_entry(root, &aid, &hash, &name, &info),
+            move |root| write_audio_entry(root, &aid, &hash, &name, &info, None),
         )?;
         Ok(DispatchOk {
             value: json!({ "audio_id": audio_id }),
@@ -2557,7 +2601,7 @@ impl Core {
                     &format!("Land take {take_idx} on clip \"{cid}\""),
                     move |root| {
                         if existing_id.is_none() {
-                            write_audio_entry(root, &aid, &hash, &name, &info)?;
+                            write_audio_entry(root, &aid, &hash, &name, &info, None)?;
                         }
                         let cm = clip_map(root, &cid)?;
                         let takes = match cm.get("takes") {
@@ -2596,7 +2640,7 @@ impl Core {
                     &format!("Land recording on \"{tname}\""),
                     move |root| {
                         if existing_id.is_none() {
-                            write_audio_entry(root, &aid, &hash, &name, &info)?;
+                            write_audio_entry(root, &aid, &hash, &name, &info, None)?;
                         }
                         let clips = clips_container(root, &tid)?;
                         let cm = clips.push_container(LoroMap::new())?;
@@ -2668,6 +2712,305 @@ impl Core {
                 ),
             )
         })
+    }
+
+    /// `split_stems` validation every host shares: resolves `audio` to
+    /// the blob's on-disk path and normalizes `stems` to model order
+    /// ([`STEM_NAMES`]).
+    ///
+    /// An unknown audio id lists the valid ids (from `get_context` →
+    /// `project.audio`); a doc entry whose blob has not synced to this
+    /// machine is `audio_not_synced`; a bad, duplicated or empty stem
+    /// list names the four valid stems.
+    pub fn validate_split_stems(
+        &self,
+        audio: &str,
+        stems: Option<&[String]>,
+    ) -> Result<(PathBuf, Vec<String>), CoreError> {
+        let project = self.doc.materialize().project;
+        let file = project.audio.get(audio).ok_or_else(|| {
+            let known = project
+                .audio
+                .values()
+                .map(|a| format!("{} (\"{}\")", a.id, a.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            invalid_args(if known.is_empty() {
+                format!(
+                    "unknown audio \"{audio}\": the project has no audio yet. Import a file with import_audio, then pass its id from get_context → project.audio"
+                )
+            } else {
+                format!(
+                    "unknown audio \"{audio}\". Valid audio ids (get_context → project.audio): {known}"
+                )
+            })
+        })?;
+        let path = self.audio_path(audio).ok_or_else(|| {
+            CoreError::new(
+                "audio_not_synced",
+                format!(
+                    "audio \"{audio}\" (\"{}\") has not synced to this machine yet — its blob is still being fetched. split_stems needs the file on this machine; retry once sync finishes",
+                    file.name
+                ),
+            )
+        })?;
+        let picked = match stems {
+            None => STEM_NAMES.iter().map(|s| s.to_string()).collect(),
+            Some([]) => {
+                return Err(invalid_args(format!(
+                    "stems must not be empty — pass a subset of [{}] or omit it for all four",
+                    STEM_NAMES.join(", ")
+                )));
+            }
+            Some(list) => {
+                let mut seen = HashSet::new();
+                for s in list {
+                    if !STEM_NAMES.contains(&s.as_str()) {
+                        return Err(invalid_args(format!(
+                            "unknown stem \"{s}\". Valid stems: {} — pass a subset or omit `stems` for all four",
+                            STEM_NAMES.join(", ")
+                        )));
+                    }
+                    if !seen.insert(s.as_str()) {
+                        return Err(invalid_args(format!(
+                            "duplicate stem \"{s}\" — pass each of {} at most once",
+                            STEM_NAMES.join(", ")
+                        )));
+                    }
+                }
+                // Normalized to model order, not request order.
+                STEM_NAMES
+                    .iter()
+                    .filter(|n| seen.contains(*n))
+                    .map(|s| s.to_string())
+                    .collect()
+            }
+        };
+        Ok((path, picked))
+    }
+
+    /// The host-side landing of a finished `split_stems` job: every
+    /// `(stem, wav_path)` pair becomes a `project.audio` entry derived
+    /// from `source_audio`, a new audio track named
+    /// `"<source name without extension> <stem>"`, and one clip on it
+    /// starting at the source's first clip start (tick 0 when the
+    /// source has no clip) covering the file's full length — ALL in
+    /// ONE commit, one undo step ("Split stems: <source name>"), so a
+    /// cancelled or failed job never leaves half-made tracks.
+    ///
+    /// Each file goes through the same probe/hash/copy path as
+    /// `import_audio` ([`Core::prepare_audio`] — the source is only
+    /// read). A stem whose hash already lives in `project.audio`
+    /// under this exact derivation (`derived_from {audio:source,
+    /// kind:"stem:<stem>"}`) reuses that entry — re-landing the same
+    /// result stays dedup'd; otherwise a fresh entry is written so
+    /// provenance is never lost to an unrelated same-bytes import.
+    ///
+    /// Everything is validated — the source id exists, `stems` is
+    /// non-empty with unique valid names, every path is a readable
+    /// sniffable audio file — BEFORE the first doc write, so a bad
+    /// input leaves the project untouched. Inside an agent
+    /// `begin_tx`/`end_tx` the commit groups with the rest of the tx
+    /// like any other write. Returns one [`StemTrack`] per input
+    /// stem, in input order.
+    pub fn add_stem_tracks(
+        &mut self,
+        source_audio: &str,
+        stems: &[(String, PathBuf)],
+        origin: &Origin,
+    ) -> Result<Vec<StemTrack>, CoreError> {
+        let project = self.doc.materialize().project;
+        let source = project
+            .audio
+            .get(source_audio)
+            .ok_or_else(|| unknown_audio_err(&project, source_audio))?;
+        if stems.is_empty() {
+            return Err(invalid_args(
+                "stems must not be empty — add_stem_tracks lands one track per (stem, path) pair",
+            ));
+        }
+        // Track name base: the source file's basename minus its
+        // extension ("song.wav" → "song drums").
+        let base = Path::new(&source.name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "audio".to_string());
+        // Validate every stem + probe/hash/copy every file BEFORE the
+        // first doc write: a bad input leaves the project untouched.
+        let mut seen = HashSet::new();
+        let mut prepared = Vec::with_capacity(stems.len());
+        for (stem, path) in stems {
+            if !STEM_NAMES.contains(&stem.as_str()) {
+                return Err(invalid_args(format!(
+                    "unknown stem \"{stem}\". Valid stems: {}",
+                    STEM_NAMES.join(", ")
+                )));
+            }
+            if !seen.insert(stem.as_str()) {
+                return Err(invalid_args(format!(
+                    "duplicate stem \"{stem}\" — add_stem_tracks lands one track per stem, pass each of {} at most once",
+                    STEM_NAMES.join(", ")
+                )));
+            }
+            if !path.is_file() {
+                return Err(invalid_args(format!(
+                    "stem \"{stem}\" file \"{}\" is not an existing file — pass the WAVs the split job wrote",
+                    path.display()
+                )));
+            }
+            prepared.push((stem, self.prepare_audio(path, "land stem")?));
+        }
+        // The source's earliest clip start on any track (any take in a
+        // clip's stack counts — the source was placed there), else 0.
+        let start = project
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter_map(|c| match c {
+                Clip::AudioClip { start, takes, .. }
+                    if takes.iter().any(|t| t.audio == source_audio) =>
+                {
+                    Some(*start)
+                }
+                _ => None,
+            })
+            .min()
+            .unwrap_or(0);
+        // Ids, names and clip lengths up front — still before any write.
+        struct Landing {
+            stem: String,
+            kind: String,
+            name: String,
+            audio_id: String,
+            write_entry: bool,
+            track_id: String,
+            clip_id: String,
+            len: u64,
+            prepared: PreparedAudio,
+        }
+        let mut landings = Vec::with_capacity(prepared.len());
+        for (stem, p) in prepared {
+            let kind = format!("stem:{stem}");
+            // Reuse the entry only when it IS this stem's provenance
+            // (a re-landed job); a same-bytes unrelated import keeps
+            // its own entry and the stem gets a fresh one.
+            let reuse = p
+                .existing_id
+                .as_ref()
+                .and_then(|id| project.audio.get(id))
+                .is_some_and(|a| {
+                    a.derived_from
+                        .as_ref()
+                        .is_some_and(|d| d.audio == source_audio && d.kind == kind)
+                });
+            let audio_id = if reuse {
+                p.existing_id.clone().expect("reuse implies existing_id")
+            } else {
+                self.next_id()
+            };
+            let mut name = format!("{base} {stem}");
+            if name.chars().count() > NAME_MAX_CHARS {
+                // Trim the source part so "<base> <stem>" still fits.
+                let keep = NAME_MAX_CHARS.saturating_sub(stem.chars().count() + 1);
+                let trimmed = base.chars().take(keep).collect::<String>();
+                name = format!("{} {stem}", trimmed.trim_end());
+            }
+            let len = ((p.info.frames as f64 / f64::from(p.info.sample_rate))
+                * project.tempo_bpm
+                * f64::from(PPQ)
+                / 60.0)
+                .round()
+                .clamp(1.0, i64::MAX as f64) as u64;
+            landings.push(Landing {
+                stem: stem.clone(),
+                kind,
+                name,
+                audio_id,
+                write_entry: !reuse,
+                track_id: self.next_id(),
+                clip_id: self.next_id(),
+                len,
+                prepared: p,
+            });
+        }
+        let result: Vec<StemTrack> = landings
+            .iter()
+            .map(|l| StemTrack {
+                stem: l.stem.clone(),
+                track_id: l.track_id.clone(),
+                audio_id: l.audio_id.clone(),
+                clip_id: l.clip_id.clone(),
+            })
+            .collect();
+        let track_count = project.tracks.len();
+        let source_id = source_audio.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Split stems: {base}"),
+            move |root| {
+                for (i, l) in landings.into_iter().enumerate() {
+                    let Landing {
+                        kind,
+                        name,
+                        audio_id,
+                        write_entry,
+                        track_id,
+                        clip_id,
+                        len,
+                        prepared,
+                        ..
+                    } = l;
+                    if write_entry {
+                        write_audio_entry(
+                            root,
+                            &audio_id,
+                            &prepared.hash,
+                            &prepared.name,
+                            &prepared.info,
+                            Some((&source_id, &kind)),
+                        )?;
+                    }
+                    // Same layout `add_track` kind:"audio" writes, appended
+                    // at the end, with the stem clip inside its clips list.
+                    let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                    let tm = tracks.insert_container(tracks.len(), LoroMap::new())?;
+                    tm.insert("id", track_id)?;
+                    tm.insert("name", name)?;
+                    tm.insert(
+                        "color",
+                        i64::from(((track_count + i) % TRACK_COLOR_COUNT as usize) as u8),
+                    )?;
+                    tm.insert("role", "other")?;
+                    tm.insert("kind", "audio")?;
+                    tm.insert("arm", false)?;
+                    tm.insert("monitor", false)?;
+                    let clips = tm.insert_container("clips", LoroList::new())?;
+                    tm.insert("mute", false)?;
+                    tm.insert("solo", false)?;
+                    let sm = tm.ensure_mergeable_map(K_STRIP)?;
+                    write_strip(&sm, &Strip::default(), false)?;
+                    // Same layout `add_audio_clip` writes.
+                    let cm = clips.push_container(LoroMap::new())?;
+                    cm.insert("type", "audio_clip")?;
+                    cm.insert("id", clip_id)?;
+                    cm.insert("start", start as i64)?;
+                    cm.insert("len", len as i64)?;
+                    cm.insert("gain_db", 0.0_f64)?;
+                    cm.insert("fade_in", 0_i64)?;
+                    cm.insert("fade_out", 0_i64)?;
+                    cm.insert("fade_curve", "linear")?;
+                    cm.insert("muted", false)?;
+                    cm.insert("active", 0_i64)?;
+                    let takes = cm.insert_container("takes", LoroList::new())?;
+                    let tk = takes.push_container(LoroMap::new())?;
+                    tk.insert("audio", audio_id)?;
+                    tk.insert("src_offset_sec", 0.0_f64)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(result)
     }
 
     /// `add_track`: the command builds the preset's instrument — the
@@ -12477,14 +12820,18 @@ struct PreparedAudio {
 }
 
 /// Writes an `audio` metadata map inside a commit — the same layout
-/// `import_audio` has always written; shared with `land_recording`,
-/// which lands the entry and its clip/take in the same commit.
+/// `import_audio` has always written; shared with `land_recording`
+/// and [`Core::add_stem_tracks`], which land the entry and its
+/// clip/take in the same commit. `derived_from` is `Some((source
+/// audio id, kind))` for derived files (stem splits store
+/// `("stem:<stem>")`); `None` writes the plain-import `null`.
 fn write_audio_entry(
     root: &LoroMap,
     id: &str,
     hash: &str,
     name: &str,
     info: &media::AudioInfo,
+    derived_from: Option<(&str, &str)>,
 ) -> LoroResult<()> {
     let audio = root.ensure_mergeable_map(K_AUDIO)?;
     let am = audio.insert_container(id, LoroMap::new())?;
@@ -12494,7 +12841,26 @@ fn write_audio_entry(
     am.insert("sample_rate", i64::from(info.sample_rate))?;
     am.insert("channels", i64::from(info.channels))?;
     am.insert("frames", i64::try_from(info.frames).unwrap_or(i64::MAX))?;
-    am.insert("derived_from", LoroValue::Null)?;
+    // Materialize reads `derived_from` as a PLAIN value map
+    // (`LoroValue::Map`) or null — a LoroMap container here would be
+    // dropped with a warning.
+    let derived = match derived_from {
+        Some((source, kind)) => LoroValue::Map(
+            vec![
+                (
+                    "audio".to_string(),
+                    LoroValue::String(source.to_string().into()),
+                ),
+                (
+                    "kind".to_string(),
+                    LoroValue::String(kind.to_string().into()),
+                ),
+            ]
+            .into(),
+        ),
+        None => LoroValue::Null,
+    };
+    am.insert("derived_from", derived)?;
     Ok(())
 }
 
@@ -13401,6 +13767,34 @@ mod tests {
         assert_eq!(e.code, "engine_required");
         assert!(e.message.contains("headless"), "{}", e.message);
         let e = core.query(Query::MlStatus {}).unwrap_err();
+        assert_eq!(e.code, "engine_required");
+        assert!(e.message.contains("headless"), "{}", e.message);
+    }
+
+    /// C-232: `split_stems`, `cancel_job` and `job_status` are the
+    /// host's job table — a document-only core answers
+    /// `engine_required` like `download_model`/`ml_status`.
+    #[test]
+    fn job_commands_need_a_host() {
+        let mut core = Core::new();
+        for cmd in [
+            Command::SplitStems {
+                audio: "a1".to_string(),
+                stems: None,
+            },
+            Command::CancelJob {
+                job_id: "j1".to_string(),
+            },
+        ] {
+            let e = dispatch(&mut core, cmd).unwrap_err();
+            assert_eq!(e.code, "engine_required");
+            assert!(e.message.contains("headless"), "{}", e.message);
+        }
+        let e = core
+            .query(Query::JobStatus {
+                job_id: "j1".to_string(),
+            })
+            .unwrap_err();
         assert_eq!(e.code, "engine_required");
         assert!(e.message.contains("headless"), "{}", e.message);
     }

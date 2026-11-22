@@ -2229,14 +2229,13 @@ pub enum Command {
         path: String,
     },
 
-    /// Download an AI model (e.g. CLAP, which powers vibe search) to
-    /// this machine.
+    /// Download an AI model to this machine.
     ///
-    /// `name`: a model from the manifest — `"clap"` is currently the
-    /// only one; an unknown name errors and lists the valid names.
-    /// Files are fetched into the app data dir and SHA-256-verified
-    /// before use; a model whose files are all on disk is already
-    /// ready.
+    /// `name`: a model from the manifest — `"clap"` (vibe search) or
+    /// `"htdemucs"` (stem splitting, see `split_stems`); an unknown
+    /// name errors and lists the valid names. Files are fetched into
+    /// the app data dir and SHA-256-verified before use; a model whose
+    /// files are all on disk is already ready.
     ///
     /// The fetch runs in the background and the call returns at once:
     /// `{"status":"downloading"}` when a fetch started or is already
@@ -2250,8 +2249,68 @@ pub enum Command {
     ///
     /// Example: `{"cmd":"download_model","args":{"name":"clap"}}`
     DownloadModel {
-        /// Model name from the manifest — `"clap"`.
+        /// Model name from the manifest — `"clap"` or `"htdemucs"`.
         name: String,
+    },
+
+    /// Split an imported audio file into stems — `"drums"`, `"bass"`,
+    /// `"other"`, `"vocals"` — with the local HT-Demucs model.
+    ///
+    /// `audio`: an audio id from `get_context` → `project.audio` — the
+    /// file to split (the source audio is never modified). `stems`:
+    /// which stems to keep — a non-empty subset of
+    /// `["drums","bass","other","vocals"]` with no duplicates; omit
+    /// for all four.
+    ///
+    /// The model must be downloaded first:
+    /// `download_model {"name":"htdemucs"}` (watch progress with
+    /// `ml_status`). The split then runs in the background and this
+    /// call returns at once with `{"job_id":"<id>"}` — poll
+    /// `job_status` with that id until `state` is not `"running"`
+    /// (about 3 s per 8 s of audio on CPU), or stop it with
+    /// `cancel_job`. When it finishes, the stems land as new audio
+    /// tracks named `"<source name without extension> <stem>"`, each
+    /// holding one clip that starts at the source's first clip start
+    /// (tick 0 when the source has no clip) and covers the stem's
+    /// full length. Every stem file is a new `project.audio` entry
+    /// with `derived_from {audio:<source>, kind:"stem:<stem>"}` and
+    /// the whole result is ONE undo step ("Split stems: <source
+    /// name>") — a single `undo` removes all the stem tracks.
+    /// Typical next step: point an instrument track's Slicer at the
+    /// drums stem — `set_instrument` `{"preset":"slicer","audio":
+    /// "<stem audio_id>"}` — then `auto_slice`. Runtime only, NOT
+    /// undoable itself. Served by the host (the app or
+    /// `rdaw-headless`) — a document-only core answers
+    /// `engine_required`.
+    ///
+    /// Example: `{"cmd":"split_stems","args":{"audio":"a4f2c1","stems":["drums","vocals"]}}`
+    SplitStems {
+        /// Audio id from `get_context` → `project.audio` to split.
+        audio: String,
+        /// Subset of `["drums","bass","other","vocals"]` to keep;
+        /// omit for all four. No duplicates; non-empty when given.
+        #[serde(default)]
+        stems: Option<Vec<String>>,
+    },
+
+    /// Cancel a running background job — today that is a `split_stems`
+    /// stem split.
+    ///
+    /// `job_id`: the id the background command returned
+    /// (`split_stems` → `job_id`). A still-running job stops and this
+    /// returns `{"job_id","state":"cancelled"}`; a job that already
+    /// ended returns its final state (`"done"`, `"cancelled"` or
+    /// `"error"`) instead — check `job_status` for the full record.
+    /// Cancelling a finished stem split never removes tracks that
+    /// already landed; `undo` does. Runtime only, NOT undoable.
+    /// Served by the host (the app or `rdaw-headless`) — a
+    /// document-only core answers `engine_required`.
+    ///
+    /// Example: `{"cmd":"cancel_job","args":{"job_id":"j9k2f1"}}`
+    CancelJob {
+        /// Job id returned by a background command such as
+        /// `split_stems`.
+        job_id: String,
     },
 
     /// Hear a sample once through the engine's preview voice — mixed
@@ -2511,6 +2570,8 @@ impl Command {
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
             Command::DownloadModel { .. } => "download_model",
+            Command::SplitStems { .. } => "split_stems",
+            Command::CancelJob { .. } => "cancel_job",
             Command::PreviewSample { .. } => "preview_sample",
             Command::AuditionNote { .. } => "audition_note",
             Command::AddChatMessage { .. } => "add_chat_message",
@@ -3248,6 +3309,33 @@ pub enum Query {
     ///
     /// Example: `{"query":"ml_status","args":{}}`
     MlStatus {},
+
+    /// Status of a background job the host runs — today that is a
+    /// `split_stems` stem split.
+    ///
+    /// `job_id`: the id the background command returned
+    /// (`split_stems` → `job_id`; an unknown id errors naming it).
+    /// Always instant — never waits on the job. Returns
+    /// `{"job_id","kind":"split_stems","state","progress","error"?,
+    /// "result"?}`:
+    /// - `state`: `"running"`, `"done"`, `"cancelled"` or `"error"`.
+    /// - `progress`: 0–1 while running.
+    /// - `error`: why it failed, when `state` is `"error"`.
+    /// - `result`: when `state` is `"done"` — for `split_stems`,
+    ///   `{"tracks":[{"stem","track_id","audio_id","clip_id"}]}`, one
+    ///   entry per landed stem track.
+    ///
+    /// Poll it until `state` is not `"running"` — a stem split takes
+    /// about 3 s per 8 s of audio on CPU. Served by the host (the app
+    /// or `rdaw-headless`) — a document-only core answers
+    /// `engine_required`.
+    ///
+    /// Example: `{"query":"job_status","args":{"job_id":"j9k2f1"}}`
+    JobStatus {
+        /// Job id returned by a background command such as
+        /// `split_stems`.
+        job_id: String,
+    },
 }
 
 impl Query {
@@ -3275,6 +3363,7 @@ impl Query {
             Query::RenderAndAnalyze { .. } => "render_and_analyze",
             Query::ViewSpectrogram { .. } => "view_spectrogram",
             Query::MlStatus {} => "ml_status",
+            Query::JobStatus { .. } => "job_status",
         }
     }
 }
@@ -3746,6 +3835,19 @@ mod tests {
                 "download_model",
             ),
             (
+                Command::SplitStems {
+                    audio: String::new(),
+                    stems: None,
+                },
+                "split_stems",
+            ),
+            (
+                Command::CancelJob {
+                    job_id: String::new(),
+                },
+                "cancel_job",
+            ),
+            (
                 Command::PreviewSample {
                     sample: None,
                     path: None,
@@ -4035,6 +4137,13 @@ mod tests {
             },
             Command::DownloadModel {
                 name: String::new(),
+            },
+            Command::SplitStems {
+                audio: String::new(),
+                stems: None,
+            },
+            Command::CancelJob {
+                job_id: String::new(),
             },
             Command::PreviewSample {
                 sample: None,

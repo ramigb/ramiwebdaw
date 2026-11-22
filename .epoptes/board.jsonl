@@ -954,3 +954,6 @@
 {"ts":"2026-11-22T03:23:14.075Z","op":"comment","id":"C-230","text":"htdemucs pinned in models.toml; rdaw_ml::Demucs chunked overlap-add (0.25, triangle), cancel+progress, resample_linear; synthetic mix drums corr 0.996 (real model, 8 s)","by":"orchestrator","cycle":36}
 {"ts":"2026-11-22T03:23:14.370Z","op":"set","id":"C-235","by":"orchestrator","cycle":36,"column":"done"}
 {"ts":"2026-11-22T03:23:14.372Z","op":"comment","id":"C-235","text":"evals/hero4 fixture/check/eval + hero4.check.test.ts (7 pass); orchestrator fixed vitest /@fs kit path","by":"orchestrator","cycle":36}
+{"ts":"2026-11-22T03:23:55.580Z","op":"set","id":"C-232","by":"orchestrator","cycle":36,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T03:34:19.572Z","op":"set","id":"C-232","by":"orchestrator","cycle":36,"column":"done"}
+{"ts":"2026-11-22T03:34:19.574Z","op":"comment","id":"C-232","text":"split_stems/cancel_job/job_status (host-served, engine_required in core), validate_split_stems, add_stem_tracks one commit; tests/stems.rs 5 pass; gen regenerated","by":"orchestrator","cycle":36}

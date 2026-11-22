@@ -255,6 +255,8 @@ mod tests {
                 "add_library_folder",
                 "remove_library_folder",
                 "download_model",
+                "split_stems",
+                "cancel_job",
                 "preview_sample",
                 "audition_note",
                 "add_chat_message",
@@ -281,6 +283,7 @@ mod tests {
                 "render_and_analyze",
                 "view_spectrogram",
                 "ml_status",
+                "job_status",
             ]
         );
         for t in &tools {

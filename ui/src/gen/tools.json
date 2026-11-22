@@ -5030,12 +5030,12 @@
       "name": "remove_library_folder"
     },
     {
-      "description": "Download an AI model (e.g. CLAP, which powers vibe search) to\nthis machine.\n\n`name`: a model from the manifest — `\"clap\"` is currently the\nonly one; an unknown name errors and lists the valid names.\nFiles are fetched into the app data dir and SHA-256-verified\nbefore use; a model whose files are all on disk is already\nready.\n\nThe fetch runs in the background and the call returns at once:\n`{\"status\":\"downloading\"}` when a fetch started or is already\nrunning (a second call never spawns a second download — poll\nprogress with `ml_status` → `models[]`), or `{\"status\":\"ready\"}`\nwhen nothing needed fetching. When the CLAP download finishes,\nthe host starts indexing the library folders in the background.\nRuntime only: not saved in the project, NOT undoable. Served by\nthe host (the app or `rdaw-headless`) — a document-only core\nanswers `engine_required`.\n\nExample: `{\"cmd\":\"download_model\",\"args\":{\"name\":\"clap\"}}`",
+      "description": "Download an AI model to this machine.\n\n`name`: a model from the manifest — `\"clap\"` (vibe search) or\n`\"htdemucs\"` (stem splitting, see `split_stems`); an unknown\nname errors and lists the valid names. Files are fetched into\nthe app data dir and SHA-256-verified before use; a model whose\nfiles are all on disk is already ready.\n\nThe fetch runs in the background and the call returns at once:\n`{\"status\":\"downloading\"}` when a fetch started or is already\nrunning (a second call never spawns a second download — poll\nprogress with `ml_status` → `models[]`), or `{\"status\":\"ready\"}`\nwhen nothing needed fetching. When the CLAP download finishes,\nthe host starts indexing the library folders in the background.\nRuntime only: not saved in the project, NOT undoable. Served by\nthe host (the app or `rdaw-headless`) — a document-only core\nanswers `engine_required`.\n\nExample: `{\"cmd\":\"download_model\",\"args\":{\"name\":\"clap\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
           "name": {
-            "description": "Model name from the manifest — `\"clap\"`.",
+            "description": "Model name from the manifest — `\"clap\"` or `\"htdemucs\"`.",
             "type": "string"
           }
         },
@@ -5046,6 +5046,53 @@
       },
       "kind": "command",
       "name": "download_model"
+    },
+    {
+      "description": "Split an imported audio file into stems — `\"drums\"`, `\"bass\"`,\n`\"other\"`, `\"vocals\"` — with the local HT-Demucs model.\n\n`audio`: an audio id from `get_context` → `project.audio` — the\nfile to split (the source audio is never modified). `stems`:\nwhich stems to keep — a non-empty subset of\n`[\"drums\",\"bass\",\"other\",\"vocals\"]` with no duplicates; omit\nfor all four.\n\nThe model must be downloaded first:\n`download_model {\"name\":\"htdemucs\"}` (watch progress with\n`ml_status`). The split then runs in the background and this\ncall returns at once with `{\"job_id\":\"<id>\"}` — poll\n`job_status` with that id until `state` is not `\"running\"`\n(about 3 s per 8 s of audio on CPU), or stop it with\n`cancel_job`. When it finishes, the stems land as new audio\ntracks named `\"<source name without extension> <stem>\"`, each\nholding one clip that starts at the source's first clip start\n(tick 0 when the source has no clip) and covers the stem's\nfull length. Every stem file is a new `project.audio` entry\nwith `derived_from {audio:<source>, kind:\"stem:<stem>\"}` and\nthe whole result is ONE undo step (\"Split stems: <source\nname>\") — a single `undo` removes all the stem tracks.\nTypical next step: point an instrument track's Slicer at the\ndrums stem — `set_instrument` `{\"preset\":\"slicer\",\"audio\":\n\"<stem audio_id>\"}` — then `auto_slice`. Runtime only, NOT\nundoable itself. Served by the host (the app or\n`rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"cmd\":\"split_stems\",\"args\":{\"audio\":\"a4f2c1\",\"stems\":[\"drums\",\"vocals\"]}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "description": "Audio id from `get_context` → `project.audio` to split.",
+            "type": "string"
+          },
+          "stems": {
+            "default": null,
+            "description": "Subset of `[\"drums\",\"bass\",\"other\",\"vocals\"]` to keep;\nomit for all four. No duplicates; non-empty when given.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "audio"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "split_stems"
+    },
+    {
+      "description": "Cancel a running background job — today that is a `split_stems`\nstem split.\n\n`job_id`: the id the background command returned\n(`split_stems` → `job_id`). A still-running job stops and this\nreturns `{\"job_id\",\"state\":\"cancelled\"}`; a job that already\nended returns its final state (`\"done\"`, `\"cancelled\"` or\n`\"error\"`) instead — check `job_status` for the full record.\nCancelling a finished stem split never removes tracks that\nalready landed; `undo` does. Runtime only, NOT undoable.\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"cmd\":\"cancel_job\",\"args\":{\"job_id\":\"j9k2f1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "description": "Job id returned by a background command such as\n`split_stems`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "cancel_job"
     },
     {
       "description": "Hear a sample once through the engine's preview voice — mixed\nover whatever is playing, also while stopped. Runtime only: no\ndocument write, NOT undoable, never synced.\n\nPass exactly one of `sample` or `path`:\n- `sample`: a `\"kit:<name>\"` starter-kit ref — the same refs\n  `add_pad` accepts (an unknown ref errors and lists them).\n- `path`: an absolute file path as returned by a\n  `search_samples` folder hit (`results[].path`). It must\n  canonicalize to a file under a folder in\n  `list_library_folders`; any other path errors and lists the\n  folders — arbitrary paths are never read. Only `.wav` files\n  preview for now: other extensions error \"preview supports\n  .wav until the M7 decoder; use a kit sample or a .wav\".\n\n`gain_db`: preview loudness, −60–12 dB, default 0. A new\npreview cuts the one still sounding. With no audio engine\nattached (document-only host, no output) the call still\nvalidates and returns `{\"previewing\":\"<name>\"}` — there is\nsimply nothing to play through. Returns\n`{\"previewing\":\"<name>\"}` — the kit sample name or the file\nstem.\n\nExample: `{\"cmd\":\"preview_sample\",\"args\":{\"sample\":\"kit:snare\"}}`",
@@ -6201,6 +6248,24 @@
       },
       "kind": "query",
       "name": "ml_status"
+    },
+    {
+      "description": "Status of a background job the host runs — today that is a\n`split_stems` stem split.\n\n`job_id`: the id the background command returned\n(`split_stems` → `job_id`; an unknown id errors naming it).\nAlways instant — never waits on the job. Returns\n`{\"job_id\",\"kind\":\"split_stems\",\"state\",\"progress\",\"error\"?,\n\"result\"?}`:\n- `state`: `\"running\"`, `\"done\"`, `\"cancelled\"` or `\"error\"`.\n- `progress`: 0–1 while running.\n- `error`: why it failed, when `state` is `\"error\"`.\n- `result`: when `state` is `\"done\"` — for `split_stems`,\n  `{\"tracks\":[{\"stem\",\"track_id\",\"audio_id\",\"clip_id\"}]}`, one\n  entry per landed stem track.\n\nPoll it until `state` is not `\"running\"` — a stem split takes\nabout 3 s per 8 s of audio on CPU. Served by the host (the app\nor `rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"query\":\"job_status\",\"args\":{\"job_id\":\"j9k2f1\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "description": "Job id returned by a background command such as\n`split_stems`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "job_status"
     }
   ],
   "version": 1
