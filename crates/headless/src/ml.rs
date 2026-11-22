@@ -348,6 +348,35 @@ pub(crate) fn folder_index(state: &Arc<Mutex<MlState>>, folder: &Path) -> Option
     lock(state).indexes().get(&canon).cloned()
 }
 
+/// `set_keeper`'s taste hook (C-268): the embedding a loaded folder
+/// index stored for the pad sample file at `sample`. An absolute path
+/// matches by stripping an indexed folder's prefix; a relative path
+/// matches the index entries verbatim. `None` when no loaded index
+/// holds the file — never an error. The path feeds the lookup only;
+/// nothing of it is stored.
+pub(crate) fn sample_embedding(state: &Arc<Mutex<MlState>>, sample: &Path) -> Option<Vec<f32>> {
+    let s = lock(state);
+    for (folder, index) in s.indexes() {
+        let rel = if sample.is_absolute() {
+            sample.strip_prefix(folder).ok()
+        } else {
+            Some(sample)
+        };
+        if let Some(v) = rel.and_then(|r| index.embedding_of(r)) {
+            return Some(v.to_vec());
+        }
+    }
+    None
+}
+
+/// Test seam (C-268): drops a ready index into [`MlState::indexes`]
+/// without running a build — dispatcher tests inject
+/// `FolderIndex::from_embeddings` corpora this way.
+#[cfg(test)]
+pub(crate) fn inject_index(state: &Arc<Mutex<MlState>>, folder: PathBuf, index: FolderIndex) {
+    lock(state).indexes.insert(folder, Arc::new(index));
+}
+
 /// Cancel + drop entries (and their finished indexes) whose folder is
 /// no longer in the library. Caller holds the lock. Cancelling is
 /// best-effort: the worker stops at the next file boundary and its

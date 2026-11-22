@@ -207,3 +207,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-22 · M14 dice gets a seeded swing mutator · "keeping high-swing dice results" needs dice to vary swing; today it never touches swing
 2026-11-22 · Taste profile id is a fresh random id, never derived from the peer id · exported .taste must contain no peer ids
 2026-11-22 · c41 ran a 4th round past the 3-round/60-min limit · HEAD (1b8fb65) was red on fake.drift.test.ts after C-265; broken work outranks the round limit, never leave HEAD red for the next cycle
+2026-11-22 · M14 keep signals: set_keeper(index) records kept swing/tempo/velocity/dice-kept; clean_stack records only discarded dice variants; undo does not un-record; save failure → taste_warning, never fails the command · avoids double counting; taste is app-data outside the doc
+2026-11-22 · M14 dice: swing mutator clamp(old + strength·U(±0.35), 0, 0.75) on rhythm/all; taste pull = 60% lerp to profile swing, 50% lerp to role velocity (velocity/all focus); use_taste default true · same notes per seed as before; 500-seed test shows ~2× closer
+2026-11-22 · M14 agent: each turn adds a <taste> block (active name + notes) only when notes exist; stats stay behind get_taste · keeps context small
+2026-11-22 · M14 test safety: check.sh / milestones-check.sh export RDAW_TASTE_DIR=mktemp, evals/lib.mjs + playwright config default it too · tests must never touch Rami's real taste profiles

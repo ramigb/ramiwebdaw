@@ -235,6 +235,14 @@ impl FolderIndex {
         self.entries.iter().map(|e| e.path.as_path())
     }
 
+    /// The stored embedding for the folder-relative `path` — exact
+    /// match, `None` when the file isn't in this index. Callers with an
+    /// absolute sample path strip the indexed folder's prefix first.
+    pub fn embedding_of(&self, path: &Path) -> Option<[f32; EMBED_DIM]> {
+        let i = self.entries.iter().position(|e| e.path == path)?;
+        Some(self.vector(i))
+    }
+
     /// Test constructor: builds an in-memory index from `(relative path,
     /// embedding)` pairs with zeroed content hashes. Not for production
     /// use — nothing is persisted and cache reuse never matches.

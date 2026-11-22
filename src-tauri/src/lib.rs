@@ -205,7 +205,9 @@ pub fn run() {
     // Same live engine as the headless servers: `audio-out` is enabled
     // for this crate, so `start_audio` opens the default device and
     // falls back to the silent output when none can be opened.
-    let mut dispatcher = Dispatcher::new(Core::new(), None, OriginKind::User);
+    let mut core = Core::new();
+    rdaw_headless::open_taste_dir(&mut core);
+    let mut dispatcher = Dispatcher::new(core, None, OriginKind::User);
     rdaw_headless::audio::start_audio(&mut dispatcher);
     let state = AppState {
         dispatcher: Mutex::new(dispatcher),

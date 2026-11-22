@@ -26,7 +26,13 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_rdaw-headless"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rdaw-headless"));
+    // The spawned server's startup opens the app-data taste dir —
+    // point it at a fresh tempdir so tests never write into the real
+    // user taste dir. `keep` leaves it in /tmp like media scratch.
+    let taste = TempDir::new().expect("taste tempdir").keep();
+    cmd.env("RDAW_TASTE_DIR", taste);
+    cmd
 }
 
 fn tools_json_len() -> usize {

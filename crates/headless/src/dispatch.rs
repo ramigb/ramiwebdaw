@@ -21,8 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rdaw_analysis::{spectrogram_png, SpectrogramOpts, XAxis};
 use rdaw_core::{
     analyze_features, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, CaptureSource, Clip, Command,
-    Core, CoreError, DispatchOk, Origin, PreviewSource, Project, Query, SecRange, TickRange,
-    TransportState, BAR_TICKS, DEFAULT_VELOCITY, PPQ,
+    Core, CoreError, DispatchOk, Instrument, Origin, PreviewSource, Project, Query, SamplerMode,
+    SecRange, TickRange, TrackKind, TransportState, BAR_TICKS, DEFAULT_VELOCITY, PPQ,
 };
 use rdaw_engine::{
     audition, channel, compile_with_audio, decode_mono, kit_sample, wav_file, AudioBuffers,
@@ -1005,6 +1005,14 @@ impl Dispatcher {
                 // preview voice (a no-op for every other command and
                 // when no engine is attached).
                 self.push_preview(&cmd)?;
+                // A marked keeper on a kit slot also folds the pads'
+                // sample embeddings into the track role's taste
+                // sound-centroid (M14-5): host work like the folder
+                // sync — the doc core doesn't know the indexes. A
+                // no-op without `ml` or when no index holds a sample.
+                if matches!(cmd, Command::SetKeeper { .. }) && ok.changed {
+                    self.record_keeper_sounds(&ok);
+                }
                 // Library folder set changed: reconcile index jobs —
                 // spawn for added folders, cancel+dropped for removed
                 // ones (cheap: never waits on a job).
@@ -1181,6 +1189,69 @@ impl Dispatcher {
             before,
         )?;
         Ok(true)
+    }
+
+    /// `set_keeper` on a kit-sampler slot (M14-5): fold each pad's
+    /// sample embedding — looked up in the loaded folder indexes — into
+    /// the active taste profile's sound centroid for the slot's track
+    /// role (docs/product.md §6.17 "sounds you favor"). `kit:` refs are
+    /// bundled buffers, not library files, and skip; an audio id
+    /// resolves to its media blob through [`Core::audio_path`];
+    /// anything else is looked up as a stored path. A sample no index
+    /// holds records nothing — never an error. Sample paths feed the
+    /// lookup only and are never stored; the profile saves once at the
+    /// end, a failure only warning on stderr (the command already
+    /// succeeded — like core's own `taste_warning`).
+    fn record_keeper_sounds(&mut self, ok: &DispatchOk) {
+        if ok.value["keeper"].is_null() {
+            return;
+        }
+        let Some(slot_id) = ok.value["slot_id"].as_str() else {
+            return;
+        };
+        let project = self.project_for_engine();
+        let Some(slot) = project.slots.get(slot_id) else {
+            return;
+        };
+        let Some(track) = project.tracks.iter().find(|t| t.id == slot.track) else {
+            return;
+        };
+        let TrackKind::Instrument {
+            instrument:
+                Instrument::Sampler {
+                    mode: SamplerMode::Kit { pads },
+                },
+        } = &track.kind
+        else {
+            return;
+        };
+        let mut recorded = 0usize;
+        for pad in pads {
+            let path = if pad.sample.starts_with("kit:") {
+                None
+            } else if project.audio.contains_key(&pad.sample) {
+                self.core.audio_path(&pad.sample)
+            } else {
+                Some(PathBuf::from(&pad.sample))
+            };
+            let Some(path) = path else { continue };
+            if let Some(v) = ml::sample_embedding(&self.ml, &path) {
+                self.core
+                    .taste_mut()
+                    .active_mut()
+                    .stats
+                    .record_sound(track.role, &v);
+                recorded += 1;
+            }
+        }
+        if recorded > 0 {
+            if let Err(e) = self.core.taste().save_active() {
+                eprintln!(
+                    "warning: cannot save the taste profile after set_keeper: {}",
+                    e.message
+                );
+            }
+        }
     }
 
     /// Pull the engine's live transport into the core so `get_transport`
@@ -4453,5 +4524,163 @@ mod tests {
             correct * 100 >= 85 * 32,
             "{correct}/32 correct, need ≥ 85% (labeler spectral)"
         );
+    }
+
+    /// M14-5: `import_taste` → `set_active_taste` → `get_taste` through
+    /// the agent tool surface against a file-backed store — and a
+    /// fresh dispatcher on the same dir sees the persisted active
+    /// profile (docs/milestones.md M14 "Import → active → the agent's
+    /// get_taste returns it").
+    #[test]
+    fn import_taste_set_active_get_taste_via_agent_tools() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let taste_dir = tmp.path().join("taste");
+        // The eval fixture is a real .taste: name "Eval taste", 2 notes.
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../evals/fixtures/taste/fixture.taste");
+        let new_dispatcher = |taste: PathBuf| {
+            let mut core = Core::new();
+            core.set_taste_dir(taste).expect("set_taste_dir");
+            Dispatcher::new_ml(
+                core,
+                None,
+                OriginKind::Agent,
+                ml::MlDirs {
+                    models_dir: tmp.path().join("models"),
+                    index_dir: tmp.path().join("index"),
+                },
+            )
+        };
+        let mut d = new_dispatcher(taste_dir.clone());
+
+        // All three tools are on the agent tool list the MCP/ws
+        // transports serve.
+        for name in ["import_taste", "set_active_taste", "get_taste"] {
+            assert!(
+                d.tools().iter().any(|t| t.name == name),
+                "agent tool list must contain {name}"
+            );
+        }
+
+        let v = d
+            .call("import_taste", json!({"path": fixture.to_string_lossy()}))
+            .unwrap()
+            .value;
+        let profile_id = v["profile_id"].as_str().expect("profile_id").to_string();
+        assert_eq!(v["name"], json!("Eval taste"));
+
+        d.call("set_active_taste", json!({"profile_id": profile_id}))
+            .unwrap();
+
+        let t = d.call("get_taste", json!({})).unwrap().value;
+        assert_eq!(t["active"]["id"], json!(profile_id));
+        assert_eq!(t["active"]["name"], json!("Eval taste"));
+        assert_eq!(
+            t["active"]["notes"],
+            json!(["likes hats at ~60% velocity", "swing around 0.6"])
+        );
+
+        // Persisted: a second dispatcher on the same dir opens the
+        // same active profile.
+        let mut d2 = new_dispatcher(taste_dir);
+        let t2 = d2.call("get_taste", json!({})).unwrap().value;
+        assert_eq!(t2["active"]["id"], json!(profile_id));
+        assert_eq!(t2["active"]["name"], json!("Eval taste"));
+    }
+
+    /// M14-5 (ml): keeping a kit slot folds the pad samples' indexed
+    /// embeddings into the track role's sound centroid. Paths feed the
+    /// lookup only — `get_taste` and the exported `.taste` carry no
+    /// path string.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn keep_kit_pattern_records_sound_centroid() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut core = Core::new_empty();
+        core.set_taste_dir(tmp.path().join("taste")).unwrap();
+        let mut d = Dispatcher::new_ml(
+            core,
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: tmp.path().join("models"),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+
+        // A wav imported into the project becomes a kit pad's sample
+        // via the slicer → kit conversion — the command path that
+        // writes audio-id pad samples.
+        let wav = tmp.path().join("fav_kick.wav");
+        write_wav16(&wav, 48_000, &vec![8_000i16; 4_800]);
+        let audio_id = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let track = d
+            .call("add_track", json!({"kind": "instrument"}))
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        d.call(
+            "set_instrument",
+            json!({"track": track, "preset": "slicer", "audio": audio_id}),
+        )
+        .unwrap();
+        d.call("slicer_to_kit", json!({"track": track})).unwrap();
+        d.call("set_track_role", json!({"track": track, "role": "drums"}))
+            .unwrap();
+        let slot = d
+            .call("create_pattern", json!({"track": track}))
+            .unwrap()
+            .value["slot_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // The index that "knows" the pad's sample: keyed by the media
+        // dir — the lookup only needs the path → vector map, so the
+        // blob's folder stands in for the library folder.
+        let blob = d.core.audio_path(&audio_id).expect("blob on disk");
+        let rel = blob
+            .strip_prefix(d.core.media_dir())
+            .expect("blob under the media dir")
+            .to_path_buf();
+        let mut emb = [0.0f32; rdaw_ml::EMBED_DIM];
+        emb[0] = 0.75;
+        ml::inject_index(
+            &d.ml,
+            d.core.media_dir().to_path_buf(),
+            rdaw_ml::FolderIndex::from_embeddings(vec![(rel, emb)]),
+        );
+
+        let ok = d
+            .call("set_keeper", json!({"slot": slot, "index": 0}))
+            .unwrap();
+        assert_eq!(ok.value["keeper"], json!(0));
+
+        let t = d.call("get_taste", json!({})).unwrap().value;
+        let n = t["active"]["stats"]["sound_centroids"]["drums"]["n"]
+            .as_u64()
+            .unwrap_or(0);
+        assert!(n >= 1, "the kept kit's samples must record: {t:?}");
+
+        // No path leaks into get_taste or an exported .taste file.
+        let t_str = serde_json::to_string(&t).unwrap();
+        let tmp_str = tmp.path().to_string_lossy().into_owned();
+        assert!(!t_str.contains(&tmp_str), "{t_str}");
+        assert!(!t_str.contains(".wav"), "{t_str}");
+        let out = tmp.path().join("out.taste");
+        d.call("export_taste", json!({"path": out.to_string_lossy()}))
+            .unwrap();
+        let file = std::fs::read_to_string(&out).unwrap();
+        for leak in [&tmp_str, ".wav", "fav_kick"] {
+            assert!(!file.contains(leak), "export leaks {leak:?}:\n{file}");
+        }
     }
 }

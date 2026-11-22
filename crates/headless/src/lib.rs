@@ -10,6 +10,11 @@
 //!   `ml_stub` fallback answers those tools with `engine_required` in
 //!   `--no-default-features` builds.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use rdaw_core::Core;
+
 pub mod audio;
 pub mod dispatch;
 pub mod mcp;
@@ -29,6 +34,61 @@ pub fn crate_name() -> &'static str {
     "rdaw-headless"
 }
 
+/// Directory the taste profiles live in: `$RDAW_TASTE_DIR` if set and
+/// non-empty, else `<app data>/ramiwebdaw/taste` — the same app-data
+/// root rdaw-ml uses for models and indexes
+/// (`%APPDATA%\ramiwebdaw\taste` on Windows,
+/// `$XDG_DATA_HOME/ramiwebdaw/taste`, defaulting `XDG_DATA_HOME` to
+/// `$HOME/.local/share`, elsewhere).
+pub fn taste_dir() -> PathBuf {
+    taste_dir_from(std::env::var_os("RDAW_TASTE_DIR"))
+}
+
+/// The pure logic behind [`taste_dir`], env injected so tests never
+/// touch the process environment (they run in parallel).
+fn taste_dir_from(env: Option<OsString>) -> PathBuf {
+    if let Some(dir) = env.filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    app_data_root().join("taste")
+}
+
+/// App-data root shared with rdaw-ml's models/index dirs — duplicated
+/// here (rather than calling `rdaw_ml`) so [`taste_dir`] compiles
+/// without the `ml` feature, where rdaw-ml is not a dependency.
+#[cfg(windows)]
+fn app_data_root() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()));
+    base.join("ramiwebdaw")
+}
+
+/// See [`app_data_root`].
+#[cfg(not(windows))]
+fn app_data_root() -> PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local")
+                .join("share")
+        });
+    base.join("ramiwebdaw")
+}
+
+/// Points `core`'s taste memory at [`taste_dir`] — the startup call
+/// every host (`--ws`, `--mcp-stdio`, the Tauri app) makes. A bad
+/// app-data dir is a one-line warning, never fatal: the core keeps its
+/// in-memory store.
+pub fn open_taste_dir(core: &mut Core) {
+    if let Err(e) = core.set_taste_dir(taste_dir()) {
+        eprintln!("warning: cannot open the taste dir: {}", e.message);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36,5 +96,29 @@ mod tests {
     #[test]
     fn headless_stub_works() {
         assert_eq!(crate_name(), "rdaw-headless");
+    }
+
+    /// C-268: `RDAW_TASTE_DIR` wins when non-empty; unset or empty falls
+    /// back to `<app data>/ramiwebdaw/taste`. Env is injected — the
+    /// process environment is never touched (tests run in parallel).
+    #[test]
+    fn taste_dir_honors_env() {
+        let explicit = PathBuf::from("/some/where/taste-x");
+        assert_eq!(taste_dir_from(Some(OsString::from(&explicit))), explicit);
+        for env in [None, Some(OsString::new())] {
+            let dir = taste_dir_from(env);
+            assert_eq!(
+                dir.file_name().and_then(|n| n.to_str()),
+                Some("taste"),
+                "{dir:?}"
+            );
+            assert_eq!(
+                dir.parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str()),
+                Some("ramiwebdaw"),
+                "{dir:?}"
+            );
+        }
     }
 }

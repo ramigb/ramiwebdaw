@@ -5,8 +5,9 @@
  * Plain Node — no new dependencies; Vite resolves from ui/node_modules.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -39,8 +40,15 @@ export function startHeadless() {
       ),
     );
   }
+  // C-268: an eval headless must never write into the real user taste
+  // dir — a fresh mkdtemp per spawn unless the caller set the env var.
+  const env = { ...process.env };
+  if (!env.RDAW_TASTE_DIR) {
+    env.RDAW_TASTE_DIR = mkdtempSync(path.join(os.tmpdir(), "rdaw-taste-"));
+  }
   const child = spawn(headlessBin, ["--ws", "127.0.0.1:0"], {
     stdio: ["ignore", "pipe", "inherit"],
+    env,
   });
   return new Promise((resolve, reject) => {
     let buf = "";

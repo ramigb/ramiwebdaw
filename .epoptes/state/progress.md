@@ -127,3 +127,4 @@ One row per round, newest at the bottom.
 | c41 | 1h15m | C-273 | ok | fake.ts taste tools + types.ts regen: D1 green again |
 | c42 | 0h13m | C-266, C-269 | ok | keep signals teach taste; Settings → Taste section; D1 green |
 | c42 | 0h40m | C-267, C-270 | ok | dice pulls toward taste (500 seeds); agent sees taste; PASS taste |
+| c42 | 0h55m | C-268 | ok | real taste dir, sound centroids on keep, tests isolated; 1 tsc fix |

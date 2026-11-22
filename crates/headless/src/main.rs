@@ -179,7 +179,7 @@ async fn main() -> ExitCode {
 
     // --project: open <dir>/project.loro when present; otherwise the dir is
     // only the fallback target for `save_project {}` (never created early).
-    let (core, save_dir) = match &project {
+    let (mut core, save_dir) = match &project {
         Some(dir) => match project_core(dir) {
             Ok(core) => (core, Some(dir.clone())),
             Err(e) => {
@@ -189,6 +189,11 @@ async fn main() -> ExitCode {
         },
         None => (Core::new(), None),
     };
+
+    // The taste memory lives in <app data>/taste ($RDAW_TASTE_DIR
+    // overrides): opens the file-backed store, or warns once and keeps
+    // the in-memory one — never fatal.
+    rdaw_headless::open_taste_dir(&mut core);
 
     // Both server modes run a live engine: `start_audio` opens the
     // default device under `audio-out` (else the wall-clock NullOutput,

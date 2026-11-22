@@ -52,6 +52,12 @@ pub(crate) fn status(_state: &Arc<Mutex<MlState>>) -> Result<Value, CoreError> {
 /// No folder index jobs exist without `ml` — nothing to reconcile.
 pub(crate) fn sync_folders(_state: &Arc<Mutex<MlState>>, _folders: &[String]) {}
 
+/// No indexes exist without `ml` — a pad sample lookup never finds an
+/// embedding. Same signature as `ml::sample_embedding`.
+pub(crate) fn sample_embedding(_state: &Arc<Mutex<MlState>>, _sample: &Path) -> Option<Vec<f32>> {
+    None
+}
+
 /// `search_samples` vibe/both without `ml`: the call is understood but
 /// this host cannot serve it — same answer as `download_model`.
 pub(crate) fn search_samples(

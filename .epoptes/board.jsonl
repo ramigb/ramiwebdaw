@@ -1107,3 +1107,6 @@
 {"ts":"2026-11-22T09:10:09.149Z","op":"comment","id":"C-267","text":"dice: seeded swing mutator (rhythm/all), TastePull toward profile swing + per-role velocity, use_taste arg, taste_used reply; 500-seed test (swing 0.22 vs 0.56, vel 0.20 vs 0.39)","by":"orchestrator","cycle":42}
 {"ts":"2026-11-22T09:10:09.486Z","op":"set","id":"C-270","by":"orchestrator","cycle":42,"column":"done"}
 {"ts":"2026-11-22T09:10:09.493Z","op":"comment","id":"C-270","text":"agent: <taste> block (active name+notes) per turn, system.md taste line, plans/taste.ts, turns.mjs PASS taste, 3 vitest","by":"orchestrator","cycle":42}
+{"ts":"2026-11-22T09:10:15.353Z","op":"set","id":"C-268","by":"orchestrator","cycle":42,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T09:26:20.089Z","op":"set","id":"C-268","by":"orchestrator","cycle":42,"column":"done"}
+{"ts":"2026-11-22T09:26:20.092Z","op":"comment","id":"C-268","text":"taste dir <app data>/taste (RDAW_TASTE_DIR override) for ws/mcp/Tauri; kit sample embeddings → sound centroids on keep; agent-tool round-trip test; tests use temp taste dirs","by":"orchestrator","cycle":42}
