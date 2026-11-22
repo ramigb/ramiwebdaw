@@ -18,6 +18,9 @@ const STEP_TICKS = 240;
 const BAR_TICKS = 3840;
 const PATTERN_LEN_MIN = STEP_TICKS;
 const PATTERN_LEN_MAX = BAR_TICKS * 64;
+/** `CAPTURE_RECORD_BARS_MAX` in crates/core/src/core.rs — the
+ * `record_bars` bound `hum_to_notes`/`beatbox_to_pattern` accept. */
+const CAPTURE_RECORD_BARS_MAX = 16;
 const DEFAULT_VELOCITY = 0.8;
 const TRACK_COLOR_COUNT = 12;
 /** `TrackRole::ALL` — the roles `set_track_role` accepts, in order. */
@@ -88,7 +91,7 @@ const ENERGY_POINTS_MAX = 512;
 const TICKS_I64_MAX = 9223372036854775807;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, preview_sample, audition_note, add_chat_message, show, select";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, show, select";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status";
 
@@ -217,6 +220,34 @@ const STEM_NAMES = ["drums", "bass", "other", "vocals"];
 /** `job_status` polls a running fake split needs to finish — the
  * poll count stands in for the real job's wall-clock progress. */
 const FAKE_STEM_POLLS = 3;
+/** The fake's stand-in for the host's hum transcription model
+ * (C-252): whatever the source, the model "hears" these four quarter
+ * notes — C4 E4 G4 C5 in bar 1 — as [key, start, len] in ticks. */
+const HUM_TAKE: ReadonlyArray<readonly [number, number, number]> = [
+  [60, 0, 960],
+  [64, 960, 960],
+  [67, 1920, 960],
+  [72, 2880, 960],
+];
+/** The stand-in for the beatbox onset+classifier (C-252): kick on
+ * beats 1+3, snare on 2+4, hat on every 8th — [label, start] in
+ * ticks, in take order (pad resolution follows first appearance,
+ * like `land_beatbox`). */
+const BEATBOX_TAKE: ReadonlyArray<readonly ["kick" | "snare" | "hat", number]> =
+  [
+    ["kick", 0],
+    ["hat", 0],
+    ["hat", 480],
+    ["snare", 960],
+    ["hat", 960],
+    ["hat", 1440],
+    ["kick", 1920],
+    ["hat", 1920],
+    ["hat", 2400],
+    ["snare", 2880],
+    ["hat", 2880],
+    ["hat", 3360],
+  ];
 const VIEW_NAMES = ["playlist", "steps", "piano", "mixer"];
 const AUDIO_EXTS = new Set(["wav", "aif", "aiff", "flac", "mp3", "ogg"]);
 const CHAT_TEXT_MAX_CHARS = 20000;
@@ -561,7 +592,9 @@ interface FakePattern {
         seed: number;
         strength: number;
         focus: string;
-      };
+      }
+    | { type: "hum" }
+    | { type: "beatbox" };
 }
 
 /** `Instrument::Slicer` in crates/core/src/model.rs: an imported file
@@ -1165,6 +1198,44 @@ const instrumentDesc = (i: FakeInstrument): string =>
       : i.mode.type === "kit"
         ? "kit sampler"
         : "melodic sampler";
+
+/** `pad_label` (core.rs): the kit sample name without its `kit:`
+ * prefix — a non-kit ref is used as-is. */
+const padLabel = (sample: string): string =>
+  sample.startsWith("kit:") ? sample.slice(4) : sample;
+
+/** `beatbox_pad` (core.rs): a hit label → the kit pad key its sample
+ * name maps to — kick→kick*, snare→snare*, hat→hat* preferring
+ * non-open hats; an exact stem match wins over a kind-only match, so
+ * "kick" beats "kick_808" and "hat_closed" beats "hat_open". A label
+ * with no matching pad errors listing the kit's pads. */
+const beatboxPad = (
+  trackId: string,
+  pads: FakePad[],
+  label: "kick" | "snare" | "hat",
+): number | DispatchResult => {
+  const labelOf = (p: FakePad) => padLabel(p.sample);
+  const kind = (p: FakePad) => sampleKind(labelOf(p));
+  const openHat = (p: FakePad) =>
+    nameTokens(labelOf(p)).some((t) => t.includes("open"));
+  const [want, exact] =
+    label === "hat" ? ["hat", "hat_closed"] : [label, label];
+  const key = (
+    pads.find((p) => labelOf(p) === exact) ??
+    pads.find((p) => kind(p) === want && !(want === "hat" && openHat(p))) ??
+    pads.find((p) => kind(p) === want)
+  )?.key;
+  if (key !== undefined) return key;
+  const known = pads
+    .map((p) => `${p.id} (key ${p.key}, "${p.sample}")`)
+    .join(", ");
+  return err(
+    "invalid_args",
+    known === ""
+      ? `the kit on track "${trackId}" has no pads — beatbox_to_pattern maps hits onto pads whose sample names start with kick/snare/hat. Add them with add_pad: {"track":"${trackId}","key":36,"sample":"kit:kick"}`
+      : `the kit on track "${trackId}" has no pad for beatbox label "${label}" — pads map by sample name (kick*, snare*, hat*); re-sample a pad with update_pad. Pads on this kit: ${known}`,
+  );
+};
 
 /** The `"kit:<name>"` refs a pad or melodic sampler may point at. */
 const kitSampleRefs = () => STARTER_KIT.map(([, n]) => `kit:${n}`);
@@ -3089,6 +3160,220 @@ export class FakeTransport implements Transport {
         ? `track "${track.id}" ("${track.name}") is a ${what}, not a kit sampler — this command only works on kit tracks. The project has no kit tracks; create one with add_track: {"kind":"instrument","instrument_preset":"starter_kit"}`
         : `track "${track.id}" ("${track.name}") is a ${what}, not a kit sampler — this command only works on kit tracks. Kit tracks: ${kits}`,
     );
+  }
+
+  /** `capture_source` (core.rs): the `audio`|`record_bars` check
+   * `hum_to_notes`/`beatbox_to_pattern` share — exactly one of the
+   * two, `record_bars` 1–CAPTURE_RECORD_BARS_MAX, `audio` a known
+   * project.audio id. Runs before the track-kind check, like
+   * `validate_*`. Returns the error result, or null when the source
+   * is valid. */
+  private captureSource(
+    cmdName: string,
+    audio: unknown,
+    recordBars: unknown,
+  ): DispatchResult | null {
+    const hasAudio = audio !== undefined && audio !== null;
+    const hasBars = recordBars !== undefined && recordBars !== null;
+    if (hasAudio === hasBars) {
+      return err(
+        "invalid_args",
+        hasAudio
+          ? `${cmdName} takes exactly one of \`audio\` or \`record_bars\`, not both — drop one: \`audio\` transcribes an imported file, \`record_bars\` records 1–${CAPTURE_RECORD_BARS_MAX} bars from the input`
+          : `${cmdName} needs one of \`audio\` (an id from get_context → project.audio) or \`record_bars\` (1–${CAPTURE_RECORD_BARS_MAX} bars to record from the input)`,
+      );
+    }
+    if (hasBars) {
+      if (
+        typeof recordBars !== "number" ||
+        !Number.isInteger(recordBars) ||
+        recordBars < 1 ||
+        recordBars > CAPTURE_RECORD_BARS_MAX
+      ) {
+        return err(
+          "invalid_args",
+          `record_bars must be between 1 and ${CAPTURE_RECORD_BARS_MAX} (got ${JSON.stringify(recordBars)}). Example: {"track":"TRACK_ID","record_bars":4}`,
+        );
+      }
+      return null;
+    }
+    // The fake holds no blobs: every seeded project.audio id counts
+    // as synced (core adds `audio_not_synced` while a blob fetches).
+    if (this.project.audio[audio as string] === undefined) {
+      return err("invalid_args", this.unknownAudioMessage(audio));
+    }
+    return null;
+  }
+
+  /** `melodic_track` + `non_melodic_track_err` (core.rs): the id must
+   * resolve to a melodic instrument track — a synth, melodic sampler
+   * or slicer. Unknown ids list all tracks; a kit or audio track
+   * errors naming what it is and listing the melodic ids + kinds. */
+  private melodicTrack(id: unknown): FakeTrack | DispatchResult {
+    const track = this.project.tracks.find((t) => t.id === id);
+    if (track === undefined) {
+      return err("invalid_args", this.unknownTrackMessage(id));
+    }
+    if (
+      track.kind.type === "instrument" &&
+      !isKitInstrument(track.kind.instrument)
+    ) {
+      return track;
+    }
+    const melodic = this.project.tracks
+      .filter(
+        (t): t is FakeInstrumentTrack =>
+          t.kind.type === "instrument" && !isKitInstrument(t.kind.instrument),
+      )
+      .map((t) => `${t.id} ("${t.name}", ${instrumentDesc(t.kind.instrument)})`)
+      .join(", ");
+    const what =
+      track.kind.type === "audio"
+        ? "an audio track"
+        : `a ${instrumentDesc(track.kind.instrument)} track`;
+    return err(
+      "invalid_args",
+      melodic === ""
+        ? `track "${track.id}" ("${track.name}") is ${what} — hum_to_notes works on melodic instrument tracks (synth, melodic sampler, slicer). The project has none; create one with add_track: {"kind":"instrument","instrument_preset":"synth_basic"}`
+        : `track "${track.id}" ("${track.name}") is ${what} — hum_to_notes works on melodic instrument tracks (synth, melodic sampler, slicer). Melodic tracks: ${melodic}`,
+    );
+  }
+
+  /** `kit_track_for` + `not_kit_track_err` (core.rs): the id must
+   * resolve to a kit-sampler track — unknown ids list all tracks,
+   * any other kind names what the track is and lists the kit ids. */
+  private kitTrackFor(
+    id: unknown,
+  ): { track: FakeTrack; pads: FakePad[] } | DispatchResult {
+    const track = this.project.tracks.find((t) => t.id === id);
+    if (track === undefined) {
+      return err("invalid_args", this.unknownTrackMessage(id));
+    }
+    const instrument =
+      track.kind.type === "instrument" ? track.kind.instrument : undefined;
+    if (instrument?.type === "sampler" && instrument.mode.type === "kit") {
+      return { track, pads: instrument.mode.pads };
+    }
+    const kits = this.project.tracks
+      .filter(
+        (t) =>
+          t.kind.type === "instrument" && isKitInstrument(t.kind.instrument),
+      )
+      .map((t) => `${t.id} ("${t.name}")`)
+      .join(", ");
+    const what =
+      instrument === undefined
+        ? "an audio track"
+        : `a ${instrumentDesc(instrument)} track`;
+    return err(
+      "invalid_args",
+      kits === ""
+        ? `track "${track.id}" ("${track.name}") is ${what} — beatbox_to_pattern works on kit tracks. The project has no kit tracks; create one with add_track: {"kind":"instrument","instrument_preset":"starter_kit"}`
+        : `track "${track.id}" ("${track.name}") is ${what} — beatbox_to_pattern works on kit tracks. Kit tracks: ${kits}`,
+    );
+  }
+
+  /** `land_capture` (core.rs): quantized take notes become a fresh
+   * pattern landing as the NEW active alternative in the slot of
+   * `track`'s earliest pattern clip — or, with no clip, in a fresh
+   * slot plus a pattern clip at tick 0. The pattern runs at least
+   * the slot's current length and covers the notes' end rounded up
+   * to whole bars (the PATTERN_LEN_MAX cap can't trigger: the fake's
+   * take is one bar). ONE commit, one undo step via `pendingLabel`.
+   * Returns `{pattern_id}`. */
+  private landCapture(
+    track: FakeTrack,
+    notes: FakeNote[],
+    kind: "hum" | "beatbox",
+  ): DispatchResult {
+    // Only a pattern clip whose slot resolves to this track counts.
+    let slot: FakeSlot | undefined;
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const c of track.clips) {
+      if (c.type !== "pattern_clip" || c.start >= earliest) continue;
+      const s = this.project.slots[c.slot];
+      if (s !== undefined && s.track === track.id) {
+        earliest = c.start;
+        slot = s;
+      }
+    }
+    const notesEnd = notes.reduce((m, n) => Math.max(m, n.start + n.len), 0);
+    const needLen = Math.ceil(notesEnd / BAR_TICKS) * BAR_TICKS;
+    const name = numberedName(
+      new Set(Object.values(this.project.patterns).map((p) => p.name)),
+      kind === "hum" ? "Hum" : "Beatbox",
+    );
+    for (const n of notes) n.id = this.nextId();
+    const pattern_id = this.nextId();
+    const tooLong = (): DispatchResult =>
+      err(
+        "invalid_args",
+        `the take's notes run to ${needLen / BAR_TICKS} bars — past the ${PATTERN_LEN_MAX / BAR_TICKS}-bar pattern cap. Pass a shorter audio (or fewer record_bars) so the result fits`,
+      );
+    if (slot !== undefined) {
+      // Materialize guarantees a non-empty `variants` and a
+      // resolvable active pattern — stay defensive anyway.
+      const active = this.project.patterns[slot.variants[slot.active]];
+      const length = Math.max(active?.length_ticks ?? 0, needLen);
+      if (length > PATTERN_LEN_MAX) return tooLong();
+      const index = slot.variants.length;
+      this.pendingLabel =
+        kind === "hum" ? "Hum to notes" : "Beatbox to pattern";
+      this.commit();
+      const newPat: FakePattern =
+        active !== undefined
+          ? clone(active)
+          : {
+              id: pattern_id,
+              name,
+              length_ticks: length,
+              swing: 0,
+              row_lengths: {},
+              notes: [],
+              origin: { type: "manual" },
+            };
+      newPat.id = pattern_id;
+      newPat.name = name;
+      newPat.length_ticks = length;
+      newPat.notes = notes;
+      newPat.origin = { type: kind };
+      this.project.patterns[pattern_id] = newPat;
+      slot.variants.push(pattern_id);
+      slot.active = index;
+      return ok({ pattern_id }, true);
+    }
+    const length = Math.max(BAR_TICKS /* DEFAULT_PATTERN_LEN */, needLen);
+    if (length > PATTERN_LEN_MAX) return tooLong();
+    const slot_id = this.nextId();
+    const clip_id = this.nextId();
+    this.pendingLabel = kind === "hum" ? "Hum to notes" : "Beatbox to pattern";
+    this.commit();
+    this.project.patterns[pattern_id] = {
+      id: pattern_id,
+      name,
+      length_ticks: length,
+      swing: 0,
+      row_lengths: {},
+      notes,
+      origin: { type: kind },
+    };
+    this.project.slots[slot_id] = {
+      id: slot_id,
+      track: track.id,
+      variants: [pattern_id],
+      active: 0,
+      keeper: null,
+    };
+    track.clips.push({
+      type: "pattern_clip",
+      id: clip_id,
+      slot: slot_id,
+      start: 0,
+      len: length,
+      offset: 0,
+      muted: false,
+    });
+    return ok({ pattern_id }, true);
   }
 
   /** `unknown_kit_track_err`: a pad command got an id that is no track
@@ -6414,13 +6699,72 @@ export class FakeTransport implements Transport {
         this.readyModels.add(name);
         return ok({ status: wasReady ? "ready" : "downloading" }, false);
       }
-      // shortcut: answered like a document-only core; C-252 gives the fake a real landing for the Hum/Beatbox buttons.
-      case "hum_to_notes":
-      case "beatbox_to_pattern":
-        return err(
-          "engine_required",
-          `${cmd.cmd} runs its ML model in the host (the app or rdaw-headless); this in-browser fake can't transcribe audio`,
+      // `hum_to_notes`/`beatbox_to_pattern` run the host's ML workers
+      // in the real app — the fake's stand-in for the model is the
+      // fixed one-bar take above (HUM_TAKE / BEATBOX_TAKE). It still
+      // mirrors the full contract: `capture_source` validation, the
+      // track-kind check, then `land_capture`'s new-active-alternative
+      // write as ONE commit (undo label "Hum to notes"/"Beatbox to
+      // pattern").
+      case "hum_to_notes": {
+        const badSource = this.captureSource(
+          "hum_to_notes",
+          args.audio,
+          args.record_bars,
         );
+        if (badSource !== null) return badSource;
+        if (
+          args.key_snap !== undefined &&
+          args.key_snap !== null &&
+          typeof args.key_snap !== "boolean"
+        ) {
+          return err(
+            "invalid_args",
+            `key_snap must be true or false (got ${JSON.stringify(args.key_snap)}). Example: {"track":"<track_id>","record_bars":4,"key_snap":false}`,
+          );
+        }
+        const track = this.melodicTrack(args.track);
+        if (!("id" in track)) return track;
+        const notes: FakeNote[] = HUM_TAKE.map(([key, start, len]) => ({
+          id: "",
+          key,
+          start,
+          len,
+          vel: DEFAULT_VELOCITY,
+          detune: 0,
+        }));
+        return this.landCapture(track, notes, "hum");
+      }
+      case "beatbox_to_pattern": {
+        const badSource = this.captureSource(
+          "beatbox_to_pattern",
+          args.audio,
+          args.record_bars,
+        );
+        if (badSource !== null) return badSource;
+        const kit = this.kitTrackFor(args.track);
+        if (!("track" in kit)) return kit;
+        // `land_beatbox` resolves each label the take uses before any
+        // write — first-appearance order, so a kit missing several
+        // pads reports the earliest hit's label.
+        const keys = new Map<"kick" | "snare" | "hat", number>();
+        for (const [label] of BEATBOX_TAKE) {
+          if (keys.has(label)) continue;
+          const key = beatboxPad(kit.track.id, kit.pads, label);
+          if (typeof key !== "number") return key;
+          keys.set(label, key);
+        }
+        const notes: FakeNote[] = BEATBOX_TAKE.map(([label, start]) => ({
+          // Every take label resolved above — the `!` cannot miss.
+          id: "",
+          key: keys.get(label)!,
+          start,
+          len: STEP_TICKS,
+          vel: DEFAULT_VELOCITY,
+          detune: 0,
+        })).sort((a, b) => a.start - b.start || a.key - b.key);
+        return this.landCapture(kit.track, notes, "beatbox");
+      }
       // `split_stems` is a host-side job in core: the model must be
       // downloaded, then the split runs in the background while
       // `job_status` reports progress — the stems land as new audio

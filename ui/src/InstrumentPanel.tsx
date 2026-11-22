@@ -97,6 +97,10 @@ function parseDescriptors(reply: unknown): ParamDesc[] {
 
 type InstrumentKind = "kit" | "synth" | "melodic" | "slicer" | "none";
 
+/** The `record_bars` choices the capture block offers (core's
+ * `CAPTURE_RECORD_BARS_MAX` is 16). */
+const CAPTURE_BARS = Array.from({ length: 16 }, (_, i) => i + 1);
+
 const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
   const i = track?.kind?.instrument;
   if (i?.type === "synth") return "synth";
@@ -240,6 +244,16 @@ export default function InstrumentPanel(props: {
   );
   const kind = createMemo(() => kindOf(track()));
 
+  /** The capture block's flavor: "hum" on melodic tracks (synth,
+   * melodic sampler, slicer), "beatbox" on kit tracks, hidden on
+   * audio/none. */
+  const captureKind = createMemo((): "hum" | "beatbox" | null =>
+    kind() === "kit" ? "beatbox" : kind() === "none" ? null : "hum",
+  );
+  const [captureBars, setCaptureBars] = createSignal(4);
+  const [capturePending, setCapturePending] = createSignal(false);
+  const [captureStatus, setCaptureStatus] = createSignal<string | null>(null);
+
   /** A "Slicer" preset pick waits here until the Source select names
    * an imported file — `set_instrument` "slicer" needs `audio`, so the
    * pick alone never dispatches. Holds the track it was made on: a
@@ -312,9 +326,38 @@ export default function InstrumentPanel(props: {
   createEffect(() => {
     trackId();
     kind();
+    // A track or kind switch retires the last capture's status line.
+    setCaptureStatus(null);
     refreshParams();
   });
   onCleanup(props.transport.onChange(refreshParams));
+
+  /** The Hum/Beatbox click dispatches ONE command —
+   * `hum_to_notes`/`beatbox_to_pattern` with the picked bar count —
+   * through the transport (the mirror refreshes when the landing
+   * commits); the docked status line reports pending/done/error. */
+  const startCapture = () => {
+    const tid = trackId();
+    const capture = captureKind();
+    if (tid === undefined || capture === null || capturePending()) {
+      return;
+    }
+    const bars = captureBars();
+    setCapturePending(true);
+    setCaptureStatus(`Recording ${bars} bars…`);
+    props.transport
+      .dispatch({
+        cmd: capture === "hum" ? "hum_to_notes" : "beatbox_to_pattern",
+        args: { track: tid, record_bars: bars },
+      })
+      .then((r) => {
+        setCapturePending(false);
+        // The panel moved to another track while the call was in
+        // flight — the landing is real but this status line is not.
+        if (trackId() !== tid) return;
+        setCaptureStatus(r.ok ? "New alternative added" : r.error.message);
+      });
+  };
 
   const pickPreset = (preset: string) => {
     const tid = trackId();
@@ -460,6 +503,50 @@ export default function InstrumentPanel(props: {
                 </select>
               </label>
             </Show>
+          </Show>
+          {/* The capture block renders BEFORE the kind-specific
+              content (SlicerView has flex:1 and would shrink under
+              it, hiding its own controls). */}
+          <Show when={captureKind() !== null}>
+            <div
+              class="icapture"
+              data-testid={
+                captureKind() === "hum" ? "capture-hum" : "capture-beatbox"
+              }
+            >
+              <label class="iparam">
+                <span class="iparam-name">Bars</span>
+                <select
+                  data-testid="capture-bars"
+                  value={captureBars()}
+                  title="Bars to record from the input (1–16) at the project tempo."
+                  onChange={(e) =>
+                    setCaptureBars(Number(e.currentTarget.value))
+                  }
+                >
+                  <For each={CAPTURE_BARS}>
+                    {(b) => <option value={b}>{b}</option>}
+                  </For>
+                </select>
+              </label>
+              <button
+                data-testid="capture-start"
+                disabled={capturePending()}
+                title={
+                  captureKind() === "hum"
+                    ? `Record ${captureBars()} bars of humming from the input — the model turns it into notes that land as a new alternative on this track (undoable).`
+                    : `Record ${captureBars()} bars of beatboxing from the input — the model turns it into a drum pattern that lands as a new alternative on this track (undoable).`
+                }
+                onClick={startCapture}
+              >
+                {captureKind() === "hum" ? "Hum" : "Beatbox"}
+              </button>
+              <Show when={captureStatus() !== null}>
+                <p class="icapture-status" data-testid="capture-status">
+                  {captureStatus()}
+                </p>
+              </Show>
+            </div>
           </Show>
           <Show when={kind() === "kit"}>
             <p class="iparam-hint" data-testid="instrument-kit-hint">

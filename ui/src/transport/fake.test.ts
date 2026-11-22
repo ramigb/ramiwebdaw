@@ -3794,3 +3794,342 @@ describe("FakeTransport ML (download_model / ml_status)", () => {
     ).rejects.toThrow('"vibe"');
   });
 });
+
+interface FakeSlotReply {
+  id: string;
+  track: string;
+  active: number;
+  variants: { pattern_id: string; origin: { type: string } | null }[];
+}
+
+interface FakePatternReply {
+  pattern: {
+    id: string;
+    name: string;
+    length_ticks: number;
+    notes: { key: number; start: number; len: number }[];
+    origin: { type: string };
+  };
+}
+
+interface FakeTrackReply {
+  track: {
+    id: string;
+    clips: {
+      type: string;
+      slot?: string;
+      start: number;
+      len: number;
+    }[];
+    kind: {
+      type: string;
+      instrument?: {
+        mode?: {
+          type: string;
+          pads?: { id: string; key: number; sample: string }[];
+        };
+      };
+    };
+  };
+  slots: { id: string; variants: string[] }[];
+}
+
+describe("FakeTransport hum_to_notes / beatbox_to_pattern", () => {
+  const addTrack = async (t: FakeTransport, preset: string) => {
+    const r = await cmd(t, "add_track", {
+      kind: "instrument",
+      instrument_preset: preset,
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    return (r.value as { track_id: string }).track_id;
+  };
+  const addAudioTrack = async (t: FakeTransport) => {
+    const r = await cmd(t, "add_track", { kind: "audio" });
+    if (!r.ok) throw new Error(r.error.message);
+    return (r.value as { track_id: string }).track_id;
+  };
+  const addPattern = async (t: FakeTransport, track: string) => {
+    const r = await cmd(t, "create_pattern", { track });
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value as { pattern_id: string; slot_id: string };
+  };
+  const getSlot = (t: FakeTransport, slot: string) =>
+    t.query({ query: "get_slot", args: { slot } }) as Promise<FakeSlotReply>;
+  const getPattern = (t: FakeTransport, pattern: string) =>
+    t.query({
+      query: "get_pattern",
+      args: { pattern },
+    }) as Promise<FakePatternReply>;
+  const getTrack = (t: FakeTransport, track: string) =>
+    t.query({
+      query: "get_track",
+      args: { track },
+    }) as Promise<FakeTrackReply>;
+  const undoLabels = (t: FakeTransport) =>
+    t
+      .query({ query: "undo_history", args: { limit: 5 } })
+      .then((v) =>
+        (v as { undo: { label: string }[] }).undo.map((e) => e.label),
+      );
+
+  it("hum_to_notes lands a new active alternative in the earliest clip's slot — one undo step", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "synth_basic");
+    const { slot_id } = await addPattern(t, track);
+    const clip = await cmd(t, "add_pattern_clip", {
+      track,
+      slot: slot_id,
+      start: 0,
+    });
+    expect(clip.ok).toBe(true);
+
+    const r = await cmd(t, "hum_to_notes", { track, record_bars: 4 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const pid = (r.value as { pattern_id: string }).pattern_id;
+
+    const slot = await getSlot(t, slot_id);
+    expect(slot.variants).toHaveLength(2);
+    expect(slot.active).toBe(1);
+    expect(slot.variants[1].pattern_id).toBe(pid);
+    expect(slot.variants[1].origin).toEqual({ type: "hum" });
+
+    // The stand-in take: C4 E4 G4 C5 quarter notes in bar 1.
+    const { pattern } = await getPattern(t, pid);
+    expect(pattern.name).toBe("Hum 1");
+    expect(pattern.length_ticks).toBe(3840);
+    expect(pattern.notes.map((n) => [n.key, n.start, n.len])).toEqual([
+      [60, 0, 960],
+      [64, 960, 960],
+      [67, 1920, 960],
+      [72, 2880, 960],
+    ]);
+
+    expect((await undoLabels(t))[0]).toBe("Hum to notes");
+    const u = await cmd(t, "undo", {});
+    expect(u.ok).toBe(true);
+    expect((await getSlot(t, slot_id)).variants).toHaveLength(1);
+  });
+
+  it("a track with no clip gets a fresh slot plus a pattern clip at tick 0", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "synth_basic");
+    await addPattern(t, track); // a slot exists but nothing is on the timeline
+
+    const r = await cmd(t, "hum_to_notes", { track, record_bars: 2 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const pid = (r.value as { pattern_id: string }).pattern_id;
+
+    const { track: tr, slots } = await getTrack(t, track);
+    expect(slots).toHaveLength(2);
+    const fresh = slots.find(
+      (s) => s.variants.length === 1 && s.variants[0] === pid,
+    );
+    expect(fresh).toBeDefined();
+    expect(tr.clips).toHaveLength(1);
+    expect(tr.clips[0]).toMatchObject({
+      type: "pattern_clip",
+      slot: fresh!.id,
+      start: 0,
+      len: 3840,
+    });
+    expect((await undoLabels(t))[0]).toBe("Hum to notes");
+  });
+
+  it("the audio|record_bars source check mirrors core: exactly one, bars 1–16, known audio id", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "synth_basic");
+
+    // Neither: names both spellings of the source.
+    const neither = await cmd(t, "hum_to_notes", { track });
+    expect(neither.ok).toBe(false);
+    if (!neither.ok) {
+      expect(neither.error.message).toContain(
+        "needs one of `audio` (an id from get_context → project.audio) or `record_bars`",
+      );
+    }
+    // Both: says to drop one.
+    const both = await cmd(t, "hum_to_notes", {
+      track,
+      audio: "a1",
+      record_bars: 4,
+    });
+    expect(both.ok).toBe(false);
+    if (!both.ok) {
+      expect(both.error.message).toContain(
+        "takes exactly one of `audio` or `record_bars`, not both",
+      );
+    }
+    // Out-of-range and non-integer bars name the 1–16 bound — and the
+    // source check runs before the track check, like validate_*.
+    for (const bars of [0, 17, 2.5]) {
+      const r = await cmd(t, "beatbox_to_pattern", {
+        track: "nope",
+        record_bars: bars,
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.message).toContain(
+          "record_bars must be between 1 and 16",
+        );
+      }
+    }
+    // An unknown audio id lists the imported ones.
+    const audio = t.seedAudio({
+      name: "take.wav",
+      sample_rate: 44100,
+      channels: 1,
+      frames: 44100,
+    });
+    const unknown = await cmd(t, "hum_to_notes", {
+      track,
+      audio: "nope",
+    });
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) {
+      expect(unknown.error.message).toContain("unknown audio");
+      expect(unknown.error.message).toContain(audio);
+    }
+    // A known audio id is a valid source.
+    const ok = await cmd(t, "hum_to_notes", { track, audio });
+    expect(ok.ok).toBe(true);
+  });
+
+  it("track-kind errors name the right track ids: melodic for hum, kit for beatbox", async () => {
+    const t = new FakeTransport();
+    const synth = await addTrack(t, "synth_basic");
+    const kit = await addTrack(t, "starter_kit");
+    const audio = await addAudioTrack(t);
+
+    const humKit = await cmd(t, "hum_to_notes", {
+      track: kit,
+      record_bars: 4,
+    });
+    expect(humKit.ok).toBe(false);
+    if (!humKit.ok) {
+      expect(humKit.error.message).toContain(
+        "hum_to_notes works on melodic instrument tracks (synth, melodic sampler, slicer)",
+      );
+      expect(humKit.error.message).toContain(`${synth} ("Synth", synth)`);
+    }
+    const humAudio = await cmd(t, "hum_to_notes", {
+      track: audio,
+      record_bars: 4,
+    });
+    expect(humAudio.ok).toBe(false);
+    if (!humAudio.ok) {
+      expect(humAudio.error.message).toContain("an audio track");
+      expect(humAudio.error.message).toContain(`${synth} ("Synth", synth)`);
+    }
+    const humUnknown = await cmd(t, "hum_to_notes", {
+      track: "nope",
+      record_bars: 4,
+    });
+    expect(humUnknown.ok).toBe(false);
+    if (!humUnknown.ok) {
+      expect(humUnknown.error.message).toContain("unknown track");
+    }
+
+    const boxSynth = await cmd(t, "beatbox_to_pattern", {
+      track: synth,
+      record_bars: 4,
+    });
+    expect(boxSynth.ok).toBe(false);
+    if (!boxSynth.ok) {
+      expect(boxSynth.error.message).toContain(
+        "beatbox_to_pattern works on kit tracks",
+      );
+      expect(boxSynth.error.message).toContain(`${kit} ("Drums")`);
+    }
+    const boxAudio = await cmd(t, "beatbox_to_pattern", {
+      track: audio,
+      record_bars: 4,
+    });
+    expect(boxAudio.ok).toBe(false);
+    if (!boxAudio.ok) {
+      expect(boxAudio.error.message).toContain("an audio track");
+      expect(boxAudio.error.message).toContain(`${kit} ("Drums")`);
+    }
+    const boxUnknown = await cmd(t, "beatbox_to_pattern", {
+      track: "nope",
+      record_bars: 4,
+    });
+    expect(boxUnknown.ok).toBe(false);
+    if (!boxUnknown.ok) {
+      expect(boxUnknown.error.message).toContain("unknown track");
+    }
+  });
+
+  it("beatbox_to_pattern maps hits onto the kit's pads and lands one-step notes on the grid", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "starter_kit");
+    const { slot_id } = await addPattern(t, track);
+    await cmd(t, "add_pattern_clip", { track, slot: slot_id, start: 0 });
+
+    const r = await cmd(t, "beatbox_to_pattern", {
+      track,
+      record_bars: 1,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const pid = (r.value as { pattern_id: string }).pattern_id;
+
+    const slot = await getSlot(t, slot_id);
+    expect(slot.active).toBe(1);
+    expect(slot.variants[1].pattern_id).toBe(pid);
+    expect(slot.variants[1].origin).toEqual({ type: "beatbox" });
+
+    // Kick on beats 1+3 (key 36), snare on 2+4 (38), hat on every
+    // 8th (42) — one-step notes sorted by (start, key).
+    const { pattern } = await getPattern(t, pid);
+    expect(pattern.name).toBe("Beatbox 1");
+    expect(pattern.notes.map((n) => [n.key, n.start, n.len])).toEqual([
+      [36, 0, 240],
+      [42, 0, 240],
+      [42, 480, 240],
+      [38, 960, 240],
+      [42, 960, 240],
+      [42, 1440, 240],
+      [36, 1920, 240],
+      [42, 1920, 240],
+      [42, 2400, 240],
+      [38, 2880, 240],
+      [42, 2880, 240],
+      [42, 3360, 240],
+    ]);
+    expect((await undoLabels(t))[0]).toBe("Beatbox to pattern");
+  });
+
+  it("a kit missing a pad family errors listing its pads before any write", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "starter_kit");
+    const { slot_id } = await addPattern(t, track);
+    await cmd(t, "add_pattern_clip", { track, slot: slot_id, start: 0 });
+    // Remove both hat pads so the "hat" label has no mapping.
+    const { track: tr } = await getTrack(t, track);
+    const hats =
+      tr.kind.instrument?.mode?.type === "kit"
+        ? (tr.kind.instrument.mode.pads ?? []).filter((p) =>
+            p.sample.startsWith("kit:hat"),
+          )
+        : [];
+    expect(hats).toHaveLength(2);
+    for (const p of hats) {
+      const rm = await cmd(t, "remove_pad", { track, pad: p.id });
+      expect(rm.ok).toBe(true);
+    }
+
+    const r = await cmd(t, "beatbox_to_pattern", {
+      track,
+      record_bars: 4,
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.message).toContain('has no pad for beatbox label "hat"');
+      expect(r.error.message).toContain("Pads on this kit:");
+    }
+    // Nothing landed: the slot still has its single variant.
+    expect((await getSlot(t, slot_id)).variants).toHaveLength(1);
+  });
+});
