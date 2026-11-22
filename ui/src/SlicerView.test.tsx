@@ -260,7 +260,9 @@ describe("slicer view", () => {
     });
     // The mirror's instrument is a kit now — the strip swaps to the
     // kit hint and the slicer view unmounts.
-    await waitFor(() => getByTestId("instrument-kit-hint"));
+    await waitFor(() =>
+      expect(getByTestId("instrument-next").textContent).toContain("Steps"),
+    );
     expect(queryByTestId("slicer-view")).toBeNull();
   });
 });

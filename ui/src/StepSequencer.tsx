@@ -28,6 +28,7 @@ import {
   type PatternView,
 } from "./openPattern";
 import { SAMPLE_DRAG_MIME } from "./Browser";
+import { addInstrumentTrack, newPatternOnTrack } from "./trackActions";
 
 const STEP_TICKS = 240;
 
@@ -372,32 +373,17 @@ export default function StepSequencer(props: {
     setCreating(true);
     setError(null);
     try {
-      let tid = trackId();
+      const tid = trackId();
+      // A pattern + its clip at bar 1 (plus the track itself when the
+      // project has none): one undo step that plays right away.
       if (tid === undefined) {
-        const r = await props.transport.dispatch({
-          cmd: "add_track",
-          args: { kind: "instrument" },
-        });
-        if (!r.ok) {
-          setError(r.error.message);
-          return;
-        }
-        const v = r.value as { track_id?: unknown };
-        if (typeof v.track_id !== "string") {
-          setError("add_track returned no track id");
-          return;
-        }
-        tid = v.track_id;
-      }
-      const r = await props.transport.dispatch({
-        cmd: "create_pattern",
-        args: { track: tid },
-      });
-      if (r.ok) {
-        refresh();
+        await addInstrumentTrack(props.transport, null, "drum track");
       } else {
-        setError(r.error.message);
+        await newPatternOnTrack(props.transport, tid);
       }
+      refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setCreating(false);
     }
@@ -424,15 +410,19 @@ export default function StepSequencer(props: {
             </div>
           ) : view() === "empty" ? (
             <div class="seq-empty">
-              <p>No drum pattern in this project yet.</p>
+              <p>
+                {openTrack()
+                  ? `${openTrack()!.name} has no pattern yet.`
+                  : "No drum pattern in this project yet."}
+              </p>
               <button
                 type="button"
                 data-testid="new-pattern-button"
                 disabled={creating()}
-                title="Create an instrument track with the starter kit and a one-bar pattern."
+                title="Create a one-bar pattern on this track and place it at bar 1 of the Playlist (one undo step)."
                 onClick={createDrumPattern}
               >
-                New drum pattern
+                {openTrack() ? "New pattern" : "New drum pattern"}
               </button>
             </div>
           ) : (

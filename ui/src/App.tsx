@@ -525,7 +525,7 @@ export default function App(props: { transport?: Transport }) {
         data-testid="browser-panel"
         aria-label="Browser"
       >
-        <Browser transport={transport} />
+        <Browser transport={transport} context={context} />
       </aside>
 
       <main

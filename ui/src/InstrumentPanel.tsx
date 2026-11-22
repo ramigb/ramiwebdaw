@@ -26,6 +26,7 @@ import type { Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
 import { openPatternTarget } from "./openPattern";
 import SlicerView from "./SlicerView";
+import { SAMPLE_DRAG_MIME } from "./Browser";
 
 /** One `list_instruments_and_presets` preset row. */
 interface PresetOption {
@@ -222,8 +223,11 @@ function ParamEnum(props: {
             .then((r) => props.onError(r.ok ? null : r.error.message));
         }}
       >
+        <Show when={props.value() === ""}>
+          <option value="">Pick a {props.desc.name}…</option>
+        </Show>
         <For each={props.desc.values}>
-          {(v) => <option value={v}>{v}</option>}
+          {(v) => <option value={v}>{v.replace(/^kit:/, "")}</option>}
         </For>
       </select>
     </label>
@@ -404,7 +408,10 @@ export default function InstrumentPanel(props: {
         cmd: "set_instrument",
         args: { track: tid, preset: "slicer", audio },
       })
-      .then((r) => setError(r.ok ? null : r.error.message));
+      .then((r) => {
+        setError(r.ok ? null : r.error.message);
+        if (r.ok && slicerPickFor() === tid) setSlicerPickFor(null);
+      });
   };
 
   const numericValue = (d: ParamDesc): number => {
@@ -422,6 +429,51 @@ export default function InstrumentPanel(props: {
       return i.mode.root;
     }
     return typeof d.default === "number" ? d.default : (d.min ?? 0);
+  };
+
+  /** A Browser kit sample dropped on a melodic sampler loads it. */
+  const melodicSample = () =>
+    params().find((d) => d.name === "sample" && d.kind === "enum");
+  const onSampleDrop = (e: DragEvent) => {
+    const ref = e.dataTransfer?.getData(SAMPLE_DRAG_MIME);
+    const tid = trackId();
+    const d = melodicSample();
+    if (kind() !== "melodic" || !ref || tid === undefined || !d) return;
+    e.preventDefault();
+    if (!d.values?.includes(ref)) {
+      setError(`Only starter-kit samples load here for now (got ${ref}).`);
+      return;
+    }
+    props.transport
+      .dispatch({
+        cmd: "set_instrument_param",
+        args: {
+          track: tid,
+          param: "sample",
+          value: ref as unknown as { [k: string]: unknown },
+        },
+      })
+      .then((r) => setError(r.ok ? null : r.error.message));
+  };
+
+  /** One line telling the user what to do next with this instrument. */
+  const nextStep = (): string | null => {
+    // A pending Slicer pick shows its own source hint instead.
+    if (slicerPickFor() === trackId() && kind() !== "slicer") return null;
+    switch (kind()) {
+      case "kit":
+        return "Click steps in Steps (F6) to make a beat. Drag a Browser sample onto a row to swap that pad.";
+      case "synth":
+        return "Draw notes in Piano (F7), or play them on your computer keys (Z, X, C…).";
+      case "melodic":
+        return melodicSample() && enumValue(melodicSample()!) === ""
+          ? "1. Pick a sample below, or drag one from the Browser onto this panel.  2. Draw notes in Piano (F7)."
+          : "Draw notes in Piano (F7). Drag another Browser sample here to swap it.";
+      case "slicer":
+        return "Chop the audio below, then play the slices from Steps (F6) or Piano (F7).";
+      default:
+        return "No instrument on this track yet: pick one from the list.";
+    }
   };
 
   const enumValue = (d: ParamDesc): string => {
@@ -442,6 +494,12 @@ export default function InstrumentPanel(props: {
       class="instrument-panel"
       data-testid="instrument-panel"
       aria-label="Instrument"
+      onDragOver={(e) => {
+        if (kind() === "melodic" && e.dataTransfer?.types.includes(SAMPLE_DRAG_MIME)) {
+          e.preventDefault();
+        }
+      }}
+      onDrop={onSampleDrop}
     >
       <span class="region-label">Instrument</span>
       <Show
@@ -455,7 +513,7 @@ export default function InstrumentPanel(props: {
         <span
           class="instrument-track"
           data-testid="instrument-track"
-          title="The track that owns the pattern open in the main view."
+          title="The selected track. Click a track header in the Playlist to switch."
         >
           {track()!.name}
         </span>
@@ -473,20 +531,26 @@ export default function InstrumentPanel(props: {
             title="Load an instrument preset on this track (replaces the current instrument; undoable)."
             onChange={onPresetChange}
           >
-            <option value="" disabled hidden>
+            <option value="" disabled hidden selected>
               {instrumentLabel()}
             </option>
             <For each={presets()}>
               {(p) => <option value={p.id}>{p.name}</option>}
             </For>
           </select>
+          <Show when={nextStep() !== null}>
+            <p class="iparam-hint inext" data-testid="instrument-next">
+              {nextStep()}
+            </p>
+          </Show>
           <Show when={showSlicerPick()}>
             <Show
               when={audioEntries().length > 0}
               fallback={
-                <p class="iparam-hint" data-testid="slicer-audio-empty">
-                  Import an audio file first (drop it on the Playlist), then
-                  pick Slicer.
+                <p class="iparam-hint inext" data-testid="slicer-audio-empty">
+                  Import an audio file first: drag a WAV or MP3 file from
+                  your computer onto the Playlist. Then pick it here as the
+                  Slicer's source.
                 </p>
               }
             >
@@ -554,11 +618,6 @@ export default function InstrumentPanel(props: {
                 </p>
               </Show>
             </div>
-          </Show>
-          <Show when={kind() === "kit"}>
-            <p class="iparam-hint" data-testid="instrument-kit-hint">
-              Kit: edit pads in Steps.
-            </p>
           </Show>
           <Show when={kind() === "slicer"}>
             <SlicerView

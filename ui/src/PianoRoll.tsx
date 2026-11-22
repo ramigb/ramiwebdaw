@@ -28,6 +28,7 @@ import {
   type NoteView,
   type PatternView,
 } from "./openPattern";
+import { newPatternOnTrack } from "./trackActions";
 
 const STEP_TICKS = 240; // 1/16 note at PPQ 960
 const BAR_TICKS = 3840; // 4/4 bar
@@ -130,6 +131,13 @@ export default function PianoRoll(props: {
 
   const openTarget = createMemo(() => openPatternTarget(props.context()));
   const patternId = () => openTarget().patternId;
+  /** The focused instrument track when it has no pattern yet. */
+  const emptyTrack = () =>
+    props
+      .context()
+      ?.project.tracks?.find(
+        (t) => t.id === openTarget().trackId && t.kind?.type === "instrument",
+      );
 
   // The mirrored pattern, re-queried on mount, id changes, every
   // transport change event, and after each dispatch below.
@@ -851,10 +859,33 @@ export default function PianoRoll(props: {
         when={view() === "grid"}
         fallback={
           view() === "empty" ? (
-            <p class="piano-empty" data-testid="piano-empty">
-              No pattern in this project yet — create one in the Steps view
-              (F6).
-            </p>
+            <div class="piano-empty" data-testid="piano-empty">
+              <Show
+                when={emptyTrack()}
+                fallback={
+                  <p>
+                    No instrument track yet — click an instrument in the
+                    Browser to add one.
+                  </p>
+                }
+              >
+                <p>{emptyTrack()!.name} has no pattern yet.</p>
+                <button
+                  type="button"
+                  data-testid="piano-new-pattern"
+                  title="Create a one-bar pattern on this track and place it at bar 1 of the Playlist (one undo step)."
+                  onClick={() =>
+                    newPatternOnTrack(props.transport, emptyTrack()!.id).then(
+                      () => setError(null),
+                      (e: unknown) =>
+                        setError(e instanceof Error ? e.message : String(e)),
+                    )
+                  }
+                >
+                  New pattern
+                </button>
+              </Show>
+            </div>
           ) : (
             <p class="piano-empty">Loading…</p>
           )

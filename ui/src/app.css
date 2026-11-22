@@ -542,6 +542,16 @@ select:focus {
   background: var(--bg-1);
 }
 
+.pl-lane-head {
+  cursor: pointer;
+  box-shadow: inset 3px 0 0 transparent;
+}
+
+.pl-lane-head[data-selected] {
+  background: var(--bg-2);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 .pl-head-row {
   display: flex;
   align-items: center;
@@ -1156,6 +1166,8 @@ input[type="range"] {
 .piano-empty {
   flex: 1;
   display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   align-items: center;
   justify-content: center;
   margin: 0;
@@ -1229,6 +1241,8 @@ input[type="range"] {
 .instrument-panel {
   flex: 1;
   display: flex;
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
@@ -1280,6 +1294,14 @@ input[type="range"] {
   margin: 0;
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+/* The "what do I do now" line: readable, not muted. */
+/* Own line under the controls, so it never squeezes them. */
+.iparam-hint.inext {
+  order: 99;
+  flex-basis: 100%;
+  color: var(--text-secondary);
 }
 
 /* Hum/Beatbox capture block (M13): a bars picker + record button with

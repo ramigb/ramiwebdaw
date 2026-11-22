@@ -171,19 +171,28 @@ test("arrangement: place, move, split, mute (live engine)", async ({
   expect(await histCount()).toBe(history);
 
   // (2) The second pattern comes the UI way: the Browser's Instruments
-  // list adds a track (add_track), and a lane double-click creates that
-  // track's first pattern and places it as clip B at bar 5.
+  // list adds a track that is ready to play (add_track + create_pattern
+  // + add_pattern_clip at bar 1, one undo step). That bar-1 clip is
+  // removed with a real gesture; a lane double-click then places the
+  // track's pattern as clip B at bar 5.
   await expect(
     page.getByTestId("browser-instrument-synth_basic"),
   ).toBeVisible();
   await page.getByTestId("browser-instrument-synth_basic").click();
   await expect(lanes).toHaveCount(2);
-  history += 1; // add_track
+  history += 3; // add_track + create_pattern + add_pattern_clip
   expect(await histCount()).toBe(history);
   const lane2 = lanes.nth(1);
   const synthId = await trackIdOf(lane2);
   const lane2Area = lane2.locator(".pl-lane-clips");
   const lane2Clips = clipsIn(lane2);
+  await expect(lane2Clips).toHaveCount(1);
+  await expect(lane2Clips.first()).toHaveAttribute("data-start", "0");
+  await lane2Clips.first().click();
+  await page.keyboard.press("Delete");
+  await expect(lane2Clips).toHaveCount(0);
+  history += 1; // delete_clips
+  expect(await histCount()).toBe(history);
   const area2Box = (await lane2Area.boundingBox())!;
   await page.mouse.dblclick(
     area2Box.x + px(4 * TICKS_PER_BAR + TICKS_PER_BAR / 2),
@@ -198,8 +207,7 @@ test("arrangement: place, move, split, mute (live engine)", async ({
   const clipBId = (await clipB.getAttribute("data-testid"))!.slice(
     "playlist-clip-".length,
   );
-  history += 2; // this double-click is TWO commands by design:
-  // create_pattern (the new track had none) + add_pattern_clip.
+  history += 1; // add_pattern_clip on the track's existing pattern
   expect(await histCount()).toBe(history);
 
   // Clip B is one bar; the split lands on its middle at bar 6, so it

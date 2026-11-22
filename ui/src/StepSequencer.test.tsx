@@ -261,7 +261,7 @@ describe("step sequencer", () => {
     );
   });
 
-  it("empty project offers a New drum pattern button dispatching add_track then create_pattern", async () => {
+  it("empty project offers a New drum pattern button dispatching add_track, create_pattern, add_pattern_clip", async () => {
     const transport = new FakeTransport();
     const utils = render(() => <App transport={transport} />);
     const spy = vi.spyOn(transport, "dispatch");
@@ -273,11 +273,17 @@ describe("step sequencer", () => {
     // The history scrubber refetches list_history after each change —
     // assert the edit commands only.
     const calls = spy.mock.calls.filter(
-      ([c]) => (c as { cmd?: string }).cmd !== "list_history",
+      ([c]) =>
+        !["list_history", "begin_tx", "end_tx"].includes(
+          (c as { cmd?: string }).cmd ?? "",
+        ),
     );
     const cmds = calls.map(([c]) => (c as { cmd?: string }).cmd);
-    expect(cmds[0]).toBe("add_track");
-    expect(cmds[1]).toBe("create_pattern");
+    expect(cmds.slice(0, 3)).toEqual([
+      "add_track",
+      "create_pattern",
+      "add_pattern_clip",
+    ]);
     // create_pattern targets the track add_track returned.
     const trackId = (calls[0][0] as { args: Record<string, unknown> }).args;
     expect(trackId.kind).toBe("instrument");
@@ -439,7 +445,7 @@ describe("step sequencer", () => {
     expect(utils.queryByTestId("add-pad-row")).toBeNull();
   });
 
-  it("with a track but no pattern the button dispatches only create_pattern", async () => {
+  it("with a track but no pattern the button adds a pattern and its clip at bar 1", async () => {
     const transport = new FakeTransport();
     const { track_id } = await dispatch(transport, {
       cmd: "add_track",
@@ -455,10 +461,16 @@ describe("step sequencer", () => {
     // The history scrubber refetches list_history after each change —
     // assert the edit commands only.
     const calls = spy.mock.calls.filter(
-      ([c]) => (c as { cmd?: string }).cmd !== "list_history",
+      ([c]) =>
+        !["list_history", "begin_tx", "end_tx"].includes(
+          (c as { cmd?: string }).cmd ?? "",
+        ),
     );
     const cmds = calls.map(([c]) => (c as { cmd?: string }).cmd);
-    expect(cmds).toEqual(["create_pattern"]);
+    expect(cmds).toEqual(["create_pattern", "add_pattern_clip"]);
+    expect(
+      (calls[1][0] as { args: Record<string, unknown> }).args,
+    ).toMatchObject({ track: track_id, start: 0 });
     expect((calls[0][0] as { args: Record<string, unknown> }).args.track).toBe(
       track_id,
     );

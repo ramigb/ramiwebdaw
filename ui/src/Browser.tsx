@@ -24,8 +24,21 @@
  * reach pads through `import_audio` in a later milestone and local
  * paths are never stored in the doc.
  */
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+  type Accessor,
+} from "solid-js";
 import type { Transport } from "./transport";
+import type { ProjectContext } from "./store";
+import {
+  addInstrumentTrack as addTrackWith,
+  addSlicerTrack,
+  focusTrack,
+} from "./trackActions";
 
 /** dataTransfer type a step-sequencer row accepts on drop. */
 export const SAMPLE_DRAG_MIME = "application/x-rdaw-sample";
@@ -210,7 +223,10 @@ function shortFolderName(folder: string): string {
   return base === "" ? folder : base;
 }
 
-export default function Browser(props: { transport: Transport }) {
+export default function Browser(props: {
+  transport: Transport;
+  context?: Accessor<ProjectContext | undefined>;
+}) {
   const [kit, setKit] = createSignal<SampleHit[]>([]);
   const [kitLoaded, setKitLoaded] = createSignal(false);
   const [folders, setFolders] = createSignal<string[]>([]);
@@ -428,15 +444,34 @@ export default function Browser(props: { transport: Transport }) {
       .then((r) => setPreviewError(r.ok ? null : r.error.message));
   };
 
-  // Clicking an instrument preset adds a track loading it — the same
-  // `add_track` + `instrument_preset` the agent uses.
-  const addInstrumentTrack = (preset: string) => {
-    props.transport
-      .dispatch({
-        cmd: "add_track",
-        args: { kind: "instrument", instrument_preset: preset },
+  // Clicking an instrument preset adds a track loading it (plus a
+  // pattern and its clip, so it plays at once) and focuses it so the
+  // instrument panel shows it. The Slicer chops an audio file: it loads
+  // the latest imported one (changeable in the panel), or explains how
+  // to import one instead of sending a call the core would reject.
+  const addInstrumentTrack = (preset: string, name: string) => {
+    let adding: Promise<string>;
+    if (preset === "slicer") {
+      const audio = Object.values(props.context?.()?.project.audio ?? {});
+      const latest = audio[audio.length - 1]?.id;
+      if (typeof latest !== "string") {
+        setTrackError(
+          "The Slicer chops an audio file. Import one first: drag a WAV or MP3 from your computer onto the Playlist, then click Slicer again.",
+        );
+        return;
+      }
+      adding = addSlicerTrack(props.transport, latest);
+    } else {
+      adding = addTrackWith(props.transport, preset, name);
+    }
+    adding
+      .then((id) => {
+        setTrackError(null);
+        return focusTrack(props.transport, props.context?.(), id);
       })
-      .then((r) => setTrackError(r.ok ? null : r.error.message));
+      .catch((e: unknown) =>
+        setTrackError(e instanceof Error ? e.message : String(e)),
+      );
   };
 
   const kitItem = (hit: SampleHit) => {
@@ -560,7 +595,7 @@ export default function Browser(props: { transport: Transport }) {
                     class="browser-item browser-instrument"
                     data-testid={`browser-instrument-${p.id}`}
                     title={`${p.name}: click adds a track with this instrument.`}
-                    onClick={() => addInstrumentTrack(p.id)}
+                    onClick={() => addInstrumentTrack(p.id, p.name)}
                   >
                     {p.name}
                     <span class="browser-tag">{p.kind}</span>

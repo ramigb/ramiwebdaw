@@ -97,11 +97,11 @@ describe("instrument panel", () => {
     });
   });
 
-  it("a kit track shows the pads hint instead of params", async () => {
+  it("a kit track shows the next-step hint instead of params", async () => {
     const { getByTestId, queryByTestId } = await renderProject("starter_kit");
     await waitFor(() =>
-      expect(getByTestId("instrument-kit-hint").textContent).toBe(
-        "Kit: edit pads in Steps.",
+      expect(getByTestId("instrument-next").textContent).toContain(
+        "Click steps in Steps (F6)",
       ),
     );
     expect(queryByTestId("param-cutoff_hz")).toBeNull();

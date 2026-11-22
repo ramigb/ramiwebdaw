@@ -62,6 +62,8 @@ import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
 import { dropAudioFiles } from "./audioDrop";
+import { openPatternTarget } from "./openPattern";
+import { focusTrack } from "./trackActions";
 import { flipIndex } from "./keyboard";
 import StackPopover from "./StackPopover";
 import AutomationLane from "./AutomationLane";
@@ -594,6 +596,8 @@ export default function Playlist(props: {
   seek?: (ticks: number) => void;
 }) {
   const [snap, setSnap] = createSignal<SnapMode>("bar");
+  /** The track the editors and instrument panel are showing. */
+  const focusedTrack = () => openPatternTarget(props.context()).trackId;
   const [error, setError] = createSignal<string | null>(null);
   // Local gesture preview while the ruler is being dragged; committed
   // once, on release, via set_loop. Never written into the mirror.
@@ -2681,6 +2685,14 @@ export default function Playlist(props: {
                   <div
                     class="pl-lane-head"
                     data-testid={`track-header-${track.id}`}
+                    data-selected={
+                      focusedTrack() === track.id ? "" : undefined
+                    }
+                    title="Click to select this track: the Instrument panel, Steps and Piano follow it."
+                    onClick={() =>
+                      focusedTrack() !== track.id &&
+                      void focusTrack(props.transport, props.context(), track.id)
+                    }
                   >
                     <div class="pl-head-row">
                       <button

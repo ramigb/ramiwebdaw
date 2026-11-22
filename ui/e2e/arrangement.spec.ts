@@ -183,13 +183,17 @@ test("arrangement 8 bars 2 patterns 1 wav 2 sections", async ({ page }) => {
     await expect(clipA).toHaveAttribute("data-start", "0");
     await expect(clipA).toHaveAttribute("data-len", String(TICKS_PER_BAR));
 
-    // Pattern 2: the Browser's Instruments list adds a Synth track; a
-    // lane double-click at bar 5 creates that track's first pattern
-    // and places it as clip B.
+    // Pattern 2: the Browser's Instruments list adds a Synth track
+    // that comes with a pattern and a bar-1 clip; that clip is removed
+    // and a lane double-click at bar 5 places the pattern as clip B.
     await page.getByTestId("browser-instrument-synth_basic").click();
     await expect(lanes).toHaveCount(2);
     const lane2 = lanes.nth(1);
     const lane2Clips = clipsIn(lane2);
+    await expect(lane2Clips).toHaveCount(1);
+    await lane2Clips.first().click();
+    await page.keyboard.press("Delete");
+    await expect(lane2Clips).toHaveCount(0);
     const box2 = (await lane2.locator(".pl-lane-clips").boundingBox())!;
     await page.mouse.dblclick(
       box2.x + px(4 * TICKS_PER_BAR + TICKS_PER_BAR / 2),
@@ -274,6 +278,14 @@ test("arrangement 8 bars 2 patterns 1 wav 2 sections", async ({ page }) => {
       await page.mouse.down();
       await page.mouse.move(rulerBox.x + px(toTick), y, { steps: 8 });
       await page.mouse.up();
+      // "+ Section" reads the UI mirror's loop: wait until the loop
+      // element shows the new range before clicking it.
+      await expect
+        .poll(async () => {
+          const b = await page.getByTestId("playlist-loop").boundingBox();
+          return b === null ? null : Math.round(b.x - rulerBox.x - px(fromTick));
+        })
+        .toBe(0);
     };
     const sectionEls = page.locator(
       "[data-testid^='playlist-section-'][data-start]",
