@@ -961,3 +961,5 @@
 {"ts":"2026-11-22T03:35:49.486Z","op":"set","id":"C-234","by":"orchestrator","cycle":36,"column":"doing","assignee":"frontend"}
 {"ts":"2026-11-22T03:52:07.894Z","op":"set","id":"C-233","by":"orchestrator","cycle":36,"column":"done"}
 {"ts":"2026-11-22T03:52:07.896Z","op":"comment","id":"C-233","text":"headless split_stems job: worker Demucs -> temp WAVs, harvest at dispatch/job_status as one undo step, cancel drops late results; real-model tests a/b/c pass (8 s split 14.7 s), no-ml build + clippy green","by":"orchestrator","cycle":36}
+{"ts":"2026-11-22T03:59:06.951Z","op":"set","id":"C-234","by":"orchestrator","cycle":36,"column":"done"}
+{"ts":"2026-11-22T03:59:06.953Z","op":"comment","id":"C-234","text":"Playlist Split stems button + right-click clip menu + docked progress/cancel row polling job_status; fake.ts stems job; Settings downloads every missing model; vitest 461/461, check.sh OK (target/check-c36.log)","by":"orchestrator","cycle":36}

@@ -106,3 +106,6 @@ One row per round, newest at the bottom.
 | c35 | 0h29m | C-224, C-212, C-222 | ok | M1 Windows check fixed (ml feature); vibe/both search; Browser+Settings UI |
 | c35 | 0h43m | C-223, C-213 | ok | bounded 10 s decode for indexing; Playwright responsive-while-indexing |
 | c35 | 0h52m | C-214, critic M11 | ok | M11 check PASS, critic no high → M11 done |
+| c36 | 0h12m | C-22, C-230, C-235 | ok | M12 planned; Demucs ONNX corr 1.0 vs PyTorch; hero4 eval files |
+| c36 | 0h29m | C-232 | ok | split_stems/job_status/cancel_job tools + add_stem_tracks one undo |
+| c36 | 0h58m | C-233, C-234 | ok | headless stems job + cancel; Playlist split button, progress, cancel |

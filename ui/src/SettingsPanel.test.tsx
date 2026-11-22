@@ -165,7 +165,7 @@ const stubMl = (ml: unknown): Transport => ({
 });
 
 describe("settings AI models", () => {
-  it("Download AI models dispatches download_model once and the row turns Ready", async () => {
+  it("Download AI models dispatches download_model once per missing model and every row turns Ready", async () => {
     const transport = new FakeTransport();
     const { getByTestId } = renderPanel(transport);
     const button = (await waitFor(() =>
@@ -173,6 +173,11 @@ describe("settings AI models", () => {
     )) as HTMLButtonElement;
     await waitFor(() =>
       expect(getByTestId("model-status-clap").textContent).toContain(
+        "Not downloaded",
+      ),
+    );
+    await waitFor(() =>
+      expect(getByTestId("model-status-htdemucs").textContent).toContain(
         "Not downloaded",
       ),
     );
@@ -184,11 +189,19 @@ describe("settings AI models", () => {
     await waitFor(() =>
       expect(getByTestId("model-status-clap").textContent).toContain("Ready"),
     );
+    await waitFor(() =>
+      expect(getByTestId("model-status-htdemucs").textContent).toContain(
+        "Ready",
+      ),
+    );
     expect(
       spy.mock.calls.filter(
         ([c]) => (c as { cmd?: string }).cmd === "download_model",
       ),
-    ).toEqual([[{ cmd: "download_model", args: { name: "clap" } }]]);
+    ).toEqual([
+      [{ cmd: "download_model", args: { name: "clap" } }],
+      [{ cmd: "download_model", args: { name: "htdemucs" } }],
+    ]);
     await waitFor(() => expect(button.disabled).toBe(true));
   });
 

@@ -201,3 +201,5 @@
 {"ts":"2026-11-22T03:05:01.014Z","run":"r1","cycle":null,"src":"user","type":"control","action":"resume"}
 {"ts":"2026-11-22T03:05:02.754Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":true,"job":null}
 {"ts":"2026-11-22T03:05:02.762Z","run":"r1","cycle":36,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-22T03:23:22.033Z","run":"r1","cycle":36,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-22T03:34:27.079Z","run":"r1","cycle":36,"src":"orchestrator","type":"round","n":3}

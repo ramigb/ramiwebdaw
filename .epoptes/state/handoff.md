@@ -1,13 +1,14 @@
-# Handoff (end of cycle 35)
-M11 DONE (critic c35: no high; scores 9/9/9/8/8). check.sh OK (target/check-c35b.log). milestones-check M1 PASS again (C-224: headless `ml` default feature; Windows type check builds --no-default-features), M11 PASS (target/ms-M11-c35.log). Not re-run this cycle: full milestones-check M0..M10 (last full run c34: all PASS except M1).
-Current: M12 (stem splitting). Only its plan card C-22 exists.
+# Handoff (end of cycle 36)
+Current: M12 (stem splitting). Planned into C-230..C-238. Done this cycle: C-230 (Demucs in rdaw-ml), C-235 (evals/hero4), C-232 (core tools + add_stem_tracks), C-233 (headless job), C-234 (Playlist UI).
+M12 done-when: drums corr ≥ 0.8 PASS (0.996, crates/ml/tests/demucs.rs) · cancel leaves nothing PASS (headless cancel_split_leaves_no_tracks_or_media) · eval exists (evals/hero4, runs once the plan exists) · ONNX vs reference ≥ 0.99: TODO C-231 · hero 4 scripted plan: TODO C-236.
+check.sh: see target/check-c36.log (run at end of c36; if it failed, C-234 is uncommitted → fix that first).
 Next:
-1. C-22 M12-plan: read docs/milestones.md M12 + architecture §6 (Demucs ONNX risk), check `stem-splitter-core` first, split into 5–12 cards (engineer Rust ml/headless paired with frontend UI on disjoint files), last card M12-check.
-2. C-227 (med): DirectML for the Windows build (feature, or a Deviation) — Rami's M11 Windows check runs CPU-only without it. Pair it with the first M12 round (no cargo conflict if it's the only cargo task).
-3. C-226 (med): download byte cap per file.
-Gotchas:
-- Real-model tests: verify with `-- --nocapture` (no "warning: skipping", runtime > 1 s). CLAP models live in ~/.local/share/ramiwebdaw/models (fetch-models.sh is idempotent).
-- Any new C-code dep of engine/headless (ring, onig, cc builds) breaks milestones-check M1 in WSL: gate it behind the headless `ml` feature or run `bash scripts/milestones-check.sh M1` before closing the round.
-- Devin sandbox refuses npx/vitest/tsc/Playwright, gen-schema, workspace cargo: orchestrator runs them.
-- Playwright: `exact: true` on role names; every spec resets headless (end_tx + new_project). e2e/indexing.spec.ts copies 1440 kit wavs to a tmp dir and writes an index into the real ~/.local/share/ramiwebdaw/index (hash-named, harmless).
-- Glibc 2.31: prefer pure-Rust deps. Demucs ONNX risk (arch §6): decide in M12-plan.
+1. C-231: brief ready at .epoptes/run/briefs/C-231.md (+ C-231-probe.py). Engineer, cargo.
+2. C-236: hero4 scripted plan (ui/src/agent/plans/hero4.ts + scripted.ts + turns.mjs PASS hero4), mirror hero1's plan; split_stems → poll job_status (the agent loop needs a wait between polls: check how loop/scripted handle polling) → drums stem audio id → slicer instrument on that audio → auto_slice transients → slicer_to_kit / steps like hero1. Can run in parallel with C-231 (no cargo; orchestrator runs turns.mjs after).
+3. C-237 Playwright story, then C-238 M12-check (copy M11's skip-warning grep so real-model tests can't silently skip), then critic. Then C-227 DirectML (med), C-226.
+Facts:
+- Model: smank/htdemucs-onnx (MIT) at ~/.local/share/ramiwebdaw/models/htdemucs; 8 s split ≈ 3 s alone, ~15 s under parallel tests; peak RSS 1.1 GB.
+- API contract (decisions.md 2026-11-22): split_stems {audio, stems?} → {job_id}; job_status; cancel_job. Stems land on the next dispatch or job_status poll, one undo "Split stems: <name>".
+- Settings "Download AI models" now fetches every missing model (clap + htdemucs).
+- vitest: import.meta.url is file:///@fs/<abs> under vitest (evals/hero4/fixture.ts strips it).
+Gotchas: Devin sandbox refuses vitest/tsc/Playwright/fetch-models/gen-schema → orchestrator runs them. Run `bash scripts/milestones-check.sh M1` after any new headless dep (C-233 added optional pure-Rust hound; not yet re-checked).

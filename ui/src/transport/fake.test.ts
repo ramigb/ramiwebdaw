@@ -3682,7 +3682,7 @@ describe("FakeTransport ML (download_model / ml_status)", () => {
     const t = new FakeTransport({ library: ML_LIBRARY });
     const s = await mlStatus(t);
     expect(s.runtime_available).toBe(true);
-    expect(s.models).toHaveLength(1);
+    expect(s.models).toHaveLength(2);
     const m = s.models[0];
     expect(m.name).toBe("clap");
     expect(m.ready).toBe(false);
@@ -3690,6 +3690,13 @@ describe("FakeTransport ML (download_model / ml_status)", () => {
     // No download entry yet: zero counters like the headless host.
     expect(m.bytes_done).toBe(0);
     expect(m.bytes_total).toBe(0);
+    // The stem-split model is the manifest's second entry.
+    const m2 = s.models[1];
+    expect(m2.name).toBe("htdemucs");
+    expect(m2.ready).toBe(false);
+    expect(m2.downloading).toBe(false);
+    expect(m2.bytes_done).toBe(0);
+    expect(m2.bytes_total).toBe(0);
     // One audio file under the folder; indexing waits on the model,
     // so an idle entry reports zero counts like the headless host.
     expect(s.indexing).toEqual([

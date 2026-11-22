@@ -736,6 +736,21 @@ select:focus {
   gap: var(--space-3);
 }
 
+/* The stem-split row docked in the toolbar while a job runs (progress
+ * + Cancel), and its error/cancelled notes until dismissed. */
+.pl-stems {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.pl-stems-dl,
+.pl-stems-note {
+  color: var(--text-secondary);
+}
+
 .pl-lane-clips {
   position: relative;
   flex: 1;
@@ -849,6 +864,37 @@ select:focus {
   width: 1px;
   background: var(--accent);
   opacity: 0.5;
+}
+
+/* The clip context menu: docked under the audio clip a right-click
+ * opened it on (positioned inside the lane's clip area) — anchored,
+ * never a floating window; Escape or an outside click closes it. */
+.clip-menu {
+  position: absolute;
+  top: calc(100% - 2px);
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  z-index: 10;
+}
+
+.clip-menu-item {
+  padding: 4px var(--space-2);
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.clip-menu-item:hover {
+  border-color: var(--accent);
 }
 
 /* The stack popover: docked under the clip whose badge opened it

@@ -1,0 +1,314 @@
+/**
+ * "Split stems" on audio clips (docs/product.md §6.16): a toolbar
+ * button for exactly one selected audio clip and a right-click clip
+ * menu both dispatch ONE `split_stems` on the clip's audio; the
+ * docked toolbar row polls `job_status` (~500 ms) for progress,
+ * Cancel sends ONE `cancel_job`, and a model-missing error offers
+ * ONE `download_model {"name":"htdemucs"}` with `ml_status`
+ * progress — every state change through the transport, nothing
+ * mutated locally.
+ */
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+import { FakeTransport } from "./transport/fake";
+
+afterEach(cleanup);
+
+const BAR = 3840;
+
+const dispatch = async (
+  transport: FakeTransport,
+  cmd: { cmd: string; args: Record<string, unknown> },
+) => {
+  const r = await transport.dispatch(
+    cmd as Parameters<FakeTransport["dispatch"]>[0],
+  );
+  if (!r.ok) throw new Error(`seed dispatch failed: ${r.error.message}`);
+  return r.value as Record<string, unknown>;
+};
+
+/** Render the app and focus the playlist through the `show` command —
+ * the same path F5 takes. `vi.waitFor` (not the testing-library one)
+ * so the fake-timer stories keep working. */
+const renderPlaylist = async (transport: FakeTransport) => {
+  const utils = render(() => <App transport={transport} />);
+  await dispatch(transport, { cmd: "show", args: { view: "playlist" } });
+  await vi.waitFor(() => utils.getByTestId("playlist"));
+  return utils;
+};
+
+/** An audio track with one audio clip on a seeded file (the fake's
+ * htdemucs download is NOT run — callers that split do it). */
+const seedAudioClip = async (transport: FakeTransport) => {
+  const { track_id } = await dispatch(transport, {
+    cmd: "add_track",
+    args: { kind: "audio" },
+  });
+  const audio = transport.seedAudio({
+    name: "amen.wav",
+    sample_rate: 44100,
+    channels: 2,
+    frames: 44100,
+  });
+  const clip = (
+    await dispatch(transport, {
+      cmd: "add_audio_clip",
+      args: { track: track_id, audio, start: 0, len: 2 * BAR },
+    })
+  ).clip_id as string;
+  return { track: track_id as string, audio, clip };
+};
+
+/** A track with one pattern clip. */
+const seedPatternClip = async (transport: FakeTransport) => {
+  const { track_id } = await dispatch(transport, {
+    cmd: "add_track",
+    args: { kind: "instrument" },
+  });
+  const { pattern_id } = await dispatch(transport, {
+    cmd: "create_pattern",
+    args: { track: track_id },
+  });
+  const clip = (
+    await dispatch(transport, {
+      cmd: "add_pattern_clip",
+      args: { track: track_id, pattern: pattern_id, start: 0, len: BAR },
+    })
+  ).clip_id as string;
+  return { track: track_id as string, clip };
+};
+
+/** Left-click select like the clip-gesture tests use. */
+const selectClip = (
+  utils: { getByTestId: (id: string) => HTMLElement },
+  clip: string,
+  opts: { shiftKey?: boolean } = {},
+) => {
+  fireEvent.mouseDown(utils.getByTestId(`playlist-clip-${clip}`), {
+    clientX: 5,
+    button: 0,
+    shiftKey: opts.shiftKey ?? false,
+  });
+  fireEvent.mouseUp(window, { clientX: 5 });
+};
+
+const callsOf = (spy: { mock: { calls: unknown[][] } }, name: string) =>
+  spy.mock.calls.filter(([c]) => (c as { cmd?: string }).cmd === name);
+
+const queriesOf = (spy: { mock: { calls: unknown[][] } }, name: string) =>
+  spy.mock.calls.filter(([q]) => (q as { query?: string }).query === name);
+
+describe("playlist split stems", () => {
+  it("the button shows only for exactly one selected audio clip and dispatches split_stems with its audio id", async () => {
+    const transport = new FakeTransport();
+    await dispatch(transport, {
+      cmd: "download_model",
+      args: { name: "htdemucs" },
+    });
+    const { clip: audioClip, audio } = await seedAudioClip(transport);
+    const { clip: patternClip } = await seedPatternClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId, queryByTestId } = utils;
+
+    // No selection → no button.
+    expect(queryByTestId("clip-split-stems")).toBeNull();
+    // A pattern clip is no stem target.
+    selectClip(utils, patternClip);
+    expect(queryByTestId("clip-split-stems")).toBeNull();
+    // Two selected clips → hidden again.
+    selectClip(utils, audioClip);
+    await vi.waitFor(() => getByTestId("clip-split-stems"));
+    selectClip(utils, patternClip, { shiftKey: true });
+    expect(queryByTestId("clip-split-stems")).toBeNull();
+
+    // A plain click on a clip already in the selection keeps the
+    // group (that is how group drags work) — shift-click the pattern
+    // clip OFF instead to return to one selected audio clip.
+    selectClip(utils, patternClip, { shiftKey: true });
+    const button = await vi.waitFor(() => getByTestId("clip-split-stems"));
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(button);
+    await vi.waitFor(() =>
+      expect(callsOf(spy, "split_stems")).toEqual([
+        [{ cmd: "split_stems", args: { audio } }],
+      ]),
+    );
+  });
+
+  it("right-click selects an audio clip and docks the clip menu; its item dispatches the same split_stems", async () => {
+    const transport = new FakeTransport();
+    await dispatch(transport, {
+      cmd: "download_model",
+      args: { name: "htdemucs" },
+    });
+    const { clip: audioClip, audio } = await seedAudioClip(transport);
+    const { clip: patternClip } = await seedPatternClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId, queryByTestId } = utils;
+
+    // Pattern clips get no menu.
+    fireEvent.contextMenu(getByTestId(`playlist-clip-${patternClip}`));
+    expect(queryByTestId("clip-menu")).toBeNull();
+
+    fireEvent.contextMenu(getByTestId(`playlist-clip-${audioClip}`));
+    const menu = await vi.waitFor(() => getByTestId("clip-menu"));
+    // The click selected the clip it opened on.
+    expect(
+      getByTestId(`playlist-clip-${audioClip}`).getAttribute("aria-selected"),
+    ).toBe("true");
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(
+      menu.querySelector("[data-testid='clip-menu-split-stems']")!,
+    );
+    await vi.waitFor(() =>
+      expect(callsOf(spy, "split_stems")).toEqual([
+        [{ cmd: "split_stems", args: { audio } }],
+      ]),
+    );
+    // The menu closed on the pick.
+    expect(queryByTestId("clip-menu")).toBeNull();
+  });
+
+  it("the progress row shows the polled percentage and Cancel dispatches one cancel_job", async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    await dispatch(transport, {
+      cmd: "download_model",
+      args: { name: "htdemucs" },
+    });
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId, queryByTestId } = utils;
+    try {
+      selectClip(utils, clip);
+      const button = await vi.waitFor(() => getByTestId("clip-split-stems"));
+      const querySpy = vi.spyOn(transport, "query");
+      const dispatchSpy = vi.spyOn(transport, "dispatch");
+      fireEvent.click(button);
+
+      // First poll (immediate): the fake job reports 1/3 — the spy
+      // counts the call before its reply lands, so the progressbar
+      // readout is asserted inside the wait.
+      await vi.waitFor(() =>
+        expect(queriesOf(querySpy, "job_status").length).toBe(1),
+      );
+      await vi.waitFor(() => {
+        const bar = utils.getByRole("progressbar", {
+          name: "Stem split progress",
+        });
+        expect(bar.getAttribute("aria-valuenow")).toBe("33");
+        expect(bar.textContent).toContain("33%");
+      });
+
+      // The job_id the row polls is what cancel_job must carry.
+      const jobId = (
+        queriesOf(querySpy, "job_status")[0][0] as {
+          args: { job_id: string };
+        }
+      ).args.job_id;
+
+      // Second poll: 2/3.
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() =>
+        expect(
+          utils
+            .getByRole("progressbar", {
+              name: "Stem split progress",
+            })
+            .getAttribute("aria-valuenow"),
+        ).toBe("67"),
+      );
+
+      fireEvent.click(getByTestId("stem-split-cancel"));
+      await vi.waitFor(() =>
+        expect(callsOf(dispatchSpy, "cancel_job")).toEqual([
+          [{ cmd: "cancel_job", args: { job_id: jobId } }],
+        ]),
+      );
+
+      // The next poll sees the cancelled job → the row's note shows.
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => getByTestId("stem-split-cancelled"));
+      expect(queryByTestId("stem-split-progress")).toBeNull();
+      // The split never reached done → no stem tracks landed.
+      expect(
+        utils.container.querySelectorAll("[data-testid^='playlist-lane-']"),
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("polling stops after done and the landed stem tracks arrive through the mirror", async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    await dispatch(transport, {
+      cmd: "download_model",
+      args: { name: "htdemucs" },
+    });
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId, queryByTestId } = utils;
+    try {
+      selectClip(utils, clip);
+      fireEvent.click(await vi.waitFor(() => getByTestId("clip-split-stems")));
+      const querySpy = vi.spyOn(transport, "query");
+
+      // Polls 1–3: 33% → 67% → done; the row disappears and the four
+      // stem tracks land through the host's doc change (mirror
+      // refetches — nothing local).
+      await vi.waitFor(() =>
+        expect(queriesOf(querySpy, "job_status").length).toBe(1),
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() =>
+        expect(queryByTestId("stem-split-row")).toBeNull(),
+      );
+      const laneCount = () =>
+        utils.container.querySelectorAll("[data-testid^='playlist-lane-']")
+          .length;
+      await vi.waitFor(() => expect(laneCount()).toBe(5));
+
+      // No more polls after the terminal state.
+      const calls = queriesOf(querySpy, "job_status").length;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(queriesOf(querySpy, "job_status").length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the model-missing error offers Download stem model → one download_model, then Split stems works", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const { getByTestId } = utils;
+    selectClip(utils, clip);
+    fireEvent.click(await vi.waitFor(() => getByTestId("clip-split-stems")));
+
+    // The failed dispatch docks its error in the row; it names the
+    // download_model fix, so the download button shows.
+    const error = await vi.waitFor(() => getByTestId("stem-split-error"));
+    expect(error.textContent).toContain("download_model");
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(getByTestId("stem-download-model"));
+    await vi.waitFor(() =>
+      expect(callsOf(spy, "download_model")).toEqual([
+        [{ cmd: "download_model", args: { name: "htdemucs" } }],
+      ]),
+    );
+
+    // ml_status reports the instant fake download as ready — the row
+    // says to press Split stems again.
+    await vi.waitFor(() =>
+      expect(getByTestId("stem-model-progress").textContent).toContain("ready"),
+    );
+
+    // …and the retry now starts a job.
+    fireEvent.click(getByTestId("clip-split-stems"));
+    await vi.waitFor(() => expect(callsOf(spy, "split_stems")).toHaveLength(1));
+    await vi.waitFor(() => getByTestId("stem-split-progress"));
+  });
+});

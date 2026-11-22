@@ -88,9 +88,9 @@ const ENERGY_POINTS_MAX = 512;
 const TICKS_I64_MAX = 9223372036854775807;
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, preview_sample, audition_note, add_chat_message, show, select";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, preview_sample, audition_note, add_chat_message, show, select";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status";
+  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -205,10 +205,18 @@ const SAMPLE_KINDS = [
 const SEARCH_DEFAULT_LIMIT = 50;
 const SEARCH_MAX_LIMIT = 200;
 /** The fake's model manifest (the host's models.toml stand-in):
- * `clap` powers vibe search. `FAKE_MODEL_BYTES` is the fixed size
- * `ml_status` reports once the instant fake download lands. */
-const FAKE_MODELS = ["clap"];
+ * `clap` powers vibe search, `htdemucs` powers `split_stems`.
+ * `FAKE_MODEL_BYTES` is the fixed size `ml_status` reports once the
+ * instant fake download lands. */
+const FAKE_MODELS = ["clap", "htdemucs"];
 const FAKE_MODEL_BYTES = 409600;
+/** `STEM_NAMES` in crates/core/src/core.rs — the stems `split_stems`
+ * can keep, in HT-Demucs model order (a requested subset normalizes
+ * to this order). */
+const STEM_NAMES = ["drums", "bass", "other", "vocals"];
+/** `job_status` polls a running fake split needs to finish — the
+ * poll count stands in for the real job's wall-clock progress. */
+const FAKE_STEM_POLLS = 3;
 const VIEW_NAMES = ["playlist", "steps", "piano", "mixer"];
 const AUDIO_EXTS = new Set(["wav", "aif", "aiff", "flac", "mp3", "ogg"]);
 const CHAT_TEXT_MAX_CHARS = 20000;
@@ -737,6 +745,31 @@ interface FakeChatMsg {
   chips: string[];
   origin: string;
   timestamp: number;
+}
+
+/** A host-side background job — today the only kind is a `split_stems`
+ * stem split. Runtime state, never in a snapshot: `polls` stands in
+ * for wall-clock progress (the fake has no worker thread — each
+ * `job_status` advances it) and `result`/`error` hold the terminal
+ * record `job_status` keeps reporting after the job ends. */
+interface FakeJob {
+  id: string;
+  kind: "split_stems";
+  state: "running" | "done" | "cancelled" | "error";
+  progress: number;
+  polls: number;
+  /** The `project.audio` id being split and the normalized stem set. */
+  audio: string;
+  stems: string[];
+  error: string | null;
+  result: {
+    tracks: {
+      stem: string;
+      track_id: string;
+      audio_id: string;
+      clip_id: string;
+    }[];
+  } | null;
 }
 
 interface Snapshot {
@@ -1976,6 +2009,9 @@ export class FakeTransport implements Transport {
   /** Models `download_model` has "fetched" — the fake's download and
    * the folder indexing it kicks both finish inside the call. */
   private readyModels = new Set<string>();
+  /** The host's background-job table — `split_stems` adds, `cancel_job`
+   * flags, `job_status` reads (and drives the fake job forward). */
+  private jobs = new Map<string, FakeJob>();
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
   // Labels mirroring the snapshot stacks (core's `undo_labels`/
@@ -2246,6 +2282,9 @@ export class FakeTransport implements Transport {
     }
     if (name === "ml_status") {
       return Promise.resolve().then(() => this.mlStatus());
+    }
+    if (name === "job_status") {
+      return Promise.resolve().then(() => this.jobStatus(args));
     }
     return Promise.reject(
       new Error(
@@ -3338,6 +3377,7 @@ export class FakeTransport implements Transport {
         this.branches = new Map();
         this.currentBranch = "main";
         this.conflicts = [];
+        this.jobs = new Map();
         this.seedStock();
         return ok({ project: this.projectJson(this.project) }, true);
       }
@@ -6374,6 +6414,87 @@ export class FakeTransport implements Transport {
         this.readyModels.add(name);
         return ok({ status: wasReady ? "ready" : "downloading" }, false);
       }
+      // `split_stems` is a host-side job in core: the model must be
+      // downloaded, then the split runs in the background while
+      // `job_status` reports progress — the stems land as new audio
+      // tracks when it finishes. The fake has no worker thread: the
+      // job record goes on the table here and each `job_status` poll
+      // advances it until `finishStemJob` lands the tracks (ONE commit,
+      // one undo step). Runtime only: this call changes nothing in the
+      // doc, changed:false like download_model.
+      case "split_stems": {
+        const file =
+          typeof args.audio === "string"
+            ? this.project.audio[args.audio]
+            : undefined;
+        if (file === undefined) {
+          return err("invalid_args", this.unknownAudioMessage(args.audio));
+        }
+        // `validate_split_stems`: a missing list means all four; a
+        // given one must be non-empty, valid and duplicate-free, and
+        // normalizes to STEM_NAMES (model) order.
+        let stems: string[];
+        if (args.stems === undefined || args.stems === null) {
+          stems = [...STEM_NAMES];
+        } else if (!Array.isArray(args.stems) || args.stems.length === 0) {
+          return err(
+            "invalid_args",
+            `stems must not be empty — pass a subset of [${STEM_NAMES.join(", ")}] or omit it for all four`,
+          );
+        } else {
+          const seen = new Set<string>();
+          for (const s of args.stems) {
+            if (typeof s !== "string" || !STEM_NAMES.includes(s)) {
+              return err(
+                "invalid_args",
+                `unknown stem ${JSON.stringify(s)}. Valid stems: ${STEM_NAMES.join(", ")} — pass a subset or omit \`stems\` for all four`,
+              );
+            }
+            if (seen.has(s)) {
+              return err(
+                "invalid_args",
+                `duplicate stem ${JSON.stringify(s)} — pass each of ${STEM_NAMES.join(", ")} at most once`,
+              );
+            }
+            seen.add(s);
+          }
+          stems = STEM_NAMES.filter((n) => seen.has(n));
+        }
+        if (!this.modelReady("htdemucs")) {
+          return err(
+            "invalid_args",
+            'model "htdemucs" is not downloaded. Run download_model {"name":"htdemucs"} or scripts/fetch-models.sh',
+          );
+        }
+        const jobId = this.nextId();
+        this.jobs.set(jobId, {
+          id: jobId,
+          kind: "split_stems",
+          state: "running",
+          progress: 0,
+          polls: 0,
+          audio: file.id,
+          stems,
+          error: null,
+          result: null,
+        });
+        return ok({ job_id: jobId }, false);
+      }
+      // `cancel_job`: a still-running job stops and this returns its
+      // new state; an ended job reports the final one. Runtime only —
+      // cancelling never removes tracks a finished job already landed
+      // (undo does), changed:false.
+      case "cancel_job": {
+        const job =
+          typeof args.job_id === "string"
+            ? this.jobs.get(args.job_id)
+            : undefined;
+        if (job === undefined) {
+          return err("invalid_args", this.unknownJobMessage(args.job_id));
+        }
+        if (job.state === "running") job.state = "cancelled";
+        return ok({ job_id: job.id, state: job.state }, false);
+      }
       // Runtime-only preview commands: they validate like the core but
       // change nothing (changed:false), matching the real preview voice.
       case "preview_sample": {
@@ -7453,6 +7574,168 @@ export class FakeTransport implements Transport {
   /** Whether a manifest model's files are "on disk" in the fake. */
   private modelReady(name: string): boolean {
     return this.readyModels.has(name);
+  }
+
+  /**
+   * `job_status` stand-in: an unknown id rejects naming it (queries
+   * reject the promise, like `audio_peaks`). While the job runs, each
+   * call advances `polls` — the fake's stand-in for the worker's
+   * elapsed time — and the poll that reaches `FAKE_STEM_POLLS` lands
+   * the stem tracks via `finishStemJob` (a doc commit + onChange, so
+   * the mirror refreshes exactly like the host's landing). Replies
+   * keep the contract shape: `{job_id, kind, state, progress}` plus
+   * `error` or `result` in the terminal states.
+   */
+  private jobStatus(args: Record<string, unknown>): unknown {
+    const job =
+      typeof args.job_id === "string" ? this.jobs.get(args.job_id) : undefined;
+    if (job === undefined) {
+      throw new Error(this.unknownJobMessage(args.job_id));
+    }
+    if (job.state === "running") {
+      job.polls += 1;
+      job.progress = Math.min(1, job.polls / FAKE_STEM_POLLS);
+      if (job.progress >= 1) this.finishStemJob(job);
+    }
+    return {
+      job_id: job.id,
+      kind: job.kind,
+      state: job.state,
+      progress: job.progress,
+      ...(job.error !== null ? { error: job.error } : {}),
+      ...(job.result !== null ? { result: job.result } : {}),
+    };
+  }
+
+  /**
+   * The finished split's landing — `Core::add_stem_tracks` mirrored:
+   * one audio entry per stem (`derived_from {audio:<source>,
+   * kind:"stem:<stem>"}` — a re-landed split reuses it), one audio
+   * track per stem named `"<source name without extension> <stem>"`,
+   * and one clip per track at the source's earliest clip start (tick
+   * 0 when it has none) covering the file's full length. ALL in ONE
+   * commit, one undo step ("Split stems: <source>") — dispatch()'s
+   * bookkeeping is replayed by hand because this runs inside a query.
+   */
+  private finishStemJob(job: FakeJob): void {
+    const source = this.project.audio[job.audio];
+    if (source === undefined) {
+      job.state = "error";
+      job.error = `the source audio "${job.audio}" no longer exists in project.audio — nothing was landed`;
+      return;
+    }
+    // Track-name base: the source file's basename minus its extension
+    // ("song.wav" → "song drums"), like core's file_stem + "audio"
+    // fallback.
+    const dot = source.name.lastIndexOf(".");
+    const base =
+      (dot > 0 ? source.name.slice(0, dot) : source.name).trim() || "audio";
+    const start = this.project.tracks
+      .flatMap((t) => t.clips)
+      .flatMap((c) =>
+        c.type === "audio_clip" && c.takes.some((t) => t.audio === job.audio)
+          ? [c.start]
+          : [],
+      )
+      .reduce((m, s) => Math.min(m, s), Infinity);
+    const clipStart = start === Infinity ? 0 : start;
+    const trackCount = this.project.tracks.length;
+    const tracks: {
+      stem: string;
+      track_id: string;
+      audio_id: string;
+      clip_id: string;
+    }[] = [];
+    this.commit();
+    job.stems.forEach((stem, i) => {
+      const kind = `stem:${stem}`;
+      // "<base> <stem>", trimmed so the stem suffix still fits inside
+      // NAME_MAX_CHARS — core's add_stem_tracks rule.
+      const keep = Math.max(0, NAME_MAX_CHARS - stem.length - 1);
+      const stemTrackName = `${base.slice(0, keep).trimEnd()} ${stem}`;
+      // Same-provenance re-landing reuses the entry, like core's
+      // hash+derived_from check (the fake derives the hash from the
+      // source id, so it dedupes identically).
+      let audioEntry = Object.values(this.project.audio).find(
+        (a) =>
+          a.derived_from !== null &&
+          a.derived_from.audio === job.audio &&
+          a.derived_from.kind === kind,
+      );
+      if (audioEntry === undefined) {
+        const id = this.nextId();
+        audioEntry = {
+          id,
+          hash: (source.hash + stem).slice(0, 64),
+          name: stemTrackName,
+          sample_rate: source.sample_rate,
+          channels: source.channels,
+          frames: source.frames,
+          derived_from: { audio: job.audio, kind },
+        };
+        this.project.audio[id] = audioEntry;
+      }
+      const clip_id = this.nextId();
+      const track: FakeTrack = {
+        id: this.nextId(),
+        name: stemTrackName,
+        color: (trackCount + i) % TRACK_COLOR_COUNT,
+        role: "other",
+        kind: { type: "audio", arm: false, monitor: false },
+        clips: [
+          {
+            type: "audio_clip",
+            id: clip_id,
+            takes: [{ audio: audioEntry.id, src_offset_sec: 0 }],
+            active: 0,
+            start: clipStart,
+            len: Math.max(
+              1,
+              Math.round(
+                (source.frames / source.sample_rate) *
+                  this.project.tempo_bpm *
+                  16, // 960 ticks/beat ÷ 60 s/min, like add_audio_clip
+              ),
+            ),
+            gain_db: 0,
+            fade_in: 0,
+            fade_out: 0,
+            fade_curve: DEFAULT_FADE_CURVE,
+            muted: false,
+          },
+        ],
+        strip: defaultStrip(),
+        automation: [],
+        mute: false,
+        solo: false,
+      };
+      this.project.tracks.push(track);
+      tracks.push({
+        stem,
+        track_id: track.id,
+        audio_id: audioEntry.id,
+        clip_id,
+      });
+    });
+    job.state = "done";
+    job.result = { tracks };
+    // The doc-commit bookkeeping dispatch() would run, replayed for
+    // this query-side landing: one undo step + one history moment,
+    // then the change notification so the mirror refetches.
+    const label = `Split stems: ${base}`;
+    this.undoLabels.push(label);
+    this.previewing = null;
+    this.recordMoment(label);
+    this.emit();
+  }
+
+  /** `unknown_job_err`: a job id that is not on the table — names the
+   * live jobs or says there are none. */
+  private unknownJobMessage(id: unknown): string {
+    const known = [...this.jobs.keys()].join(", ");
+    return known === ""
+      ? `unknown job ${JSON.stringify(id)}: no background jobs have run — split_stems returns the job_id`
+      : `unknown job ${JSON.stringify(id)}. Known jobs: ${known}`;
   }
 
   /**

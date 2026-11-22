@@ -38,7 +38,15 @@
  * toolbar: Normalize commits ONE `normalize_clips`, Strip silence ONE
  * `strip_silence` with its threshold/min-silence/pad/fade fields —
  * both act on the selected AUDIO clips only, and a strip's returned
- * new clip ids become the selection.
+ * new clip ids become the selection. Exactly one selected audio clip
+ * (or a right-click on one, which selects it and docks a small clip
+ * menu at the clip) offers "Split stems": ONE `split_stems` on the
+ * clip's audio, then the toolbar docks a progress row polling
+ * `job_status` ~500 ms until the job leaves `running` — Cancel sends
+ * ONE `cancel_job`, a finished job's stem tracks arrive through the
+ * mirror like any host change, and a model-missing error offers ONE
+ * `download_model {"name":"htdemucs"}` whose `ml_status` progress the
+ * row reports (docs/product.md §6.16).
  */
 import {
   createEffect,
@@ -102,6 +110,78 @@ const AUTO_DB_MIN = -120;
 const AUTO_DB_MAX = 6;
 const AUTO_PAN_MIN = -1;
 const AUTO_PAN_MAX = 1;
+/** `job_status` poll interval while a stem split runs. */
+const STEM_JOB_POLL_MS = 500;
+/** `ml_status` poll interval while the stem model downloads — the
+ * same cadence Browser's indexing poll uses. */
+const STEM_MODEL_POLL_MS = 1000;
+/** The model `split_stems` needs — the name `download_model` takes. */
+const STEM_MODEL_NAME = "htdemucs";
+
+/** The docked stem-split toolbar row's one state at a time: a running
+ * job, a failure that stays until dismissed (its text may point at
+ * `download_model`), or a cancelled note — a finished job clears the
+ * row entirely (the new stem tracks arrive through the mirror). */
+type StemRow =
+  | { kind: "running"; jobId: string; progress: number }
+  | { kind: "error"; message: string }
+  | { kind: "cancelled" };
+
+/** `job_status` → the row's fields (untrusted: clamp progress to
+ * 0–1, keep only the four known states). */
+function parseJobStatus(
+  reply: unknown,
+): { state: string; progress: number; error: string | null } | null {
+  const o = reply as {
+    state?: unknown;
+    progress?: unknown;
+    error?: unknown;
+  } | null;
+  if (
+    o === null ||
+    typeof o.state !== "string" ||
+    !["running", "done", "cancelled", "error"].includes(o.state)
+  ) {
+    return null;
+  }
+  return {
+    state: o.state,
+    progress:
+      typeof o.progress === "number" && Number.isFinite(o.progress)
+        ? Math.min(1, Math.max(0, o.progress))
+        : 0,
+    error: typeof o.error === "string" ? o.error : null,
+  };
+}
+
+/** `ml_status` → the stem model's download readout (untrusted), or
+ * null when the reply carries no htdemucs entry. */
+function parseStemModel(reply: unknown): {
+  downloading: boolean;
+  ready: boolean;
+  pct: number;
+} | null {
+  const models = (reply as { models?: unknown } | null)?.models;
+  if (!Array.isArray(models)) return null;
+  const m = models.find(
+    (x) => (x as { name?: unknown } | null)?.name === STEM_MODEL_NAME,
+  ) as
+    | {
+        downloading?: unknown;
+        ready?: unknown;
+        bytes_done?: unknown;
+        bytes_total?: unknown;
+      }
+    | undefined;
+  if (m === undefined) return null;
+  const done = typeof m.bytes_done === "number" ? m.bytes_done : 0;
+  const total = typeof m.bytes_total === "number" ? m.bytes_total : 0;
+  return {
+    downloading: m.downloading === true,
+    ready: m.ready === true,
+    pct: total > 0 ? Math.floor((done / total) * 100) : 0,
+  };
+}
 
 type SnapMode = "bar" | "beat" | "step" | "off";
 const SNAP_TICKS: Record<Exclude<SnapMode, "off">, number> = {
@@ -541,6 +621,23 @@ export default function Playlist(props: {
   // Dice strength 0.1–0.9 — the popover slider and Shift+D share it;
   // view-local, never project state.
   const [diceStrength, setDiceStrength] = createSignal(0.5);
+  // The docked stem-split row's state (running job / dismissed-able
+  // error or cancelled note); the job itself lives on the host — the
+  // row only reflects what `job_status` reports.
+  const [stemRow, setStemRow] = createSignal<StemRow | null>(null);
+  // The audio clip whose right-click menu is open (anchored under the
+  // clip's left edge, like the stack popover); null = closed. A
+  // deleted clip un-renders it.
+  const [clipMenuFor, setClipMenuFor] = createSignal<string | null>(null);
+  // In-flight guard so the "Download stem model" click dispatches
+  // `download_model` once; `stemModelDl` is the htdemucs entry's
+  // ml_status readback while the fetch runs.
+  const [stemDlPending, setStemDlPending] = createSignal(false);
+  const [stemModelDl, setStemModelDl] = createSignal<{
+    downloading: boolean;
+    ready: boolean;
+    pct: number;
+  } | null>(null);
   // The track whose "+ lane" target picker is docked open; null =
   // closed. Picking a target dispatches ONE add_automation_lane.
   const [lanePickerFor, setLanePickerFor] = createSignal<string | null>(null);
@@ -1113,6 +1210,183 @@ export default function Playlist(props: {
       },
     );
   };
+
+  // Split stems (§6.16): ONE `split_stems` on the clip's active audio
+  // id — the reply's job_id starts the `job_status` poll chain (~500
+  // ms, only while the job reports `running`). Failures — the dispatch
+  // (e.g. the htdemucs model is missing) and the job's own `error`
+  // state alike — dock in the same toolbar row with a dismiss ×.
+  let stemJobTimer: ReturnType<typeof setTimeout> | undefined;
+  let stemMlTimer: ReturnType<typeof setTimeout> | undefined;
+  let stemDisposed = false;
+
+  const startStemSplit = (clip: ClipView) => {
+    if (readOnly() || stemRow()?.kind === "running") return;
+    if (clip.audio === undefined) return;
+    props.transport
+      .dispatch({ cmd: "split_stems", args: { audio: clip.audio } })
+      .then(
+        (r) => {
+          if (!r.ok) {
+            setStemRow({ kind: "error", message: r.error.message });
+            return;
+          }
+          const v = r.value as { job_id?: unknown } | null;
+          if (typeof v?.job_id !== "string") {
+            setStemRow({
+              kind: "error",
+              message: "split_stems returned no job_id",
+            });
+            return;
+          }
+          setStemRow({ kind: "running", jobId: v.job_id, progress: 0 });
+          pollStemJob(v.job_id);
+        },
+        (e) =>
+          setStemRow({
+            kind: "error",
+            message: e instanceof Error ? e.message : String(e),
+          }),
+      );
+  };
+
+  // The poll chain's each reply decides: running → update the
+  // progressbar and poll again in ~500 ms; done → the row disappears
+  // (the stem tracks land through the host's doc change — the mirror
+  // refetches on its own); cancelled/error → the row holds the note
+  // until dismissed. A failed or malformed reply stops the chain
+  // rather than guessing.
+  const pollStemJob = (jobId: string) => {
+    props.transport
+      .query({ query: "job_status", args: { job_id: jobId } })
+      .then(
+        (v) => {
+          if (stemDisposed) return;
+          const st = parseJobStatus(v);
+          if (st === null) {
+            stemJobTimer = undefined;
+            setStemRow({
+              kind: "error",
+              message: "job_status returned an unreadable reply",
+            });
+            return;
+          }
+          if (st.state === "running") {
+            setStemRow({ kind: "running", jobId, progress: st.progress });
+            stemJobTimer = setTimeout(
+              () => pollStemJob(jobId),
+              STEM_JOB_POLL_MS,
+            );
+            return;
+          }
+          stemJobTimer = undefined;
+          if (st.state === "done") {
+            setStemRow(null);
+          } else if (st.state === "cancelled") {
+            setStemRow({ kind: "cancelled" });
+          } else {
+            setStemRow({
+              kind: "error",
+              message: st.error ?? "stem split failed",
+            });
+          }
+        },
+        () => {
+          if (stemDisposed) return;
+          stemJobTimer = undefined;
+          setStemRow({
+            kind: "error",
+            message: "lost contact with the stem split job",
+          });
+        },
+      );
+  };
+
+  /** Cancel: ONE `cancel_job` — the poll chain reads the job's
+   * cancelled state on its next tick and docks the note. */
+  const cancelStemJob = () => {
+    const row = stemRow();
+    if (row?.kind !== "running") return;
+    props.transport
+      .dispatch({ cmd: "cancel_job", args: { job_id: row.jobId } })
+      .then(
+        (r) => {
+          if (!r.ok) {
+            setStemRow({ kind: "error", message: r.error.message });
+          }
+        },
+        (e) =>
+          setStemRow({
+            kind: "error",
+            message: e instanceof Error ? e.message : String(e),
+          }),
+      );
+  };
+
+  // A model-missing error offers the fix itself: ONE
+  // `download_model {"name":"htdemucs"}`, then `ml_status` polls
+  // (~1 s, only while the entry reports downloading) report the
+  // fetch's progress in the row — the user presses Split stems again
+  // once it lands.
+  const downloadStemModel = () => {
+    if (stemDlPending()) return;
+    setStemDlPending(true);
+    props.transport
+      .dispatch({ cmd: "download_model", args: { name: STEM_MODEL_NAME } })
+      .then(
+        (r) => {
+          setStemDlPending(false);
+          if (r.ok) {
+            pollStemModel();
+          } else {
+            setStemRow({ kind: "error", message: r.error.message });
+          }
+        },
+        (e) => {
+          setStemDlPending(false);
+          setStemRow({
+            kind: "error",
+            message: e instanceof Error ? e.message : String(e),
+          });
+        },
+      );
+  };
+
+  const pollStemModel = () => {
+    props.transport.query({ query: "ml_status", args: {} }).then(
+      (v) => {
+        if (stemDisposed) return;
+        const m = parseStemModel(v);
+        setStemModelDl(m);
+        if (m !== null && m.downloading) {
+          stemMlTimer = setTimeout(pollStemModel, STEM_MODEL_POLL_MS);
+        } else {
+          stemMlTimer = undefined;
+        }
+      },
+      () => {
+        // A failed poll stops the chain; the row keeps its last value.
+        stemMlTimer = undefined;
+      },
+    );
+  };
+
+  // Right-click an audio clip: select it and dock the clip menu at its
+  // left edge (anchored like the stack popover — Escape or a click
+  // outside closes it). Pattern clips keep the browser default.
+  const onClipContextMenu = (e: MouseEvent, clip: ClipView) => {
+    if (clip.kind !== "audio") return;
+    e.preventDefault();
+    e.stopPropagation();
+    setSelected(new Set([clip.id]));
+    setClipMenuFor(clip.id);
+  };
+
+  onCleanup(() => {
+    stemDisposed = true;
+    if (stemJobTimer !== undefined) clearTimeout(stemJobTimer);
+    if (stemMlTimer !== undefined) clearTimeout(stemMlTimer);
+  });
 
   /** The slot's active pattern id (what a linked clip plays). */
   const slotPattern = (slotId: string): string | undefined => {
@@ -2086,6 +2360,117 @@ export default function Playlist(props: {
               />
               ms
             </label>
+            <Show when={selAudioClip()}>
+              {(clip) => (
+                <button
+                  type="button"
+                  data-testid="clip-split-stems"
+                  disabled={
+                    clip().audio === undefined || stemRow()?.kind === "running"
+                  }
+                  title="Split this clip's audio into drums, bass, vocals and other as new linked audio tracks — runs in the background with progress here."
+                  onClick={() => startStemSplit(clip())}
+                >
+                  Split stems
+                </button>
+              )}
+            </Show>
+          </span>
+        </Show>
+        <Show when={stemRow() !== null}>
+          <span class="pl-stems" data-testid="stem-split-row">
+            <Show when={stemRow()?.kind === "running"}>
+              <span
+                role="progressbar"
+                aria-label="Stem split progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(
+                  (stemRow() as { progress: number }).progress * 100,
+                )}
+                data-testid="stem-split-progress"
+              >
+                Splitting stems…{" "}
+                {Math.round((stemRow() as { progress: number }).progress * 100)}
+                %
+              </span>
+              <button
+                type="button"
+                data-testid="stem-split-cancel"
+                title="Cancel the running stem split."
+                onClick={cancelStemJob}
+              >
+                Cancel
+              </button>
+            </Show>
+            <Show when={stemRow()?.kind === "error"}>
+              <span
+                class="field-error"
+                role="alert"
+                data-testid="stem-split-error"
+              >
+                {(stemRow() as { message: string }).message}
+              </span>
+              <Show
+                when={(stemRow() as { message: string }).message.includes(
+                  "download_model",
+                )}
+              >
+                <button
+                  type="button"
+                  data-testid="stem-download-model"
+                  disabled={
+                    stemDlPending() || stemModelDl()?.downloading === true
+                  }
+                  title="Download the local HT-Demucs model stem splitting needs, then press Split stems again."
+                  onClick={downloadStemModel}
+                >
+                  Download stem model
+                </button>
+                <Show
+                  when={
+                    stemModelDl() !== null &&
+                    (stemModelDl()!.downloading || stemModelDl()!.ready)
+                  }
+                >
+                  <span
+                    class="pl-stems-dl"
+                    role="status"
+                    data-testid="stem-model-progress"
+                  >
+                    {stemModelDl()!.downloading
+                      ? `Downloading stem model… ${stemModelDl()!.pct}%`
+                      : "Stem model ready — press Split stems again"}
+                  </span>
+                </Show>
+              </Show>
+              <button
+                type="button"
+                data-testid="stem-split-dismiss"
+                aria-label="Dismiss stem split error"
+                title="Dismiss the stem split error."
+                onClick={() => {
+                  setStemRow(null);
+                  setStemModelDl(null);
+                }}
+              >
+                ×
+              </button>
+            </Show>
+            <Show when={stemRow()?.kind === "cancelled"}>
+              <span class="pl-stems-note" data-testid="stem-split-cancelled">
+                Stem split cancelled
+              </span>
+              <button
+                type="button"
+                data-testid="stem-split-dismiss"
+                aria-label="Dismiss stem split note"
+                title="Dismiss the stem split note."
+                onClick={() => setStemRow(null)}
+              >
+                ×
+              </button>
+            </Show>
           </span>
         </Show>
         <Show when={error() !== null}>
@@ -2585,6 +2970,7 @@ export default function Playlist(props: {
                             }
                             onMouseDown={(e) => onClipMouseDown(e, clip)}
                             onDblClick={(e) => onClipDblClick(e, clip)}
+                            onContextMenu={(e) => onClipContextMenu(e, clip)}
                           >
                             <span class="pl-clip-name">{clipName(clip)}</span>
                             <Show
@@ -2692,6 +3078,26 @@ export default function Playlist(props: {
                         />
                       )}
                     </Show>
+                    <Show
+                      when={track.clips.find(
+                        (c) => c.id === clipMenuFor() && c.kind === "audio",
+                      )}
+                    >
+                      {(clip) => (
+                        <ClipMenu
+                          leftPx={clip().start / TICKS_PER_PX}
+                          onSplitStems={() => {
+                            // Grab the clip BEFORE closing — the Show's
+                            // render-prop accessor goes stale once its
+                            // `when` clears.
+                            const c = clip();
+                            setClipMenuFor(null);
+                            startStemSplit(c);
+                          }}
+                          onClose={() => setClipMenuFor(null)}
+                        />
+                      )}
+                    </Show>
                   </div>
                 </div>
                 <For each={track.lanes}>
@@ -2757,6 +3163,71 @@ export default function Playlist(props: {
           </Show>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The clip context menu — one action row docked under the audio clip a
+ * right-click opened it on (positioned inside the lane's clip area at
+ * the clip's left edge, anchored like the stack popover): not a
+ * floating window, no drag, Escape or a click outside closes it. The
+ * item fires the same `split_stems` the toolbar button does, on the
+ * clip the menu opened on — the right-click already selected it.
+ */
+function ClipMenu(props: {
+  /** px offset of the anchor clip's left edge inside the lane's clip
+   * area — the menu docks under that edge. */
+  leftPx: number;
+  onSplitStems(): void;
+  onClose(): void;
+}) {
+  let rootEl: HTMLDivElement | undefined;
+
+  onMount(() => {
+    // Escape closes; a mousedown outside the menu closes — another
+    // clip's contextmenu then re-opens it on that clip. Capture phase:
+    // clip handlers stopPropagation before bubble.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        props.onClose();
+      }
+    };
+    const onDown = (e: MouseEvent) => {
+      const t = e.target;
+      if (!(t instanceof Node) || rootEl?.contains(t)) return;
+      props.onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("mousedown", onDown, true);
+    onCleanup(() => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mousedown", onDown, true);
+    });
+  });
+
+  return (
+    <div
+      ref={rootEl}
+      class="clip-menu"
+      data-testid="clip-menu"
+      role="menu"
+      aria-label="Clip actions"
+      style={{ left: `${props.leftPx}px` }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        class="clip-menu-item"
+        data-testid="clip-menu-split-stems"
+        title="Split this clip's audio into drums, bass, vocals and other as new linked audio tracks — runs in the background."
+        onClick={() => props.onSplitStems()}
+      >
+        Split stems
+      </button>
     </div>
   );
 }

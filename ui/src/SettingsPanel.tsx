@@ -5,10 +5,11 @@
  * the recording latency offset from the same query, committed with
  * `set_latency_offset` once on Enter/blur, and a `run_latency_calibration`
  * loopback button. M11 adds the AI models row: `ml_status` reports each
- * manifest model's state and `download_model` fetches it — the panel
- * polls `ml_status` (~1 s) only while a download is in flight. Replies
- * are re-queried after every dispatch — the core is truth, never a
- * UI-local copy.
+ * manifest model's state and Download AI models fetches EVERY missing
+ * one — one `download_model` per missing model, in manifest order —
+ * then the panel polls `ml_status` (~1 s) only while a download is in
+ * flight. Replies are re-queried after every dispatch — the core is
+ * truth, never a UI-local copy.
  */
 import {
   createEffect,
@@ -228,31 +229,43 @@ export default function SettingsPanel(props: {
       });
   };
 
-  /** First manifest model that still needs fetching — the button's
-   * target (an errored model is retryable, so it counts too). */
-  const modelToFetch = () => models().find((m) => !m.ready && !m.downloading);
+  /** Every manifest model that still needs fetching — the button's
+   * targets, in manifest order (an errored model is retryable, so it
+   * counts too). */
+  const modelsToFetch = () =>
+    models().filter((m) => !m.ready && !m.downloading);
   const downloadDisabled = () =>
     !runtimeAvailable() ||
     downloadPending() ||
     models().length === 0 ||
     models().some((m) => m.downloading) ||
-    modelToFetch() === undefined;
+    modelsToFetch().length === 0;
 
+  // One `download_model` per missing model, sequentially in manifest
+  // order — the host runs each fetch in the background and a repeat
+  // call never double-spawns it; the pending flag guards the whole
+  // batch so one click never dispatches the same model twice.
   const downloadModels = () => {
-    const m = modelToFetch();
-    if (m === undefined) return;
+    const missing = modelsToFetch();
+    if (missing.length === 0) return;
     setDownloadPending(true);
-    props.transport
-      .dispatch({ cmd: "download_model", args: { name: m.name } })
-      .then((r) => {
-        setDownloadPending(false);
-        if (r.ok) {
-          setError(null);
-          refreshMl();
-        } else {
+    (async () => {
+      for (const m of missing) {
+        const r = await props.transport.dispatch({
+          cmd: "download_model",
+          args: { name: m.name },
+        });
+        if (!r.ok) {
           setError(r.error.message);
+          setDownloadPending(false);
+          refreshMl();
+          return;
         }
-      });
+      }
+      setError(null);
+      setDownloadPending(false);
+      refreshMl();
+    })();
   };
 
   /** The row's one-word status: a live download shows whole-percent
