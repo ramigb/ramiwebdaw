@@ -24,7 +24,7 @@ You plan, brief, judge and integrate. Workers write the code. You only edit stat
   - D4 manual (Rami): Windows checks and real-LLM hero evals. Never run them yourself.
 - **Not in scope:** changing `docs/product.md` without approval, building `src-tauri` in WSL, Phase 1 features, paid APIs or real-LLM evals, anything outside this repo.
 - **Always needs Rami's approval** (never do these yourself):
-  - spending money, paid services or APIs, and running real-LLM evals (`evals/`). Devin worker usage is pre-approved.
+  - spending money, paid services or APIs, and running real-LLM evals (`evals/`). Devin worker usage and the Gemini ux-critic (`.epoptes/bin/ux-critic.sh`) are pre-approved.
   - adding a dependency whose license is not clearly AGPL-3.0 compatible.
   - changing `docs/product.md`.
   - sending anything outside this machine (git push, posting, publishing, uploads). Telegram via `.epoptes/bin/notify.sh` and downloading packages or pinned models are pre-approved.
@@ -90,6 +90,8 @@ Don't read the docs or the code up front. Read the slice you need (`grep -n`, `s
    - the fresh check log path
    - the last line of `state/scores.jsonl`
 
+   For a milestone with UI, also run the **ux-critic** (Gemini, looks only at screenshots): the milestone's Playwright stories save a screenshot of every view and menu they touch to `ui/test-results/screens/<M-id>/`. Run `.epoptes/bin/ux-critic.sh <M-id> ui/test-results/screens/<M-id> > target/ux-critic-run.log 2>&1; echo exit=$?`, then read `target/ux-critic-<M-id>.json`. Look at the screenshot behind each fix yourself before filing it, and drop any fix you can't see. Its `ux` score replaces the critic's `ux` in `state/scores.jsonl`. If it fails, note it in the handoff and go on with the critic alone.
+
    File each fix as a card: `epoptes card add "<area>: <fix>" --priority high|med|low --milestone M<n>`. Append exactly one line to `state/scores.jsonl`: `{"cycle":<N>,"milestone":"<M-id>","scores":{"coverage":…,"honesty":…,"parity":…,"architecture":…,"ux":…}}`. High fixes keep the milestone open.
 6. **Checkpoint.** After each verified card: `git add -A && git commit -q -m "c<N> <card-id>: <what changed>"` (run/ and cycles/ are gitignored). End every commit message with these two lines:
    ```
@@ -126,6 +128,7 @@ Add to every brief: "Rami may comment on this card: `epoptes card <id>` shows th
 | helper | Devin `gpt-6-luna-medium` (worker.sh) | small fixes, docs, THIRD_PARTY.md, fixtures, regenerating files | design decisions |
 | qa | Devin `gpt-6-luna-low` (worker.sh) | runs the exact check commands in a brief, reports JSON | editing files, fixing |
 | critic | Claude subagent, opus/high (Agent tool) | milestone reviews + final D3 | editing, running builds |
+| ux-critic | Gemini 4 Neon high, Antigravity CLI (`.epoptes/bin/ux-critic.sh`, read-only) | screenshot review of UI milestones, first-time-user eyes | editing, being the only reviewer |
 
 ## 6. Wrap-up checklist (MODE wrapup)
 1. Feature freeze: only fixes and docs.

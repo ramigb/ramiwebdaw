@@ -7,7 +7,7 @@
       "Bash(mkdir *)", "Bash(cp *)", "Bash(mv *)", "Bash(date *)", "Bash(pgrep *)", "Bash(kill *)",
       "Bash(cargo *)", "Bash(npm *)", "Bash(npx *)", "Bash(node *)", "Bash(rustup *)",
       "Bash(bash scripts/*)", "Bash(scripts/*)", "Bash(timeout *)",
-      "Bash(.epoptes/bin/worker.sh *)", "Bash(.epoptes/bin/notify.sh *)",
+      "Bash(.epoptes/bin/worker.sh *)", "Bash(.epoptes/bin/ux-critic.sh *)", "Bash(.epoptes/bin/notify.sh *)",
       "Bash(git status *)", "Bash(git status)", "Bash(git diff *)", "Bash(git diff)", "Bash(git log *)",
       "Bash(git add *)", "Bash(git commit *)", "Bash(git restore *)", "Bash(git stash push *)", "Bash(git tag *)",
       "Bash(git show *)", "Bash(git clean -fd -- *)", "Bash(rm -f *)"

@@ -18,7 +18,7 @@
     "touching anything outside ~/code/ramiwebdaw"
   ],
   "approval_required": [
-    "spending money, paid services or APIs, and running real-LLM evals (evals/); Devin worker usage is pre-approved",
+    "spending money, paid services or APIs, and running real-LLM evals (evals/); Devin worker usage and the Gemini ux-critic (.epoptes/bin/ux-critic.sh) are pre-approved",
     "adding a dependency whose license is not clearly AGPL-3.0 compatible (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, LGPL, GPL-3.0 are fine)",
     "changing docs/product.md (architecture swaps are allowed and logged under Deviations in docs/architecture.md)",
     "sending anything outside this machine (git push, posting, publishing, uploads); Telegram notifications via .epoptes/bin/notify.sh and downloading packages or pinned models are pre-approved"
