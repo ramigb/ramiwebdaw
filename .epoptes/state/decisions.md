@@ -211,3 +211,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-22 · M14 dice: swing mutator clamp(old + strength·U(±0.35), 0, 0.75) on rhythm/all; taste pull = 60% lerp to profile swing, 50% lerp to role velocity (velocity/all focus); use_taste default true · same notes per seed as before; 500-seed test shows ~2× closer
 2026-11-22 · M14 agent: each turn adds a <taste> block (active name + notes) only when notes exist; stats stay behind get_taste · keeps context small
 2026-11-22 · M14 test safety: check.sh / milestones-check.sh export RDAW_TASTE_DIR=mktemp, evals/lib.mjs + playwright config default it too · tests must never touch Rami's real taste profiles
+2026-11-22 · M15 uses iroh 1.5 / iroh-blobs 0.105 (MIT OR Apache-2.0, AGPL-compatible, no approval needed) · architecture names "iroh 1.0"; 1.5 is the current stable 1.x.
+2026-11-22 · M15 "3 headless peers on localhost": rdaw-net tests run 3 in-process peers (Core + endpoint) for convergence/blobs/revoke/malformed; one headless test spawns real rdaw-headless --peer processes for join + converge · matches architecture.md testing table, keeps tests fast.
+2026-11-22 · M15 Playwright "2 browser contexts": two headless peers joined by ticket, one context each · a single shared headless would not test sync.

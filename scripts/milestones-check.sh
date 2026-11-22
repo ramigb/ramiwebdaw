@@ -1323,8 +1323,70 @@ check_M13() {
 
 # M14
 check_M14() {
-    echo "M14: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M14 taste core tests =="
+    if cargo test -p rdaw-core --test taste -- --nocapture 2>&1 | tee target/ms-M14-core.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M14-core.log \
+        keeping_high_swing_dice_results_shifts_swing_mean \
+        dice_with_profile_is_closer_to_profile_over_500_seeds \
+        taste_export_contains_no_paths_names_or_peer_ids || status=1
+
+    echo "== M14 taste headless test =="
+    if cargo test -p rdaw-headless --lib import_taste_set_active_get_taste_via_agent_tools -- --nocapture 2>&1 | tee target/ms-M14-headless.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M14-headless.log \
+        import_taste_set_active_get_taste_via_agent_tools || status=1
+
+    echo "== M14 taste scripted turn =="
+    if cargo build -q -p rdaw-headless 2>&1 | tee target/ms-M14-headless-build.log; then
+        :
+    else
+        status=1
+    fi
+    if (cd ui && node ../evals/turns.mjs) 2>&1 | tee target/ms-M14-turns.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -Fqx "PASS taste" target/ms-M14-turns.log; then
+        :
+    else
+        echo "MISSING PASS: taste" >&2
+        status=1
+    fi
+
+    echo "== M14 taste Playwright story =="
+    if (cd ui && npx playwright test e2e/taste.spec.ts) 2>&1 | tee target/ms-M14-pw.log; then
+        :
+    else
+        status=1
+    fi
+    for title in \
+        "taste note round trip: export, import, set active, get_taste returns it"; do
+        if ! { grep -F "$title" target/ms-M14-pw.log | grep -Fq "✓"; }; then
+            echo "MISSING PASS: $title" >&2
+            status=1
+        fi
+    done
+    if grep -q "skipped" target/ms-M14-pw.log; then
+        echo "MISSING PASS: taste Playwright story skipped" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M15
