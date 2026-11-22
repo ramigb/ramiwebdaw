@@ -280,4 +280,64 @@ describe("slicer view", () => {
     );
     expect(queryByTestId("slicer-view")).toBeNull();
   });
+
+  it("flags number each marker like Steps' Slice rows", async () => {
+    // First marker away from 0 on purpose: slice 1 starts at marker 0
+    // ([markers[0], markers[1])), so flag "1" rides marker 0 — there is
+    // no implied slice before the first marker.
+    const { getByTestId, queryByTestId, wave } = await renderSlicer([
+      0.2, 1, 2.5,
+    ]);
+
+    // The canvas reports the slice count (one Steps row per marker)
+    // so tests needn't read pixels.
+    const canvas = wave.querySelector("canvas");
+    expect(canvas?.getAttribute("data-slice-count")).toBe("3");
+
+    // Flag N sits on marker N-1 — the same N Steps labels "Slice N"
+    // on the row that plays it (key root + N-1).
+    expect(wave.querySelectorAll("[data-slice-flag]")).toHaveLength(3);
+    expect(getByTestId("slice-flag-0").textContent).toBe("1");
+    expect(getByTestId("slice-flag-1").textContent).toBe("2");
+    expect(getByTestId("slice-flag-2").textContent).toBe("3");
+    expect(queryByTestId("slice-flag-3")).toBeNull();
+
+    // Flags never widen a marker's drag target.
+    expect(
+      (getByTestId("slice-flag-0") as HTMLElement).style.pointerEvents,
+    ).toBe("none");
+  });
+
+  it("the selected marker keeps the distinct selected colour and width", async () => {
+    const { getByTestId } = await renderSlicer();
+    const marker = getByTestId("slice-marker-1");
+    const line = () => marker.firstElementChild as HTMLElement;
+
+    // Plain marker: a 1 px accent line (jsdom may serialize the hex
+    // as rgb, so match either form).
+    expect(line().style.width).toBe("1px");
+    expect(line().getAttribute("style") ?? "").toMatch(
+      /#4f8cff|rgb\(79,\s*140,\s*255\)/i,
+    );
+
+    // A click selects it: the line swaps to 2 px --text-primary so the
+    // selection still reads among the accent flags.
+    pointer(marker, "pointerdown", { clientX: 40 });
+    windowPointer("pointerup", 40);
+    await waitFor(() =>
+      expect(marker.getAttribute("data-selected")).toBe("true"),
+    );
+    expect(line().style.width).toBe("2px");
+    expect(line().getAttribute("style") ?? "").toMatch(
+      /#e7e9ee|rgb\(231,\s*233,\s*238\)/i,
+    );
+
+    // A neighbor stays the plain 1 px accent marker.
+    const other = getByTestId("slice-marker-0")
+      .firstElementChild as HTMLElement;
+    expect(other.style.width).toBe("1px");
+    expect(other.getAttribute("style") ?? "").toMatch(
+      /#4f8cff|rgb\(79,\s*140,\s*255\)/i,
+    );
+  });
 });

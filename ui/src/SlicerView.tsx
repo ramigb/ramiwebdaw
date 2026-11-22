@@ -36,9 +36,12 @@ const PEAK_BUCKETS = 2048;
 
 /** Flat colors for canvas — canvas can't read CSS vars cheaply. */
 const C_WAVE = "#a9aeba"; // --text-secondary
-/** Marker line colors: plain --text-primary, selected --accent. */
-const C_MARKER = "#e7e9ee";
-const C_MARKER_SELECTED = "#4f8cff";
+/** Marker line colors: plain --accent (the flag color Steps' "Slice N"
+ * rows share), selected --text-primary at 2 px so selection still reads. */
+const C_MARKER = "#4f8cff";
+const C_MARKER_SELECTED = "#e7e9ee";
+/** Flag number text — --bg-0, for contrast on the accent flag. */
+const C_FLAG_TEXT = "#101114";
 
 /** px gap a dragged marker keeps from its neighbors and the file end —
  * `set_slice_markers` requires strictly increasing times below the
@@ -563,6 +566,7 @@ export default function SlicerView(props: {
               canvas = el;
               draw();
             }}
+            data-slice-count={markers().length}
             style={{
               display: "block",
               width: "100%",
@@ -603,12 +607,47 @@ export default function SlicerView(props: {
                     top: "0",
                     bottom: "0",
                     left: "50%",
-                    width: "2px",
+                    width: selected() === i() ? "2px" : "1px",
                     transform: "translateX(-50%)",
                     background:
                       selected() === i() ? C_MARKER_SELECTED : C_MARKER,
                   }}
                 />
+              </div>
+            )}
+          </For>
+          {/* Numbered flags, one per marker — Steps' slice i (key
+              root+i) spans [markers[i], markers[i+1]), so flag i+1 sits
+              at marker i. pointer-events:none keeps marker hit-testing
+              untouched; the flag still moves with a drag preview. */}
+          <For each={markers()}>
+            {(_, i) => (
+              <div
+                data-slice-flag
+                data-testid={`slice-flag-${i()}`}
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  top: "0",
+                  // Centered on the marker's x, clamped 8 px (half the
+                  // flag width) off the strip edges so an edge marker's
+                  // flag stays readable.
+                  left: `clamp(8px, ${markerPct(i())}%, calc(100% - 8px))`,
+                  transform: "translateX(-50%)",
+                  "min-width": "16px",
+                  height: "16px",
+                  padding: "0 2px",
+                  "box-sizing": "border-box",
+                  background: C_MARKER,
+                  color: C_FLAG_TEXT,
+                  "font-size": "var(--text-xs)",
+                  "font-family": "var(--font-sans)",
+                  "line-height": "16px",
+                  "text-align": "center",
+                  "pointer-events": "none",
+                }}
+              >
+                {i() + 1}
               </div>
             )}
           </For>
