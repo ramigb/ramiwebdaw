@@ -598,6 +598,7 @@ export default function App(props: { transport?: Transport }) {
                 type="button"
                 class="first-run-hint-link"
                 data-testid="first-run-hint-steps"
+                aria-label="Open the Steps view"
                 title="Open the Steps view (F6)"
                 onClick={() => showAndFocus("steps", "step-sequencer")}
               >
