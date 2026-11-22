@@ -2537,6 +2537,18 @@ mod tests {
         // covers the clip's start).
         d.call("stop", json!({})).unwrap();
         d.call("set_playhead", json!({"ticks": 3840})).unwrap();
+        // C-257: until the seek drains, the published playhead still
+        // reads the first take's end (≥ 4 224), so the wait below would
+        // return at once under load and stop an empty, unstamped take.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while d.call("get_transport", json!({})).unwrap().value["playhead_ticks"]
+            .as_u64()
+            .unwrap_or(u64::MAX)
+            >= 3840 + 384
+        {
+            assert!(std::time::Instant::now() < deadline, "seek never drained");
+            std::thread::yield_now();
+        }
         d.call("start_recording", json!({})).unwrap();
         wait_playhead(&mut d, 3840 + 384);
         let ok = d.call("stop_recording", json!({})).unwrap();

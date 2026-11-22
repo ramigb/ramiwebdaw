@@ -1058,3 +1058,6 @@
 {"ts":"2026-11-22T07:39:17.398Z","op":"comment","id":"C-257","text":"c40: failed again in check-c40b (2nd take landed as a new clip -m vs -k). 2 of the last 4 full check.sh runs. The 2 new record_bars tests (C-251) add ~20 s of real-time capture in parallel → more contention. Now high: blocks D1.","by":"orchestrator","cycle":40}
 {"ts":"2026-11-22T07:42:59.016Z","op":"set","id":"C-254","by":"orchestrator","cycle":40,"column":"done"}
 {"ts":"2026-11-22T07:42:59.018Z","op":"comment","id":"C-254","text":"capture.spec.ts: Hum + Beatbox buttons on live headless via --fake-input (generated WAV), one undo step, transport restored; InstrumentPanel status-wipe bug fixed","by":"orchestrator","cycle":40}
+{"ts":"2026-11-22T07:46:24.751Z","op":"set","id":"C-257","by":"orchestrator","cycle":41,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T07:52:10.709Z","op":"set","id":"C-257","by":"orchestrator","cycle":41,"column":"done"}
+{"ts":"2026-11-22T07:52:10.712Z","op":"comment","id":"C-257","text":"test race fixed: 2nd take waits for the seek back to drain before waiting for the playhead to pass 4224; 10/10 under 16 busy cores; check-c41 green","by":"orchestrator","cycle":41}
