@@ -1101,3 +1101,9 @@
 {"ts":"2026-11-22T08:57:21.361Z","op":"comment","id":"C-266","text":"set_keeper/clean_stack feed the active taste profile (swing, tempo, velocity per role, dice kept/discarded); taste_warning on save error; 4 core tests","by":"orchestrator","cycle":42}
 {"ts":"2026-11-22T08:57:21.671Z","op":"set","id":"C-269","by":"orchestrator","cycle":42,"column":"done"}
 {"ts":"2026-11-22T08:57:21.673Z","op":"comment","id":"C-269","text":"Settings → Taste section (TasteSection.tsx): profile picker, stats, notes add/remove, export/import, all dispatches; 5 vitest","by":"orchestrator","cycle":42}
+{"ts":"2026-11-22T08:57:22.572Z","op":"set","id":"C-267","by":"orchestrator","cycle":42,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T08:57:22.845Z","op":"set","id":"C-270","by":"orchestrator","cycle":42,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T09:10:09.142Z","op":"set","id":"C-267","by":"orchestrator","cycle":42,"column":"done"}
+{"ts":"2026-11-22T09:10:09.149Z","op":"comment","id":"C-267","text":"dice: seeded swing mutator (rhythm/all), TastePull toward profile swing + per-role velocity, use_taste arg, taste_used reply; 500-seed test (swing 0.22 vs 0.56, vel 0.20 vs 0.39)","by":"orchestrator","cycle":42}
+{"ts":"2026-11-22T09:10:09.486Z","op":"set","id":"C-270","by":"orchestrator","cycle":42,"column":"done"}
+{"ts":"2026-11-22T09:10:09.493Z","op":"comment","id":"C-270","text":"agent: <taste> block (active name+notes) per turn, system.md taste line, plans/taste.ts, turns.mjs PASS taste, 3 vitest","by":"orchestrator","cycle":42}

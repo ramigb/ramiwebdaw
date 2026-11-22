@@ -125,3 +125,5 @@ One row per round, newest at the bottom.
 | c41 | 0h34m | C-24, C-264 | ok | M14 split into 9 cards; core taste module + 7 tests |
 | c41 | 0h48m | C-265 | ok | 6 taste tools; export redacts paths; committed with D1 red (types.ts, fake.ts) |
 | c41 | 1h15m | C-273 | ok | fake.ts taste tools + types.ts regen: D1 green again |
+| c42 | 0h13m | C-266, C-269 | ok | keep signals teach taste; Settings → Taste section; D1 green |
+| c42 | 0h40m | C-267, C-270 | ok | dice pulls toward taste (500 seeds); agent sees taste; PASS taste |

@@ -251,6 +251,7 @@ fn command_dice_sig(
             strength,
             seed,
             focus: None,
+            use_taste: None,
         },
     );
     let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
@@ -371,6 +372,7 @@ fn dice_1000_seeds_in_key_inside_pattern_non_empty() {
                 strength: 0.9,
                 seed: Some(seed),
                 focus: None,
+                use_taste: None,
             },
         );
         let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
@@ -419,6 +421,7 @@ fn dice_adds_active_alternative_with_dice_origin() {
             strength: 0.7,
             seed: Some(99),
             focus: None,
+            use_taste: None,
         },
     );
     let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
@@ -467,6 +470,7 @@ fn dice_adds_active_alternative_with_dice_origin() {
             strength: 0.5,
             seed: None,
             focus: Some("rhythm".to_string()),
+            use_taste: None,
         },
     );
     let derived = v["seed"].as_u64().expect("derived seed");
@@ -489,6 +493,7 @@ fn dice_errors_are_fixable() {
         strength,
         seed: None,
         focus: focus.map(str::to_string),
+        use_taste: None,
     };
 
     // Bad strength states the valid range.
@@ -511,4 +516,78 @@ fn dice_errors_are_fixable() {
     // Unknown slot lists the valid slot ids.
     let e = err(&mut core, dice("ghost", 0.5, None));
     assert!(e.contains(&slot), "lists the valid slot: {e}");
+}
+
+// ── M14-4: the swing mutator ────────────────────────────────────────
+
+#[test]
+fn dice_rhythm_focus_varies_swing() {
+    let pat = drum_pattern(); // swing 0.0
+    let kind = drum_kind();
+    let no_pull = dice::TastePull::default();
+    let mut rhythm_changed = false;
+    let mut all_changed = false;
+    for seed in 0..64_u64 {
+        for (focus, flag) in [
+            (Focus::Rhythm, &mut rhythm_changed),
+            (Focus::All, &mut all_changed),
+        ] {
+            let out = dice::mutate_full(&pat, &kind, 0.7, seed, focus, no_pull);
+            assert!(
+                out.swing.is_finite() && (0.0..=0.75).contains(&out.swing),
+                "seed {seed} focus {focus:?}: swing {}",
+                out.swing
+            );
+            // The swing draw comes last off the same stream — the notes
+            // are identical to a plain `mutate` on the same inputs.
+            assert_eq!(
+                sig(&dice::mutate(&pat, &kind, 0.7, seed, focus)),
+                sig(&out.notes),
+                "seed {seed} focus {focus:?}: notes differ from mutate"
+            );
+            if (out.swing - pat.swing).abs() > 1e-9 {
+                *flag = true;
+            }
+        }
+        // Pitch/velocity never touch swing.
+        for focus in [Focus::Pitch, Focus::Velocity] {
+            let out = dice::mutate_full(&pat, &kind, 0.7, seed, focus, no_pull);
+            assert_eq!(
+                out.swing, pat.swing,
+                "seed {seed} focus {focus:?} changed swing"
+            );
+        }
+        // Strength 0 never touches swing either.
+        let out = dice::mutate_full(&pat, &kind, 0.0, seed, Focus::All, no_pull);
+        assert_eq!(out.swing, pat.swing, "seed {seed} strength 0 changed swing");
+    }
+    assert!(rhythm_changed, "no seed varied swing under rhythm focus");
+    assert!(all_changed, "no seed varied swing under all focus");
+
+    // Through the command the new swing lands on the new pattern.
+    let mut core = Core::new_empty();
+    let (_t, pid0, slot) = make_slot(&mut core, None, &drum_new_notes());
+    let mut wrote_swing = false;
+    for seed in 0..64_u64 {
+        let v = dispatch(
+            &mut core,
+            Command::Dice {
+                slot: slot.clone(),
+                strength: 0.7,
+                seed: Some(seed),
+                focus: Some("rhythm".to_string()),
+                use_taste: None,
+            },
+        );
+        let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
+        let new_swing = core.project().patterns[&pid].swing;
+        if (new_swing - core.project().patterns[&pid0].swing).abs() > 1e-9 {
+            wrote_swing = true;
+        }
+        dispatch(&mut core, Command::Undo {});
+        if wrote_swing {
+            break;
+        }
+    }
+    assert!(wrote_swing, "no command roll wrote a new swing");
 }

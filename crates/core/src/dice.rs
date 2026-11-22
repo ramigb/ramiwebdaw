@@ -143,6 +143,32 @@ enum MelMut {
     Humanize,
 }
 
+/// The pull the active taste profile applies to a dice roll
+/// (docs/product.md §6.17): the profile's mean swing (0–1) and the
+/// slot's track-role mean velocity (0–1). A `None` field means "no
+/// data — that axis is not pulled". Built in `core.rs` from the
+/// profile's `TasteStats`; treated as untrusted (non-finite or
+/// out-of-range values are sanitized on use, never panic).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TastePull {
+    /// Profile mean swing (0–1).
+    pub swing: Option<f64>,
+    /// Profile mean velocity for the slot's track role (0–1).
+    pub vel: Option<f64>,
+}
+
+/// What a dice roll produces: the new pattern's notes, its new swing,
+/// and whether a taste pull shaped the result.
+#[derive(Debug, Clone)]
+pub struct DiceOut {
+    /// The rolled notes (same invariants as [`mutate`]).
+    pub notes: Vec<Note>,
+    /// The rolled swing — `pattern.swing` unless the swing mutator ran.
+    pub swing: f64,
+    /// `true` only when a [`TastePull`] value was actually applied.
+    pub taste_used: bool,
+}
+
 /// Runs the seeded mutator pipeline and returns the new pattern's
 /// notes. Deterministic: identical inputs → identical output.
 ///
@@ -155,6 +181,9 @@ enum MelMut {
 /// in-scale for melodic), no two notes share `key` + `start`, and every
 /// note gets a fresh unique id. Strength > 0 on a non-empty pattern
 /// guarantees at least one change.
+///
+/// This is [`mutate_full`] with no taste pull, returning only the
+/// notes — `fill_from_curve` and the tests call it.
 pub fn mutate(
     pattern: &Pattern,
     kind: &DiceKind,
@@ -162,6 +191,32 @@ pub fn mutate(
     seed: u64,
     focus: Focus,
 ) -> Vec<Note> {
+    mutate_full(pattern, kind, strength, seed, focus, TastePull::default()).notes
+}
+
+/// [`mutate`] plus the swing mutator and an optional [`TastePull`] —
+/// the full roll the `dice` command writes.
+///
+/// When `focus` is rhythm or all, `strength` > 0 and the pattern has
+/// notes, a new swing is drawn off the SAME seeded stream, after every
+/// note-affecting draw, so `notes` is bit-identical to [`mutate`] on
+/// the same inputs: `clamp(old + strength × uniform(−0.35, 0.35), 0,
+/// 0.75)`. Pitch/velocity focus leaves `pattern.swing` untouched.
+///
+/// With `pull.swing` set, the drawn swing is lerped 60% toward the
+/// profile mean. With `pull.vel` set and `focus` velocity or all,
+/// every note's `vel` is lerped 50% toward the profile's role mean
+/// after the mutators, before [`enforce`]'s 0–1 clamp; the strength >
+/// 0 `guarantee_change` floor still runs last. [`DiceOut::taste_used`]
+/// reports whether either pull applied.
+pub fn mutate_full(
+    pattern: &Pattern,
+    kind: &DiceKind,
+    strength: f64,
+    seed: u64,
+    focus: Focus,
+    pull: TastePull,
+) -> DiceOut {
     let mut rng = Rng::new(seed);
     let len = pattern.length_ticks.max(1);
     let strength = if strength.is_finite() {
@@ -169,6 +224,12 @@ pub fn mutate(
     } else {
         0.0
     };
+    let mut swing = if pattern.swing.is_finite() {
+        pattern.swing
+    } else {
+        0.0
+    };
+    let mut taste_used = false;
     // A fixed working order makes every downstream pick deterministic.
     let mut notes = pattern.notes.clone();
     notes.sort_by_key(|n| (n.start, n.key));
@@ -181,6 +242,17 @@ pub fn mutate(
                 run_melodic_mutators(&mut notes, *root_pc, scale, len, strength, focus, &mut rng);
             }
         }
+        // Taste pull on velocity — after the mutators, before
+        // `enforce`'s clamp, exactly where the pipeline orders it.
+        if focus.allows(Group::Velocity) {
+            if let Some(target) = pull.vel.filter(|v| v.is_finite()) {
+                let target = target.clamp(0.0, 1.0);
+                for n in &mut notes {
+                    n.vel += (target - n.vel) * 0.5;
+                }
+                taste_used = true;
+            }
+        }
     }
     enforce(&mut notes, kind, len);
     // The strength > 0 floor: however the mutators landed, the output
@@ -188,7 +260,25 @@ pub fn mutate(
     if strength > 0.0 && !notes.is_empty() && same_notes(&pattern.notes, &notes) {
         guarantee_change(&mut notes, &mut rng);
     }
-    notes
+    // The swing mutator draws last — nothing downstream of it consumes
+    // the stream, so the notes above are identical to a plain `mutate`
+    // on the same inputs. The taste pull then leans 60% toward the
+    // profile's mean swing.
+    if strength > 0.0 && !notes.is_empty() && focus.allows(Group::Rhythm) {
+        let drawn = (swing + strength * (rng.f() - 0.5) * 0.7).clamp(0.0, 0.75);
+        swing = match pull.swing.filter(|s| s.is_finite()) {
+            Some(mean) => {
+                taste_used = true;
+                (drawn + (mean - drawn) * 0.6).clamp(0.0, 0.75)
+            }
+            None => drawn,
+        };
+    }
+    DiceOut {
+        notes,
+        swing,
+        taste_used,
+    }
 }
 
 /// A note's musical identity for change counting: `(key, start, len,

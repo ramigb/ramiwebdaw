@@ -1,0 +1,9 @@
+{
+  "id": "tpevalfixture001",
+  "name": "Eval taste",
+  "stats": {
+    "tempo_hist": { "140": 3 },
+    "swing": { "n": 5, "mean": 0.6 }
+  },
+  "notes": ["likes hats at ~60% velocity", "swing around 0.6"]
+}

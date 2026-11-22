@@ -72,6 +72,10 @@ type WireCmd = { cmd: string; args: Record<string, unknown> };
 class RecordingTransport implements Transport {
   readonly log: RecordedCall[] = [];
   context: unknown = { project: { name: "Test", tempo_bpm: 90 } };
+  /** The `get_taste` reply; `null` answers like a note-less profile. */
+  taste: unknown = null;
+  /** When true, `get_taste` rejects — the turn must still run. */
+  tasteFails = false;
   dispatchHandler?: (cmd: WireCmd) => Promise<DispatchResult> | DispatchResult;
 
   dispatch(cmd: Command, opts?: DispatchOptions): Promise<DispatchResult> {
@@ -94,7 +98,16 @@ class RecordingTransport implements Transport {
   query(q: Query): Promise<unknown> {
     const name = (q as unknown as { query: string }).query;
     this.log.push({ t: "query", name });
-    return Promise.resolve(name === "get_context" ? this.context : {});
+    if (name === "get_taste" && this.tasteFails) {
+      return Promise.reject(new Error("no taste store"));
+    }
+    return Promise.resolve(
+      name === "get_context"
+        ? this.context
+        : name === "get_taste"
+          ? this.taste
+          : {},
+    );
   }
 
   onChange(): () => void {
@@ -268,6 +281,73 @@ describe("runTurn", () => {
     expect(text).toContain("<context>");
     expect(text).toContain('"Ctx"');
     expect(text.endsWith("hi")).toBe(true);
+  });
+
+  it("injects the active taste notes after the context block", async () => {
+    const t = new RecordingTransport();
+    t.taste = {
+      active: {
+        id: "tp1",
+        name: "Eval taste",
+        stats: { swing: { n: 5, mean: 0.6 } },
+        notes: ["likes hats at ~60% velocity", "swing around 0.6"],
+      },
+      profiles: [{ id: "tp1", name: "Eval taste" }],
+    };
+    const model = scriptedModel([stepResult(...textOut("ok"), fin())]);
+    await runTurn({
+      transport: t,
+      model: model as unknown as LanguageModel,
+      system: "sys",
+      prompt: "hi",
+    });
+    const prompt = (model.doStreamCalls[0] as { prompt: ModelMessage[] })
+      .prompt;
+    const user = prompt.at(-1) as { role: string; content: unknown };
+    const text = (user.content as Array<{ text: string }>)[0].text;
+    expect(text).toContain("<taste>");
+    expect(text.indexOf("</context>")).toBeLessThan(text.indexOf("<taste>"));
+    expect(text).toContain('"name":"Eval taste"');
+    expect(text).toContain("likes hats at ~60% velocity");
+    expect(text).toContain("swing around 0.6");
+    // Only name + notes ride along — stats stay behind get_taste.
+    expect(text).not.toContain("stats");
+    expect(text.endsWith("hi")).toBe(true);
+  });
+
+  it("skips the taste block when get_taste fails or has no notes", async () => {
+    // get_taste rejects: the turn still runs, just without <taste>.
+    const failing = new RecordingTransport();
+    failing.tasteFails = true;
+    const modelA = scriptedModel([stepResult(...textOut("ok"), fin())]);
+    const { events, onEvent } = collect();
+    await runTurn({
+      transport: failing,
+      model: modelA as unknown as LanguageModel,
+      system: "sys",
+      prompt: "hi",
+      onEvent,
+    });
+    const sentA = JSON.stringify(modelA.doStreamCalls[0].prompt);
+    expect(sentA).not.toContain("<taste>");
+    expect(events.at(-1)).toEqual({ type: "done", stopped: false });
+
+    // A profile with zero notes adds no block either.
+    const quiet = new RecordingTransport();
+    quiet.taste = {
+      active: { id: "tp1", name: "My taste", stats: {}, notes: [] },
+      profiles: [{ id: "tp1", name: "My taste" }],
+    };
+    const modelB = scriptedModel([stepResult(...textOut("ok"), fin())]);
+    await runTurn({
+      transport: quiet,
+      model: modelB as unknown as LanguageModel,
+      system: "sys",
+      prompt: "hi",
+    });
+    const sentB = JSON.stringify(modelB.doStreamCalls[0].prompt);
+    expect(sentB).not.toContain("<taste>");
+    expect(sentB).not.toContain("My taste");
   });
 
   it("recovers from a stale open transaction (tx_open)", async () => {

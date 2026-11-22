@@ -112,6 +112,7 @@ fn preview_moment_renders_like_then() {
             strength: 0.5,
             seed: Some(7),
             focus: None,
+            use_taste: None,
         },
     );
     let live = core.project();

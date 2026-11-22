@@ -506,6 +506,7 @@ fn history_labels_never_empty() {
             strength: 0.5,
             seed: Some(7),
             focus: None,
+            use_taste: None,
         },
     );
     dispatch(&mut core, Command::Undo {});

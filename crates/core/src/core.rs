@@ -1171,7 +1171,8 @@ impl Core {
                 strength,
                 seed,
                 focus,
-            } => self.dice(&slot, strength, seed, focus.as_deref(), &origin),
+                use_taste,
+            } => self.dice(&slot, strength, seed, focus.as_deref(), use_taste, &origin),
             Command::SetKeeper { slot, index } => self.set_keeper(&slot, index, &origin),
             Command::CleanStack { slot } => self.clean_stack(&slot, &origin),
             Command::RemoveAlternative { slot, index } => {
@@ -6970,6 +6971,7 @@ impl Core {
         strength: f64,
         seed: Option<u64>,
         focus: Option<&str>,
+        use_taste: Option<bool>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
@@ -7039,14 +7041,33 @@ impl Core {
         // An omitted seed derives from the id counter — deterministic
         // per call, distinct across calls (each dice bumps it further).
         let seed = seed.unwrap_or(self.id_counter);
-        let mut notes = dice::mutate(active, &kind, strength, seed, focus);
-        let changed = dice::changed_notes(&active.notes, &notes);
+        // The taste pull: the active profile's learned means. Swing
+        // needs swing.n > 0; velocity needs stats under the slot's
+        // track role. `use_taste:false` or empty stats → no pull at
+        // all (the roll is identical to the no-profile case).
+        let pull = if use_taste.unwrap_or(true) {
+            let stats = &self.taste.active().stats;
+            dice::TastePull {
+                swing: (stats.swing.n > 0).then_some(stats.swing.mean),
+                vel: stats
+                    .velocity
+                    .get(tr.role.as_str())
+                    .filter(|v| v.n > 0)
+                    .map(|v| v.mean / 127.0),
+            }
+        } else {
+            dice::TastePull::default()
+        };
+        let out = dice::mutate_full(active, &kind, strength, seed, focus, pull);
+        let changed = dice::changed_notes(&active.notes, &out.notes);
+        let mut notes = out.notes;
         for n in &mut notes {
             n.id = self.next_id();
         }
         let mut new_pat = active.clone();
         new_pat.id = self.next_id();
         new_pat.notes = notes;
+        new_pat.swing = out.swing;
         new_pat.origin = PatternOrigin::Dice {
             parent: active_pid,
             seed,
@@ -7075,6 +7096,7 @@ impl Core {
                 "index": index,
                 "seed": seed,
                 "changed_notes": changed,
+                "taste_used": out.taste_used,
             }),
             changed: true,
         })

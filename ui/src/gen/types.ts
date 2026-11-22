@@ -838,6 +838,12 @@ export type Command =
          * Variation intensity, 0–1.
          */
         strength: number;
+        /**
+         * `false` ignores the active taste profile (default `true` —
+         * the roll leans on the profile's learned swing and role
+         * velocities).
+         */
+        use_taste?: boolean | null;
         [k: string]: unknown;
       };
       cmd: "dice";

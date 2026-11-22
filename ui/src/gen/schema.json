@@ -2072,7 +2072,7 @@
         "type": "object"
       },
       {
-        "description": "Roll a seeded musical variation of a slot's active pattern.\n\n`slot`: id of an existing slot (a key of `get_context` →\n`project.slots`; an unknown id errors and lists the valid ones).\nBuilds a new alternative from the slot's ACTIVE pattern with\ndeterministic seeded mutators — same seed + same source →\nidentical notes, so a good roll is reproducible by its seed\nalone. Drum kits get ghost notes, hat swaps, open-hat accents,\nkick displacement, an end-of-pattern fill and velocity humanize\n(only pads that exist on the kit are used); synths and melodic\nsamplers get rhythmic displacement, octave jumps, scale-neighbour\nmoves and length changes (every note stays in the project key).\n`strength`: 0–1, scales how many mutators run and how many notes\neach touches (0.1 = subtle, 0.9 = wild). `seed`: any integer; omit\nto derive one — the used seed is always returned. `focus`:\n`\"rhythm\"` | `\"pitch\"` | `\"velocity\"` | `\"all\"` (default `\"all\"`)\npicks which mutators may run. The active pattern must have at\nleast one note. The new pattern is appended to the stack and made\nactive — every linked clip plays it. Returns\n`{\"pattern_id\",\"index\",\"seed\",\"changed_notes\"}`. Undoable —\npattern + slot update are one undo step.\n\nExample: `{\"cmd\":\"dice\",\"args\":{\"slot\":\"sl3f9k1\",\"strength\":0.5,\"seed\":42,\"focus\":\"all\"}}`",
+        "description": "Roll a seeded musical variation of a slot's active pattern.\n\n`slot`: id of an existing slot (a key of `get_context` →\n`project.slots`; an unknown id errors and lists the valid ones).\nBuilds a new alternative from the slot's ACTIVE pattern with\ndeterministic seeded mutators — same seed + same source →\nidentical notes, so a good roll is reproducible by its seed\nalone. Drum kits get ghost notes, hat swaps, open-hat accents,\nkick displacement, an end-of-pattern fill and velocity humanize\n(only pads that exist on the kit are used); synths and melodic\nsamplers get rhythmic displacement, octave jumps, scale-neighbour\nmoves and length changes (every note stays in the project key).\n`strength`: 0–1, scales how many mutators run and how many notes\neach touches (0.1 = subtle, 0.9 = wild). `seed`: any integer; omit\nto derive one — the used seed is always returned. `focus`:\n`\"rhythm\"` | `\"pitch\"` | `\"velocity\"` | `\"all\"` (default `\"all\"`)\npicks which mutators may run. Rhythm/all rolls also draw a new\nswing for the pattern, and with an active taste profile\n(`use_taste`, default `true`; `false` ignores it) the swing draw\nand the velocities lean toward the profile's learned means — the\nresult reports `taste_used`. The active pattern must have at\nleast one note. The new pattern is appended to the stack and made\nactive — every linked clip plays it. Returns\n`{\"pattern_id\",\"index\",\"seed\",\"changed_notes\",\"taste_used\"}`.\nUndoable — pattern + slot update are one undo step.\n\nExample: `{\"cmd\":\"dice\",\"args\":{\"slot\":\"sl3f9k1\",\"strength\":0.5,\"seed\":42,\"focus\":\"all\"}}`",
         "properties": {
           "args": {
             "properties": {
@@ -2102,6 +2102,14 @@
                 "description": "Variation intensity, 0–1.",
                 "format": "double",
                 "type": "number"
+              },
+              "use_taste": {
+                "default": null,
+                "description": "`false` ignores the active taste profile (default `true` —\nthe roll leans on the profile's learned swing and role\nvelocities).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               }
             },
             "required": [

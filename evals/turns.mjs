@@ -14,8 +14,10 @@
  * loader on the way out.
  */
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import {
   connectWs,
+  evalsDir,
   killHeadless,
   startHeadless,
   startLoader,
@@ -463,6 +465,105 @@ async function hero6Case(env) {
   return heroEval(env, env.evalDefs.hero6);
 }
 
+const TASTE_FIXTURE = path.join(evalsDir, "fixtures", "taste", "fixture.taste");
+const TASTE_NAME = "Eval taste";
+const TASTE_NOTES = ["likes hats at ~60% velocity", "swing around 0.6"];
+
+/**
+ * M14-7: the agent uses the active taste profile. Imports the fixture
+ * `.taste`, makes it active, then runs the scripted `taste` plan (one
+ * `get_taste` call) on the real headless. Asserts the injected user
+ * message carried a `<taste>` block and that the get_taste tool result
+ * the agent received names the imported profile and both its notes.
+ * The previous active profile is restored on the way out — the
+ * headless is left as found.
+ */
+async function tasteCase(env) {
+  const { transport, runTurn, scriptedModel, system, tastePlan } = env;
+  const failures = [];
+  let previous = null;
+  try {
+    await resetProject(transport);
+    const before = obj(await transport.query({ query: "get_taste", args: {} }));
+    previous = obj(before.active).id ?? null;
+
+    const imported = await transport.dispatch({
+      cmd: "import_taste",
+      args: { path: TASTE_FIXTURE },
+    });
+    if (!imported.ok) {
+      failures.push(`import_taste failed: ${imported.error.message}`);
+      return failures;
+    }
+    const profileId = obj(imported.value).profile_id;
+    const set = await transport.dispatch({
+      cmd: "set_active_taste",
+      args: { profile_id: profileId },
+    });
+    if (!set.ok) {
+      failures.push(`set_active_taste failed: ${set.error.message}`);
+      return failures;
+    }
+
+    const history = await runTurn({
+      transport,
+      model: scriptedModel(tastePlan, "taste"),
+      system,
+      prompt: "what taste are you working with?",
+      onEvent: (ev) => {
+        if (ev.type === "error") failures.push(`agent error: ${ev.message}`);
+      },
+    });
+
+    // The injected user message carries the <taste> block.
+    const userText =
+      typeof obj(history[0]).content === "string" ? history[0].content : "";
+    if (!userText.includes("<taste>")) {
+      failures.push("the turn's user message has no <taste> block");
+    }
+
+    // The get_taste tool result the agent received names the imported
+    // profile and carries both notes.
+    let seen = null;
+    for (const m of history) {
+      if (obj(m).role !== "tool") continue;
+      for (const part of Array.isArray(m.content) ? m.content : []) {
+        const p = obj(part);
+        if (p.type === "tool-result" && p.toolName === "get_taste") {
+          seen = obj(p.output).value ?? p.output;
+        }
+      }
+    }
+    const active = obj(obj(seen).active);
+    if (active.name !== TASTE_NAME) {
+      failures.push(
+        `get_taste returned active profile ${JSON.stringify(active.name)}, ` +
+          `expected ${JSON.stringify(TASTE_NAME)}`,
+      );
+    }
+    const notes = Array.isArray(active.notes) ? active.notes : [];
+    for (const note of TASTE_NOTES) {
+      if (!notes.includes(note)) {
+        failures.push(
+          `get_taste result is missing the note ${JSON.stringify(note)}`,
+        );
+      }
+    }
+  } catch (e) {
+    failures.push(`case error: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    if (typeof previous === "string") {
+      await transport
+        .dispatch({
+          cmd: "set_active_taste",
+          args: { profile_id: previous },
+        })
+        .catch(() => undefined);
+    }
+  }
+  return failures;
+}
+
 const CASES = [
   ["five_calls_one_undo_step", fiveCallsOneUndoStep],
   ["stop_mid_turn_one_undo_step", stopMidTurnOneUndoStep],
@@ -474,6 +575,7 @@ const CASES = [
   ["hero5", (env) => heroEval(env, env.evalDefs.hero5)],
   ["hero4", hero4Case],
   ["hero6", hero6Case],
+  ["taste", tasteCase],
 ];
 
 const { server, load } = await startLoader();
@@ -491,6 +593,7 @@ try {
     evalMod5,
     evalMod6,
     evalMod7,
+    { tastePlan },
   ] = await Promise.all([
     load("/ui/src/agent/loop.ts"),
     load("/ui/src/agent/scripted.ts"),
@@ -502,6 +605,7 @@ try {
     load("/evals/hero5/eval.ts"),
     load("/evals/hero4/eval.ts"),
     load("/evals/hero6/eval.ts"),
+    load("/ui/src/agent/plans/taste.ts"),
   ]);
   const evalDefs = {
     part1: evalMod1.default,
@@ -532,6 +636,7 @@ try {
     createModel,
     system,
     evalDefs,
+    tastePlan,
   };
 
   for (const [name, run] of CASES) {

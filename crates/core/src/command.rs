@@ -1155,11 +1155,15 @@ pub enum Command {
     /// each touches (0.1 = subtle, 0.9 = wild). `seed`: any integer; omit
     /// to derive one — the used seed is always returned. `focus`:
     /// `"rhythm"` | `"pitch"` | `"velocity"` | `"all"` (default `"all"`)
-    /// picks which mutators may run. The active pattern must have at
+    /// picks which mutators may run. Rhythm/all rolls also draw a new
+    /// swing for the pattern, and with an active taste profile
+    /// (`use_taste`, default `true`; `false` ignores it) the swing draw
+    /// and the velocities lean toward the profile's learned means — the
+    /// result reports `taste_used`. The active pattern must have at
     /// least one note. The new pattern is appended to the stack and made
     /// active — every linked clip plays it. Returns
-    /// `{"pattern_id","index","seed","changed_notes"}`. Undoable —
-    /// pattern + slot update are one undo step.
+    /// `{"pattern_id","index","seed","changed_notes","taste_used"}`.
+    /// Undoable — pattern + slot update are one undo step.
     ///
     /// Example: `{"cmd":"dice","args":{"slot":"sl3f9k1","strength":0.5,"seed":42,"focus":"all"}}`
     Dice {
@@ -1175,6 +1179,11 @@ pub enum Command {
         /// (default `"all"`).
         #[serde(default)]
         focus: Option<String>,
+        /// `false` ignores the active taste profile (default `true` —
+        /// the roll leans on the profile's learned swing and role
+        /// velocities).
+        #[serde(default)]
+        use_taste: Option<bool>,
     },
 
     /// Mark a slot's keeper — the alternative `clean_stack` preserves.
@@ -3912,6 +3921,7 @@ mod tests {
                     strength: 0.0,
                     seed: None,
                     focus: None,
+                    use_taste: None,
                 },
                 "dice",
             ),
@@ -4308,6 +4318,7 @@ mod tests {
                 strength: 0.0,
                 seed: None,
                 focus: None,
+                use_taste: None,
             },
             Command::SetKeeper {
                 slot: String::new(),

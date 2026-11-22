@@ -505,6 +505,7 @@ fn dice(core: &mut Core, slot: &str, seed: u64, focus: Option<&str>) -> String {
             strength: 0.6,
             seed: Some(seed),
             focus: focus.map(str::to_string),
+            use_taste: None,
         },
     )["pattern_id"]
         .as_str()
@@ -655,4 +656,194 @@ fn clearing_keeper_records_nothing() {
     );
     assert_eq!(v["keeper"], json!(null));
     assert_eq!(core.taste().active().stats, before);
+}
+
+// ── M14-4: dice leans on the active taste profile ───────────────────
+// Done-when: dice with a profile is statistically closer to the
+// profile than without, over 500 seeds.
+
+/// A drums-role kit track + a one-bar pattern of 8 notes at vel 0.9,
+/// swing 0. `with_profile` also seeds the active profile with swing
+/// mean 0.6 (n = 5) and drums velocity mean 51/127 ≈ 0.4 (n = 5).
+/// Returns `(core, slot)` — a fresh core per roll keeps the 500-seed
+/// loop fast (no undo-log growth).
+fn dice_fixture(with_profile: bool) -> (Core, String) {
+    let mut core = Core::new_empty();
+    let track = dispatch(
+        &mut core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .expect("track_id")
+        .to_string();
+    let r = dispatch(
+        &mut core,
+        Command::CreatePattern {
+            track: track.clone(),
+            name: None,
+            length_ticks: None,
+        },
+    );
+    let pattern = r["pattern_id"].as_str().expect("pattern_id").to_string();
+    let slot = r["slot_id"].as_str().expect("slot_id").to_string();
+    let notes: Vec<NewNote> = [36_u64, 38, 42, 42, 36, 38, 42, 46]
+        .iter()
+        .enumerate()
+        .map(|(i, &key)| NewNote {
+            key,
+            start: i as u64 * 480,
+            len: 240,
+            vel: Some(0.9),
+            detune: None,
+        })
+        .collect();
+    dispatch(
+        &mut core,
+        Command::AddNotes {
+            pattern: pattern.clone(),
+            notes,
+        },
+    );
+    dispatch(
+        &mut core,
+        Command::SetTrackRole {
+            track,
+            role: "drums".to_string(),
+        },
+    );
+    if with_profile {
+        let stats = &mut core.taste_mut().active_mut().stats;
+        for _ in 0..5 {
+            stats.record_swing(0.6);
+        }
+        stats.record_velocities(TrackRole::Drums, &[51, 51, 51, 51, 51]);
+    }
+    (core, slot)
+}
+
+/// `(reply, swing, note fingerprints)` of one dice roll.
+type DiceRoll = (Value, f64, Vec<(u8, u64, u64, i64)>);
+
+/// Rolls `dice` (strength 0.5, focus "all") and returns the reply, the
+/// new pattern's swing, and its note fingerprints.
+fn dice_roll(core: &mut Core, slot: &str, seed: u64, use_taste: Option<bool>) -> DiceRoll {
+    let v = dispatch(
+        core,
+        Command::Dice {
+            slot: slot.to_string(),
+            strength: 0.5,
+            seed: Some(seed),
+            focus: Some("all".to_string()),
+            use_taste,
+        },
+    );
+    let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
+    let pat = &core.project().patterns[&pid];
+    let fps = pat.notes.iter().map(rdaw_core::dice::fingerprint).collect();
+    (v, pat.swing, fps)
+}
+
+#[test]
+fn dice_with_profile_is_closer_to_profile_over_500_seeds() {
+    // Per-roll distance from the profile: |swing − 0.6| and the mean
+    // per-note |vel − 0.4|. Seeds are spread over worker threads —
+    // each roll gets a fresh core, so the doc never grows and the
+    // whole thing stays well under 10 s in debug.
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8);
+    let chunks: Vec<Vec<u64>> = {
+        let mut v = vec![Vec::new(); workers];
+        for seed in 0..500_u64 {
+            v[(seed % workers as u64) as usize].push(seed);
+        }
+        v
+    };
+    let mut sums = [0.0_f64; 4];
+    std::thread::scope(|s| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|seeds| {
+                s.spawn(move || {
+                    let mut acc = [0.0_f64; 4];
+                    for seed in seeds {
+                        let (mut with, slot_w) = dice_fixture(true);
+                        let (v, swing, fps) = dice_roll(&mut with, &slot_w, seed, Some(true));
+                        assert_eq!(v["taste_used"], json!(true), "seed {seed}: {v}");
+                        acc[0] += (swing - 0.6).abs();
+                        acc[1] += fps
+                            .iter()
+                            .map(|f| (f.3 as f64 / 1000.0 - 0.4).abs())
+                            .sum::<f64>()
+                            / fps.len() as f64;
+
+                        let (mut without, slot_wo) = dice_fixture(true);
+                        let (v, swing, fps) = dice_roll(&mut without, &slot_wo, seed, Some(false));
+                        assert_eq!(v["taste_used"], json!(false), "seed {seed}: {v}");
+                        acc[2] += (swing - 0.6).abs();
+                        acc[3] += fps
+                            .iter()
+                            .map(|f| (f.3 as f64 / 1000.0 - 0.4).abs())
+                            .sum::<f64>()
+                            / fps.len() as f64;
+                    }
+                    acc
+                })
+            })
+            .collect();
+        for h in handles {
+            let acc = h.join().expect("worker");
+            for (i, x) in acc.iter().enumerate() {
+                sums[i] += x;
+            }
+        }
+    });
+    let (swing_with, vel_with) = (sums[0] / 500.0, sums[1] / 500.0);
+    let (swing_without, vel_without) = (sums[2] / 500.0, sums[3] / 500.0);
+    eprintln!(
+        "500-seed mean distance — swing: with {swing_with:.4} without {swing_without:.4}; \
+         vel: with {vel_with:.4} without {vel_without:.4}"
+    );
+    assert!(
+        swing_with <= swing_without * 0.7,
+        "swing distance: with profile {swing_with}, without {swing_without}"
+    );
+    assert!(
+        vel_with <= vel_without * 0.7,
+        "velocity distance: with profile {vel_with}, without {vel_without}"
+    );
+}
+
+#[test]
+fn dice_same_seed_same_profile_is_identical() {
+    for seed in [0_u64, 7, 12345] {
+        let (mut a, sa) = dice_fixture(true);
+        let (mut b, sb) = dice_fixture(true);
+        let (_va, swa, fa) = dice_roll(&mut a, &sa, seed, Some(true));
+        let (_vb, swb, fb) = dice_roll(&mut b, &sb, seed, Some(true));
+        assert_eq!(swa, swb, "seed {seed}: swing differs");
+        assert_eq!(fa, fb, "seed {seed}: notes differ");
+    }
+}
+
+#[test]
+fn dice_use_taste_false_ignores_profile() {
+    for seed in [0_u64, 3, 99] {
+        // With a profile but use_taste:false …
+        let (mut with, sw) = dice_fixture(true);
+        let (v, swing_a, fps_a) = dice_roll(&mut with, &sw, seed, Some(false));
+        assert_eq!(v["taste_used"], json!(false), "seed {seed}: {v}");
+        // … identical to a core whose profile holds no stats at all.
+        let (mut without, se) = dice_fixture(false);
+        let (v, swing_b, fps_b) = dice_roll(&mut without, &se, seed, Some(true));
+        assert_eq!(v["taste_used"], json!(false), "seed {seed}: {v}");
+        assert_eq!(swing_a, swing_b, "seed {seed}: swing differs");
+        assert_eq!(fps_a, fps_b, "seed {seed}: notes differ");
+    }
 }
