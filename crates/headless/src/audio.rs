@@ -158,7 +158,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::dispatch::{Dispatcher, OriginKind};
+    use crate::dispatch::{wait_transport, Dispatcher, OriginKind};
 
     fn started() -> Dispatcher {
         let mut d = Dispatcher::new(Core::new(), None, OriginKind::Agent);
@@ -178,7 +178,12 @@ mod tests {
         d.call("set_tempo", json!({"bpm": 150})).unwrap();
         d.call("play", json!({})).unwrap();
         d.call("set_playhead", json!({"ticks": 1920})).unwrap();
-        render_a_bit();
+        wait_transport(
+            &mut d,
+            "playhead reached 1920 before the switch",
+            Duration::from_secs(3),
+            |t| t["playhead_ticks"].as_u64().unwrap_or(0) >= 1920,
+        );
 
         // Injected opener "opens" another silent output successfully.
         d.switch_output(|id, renderer| {
@@ -186,14 +191,13 @@ mod tests {
             Ok(Output::Null(NullOutput::start(renderer, NULL_BLOCK)))
         })
         .unwrap();
-        render_a_bit();
 
         // Still playing, from (at least) the pre-switch position.
-        let t = d.call("get_transport", json!({})).unwrap();
-        assert_eq!(t.value["playing"], json!(true), "{t:?}");
-        assert!(
-            t.value["playhead_ticks"].as_u64().unwrap() >= 1920,
-            "playhead kept advancing across the switch: {t:?}"
+        wait_transport(
+            &mut d,
+            "still playing from >= the pre-switch position",
+            Duration::from_secs(3),
+            |t| t["playing"] == json!(true) && t["playhead_ticks"].as_u64().unwrap_or(0) >= 1920,
         );
         // The project was re-sent to the fresh engine: the tempo set
         // before the switch is what the core still reports.

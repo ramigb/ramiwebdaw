@@ -1295,3 +1295,7 @@
 {"ts":"2026-11-22T22:48:03.787Z","op":"set","id":"C-325","by":"orchestrator","cycle":50,"column":"done"}
 {"ts":"2026-11-22T22:48:03.789Z","op":"comment","id":"C-325","text":"story 2 uses page.mouse.wheel, polls scrollTop within 2 px","by":"orchestrator","cycle":50}
 {"ts":"2026-11-22T22:48:22.596Z","op":"set","id":"C-191","by":"orchestrator","cycle":50,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T23:01:28.527Z","op":"set","id":"C-191","by":"orchestrator","cycle":50,"column":"done"}
+{"ts":"2026-11-22T23:01:28.530Z","op":"comment","id":"C-191","text":"sections memo reuses unchanged SectionView objects so For keeps the rename input; vitest test types Verse 2 across a refresh; check.sh green (check-c50b.log)","by":"orchestrator","cycle":50}
+{"ts":"2026-11-22T23:01:29.395Z","op":"set","id":"C-290","by":"orchestrator","cycle":50,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T23:01:29.674Z","op":"set","id":"C-311","by":"orchestrator","cycle":50,"column":"doing","assignee":"engineer"}

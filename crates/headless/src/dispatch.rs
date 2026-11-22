@@ -1928,6 +1928,28 @@ pub fn project_core(dir: &Path) -> Result<Core, CoreError> {
     Ok(core)
 }
 
+/// Poll `get_transport` every ~10 ms until `ok` accepts the readout,
+/// panicking with `what` and the last readout once `timeout` passes.
+/// The engine's published readout lags control-ring commands by a few
+/// audio blocks, so tests deadline-poll instead of sleeping a fixed
+/// time (flaky under load).
+#[cfg(test)]
+pub(crate) fn wait_transport(
+    d: &mut Dispatcher,
+    what: &str,
+    timeout: Duration,
+    ok: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + timeout;
+    let mut last = d.call("get_transport", json!({})).unwrap().value;
+    while !ok(&last) {
+        assert!(Instant::now() < deadline, "{what}: last transport {last:?}");
+        thread::sleep(Duration::from_millis(10));
+        last = d.call("get_transport", json!({})).unwrap().value;
+    }
+    last
+}
+
 #[cfg(test)]
 mod tests {
     use rdaw_engine::LoopbackLine;
@@ -4023,10 +4045,15 @@ mod tests {
         );
 
         // The capture left no trace: transport stopped, playhead back
-        // at bar 2, no audio clip on any track, no new audio blob.
-        let t = d.call("get_transport", json!({})).unwrap().value;
-        assert_eq!(t["playing"], json!(false), "{t:?}");
-        assert_eq!(t["playhead_ticks"], json!(3_840), "{t:?}");
+        // at bar 2, no audio clip on any track, no new audio blob. The
+        // stop/restore rides the control ring, so the published
+        // readout lags — deadline-poll it.
+        wait_transport(
+            &mut d,
+            "capture left the transport stopped at bar 2",
+            Duration::from_secs(3),
+            |t| t["playing"] == json!(false) && t["playhead_ticks"] == json!(3_840),
+        );
         let project = d.core.project();
         assert_no_audio_clips(&project);
         assert_eq!(project.audio.len(), audio0, "the take landed no blob");
@@ -4419,9 +4446,13 @@ mod tests {
 
         // The capture left no trace: transport stopped, playhead back
         // at bar 2, no audio clip on any track, no new audio blob.
-        let t = d.call("get_transport", json!({})).unwrap().value;
-        assert_eq!(t["playing"], json!(false), "{t:?}");
-        assert_eq!(t["playhead_ticks"], json!(3_840), "{t:?}");
+        // The published readout lags the control ring — deadline-poll it.
+        wait_transport(
+            &mut d,
+            "capture left the transport stopped at bar 2",
+            Duration::from_secs(3),
+            |t| t["playing"] == json!(false) && t["playhead_ticks"] == json!(3_840),
+        );
         let project = d.core.project();
         assert_no_audio_clips(&project);
         assert_eq!(project.audio.len(), audio0, "the take landed no blob");
