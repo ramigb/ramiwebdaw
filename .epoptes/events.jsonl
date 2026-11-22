@@ -240,3 +240,5 @@
 {"ts":"2026-11-22T09:26:45.698Z","run":"r1","cycle":43,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-22T09:39:30.386Z","run":"r1","cycle":43,"src":"orchestrator","type":"milestone","active_s":113070,"text":"M14: taste memory — keep signals teach the profile, dice + agent use the active taste, Settings → Taste, no-leak .taste export/import"}
 {"ts":"2026-11-22T09:39:40.229Z","run":"r1","cycle":43,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-22T10:01:52.040Z","run":"r1","cycle":43,"src":"orchestrator","type":"round","n":3}
+{"ts":"2026-11-22T10:37:06.401Z","run":"r1","cycle":43,"src":"user","type":"control","action":"pause"}

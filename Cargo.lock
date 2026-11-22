@@ -3637,8 +3637,11 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "iroh",
+ "log",
  "postcard",
+ "rdaw-core",
  "serde",
+ "serde_json",
  "tokio",
 ]
 

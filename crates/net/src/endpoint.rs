@@ -17,21 +17,38 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// QUIC application close code used when the host revokes invites.
 const CLOSE_INVITE_REVOKED: u32 = 0x1;
 /// QUIC application close code for protocol violations (bad frames).
-const CLOSE_PROTOCOL: u32 = 0x2;
+pub(crate) const CLOSE_PROTOCOL: u32 = 0x2;
 
-/// First-frame handshake and (later) session frames. `Rejected` carries a
-/// [`NetError`]-style code/message so the peer knows how to fix the call.
+/// Every frame on a `rdaw/sync/1` session stream: postcard-encoded inside a
+/// u32-LE length prefix (max 64 MiB). `Hello`/`Accepted`/`Rejected` are the
+/// first-frame invite handshake; after `Accepted` the stream carries
+/// `Version`/`Updates` — Loro op sync, the only payload that ever crosses.
+/// `Rejected` carries a [`NetError`]-style code/message so the peer knows
+/// how to fix the call.
 #[derive(Debug, Serialize, Deserialize)]
-enum Frame {
+pub enum Frame {
     /// Proves the peer holds a live invite for `project_id`.
     Hello {
+        /// Shared invite secret from the ticket.
         secret: [u8; 32],
+        /// Project this invite admits the peer to.
         project_id: String,
     },
     /// Host accepted the hello; this stream is the session channel.
     Accepted,
     /// Host refused the hello.
-    Rejected { code: String, message: String },
+    Rejected {
+        /// Stable machine-readable code, e.g. `"invite_revoked"`.
+        code: String,
+        /// Human/LLM-readable explanation + how to fix it.
+        message: String,
+    },
+    /// Announces the sender's document version vector (opaque bytes from
+    /// `SyncDoc::version`) — the peer answers with the ops it is missing.
+    Version { vv: Vec<u8> },
+    /// Document ops (a `SyncDoc::export_updates` blob) covering the
+    /// receiver's last-announced version.
+    Updates { bytes: Vec<u8> },
 }
 
 /// Options for [`Host::bind`].
@@ -52,13 +69,16 @@ pub struct Host {
     accept_task: tokio::task::JoinHandle<()>,
 }
 
-struct HostState {
+pub(crate) struct HostState {
     /// Current invite secret. `revoke_invites` rotates it.
     secret: [u8; 32],
     /// Every project_id ever named in a live invite; cleared on revoke.
     projects: HashSet<String>,
     /// Authenticated connections, by peer node id.
-    peers: HashMap<EndpointId, Connection>,
+    pub(crate) peers: HashMap<EndpointId, Connection>,
+    /// The op-sync session authenticated links are handed to, once
+    /// [`Host::enable_sync`] ran; `None` keeps the drop-on-garbage loop.
+    pub(crate) session: Option<Arc<crate::sync::Inner>>,
 }
 
 /// One authenticated peer of a [`Host`].
@@ -89,7 +109,7 @@ impl std::fmt::Debug for PeerConn {
     }
 }
 
-fn lock(state: &Mutex<HostState>) -> MutexGuard<'_, HostState> {
+pub(crate) fn lock(state: &Mutex<HostState>) -> MutexGuard<'_, HostState> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -109,17 +129,17 @@ fn secret_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     diff == 0
 }
 
-fn encode(msg: &impl Serialize) -> Vec<u8> {
+pub(crate) fn encode(msg: &impl Serialize) -> Vec<u8> {
     postcard::to_allocvec(msg).expect("frame serialization cannot fail")
 }
 
-fn decode_frame<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, NetError> {
+pub(crate) fn decode_frame<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, NetError> {
     postcard::from_bytes(bytes)
         .map_err(|e| NetError::new("protocol", format!("peer sent an undecodable frame: {e}")))
 }
 
 /// Writes one length-prefixed frame. `bytes` must be ≤ 64 MiB.
-async fn write_frame(send: &mut SendStream, bytes: &[u8]) -> Result<(), NetError> {
+pub(crate) async fn write_frame(send: &mut SendStream, bytes: &[u8]) -> Result<(), NetError> {
     let len = u32::try_from(bytes.len())
         .map_err(|_| NetError::new("invalid_args", "frame payload exceeds u32::MAX".to_string()))?;
     send.write_all(&len.to_le_bytes())
@@ -132,7 +152,7 @@ async fn write_frame(send: &mut SendStream, bytes: &[u8]) -> Result<(), NetError
 
 /// Reads one length-prefixed frame. Oversized or truncated frames are errors —
 /// the caller drops the connection.
-async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>, NetError> {
+pub(crate) async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>, NetError> {
     let mut len_bytes = [0u8; 4];
     recv.read_exact(&mut len_bytes)
         .await
@@ -180,6 +200,7 @@ impl Host {
             secret,
             projects: HashSet::new(),
             peers: HashMap::new(),
+            session: None,
         }));
 
         let accept_task = {
@@ -261,6 +282,21 @@ impl Host {
     /// localhost and when this node both hosts and joins.
     pub async fn connect(&self, ticket: &Ticket) -> Result<PeerConn, NetError> {
         connect_via(self.endpoint.clone(), false, ticket).await
+    }
+
+    /// Starts Loro op sync on this host: every peer that joins from now on
+    /// gets a `Version`/`Updates` session on its hello stream, and imported
+    /// ops are relayed to the other peers (a peer's edit reaches the rest
+    /// through this host in a star topology). Returns the
+    /// [`SyncSession`](crate::SyncSession) handle — the caller drives
+    /// `notify_local_change` after local commits and reads `stats`.
+    ///
+    /// Call before peers join: connections already authenticated keep the
+    /// untrusted drop-on-garbage loop, not a sync session.
+    pub fn enable_sync(&self, doc: Arc<Mutex<dyn crate::SyncDoc>>) -> crate::SyncSession {
+        let session = crate::SyncSession::start(doc);
+        lock(&self.state).session = Some(session.inner());
+        session
     }
 }
 
@@ -358,9 +394,10 @@ async fn handshake_as_client(
     match decode_frame::<Frame>(&reply)? {
         Frame::Accepted => Ok((send, recv)),
         Frame::Rejected { code, message } => Err(NetError::new(code, message)),
-        Frame::Hello { .. } => Err(NetError::new(
+        _ => Err(NetError::new(
             "protocol",
-            "host answered hello with a hello — is it running the same version?",
+            "host answered the invite hello with an out-of-place frame — is it \
+             running the same version?",
         )),
     }
 }
@@ -368,9 +405,7 @@ async fn handshake_as_client(
 /// Server side of one connection: hello handshake, then a session read loop.
 /// Peer input is untrusted — every failure path just drops the connection.
 async fn handle_conn(state: Arc<Mutex<HostState>>, conn: Connection) {
-    // `_send` is held for the session's lifetime: dropping it would FIN the
-    // stream and look like a hangup to the peer.
-    let (_send, mut recv) =
+    let (send, mut recv) =
         match tokio::time::timeout(HELLO_TIMEOUT, handshake_as_host(&state, &conn)).await {
             Ok(Ok(pair)) => pair,
             Ok(Err(_)) => {
@@ -387,18 +422,31 @@ async fn handle_conn(state: Arc<Mutex<HostState>>, conn: Connection) {
         };
 
     let node_id = conn.remote_id();
-    lock(&state).peers.insert(node_id, conn.clone());
+    let session = {
+        let mut st = lock(&state);
+        st.peers.insert(node_id, conn.clone());
+        st.session.clone()
+    };
 
-    // Session loop: frames after the hello are sync traffic (later cards).
-    // Undecodable or oversized frames drop the connection.
-    while let Ok(bytes) = read_frame(&mut recv).await {
-        if decode_frame::<Frame>(&bytes).is_err() {
-            conn.close(VarInt::from_u32(CLOSE_PROTOCOL), b"bad frame");
-            break;
+    match session {
+        // Sync enabled: the session owns the stream — reader/writer tasks,
+        // doc lock discipline, relay fan-out, teardown bookkeeping.
+        Some(inner) => inner.attach(node_id, conn, send, recv, None, Some(state)),
+        None => {
+            // `send` is held for the session's lifetime: dropping it would
+            // FIN the stream and look like a hangup to the peer.
+            let _send = send;
+            // Session loop: frames after the hello are sync traffic, ignored
+            // here. Undecodable or oversized frames drop the connection.
+            while let Ok(bytes) = read_frame(&mut recv).await {
+                if decode_frame::<Frame>(&bytes).is_err() {
+                    conn.close(VarInt::from_u32(CLOSE_PROTOCOL), b"bad frame");
+                    break;
+                }
+            }
+            lock(&state).peers.remove(&node_id);
         }
     }
-
-    lock(&state).peers.remove(&node_id);
 }
 
 /// Reads the peer's hello and verifies it against the live invite state.
@@ -486,5 +534,12 @@ impl PeerConn {
     /// Closes the connection politely.
     pub fn close(&self) {
         self.conn.close(VarInt::from_u32(0), b"bye");
+    }
+
+    /// Hands the connection's halves to a [`crate::SyncSession`]: connection,
+    /// send stream, receive stream, and the keep-alive endpoint an ephemeral
+    /// dial created (always `None` for [`Host::connect`]).
+    pub(crate) fn into_parts(self) -> (Connection, SendStream, RecvStream, Option<Endpoint>) {
+        (self.conn, self.send, self.recv, self._endpoint)
     }
 }

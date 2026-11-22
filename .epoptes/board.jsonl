@@ -1140,3 +1140,8 @@
 {"ts":"2026-11-22T09:51:40.479Z","op":"set","id":"C-274","by":"orchestrator","cycle":43,"column":"review"}
 {"ts":"2026-11-22T10:01:47.228Z","op":"set","id":"C-274","by":"orchestrator","cycle":43,"column":"done"}
 {"ts":"2026-11-22T10:01:47.231Z","op":"comment","id":"C-274","text":"rdaw-net: iroh 1.5 endpoint, ALPN rdaw/sync/1, rdaw1 tickets, constant-time secret check, fallible revoke drops old peers; 4 localhost tests","by":"orchestrator","cycle":43}
+{"ts":"2026-11-22T10:01:52.347Z","op":"set","id":"C-275","by":"orchestrator","cycle":43,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T10:51:16.812Z","op":"set","id":"C-275","by":"orchestrator","cycle":43,"column":"review"}
+{"ts":"2026-11-22T10:54:01.431Z","op":"add","id":"C-290","title":"tests: headless audio::tests::device_switch_keeps_transport flaky under load (playhead 141 < 1920 after set_playhead, c43 check.sh; 3/3 alone) — wait until get_transport shows ≥1920 before switching, deadline-poll instead of render_a_bit (needed by D1 check.sh, audio.rs:180-196)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M1","assignee":"engineer","priority":"med","cycle":43}
+{"ts":"2026-11-22T11:00:12.455Z","op":"set","id":"C-275","by":"orchestrator","cycle":43,"column":"done"}
+{"ts":"2026-11-22T11:00:12.458Z","op":"comment","id":"C-275","text":"rdaw-net SyncSession: SyncDoc trait, version/updates exchange, live push + 30 ms tick, host relay, dropped_frames; 3 tests (3-peer converge, malformed dropped, late joiner)","by":"orchestrator","cycle":43}

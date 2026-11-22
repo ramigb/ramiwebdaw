@@ -19,6 +19,7 @@ date when adding dependencies or pinned model downloads.
 | postcard | 1.1 | MIT OR Apache-2.0 | crates/net (binary wire encoding for frames and tickets) |
 | base64 | 0.22 | MIT OR Apache-2.0 | crates/net (rdaw1 ticket text, base64url) |
 | getrandom | 0.3 | MIT OR Apache-2.0 | crates/net (32-byte invite secrets) |
+| log | 0.4 | MIT OR Apache-2.0 | crates/net (warnings for dropped untrusted sync frames) |
 | tokio-tungstenite | 0.30 | MIT | crates/headless (WebSocket server for --ws, dev-only client for tests) |
 | futures-util | 0.3 | MIT OR Apache-2.0 | crates/headless (WebSocket stream/sink) |
 | rmcp | 3.11 | Apache-2.0 | crates/headless (MCP stdio server for --mcp-stdio) |

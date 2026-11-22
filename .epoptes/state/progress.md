@@ -128,3 +128,6 @@ One row per round, newest at the bottom.
 | c42 | 0h13m | C-266, C-269 | ok | keep signals teach taste; Settings → Taste section; D1 green |
 | c42 | 0h40m | C-267, C-270 | ok | dice pulls toward taste (500 seeds); agent sees taste; PASS taste |
 | c42 | 0h55m | C-268 | ok | real taste dir, sound centroids on keep, tests isolated; 1 tsc fix |
+| c43 | 0h13m | C-271 C-272 | ok | taste e2e + check_M14; M14 PASS, critic no high, M14 done |
+| c43 | 0h35m | C-274 | ok | rdaw-net iroh endpoint, tickets, revoke; fixed silent RNG-fail revoke |
+| c43 | 1h27m | C-275 | ok | rdaw-net op sync, 3 peers converge; check.sh flake → C-290, rerun green |

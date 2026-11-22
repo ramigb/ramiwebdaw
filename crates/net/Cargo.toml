@@ -18,8 +18,15 @@ serde = { version = "1.0", features = ["derive"] }
 postcard = { version = "1", features = ["alloc"] }
 # URL-safe ticket text (rdaw1 + base64url of postcard bytes).
 base64 = "0.22"
+# Warnings for dropped untrusted frames (counters are in SyncStats).
+log = "0.4"
 
 [dev-dependencies]
 # Raw endpoint access for the wrong-ALPN / garbage-hello tests.
 iroh = "1.5"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+# The SyncDoc in the sync tests is a real Core — the same wiring headless
+# will use.
+rdaw-core = { path = "../core" }
+# Project JSON for the convergence assertions.
+serde_json = "1"

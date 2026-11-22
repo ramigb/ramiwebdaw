@@ -1,12 +1,13 @@
-# Handoff (end of cycle 42)
-Current: M14 taste memory. Cards done this cycle: C-266 keep signals, C-269 Settings → Taste UI, C-267 dice taste pull, C-270 agent taste, C-268 headless taste dir + sound centroids.
-M14 done-when (4/4 have tests now, need M14-check to prove them together):
-- keep high-swing → swing mean shifts: core taste::keeping_high_swing_dice_results_shifts_swing_mean ✔
-- dice closer over 500 seeds: core taste::dice_with_profile_is_closer_to_profile_over_500_seeds ✔
-- no-leak export: core taste::taste_export_contains_no_paths_names_or_peer_ids ✔
-- import → active → agent get_taste: headless import_taste_set_active_get_taste_via_agent_tools + turns.mjs PASS taste ✔
+# Handoff (end of cycle 43)
+M14 DONE this cycle (milestones-check M14 PASS, critic no high, score line appended; Telegram notify failed: phone unreachable, event recorded).
+M14 critic fixes filed: C-284 (med, export signal → mix_offsets_db unwired), C-285 (med, import_taste size cap), C-286..C-289 (low).
+Current: M15 multiplayer (cards C-274..C-283). Done: C-274 endpoint/tickets/revoke, C-275 op sync (committed c43, 7 net tests).
+M15 done-when status:
+- join by ticket ✔ net (invites.rs) · revoked ticket rejected ✔ net · random concurrent edits converge ✔ net (3 in-process peers, sync.rs) · malformed op dropped ✔ net
+- missing audio transfers + verifies ✗ (C-276) · undo only local peer ✗ (C-277) · real `rdaw-headless --peer` x3 ✗ (C-278) · Playwright 2 contexts <500 ms ✗ (C-282)
+rdaw-net API: Host::bind(HostOptions{local_only}), create_invite, revoke_invites()->Result, enable_sync; SyncDoc trait (version/export_updates/import_remote) + SyncSession::notify_local_change(), stats().dropped_frames, 30 ms tick, host relays.
 Next:
-1. C-271 e2e taste.spec.ts (frontend, Playwright; data-testids in ui/src/TasteSection.tsx: taste-profile-select, taste-note-input/add/remove-<i>, taste-export(-path), taste-import(-path), taste-swing-mean). Headless now uses RDAW_TASTE_DIR=target/e2e-taste under Playwright.
-2. C-272 M14-check section in scripts/milestones-check.sh (core taste tests, headless round trip, turns PASS taste, taste.spec.ts title). Then run milestones-check M14 yourself, critic, milestone event + notify.
-3. Then M15-plan (C-25).
-Gotchas: run `bash scripts/gen-schema.sh` after any command change (Devin can't). Devin's sandbox refuses redirects into ../target from ui/ — accept plain exit codes, verify with check.sh. Dice now changes swing on rhythm/all focus (all existing tests still green).
+1. C-276 blobs (engineer). Brief: iroh-blobs 0.105 or a blob stream on the same ALPN; BLAKE3 verify, 2 GB cap, symphonia probe, never a peer path.
+2. C-277 core undo-local test (engineer, can be core-only).
+3. C-278 multiplayer commands + headless --peer wiring + C-279 fake.ts handlers (frontend) in the same round. Headless depends on rdaw-net then: run milestones-check M1 after (msvc clippy, ring/rustls C code; lessons).
+Gotchas: C-290 flaky headless device_switch_keeps_transport (rerun check.sh once if only it fails; fix it soon, med). VersionVector::encode isn't order-deterministic, compare project JSON not vv bytes. Never hold the doc MutexGuard in a match scrutinee across re-locks (C-275 deadlock). Devin can't redirect into target/ — accept plain exit codes, re-run yourself.
