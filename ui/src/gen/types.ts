@@ -1685,8 +1685,9 @@ export type Command =
          */
         key_snap?: boolean | null;
         /**
-         * Bars to record from the input, 1–16 — exactly one of
-         * `audio`/`record_bars`.
+         * Bars to record from the input, 1–16 — rolls the transport
+         * from the playhead at the project tempo; needs the audio
+         * engine. Exactly one of `audio`/`record_bars`.
          */
         record_bars?: number | null;
         /**
@@ -1707,8 +1708,9 @@ export type Command =
          */
         audio?: string | null;
         /**
-         * Bars to record from the input, 1–16 — exactly one of
-         * `audio`/`record_bars`.
+         * Bars to record from the input, 1–16 — rolls the transport
+         * from the playhead at the project tempo; needs the audio
+         * engine. Exactly one of `audio`/`record_bars`.
          */
         record_bars?: number | null;
         /**

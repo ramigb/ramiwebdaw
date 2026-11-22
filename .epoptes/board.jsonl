@@ -1048,3 +1048,7 @@
 {"ts":"2026-11-22T06:31:08.875Z","op":"set","id":"C-256","by":"orchestrator","cycle":39,"column":"review"}
 {"ts":"2026-11-22T06:36:49.566Z","op":"set","id":"C-256","by":"orchestrator","cycle":39,"column":"done"}
 {"ts":"2026-11-22T06:36:49.568Z","op":"comment","id":"C-256","text":"headless serves beatbox_to_pattern on audio: label_hits + cached CLAP DrumPrompts (margin 0.12) → land_beatbox, one undo step, reply names labeler; spectral-only when CLAP missing; fixture 29/32 clap+spectral, 32/32 spectral","by":"orchestrator","cycle":39}
+{"ts":"2026-11-22T06:38:54.181Z","op":"set","id":"C-251","by":"orchestrator","cycle":40,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T06:49:27.320Z","op":"set","id":"C-251","by":"orchestrator","cycle":40,"column":"review"}
+{"ts":"2026-11-22T06:56:17.638Z","op":"set","id":"C-251","by":"orchestrator","cycle":40,"column":"done"}
+{"ts":"2026-11-22T06:56:17.640Z","op":"comment","id":"C-251","text":"record_bars served by headless: N-bar capture from the playhead → same transcribe/label + land path, transport restored, one undo step; 2 new fake-input tests","by":"orchestrator","cycle":40}

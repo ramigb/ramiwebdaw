@@ -904,13 +904,16 @@ impl Dispatcher {
                         changed: landed,
                     });
                 }
-                // `hum_to_notes` on an imported take is host work like
-                // `split_stems` — the document core answers
-                // `engine_required`. Validation is the shared
-                // `validate_hum_to_notes`; the host then decodes the
-                // blob, transcribes it with Basic Pitch and lands the
-                // notes through `land_hum` — one commit, one undo
-                // step — pushed to the engine like a changed command.
+                // `hum_to_notes` is host work like `split_stems` —
+                // the document core answers `engine_required`.
+                // Validation is the shared `validate_hum_to_notes`;
+                // `audio` is the blob on disk, `record_bars` first runs
+                // the engine's recorder (N bars from the input while
+                // the transport rolls from the playhead) into a scratch
+                // WAV. Either way the host transcribes with Basic
+                // Pitch and lands the notes through `land_hum` — one
+                // commit, one undo step — pushed to the engine like a
+                // changed command.
                 if let Command::HumToNotes {
                     track,
                     audio,
@@ -918,88 +921,76 @@ impl Dispatcher {
                     key_snap,
                 } = &cmd
                 {
-                    match self
-                        .core
-                        .validate_hum_to_notes(track, audio.as_deref(), *record_bars)?
-                    {
-                        CaptureSource::Audio(source_path) => {
-                            let notes = ml::hum_to_notes(&self.ml, &source_path)?;
-                            let pattern_id = self.core.land_hum(
-                                track,
-                                &notes,
-                                key_snap.unwrap_or(true),
-                                &origin,
-                            )?;
-                            // land_hum wrote the doc outside a Command
-                            // dispatch — push the new project like the
-                            // stems landing does. HumToNotes never
-                            // matches push_to_engine's PreviewMoment/
-                            // SetActiveAlternative checks.
-                            let ok = DispatchOk {
-                                value: json!({ "pattern_id": pattern_id }),
-                                changed: true,
-                            };
-                            self.push_to_engine(&cmd, &ok, before)?;
-                            return Ok(ok);
-                        }
-                        // shortcut: record_bars not wired yet, C-251 adds the engine capture.
-                        CaptureSource::RecordBars(_) => {
-                            return Err(CoreError::new(
-                                "record_unavailable",
-                                "record_bars is not served by this host yet — record or import \
-                                 the take, then call hum_to_notes with {\"track\":..., \
-                                 \"audio\":<id from import_audio>}",
-                            ));
-                        }
+                    let source =
+                        self.core
+                            .validate_hum_to_notes(track, audio.as_deref(), *record_bars)?;
+                    let (source_path, scratch) = self.resolve_capture("hum_to_notes", source)?;
+                    let notes = ml::hum_to_notes(&self.ml, &source_path);
+                    // A record_bars scratch WAV is removed after the
+                    // transcribe — on success AND on error.
+                    if let Some(scratch) = &scratch {
+                        let _ = std::fs::remove_file(scratch);
                     }
+                    let pattern_id =
+                        self.core
+                            .land_hum(track, &notes?, key_snap.unwrap_or(true), &origin)?;
+                    // land_hum wrote the doc outside a Command
+                    // dispatch — push the new project like the
+                    // stems landing does. HumToNotes never
+                    // matches push_to_engine's PreviewMoment/
+                    // SetActiveAlternative checks.
+                    let ok = DispatchOk {
+                        value: json!({ "pattern_id": pattern_id }),
+                        changed: true,
+                    };
+                    self.push_to_engine(&cmd, &ok, before)?;
+                    return Ok(ok);
                 }
-                // `beatbox_to_pattern` on an imported take is host work
-                // like `hum_to_notes` — the document core answers
+                // `beatbox_to_pattern` is host work like
+                // `hum_to_notes` — the document core answers
                 // `engine_required`. Validation is the shared
-                // `validate_beatbox_to_pattern`; the host decodes the
-                // blob, detects + labels the hits (CLAP zero-shot when
-                // confident, spectral otherwise — the reply's `labeler`
-                // says which ran) and lands them through
-                // `land_beatbox` — one commit, one undo step — pushed
-                // to the engine like a changed command.
+                // `validate_beatbox_to_pattern`; `audio` is the blob on
+                // disk, `record_bars` first runs the engine's recorder
+                // into a scratch WAV (same path `hum_to_notes` uses).
+                // Either way the host detects + labels the hits (CLAP
+                // zero-shot when confident, spectral otherwise — the
+                // reply's `labeler` says which ran) and lands them
+                // through `land_beatbox` — one commit, one undo step —
+                // pushed to the engine like a changed command.
                 if let Command::BeatboxToPattern {
                     track,
                     audio,
                     record_bars,
                 } = &cmd
                 {
-                    match self.core.validate_beatbox_to_pattern(
+                    let source = self.core.validate_beatbox_to_pattern(
                         track,
                         audio.as_deref(),
                         *record_bars,
-                    )? {
-                        CaptureSource::Audio(source_path) => {
-                            let (hits, labeler) = ml::beatbox_hits(&self.ml, &source_path)?;
-                            let pattern_id = self.core.land_beatbox(track, &hits, &origin)?;
-                            // land_beatbox wrote the doc outside a
-                            // Command dispatch — push the new project
-                            // like the hum landing does.
-                            let ok = DispatchOk {
-                                value: json!({
-                                    "pattern_id": pattern_id,
-                                    "hits": hits.len(),
-                                    "labeler": labeler,
-                                }),
-                                changed: true,
-                            };
-                            self.push_to_engine(&cmd, &ok, before)?;
-                            return Ok(ok);
-                        }
-                        // shortcut: record_bars not wired yet, C-251 adds the engine capture.
-                        CaptureSource::RecordBars(_) => {
-                            return Err(CoreError::new(
-                                "record_unavailable",
-                                "record_bars is not served by this host yet — record or import \
-                                 the take, then call beatbox_to_pattern with {\"track\":..., \
-                                 \"audio\":<id from import_audio>}",
-                            ));
-                        }
+                    )?;
+                    let (source_path, scratch) =
+                        self.resolve_capture("beatbox_to_pattern", source)?;
+                    let hits = ml::beatbox_hits(&self.ml, &source_path);
+                    // A record_bars scratch WAV is removed after the
+                    // detect + label — on success AND on error.
+                    if let Some(scratch) = &scratch {
+                        let _ = std::fs::remove_file(scratch);
                     }
+                    let (hits, labeler) = hits?;
+                    let pattern_id = self.core.land_beatbox(track, &hits, &origin)?;
+                    // land_beatbox wrote the doc outside a
+                    // Command dispatch — push the new project
+                    // like the hum landing does.
+                    let ok = DispatchOk {
+                        value: json!({
+                            "pattern_id": pattern_id,
+                            "hits": hits.len(),
+                            "labeler": labeler,
+                        }),
+                        changed: true,
+                    };
+                    self.push_to_engine(&cmd, &ok, before)?;
+                    return Ok(ok);
                 }
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin.clone())?;
@@ -1474,6 +1465,172 @@ impl Dispatcher {
     /// the stamped tick (C-149).
     fn recording_land_tick(&self, engine_start_tick: u64) -> u64 {
         engine_start_tick
+    }
+
+    /// Resolve a validated [`CaptureSource`] to the WAV path the
+    /// transcribe/label step reads: an `Audio` source is the blob's
+    /// on-disk path (`None` second — never removed), a `RecordBars`
+    /// source runs [`capture_bars`](Self::capture_bars) and comes back
+    /// with its scratch WAV flagged `Some` — the caller removes it on
+    /// success AND on error.
+    fn resolve_capture(
+        &mut self,
+        cmd: &str,
+        source: CaptureSource,
+    ) -> Result<(PathBuf, Option<PathBuf>), CoreError> {
+        match source {
+            CaptureSource::Audio(source_path) => Ok((source_path, None)),
+            CaptureSource::RecordBars(bars) => {
+                let path = self.capture_bars(cmd, bars)?;
+                Ok((path.clone(), Some(path)))
+            }
+        }
+    }
+
+    /// `record_bars` for `hum_to_notes`/`beatbox_to_pattern`: capture
+    /// `bars` bars of input through the engine's recorder — the
+    /// transport rolls FROM THE CURRENT PLAYHEAD so the user performs
+    /// along to the song — and hand back the scratch WAV's path. Take
+    /// time 0 is the slot start (`land_*` treat take time 0 as the
+    /// pattern start). The take is never landed as a clip; whatever
+    /// happens the transport is put back — stopped when it was not
+    /// playing, playhead back to its start — so the capture leaves no
+    /// trace but the landed alternative. Transport/playhead moves are
+    /// not doc history, so the landing stays ONE undo step.
+    ///
+    /// shortcut: this blocks the dispatcher for up to
+    /// `CAPTURE_RECORD_BARS_MAX` bars (16 bars ≈ 32 s at 120 BPM) —
+    /// upgrade to a job (`cancel_job`) if the UI needs to stay live
+    /// during long takes.
+    fn capture_bars(&mut self, cmd: &str, bars: u32) -> Result<PathBuf, CoreError> {
+        if self.recording.is_some() {
+            return Err(CoreError::new(
+                "recording_in_progress",
+                "a recording is in progress — stop it with stop_recording, then retry the call",
+            ));
+        }
+        if self.engine.is_none() {
+            return Err(CoreError::new(
+                "engine_required",
+                format!(
+                    "{cmd} with record_bars records from the input, which needs the audio \
+                     engine — none is attached. Import the take instead with import_audio \
+                     {{\"path\":\"/path/to/take.wav\"}}, then call {cmd} again with \
+                     {{\"track\":\"<track>\",\"audio\":\"<audio id>\"}}"
+                ),
+            ));
+        }
+        let link = self.engine.as_ref().expect("checked above");
+        let was_playing = link.playing;
+        // The engine-published playhead — where the capture rolls from.
+        let start_tick = link.handle.playhead_ticks();
+        // The tempo the transport plays at — the previewed moment's
+        // while preview_moment is active, like every other engine read.
+        let bpm = self.project_for_engine().tempo_bpm.max(1.0);
+        let result = self.capture_bars_take(cmd, bars, bpm, was_playing);
+        // Whatever happened, hand the transport back the way it was.
+        if let Some(link) = self.engine.as_mut() {
+            if !was_playing {
+                let _ = link.handle.stop();
+                link.playing = false;
+            }
+            let _ = link.handle.set_playhead(start_tick);
+        }
+        result
+    }
+
+    /// The capture half of [`capture_bars`](Self::capture_bars): arm
+    /// the recorder exactly like a `start_recording` dispatch — same
+    /// latency `skip`, arm BEFORE the play send so captured frame 0 is
+    /// always the first rolling frame — wait on `captured_frames` with
+    /// a deadline, then `stop_recording` and hand back the finished
+    /// scratch WAV. A stalled output fails `engine_busy` like the
+    /// calibration; the scratch file is removed on every error path.
+    fn capture_bars_take(
+        &mut self,
+        cmd: &str,
+        bars: u32,
+        bpm: f64,
+        was_playing: bool,
+    ) -> Result<PathBuf, CoreError> {
+        let (sample_rate, skip) = {
+            let link = self.engine.as_ref().expect("engine checked");
+            (
+                link.sample_rate,
+                // Same input-latency compensation `start_recording`
+                // arms with (C-149): the first `skip` pulled frames
+                // never reach the file.
+                (self.core.latency_offset_ms() * f64::from(link.sample_rate) / 1000.0).round()
+                    as u64,
+            )
+        };
+        // Frames in `bars` bars at the project tempo — 4/4: the project
+        // model has no time signature yet (the same assumption the
+        // spectrogram's bars axis makes).
+        let target = (f64::from(bars) * 4.0 * 60.0 / bpm * f64::from(sample_rate)) as u64;
+        let wav = scratch_recording_path();
+        let rec = match self
+            .engine
+            .as_ref()
+            .expect("engine checked")
+            .handle
+            .start_recording(&wav, skip)
+        {
+            Ok(rec) => rec,
+            Err(e) => {
+                let _ = std::fs::remove_file(&wav);
+                return Err(e);
+            }
+        };
+        // Arm, then play — a take's dispatch order. The roll inside the
+        // arm already started the transport, so the play drains as a
+        // no-op; sending it only keeps the recorded intent honest while
+        // the capture blocks the dispatcher.
+        if !was_playing {
+            if let Err(e) = self.engine.as_ref().expect("engine checked").handle.play() {
+                drop(rec); // aborts honestly — the file still finalizes
+                let _ = std::fs::remove_file(&wav);
+                return Err(engine_busy(e));
+            }
+            self.engine.as_mut().expect("engine checked").playing = true;
+        }
+        self.engine
+            .as_ref()
+            .expect("engine checked")
+            .handle
+            .collect_garbage();
+        // Wait for enough captured frames; a stalled output fails
+        // rather than hanging.
+        let expected = Duration::from_secs_f64(target as f64 / f64::from(sample_rate));
+        let deadline = Instant::now() + expected + Duration::from_secs(10);
+        while rec.captured_frames() < target {
+            if Instant::now() >= deadline {
+                drop(rec); // aborts honestly — the file still finalizes
+                let _ = std::fs::remove_file(&wav);
+                return Err(CoreError::new(
+                    "engine_busy",
+                    format!(
+                        "the {cmd} record_bars capture stalled: the audio output is not \
+                         rendering — check the output device with list_audio_devices, then retry"
+                    ),
+                ));
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        match self
+            .engine
+            .as_ref()
+            .expect("engine checked")
+            .handle
+            .stop_recording(rec)
+        {
+            Ok(_) => Ok(wav),
+            Err(e) => {
+                // The partial take is still finalized at `wav` — drop it.
+                let _ = std::fs::remove_file(&wav);
+                Err(e)
+            }
+        }
     }
 
     /// `run_latency_calibration` with an attached engine: measure the
@@ -3419,11 +3576,106 @@ mod tests {
     }
 
     /// Depth of the dispatcher's undo stack.
+    #[cfg(feature = "ml")]
     fn undo_depth(d: &mut Dispatcher) -> usize {
         d.call("undo_history", json!({})).unwrap().value["undo"]
             .as_array()
             .unwrap()
             .len()
+    }
+
+    /// An instrument track of `preset` with a seeded pattern clip at
+    /// tick 0 — the capture-landing tests' setup. Returns
+    /// `(track_id, slot_id, seeded_pattern_id)`.
+    #[cfg(feature = "ml")]
+    fn seed_track(d: &mut Dispatcher, preset: &str) -> (String, String, String) {
+        let track = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": preset}),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let created = d
+            .call("create_pattern", json!({"track": track}))
+            .unwrap()
+            .value;
+        let slot = created["slot_id"].as_str().unwrap().to_string();
+        let seeded = created["pattern_id"].as_str().unwrap().to_string();
+        d.call(
+            "add_pattern_clip",
+            json!({"track": track, "pattern": seeded, "start": 0}),
+        )
+        .unwrap();
+        (track, slot, seeded)
+    }
+
+    /// Count hero-6 fixture notes `notes` carries: MIDI equal and a
+    /// start within a 16th step of expected — note k starts at tick
+    /// 960·(k+1) (120 BPM, PPQ 960 — one beat = 960 ticks).
+    #[cfg(feature = "ml")]
+    fn hero6_matched(notes: &[Value]) -> usize {
+        let mut used = vec![false; notes.len()];
+        let mut matched = 0usize;
+        for (k, &midi) in HERO6_MIDIS.iter().enumerate() {
+            let want = 960.0 * (k + 1) as f64;
+            let hit = notes.iter().enumerate().find(|(i, n)| {
+                !used[*i]
+                    && n["key"].as_u64() == Some(u64::from(midi))
+                    && (n["start"].as_f64().unwrap_or(f64::NAN) - want).abs() <= 240.0
+            });
+            if let Some((i, _)) = hit {
+                used[i] = true;
+                matched += 1;
+            }
+        }
+        matched
+    }
+
+    /// The pattern notes of `pattern_id` — `get_pattern`'s notes array.
+    #[cfg(feature = "ml")]
+    fn pattern_notes(d: &mut Dispatcher, pattern_id: &str) -> Vec<Value> {
+        d.call("get_pattern", json!({"pattern": pattern_id}))
+            .unwrap()
+            .value["pattern"]["notes"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    /// This process's scratch recording WAVs (`rdaw-rec-<pid>-*` in the
+    /// temp dir) — the record_bars tests diff the set around a call.
+    #[cfg(feature = "ml")]
+    fn scratch_wavs() -> Vec<PathBuf> {
+        let prefix = format!("rdaw-rec-{}-", std::process::id());
+        std::fs::read_dir(std::env::temp_dir())
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Assert no `Clip::AudioClip` exists on any track of `project`.
+    #[cfg(feature = "ml")]
+    fn assert_no_audio_clips(project: &Project) {
+        for t in &project.tracks {
+            for c in &t.clips {
+                assert!(
+                    matches!(c, Clip::PatternClip { .. }),
+                    "unexpected audio clip on {}: {c:?}",
+                    t.id
+                );
+            }
+        }
     }
 
     /// C-250 a) end to end on the real Basic Pitch model (skipped with
@@ -3467,27 +3719,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let track = d
-            .call(
-                "add_track",
-                json!({"kind": "instrument", "instrument_preset": "synth_basic"}),
-            )
-            .unwrap()
-            .value["track_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let created = d
-            .call("create_pattern", json!({"track": track}))
-            .unwrap()
-            .value;
-        let slot = created["slot_id"].as_str().unwrap().to_string();
-        let seeded = created["pattern_id"].as_str().unwrap().to_string();
-        d.call(
-            "add_pattern_clip",
-            json!({"track": track, "pattern": seeded, "start": 0}),
-        )
-        .unwrap();
+        let (track, slot, seeded) = seed_track(&mut d, "synth_basic");
 
         let undo_before = undo_depth(&mut d);
         let slot0 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
@@ -3511,29 +3743,9 @@ mod tests {
         );
 
         // ≥ 15/16 of the fixture's notes land with the same MIDI and a
-        // start within a 16th step of expected: note k starts at tick
-        // 960·(k+1) (120 BPM, PPQ 960 — one beat = 960 ticks).
-        let notes = d
-            .call("get_pattern", json!({"pattern": pattern_id}))
-            .unwrap()
-            .value["pattern"]["notes"]
-            .as_array()
-            .unwrap()
-            .clone();
-        let mut used = vec![false; notes.len()];
-        let mut matched = 0usize;
-        for (k, &midi) in HERO6_MIDIS.iter().enumerate() {
-            let want = 960.0 * (k + 1) as f64;
-            let hit = notes.iter().enumerate().find(|(i, n)| {
-                !used[*i]
-                    && n["key"].as_u64() == Some(u64::from(midi))
-                    && (n["start"].as_f64().unwrap_or(f64::NAN) - want).abs() <= 240.0
-            });
-            if let Some((i, _)) = hit {
-                used[i] = true;
-                matched += 1;
-            }
-        }
+        // start within a 16th step of expected.
+        let notes = pattern_notes(&mut d, &pattern_id);
+        let matched = hero6_matched(&notes);
         println!("hum_to_notes: matched {matched}/16");
         // key_snap's default (true) kept every landed note in C major.
         for n in &notes {
@@ -3565,11 +3777,137 @@ mod tests {
         );
     }
 
+    /// C-251 a) end to end on the real Basic Pitch model (skipped like
+    /// the audio-path test when the model or the runtime is missing):
+    /// `record_bars` on a fake `Buffer` input — replayed from frame 0
+    /// of the capture — runs the engine's recorder while the transport
+    /// rolls from the playhead, then the same transcribe + land path
+    /// `audio` uses: ≥ 15/16 notes, ONE undo step, and no trace left —
+    /// transport stopped, playhead back where it was, no new audio
+    /// clip, no scratch file.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn hum_to_notes_record_bars_lands_fake_input_take() {
+        if !rdaw_ml::model_ready("basic-pitch", &rdaw_ml::models_dir())
+            || !rdaw_ml::runtime_available()
+        {
+            eprintln!(
+                "warning: skipping hum_to_notes_record_bars_lands_fake_input_take: basic-pitch model or ONNX Runtime missing — run scripts/fetch-models.sh"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("hero6.wav");
+        hero6_wav(&wav);
+        let (handle, renderer) = rdaw_engine::channel(48_000);
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: rdaw_ml::models_dir(),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        // Same 120 BPM C-major agreement as the audio-path test.
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        d.call("set_key", json!({"root": "C", "scale": "major"}))
+            .unwrap();
+        d.attach_engine(handle, 48_000);
+        let (quit, render) = spawn_renderer(renderer);
+        // The fixture decoded at the engine rate, zero-padded past the
+        // 5 bars the capture pulls (10 s at 120 BPM — the take is 9 s).
+        let mut input = decode_mono(&wav, 48_000).unwrap();
+        input.resize(10 * 48_000 + 512, 0.0);
+        d.set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+            .unwrap();
+
+        let (track, slot, seeded) = seed_track(&mut d, "synth_basic");
+        let undo_before = undo_depth(&mut d);
+        let slot0 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let stack0 = slot0["variants"].as_array().unwrap().len();
+        // The capture rolls from the playhead — bar 2 — and leaves it
+        // back exactly there.
+        d.call("set_playhead", json!({"ticks": 3_840})).unwrap();
+        let audio0 = d.core.project().audio.len();
+        let scratch0 = scratch_wavs();
+
+        let v = d
+            .call("hum_to_notes", json!({"track": track, "record_bars": 5}))
+            .unwrap()
+            .value;
+        let pattern_id = v["pattern_id"].as_str().expect("pattern_id").to_string();
+
+        // The stack gained exactly one alternative and it is active.
+        let slot1 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let variants = slot1["variants"].as_array().unwrap();
+        assert_eq!(variants.len(), stack0 + 1, "{slot1:?}");
+        let active = slot1["active"].as_u64().unwrap() as usize;
+        assert_eq!(
+            variants[active]["pattern_id"],
+            json!(pattern_id),
+            "{slot1:?}"
+        );
+
+        // Take time 0 is the slot start — the same ≥ 15/16 check as
+        // the audio path.
+        let notes = pattern_notes(&mut d, &pattern_id);
+        let matched = hero6_matched(&notes);
+        println!("hum_to_notes record_bars: matched {matched}/16");
+        assert!(matched >= 15, "matched {matched}/16, need ≥ 15: {notes:?}");
+
+        // ONE undo step total — the capture's transport moves are not
+        // doc history — and it restores the previous active.
+        assert_eq!(undo_depth(&mut d), undo_before + 1, "one undo step");
+        let undone = d.call("undo", json!({})).unwrap().value;
+        assert_eq!(undone["undone"], json!(true), "{undone:?}");
+        let slot2 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let variants = slot2["variants"].as_array().unwrap();
+        assert_eq!(
+            variants.len(),
+            stack0,
+            "undo dropped the alternative: {slot2:?}"
+        );
+        let active = slot2["active"].as_u64().unwrap() as usize;
+        assert_eq!(
+            variants[active]["pattern_id"],
+            json!(seeded),
+            "undo restored the previous active: {slot2:?}"
+        );
+
+        // The capture left no trace: transport stopped, playhead back
+        // at bar 2, no audio clip on any track, no new audio blob.
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(t["playing"], json!(false), "{t:?}");
+        assert_eq!(t["playhead_ticks"], json!(3_840), "{t:?}");
+        let project = d.core.project();
+        assert_no_audio_clips(&project);
+        assert_eq!(project.audio.len(), audio0, "the take landed no blob");
+
+        // The scratch WAV is gone — and nothing a parallel test's own
+        // capture left behind counts (those vanish too, just later).
+        let created: Vec<PathBuf> = scratch_wavs()
+            .into_iter()
+            .filter(|p| !scratch0.contains(p))
+            .collect();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while created.iter().any(|p| p.exists()) {
+            assert!(
+                Instant::now() < deadline,
+                "a scratch recording file was left behind: {created:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+    }
+
     /// C-250 b): every failure mode teaches the fix (no model needed —
     /// the tempdir `models_dir` is empty): a kit track lists the
-    /// melodic ids, both sources is invalid_args, record_bars alone is
-    /// record_unavailable naming import_audio, an unknown audio id
-    /// lists the imported ids, and a valid call without basic-pitch
+    /// melodic ids, both sources is invalid_args, record_bars with no
+    /// engine is engine_required naming import_audio, an unknown audio
+    /// id lists the imported ids, and a valid call without basic-pitch
     /// names download_model. Each error leaves project + undo
     /// untouched.
     #[cfg(feature = "ml")]
@@ -3633,12 +3971,12 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code, "invalid_args", "{e:?}");
 
-        // record_bars alone → this host does not record yet; the error
-        // says to import instead.
+        // record_bars with no engine attached → engine_required; the
+        // error says to import instead.
         let e = d
             .call("hum_to_notes", json!({"track": synth, "record_bars": 4}))
             .unwrap_err();
-        assert_eq!(e.code, "record_unavailable", "{e:?}");
+        assert_eq!(e.code, "engine_required", "{e:?}");
         assert!(e.message.contains("import_audio"), "{}", e.message);
 
         // Unknown audio id → the imported ids are listed.
@@ -3712,27 +4050,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let track = d
-            .call(
-                "add_track",
-                json!({"kind": "instrument", "instrument_preset": "starter_kit"}),
-            )
-            .unwrap()
-            .value["track_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let created = d
-            .call("create_pattern", json!({"track": track}))
-            .unwrap()
-            .value;
-        let slot = created["slot_id"].as_str().unwrap().to_string();
-        let seeded = created["pattern_id"].as_str().unwrap().to_string();
-        d.call(
-            "add_pattern_clip",
-            json!({"track": track, "pattern": seeded, "start": 0}),
-        )
-        .unwrap();
+        let (track, slot, seeded) = seed_track(d, "starter_kit");
         (audio, track, slot, seeded)
     }
 
@@ -3856,10 +4174,134 @@ mod tests {
         );
     }
 
+    /// C-251 b) end to end through the engine's recorder: `record_bars`
+    /// on a fake `Buffer` input — replayed from frame 0 of the capture
+    /// — records the fixture while the transport rolls from the
+    /// playhead, then runs the same detect + label + land path `audio`
+    /// uses: ≥ 85 % of the 32 hits on the right pad, ONE undo step,
+    /// and no trace left — transport stopped, playhead back where it
+    /// was, no new audio clip, no scratch file. Runs with or without
+    /// CLAP (spectral still lands ≥ 85 %).
+    #[cfg(feature = "ml")]
+    #[test]
+    fn beatbox_to_pattern_record_bars_lands_fake_input_take() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("beatbox.wav");
+        let expected = beatbox_wav(&wav);
+        assert_eq!(expected.len(), 32);
+        let (handle, renderer) = rdaw_engine::channel(48_000);
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: rdaw_ml::models_dir(),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        // The fixture is eighth notes at 120 BPM — the project agrees,
+        // so every hit lands on the 16th grid.
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        d.attach_engine(handle, 48_000);
+        let (quit, render) = spawn_renderer(renderer);
+        // The fixture decoded at the engine rate, zero-padded past the
+        // 5 bars the capture pulls (10 s at 120 BPM — the take is ~9 s).
+        let mut input = decode_mono(&wav, 48_000).unwrap();
+        input.resize(10 * 48_000 + 512, 0.0);
+        d.set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+            .unwrap();
+
+        let (track, slot, seeded) = seed_track(&mut d, "starter_kit");
+        let undo_before = undo_depth(&mut d);
+        let slot0 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let stack0 = slot0["variants"].as_array().unwrap().len();
+        // The capture rolls from the playhead — bar 2 — and leaves it
+        // back exactly there.
+        d.call("set_playhead", json!({"ticks": 3_840})).unwrap();
+        let audio0 = d.core.project().audio.len();
+        let scratch0 = scratch_wavs();
+
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 5}),
+            )
+            .unwrap()
+            .value;
+        let pattern_id = v["pattern_id"].as_str().expect("pattern_id").to_string();
+        let labeler = v["labeler"].as_str().expect("labeler").to_string();
+
+        // The stack gained exactly one alternative and it is active.
+        let slot1 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let variants = slot1["variants"].as_array().unwrap();
+        assert_eq!(variants.len(), stack0 + 1, "{slot1:?}");
+        let active = slot1["active"].as_u64().unwrap() as usize;
+        assert_eq!(
+            variants[active]["pattern_id"],
+            json!(pattern_id),
+            "{slot1:?}"
+        );
+
+        // Take time 0 is the slot start — the same ≥ 85 % check as
+        // the audio path.
+        let correct = beatbox_correct(&mut d, &pattern_id, &expected);
+        println!("beatbox_to_pattern record_bars: correct {correct}/32 (labeler {labeler})");
+        assert!(
+            correct * 100 >= 85 * 32,
+            "{correct}/32 correct, need ≥ 85% (labeler {labeler})"
+        );
+
+        // ONE undo step total — the capture's transport moves are not
+        // doc history — and it restores the previous active.
+        assert_eq!(undo_depth(&mut d), undo_before + 1, "one undo step");
+        let undone = d.call("undo", json!({})).unwrap().value;
+        assert_eq!(undone["undone"], json!(true), "{undone:?}");
+        let slot2 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
+        let variants = slot2["variants"].as_array().unwrap();
+        assert_eq!(
+            variants.len(),
+            stack0,
+            "undo dropped the alternative: {slot2:?}"
+        );
+        let active = slot2["active"].as_u64().unwrap() as usize;
+        assert_eq!(
+            variants[active]["pattern_id"],
+            json!(seeded),
+            "undo restored the previous active: {slot2:?}"
+        );
+
+        // The capture left no trace: transport stopped, playhead back
+        // at bar 2, no audio clip on any track, no new audio blob.
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(t["playing"], json!(false), "{t:?}");
+        assert_eq!(t["playhead_ticks"], json!(3_840), "{t:?}");
+        let project = d.core.project();
+        assert_no_audio_clips(&project);
+        assert_eq!(project.audio.len(), audio0, "the take landed no blob");
+
+        // The scratch WAV is gone — and nothing a parallel test's own
+        // capture left behind counts (those vanish too, just later).
+        let created: Vec<PathBuf> = scratch_wavs()
+            .into_iter()
+            .filter(|p| !scratch0.contains(p))
+            .collect();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while created.iter().any(|p| p.exists()) {
+            assert!(
+                Instant::now() < deadline,
+                "a scratch recording file was left behind: {created:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+    }
+
     /// C-256 b): every failure mode teaches the fix (no model needed —
     /// the tempdir `models_dir` is empty): a synth track lists the kit
-    /// ids, both sources is invalid_args, record_bars alone is
-    /// record_unavailable naming import_audio, and an unknown audio id
+    /// ids, both sources is invalid_args, record_bars with no engine is
+    /// engine_required naming import_audio, and an unknown audio id
     /// lists the imported ids. Each error leaves project + undo
     /// untouched.
     #[cfg(feature = "ml")]
@@ -3926,15 +4368,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code, "invalid_args", "{e:?}");
 
-        // record_bars alone → this host does not record yet; the error
-        // says to import instead.
+        // record_bars with no engine attached → engine_required; the
+        // error says to import instead.
         let e = d
             .call(
                 "beatbox_to_pattern",
                 json!({"track": kit, "record_bars": 4}),
             )
             .unwrap_err();
-        assert_eq!(e.code, "record_unavailable", "{e:?}");
+        assert_eq!(e.code, "engine_required", "{e:?}");
         assert!(e.message.contains("import_audio"), "{}", e.message);
         assert!(e.message.contains("beatbox_to_pattern"), "{}", e.message);
 

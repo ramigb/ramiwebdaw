@@ -2331,7 +2331,11 @@ pub enum Command {
     ///   whose take is transcribed (the source file is never
     ///   modified).
     /// - `record_bars`: record this many bars — 1–16 — from the
-    ///   input at the project tempo.
+    ///   input: the capture starts at the playhead with the
+    ///   transport rolling (hum along to the song) at the project
+    ///   tempo, then the take is transcribed. Needs the audio
+    ///   engine — a document-only host answers `engine_required`
+    ///   and suggests `audio` instead.
     ///
     /// `key_snap`: snap every detected note to the nearest pitch in
     /// the project key (default true) — pass false to keep the
@@ -2353,8 +2357,9 @@ pub enum Command {
         /// `audio`/`record_bars`.
         #[serde(default)]
         audio: Option<String>,
-        /// Bars to record from the input, 1–16 — exactly one of
-        /// `audio`/`record_bars`.
+        /// Bars to record from the input, 1–16 — rolls the transport
+        /// from the playhead at the project tempo; needs the audio
+        /// engine. Exactly one of `audio`/`record_bars`.
         #[serde(default)]
         record_bars: Option<u32>,
         /// Snap detected notes into the project key; default true.
@@ -2378,7 +2383,11 @@ pub enum Command {
     ///   whose take is transcribed (the source file is never
     ///   modified).
     /// - `record_bars`: record this many bars — 1–16 — from the
-    ///   input at the project tempo.
+    ///   input: the capture starts at the playhead with the
+    ///   transport rolling (beatbox along to the song) at the
+    ///   project tempo, then the take is transcribed. Needs the
+    ///   audio engine — a document-only host answers
+    ///   `engine_required` and suggests `audio` instead.
     ///
     /// Hits land as one-step notes on the kit's kick/snare/hat pads —
     /// matched by sample name (`kit:kick`, `kit:snare`,
@@ -2399,8 +2408,9 @@ pub enum Command {
         /// `audio`/`record_bars`.
         #[serde(default)]
         audio: Option<String>,
-        /// Bars to record from the input, 1–16 — exactly one of
-        /// `audio`/`record_bars`.
+        /// Bars to record from the input, 1–16 — rolls the transport
+        /// from the playhead at the project tempo; needs the audio
+        /// engine. Exactly one of `audio`/`record_bars`.
         #[serde(default)]
         record_bars: Option<u32>,
     },
