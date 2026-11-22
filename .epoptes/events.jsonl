@@ -242,3 +242,8 @@
 {"ts":"2026-11-22T09:39:40.229Z","run":"r1","cycle":43,"src":"orchestrator","type":"round","n":2}
 {"ts":"2026-11-22T10:01:52.040Z","run":"r1","cycle":43,"src":"orchestrator","type":"round","n":3}
 {"ts":"2026-11-22T10:37:06.401Z","run":"r1","cycle":43,"src":"user","type":"control","action":"pause"}
+{"ts":"2026-11-22T11:00:24.693Z","run":"r1","cycle":43,"src":"runner","type":"cycle.end","exit":"ok","duration_s":5619,"cost_usd":3.1220768000000008,"turns":3}
+{"ts":"2026-11-22T11:00:24.727Z","run":"r1","cycle":43,"src":"runner","type":"run.end","reason":"paused"}
+{"ts":"2026-11-22T16:51:38.334Z","run":"r1","cycle":null,"src":"user","type":"control","action":"resume"}
+{"ts":"2026-11-22T16:51:40.047Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":true,"job":null}
+{"ts":"2026-11-22T16:51:40.053Z","run":"r1","cycle":44,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}

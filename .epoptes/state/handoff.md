@@ -1,13 +1,8 @@
-# Handoff (end of cycle 43)
-M14 DONE this cycle (milestones-check M14 PASS, critic no high, score line appended; Telegram notify failed: phone unreachable, event recorded).
-M14 critic fixes filed: C-284 (med, export signal → mix_offsets_db unwired), C-285 (med, import_taste size cap), C-286..C-289 (low).
-Current: M15 multiplayer (cards C-274..C-283). Done: C-274 endpoint/tickets/revoke, C-275 op sync (committed c43, 7 net tests).
-M15 done-when status:
-- join by ticket ✔ net (invites.rs) · revoked ticket rejected ✔ net · random concurrent edits converge ✔ net (3 in-process peers, sync.rs) · malformed op dropped ✔ net
-- missing audio transfers + verifies ✗ (C-276) · undo only local peer ✗ (C-277) · real `rdaw-headless --peer` x3 ✗ (C-278) · Playwright 2 contexts <500 ms ✗ (C-282)
-rdaw-net API: Host::bind(HostOptions{local_only}), create_invite, revoke_invites()->Result, enable_sync; SyncDoc trait (version/export_updates/import_remote) + SyncSession::notify_local_change(), stats().dropped_frames, 30 ms tick, host relays.
-Next:
-1. C-276 blobs (engineer). Brief: iroh-blobs 0.105 or a blob stream on the same ALPN; BLAKE3 verify, 2 GB cap, symphonia probe, never a peer path.
-2. C-277 core undo-local test (engineer, can be core-only).
-3. C-278 multiplayer commands + headless --peer wiring + C-279 fake.ts handlers (frontend) in the same round. Headless depends on rdaw-net then: run milestones-check M1 after (msvc clippy, ring/rustls C code; lessons).
-Gotchas: C-290 flaky headless device_switch_keeps_transport (rerun check.sh once if only it fails; fix it soon, med). VersionVector::encode isn't order-deterministic, compare project JSON not vv bytes. Never hold the doc MutexGuard in a match scrutinee across re-locks (C-275 deadlock). Devin can't redirect into target/ — accept plain exit codes, re-run yourself.
+# Handoff (cycle 44, in progress)
+CURRENT: M14.5 "Usable by a first-time user" (board id M14B; script id M14.5 → check_M14_5, placeholder fails "not built yet").
+M15 (C-276..C-283) PAUSED until M14.5 done + Rami's Windows check (C-291). M16 cards C-293..C-298 promoted to todo M16; C-26 must absorb them.
+M14.5 cards: C-100 (audition on synth/melodic, engineer) · C-299 Settings dock · C-300 Piano keys/ruler · C-301 Steps pad strip · C-302 Mixer · C-303 Import picker (deps; run alone; then milestones-check M1) · C-304 import seq (core) · C-305 hint+labels+aria · C-306 F5 + raw errors · C-307 stories 1+2 · C-308 stories 3+4 · C-309 check + ux-critic.
+Round 1 dispatched: C-100 (engineer) + C-302 (frontend).
+File clashes: InstrumentPanel.tsx (C-301 vs C-303), Browser.tsx (C-303 vs C-304), top bar/App (C-299 vs C-305). Never same round.
+Sequencing: C-300 after C-100; C-307 after C-301+C-305+C-300; C-308 after C-303+C-304+C-302.
+Gotchas: every UI card can break an e2e spec: grep ui/e2e for its selectors, list those specs in OWN + qa. C-290 flaky device_switch test (rerun check.sh once). "Hear it" in WSL = render/meters, not audio out.

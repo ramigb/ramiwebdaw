@@ -11,9 +11,9 @@ export RDAW_TASTE_DIR="${RDAW_TASTE_DIR:-$(mktemp -d)}"
 # Agent cycles pile up stale test binaries (hit 93 GB once); wipe the debug cache past 30 GB so WSL can't fill up.
 if [ -d target/debug ] && [ "$(du -s --block-size=1G target/debug | cut -f1)" -gt 30 ]; then rm -rf target/debug; fi
 
-valid_ids="M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M12 M13 M14 M15 M16"
+valid_ids="M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M12 M13 M14 M14.5 M15 M16"
 all_milestones=(
-    M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M12 M13 M14 M15 M16
+    M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M12 M13 M14 M14.5 M15 M16
 )
 
 if [ "$#" -eq 0 ]; then
@@ -27,7 +27,7 @@ elif [ "$#" -eq 1 ]; then
             ;;
     esac
 else
-    echo "Usage: milestones-check.sh [M0..M16]" >&2
+    echo "Usage: milestones-check.sh [M0..M16, M14.5]" >&2
     echo "Valid ids: $valid_ids" >&2
     exit 2
 fi
@@ -1389,6 +1389,12 @@ check_M14() {
     return "$status"
 }
 
+# M14.5 (function name uses _ for the dot)
+check_M14_5() {
+    echo "M14.5: not built yet"
+    return 1
+}
+
 # M15
 check_M15() {
     echo "M15: not built yet"
@@ -1404,7 +1410,7 @@ check_M16() {
 results=()
 overall_status=0
 for milestone in "${selected_milestones[@]}"; do
-    if "check_$milestone"; then
+    if "check_${milestone//./_}"; then
         results+=("$milestone PASS")
     else
         results+=("$milestone FAIL")
