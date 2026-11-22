@@ -8,8 +8,10 @@
  * manifest model's state and Download AI models fetches EVERY missing
  * one — one `download_model` per missing model, in manifest order —
  * then the panel polls `ml_status` (~1 s) only while a download is in
- * flight. Replies are re-queried after every dispatch — the core is
- * truth, never a UI-local copy.
+ * flight. M14 adds the docked Taste section (taste notes, the active
+ * profile, .taste export/import — TasteSection.tsx). Replies are
+ * re-queried after every dispatch — the core is truth, never a
+ * UI-local copy.
  */
 import {
   createEffect,
@@ -19,6 +21,7 @@ import {
   type Accessor,
 } from "solid-js";
 import type { Transport } from "./transport";
+import TasteSection from "./TasteSection";
 
 /** `ml_status` poll interval while a model download is in flight. */
 const ML_POLL_MS = 1000;
@@ -356,6 +359,7 @@ export default function SettingsPanel(props: {
           Download AI models
         </button>
       </span>
+      <TasteSection transport={props.transport} open={props.open} />
       {!runtimeAvailable() && (
         <p class="settings-note" data-testid="ml-runtime-missing">
           ONNX runtime missing: run scripts/fetch-models.sh

@@ -1183,7 +1183,7 @@ pub enum Command {
     /// 0 to `variants - 1` (an out-of-range index errors and states the
     /// valid range); `null` clears the keeper. Returns
     /// `{"slot_id","keeper"}` — `keeper` is the marked index or null.
-    /// Undoable.
+    /// Also teaches the active taste profile (get_taste). Undoable.
     ///
     /// Example: `{"cmd":"set_keeper","args":{"slot":"sl3f9k1","index":2}}`
     SetKeeper {
@@ -1206,7 +1206,8 @@ pub enum Command {
     /// you to call `set_keeper` first, listing the valid indices. The
     /// removed patterns are deleted from the project — history still
     /// has them, so undo restores the whole stack. Returns
-    /// `{"removed_pattern_ids":[...]}`. Undoable.
+    /// `{"removed_pattern_ids":[...]}`. Also teaches the active taste
+    /// profile (get_taste). Undoable.
     ///
     /// Example: `{"cmd":"clean_stack","args":{"slot":"sl3f9k1"}}`
     CleanStack {

@@ -1095,3 +1095,9 @@
 {"ts":"2026-11-22T08:38:13.265Z","op":"set","id":"C-273","by":"orchestrator","cycle":41,"column":"review"}
 {"ts":"2026-11-22T08:43:57.823Z","op":"set","id":"C-273","by":"orchestrator","cycle":41,"column":"done"}
 {"ts":"2026-11-22T08:43:57.827Z","op":"comment","id":"C-273","text":"fake.ts implements the 6 taste tools (in-memory profiles, fakeTasteFiles seam, export redaction, sanitized import); 4 vitest; types.ts regen; check-c41e green (real exit=0)","by":"orchestrator","cycle":41}
+{"ts":"2026-11-22T08:46:10.862Z","op":"set","id":"C-266","by":"orchestrator","cycle":42,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T08:46:11.144Z","op":"set","id":"C-269","by":"orchestrator","cycle":42,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T08:57:21.358Z","op":"set","id":"C-266","by":"orchestrator","cycle":42,"column":"done"}
+{"ts":"2026-11-22T08:57:21.361Z","op":"comment","id":"C-266","text":"set_keeper/clean_stack feed the active taste profile (swing, tempo, velocity per role, dice kept/discarded); taste_warning on save error; 4 core tests","by":"orchestrator","cycle":42}
+{"ts":"2026-11-22T08:57:21.671Z","op":"set","id":"C-269","by":"orchestrator","cycle":42,"column":"done"}
+{"ts":"2026-11-22T08:57:21.673Z","op":"comment","id":"C-269","text":"Settings → Taste section (TasteSection.tsx): profile picker, stats, notes add/remove, export/import, all dispatches; 5 vitest","by":"orchestrator","cycle":42}

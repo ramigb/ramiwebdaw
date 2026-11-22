@@ -1659,6 +1659,32 @@ input[type="password"]:focus {
   font-size: var(--text-sm);
 }
 
+/* Settings → Taste (M14): a column of rows inside the settings bar —
+ * docked, dark, flat, same tokens as the other settings fields. */
+.taste-section {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.taste-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.taste-notes li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 /* Mixer (F9): one docked strip per track, then returns, then master —
  * horizontal strip row inside the main view. Dark, flat, calm. */
 .mixer {

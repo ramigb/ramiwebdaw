@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::Path;
 
-use rdaw_core::{Command, Core, Origin, Query, TrackRole};
+use rdaw_core::{Command, Core, NewNote, Origin, Query, TrackRole};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -444,4 +444,215 @@ fn taste_commands_write_no_doc_ops() {
     assert!(!serde_json::to_string(&core.project())
         .unwrap()
         .contains("a note"));
+}
+
+// ── M14-3: keep/clean signals teach the active taste profile ────────
+
+fn dispatch(core: &mut Core, cmd: Command) -> Value {
+    core.dispatch(cmd, user()).expect("command").value
+}
+
+fn new_note(key: u64, start: u64) -> NewNote {
+    NewNote {
+        key,
+        start,
+        len: 240,
+        vel: None,
+        detune: None,
+    }
+}
+
+/// An instrument track + one-bar pattern + slot with kit notes —
+/// enough for `dice` to run. Returns `(track, pattern, slot)`.
+fn make_slot(core: &mut Core) -> (String, String, String) {
+    let track = dispatch(
+        core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .expect("track_id")
+        .to_string();
+    let r = dispatch(
+        core,
+        Command::CreatePattern {
+            track: track.clone(),
+            name: None,
+            length_ticks: None,
+        },
+    );
+    let pattern = r["pattern_id"].as_str().expect("pattern_id").to_string();
+    let slot = r["slot_id"].as_str().expect("slot_id").to_string();
+    dispatch(
+        core,
+        Command::AddNotes {
+            pattern: pattern.clone(),
+            notes: vec![new_note(36, 0), new_note(38, 960), new_note(42, 1920)],
+        },
+    );
+    (track, pattern, slot)
+}
+
+fn dice(core: &mut Core, slot: &str, seed: u64, focus: Option<&str>) -> String {
+    dispatch(
+        core,
+        Command::Dice {
+            slot: slot.to_string(),
+            strength: 0.6,
+            seed: Some(seed),
+            focus: focus.map(str::to_string),
+        },
+    )["pattern_id"]
+        .as_str()
+        .expect("pattern_id")
+        .to_string()
+}
+
+#[test]
+fn keeping_high_swing_dice_results_shifts_swing_mean() {
+    let mut core = Core::new_empty();
+    // A profile that so far only saw low-swing keeps.
+    for _ in 0..3 {
+        core.taste_mut().active_mut().stats.record_swing(0.1);
+    }
+    let start = core.taste().active().stats.swing;
+    assert_eq!(start.n, 3);
+
+    // Four slots, each with a high-swing dice variant that gets kept.
+    let keeps = 4_u64;
+    for seed in 0..keeps {
+        let (_t, _p, slot) = make_slot(&mut core);
+        let pid = dice(&mut core, &slot, seed + 1, None);
+        dispatch(
+            &mut core,
+            Command::SetSwing {
+                pattern: pid,
+                amount: 0.8,
+            },
+        );
+        dispatch(
+            &mut core,
+            Command::SetKeeper {
+                slot,
+                index: Some(Some(1)),
+            },
+        );
+    }
+
+    let swing = core.taste().active().stats.swing;
+    assert_eq!(swing.n, start.n + keeps);
+    // Mean of {0.1×3, 0.8×4} ≈ 0.5 — far above start + 0.2.
+    assert!(
+        swing.mean > start.mean + 0.2,
+        "swing mean {} did not rise above {}",
+        swing.mean,
+        start.mean + 0.2
+    );
+}
+
+#[test]
+fn keep_records_tempo_velocity_and_dice_kept() {
+    let mut core = Core::new_empty();
+    let (track, _p, slot) = make_slot(&mut core);
+    dispatch(
+        &mut core,
+        Command::SetTrackRole {
+            track,
+            role: "drums".to_string(),
+        },
+    );
+    dispatch(&mut core, Command::SetTempo { bpm: 97.4 });
+    let pid = dice(&mut core, &slot, 5, Some("rhythm"));
+    dispatch(
+        &mut core,
+        Command::SetKeeper {
+            slot,
+            index: Some(Some(1)),
+        },
+    );
+
+    let kept = &core.project().patterns[&pid];
+    let stats = &core.taste().active().stats;
+    // Project tempo, rounded to the integer bucket.
+    assert_eq!(
+        stats.tempo_hist.get(&97),
+        Some(&1),
+        "{:?}",
+        stats.tempo_hist
+    );
+    // Velocities under the track's role string, on the 0–127 scale.
+    let drums = stats.velocity.get("drums").expect("drums vel stats");
+    assert_eq!(drums.n as usize, kept.notes.len());
+    let mut mean = 0.0_f64;
+    let mut n = 0_u64;
+    for note in &kept.notes {
+        let v = (note.vel * 127.0).round().clamp(0.0, 127.0) as u8;
+        assert!(v >= drums.min && v <= drums.max, "vel {v} outside stats");
+        n += 1;
+        mean += (f64::from(v) - mean) / n as f64;
+    }
+    assert!((drums.mean - mean).abs() < 1e-9, "{} vs {mean}", drums.mean);
+    // The dice roll lands under its focus.
+    assert_eq!(stats.dice_kept["rhythm"].n, 1);
+    assert_eq!(stats.dice_kept["rhythm"].mean, 0.6);
+    assert!(stats.dice_discarded.is_empty());
+}
+
+#[test]
+fn clean_stack_records_discarded_dice_only() {
+    let mut core = Core::new_empty();
+    let (_t, _p, slot) = make_slot(&mut core);
+    for seed in [1_u64, 2, 3] {
+        dice(&mut core, &slot, seed, None);
+    }
+    // variants: [original (manual), dice, dice, dice] — keep a dice one.
+    dispatch(
+        &mut core,
+        Command::SetKeeper {
+            slot: slot.clone(),
+            index: Some(Some(1)),
+        },
+    );
+    let stats = &core.taste().active().stats;
+    assert_eq!(stats.dice_kept["all"].n, 1);
+    let swing_n = stats.swing.n;
+
+    dispatch(&mut core, Command::CleanStack { slot });
+
+    let stats = &core.taste().active().stats;
+    // Two dice variants discarded (the manual original does not count).
+    let discarded_n: u64 = stats.dice_discarded.values().map(|m| m.n).sum();
+    assert_eq!(discarded_n, 2, "{:?}", stats.dice_discarded);
+    // The keeper is not re-recorded.
+    assert_eq!(stats.dice_kept["all"].n, 1);
+    assert_eq!(stats.swing.n, swing_n, "clean_stack must not touch swing");
+}
+
+#[test]
+fn clearing_keeper_records_nothing() {
+    let mut core = Core::new_empty();
+    let (_t, _p, slot) = make_slot(&mut core);
+    dice(&mut core, &slot, 9, None);
+    dispatch(
+        &mut core,
+        Command::SetKeeper {
+            slot: slot.clone(),
+            index: Some(Some(1)),
+        },
+    );
+    let before = core.taste().active().stats.clone();
+
+    let v = dispatch(
+        &mut core,
+        Command::SetKeeper {
+            slot,
+            index: Some(None),
+        },
+    );
+    assert_eq!(v["keeper"], json!(null));
+    assert_eq!(core.taste().active().stats, before);
 }

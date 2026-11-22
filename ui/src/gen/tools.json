@@ -1994,7 +1994,7 @@
       "name": "dice"
     },
     {
-      "description": "Mark a slot's keeper — the alternative `clean_stack` preserves.\n\n`slot`: id of an existing slot. `index`: the variant to mark,\n0 to `variants - 1` (an out-of-range index errors and states the\nvalid range); `null` clears the keeper. Returns\n`{\"slot_id\",\"keeper\"}` — `keeper` is the marked index or null.\nUndoable.\n\nExample: `{\"cmd\":\"set_keeper\",\"args\":{\"slot\":\"sl3f9k1\",\"index\":2}}`",
+      "description": "Mark a slot's keeper — the alternative `clean_stack` preserves.\n\n`slot`: id of an existing slot. `index`: the variant to mark,\n0 to `variants - 1` (an out-of-range index errors and states the\nvalid range); `null` clears the keeper. Returns\n`{\"slot_id\",\"keeper\"}` — `keeper` is the marked index or null.\nAlso teaches the active taste profile (get_taste). Undoable.\n\nExample: `{\"cmd\":\"set_keeper\",\"args\":{\"slot\":\"sl3f9k1\",\"index\":2}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -2020,7 +2020,7 @@
       "name": "set_keeper"
     },
     {
-      "description": "Collapse a slot's stack to its keeper only.\n\n`slot`: id of an existing slot. Keeps only the variant marked by\n`set_keeper`: `variants` becomes `[keeper]`, `active` and\n`keeper` become 0. With no keeper set the call errors and tells\nyou to call `set_keeper` first, listing the valid indices. The\nremoved patterns are deleted from the project — history still\nhas them, so undo restores the whole stack. Returns\n`{\"removed_pattern_ids\":[...]}`. Undoable.\n\nExample: `{\"cmd\":\"clean_stack\",\"args\":{\"slot\":\"sl3f9k1\"}}`",
+      "description": "Collapse a slot's stack to its keeper only.\n\n`slot`: id of an existing slot. Keeps only the variant marked by\n`set_keeper`: `variants` becomes `[keeper]`, `active` and\n`keeper` become 0. With no keeper set the call errors and tells\nyou to call `set_keeper` first, listing the valid indices. The\nremoved patterns are deleted from the project — history still\nhas them, so undo restores the whole stack. Returns\n`{\"removed_pattern_ids\":[...]}`. Also teaches the active taste\nprofile (get_taste). Undoable.\n\nExample: `{\"cmd\":\"clean_stack\",\"args\":{\"slot\":\"sl3f9k1\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

@@ -7179,10 +7179,71 @@ impl Core {
         self.commit(origin.clone(), &label, move |root| {
             slot_map(root, &sid)?.insert("keeper", keeper.map_or(LoroValue::Null, LoroValue::I64))
         })?;
+        let mut value = json!({ "slot_id": slot, "keeper": keeper });
+        if let Some(k) = keeper {
+            // Undo does not un-record this — taste is app-data, outside the doc.
+            if let Some(warn) = self.record_keep(&project, sl, Some(k as usize), &[]) {
+                value["taste_warning"] = json!(warn);
+            }
+        }
         Ok(DispatchOk {
-            value: json!({ "slot_id": slot, "keeper": keeper }),
+            value,
             changed: true,
         })
+    }
+
+    /// Folds a keep/clean decision into the active taste profile
+    /// (M14-3): `kept`, when `Some`, records the kept pattern's swing,
+    /// the project tempo, and its note velocities under the slot's
+    /// track role, plus a kept dice roll when the pattern has a
+    /// [`PatternOrigin::Dice`] origin; every `discarded` variant index
+    /// records a discarded dice roll (dice origins only). Undo never
+    /// un-records any of this — taste is app-data, outside the doc.
+    /// Returns the [`TasteStore::save_active`] error text if the save
+    /// fails, so callers report it as `"taste_warning"` without failing
+    /// or rolling back the command.
+    fn record_keep(
+        &mut self,
+        project: &Project,
+        slot: &Slot,
+        kept: Option<usize>,
+        discarded: &[usize],
+    ) -> Option<String> {
+        let stats = &mut self.taste.active_mut().stats;
+        if let Some(pat) = kept
+            .and_then(|k| slot.variants.get(k))
+            .and_then(|pid| project.patterns.get(pid))
+        {
+            stats.record_swing(pat.swing);
+            stats.record_tempo(project.tempo_bpm);
+            let vels: Vec<u8> = pat
+                .notes
+                .iter()
+                .map(|n| (n.vel * 127.0).round().clamp(0.0, 127.0) as u8)
+                .collect();
+            if let Some(track) = project.tracks.iter().find(|t| t.id == slot.track) {
+                stats.record_velocities(track.role, &vels);
+            }
+            if let PatternOrigin::Dice {
+                focus, strength, ..
+            } = &pat.origin
+            {
+                stats.record_dice(true, focus, *strength);
+            }
+        }
+        for pat in discarded
+            .iter()
+            .filter_map(|&i| slot.variants.get(i))
+            .filter_map(|pid| project.patterns.get(pid))
+        {
+            if let PatternOrigin::Dice {
+                focus, strength, ..
+            } = &pat.origin
+            {
+                stats.record_dice(false, focus, *strength);
+            }
+        }
+        self.taste.save_active().err().map(|e| e.message)
     }
 
     /// `clean_stack`: collapses the slot to its keeper — `variants`
@@ -7241,8 +7302,15 @@ impl Core {
                 Ok(())
             },
         )?;
+        // set_keeper already recorded the keeper — here only the
+        // discarded dice rolls count (no double count).
+        let discarded: Vec<usize> = (0..sl.variants.len()).filter(|&i| i != k).collect();
+        let mut value = json!({ "removed_pattern_ids": removed });
+        if let Some(warn) = self.record_keep(&project, sl, None, &discarded) {
+            value["taste_warning"] = json!(warn);
+        }
         Ok(DispatchOk {
-            value: json!({ "removed_pattern_ids": removed }),
+            value,
             changed: true,
         })
     }
