@@ -825,6 +825,16 @@ impl Dispatcher {
         // core, so `get_transport` reports the real playhead and the
         // post-command diff measures exactly what this dispatch changed.
         let before = self.sync_transport_from_engine();
+        // A split_stems worker that finished since the last call lands
+        // its tracks now — one commit pushed to the engine like any
+        // change — so the command being served already sees them (and
+        // ws clients get the project_changed push through `changed`).
+        // The job_status query harvests inside its own arm below.
+        let landed = if self.tools[i].kind == ToolKind::Command {
+            self.harvest_stem_jobs(before.clone())?
+        } else {
+            false
+        };
         let tool = &self.tools[i];
         match tool.kind {
             ToolKind::Command => {
@@ -850,7 +860,7 @@ impl Dispatcher {
                     let value = self.run_latency_calibration(&origin)?;
                     return Ok(DispatchOk {
                         value,
-                        changed: false,
+                        changed: landed,
                     });
                 }
                 // `download_model` is also a host job — a background
@@ -862,7 +872,36 @@ impl Dispatcher {
                     let value = ml::download_model(&self.ml, name)?;
                     return Ok(DispatchOk {
                         value,
-                        changed: false,
+                        changed: landed,
+                    });
+                }
+                // `split_stems`/`cancel_job` are the host's background
+                // job table — the document core answers
+                // `engine_required`. Validation is the core's shared
+                // `validate_split_stems` (resolves the audio id to its
+                // on-disk blob and normalizes the stem list); the job
+                // itself runs on an ml worker thread and lands through
+                // the harvest at the top of this dispatch.
+                if let Command::SplitStems { audio, stems } = &cmd {
+                    let (source_path, picked) =
+                        self.core.validate_split_stems(audio, stems.as_deref())?;
+                    let value = ml::split_stems(
+                        &self.ml,
+                        source_path,
+                        audio.clone(),
+                        picked,
+                        origin.clone(),
+                    )?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: landed,
+                    });
+                }
+                if let Command::CancelJob { job_id } = &cmd {
+                    let value = ml::cancel_job(&self.ml, job_id)?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: landed,
                     });
                 }
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
@@ -872,7 +911,7 @@ impl Dispatcher {
                 // them in order); a StopRecording joins the writer and
                 // lands the takes BEFORE push_to_engine swaps the
                 // recompiled project in.
-                let ok = self.drive_recorder(&cmd, ok, &origin)?;
+                let mut ok = self.drive_recorder(&cmd, ok, &origin)?;
                 self.push_to_engine(&cmd, &ok, before)?;
                 // preview_sample/audition_note: feed the engine's
                 // preview voice (a no-op for every other command and
@@ -894,6 +933,9 @@ impl Dispatcher {
                 if device_switch && self.engine.is_some() {
                     self.reopen_output()?;
                 }
+                // A stems harvest that landed during this dispatch
+                // changed the project too — ws clients need the push.
+                ok.changed |= landed;
                 Ok(ok)
             }
             ToolKind::Query => {
@@ -958,6 +1000,18 @@ impl Dispatcher {
                         ml::sync_folders(&self.ml, self.core.library_folders());
                         ml::status(&self.ml)?
                     }
+                    // `job_status` reads the host's job table — the
+                    // document core answers `engine_required`. The
+                    // harvest runs first so a just-finished split
+                    // reports done; landing new tracks counts as
+                    // changed so ws clients get the push.
+                    Query::JobStatus { ref job_id } => {
+                        let landed = self.harvest_stem_jobs(before.clone())?;
+                        return Ok(DispatchOk {
+                            value: ml::job_status(&self.ml, job_id)?,
+                            changed: landed,
+                        });
+                    }
                     // `search_samples` modes "vibe"/"both" rank the
                     // host's folder indexes by CLAP similarity — the
                     // document core only knows "name" (its own vibe
@@ -990,6 +1044,55 @@ impl Dispatcher {
                 })
             }
         }
+    }
+
+    /// The only place `split_stems` results become tracks: every
+    /// finished, non-cancelled worker's stems go through
+    /// [`Core::add_stem_tracks`] — one commit (one undo step) per job —
+    /// and the landing is pushed to the engine exactly like a changed
+    /// command. Runs at the start of every command dispatch and inside
+    /// the `job_status` query. Returns whether anything landed so the
+    /// dispatch's reply can carry `changed` (the ws `project_changed`
+    /// push). A failed `add_stem_tracks` marks the job `error` and
+    /// leaves the doc untouched.
+    fn harvest_stem_jobs(&mut self, before: Option<TransportState>) -> Result<bool, CoreError> {
+        let mut landed = false;
+        for job in ml::stems_take_ready(&self.ml) {
+            match self
+                .core
+                .add_stem_tracks(&job.source_audio, &job.stems, &job.origin)
+            {
+                Ok(tracks) => {
+                    ml::stems_landed(&self.ml, &job.job_id, tracks);
+                    landed = true;
+                }
+                Err(e) => ml::stems_land_failed(&self.ml, &job.job_id, e.message),
+            }
+            // The stems WAVs live under the job's temp dir — gone
+            // either way once the landing is resolved.
+            let _ = std::fs::remove_dir_all(&job.dir);
+        }
+        if !landed {
+            return Ok(false);
+        }
+        // The stems went through add_stem_tracks directly, not a
+        // Command — push the new project like one so the attached
+        // engine recompiles. The `cmd` value only feeds
+        // push_to_engine's PreviewMoment/SetActiveAlternative checks,
+        // which SplitStems never matches.
+        let ok = DispatchOk {
+            value: Value::Null,
+            changed: true,
+        };
+        self.push_to_engine(
+            &Command::SplitStems {
+                audio: String::new(),
+                stems: None,
+            },
+            &ok,
+            before,
+        )?;
+        Ok(true)
     }
 
     /// Pull the engine's live transport into the core so `get_transport`
@@ -2465,16 +2568,35 @@ mod tests {
     /// C-224: a headless built without the `ml` feature still answers
     /// `download_model`/`ml_status` — with the same `engine_required`
     /// code the other host-only tools use, and a message pointing the
-    /// agent at `search_samples` mode "name".
+    /// agent at `search_samples` mode "name". C-233: `split_stems`/
+    /// `cancel_job`/`job_status` answer the same way (split_stems on a
+    /// real imported audio, so validation reaches the stub).
     #[cfg(not(feature = "ml"))]
     #[test]
     fn ml_tools_report_feature_disabled() {
         let mut d = dispatcher();
-        for name in ["ml_status", "download_model"] {
-            let args = if name == "download_model" {
-                json!({"name": "clap"})
-            } else {
-                json!({})
+        let dir = tempfile::TempDir::new().unwrap();
+        let wav = dir.path().join("tone.wav");
+        write_wav16(&wav, 48_000, &vec![16_384i16; 480]);
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for name in [
+            "ml_status",
+            "download_model",
+            "split_stems",
+            "cancel_job",
+            "job_status",
+        ] {
+            let args = match name {
+                "download_model" => json!({"name": "clap"}),
+                "split_stems" => json!({"audio": audio}),
+                "cancel_job" | "job_status" => json!({"job_id": "j1"}),
+                _ => json!({}),
             };
             let e = d.call(name, args).unwrap_err();
             assert_eq!(e.code, "engine_required", "{name}: {e:?}");
@@ -2715,5 +2837,378 @@ mod tests {
         let paths: Vec<&str> = results.iter().filter_map(|h| h["path"].as_str()).collect();
         let unique: std::collections::HashSet<&str> = paths.iter().copied().collect();
         assert_eq!(paths.len(), unique.len(), "paths must be deduped: {v:?}");
+    }
+
+    // -----------------------------------------------------------------
+    // C-233: split_stems / cancel_job / job_status through the
+    // dispatcher's job table.
+    // -----------------------------------------------------------------
+
+    /// Bar 2 in ticks (PPQ 960, 4/4) — where the stems tests clip sits.
+    #[cfg(feature = "ml")]
+    const BAR2: u64 = 3_840;
+
+    /// A stereo f32 WAV at 44.1 kHz: decaying 55 Hz sine kicks on the
+    /// half-second plus a 110 Hz saw bass — enough musical content for
+    /// HT-Demucs to separate. `hound` is an `ml` dependency, so this is
+    /// ml-only.
+    #[cfg(feature = "ml")]
+    fn write_wav_stereo_f32(path: &Path, secs: f64) {
+        let rate = 44_100u32;
+        let frames = (secs * f64::from(rate)) as usize;
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..frames {
+            let t = i as f64 / f64::from(rate);
+            let beat = t % 0.5;
+            let kick = (std::f64::consts::TAU * 55.0 * beat).sin() * (-beat * 14.0).exp() * 0.6;
+            let bass = ((t * 110.0) % 1.0 * 2.0 - 1.0) * 0.25;
+            let s = (kick + bass) as f32;
+            w.write_sample(s).unwrap();
+            w.write_sample(s * 0.8).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// Whether the htdemucs model + ONNX runtime can actually run —
+    /// the stems tests skip with a warning when either is missing
+    /// (the same gate the clap tests use).
+    #[cfg(feature = "ml")]
+    fn htdemucs_ready() -> bool {
+        rdaw_ml::runtime_available() && rdaw_ml::model_ready("htdemucs", &rdaw_ml::models_dir())
+    }
+
+    /// A dispatcher whose models live in the real app-data dir (the
+    /// real htdemucs model) and whose index dir is a tempdir — like
+    /// `library_folder_indexes_in_background`.
+    #[cfg(feature = "ml")]
+    fn stems_dispatcher(tmp: &tempfile::TempDir) -> Dispatcher {
+        Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: rdaw_ml::models_dir(),
+                index_dir: tmp.path().join("index"),
+            },
+        )
+    }
+
+    /// Sorted file names in the project's media dir.
+    #[cfg(feature = "ml")]
+    fn media_files(d: &Dispatcher) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(d.core.media_dir())
+            .map(|rd| {
+                rd.filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// C-233 a) end to end on the real HT-Demucs model (skipped with a
+    /// warning when the model or the ONNX runtime is missing): an 8 s
+    /// stereo clip splits in the background and lands — inside a
+    /// `job_status` poll — as four linked audio tracks in ONE undo
+    /// step ("Split stems: groove").
+    #[cfg(feature = "ml")]
+    #[test]
+    fn split_stems_lands_four_linked_tracks_in_one_undo() {
+        if !htdemucs_ready() {
+            eprintln!(
+                "warning: skipping split_stems_lands_four_linked_tracks_in_one_undo: htdemucs model or ONNX Runtime missing — run scripts/fetch-models.sh"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("groove.wav");
+        write_wav_stereo_f32(&wav, 8.0);
+        let mut d = stems_dispatcher(&tmp);
+
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let track = d.call("add_track", json!({"kind": "audio"})).unwrap().value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        d.call(
+            "add_audio_clip",
+            json!({"track": track, "audio": audio, "start": BAR2}),
+        )
+        .unwrap();
+        let tracks_before = d.core.project().tracks.len();
+        let audio_before = d.core.project().audio.len();
+
+        let t0 = Instant::now();
+        let job_id = d
+            .call("split_stems", json!({"audio": audio}))
+            .unwrap()
+            .value["job_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let status = loop {
+            let v = d
+                .call("job_status", json!({"job_id": job_id}))
+                .unwrap()
+                .value;
+            if v["state"] != "running" {
+                break v;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "split_stems never finished: {v:?}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        println!("split_stems: 8 s source split in {:?}", t0.elapsed());
+        assert_eq!(status["job_id"], json!(job_id), "{status:?}");
+        assert_eq!(status["kind"], json!("split_stems"), "{status:?}");
+        assert_eq!(status["state"], json!("done"), "{status:?}");
+        assert_eq!(status["progress"], json!(1.0), "{status:?}");
+        let landed = status["result"]["tracks"]
+            .as_array()
+            .expect("result.tracks");
+        assert_eq!(landed.len(), 4, "{status:?}");
+
+        // The landing: four audio tracks "<name> <stem>", each with a
+        // clip at the source clip's tick and a derived_from audio file.
+        let ctx = d.call("get_context", json!({})).unwrap().value;
+        let tracks = ctx["project"]["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), tracks_before + 4, "{ctx:?}");
+        let audio_map = ctx["project"]["audio"].as_object().unwrap();
+        assert_eq!(audio_map.len(), audio_before + 4, "{ctx:?}");
+        for st in landed {
+            let stem = st["stem"].as_str().unwrap();
+            let t = tracks
+                .iter()
+                .find(|t| t["id"] == st["track_id"])
+                .unwrap_or_else(|| panic!("stem track {} missing: {ctx:?}", st["track_id"]));
+            assert_eq!(t["name"], json!(format!("groove {stem}")), "{t:?}");
+            assert_eq!(t["kind"]["type"], json!("audio"), "{t:?}");
+            let clip = &t["clips"][0];
+            assert_eq!(
+                clip["start"],
+                json!(BAR2),
+                "stem clip starts where the source clip sits: {clip:?}"
+            );
+            let af = &audio_map[st["audio_id"].as_str().unwrap()];
+            assert_eq!(
+                af["derived_from"],
+                json!({"audio": audio, "kind": format!("stem:{stem}")}),
+                "{af:?}"
+            );
+        }
+
+        // The whole landing is ONE undo step.
+        let h = d.call("undo_history", json!({})).unwrap().value;
+        assert!(
+            h["undo"][0]["label"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Split stems"),
+            "{h:?}"
+        );
+        d.call("undo", json!({})).unwrap();
+        let ctx = d.call("get_context", json!({})).unwrap().value;
+        assert_eq!(
+            ctx["project"]["tracks"].as_array().unwrap().len(),
+            tracks_before,
+            "one undo removed every stem track: {ctx:?}"
+        );
+        assert_eq!(
+            ctx["project"]["audio"].as_object().unwrap().len(),
+            audio_before,
+            "one undo removed every stem audio file: {ctx:?}"
+        );
+    }
+
+    /// C-233 b) on the real model (skipped like (a)): a 24 s source —
+    /// five demucs chunks — cancelled after the first progress reports
+    /// `cancelled` at once; the worker drops out at the next chunk and
+    /// nothing is left: no tracks, no audio entries, no media blobs,
+    /// no temp dir.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn cancel_split_leaves_no_tracks_or_media() {
+        if !htdemucs_ready() {
+            eprintln!(
+                "warning: skipping cancel_split_leaves_no_tracks_or_media: htdemucs model or ONNX Runtime missing — run scripts/fetch-models.sh"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("long.wav");
+        write_wav_stereo_f32(&wav, 24.0);
+        let mut d = stems_dispatcher(&tmp);
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let ctx0 = d.call("get_context", json!({})).unwrap().value;
+        let media0 = media_files(&d);
+
+        let job_id = d
+            .call("split_stems", json!({"audio": audio}))
+            .unwrap()
+            .value["job_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let job_dir = ml::stems_job_dir(&d.ml, &job_id).expect("the running job has a temp dir");
+
+        // Wait until the worker is genuinely into inference (first
+        // chunk done) — bounded so a stalled job fails, never hangs.
+        let t0 = Instant::now();
+        loop {
+            let v = d
+                .call("job_status", json!({"job_id": job_id}))
+                .unwrap()
+                .value;
+            if v["progress"].as_f64().unwrap_or(0.0) > 0.0 || v["state"] != "running" {
+                break;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(60),
+                "the split never made progress: {v:?}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!(
+            "cancel_split: first demucs chunk took {:?}; cancelling",
+            t0.elapsed()
+        );
+
+        let c = d
+            .call("cancel_job", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(c["job_id"], json!(job_id), "{c:?}");
+        assert_eq!(c["state"], json!("cancelled"), "{c:?}");
+
+        // The worker exits at the next chunk boundary; the state stays
+        // cancelled while the temp dir is cleaned up.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while job_dir.exists() {
+            let v = d
+                .call("job_status", json!({"job_id": job_id}))
+                .unwrap()
+                .value;
+            assert_eq!(v["state"], json!("cancelled"), "{v:?}");
+            assert!(
+                Instant::now() < deadline,
+                "the job's temp dir was never cleaned: {}",
+                job_dir.display()
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // A few more polls: the folded job stays cancelled forever.
+        for _ in 0..5 {
+            let v = d
+                .call("job_status", json!({"job_id": job_id}))
+                .unwrap()
+                .value;
+            assert_eq!(v["state"], json!("cancelled"), "{v:?}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("cancel_split: cancelled + cleaned by {:?}", t0.elapsed());
+        // Cancelling again is harmless and still reports cancelled —
+        // this command dispatch also harvests, so any late worker
+        // finish would land (or be voided) before the context check.
+        let c = d
+            .call("cancel_job", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(c["state"], json!("cancelled"), "{c:?}");
+
+        let ctx = d.call("get_context", json!({})).unwrap().value;
+        assert_eq!(
+            ctx["project"]["tracks"], ctx0["project"]["tracks"],
+            "a cancelled split left tracks behind"
+        );
+        assert_eq!(
+            ctx["project"]["audio"], ctx0["project"]["audio"],
+            "a cancelled split left audio entries behind"
+        );
+        assert_eq!(
+            media_files(&d),
+            media0,
+            "a cancelled split left media blobs behind"
+        );
+        assert!(!job_dir.exists(), "the job's temp dir is gone");
+    }
+
+    /// C-233 c): every failure mode teaches the fix — no model needed
+    /// (the tempdir `models_dir` is empty): unknown audio id lists the
+    /// valid ids, a bad stem name lists the four stems, unknown job
+    /// ids say there are no jobs, and a valid split without the model
+    /// names `download_model {"name":"htdemucs"}`.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn split_stems_errors_teach_the_fix() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("tone.wav");
+        write_wav16(&wav, 48_000, &vec![16_384i16; 4_800]);
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: tmp.path().join("models"),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Unknown audio id → the valid ids are listed.
+        let e = d
+            .call("split_stems", json!({"audio": "bogus"}))
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        assert!(e.message.contains(&audio), "{}", e.message);
+
+        // Bad stem name → the four valid stems are listed.
+        let e = d
+            .call("split_stems", json!({"audio": audio, "stems": ["cymbals"]}))
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        for stem in ["drums", "bass", "other", "vocals"] {
+            assert!(e.message.contains(stem), "{}", e.message);
+        }
+
+        // Unknown job ids → say there are no jobs (and how to start one).
+        let e = d.call("job_status", json!({"job_id": "nope"})).unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        assert!(e.message.contains("no jobs yet"), "{}", e.message);
+        let e = d.call("cancel_job", json!({"job_id": "nope"})).unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+        assert!(e.message.contains("no jobs yet"), "{}", e.message);
+
+        // A valid call without the model → names the download fix.
+        let e = d.call("split_stems", json!({"audio": audio})).unwrap_err();
+        assert_eq!(e.code, "model_missing", "{e:?}");
+        assert!(e.message.contains("download_model"), "{}", e.message);
+        assert!(e.message.contains("htdemucs"), "{}", e.message);
     }
 }

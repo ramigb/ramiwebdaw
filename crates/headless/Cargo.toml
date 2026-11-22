@@ -17,6 +17,8 @@ rdaw-analysis = { path = "../analysis" }
 # lacks, so that check builds rdaw-headless with --no-default-features.
 # src-tauri depends on rdaw-headless with default features and keeps it.
 rdaw-ml = { version = "0.1.0", path = "../ml", optional = true }
+# 32-bit float stereo WAVs for split_stems' stem files — only under `ml`.
+hound = { version = "3.5", optional = true }
 futures-util = "0.3"
 rmcp = { version = "3.11", default-features = false, features = [
     "server",
@@ -38,7 +40,7 @@ default = ["ml"]
 # Local AI: model download + embedding index behind download_model /
 # ml_status. Off under --no-default-features (the WSL msvc type check)
 # because rdaw-ml's ring/ureq C build needs lib.exe/cl.exe.
-ml = ["dep:rdaw-ml"]
+ml = ["dep:rdaw-ml", "dep:hound"]
 # Live device output via cpal (rdaw-engine's `audio-out`): --ws,
 # --mcp-stdio and the Tauri app play through the real sound card. Off by
 # default: WSL has no ALSA headers, and tests must not need a device.

@@ -10,15 +10,17 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rdaw_core::core::sample_kind;
-use rdaw_core::CoreError;
+use rdaw_core::{media, CoreError, Origin, StemTrack};
 use rdaw_engine::decode_mono_prefix;
 use rdaw_ml::{
-    index_file_for, model_ready, spawn_index, Clap, Embedder, FolderIndex, IndexJob, IndexProgress,
-    MlError, EMBED_DIM, MAX_SAMPLES,
+    index_file_for, model_ready, resample_linear, spawn_index, Clap, Demucs, Embedder, FolderIndex,
+    IndexJob, IndexProgress, MlError, DEMUCS_SR, EMBED_DIM, MAX_SAMPLES, STEMS,
 };
 use serde_json::{json, Value};
 
@@ -129,6 +131,17 @@ pub(crate) struct MlState {
     /// behind its own mutex, never inside the [`MlState`] lock, so a
     /// session load or an embedding can't stall `ml_status`.
     text: Arc<TextClap>,
+    /// `split_stems` background jobs by `job_id`. At most one is ever
+    /// [`JobPhase::Running`] — a second call while one runs is an
+    /// error naming it.
+    jobs: BTreeMap<String, StemsJob>,
+    /// Monotonic counter behind `job_id` = `stems-<n>`.
+    next_stems: u64,
+    /// The cached HT-Demucs session, behind its own mutex — the
+    /// worker takes it out for exclusive use during inference and
+    /// puts it back, so a ~1 s graph compile never happens on the
+    /// dispatch thread and repeat splits reuse it.
+    demucs: Arc<Mutex<Option<Demucs>>>,
 }
 
 impl MlState {
@@ -150,6 +163,9 @@ pub(crate) fn shared(dirs: MlDirs) -> Arc<Mutex<MlState>> {
         indexing: BTreeMap::new(),
         indexes: HashMap::new(),
         text: Arc::clone(&text),
+        jobs: BTreeMap::new(),
+        next_stems: 0,
+        demucs: Arc::new(Mutex::new(None)),
     }));
     // A model already on disk warms its text session in the background
     // so the first vibe query doesn't eat the session load.
@@ -705,6 +721,483 @@ fn vibe_embed_error(mode: &str, e: MlError) -> CoreError {
             format!("mode \"{mode}\" failed to embed the query: {e}"),
         ),
     }
+}
+
+// ---------------------------------------------------------------------------
+// split_stems / cancel_job / job_status (C-233): one background job at a
+// time — decode → resample to 44.1 kHz → HT-Demucs → per-stem stereo
+// float WAVs in a temp dir. The dispatcher's harvest is the only place
+// stems ever become tracks (one commit = one undo step); a cancelled or
+// failed job leaves nothing behind.
+// ---------------------------------------------------------------------------
+
+/// The model `split_stems` separates with.
+const STEMS_MODEL: &str = "htdemucs";
+
+/// Where a `split_stems` job is — `job_status`/`cancel_job` → `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobPhase {
+    /// The worker is decoding/separating/writing — or it finished but
+    /// its outcome has not been folded yet (indistinguishable to the
+    /// caller until [`stems_take_ready`] runs at the next dispatch).
+    Running,
+    /// The stems landed as tracks; `tracks` holds `result.tracks`.
+    Done,
+    /// `cancel_job` ran, or the worker saw the cancel flag.
+    Cancelled,
+    /// The worker failed or `add_stem_tracks` rejected the result.
+    Error,
+}
+
+impl JobPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            JobPhase::Running => "running",
+            JobPhase::Done => "done",
+            JobPhase::Cancelled => "cancelled",
+            JobPhase::Error => "error",
+        }
+    }
+}
+
+/// One `split_stems` background job.
+struct StemsJob {
+    /// What `job_status`/`cancel_job` report as `state`.
+    phase: JobPhase,
+    /// The worker thread — kept only to spot a worker that exited
+    /// without writing an outcome (a panic); never joined.
+    handle: Option<JoinHandle<()>>,
+    /// The 0..1 fraction the demucs chunk loop publishes (f32 bits).
+    progress: Arc<AtomicU32>,
+    /// `cancel_job`'s stop flag — the demucs loop polls it between
+    /// chunks, the harvest double-checks it.
+    cancel: Arc<AtomicBool>,
+    /// What the worker produced on exit; `None` while it runs.
+    outcome: Option<StemsOutcome>,
+    /// The temp dir of `<stem>.wav` files — deleted the moment the
+    /// outcome is folded (landed, cancelled or failed).
+    dir: PathBuf,
+    /// The audio id the stems derive from and the origin the landing
+    /// commit is tagged with — `add_stem_tracks`' other two arguments.
+    source_audio: String,
+    origin: Origin,
+    /// `add_stem_tracks`' result once `phase` is Done — `job_status`
+    /// reports it as `result.tracks`.
+    tracks: Option<Vec<StemTrack>>,
+    /// The failure message once `phase` is Error.
+    error: Option<String>,
+}
+
+/// What a stems worker reports on exit. On Cancelled/Failed the worker
+/// already deleted the temp dir; on Split it leaves it for the landing.
+enum StemsOutcome {
+    /// `(stem name, wav path)` pairs in model order — exactly
+    /// `add_stem_tracks`' `stems` argument.
+    Split(Vec<(String, PathBuf)>),
+    /// The cancel flag was seen.
+    Cancelled,
+    /// Decode, session load, inference or WAV write failed.
+    Failed(String),
+}
+
+/// A finished split [`stems_take_ready`] hands the dispatcher to land —
+/// everything `add_stem_tracks` needs plus the temp dir to delete once
+/// the landing is done, whichever way it goes.
+pub(crate) struct StemsLanding {
+    /// The `job_id` `job_status` reports under.
+    pub(crate) job_id: String,
+    /// The source audio id — `add_stem_tracks`' first argument.
+    pub(crate) source_audio: String,
+    /// The origin the landing commit is tagged with.
+    pub(crate) origin: Origin,
+    /// `(stem, wav path)` pairs — `add_stem_tracks`' `stems` argument.
+    pub(crate) stems: Vec<(String, PathBuf)>,
+    /// The job's temp dir — deleted after the landing attempt.
+    pub(crate) dir: PathBuf,
+}
+
+/// `split_stems`: [`Core::validate_split_stems`](rdaw_core::Core::validate_split_stems)
+/// already ran — `source_path` is the blob on disk and `stems` is the
+/// picked subset in model order. When the htdemucs model or the ONNX
+/// runtime is missing the error names the fix; while another split
+/// runs it names that job. Otherwise the worker thread is spawned and
+/// `{"job_id":"stems-<n>"}` returns at once — poll `job_status`.
+pub(crate) fn split_stems(
+    state: &Arc<Mutex<MlState>>,
+    source_path: PathBuf,
+    source_audio: String,
+    stems: Vec<String>,
+    origin: Origin,
+) -> Result<Value, CoreError> {
+    // Two-phase like maybe_spawn: the (one-time, possibly slow)
+    // runtime check never happens under the mutex.
+    let models_dir = { lock(state).models_dir.clone() };
+    if !model_ready(STEMS_MODEL, &models_dir) || !rdaw_ml::runtime_available() {
+        return Err(stems_model_missing());
+    }
+    let mut s = lock(state);
+    if let Some((running, _)) = s.jobs.iter().find(|(_, j)| j.phase == JobPhase::Running) {
+        return Err(CoreError::new(
+            "job_busy",
+            format!(
+                "a stem split is already running as \"{running}\": poll it with job_status \
+                 or stop it with cancel_job {{\"job_id\":\"{running}\"}}, then retry split_stems",
+            ),
+        ));
+    }
+    s.next_stems += 1;
+    let job_id = format!("stems-{}", s.next_stems);
+    // The nanos suffix keeps the dir unique: job ids are per-
+    // dispatcher, and parallel test dispatchers in one process mint
+    // the same "stems-1" — a shared dir would let one job's cancel
+    // cleanup delete another job's files.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("rdaw-stems-{job_id}-{nanos}"));
+    let progress = Arc::new(AtomicU32::new(0));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let handle = {
+        let state = Arc::clone(state);
+        let job_id = job_id.clone();
+        let dir = dir.clone();
+        let model_dir = models_dir.join(STEMS_MODEL);
+        let demucs = Arc::clone(&s.demucs);
+        let progress = Arc::clone(&progress);
+        let cancel = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            let outcome = stems_work(
+                &source_path,
+                &stems,
+                &dir,
+                &model_dir,
+                &demucs,
+                &progress,
+                &cancel,
+            );
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = s.jobs.get_mut(&job_id) {
+                j.outcome = Some(outcome);
+            }
+        })
+    };
+    s.jobs.insert(
+        job_id.clone(),
+        StemsJob {
+            phase: JobPhase::Running,
+            handle: Some(handle),
+            progress,
+            cancel,
+            outcome: None,
+            dir,
+            source_audio,
+            origin,
+            tracks: None,
+            error: None,
+        },
+    );
+    Ok(json!({ "job_id": job_id }))
+}
+
+/// `cancel_job`: a running job gets its stop flag and reports
+/// `"cancelled"` at once — the worker drops out at the next demucs
+/// chunk boundary and its temp dir goes with the outcome. A job that
+/// already ended reports its final state instead (cancelling never
+/// removes landed tracks — `undo` does). Unknown ids error listing
+/// the known jobs.
+pub(crate) fn cancel_job(state: &Arc<Mutex<MlState>>, job_id: &str) -> Result<Value, CoreError> {
+    let mut s = lock(state);
+    let Some(job) = s.jobs.get_mut(job_id) else {
+        return Err(unknown_job(&s, job_id));
+    };
+    if job.phase == JobPhase::Running {
+        job.cancel.store(true, Ordering::Relaxed);
+        job.phase = JobPhase::Cancelled;
+    }
+    Ok(json!({
+        "job_id": job_id,
+        "state": job.phase.as_str(),
+    }))
+}
+
+/// `job_status`: an instant snapshot — never waits on the worker.
+/// `{"job_id","kind":"split_stems","state","progress","error"?,"result"?}`
+/// per the command contract; `result.tracks` appears once the harvest
+/// landed the stems (Done), `error` once it failed.
+pub(crate) fn job_status(state: &Arc<Mutex<MlState>>, job_id: &str) -> Result<Value, CoreError> {
+    let s = lock(state);
+    let Some(job) = s.jobs.get(job_id) else {
+        return Err(unknown_job(&s, job_id));
+    };
+    let progress = match job.phase {
+        JobPhase::Done => 1.0,
+        _ => f32::from_bits(job.progress.load(Ordering::Relaxed)),
+    };
+    let mut v = json!({
+        "job_id": job_id,
+        "kind": "split_stems",
+        "state": job.phase.as_str(),
+        "progress": progress,
+    });
+    if let Some(error) = &job.error {
+        v["error"] = json!(error);
+    }
+    if let Some(tracks) = &job.tracks {
+        v["result"] = json!({ "tracks": tracks });
+    }
+    Ok(v)
+}
+
+/// Fold finished stems workers into their job entries — the half of
+/// the harvest that needs no core. A worker that was cancelled or
+/// failed, a worker that died without an outcome (a panic), and a
+/// finished worker whose output `cancel_job` already voided are all
+/// folded here and never produce a landing. Each surviving job comes
+/// back as a [`StemsLanding`] — its phase stays Running until
+/// [`stems_landed`]/[`stems_land_failed`] reports how the landing went.
+pub(crate) fn stems_take_ready(state: &Arc<Mutex<MlState>>) -> Vec<StemsLanding> {
+    let mut s = lock(state);
+    let mut landings = Vec::new();
+    for (job_id, job) in s.jobs.iter_mut() {
+        if job.phase == JobPhase::Cancelled {
+            // The worker finished after cancel_job voided it: drop
+            // whatever it produced — a late finisher is never landed.
+            if let Some(StemsOutcome::Split(_)) = job.outcome.take() {
+                let _ = std::fs::remove_dir_all(&job.dir);
+            }
+            if job.outcome.is_none() && job.handle.is_some() {
+                continue;
+            }
+            job.handle = None;
+            continue;
+        }
+        if job.phase != JobPhase::Running {
+            continue;
+        }
+        let Some(outcome) = job.outcome.take() else {
+            // Still waiting on the worker — unless it died without
+            // writing an outcome (a panic): an error, never a hang.
+            if job.handle.as_ref().is_none_or(|h| h.is_finished()) {
+                job.phase = JobPhase::Error;
+                job.error = Some(
+                    "the split worker exited without a result — retry split_stems".to_string(),
+                );
+                job.handle = None;
+            }
+            continue;
+        };
+        job.handle = None;
+        match outcome {
+            // cancel_job set the flag between the worker's last chunk
+            // check and its outcome write: never landed.
+            StemsOutcome::Split(_) if job.cancel.load(Ordering::Relaxed) => {
+                let _ = std::fs::remove_dir_all(&job.dir);
+                job.phase = JobPhase::Cancelled;
+            }
+            StemsOutcome::Split(stems) => landings.push(StemsLanding {
+                job_id: job_id.clone(),
+                source_audio: job.source_audio.clone(),
+                origin: job.origin.clone(),
+                stems,
+                dir: job.dir.clone(),
+            }),
+            StemsOutcome::Cancelled => job.phase = JobPhase::Cancelled,
+            StemsOutcome::Failed(message) => {
+                job.phase = JobPhase::Error;
+                job.error = Some(message);
+            }
+        }
+    }
+    landings
+}
+
+/// The harvest's success half: `add_stem_tracks` returned the landed
+/// [`StemTrack`]s — stored so `job_status` reports `result.tracks`.
+pub(crate) fn stems_landed(state: &Arc<Mutex<MlState>>, job_id: &str, tracks: Vec<StemTrack>) {
+    let mut s = lock(state);
+    if let Some(j) = s.jobs.get_mut(job_id) {
+        j.phase = JobPhase::Done;
+        j.tracks = Some(tracks);
+    }
+}
+
+/// The harvest's failure half: `add_stem_tracks` rejected the result —
+/// the doc was left untouched and the job reports the message.
+pub(crate) fn stems_land_failed(state: &Arc<Mutex<MlState>>, job_id: &str, message: String) {
+    let mut s = lock(state);
+    if let Some(j) = s.jobs.get_mut(job_id) {
+        j.phase = JobPhase::Error;
+        j.error = Some(message);
+    }
+}
+
+/// The stems worker's body: decode → deinterleave to stereo → resample
+/// to [`DEMUCS_SR`] → `Demucs::separate` → write only the requested
+/// stems as 32-bit float stereo WAVs into `dir`. Every failure lands
+/// in the returned [`StemsOutcome`] — nothing panics; on
+/// Cancelled/Failed the temp dir is already deleted.
+fn stems_work(
+    source_path: &Path,
+    stems: &[String],
+    dir: &Path,
+    model_dir: &Path,
+    demucs_cache: &Mutex<Option<Demucs>>,
+    progress: &AtomicU32,
+    cancel: &AtomicBool,
+) -> StemsOutcome {
+    let (rate, channels, interleaved) = match media::decode(source_path) {
+        Ok(v) => v,
+        Err(e) => {
+            return StemsOutcome::Failed(format!(
+                "cannot decode \"{}\": {e}",
+                source_path.display()
+            ));
+        }
+    };
+    // Planar stereo: mono duplicates onto both channels, anything past
+    // the first two channels is dropped.
+    let ch = usize::from(channels).max(1);
+    let mut left = Vec::with_capacity(interleaved.len() / ch);
+    let mut right = Vec::with_capacity(interleaved.len() / ch);
+    for frame in interleaved.chunks_exact(ch) {
+        left.push(frame[0]);
+        right.push(if ch == 1 { frame[0] } else { frame[1] });
+    }
+    if rate != DEMUCS_SR {
+        left = resample_linear(&left, rate, DEMUCS_SR);
+        right = resample_linear(&right, rate, DEMUCS_SR);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return StemsOutcome::Cancelled;
+    }
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        return StemsOutcome::Failed(format!(
+            "cannot create the stems temp dir \"{}\": {e}",
+            dir.display()
+        ));
+    }
+    // Take the cached session (never loaded under the lock); a cold
+    // cache pays the ~1 s graph compile here on the worker thread.
+    let mut demucs = {
+        let mut cache = demucs_cache.lock().unwrap_or_else(|e| e.into_inner());
+        match cache.take() {
+            Some(d) => d,
+            None => match Demucs::load(model_dir) {
+                Ok(d) => d,
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(dir);
+                    return StemsOutcome::Failed(e.to_string());
+                }
+            },
+        }
+    };
+    let separated = demucs.separate(
+        &left,
+        &right,
+        &mut |p| progress.store(p.to_bits(), Ordering::Relaxed),
+        cancel,
+    );
+    // The session outlives the job — hand it back for the next split.
+    {
+        let mut cache = demucs_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.is_none() {
+            *cache = Some(demucs);
+        }
+    }
+    let stems_out = match separated {
+        Ok(s) => s,
+        Err(MlError::Cancelled) => {
+            let _ = std::fs::remove_dir_all(dir);
+            return StemsOutcome::Cancelled;
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(dir);
+            return StemsOutcome::Failed(e.to_string());
+        }
+    };
+    let mut files = Vec::with_capacity(stems.len());
+    for stem in stems {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_dir_all(dir);
+            return StemsOutcome::Cancelled;
+        }
+        let Some(i) = STEMS.iter().position(|s| s == stem) else {
+            // validate_split_stems filters stem names — unreachable in
+            // practice, but a job errors rather than panicking.
+            let _ = std::fs::remove_dir_all(dir);
+            return StemsOutcome::Failed(format!(
+                "stem \"{stem}\" is not a model stem — a bug in stem validation"
+            ));
+        };
+        let path = dir.join(format!("{stem}.wav"));
+        if let Err(e) = write_stem_wav(&path, &stems_out[i]) {
+            let _ = std::fs::remove_dir_all(dir);
+            return StemsOutcome::Failed(e);
+        }
+        files.push((stem.clone(), path));
+    }
+    progress.store(1.0f32.to_bits(), Ordering::Relaxed);
+    StemsOutcome::Split(files)
+}
+
+/// One stem as a 32-bit float stereo 44.1 kHz WAV — interleaved L/R —
+/// ready for `add_stem_tracks`' probe/hash/copy.
+fn write_stem_wav(path: &Path, channels: &[Vec<f32>; 2]) -> Result<(), String> {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: DEMUCS_SR,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(path, spec)
+        .map_err(|e| format!("cannot create \"{}\": {e}", path.display()))?;
+    let n = channels[0].len().min(channels[1].len());
+    for i in 0..n {
+        for c in channels.iter() {
+            w.write_sample(c[i])
+                .map_err(|e| format!("cannot write \"{}\": {e}", path.display()))?;
+        }
+    }
+    w.finalize()
+        .map_err(|e| format!("cannot finalize \"{}\": {e}", path.display()))
+}
+
+/// The `model_missing` answer for `split_stems` when htdemucs or the
+/// ONNX runtime is not ready — names the fix exactly.
+fn stems_model_missing() -> CoreError {
+    CoreError::new(
+        "model_missing",
+        "split_stems needs the local HT-Demucs model and the ONNX Runtime, which are not ready \
+         on this machine: call download_model {\"name\":\"htdemucs\"}, poll ml_status until the \
+         model is ready, then retry split_stems",
+    )
+}
+
+/// Test-only: the temp dir a job's stems are written into — the
+/// cancel test asserts it is cleaned up.
+#[cfg(test)]
+pub(crate) fn stems_job_dir(state: &Arc<Mutex<MlState>>, job_id: &str) -> Option<PathBuf> {
+    lock(state).jobs.get(job_id).map(|j| j.dir.clone())
+}
+
+/// `invalid_args` for `job_status`/`cancel_job` on an unknown job id —
+/// lists the known jobs, or how to start one. Caller holds the lock.
+fn unknown_job(s: &MlState, job_id: &str) -> CoreError {
+    let known = s
+        .jobs
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let message = if known.is_empty() {
+        format!(
+            "unknown job \"{job_id}\" — no jobs yet; start one with split_stems (it returns a job_id)"
+        )
+    } else {
+        format!("unknown job \"{job_id}\". Known job ids: {known}")
+    };
+    CoreError::new("invalid_args", message)
 }
 
 #[cfg(test)]

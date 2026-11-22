@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use rdaw_core::CoreError;
+use rdaw_core::{CoreError, Origin, StemTrack};
 use serde_json::Value;
 
 /// Same fields as `ml::MlDirs` so `Dispatcher::new`/`new_ml` keep one
@@ -65,10 +65,61 @@ pub(crate) fn search_samples(
     Err(feature_missing())
 }
 
+/// `split_stems` without `ml`: the call is understood (validation ran)
+/// but this host cannot serve it — same answer as `download_model`.
+pub(crate) fn split_stems(
+    _state: &Arc<Mutex<MlState>>,
+    _source_path: PathBuf,
+    _source_audio: String,
+    _stems: Vec<String>,
+    _origin: Origin,
+) -> Result<Value, CoreError> {
+    Err(feature_missing())
+}
+
+/// `cancel_job` without `ml`: no job table exists — same answer.
+pub(crate) fn cancel_job(_state: &Arc<Mutex<MlState>>, _job_id: &str) -> Result<Value, CoreError> {
+    Err(feature_missing())
+}
+
+/// `job_status` without `ml`: no job table exists — same answer.
+pub(crate) fn job_status(_state: &Arc<Mutex<MlState>>, _job_id: &str) -> Result<Value, CoreError> {
+    Err(feature_missing())
+}
+
+/// See `ml::StemsLanding`. No stems job can exist without `ml`, so
+/// `stems_take_ready` always returns empty and this is never built —
+/// the fields only exist so `dispatch`'s harvest compiles unchanged.
+#[allow(dead_code)]
+pub(crate) struct StemsLanding {
+    /// Unused without `ml`.
+    pub(crate) job_id: String,
+    /// Unused without `ml`.
+    pub(crate) source_audio: String,
+    /// Unused without `ml`.
+    pub(crate) origin: Origin,
+    /// Unused without `ml`.
+    pub(crate) stems: Vec<(String, PathBuf)>,
+    /// Unused without `ml`.
+    pub(crate) dir: PathBuf,
+}
+
+/// No stems jobs exist without `ml` — nothing is ever ready to land.
+pub(crate) fn stems_take_ready(_state: &Arc<Mutex<MlState>>) -> Vec<StemsLanding> {
+    Vec::new()
+}
+
+/// Unreachable without `ml` — kept so `dispatch` needs no cfg.
+pub(crate) fn stems_landed(_state: &Arc<Mutex<MlState>>, _job_id: &str, _tracks: Vec<StemTrack>) {}
+
+/// Unreachable without `ml` — kept so `dispatch` needs no cfg.
+pub(crate) fn stems_land_failed(_state: &Arc<Mutex<MlState>>, _job_id: &str, _message: String) {}
+
 fn feature_missing() -> CoreError {
     CoreError::new(
         "engine_required",
         "this rdaw-headless was built without local AI (the `ml` feature); \
-         download_model/ml_status are unavailable — use search_samples with mode \"name\"",
+         download_model/ml_status/split_stems/cancel_job/job_status are unavailable — \
+         use search_samples with mode \"name\"",
     )
 }

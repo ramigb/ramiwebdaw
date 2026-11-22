@@ -957,3 +957,7 @@
 {"ts":"2026-11-22T03:23:55.580Z","op":"set","id":"C-232","by":"orchestrator","cycle":36,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-22T03:34:19.572Z","op":"set","id":"C-232","by":"orchestrator","cycle":36,"column":"done"}
 {"ts":"2026-11-22T03:34:19.574Z","op":"comment","id":"C-232","text":"split_stems/cancel_job/job_status (host-served, engine_required in core), validate_split_stems, add_stem_tracks one commit; tests/stems.rs 5 pass; gen regenerated","by":"orchestrator","cycle":36}
+{"ts":"2026-11-22T03:35:49.204Z","op":"set","id":"C-233","by":"orchestrator","cycle":36,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T03:35:49.486Z","op":"set","id":"C-234","by":"orchestrator","cycle":36,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T03:52:07.894Z","op":"set","id":"C-233","by":"orchestrator","cycle":36,"column":"done"}
+{"ts":"2026-11-22T03:52:07.896Z","op":"comment","id":"C-233","text":"headless split_stems job: worker Demucs -> temp WAVs, harvest at dispatch/job_status as one undo step, cancel drops late results; real-model tests a/b/c pass (8 s split 14.7 s), no-ml build + clippy green","by":"orchestrator","cycle":36}
