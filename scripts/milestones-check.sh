@@ -1181,8 +1181,140 @@ check_M12() {
 
 # M13
 check_M13() {
-    echo "M13: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M13 fetch models (sha256 verified, idempotent) =="
+    if bash scripts/fetch-models.sh 2>&1 | tee target/ms-M13-fetch.log; then
+        :
+    else
+        status=1
+    fi
+
+    echo "== M13 beatbox spectral-fallback tests =="
+    if cargo test -p rdaw-analysis --lib spectral_labels_beatbox_fixture -- --nocapture 2>&1 | tee target/ms-M13-analysis.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M13-analysis.log \
+        spectral_labels_beatbox_fixture || status=1
+
+    echo "== M13 basic-pitch + CLAP beatbox tests =="
+    if cargo test -p rdaw-ml --test basic_pitch -- --nocapture 2>&1 | tee target/ms-M13-ml.log; then
+        :
+    else
+        status=1
+    fi
+    if cargo test -p rdaw-ml --test drums -- --nocapture 2>&1 | tee -a target/ms-M13-ml.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M13-ml.log \
+        basic_pitch_transcribes_vowel_tones \
+        basic_pitch_load_missing_model_is_actionable \
+        clap_zero_shot_beatbox_fixture || status=1
+
+    # `hum_to_notes` and `beatbox_to_pattern` are separate name filters,
+    # so the two runs append into the same log.
+    echo "== M13 hum/beatbox headless tests =="
+    if cargo test -p rdaw-headless --lib hum_to_notes -- --nocapture 2>&1 | tee target/ms-M13-headless.log; then
+        :
+    else
+        status=1
+    fi
+    if cargo test -p rdaw-headless --lib beatbox_to_pattern -- --nocapture 2>&1 | tee -a target/ms-M13-headless.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M13-headless.log \
+        hum_to_notes_lands_vowel_take_as_new_alternative \
+        hum_to_notes_record_bars_lands_fake_input_take \
+        hum_to_notes_errors_teach_the_fix \
+        beatbox_to_pattern_lands_fixture_as_new_alternative \
+        beatbox_to_pattern_record_bars_lands_fake_input_take \
+        beatbox_to_pattern_errors_teach_the_fix \
+        beatbox_to_pattern_spectral_only_still_lands || status=1
+
+    # These tests print "warning: skipping <name>" and still return ok
+    # when a model or the ONNX runtime is missing, so "... ok" alone is
+    # not proof they ran.
+    for log in target/ms-M13-analysis.log target/ms-M13-ml.log target/ms-M13-headless.log; do
+        if grep -q "warning: skipping" "$log"; then
+            echo "MISSING PASS: M13 tests skipped (run scripts/fetch-models.sh)" >&2
+            status=1
+        fi
+    done
+
+    echo "== M13 hero 6 scripted plan =="
+    if cargo build -q -p rdaw-headless 2>&1 | tee target/ms-M13-headless-build.log; then
+        :
+    else
+        status=1
+    fi
+    if (cd ui && node ../evals/turns.mjs) 2>&1 | tee target/ms-M13-turns.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -Fqx "PASS hero6" target/ms-M13-turns.log; then
+        :
+    else
+        echo "MISSING PASS: hero6" >&2
+        status=1
+    fi
+    if grep -q "warning: skipping hero6" target/ms-M13-turns.log; then
+        echo "MISSING PASS: hero6 skipped (run scripts/fetch-models.sh)" >&2
+        status=1
+    fi
+
+    echo "== M13 hero 6 eval exists =="
+    if test -f evals/hero6/eval.ts && test -f evals/hero6/check.ts; then
+        :
+    else
+        echo "MISSING: evals/hero6" >&2
+        status=1
+    fi
+
+    echo "== M13 hero 6 scripted eval =="
+    if (cd ui && npm run eval -- --eval hero6 --provider scripted --model hero6) 2>&1 | tee target/ms-M13-eval.log; then
+        :
+    else
+        status=1
+    fi
+    if grep -F '"eval":"hero6"' target/ms-M13-eval.log | grep -Fq '"pass":true'; then
+        :
+    else
+        echo "MISSING PASS: hero 6 scripted eval" >&2
+        status=1
+    fi
+
+    echo "== M13 hum/beatbox Playwright story =="
+    if (cd ui && npx playwright test e2e/capture.spec.ts) 2>&1 | tee target/ms-M13-pw.log; then
+        :
+    else
+        status=1
+    fi
+    for title in \
+        "hum button records 2 bars into a new active alternative" \
+        "beatbox button records 2 bars into a new active alternative"; do
+        if ! { grep -F "$title" target/ms-M13-pw.log | grep -Fq "✓"; }; then
+            echo "MISSING PASS: $title" >&2
+            status=1
+        fi
+    done
+    if grep -q "skipped" target/ms-M13-pw.log; then
+        echo "MISSING PASS: capture Playwright story skipped (run scripts/fetch-models.sh)" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M14

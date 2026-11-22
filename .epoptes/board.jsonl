@@ -1061,3 +1061,6 @@
 {"ts":"2026-11-22T07:46:24.751Z","op":"set","id":"C-257","by":"orchestrator","cycle":41,"column":"doing","assignee":"engineer"}
 {"ts":"2026-11-22T07:52:10.709Z","op":"set","id":"C-257","by":"orchestrator","cycle":41,"column":"done"}
 {"ts":"2026-11-22T07:52:10.712Z","op":"comment","id":"C-257","text":"test race fixed: 2nd take waits for the seek back to drain before waiting for the playhead to pass 4224; 10/10 under 16 busy cores; check-c41 green","by":"orchestrator","cycle":41}
+{"ts":"2026-11-22T07:52:11.307Z","op":"set","id":"C-255","by":"orchestrator","cycle":41,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-22T07:57:24.608Z","op":"set","id":"C-255","by":"orchestrator","cycle":41,"column":"done"}
+{"ts":"2026-11-22T07:57:24.611Z","op":"comment","id":"C-255","text":"check_M13 filled: fetch-models, spectral + basic_pitch + clap + 7 headless hum/beatbox tests (fails on warning: skipping), turns PASS hero6, scripted hero6 eval, capture.spec.ts 2 titles; M13 PASS","by":"orchestrator","cycle":41}
