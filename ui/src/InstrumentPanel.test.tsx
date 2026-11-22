@@ -2,8 +2,15 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { FakeTransport } from "./transport/fake";
+import { clearPadPick } from "./padSelection";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearPadPick();
+});
+
+const KICK = 36; // starter-kit kick pad key
+const SNARE = 38;
 
 const dispatch = async (
   transport: FakeTransport,
@@ -53,6 +60,29 @@ const paramCalls = (spy: { mock: { calls: unknown[][] } }) =>
   spy.mock.calls.filter(
     ([c]) => (c as { cmd?: string }).cmd === "set_instrument_param",
   );
+
+const updatePadCalls = (spy: { mock: { calls: unknown[][] } }) =>
+  spy.mock.calls.filter(([c]) => (c as { cmd?: string }).cmd === "update_pad");
+
+/** The first kit track's id and its pad on `key`, via the transport
+ * queries the UI itself uses. */
+const getKitPad = async (transport: FakeTransport, key: number) => {
+  const ctx = (await transport.query({
+    query: "get_context",
+    args: {},
+  })) as { project: { tracks: { id: string }[] } };
+  const track = ctx.project.tracks[0].id;
+  const reply = (await transport.query({
+    query: "get_track",
+    args: { track },
+  })) as {
+    track: {
+      kind: { instrument: { mode: { pads: { id: string; key: number }[] } } };
+    };
+  };
+  const pad = reply.track.kind.instrument.mode.pads.find((p) => p.key === key);
+  return { track, pad };
+};
 
 describe("instrument panel", () => {
   it("changing the preset dispatches set_instrument once", async () => {
@@ -223,6 +253,129 @@ describe("instrument panel", () => {
         args: { kind: "instrument", instrument_preset: "808" },
       }),
     );
+  });
+
+  it("a kit track shows the per-pad settings strip with labeled controls", async () => {
+    const { transport, getByTestId } = await renderProject("starter_kit");
+    const { pad } = await getKitPad(transport, KICK);
+
+    // The first pad is selected by default; every pad control is
+    // labeled and reads its range from the descriptors. Row length
+    // trails the get_pattern query.
+    const strip = await waitFor(() => getByTestId("pad-strip"));
+    await waitFor(() => getByTestId("pad-row-length"));
+    expect((getByTestId("pad-select") as HTMLSelectElement).value).toBe(
+      pad!.id,
+    );
+    for (const id of [
+      "pad-param-gain_db",
+      "pad-param-pan",
+      "pad-param-pitch",
+      "pad-param-start",
+      "pad-param-end",
+      "pad-param-attack_ms",
+      "pad-param-decay_ms",
+      "pad-param-sustain",
+      "pad-param-release_ms",
+      "pad-choke",
+      "pad-mode",
+      "pad-row-length",
+      "pad-remove",
+    ]) {
+      expect(strip.querySelector(`[data-testid="${id}"]`)).toBeTruthy();
+    }
+  });
+
+  it("pad gain slider commits one update_pad on release", async () => {
+    const { transport, trackId, getByTestId } =
+      await renderProject("starter_kit");
+    const { pad } = await getKitPad(transport, KICK);
+    const slider = await waitFor(() => getByTestId("pad-param-gain_db"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // The drag itself never dispatches — only the release commits.
+    fireEvent.input(slider, { target: { value: "-6" } });
+    fireEvent.input(slider, { target: { value: "-3" } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(updatePadCalls(spy)).toHaveLength(0);
+
+    fireEvent.change(slider, { target: { value: "-3" } });
+    await waitFor(() => expect(updatePadCalls(spy)).toHaveLength(1));
+    expect(updatePadCalls(spy)[0][0]).toEqual({
+      cmd: "update_pad",
+      args: { track: trackId, pad: pad!.id, gain_db: -3 },
+    });
+  });
+
+  it("pad strip choke and mode dispatch update_pad per change", async () => {
+    const { transport, trackId, getByTestId } =
+      await renderProject("starter_kit");
+    const { pad } = await getKitPad(transport, KICK);
+    await waitFor(() => getByTestId("pad-choke"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.change(getByTestId("pad-choke"), { target: { value: "2" } });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "update_pad",
+      args: { track: trackId, pad: pad!.id, choke: 2 },
+    });
+    await waitFor(() =>
+      expect((getByTestId("pad-choke") as HTMLSelectElement).value).toBe("2"),
+    );
+
+    fireEvent.change(getByTestId("pad-mode"), {
+      target: { value: "gated" },
+    });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "update_pad",
+      args: { track: trackId, pad: pad!.id, mode: "gated" },
+    });
+    await waitFor(() =>
+      expect((getByTestId("pad-mode") as HTMLSelectElement).value).toBe(
+        "gated",
+      ),
+    );
+  });
+
+  it("pad strip row length dispatches set_row_length", async () => {
+    const { transport, patternId, getByTestId, queryAllByTestId } =
+      await renderProject("starter_kit");
+    const spy = vi.spyOn(transport, "dispatch");
+
+    const input = await waitFor(() => getByTestId("pad-row-length"));
+    fireEvent.change(input, { target: { value: "12" } });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "set_row_length",
+      args: { pattern: patternId, key: KICK, steps: 12 },
+    });
+    // The kick row re-renders 12 cells from the re-queried pattern.
+    await waitFor(() =>
+      expect(queryAllByTestId(/^step-36-\d+$/)).toHaveLength(12),
+    );
+  });
+
+  it("pad strip remove dispatches remove_pad and drops the row", async () => {
+    const { transport, trackId, getByTestId, queryByTestId } =
+      await renderProject("starter_kit");
+    const { pad } = await getKitPad(transport, SNARE);
+    expect(pad).toBeTruthy();
+
+    // Pick the snare pad in the strip's own picker (kick is default).
+    const select = await waitFor(() => getByTestId("pad-select"));
+    fireEvent.change(select, { target: { value: pad!.id } });
+    await waitFor(() =>
+      expect((getByTestId("pad-select") as HTMLSelectElement).value).toBe(
+        pad!.id,
+      ),
+    );
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(getByTestId("pad-remove"));
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "remove_pad",
+      args: { track: trackId, pad: pad!.id },
+    });
+    await waitFor(() => expect(queryByTestId(`step-row-${SNARE}`)).toBeNull());
   });
 
   it("record-armed PC keys write notes on a synth track's pattern", async () => {

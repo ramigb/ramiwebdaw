@@ -2,7 +2,9 @@
  * The docked instrument strip in the bottom detail region (never a
  * floating window): preset picker + param controls for the track that
  * owns the pattern open in the main view — the same track Steps/Piano
- * edit (`openPatternTarget`).
+ * edit (`openPatternTarget`). On kit tracks a per-pad strip edits the
+ * pad selected in Steps (padSelection.ts): gain/pan/pitch/start/end/
+ * ADSR sliders, choke, mode, row length and remove.
  *
  * Parity: picking a preset dispatches one `set_instrument`; a slider
  * previews locally while it moves and commits ONE
@@ -22,12 +24,19 @@ import {
   untrack,
   type Accessor,
 } from "solid-js";
-import type { Transport } from "./transport";
+import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
-import { openPatternTarget } from "./openPattern";
+import {
+  openPatternTarget,
+  parsePattern,
+  type PatternView,
+} from "./openPattern";
 import SlicerView from "./SlicerView";
 import { SAMPLE_DRAG_MIME } from "./Browser";
 import { kindOf, type InstrumentKind } from "./trackActions";
+import { effectivePad, padLabel, setPadPick } from "./padSelection";
+import { Trash2 } from "lucide-solid";
+import "./steps.css";
 
 /** One `list_instruments_and_presets` preset row. */
 interface PresetOption {
@@ -98,10 +107,98 @@ function parseDescriptors(reply: unknown): ParamDesc[] {
   });
 }
 
-
 /** The `record_bars` choices the capture block offers (core's
  * `CAPTURE_RECORD_BARS_MAX` is 16). */
 const CAPTURE_BARS = Array.from({ length: 16 }, (_, i) => i + 1);
+
+const STEP_TICKS = 240;
+
+/** The pad fields the strip renders as sliders, in strip order. The
+ * kit's other descriptors get their own controls (`choke`, `mode`) or
+ * live elsewhere (`sample` by dropping on a Steps row, `key` unused). */
+const PAD_SLIDERS = [
+  "gain_db",
+  "pan",
+  "pitch",
+  "start",
+  "end",
+  "attack_ms",
+  "decay_ms",
+  "sustain",
+  "release_ms",
+];
+
+const PAD_LABEL: Record<string, string> = {
+  gain_db: "Gain",
+  pan: "Pan",
+  pitch: "Pitch",
+  start: "Start",
+  end: "End",
+  attack_ms: "Attack",
+  decay_ms: "Decay",
+  sustain: "Sustain",
+  release_ms: "Release",
+};
+
+/** Descriptor unit → the short suffix shown after the label ("st" for
+ * semitones, nothing for 0–1 fractions). */
+const PAD_UNIT: Record<string, string> = {
+  dB: "dB",
+  semitones: "st",
+  ms: "ms",
+  fraction: "",
+};
+
+/** One kit pad from the `get_context` mirror, parsed defensively. */
+interface PadView {
+  id: string;
+  key: number;
+  label: string;
+  /** Finite numeric fields, keyed by `update_pad` arg name. */
+  values: Record<string, number>;
+  /** Choke group 0–16 (0 = none); untrusted values fall back to 0. */
+  choke: number;
+  /** Pad mode; anything but `"gated"` mirrors as `"one_shot"`. */
+  mode: "one_shot" | "gated";
+}
+
+function parsePads(track: ContextTrack | undefined): PadView[] {
+  const pads = track?.kind?.instrument?.mode?.pads;
+  if (!Array.isArray(pads)) return [];
+  return pads.flatMap((p) => {
+    const v = p as Record<string, unknown> | null;
+    const id = v?.id;
+    const key = v?.key;
+    if (
+      v === null ||
+      typeof id !== "string" ||
+      id === "" ||
+      typeof key !== "number" ||
+      !Number.isInteger(key) ||
+      key < 0 ||
+      key > 127
+    ) {
+      return [];
+    }
+    const values: Record<string, number> = {};
+    for (const f of PAD_SLIDERS) {
+      const n = v[f];
+      if (typeof n === "number" && Number.isFinite(n)) values[f] = n;
+    }
+    const c = v.choke;
+    const choke =
+      typeof c === "number" && Number.isInteger(c) && c >= 0 && c <= 16 ? c : 0;
+    const mode = v.mode === "gated" ? "gated" : "one_shot";
+    return [{ id, key, label: padLabel(v.sample), values, choke, mode }];
+  });
+}
+
+/** Pad-strip error text: the message's first line, capped — a short
+ * sentence a person can act on, never raw tool JSON. */
+const shortErr = (m: string): string => {
+  const line = m.split("\n")[0].trim();
+  return line.length > 200 ? `${line.slice(0, 197)}…` : line;
+};
 
 const KIND_LABELS: Record<InstrumentKind, string> = {
   kit: "Kit sampler",
@@ -225,6 +322,73 @@ function ParamEnum(props: {
   );
 }
 
+/** One numeric pad field: previews locally on `input`, dispatches ONE
+ * `update_pad` on release (`change`/`pointerup`), never per move —
+ * same gesture contract as `ParamSlider`. */
+function PadSlider(props: {
+  transport: Transport;
+  trackId: () => string | undefined;
+  padId: () => string | undefined;
+  desc: ParamDesc;
+  label: string;
+  unit: string;
+  value: () => number;
+  readOnly: () => boolean;
+  onError: (message: string | null) => void;
+}) {
+  // `draft` is the gesture preview; `committed` dedupes the
+  // pointerup + change pair that ends one gesture.
+  const [draft, setDraft] = createSignal<number | null>(null);
+  let committed = Number.NaN;
+  const shown = () => draft() ?? props.value();
+
+  const commit = (el: HTMLInputElement) => {
+    const raw = Number(el.value);
+    const v = props.desc.kind === "int" ? Math.round(raw) : raw;
+    setDraft(null);
+    if (props.readOnly()) return;
+    if (!Number.isFinite(v) || v === props.value() || v === committed) {
+      return;
+    }
+    const tid = props.trackId();
+    const pid = props.padId();
+    if (tid === undefined || pid === undefined) return;
+    committed = v;
+    props.transport
+      .dispatch({
+        cmd: "update_pad",
+        args: { track: tid, pad: pid, [props.desc.name]: v },
+      })
+      .then((r) => props.onError(r.ok ? null : shortErr(r.error.message)));
+  };
+
+  const label = () =>
+    `${props.label}${props.unit !== "" ? ` (${props.unit})` : ""}`;
+  return (
+    <label class="iparam">
+      <span class="iparam-name">{label()}</span>
+      <input
+        type="range"
+        data-testid={`pad-param-${props.desc.name}`}
+        min={props.desc.min ?? 0}
+        max={props.desc.max ?? 1}
+        step={props.desc.kind === "int" ? 1 : "any"}
+        value={shown()}
+        title={`${label()}: drag previews the value; releasing commits it to the pad.`}
+        onInput={(e) => {
+          // First move of a new gesture: re-arm the commit dedupe so a
+          // repeated target value isn't swallowed by the last gesture.
+          if (draft() === null) committed = Number.NaN;
+          setDraft(Number(e.currentTarget.value));
+        }}
+        onChange={(e) => commit(e.currentTarget)}
+        onPointerUp={(e) => commit(e.currentTarget)}
+      />
+      <span class="iparam-value">{fmt(shown(), props.desc)}</span>
+    </label>
+  );
+}
+
 export default function InstrumentPanel(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
@@ -294,14 +458,14 @@ export default function InstrumentPanel(props: {
   });
 
   // Param descriptors follow the open track; a stale reply must not
-  // overwrite a newer track's list.
+  // overwrite a newer track's list. Kit tracks get one descriptor per
+  // `update_pad` field — they feed the per-pad strip, not ParamSlider.
   let seq = 0;
   const refreshParams = () => {
     const mine = ++seq;
     const tid = trackId();
     if (
       tid === undefined ||
-      kind() === "kit" ||
       kind() === "slicer" ||
       track()?.kind?.type === "audio"
     ) {
@@ -333,6 +497,88 @@ export default function InstrumentPanel(props: {
     untrack(refreshParams);
   });
   onCleanup(props.transport.onChange(refreshParams));
+
+  // Kit pads: the strip edits the pick from Steps' pad-name buttons,
+  // or the kit's first pad by default (padSelection.ts).
+  const pads = createMemo(() => (kind() === "kit" ? parsePads(track()) : []));
+  const pad = createMemo(() => effectivePad(trackId(), pads()));
+
+  // The open pattern's row lengths feed the strip's Row length field —
+  // kit tracks only, re-queried on every transport change like params.
+  const [kitPattern, setKitPattern] = createSignal<PatternView | null>(null);
+  let kitSeq = 0;
+  const refreshKitPattern = () => {
+    const mine = ++kitSeq;
+    const pid = target().patternId;
+    if (kind() !== "kit" || pid === undefined) {
+      setKitPattern(null);
+      return;
+    }
+    props.transport
+      .query({ query: "get_pattern", args: { pattern: pid } })
+      .then(
+        (v) => {
+          if (mine === kitSeq) setKitPattern(parsePattern(v));
+        },
+        () => {
+          // Keep the last good pattern on transport failure.
+        },
+      );
+  };
+  const kitPatternId = createMemo(() =>
+    kind() === "kit" ? target().patternId : undefined,
+  );
+  createEffect(() => {
+    kitPatternId();
+    untrack(refreshKitPattern);
+  });
+  onCleanup(props.transport.onChange(refreshKitPattern));
+
+  const kitPatternSteps = createMemo(() =>
+    Math.max(1, Math.floor((kitPattern()?.length_ticks ?? 0) / STEP_TICKS)),
+  );
+
+  /** Steps in the selected pad's row (its own length or the pattern's). */
+  const padRowLength = () => {
+    const p = pad();
+    if (p === null) return kitPatternSteps();
+    return kitPattern()?.row_lengths[String(p.key)] ?? kitPatternSteps();
+  };
+
+  /** Choke group options come from the "choke" descriptor's max. */
+  const chokeMax = () => params().find((d) => d.name === "choke")?.max ?? 16;
+  const chokeOptions = () => {
+    const max = chokeMax();
+    const opts = Array.from({ length: max + 1 }, (_, i) => i);
+    const cur = pad()?.choke ?? 0;
+    // A mirrored group above the descriptor max still shows the truth.
+    return cur > max ? [...opts, cur] : opts;
+  };
+
+  // While a history preview is active the strip is read-only: edits
+  // snap back to the mirror value — the scrubber's banner explains why.
+  const readOnly = () => props.context()?.previewing != null;
+
+  /** One `update_pad`/`remove_pad` from a strip control; a failed one
+   * snaps the DOM control back to the mirror value. */
+  const runPad = (cmd: Command, revert?: () => void) => {
+    props.transport.dispatch(cmd).then((r) => {
+      setError(r.ok ? null : shortErr(r.error.message));
+      if (!r.ok) revert?.();
+    });
+  };
+
+  const pickPad = (input: HTMLSelectElement) => {
+    const tid = trackId();
+    if (tid !== undefined) setPadPick({ track: tid, pad: input.value });
+  };
+
+  // Null-safe accessors for the strip's JSX — `pad()` flips to null
+  // the moment the kit empties, before Show disposes the strip.
+  const padId = () => pad()?.id ?? "";
+  const padName = () => pad()?.label ?? "pad";
+  const padChoke = () => pad()?.choke ?? 0;
+  const padMode = () => pad()?.mode ?? "one_shot";
 
   /** The Hum/Beatbox click dispatches ONE command —
    * `hum_to_notes`/`beatbox_to_pattern` with the picked bar count —
@@ -486,7 +732,10 @@ export default function InstrumentPanel(props: {
       data-testid="instrument-panel"
       aria-label="Instrument"
       onDragOver={(e) => {
-        if (kind() === "melodic" && e.dataTransfer?.types.includes(SAMPLE_DRAG_MIME)) {
+        if (
+          kind() === "melodic" &&
+          e.dataTransfer?.types.includes(SAMPLE_DRAG_MIME)
+        ) {
           e.preventDefault();
         }
       }}
@@ -539,9 +788,9 @@ export default function InstrumentPanel(props: {
               when={audioEntries().length > 0}
               fallback={
                 <p class="iparam-hint inext" data-testid="slicer-audio-empty">
-                  Import an audio file first: drag a WAV or MP3 file from
-                  your computer onto the Playlist. Then pick it here as the
-                  Slicer's source.
+                  Import an audio file first: drag a WAV or MP3 file from your
+                  computer onto the Playlist. Then pick it here as the Slicer's
+                  source.
                 </p>
               }
             >
@@ -608,6 +857,171 @@ export default function InstrumentPanel(props: {
                   {captureStatus()}
                 </p>
               </Show>
+            </div>
+          </Show>
+          <Show when={kind() === "kit" && pad() !== null}>
+            <div class="pad-strip" data-testid="pad-strip">
+              <label class="iparam">
+                <span class="iparam-name">Pad</span>
+                <select
+                  data-testid="pad-select"
+                  value={padId()}
+                  title="Which kit pad these controls edit — the same as clicking a pad name in Steps."
+                  onChange={(e) => pickPad(e.currentTarget)}
+                >
+                  <For each={pads()}>
+                    {(p) => <option value={p.id}>{p.label}</option>}
+                  </For>
+                </select>
+              </label>
+              <For each={params().filter((d) => PAD_SLIDERS.includes(d.name))}>
+                {(d) => (
+                  <PadSlider
+                    transport={props.transport}
+                    trackId={trackId}
+                    padId={() => pad()?.id}
+                    desc={d}
+                    label={PAD_LABEL[d.name] ?? d.name}
+                    unit={PAD_UNIT[d.unit ?? ""] ?? ""}
+                    value={() =>
+                      pad()?.values[d.name] ??
+                      (typeof d.default === "number" ? d.default : (d.min ?? 0))
+                    }
+                    readOnly={readOnly}
+                    onError={setError}
+                  />
+                )}
+              </For>
+              <label class="iparam">
+                <span class="iparam-name">Choke</span>
+                <select
+                  data-testid="pad-choke"
+                  value={padChoke()}
+                  title={`Choke group for ${padName()}: pads sharing a group cut each other (0 = none).`}
+                  onChange={(e) => {
+                    const input = e.currentTarget;
+                    const p = pad();
+                    const tid = trackId();
+                    const v = Number(input.value);
+                    if (
+                      readOnly() ||
+                      p === null ||
+                      tid === undefined ||
+                      v === p.choke
+                    ) {
+                      input.value = String(p?.choke ?? 0);
+                      return;
+                    }
+                    runPad(
+                      {
+                        cmd: "update_pad",
+                        args: { track: tid, pad: p.id, choke: v },
+                      },
+                      () => {
+                        input.value = String(pad()?.choke ?? 0);
+                      },
+                    );
+                  }}
+                >
+                  <For each={chokeOptions()}>
+                    {(c) => (
+                      <option value={c}>{c === 0 ? "0 = none" : c}</option>
+                    )}
+                  </For>
+                </select>
+              </label>
+              <label class="iparam">
+                <span class="iparam-name">Mode</span>
+                <select
+                  data-testid="pad-mode"
+                  value={padMode()}
+                  title={`${padName()} mode: one-shot plays to the end; gated stops at note-off.`}
+                  onChange={(e) => {
+                    const input = e.currentTarget;
+                    const p = pad();
+                    const tid = trackId();
+                    const v = input.value === "gated" ? "gated" : "one_shot";
+                    if (
+                      readOnly() ||
+                      p === null ||
+                      tid === undefined ||
+                      v === p.mode
+                    ) {
+                      input.value = p?.mode ?? "one_shot";
+                      return;
+                    }
+                    runPad(
+                      {
+                        cmd: "update_pad",
+                        args: { track: tid, pad: p.id, mode: v },
+                      },
+                      () => {
+                        input.value = pad()?.mode ?? "one_shot";
+                      },
+                    );
+                  }}
+                >
+                  <option value="one_shot">One-shot</option>
+                  <option value="gated">Gated</option>
+                </select>
+              </label>
+              <Show when={kitPattern() !== null}>
+                <label class="iparam">
+                  <span class="iparam-name">Row length</span>
+                  <input
+                    data-testid="pad-row-length"
+                    type="number"
+                    min={1}
+                    max={kitPatternSteps()}
+                    step={1}
+                    value={padRowLength()}
+                    title={`Steps in the ${padName()} row (1–${kitPatternSteps()}); empty resets it to the pattern length.`}
+                    onChange={(e) => {
+                      const input = e.currentTarget;
+                      const p = pad();
+                      const pid = target().patternId;
+                      if (readOnly() || p === null || pid === undefined) {
+                        input.value = String(padRowLength());
+                        return;
+                      }
+                      const raw = input.value.trim();
+                      runPad(
+                        {
+                          cmd: "set_row_length",
+                          args: {
+                            pattern: pid,
+                            key: p.key,
+                            steps: raw === "" ? null : Math.round(Number(raw)),
+                          },
+                        },
+                        () => {
+                          input.value = String(padRowLength());
+                        },
+                      );
+                    }}
+                  />
+                  <span class="iparam-value">steps</span>
+                </label>
+              </Show>
+              <button
+                type="button"
+                class="icon-btn"
+                data-testid="pad-remove"
+                aria-label={`Remove the ${padName()} pad`}
+                title={`Remove the ${padName()} pad (one undoable step).`}
+                disabled={readOnly()}
+                onClick={() => {
+                  const p = pad();
+                  const tid = trackId();
+                  if (readOnly() || p === null || tid === undefined) return;
+                  runPad({
+                    cmd: "remove_pad",
+                    args: { track: tid, pad: p.id },
+                  });
+                }}
+              >
+                <Trash2 />
+              </button>
             </div>
           </Show>
           <Show when={kind() === "slicer"}>

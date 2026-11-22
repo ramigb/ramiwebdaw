@@ -1,6 +1,6 @@
 /**
  * Settings → Taste (M14): the docked view of the app's taste memory,
- * rendered inside the settings row. `get_taste` replies carry the
+ * rendered inside the settings dock. `get_taste` replies carry the
  * active profile's learned stats (tempo histogram, swing mean,
  * per-role velocity, dice kept-vs-discarded counts), its notes, and
  * every known profile id. Each row is a dispatch — `add_taste_note`,
@@ -372,7 +372,7 @@ export default function TasteSection(props: {
           </For>
         </ul>
       </Show>
-      <span class="settings-field">
+      <span class="settings-row">
         <input
           data-testid="taste-note-input"
           type="text"
@@ -393,7 +393,7 @@ export default function TasteSection(props: {
           Add note
         </button>
       </span>
-      <span class="settings-field">
+      <span class="settings-row">
         <input
           data-testid="taste-export-path"
           type="text"
@@ -425,7 +425,7 @@ export default function TasteSection(props: {
           </p>
         )}
       </Show>
-      <span class="settings-field">
+      <span class="settings-row">
         <input
           data-testid="taste-import-path"
           type="text"

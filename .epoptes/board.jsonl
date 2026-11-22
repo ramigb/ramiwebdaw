@@ -1196,3 +1196,11 @@
 {"ts":"2026-11-22T17:35:03.215Z","op":"comment","id":"C-300","text":"Piano: keyboard column (C4=60, click auditions on any instrument), bar ruler, Velocity label, full-width grid with past-end shading; piano.spec reads geometry from data attributes","by":"orchestrator","cycle":44}
 {"ts":"2026-11-22T17:35:03.518Z","op":"set","id":"C-304","by":"orchestrator","cycle":44,"column":"done"}
 {"ts":"2026-11-22T17:35:03.521Z","op":"comment","id":"C-304","text":"AudioFile.order (max+1 per writer, garbage→0, old projects load), latest_audio helper, hero4 fallback uses it; 3 core tests","by":"orchestrator","cycle":44}
+{"ts":"2026-11-22T17:35:08.240Z","op":"set","id":"C-301","by":"orchestrator","cycle":44,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T17:35:08.537Z","op":"set","id":"C-299","by":"orchestrator","cycle":44,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T17:40:59.004Z","op":"set","id":"C-299","by":"orchestrator","cycle":44,"column":"review"}
+{"ts":"2026-11-22T17:41:56.334Z","op":"set","id":"C-301","by":"orchestrator","cycle":44,"column":"review"}
+{"ts":"2026-11-22T17:49:42.613Z","op":"set","id":"C-299","by":"orchestrator","cycle":44,"column":"done"}
+{"ts":"2026-11-22T17:49:42.616Z","op":"comment","id":"C-299","text":"Settings is a 320 px right side panel; one side panel at a time (Agent/Settings), Esc + close button; 4 new vitest","by":"orchestrator","cycle":44}
+{"ts":"2026-11-22T17:49:42.925Z","op":"set","id":"C-301","by":"orchestrator","cycle":44,"column":"done"}
+{"ts":"2026-11-22T17:49:42.927Z","op":"comment","id":"C-301","text":"Steps rows = pad name + steps with beat numbers/shading; Instrument panel pad strip (gain/pan/pitch/start/end/ADSR/choke/mode/row length/remove), one update_pad per release; new vitest","by":"orchestrator","cycle":44}

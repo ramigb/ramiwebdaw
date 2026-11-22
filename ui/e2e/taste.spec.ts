@@ -102,8 +102,9 @@ test("taste note round trip: export, import, set active, get_taste returns it", 
     await engine(page, { cmd: "new_project", args: {} });
     await expect(page.getByTestId("playlist")).toBeVisible();
 
-    // Settings → Taste.
-    await page.getByRole("button", { name: "Settings" }).click();
+    // Settings → Taste. `exact` because the panel's close button is
+    // "Close settings" — a substring match would hit it too.
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(page.getByTestId("taste-section")).toBeVisible();
 
     // Remember which profile was active on entry — restored in finally.
@@ -154,9 +155,7 @@ test("taste note round trip: export, import, set active, get_taste returns it", 
 
     // Make it active the way a user does — the profile select — then
     // the UI mirrors the imported profile (select value + the note).
-    await page
-      .getByTestId("taste-profile-select")
-      .selectOption(importedId);
+    await page.getByTestId("taste-profile-select").selectOption(importedId);
     await expect(page.getByTestId("taste-profile-select")).toHaveValue(
       importedId,
     );

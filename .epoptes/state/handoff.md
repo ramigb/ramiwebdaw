@@ -1,8 +1,10 @@
-# Handoff (cycle 44, in progress)
-CURRENT: M14.5 "Usable by a first-time user" (board id M14B; script id M14.5 → check_M14_5, placeholder fails "not built yet").
-M15 (C-276..C-283) PAUSED until M14.5 done + Rami's Windows check (C-291). M16 cards C-293..C-298 promoted to todo M16; C-26 must absorb them.
-M14.5 cards: C-100 (audition on synth/melodic, engineer) · C-299 Settings dock · C-300 Piano keys/ruler · C-301 Steps pad strip · C-302 Mixer · C-303 Import picker (deps; run alone; then milestones-check M1) · C-304 import seq (core) · C-305 hint+labels+aria · C-306 F5 + raw errors · C-307 stories 1+2 · C-308 stories 3+4 · C-309 check + ux-critic.
-Round 1 dispatched: C-100 (engineer) + C-302 (frontend).
-File clashes: InstrumentPanel.tsx (C-301 vs C-303), Browser.tsx (C-303 vs C-304), top bar/App (C-299 vs C-305). Never same round.
-Sequencing: C-300 after C-100; C-307 after C-301+C-305+C-300; C-308 after C-303+C-304+C-302.
-Gotchas: every UI card can break an e2e spec: grep ui/e2e for its selectors, list those specs in OWN + qa. C-290 flaky device_switch test (rerun check.sh once). "Hear it" in WSL = render/meters, not audio out.
+# Handoff (end of cycle 44)
+CURRENT: M14.5 "Usable by a first-time user" (board id M14B; script id M14.5 → check_M14_5, still the "not built yet" placeholder). 0/4 done-when stories exist yet.
+M15 (C-276..C-283) PAUSED until M14.5 is done + Rami's Windows check (C-291). M16 cards C-293..C-298 are todo M16; C-26 must absorb them.
+Done c44: C-100 audition on every instrument · C-302 Mixer strips · C-300 Piano keys/ruler · C-304 AudioFile.order + model::latest_audio · C-299 Settings side panel · C-301 Steps pad strip (ui/src/padSelection.ts, ui/src/steps.css).
+Next (in order, watch file clashes):
+1. C-303 Import picker: runs ALONE (installs npm @tauri-apps/plugin-dialog + cargo tauri-plugin-dialog; capabilities in src-tauri/capabilities/default.json; THIRD_PARTY.md). Browser.tsx latestAudio + fake.ts seedAudio/get_context must use `order` (C-304 left them). Then run `bash scripts/milestones-check.sh M1` (msvc lesson) and flag the plugin for Rami's Windows check.
+2. C-305 hint + labels + icon-button aria scan (App top bar, HistoryScrubber, Playlist "+ lane") with C-306 F5 + raw-error sweep (keys.ts + r.error.message sites; InstrumentPanel `shortErr` from C-301 is only trimmed raw text → make actionable). Split files so they're disjoint.
+3. C-307 stories 1+2, then C-308 stories 3+4, then C-309 check + ux-critic.
+Leftover: app.css `.step-row-len` unused since C-301 (delete in C-305).
+Gotchas: every UI card can break an e2e spec: grep ui/e2e for its selectors. "Hear it" in WSL = meters/render, not audio out; story 4 must fail without the reverb send. C-290 flaky device_switch test (rerun check.sh once).

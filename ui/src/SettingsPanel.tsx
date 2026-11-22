@@ -1,5 +1,5 @@
 /**
- * The docked Settings region (bottom dock, never a floating window). M1
+ * The docked Settings region (right side dock, never a floating window). M1
  * exposes the audio output device, read via `list_audio_devices` and
  * picked with `set_audio_device` (id null = the system default); M7 adds
  * the recording latency offset from the same query, committed with
@@ -13,6 +13,7 @@
  * re-queried after every dispatch — the core is truth, never a
  * UI-local copy.
  */
+import { X } from "lucide-solid";
 import {
   createEffect,
   createSignal,
@@ -87,6 +88,7 @@ function parseMlStatus(reply: unknown): {
 export default function SettingsPanel(props: {
   transport: Transport;
   open: Accessor<boolean>;
+  onClose?: () => void;
 }) {
   const [devices, setDevices] = createSignal<AudioDeviceInfo[]>([]);
   const [current, setCurrent] = createSignal<string | null>(null);
@@ -287,7 +289,19 @@ export default function SettingsPanel(props: {
 
   return (
     <>
-      <p class="region-label">Settings</p>
+      <div class="settings-head">
+        <p class="region-label">Settings</p>
+        <button
+          type="button"
+          class="icon-btn"
+          data-testid="settings-close"
+          aria-label="Close settings"
+          title="Close the Settings panel (Esc)."
+          onClick={() => props.onClose?.()}
+        >
+          <X />
+        </button>
+      </div>
       <label class="settings-field">
         Audio device
         <select

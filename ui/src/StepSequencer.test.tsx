@@ -2,8 +2,14 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { FakeTransport } from "./transport/fake";
+import { clearPadPick } from "./padSelection";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // The fake mints the same ids per transport — a leaked pad pick
+  // would still resolve in the next test's kit.
+  clearPadPick();
+});
 
 const KICK = 36; // starter-kit kick pad key
 const SNARE = 38;
@@ -134,9 +140,10 @@ describe("step sequencer", () => {
     expect(cells(KICK)).toHaveLength(16);
     expect(cells(SNARE)).toHaveLength(16);
 
-    fireEvent.change(getByTestId(`row-length-${KICK}`), {
-      target: { value: "12" },
-    });
+    // Row length lives in the Instrument panel's pad strip; kick is
+    // the default selected pad.
+    const len = await waitFor(() => getByTestId("pad-row-length"));
+    fireEvent.change(len, { target: { value: "12" } });
     await waitFor(() => expect(cells(KICK)).toHaveLength(12));
     // Other rows keep the pattern length.
     expect(cells(SNARE)).toHaveLength(16);
@@ -352,49 +359,53 @@ describe("step sequencer", () => {
     expect(getByTestId("step-row-40").textContent).toContain("kick");
   });
 
-  it("pad_strip_remove_pad_dispatches_remove_pad", async () => {
-    const { transport, getByTestId, queryByTestId } = await renderWithKit();
-    const { track, pad } = await getKitPad(transport, SNARE);
-    expect(pad).toBeTruthy();
-    const spy = vi.spyOn(transport, "dispatch");
+  it("step rows show only pad name and steps", async () => {
+    const { getByTestId, queryByTestId } = await renderWithKit();
 
-    fireEvent.click(getByTestId(`remove-pad-${SNARE}`));
-    expect(spy).toHaveBeenCalledWith({
-      cmd: "remove_pad",
-      args: { track, pad: pad!.id },
-    });
-    await waitFor(() => expect(queryByTestId(`step-row-${SNARE}`)).toBeNull());
+    const row = getByTestId(`step-row-${KICK}`);
+    expect(getByTestId(`pad-name-${KICK}`).textContent).toBe("kick");
+    expect(row.querySelector(".step-cells")).toBeTruthy();
+    // Pad name button + step cells — the per-row pad controls moved to
+    // the Instrument panel's strip.
+    expect(row.children).toHaveLength(2);
+    for (const key of [KICK, SNARE]) {
+      expect(queryByTestId(`pad-choke-${key}`)).toBeNull();
+      expect(queryByTestId(`pad-mode-${key}`)).toBeNull();
+      expect(queryByTestId(`remove-pad-${key}`)).toBeNull();
+      expect(queryByTestId(`row-length-${key}`)).toBeNull();
+    }
   });
 
-  it("pad_strip_choke_and_mode_dispatch_update_pad", async () => {
+  it("step grid shows beat numbers", async () => {
+    const { getByTestId } = await renderWithKit();
+    const beats = getByTestId("step-beats");
+    for (const n of [1, 2, 3, 4]) {
+      const b = getByTestId(`beat-num-${n}`);
+      expect(b.textContent).toBe(String(n));
+      expect(beats.contains(b)).toBe(true);
+    }
+  });
+
+  it("clicking a pad name shows its settings strip in the Instrument panel", async () => {
     const { transport, getByTestId } = await renderWithKit();
-    const { track, pad } = await getKitPad(transport, KICK);
+    const { pad } = await getKitPad(transport, SNARE);
     expect(pad).toBeTruthy();
-    const spy = vi.spyOn(transport, "dispatch");
 
-    fireEvent.change(getByTestId(`pad-choke-${KICK}`), {
-      target: { value: "2" },
-    });
-    expect(spy).toHaveBeenCalledWith({
-      cmd: "update_pad",
-      args: { track, pad: pad!.id, choke: 2 },
-    });
-    await waitFor(() =>
-      expect(
-        (getByTestId(`pad-choke-${KICK}`) as HTMLSelectElement).value,
-      ).toBe("2"),
-    );
+    fireEvent.click(getByTestId(`pad-name-${SNARE}`));
 
-    const mode = getByTestId(`pad-mode-${KICK}`);
-    expect(mode.textContent).toContain("1-shot");
-    fireEvent.click(mode);
-    expect(spy).toHaveBeenCalledWith({
-      cmd: "update_pad",
-      args: { track, pad: pad!.id, mode: "gated" },
-    });
+    // The strip labels the clicked pad and offers its controls.
     await waitFor(() =>
-      expect(getByTestId(`pad-mode-${KICK}`).textContent).toContain("gated"),
+      expect((getByTestId("pad-select") as HTMLSelectElement).value).toBe(
+        pad!.id,
+      ),
     );
+    await waitFor(() => getByTestId("pad-param-gain_db"));
+    expect(getByTestId(`pad-name-${SNARE}`).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(
+      getByTestId(`step-row-${SNARE}`).classList.contains("pad-selected"),
+    ).toBe(true);
   });
 
   it("slicer track shows one row per slice", async () => {
@@ -426,23 +437,21 @@ describe("step sequencer", () => {
     );
   });
 
-  it("slicer rows hide pad controls", async () => {
+  it("slicer rows show only a name and steps, and no pad strip", async () => {
     const transport = new FakeTransport();
     await seedSlicer(transport);
     const utils = render(() => <App transport={transport} />);
     await waitFor(() => utils.getByTestId("step-row-36"));
 
     for (const key of [36, 37, 38]) {
-      expect(utils.queryByTestId(`pad-choke-${key}`)).toBeNull();
-      expect(utils.queryByTestId(`pad-mode-${key}`)).toBeNull();
-      expect(utils.queryByTestId(`remove-pad-${key}`)).toBeNull();
-      // The row's step cells and polymeter field stay.
-      expect(utils.getByTestId(`row-length-${key}`)).toBeTruthy();
+      // Slices have no pads: the row is a plain label plus its cells.
+      expect(utils.queryByTestId(`pad-name-${key}`)).toBeNull();
       expect(utils.getByTestId(`step-${key}-0`)).toBeTruthy();
     }
-    // A slicer has no pads, so no add-pad strip either.
+    // A slicer has no pads, so no add-pad row and no pad strip.
     expect(utils.queryByTestId("add-pad")).toBeNull();
     expect(utils.queryByTestId("add-pad-row")).toBeNull();
+    expect(utils.queryByTestId("pad-strip")).toBeNull();
   });
 
   it("with a track but no pattern the button adds a pattern and its clip at bar 1", async () => {

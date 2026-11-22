@@ -51,6 +51,6 @@ test("transport play → playhead moves → stop freezes it", async ({ page }) =
 
   // Settings → audio device: this headless build has no audio-out, so the
   // real list_audio_devices reply is an empty list.
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.getByTestId("audio-devices-empty")).toBeVisible();
 });

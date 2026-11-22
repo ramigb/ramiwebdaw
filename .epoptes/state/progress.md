@@ -132,4 +132,5 @@ One row per round, newest at the bottom.
 | c43 | 0h35m | C-274 | ok | rdaw-net iroh endpoint, tickets, revoke; fixed silent RNG-fail revoke |
 | c43 | 1h27m | C-275 | ok | rdaw-net op sync, 3 peers converge; check.sh flake → C-290, rerun green |
 | c44 | 0h24m | C-100, C-302 | ok | M14.5 planned; synth/melodic audition; Mixer readable strips |
-| c44 | 1h05m | C-300, C-304 | ok | Piano keyboard+ruler; audio import order in core |
+| c44 | 0h43m | C-300, C-304 | ok | Piano keyboard+ruler; audio import order in core |
+| c44 | 1h02m | C-299, C-301 | ok | Settings side panel; Steps pad settings strip in Instrument panel |

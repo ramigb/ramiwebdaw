@@ -37,8 +37,10 @@ import { openPatternTarget, viewState } from "./openPattern";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
- * bottom detail strip + history scrubber, right agent panel (collapsed by
- * default, toggled by the button or Ctrl+K). No floating windows, ever.
+ * bottom detail strip + full-width history scrubber, and a right dock that
+ * holds one panel at a time — the Agent panel (button or Ctrl+K) or
+ * Settings (gear button); opening one closes the other. No floating
+ * windows, ever.
  *
  * The transport bar shows the core's tempo (read-only mirror), edits it
  * through `set_tempo` committed once on Enter/blur, and undoes/redoes via
@@ -49,10 +51,22 @@ export default function App(props: { transport?: Transport }) {
   const context = createMirror(transport);
   const transportView = createTransportMirror(transport);
 
-  const [agentOpen, setAgentOpen] = createSignal(false);
-  const toggleAgent = () => setAgentOpen((open) => !open);
-  const [settingsOpen, setSettingsOpen] = createSignal(false);
-  const toggleSettings = () => setSettingsOpen((open) => !open);
+  // One right-hand dock, one panel at a time: opening Settings closes
+  // the Agent panel and vice versa. Both toggles flip the same signal.
+  const [sidePanel, setSidePanel] = createSignal<"agent" | "settings" | null>(
+    null,
+  );
+  const agentOpen = () => sidePanel() === "agent";
+  const settingsOpen = () => sidePanel() === "settings";
+  const toggleAgent = () =>
+    setSidePanel((open) => (open === "agent" ? null : "agent"));
+  const toggleSettings = () =>
+    setSidePanel((open) => (open === "settings" ? null : "settings"));
+  let settingsButton: HTMLButtonElement | undefined;
+  const closeSettings = () => {
+    setSidePanel(null);
+    settingsButton?.focus();
+  };
 
   // Transport state comes from the get_transport mirror; loop and metronome
   // are doc fields read from the get_context mirror's `project`.
@@ -492,6 +506,7 @@ export default function App(props: { transport?: Transport }) {
         <BranchPicker transport={transport} context={context} />
         <button
           type="button"
+          ref={(el) => (settingsButton = el)}
           aria-label="Settings"
           aria-expanded={settingsOpen()}
           aria-controls="settings-panel"
@@ -592,6 +607,7 @@ export default function App(props: { transport?: Transport }) {
         id="agent-panel"
         class="region agent-panel"
         data-testid="agent-panel"
+        data-dock="side"
         data-collapsed={agentOpen() ? undefined : ""}
         aria-label="Agent panel"
       >
@@ -602,10 +618,22 @@ export default function App(props: { transport?: Transport }) {
         id="settings-panel"
         class="region settings-panel"
         data-testid="settings-panel"
+        data-dock="side"
         data-collapsed={settingsOpen() ? undefined : ""}
         aria-label="Settings"
+        onKeyDown={(e) => {
+          // Esc closes the panel while focus is inside it.
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          e.stopPropagation();
+          closeSettings();
+        }}
       >
-        <SettingsPanel transport={transport} open={settingsOpen} />
+        <SettingsPanel
+          transport={transport}
+          open={settingsOpen}
+          onClose={closeSettings}
+        />
       </section>
     </div>
   );

@@ -2,14 +2,20 @@
  * Pattern editor "Steps" view — a DOM step sequencer for the first
  * pattern of the first instrument track. Kit pads — or slicer slices,
  * one row per marker — are the rows and 16th-note steps the cells; a
- * row can run its own step count (polymeter) via `set_row_length`.
+ * row can run its own step count (polymeter) via `set_row_length`,
+ * edited in the Instrument panel's per-pad strip.
+ *
+ * A row is just its pad name and its steps: clicking the name selects
+ * the pad (view state in padSelection.ts — the Instrument panel's
+ * "Pad" strip then edits it) and highlights the row. Beat numbers sit
+ * above the grid and every second beat shades its cells.
  *
  * The grid is a read-only mirror: every edit is a `dispatch` —
  * `toggle_step` on a cell click, `update_notes` from the docked
- * per-step strip, `set_swing`/`set_pattern_length`/`set_row_length`
- * from the toolbar — followed by a `get_pattern` re-query. Project
- * state is never mutated locally. Selecting an on-cell (right-click,
- * Shift+click, or Shift+Enter on the focused cell) opens the strip.
+ * per-step strip, `set_swing`/`set_pattern_length` from the toolbar —
+ * followed by a `get_pattern` re-query. Project state is never mutated
+ * locally. Selecting an on-cell (right-click, Shift+click, or
+ * Shift+Enter on the focused cell) opens the strip.
  */
 import {
   createEffect,
@@ -29,7 +35,8 @@ import {
 } from "./openPattern";
 import { SAMPLE_DRAG_MIME } from "./Browser";
 import { addInstrumentTrack, newPatternOnTrack } from "./trackActions";
-import { Trash2 } from "lucide-solid";
+import { effectivePad, padLabel, setPadPick } from "./padSelection";
+import "./steps.css";
 
 const STEP_TICKS = 240;
 
@@ -37,31 +44,18 @@ const STEP_TICKS = 240;
  * falls back to when the reply's root_key is unusable. */
 const SLICER_ROOT_DEFAULT = 36;
 
-/** The pad controls a kit row edits — `null` on slicer rows, which
- * have no pads (slices are moved with `set_slice_markers`). */
-interface PadControls {
+/** A kit row's pad — only the id the row's sample drop and the
+ * Instrument panel's strip need; `null` on slicer rows, which have no
+ * pads (slices are moved with `set_slice_markers`). */
+interface PadRef {
   id: string;
-  /** Choke group 0–16 (0 = none); untrusted values fall back to 0. */
-  choke: number;
-  /** Pad mode; anything but `"gated"` mirrors as `"one_shot"`. */
-  mode: "one_shot" | "gated";
 }
 
 interface RowView {
   key: number;
   label: string;
-  pad: PadControls | null;
+  pad: PadRef | null;
 }
-
-/** Choke select options are 0–8; a mirrored group outside that (the
- * model allows 0–16) is kept so the select shows the doc's truth. */
-const CHOKE_OPTIONS = Array.from({ length: 9 }, (_, i) => i);
-const chokeOptions = (choke: number) =>
-  choke > 8 ? [...CHOKE_OPTIONS, choke] : CHOKE_OPTIONS;
-
-/** `kit:<name>` sample refs label their pad `<name>`; anything else shows raw. */
-const padLabel = (sample: unknown): string =>
-  typeof sample === "string" ? sample.replace(/^kit:/, "") : "pad";
 
 /** `get_track` reply → rows + whether the instrument is a slicer. The
  * reply is untrusted: keep only valid pads/markers and fall back the
@@ -115,21 +109,11 @@ function parseRows(reply: unknown): { rows: RowView[]; slicer: boolean } {
       ) {
         return [];
       }
-      const rawChoke = (p as { choke?: unknown }).choke;
-      const choke =
-        typeof rawChoke === "number" &&
-        Number.isInteger(rawChoke) &&
-        rawChoke >= 0 &&
-        rawChoke <= 16
-          ? rawChoke
-          : 0;
-      const mode =
-        (p as { mode?: unknown }).mode === "gated" ? "gated" : "one_shot";
       return [
         {
           key,
           label: padLabel((p as { sample?: unknown }).sample),
-          pad: { id, choke, mode },
+          pad: { id },
         },
       ];
     }),
@@ -307,39 +291,14 @@ export default function StepSequencer(props: {
     });
   };
 
-  // The docked per-row pad strip: every control commits one command —
-  // choke via a 0–8 select, mode via a one_shot|gated toggle, remove
-  // via the "×" button, all `update_pad`/`remove_pad` on the pad id.
-  const setPadChoke = (pad: PadControls, input: HTMLSelectElement) => {
-    const tid = trackId();
-    if (tid === undefined) return;
-    run(
-      {
-        cmd: "update_pad",
-        args: { track: tid, pad: pad.id, choke: Number(input.value) },
-      },
-      { input, mirror: () => String(pad.choke) },
-    );
-  };
-
-  const togglePadMode = (pad: PadControls) => {
-    const tid = trackId();
-    if (tid === undefined) return;
-    run({
-      cmd: "update_pad",
-      args: {
-        track: tid,
-        pad: pad.id,
-        mode: pad.mode === "gated" ? "one_shot" : "gated",
-      },
-    });
-  };
-
-  const removePad = (pad: PadControls) => {
-    const tid = trackId();
-    if (tid === undefined) return;
-    run({ cmd: "remove_pad", args: { track: tid, pad: pad.id } });
-  };
+  // The pad the Instrument panel's strip edits — the clicked pick or
+  // the kit's first pad (padSelection.ts); the matching row stays
+  // highlighted so the strip's "Pad" always has a visible owner.
+  const selPadId = () =>
+    effectivePad(
+      trackId(),
+      rows().flatMap((r) => (r.pad !== null ? [r.pad] : [])),
+    )?.id;
 
   // "Add pad" takes the lowest free MIDI key from 36 up (the GM drum
   // range starts there) — the new pad plays kit:kick until the user
@@ -504,94 +463,67 @@ export default function StepSequencer(props: {
           data-testid="step-grid"
           aria-label="Step sequencer"
         >
+          <div class="step-row step-beats-row" aria-hidden="true">
+            <span class="step-row-label" />
+            <div class="step-beats" data-testid="step-beats">
+              <For each={Array.from({ length: patternSteps() }, (_, i) => i)}>
+                {(s) => (
+                  <span
+                    class="step-beat"
+                    data-testid={
+                      s % 4 === 0 ? `beat-num-${s / 4 + 1}` : undefined
+                    }
+                  >
+                    {s % 4 === 0 ? s / 4 + 1 : ""}
+                  </span>
+                )}
+              </For>
+            </div>
+          </div>
           <For each={rows()}>
             {(row) => (
               <div
                 class="step-row"
-                classList={{ "drop-hover": dropRow() === row.key }}
+                classList={{
+                  "drop-hover": dropRow() === row.key,
+                  "pad-selected": row.pad !== null && row.pad.id === selPadId(),
+                }}
                 data-testid={`step-row-${row.key}`}
                 onDragOver={(e) => onRowDragOver(e, row)}
                 onDragLeave={() => setDropRow(null)}
                 onDrop={(e) => onRowDrop(e, row)}
               >
-                <span
-                  class="step-row-label"
-                  title={
-                    row.pad === null
-                      ? `${row.label}, MIDI note ${row.key}: a step here plays that slice of the chopped audio.`
-                      : `Pad ${row.label}, MIDI note ${row.key}. Drop a kit sample here to change what it plays.`
+                <Show
+                  when={row.pad}
+                  keyed
+                  fallback={
+                    <span
+                      class="step-row-label"
+                      title={`${row.label}, MIDI note ${row.key}: a step here plays that slice of the chopped audio.`}
+                    >
+                      {row.label}
+                    </span>
                   }
                 >
-                  {row.label}
-                </span>
-                <Show when={row.pad} keyed>
                   {(pad) => (
-                    <>
-                      <select
-                        data-testid={`pad-choke-${row.key}`}
-                        style={{ width: "48px" }}
-                        value={pad.choke}
-                        title={`Choke group for ${row.label}: pads sharing a group cut each other (0 = none, 1–8).`}
-                        onChange={(e) => setPadChoke(pad, e.currentTarget)}
-                      >
-                        <For each={chokeOptions(pad.choke)}>
-                          {(c) => <option value={c}>{c}</option>}
-                        </For>
-                      </select>
-                      <button
-                        type="button"
-                        data-testid={`pad-mode-${row.key}`}
-                        style={{ "min-width": "56px" }}
-                        aria-pressed={pad.mode === "gated"}
-                        title={
-                          pad.mode === "gated"
-                            ? `${row.label} is gated — it stops at note-off. Click for one-shot (plays to the end).`
-                            : `${row.label} is one-shot — it plays to the end. Click for gated (stops at note-off).`
+                    <button
+                      type="button"
+                      class="step-row-label pad-name"
+                      classList={{ selected: pad.id === selPadId() }}
+                      data-testid={`pad-name-${row.key}`}
+                      aria-pressed={pad.id === selPadId()}
+                      title={`Pad ${row.label}, MIDI note ${row.key} — click to edit its settings in the Instrument panel; drop a kit sample here to change what it plays.`}
+                      onClick={() => {
+                        const tid = trackId();
+                        if (tid !== undefined) {
+                          setPadPick({ track: tid, pad: pad.id });
                         }
-                        onClick={() => togglePadMode(pad)}
-                      >
-                        {pad.mode === "gated" ? "gated" : "1-shot"}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`remove-pad-${row.key}`}
-                        class="icon-btn"
-                        aria-label={`Remove the ${row.label} pad`}
-                        title={`Remove the ${row.label} pad (one undoable step).`}
-                        onClick={() => removePad(pad)}
-                      >
-                        <Trash2 />
-                      </button>
-                    </>
+                      }}
+                    >
+                      {row.label}
+                    </button>
                   )}
                 </Show>
-                <input
-                  class="step-row-len"
-                  data-testid={`row-length-${row.key}`}
-                  type="number"
-                  min={1}
-                  max={patternSteps()}
-                  step={1}
-                  value={rowLength(row.key)}
-                  title={`Steps in the ${row.label} row (1–${patternSteps()}); empty resets it to the pattern length.`}
-                  onChange={(e) => {
-                    const pid = patternId();
-                    if (pid === undefined) return;
-                    const input = e.currentTarget;
-                    const raw = input.value.trim();
-                    run(
-                      {
-                        cmd: "set_row_length",
-                        args: {
-                          pattern: pid,
-                          key: row.key,
-                          steps: raw === "" ? null : Math.round(Number(raw)),
-                        },
-                      },
-                      { input, mirror: () => String(rowLength(row.key)) },
-                    );
-                  }}
-                />
                 <div class="step-cells">
                   <For
                     each={Array.from(
@@ -613,6 +545,7 @@ export default function StepSequencer(props: {
                             on: on(),
                             selected: sel(),
                             beat: step % 4 === 0,
+                            "beat-alt": Math.floor(step / 4) % 2 === 1,
                           }}
                           data-testid={`step-${row.key}-${step}`}
                           aria-label={`${row.label} step ${step + 1}`}
