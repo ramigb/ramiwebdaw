@@ -1242,3 +1242,6 @@
 {"ts":"2026-11-22T20:02:37.458Z","op":"set","id":"C-318","by":"orchestrator","cycle":47,"column":"done"}
 {"ts":"2026-11-22T20:02:37.460Z","op":"comment","id":"C-318","text":"2 Deviations lines in docs/architecture.md (audio order, audition_note on all instruments); written by the orchestrator","by":"orchestrator","cycle":47}
 {"ts":"2026-11-22T20:03:14.593Z","op":"set","id":"C-312","by":"orchestrator","cycle":47,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-22T20:25:33.502Z","op":"set","id":"C-312","by":"orchestrator","cycle":47,"column":"review"}
+{"ts":"2026-11-22T20:29:02.180Z","op":"set","id":"C-312","by":"orchestrator","cycle":47,"column":"done"}
+{"ts":"2026-11-22T20:29:02.183Z","op":"comment","id":"C-312","text":"Mixer strips 160px, FX name on own row + controls below, sends row sized to returns (--sends-h), meter beside fader with ticks 0/-12/-24/-48; new Playwright 'mixer strips are readable…' green","by":"orchestrator","cycle":47}

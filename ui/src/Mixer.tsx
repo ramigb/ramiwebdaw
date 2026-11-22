@@ -221,8 +221,16 @@ const METER_POLL_MS = 100;
 const METER_HOT_DB = -6;
 const METER_CLIP_DB = 0;
 const FLOOR_PEAK: readonly [number, number] = [METER_FLOOR_DB, METER_FLOOR_DB];
-/** dB scale ticks drawn beside the meter bars. */
-const METER_TICKS = [0, -6, -12, -24, -48] as const;
+/** dB scale ticks drawn beside the meter bars — few enough that the
+ * labels never overlap even when the meter column shrinks (M14.5). */
+const METER_TICKS = [0, -12, -24, -48] as const;
+/** `.strip-sends` shared height: the "Sends" label row plus one
+ * single-line row per return (see .strip-sends/.strip-send in
+ * app.css). Set as `--sends-h` on .mixer-strips so every strip —
+ * tracks and the empty returns/master — reserves the same sends row
+ * and the meter/pan/fader rows stay aligned. */
+const SENDS_BASE_PX = 20;
+const SEND_ROW_PX = 24;
 
 /** `get_meters` reply → strip id → [L, R] peak dB (untrusted data —
  * hostile entries are dropped, missing fields read the floor). */
@@ -380,9 +388,9 @@ export default function Mixer(props: {
   const [expandedFx, setExpandedFx] = createSignal<string | null>(null);
   // Per-strip dispatch errors (a full chain, a sidechain cycle, …)
   // render inline under the strip's chain, keyed by strip id.
-  const [stripErrors, setStripErrors] = createSignal<
-    Record<string, UiError>
-  >({});
+  const [stripErrors, setStripErrors] = createSignal<Record<string, UiError>>(
+    {},
+  );
 
   props.transport
     .query({ query: "list_effect_kinds", args: {} })
@@ -577,7 +585,12 @@ export default function Mixer(props: {
         </Show>
       </div>
 
-      <div class="mixer-strips">
+      <div
+        class="mixer-strips"
+        style={{
+          "--sends-h": `${SENDS_BASE_PX + returns().length * SEND_ROW_PX}px`,
+        }}
+      >
         <For each={strips()}>
           {(s) => (
             <div
@@ -667,21 +680,25 @@ export default function Mixer(props: {
                       const expanded = () => expandedFx() === key();
                       return (
                         <div class="fx" data-testid={`fx-${f.id}`}>
-                          <div class="fx-head">
-                            <button
-                              type="button"
-                              class="fx-name"
-                              classList={{
-                                bypassed: f.bypass,
-                                expanded: expanded(),
-                              }}
-                              title={`${kindName(f.kind)} on "${s.name}" — click to ${expanded() ? "collapse" : "expand"} its parameters.`}
-                              onClick={() =>
-                                setExpandedFx(expanded() ? null : key())
-                              }
-                            >
-                              {kindName(f.kind)}
-                            </button>
+                          {/* C-312: the name gets the strip's full width
+                              on its own row; the four slot controls sit
+                              on a second row so long kind names never
+                              ellipsize behind the buttons. */}
+                          <button
+                            type="button"
+                            class="fx-name"
+                            classList={{
+                              bypassed: f.bypass,
+                              expanded: expanded(),
+                            }}
+                            title={`${kindName(f.kind)} on "${s.name}" — click to ${expanded() ? "collapse" : "expand"} its parameters.`}
+                            onClick={() =>
+                              setExpandedFx(expanded() ? null : key())
+                            }
+                          >
+                            {kindName(f.kind)}
+                          </button>
+                          <div class="fx-ctls">
                             <button
                               type="button"
                               class="fx-ctl"
@@ -978,39 +995,6 @@ export default function Mixer(props: {
                 </Show>
               </div>
 
-              {/* C-190: live peak meter — two thin bars (L, R) with a
-                  dB scale beside them. `data-peak-db` is max(L,R)
-                  rounded to 0.1 (the floor when stopped) so tests can
-                  assert the reading. */}
-              <div
-                class="strip-meter"
-                data-testid={`strip-meter-${s.id}`}
-                data-peak-db={Math.max(
-                  meterPeaks(s.id)[0],
-                  meterPeaks(s.id)[1],
-                ).toFixed(1)}
-                title={`Peak level — L ${meterLabel(meterPeaks(s.id)[0])}, R ${meterLabel(meterPeaks(s.id)[1])}.`}
-              >
-                <div class="meter-bars">
-                  <MeterBar db={() => meterPeaks(s.id)[0]} />
-                  <MeterBar db={() => meterPeaks(s.id)[1]} />
-                </div>
-                <div class="meter-scale" aria-hidden="true">
-                  <For each={METER_TICKS}>
-                    {(db) => (
-                      <span
-                        class="meter-tick"
-                        style={{
-                          bottom: `clamp(6px, ${meterFrac(db) * 100}%, calc(100% - 6px))`,
-                        }}
-                      >
-                        {db}
-                      </span>
-                    )}
-                  </For>
-                </div>
-              </div>
-
               <div class="strip-pan">
                 <CommitSlider
                   testid={`strip-pan-${s.id}`}
@@ -1036,29 +1020,66 @@ export default function Mixer(props: {
                 />
               </div>
 
+              {/* C-190: live peak meter — two thin bars (L, R) with a
+                  dB scale beside them. `data-peak-db` is max(L,R)
+                  rounded to 0.1 (the floor when stopped) so tests can
+                  assert the reading. C-312: the meter shares the
+                  strip's flexible bottom row with the fader (the usual
+                  mixer layout) so the readable sends/meter rows above
+                  never squeeze the fader's value label off the strip. */}
               <div class="strip-volume">
-                <CommitSlider
-                  testid={`strip-volume-${s.id}`}
-                  class="volume-fader"
-                  min={DB_MIN}
-                  max={DB_MAX}
-                  value={() => s.strip.volume_db}
-                  format={dbLabel}
-                  title="Channel volume in dB (−120 … +6); drag previews, release commits; double-click resets to 0 dB."
-                  disabled={readOnly()}
-                  onCommit={(v) =>
-                    run({
-                      cmd: "set_track_volume",
-                      args: { track: s.id, volume_db: v },
-                    })
-                  }
-                  onReset={() =>
-                    run({
-                      cmd: "set_track_volume",
-                      args: { track: s.id, volume_db: 0 },
-                    })
-                  }
-                />
+                <div
+                  class="strip-meter"
+                  data-testid={`strip-meter-${s.id}`}
+                  data-peak-db={Math.max(
+                    meterPeaks(s.id)[0],
+                    meterPeaks(s.id)[1],
+                  ).toFixed(1)}
+                  title={`Peak level — L ${meterLabel(meterPeaks(s.id)[0])}, R ${meterLabel(meterPeaks(s.id)[1])}.`}
+                >
+                  <div class="meter-bars">
+                    <MeterBar db={() => meterPeaks(s.id)[0]} />
+                    <MeterBar db={() => meterPeaks(s.id)[1]} />
+                  </div>
+                  <div class="meter-scale" aria-hidden="true">
+                    <For each={METER_TICKS}>
+                      {(db) => (
+                        <span
+                          class="meter-tick"
+                          style={{
+                            bottom: `clamp(6px, ${meterFrac(db) * 100}%, calc(100% - 6px))`,
+                          }}
+                        >
+                          {db}
+                        </span>
+                      )}
+                    </For>
+                  </div>
+                </div>
+                <div class="strip-fader">
+                  <CommitSlider
+                    testid={`strip-volume-${s.id}`}
+                    class="volume-fader"
+                    min={DB_MIN}
+                    max={DB_MAX}
+                    value={() => s.strip.volume_db}
+                    format={dbLabel}
+                    title="Channel volume in dB (−120 … +6); drag previews, release commits; double-click resets to 0 dB."
+                    disabled={readOnly()}
+                    onCommit={(v) =>
+                      run({
+                        cmd: "set_track_volume",
+                        args: { track: s.id, volume_db: v },
+                      })
+                    }
+                    onReset={() =>
+                      run({
+                        cmd: "set_track_volume",
+                        args: { track: s.id, volume_db: 0 },
+                      })
+                    }
+                  />
+                </div>
               </div>
             </div>
           )}

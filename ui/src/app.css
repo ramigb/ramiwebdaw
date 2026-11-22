@@ -1911,13 +1911,13 @@ input[type="password"]:focus {
   display: flex;
   align-items: stretch;
   gap: var(--space-1);
-  overflow-x: auto;
+  overflow: auto;
   padding-bottom: var(--space-1);
 }
 
 .mixer-strip {
   flex: none;
-  width: 128px;
+  width: 160px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -2023,16 +2023,12 @@ input[type="password"]:focus {
   gap: 2px;
 }
 
-.fx-head {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
+/* C-312: the kind name sits on its own row at the strip's full width;
+   the four slot controls (bypass/up/down/remove) take a second row so
+   even long names like "Compressor" never clip behind the buttons. */
 .fx-name {
-  flex: 1;
-  min-width: 0;
+  flex: none;
+  width: 100%;
   min-height: 20px;
   height: 20px;
   padding: 0 2px;
@@ -2044,6 +2040,17 @@ input[type="password"]:focus {
   white-space: nowrap;
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+.fx-ctls {
+  display: flex;
+  gap: 2px;
+}
+
+.fx-ctls .fx-ctl {
+  flex: 1;
+  width: auto;
+  min-width: 0;
 }
 
 .fx-name.expanded {
@@ -2123,15 +2130,19 @@ input[type="password"]:focus {
   text-align: center;
 }
 
-/* Sends: a fixed-height row on every strip. Track strips fill it with
-   a "Sends" label and one slider per return; returns and master leave
-   it empty so the meter/pan/fader rows below stay aligned. */
+/* Sends: one shared-height row on every strip. The row grows with the
+   number of returns — Mixer.tsx sets --sends-h on .mixer-strips — so
+   every send is readable; returns and master leave it empty so the
+   meter/pan/fader rows below stay aligned. If the strip column is too
+   short the inner list scrolls with a visible scrollbar. */
 .strip-sends {
-  height: 88px;
+  /* Never shrinks below its content height: a clipped send row was
+     the M14.5 bug — the fx box and fader absorb the squeeze instead. */
+  flex: none;
+  height: var(--sends-h, 88px);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-height: 0;
 }
 
 .sends-label {
@@ -2149,13 +2160,19 @@ input[type="password"]:focus {
   gap: 4px;
 }
 
+/* C-312: one send = one line — the return's name, its level slider
+   and the dB readout — so each return stays visible without stacking
+   two rows of controls inside the shared sends height. */
 .strip-send {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
 }
 
 .send-ctl {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -2163,12 +2180,14 @@ input[type="password"]:focus {
 
 .send-ctl .slider-value {
   flex: none;
-  width: 48px;
+  width: 44px;
   overflow: hidden;
   text-align: right;
 }
 
 .send-name {
+  flex: none;
+  max-width: 48px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2183,9 +2202,13 @@ input[type="password"]:focus {
 
 /* C-190: peak meter — two thin vertical bars (L, R), bottom-anchored,
    with a small dB scale beside them; flat colors from the existing
-   palette only. */
+   palette only. C-312: sits beside the fader inside .strip-volume —
+   its height is the row's, and the row's floor keeps the dB tick
+   labels ≥ 12 px apart. */
 .strip-meter {
-  height: 124px;
+  flex: 1;
+  min-width: 0;
+  min-height: 96px;
   display: flex;
   gap: 2px;
   padding: 2px;
@@ -2254,8 +2277,19 @@ input[type="password"]:focus {
   min-width: 0;
 }
 
+/* C-312: the strip's flexible bottom row holds the peak meter beside
+   the fader + its readout — the row is what grows with free space, so
+   every row above keeps its own readable height. */
 .strip-volume {
   flex: 1;
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-1);
+}
+
+.strip-fader {
+  flex: none;
+  width: 56px;
   display: flex;
   flex-direction: column;
   align-items: center;

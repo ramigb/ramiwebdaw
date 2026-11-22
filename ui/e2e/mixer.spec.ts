@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { TICKS_PER_STEP } from "../src/position";
+import { shot } from "./firstTime.helpers";
 
 // M9-11 story (done-when): raising the Drums track's send to the
 // Reverb return in the Mixer (F9) while playing makes the Reverb
@@ -66,6 +67,7 @@ interface CtxReply {
   project: {
     tracks?: {
       id?: string;
+      name?: string;
       strip?: { sends?: Record<string, number> };
     }[];
     returns?: { id?: string; name?: string }[];
@@ -93,9 +95,7 @@ test("reverb send moves the Reverb return meter", async ({ page }) => {
       args: {},
     })) as CtxReply;
     const trackId = ctx0.project.tracks?.[0]?.id;
-    const reverbId = ctx0.project.returns?.find(
-      (r) => r.name === "Reverb",
-    )?.id;
+    const reverbId = ctx0.project.returns?.find((r) => r.name === "Reverb")?.id;
     const patternId = Object.keys(ctx0.project.patterns ?? {})[0];
     expect(trackId, "seeded project has a Drums track").toBeTruthy();
     expect(reverbId, 'seeded project has a "Reverb" return').toBeTruthy();
@@ -166,16 +166,152 @@ test("reverb send moves the Reverb return meter", async ({ page }) => {
 
     // The Reverb return meter leaves the floor within a few seconds of
     // playback — the send feeds the return's wet reverb.
-    await expect
-      .poll(peakDb, { timeout: 15_000 })
-      .toBeGreaterThan(-96);
+    await expect.poll(peakDb, { timeout: 15_000 }).toBeGreaterThan(-96);
 
     // IN THE UI: stop playback before handing the engine back.
     await page.getByRole("button", { name: "Stop" }).click();
-    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Play", exact: true }),
+    ).toBeVisible();
   } finally {
     // Leave the shared engine as found — stopped, fresh default
     // project — so later specs see their clean slate.
+    await engine(page, { cmd: "stop", args: {} }).catch(() => {});
+    await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+    await engine(page, { cmd: "new_project", args: {} }).catch(() => {});
+  }
+});
+
+// M14.5 "readable strips" (C-312): at 1280×720 every strip's FX slot
+// shows its full kind name (the four slot controls moved to their own
+// row), the track strip lists one labelled slider per return inside
+// the strip's bounds, and the meter's dB tick labels never overlap.
+// All layout — the project is the seeded default (Drums kit, Reverb +
+// Delay returns each carrying their effect, Limiter on master).
+test("mixer strips are readable: full FX names, every send, spaced meter ticks", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.goto("/");
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+  await page.goto("/");
+  await expect(page.getByTestId("playlist")).toBeVisible();
+
+  try {
+    const ctx = (await engine(page, {
+      query: "get_context",
+      args: {},
+    })) as CtxReply;
+    const drums =
+      ctx.project.tracks?.find((t) => t.name === "Drums") ??
+      ctx.project.tracks?.[0];
+    const returns = (ctx.project.returns ?? []).flatMap((r) =>
+      typeof r.id === "string" ? [{ id: r.id, name: r.name ?? r.id }] : [],
+    );
+    expect(drums?.id, "seeded project has a Drums track").toBeTruthy();
+    expect(
+      returns.length,
+      "seeded project has the default returns",
+    ).toBeGreaterThanOrEqual(2);
+
+    await page.keyboard.press("F9");
+    await expect(page.getByTestId("mixer")).toBeVisible();
+    const drumsStrip = page.getByTestId(`strip-${drums!.id}`);
+    await expect(drumsStrip).toBeVisible();
+    const stripBox = await drumsStrip.boundingBox();
+    expect(stripBox).toBeTruthy();
+
+    // Every FX slot shows its full kind name — once list_effect_kinds
+    // lands the master strip reads "Limiter", not the raw kind id.
+    await expect(page.getByTestId("strip-master")).toContainText("Limiter");
+    const known = new Set(["EQ", "Reverb", "Delay", "Compressor", "Limiter"]);
+    const fxNames = page.locator(".mixer .fx-name");
+    const fxCount = await fxNames.count();
+    expect(fxCount).toBeGreaterThanOrEqual(3);
+    for (let i = 0; i < fxCount; i++) {
+      const el = fxNames.nth(i);
+      const text = (await el.textContent())?.trim() ?? "";
+      expect(known.has(text), `fx-name shows a full kind name: "${text}"`).toBe(
+        true,
+      );
+      const clipped = await el.evaluate((e) => e.scrollWidth > e.clientWidth);
+      expect(clipped, `fx-name "${text}" is truncated`).toBe(false);
+      expect(
+        await el.getAttribute("title"),
+        `fx-name "${text}" tooltip carries the name`,
+      ).toContain(text);
+    }
+
+    // One labelled send slider per return — each fully inside the
+    // strip and inside the viewport (not clipped by the sends row).
+    expect(await drumsStrip.locator(".strip-send").count()).toBe(
+      returns.length,
+    );
+    const sendsListBox = await drumsStrip
+      .locator(".strip-sends-list")
+      .boundingBox();
+    expect(sendsListBox).toBeTruthy();
+    const viewport = page.viewportSize()!;
+    for (const r of returns) {
+      const send = page.getByTestId(`send-${drums!.id}-${r.id}`);
+      await expect(send).toBeVisible();
+      const box = await send.boundingBox();
+      expect(box, `send to "${r.name}" has a box`).toBeTruthy();
+      const insideList =
+        box!.x >= sendsListBox!.x - 1 &&
+        box!.x + box!.width <= sendsListBox!.x + sendsListBox!.width + 1 &&
+        box!.y >= sendsListBox!.y - 1 &&
+        box!.y + box!.height <= sendsListBox!.y + sendsListBox!.height + 1;
+      expect(
+        insideList,
+        `send to "${r.name}" clipped by the sends row: ${JSON.stringify(box)} vs ${JSON.stringify(sendsListBox)}`,
+      ).toBe(true);
+      const insideStrip =
+        box!.x >= stripBox!.x &&
+        box!.x + box!.width <= stripBox!.x + stripBox!.width &&
+        box!.y >= stripBox!.y &&
+        box!.y + box!.height <= stripBox!.y + stripBox!.height;
+      expect(
+        insideStrip,
+        `send to "${r.name}" clipped by the strip: ${JSON.stringify(box)} vs ${JSON.stringify(stripBox)}`,
+      ).toBe(true);
+      const insideViewport =
+        box!.x >= 0 &&
+        box!.y >= 0 &&
+        box!.x + box!.width <= viewport.width &&
+        box!.y + box!.height <= viewport.height;
+      expect(
+        insideViewport,
+        `send to "${r.name}" outside the viewport: ${JSON.stringify(box)}`,
+      ).toBe(true);
+    }
+
+    // Meter dB ticks on the strip sit beside the bars in one column;
+    // their vertical intervals must be pairwise disjoint.
+    const ticks = drumsStrip.locator(".meter-tick");
+    const tickCount = await ticks.count();
+    expect(tickCount).toBeGreaterThanOrEqual(3);
+    const boxes: { y: number; h: number }[] = [];
+    for (let i = 0; i < tickCount; i++) {
+      const b = await ticks.nth(i).boundingBox();
+      expect(b, `meter tick ${i} has a box`).toBeTruthy();
+      boxes.push({ y: b!.y, h: b!.height });
+    }
+    for (let i = 0; i < tickCount; i++) {
+      for (let j = i + 1; j < tickCount; j++) {
+        const overlap =
+          Math.min(boxes[i].y + boxes[i].h, boxes[j].y + boxes[j].h) -
+          Math.max(boxes[i].y, boxes[j].y);
+        expect(
+          overlap <= 0,
+          `meter ticks ${i} and ${j} overlap by ${overlap.toFixed(1)} px: ${JSON.stringify(boxes)}`,
+        ).toBe(true);
+      }
+    }
+
+    await shot(page, "mixer-readable");
+  } finally {
     await engine(page, { cmd: "stop", args: {} }).catch(() => {});
     await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
     await engine(page, { cmd: "new_project", args: {} }).catch(() => {});
