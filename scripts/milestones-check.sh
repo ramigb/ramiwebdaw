@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 # Tests must never write into the real user taste dir: spawned headless
 # binaries get a fresh tempdir (C-268). Left in /tmp.
 export RDAW_TASTE_DIR="${RDAW_TASTE_DIR:-$(mktemp -d)}"
+# Same for the app settings file (C-334): never the real settings.json.
+export RDAW_SETTINGS_DIR="${RDAW_SETTINGS_DIR:-$(mktemp -d)}"
 
 # Agent cycles pile up stale test binaries (hit 93 GB once); wipe the debug cache past 30 GB so WSL can't fill up.
 if [ -d target/debug ] && [ "$(du -s --block-size=1G target/debug | cut -f1)" -gt 30 ]; then rm -rf target/debug; fi
@@ -1522,8 +1524,111 @@ check_M15() {
 
 # M16
 check_M16() {
-    echo "M16: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M16 export_mix tests =="
+    if cargo test -p rdaw-headless --test export_mix 2>&1 | tee target/ms-M16-export.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M16-export.log \
+        export_wav_is_sample_identical_to_offline_render \
+        export_wav_44k1_matches_offline_render \
+        export_wav_loop_span_has_exact_length \
+        export_mp3_duration_within_one_frame \
+        export_mp3_rejects_bad_args || status=1
+
+    echo "== M16 MCP-only beat test =="
+    if cargo test -p rdaw-headless --test mcp_beat 2>&1 | tee target/ms-M16-mcp-beat.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M16-mcp-beat.log \
+        mcp_only_beat_exports_wav_with_every_track_audible || status=1
+
+    echo "== M16 MCP HTTP tests =="
+    if cargo test -p rdaw-headless --test mcp_http 2>&1 | tee target/ms-M16-mcp-http.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M16-mcp-http.log \
+        mcp_http_is_off_by_default \
+        mcp_http_requires_bearer_token \
+        mcp_http_tools_list_matches_tools_json \
+        mcp_http_disable_closes_port || status=1
+
+    echo "== M16 settings tests =="
+    if cargo test -p rdaw-headless --test settings 2>&1 | tee target/ms-M16-settings.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M16-settings.log \
+        settings_persist_across_restart \
+        settings_file_corrupt_is_ignored \
+        set_audio_config_headless_not_applied || status=1
+
+    echo "== M16 recording-input settings test =="
+    if cargo test -p rdaw-headless --lib set_audio_config_keeps_the_recording_input 2>&1 | tee target/ms-M16-settings-lib.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M16-settings-lib.log \
+        set_audio_config_keeps_the_recording_input || status=1
+
+    echo "== M16 Playwright export/settings/project stories =="
+    # Stale screenshots from an earlier run must not count toward the
+    # done-when — clear before the run.
+    rm -rf ui/test-results/screens/M16
+    if (cd ui && npx playwright test e2e/export.spec.ts e2e/settings.spec.ts e2e/project.spec.ts) 2>&1 | tee target/ms-M16-pw.log; then
+        :
+    else
+        status=1
+    fi
+    local title
+    for title in \
+        "first-time story: export my beat as WAV" \
+        "first-time story: export my beat as MP3" \
+        "first-time story: set every kind of item in the Settings panel" \
+        "first-time story: save my project, start a new one, open it again"; do
+        # Exact title on a ✓ line: no "N passed" fallback.
+        if ! grep -F "$title" target/ms-M16-pw.log | grep -Fq "✓"; then
+            echo "MISSING PASS: $title" >&2
+            status=1
+        fi
+    done
+    if grep -Eq '[0-9]+ skipped' target/ms-M16-pw.log; then
+        echo "M16: a Playwright story was skipped" >&2
+        status=1
+    fi
+    local shots
+    shots=$(find ui/test-results/screens/M16 -name '*.png' 2>/dev/null | wc -l)
+    if [ "$shots" -lt 8 ]; then
+        echo "M16: only $shots screenshots in ui/test-results/screens/M16 (need ≥ 8)" >&2
+        status=1
+    fi
+
+    echo "== M16 installer config =="
+    # The installer itself is built on Windows; here we only prove the
+    # NSIS bundle target is committed.
+    if ! grep -q '"nsis"' src-tauri/tauri.conf.json; then
+        echo "M16: no NSIS bundle target in src-tauri/tauri.conf.json" >&2
+        status=1
+    fi
+
+    echo "M16 manual: Rami (D4): 6 hero evals on Claude + hero 3 on one other provider"
+    echo "M16 manual: Rami (D4): Windows installer built"
+
+    return "$status"
 }
 
 results=()

@@ -327,3 +327,11 @@
 {"ts":"2026-11-23T11:14:32.320Z","run":"r1","cycle":60,"src":"runner","type":"cycle.end","exit":"ok","duration_s":3839,"cost_usd":3.4382139999999994,"turns":1}
 {"ts":"2026-11-23T11:14:32.333Z","run":"r1","cycle":60,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-23T11:14:47.433Z","run":"r1","cycle":61,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-23T11:57:52.463Z","run":"r1","cycle":61,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-23T13:12:11.092Z","run":"r1","cycle":61,"src":"user","type":"control","action":"pause"}
+{"ts":"2026-11-23T13:14:47.911Z","run":"r1","cycle":61,"src":"runner","type":"cycle.end","exit":"timeout","duration_s":7200,"cost_usd":2.894254399999999,"turns":81}
+{"ts":"2026-11-23T13:14:47.952Z","run":"r1","cycle":61,"src":"runner","type":"run.end","reason":"paused"}
+{"ts":"2026-11-23T18:55:12.770Z","run":"r1","cycle":null,"src":"user","type":"control","action":"resume"}
+{"ts":"2026-11-23T18:55:14.565Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":true,"job":null}
+{"ts":"2026-11-23T18:55:14.571Z","run":"r1","cycle":62,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-23T18:55:57.961Z","run":"r1","cycle":62,"src":"user","type":"control","action":"pause"}
