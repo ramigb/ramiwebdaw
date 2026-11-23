@@ -117,3 +117,63 @@ test("first-time story: export my beat as WAV", async ({ page }) => {
     rmSync(projectDir, { force: true, recursive: true });
   }
 });
+
+test("first-time story: export my beat as MP3", async ({ page }) => {
+  const projectDir = decodeURIComponent(
+    new URL("../../target/e2e-export-proj-mp3", import.meta.url).pathname,
+  );
+  try {
+    // Same clean slate as the WAV story: a fresh default project.
+    await page.goto("/");
+    await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+    await engine(page, { cmd: "new_project", args: {} });
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "Export mix" }).click();
+    const popover = page.getByTestId("export-popover");
+    await expect(popover).toBeVisible();
+
+    // The Format select swaps Bit depth for Bitrate (320 default) and
+    // the file name follows the new extension.
+    await popover.getByTestId("export-format").selectOption("mp3");
+    await expect(popover.getByTestId("export-bitrate")).toHaveValue("320");
+    await expect(popover.getByTestId("export-depth")).toHaveCount(0);
+    await expect(popover.getByTestId("export-name")).toHaveValue(
+      "untitled.mp3",
+    );
+
+    const go = popover.getByRole("button", { name: "Export MP3" });
+    await expect(go).toBeVisible();
+    await go.click();
+    await expect(page.getByTestId("export-save-first")).toContainText(
+      "Save the project first — exports go into its exports/ folder",
+    );
+
+    await page.getByTestId("export-save-pick").click();
+    await page
+      .getByRole("textbox", { name: "Project folder" })
+      .fill(projectDir);
+    await page
+      .getByRole("button", { name: "Save project", exact: true })
+      .click();
+
+    // The MP3 really lands in <project dir>/exports/ and the result
+    // line names it.
+    const result = page.getByTestId("export-result");
+    await expect(result).toBeVisible({ timeout: 60_000 });
+    const written = await page
+      .getByRole("textbox", { name: "Exported file path" })
+      .inputValue();
+    expect(written.endsWith(".mp3"), `export path ${written}`).toBe(true);
+    expect(written).toContain("exports");
+    expect(existsSync(written), `${written} exists`).toBe(true);
+    await expect(page.getByTestId("export-silent")).toHaveText(
+      "The mix is silent — nothing is playing in this range",
+    );
+    await expectNoRawError(page);
+    await shotM16(page, "export-mp3");
+  } finally {
+    await cleanup(page).catch(() => {});
+    rmSync(projectDir, { force: true, recursive: true });
+  }
+});

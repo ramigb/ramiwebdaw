@@ -67,3 +67,22 @@
   --track-11: #d6409f;
   --track-12: #e93d82;
 }
+
+/* Settings → Sample folders / MCP server: a long value in a
+ * .settings-row (folder path, url, token) shrinks to an ellipsis
+ * instead of pushing the 320 px dock wider; the full value sits on
+ * the element's title tooltip. */
+.settings-ellipsis {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Settings → MCP server: the url and token read out in monospace so
+ * the address and key are easy to check while copying. */
+.settings-mono {
+  font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  text-overflow: ellipsis;
+}

@@ -4,10 +4,14 @@
  * anchored-menu discipline as SharePanel, so no docked panel clips it.
  * Esc, an outside press, scroll or resize closes it.
  *
- * The one action is a wire command: "Export WAV" dispatches ONE
- * `export_mix` with a RELATIVE `<file name>.wav` path so the file
- * lands in `<project dir>/exports/`. A relative path needs a saved
- * project: when the core refuses with its unsaved-project error the
+ * The one action is a wire command: "Export WAV"/"Export MP3"
+ * dispatches ONE `export_mix` with a RELATIVE `<file name>.wav|.mp3`
+ * path so the file lands in `<project dir>/exports/` — the extension
+ * is the format, and it follows the Format select (a typed wrong
+ * extension is replaced). WAV sends `bit_depth`, MP3 sends
+ * `bitrate_kbps` — the core rejects the other format's arg. A
+ * relative path needs a saved project: when the core refuses with its
+ * unsaved-project error the
  * popover shows the fix — "Save the project first — exports go into
  * its exports/ folder" plus a "Save project…" button that runs
  * `save_project` (the native folder dialog in Tauri, the docked inline
@@ -27,6 +31,7 @@ import { Download } from "lucide-solid";
 import {
   createEffect,
   createSignal,
+  For,
   onCleanup,
   onMount,
   Show,
@@ -71,6 +76,17 @@ const statsText = (r: ExportResult) =>
     ? `${r.seconds.toFixed(1)} s`
     : `${r.seconds.toFixed(1)} s · peak ${r.peakDb.toFixed(1)} dB`;
 
+type ExportFormat = "wav" | "mp3";
+
+/** `export_mix`'s MP3 bitrates, from the tool schema (default 320). */
+const MP3_BITRATES = [128, 160, 192, 224, 256, 320];
+
+/** The extension IS the format: swap a trailing .wav/.mp3 for the
+ * picked one, keep anything else as-is (a ".txt" stays and the
+ * format's extension is appended at dispatch, like before). */
+const withExt = (name: string, format: ExportFormat) =>
+  name.replace(/\.(wav|mp3)$/i, "") + `.${format}`;
+
 export default function ExportPanel(props: {
   transport: Transport;
   context: ContextMirror;
@@ -78,8 +94,10 @@ export default function ExportPanel(props: {
   const [open, setOpen] = createSignal(false);
   const [pos, setPos] = createSignal({ right: 0, y: 0 });
   const [span, setSpan] = createSignal<"song" | "loop">("song");
+  const [format, setFormat] = createSignal<ExportFormat>("wav");
   const [rate, setRate] = createSignal<44100 | 48000>(48000);
   const [depth, setDepth] = createSignal<16 | 24>(24);
+  const [bitrate, setBitrate] = createSignal(320);
   const [fileName, setFileName] = createSignal("untitled.wav");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<UiError | null>(null);
@@ -92,7 +110,7 @@ export default function ExportPanel(props: {
 
   const hasLoop = () => props.context()?.project.loop_region != null;
   const defaultName = () =>
-    `${exportSlug(props.context()?.project.name ?? "Untitled")}.wav`;
+    `${exportSlug(props.context()?.project.name ?? "Untitled")}.${format()}`;
 
   const toggle = () => {
     if (open()) {
@@ -104,8 +122,10 @@ export default function ExportPanel(props: {
     // Every open is the first-time story again: defaults, no leftovers
     // of an earlier attempt.
     setSpan("song");
+    setFormat("wav");
     setRate(48000);
     setDepth(24);
+    setBitrate(320);
     setFileName(defaultName());
     setError(null);
     setNeedsSave(false);
@@ -151,12 +171,17 @@ export default function ExportPanel(props: {
     });
   });
 
-  /** The single `export_mix` dispatch: a RELATIVE `<name>.wav` so the
-   * file lands in `<project dir>/exports/`. A bare "beat" becomes
-   * "beat.wav". */
+  /** The single `export_mix` dispatch: a RELATIVE `<name>.<format>`
+   * so the file lands in `<project dir>/exports/`. A bare "beat"
+   * becomes "beat.wav"; a typed wrong extension is replaced
+   * ("beat.mp3" + WAV → "beat.wav"). Only the arg the format takes
+   * goes out: `bit_depth` for WAV, `bitrate_kbps` for MP3 — the core
+   * rejects the other one. */
   const doExport = () => {
     const typed = fileName().trim() === "" ? defaultName() : fileName().trim();
-    const path = /\.wav$/i.test(typed) ? typed : `${typed}.wav`;
+    const path = /\.(wav|mp3)$/i.test(typed)
+      ? withExt(typed, format())
+      : `${typed}.${format()}`;
     setBusy(true);
     setError(null);
     props.transport
@@ -166,7 +191,9 @@ export default function ExportPanel(props: {
           path,
           span: span(),
           sample_rate: rate(),
-          bit_depth: depth(),
+          ...(format() === "mp3"
+            ? { bitrate_kbps: bitrate() }
+            : { bit_depth: depth() }),
         },
       })
       .then(
@@ -257,7 +284,7 @@ export default function ExportPanel(props: {
         aria-label="Export mix"
         aria-expanded={open()}
         aria-controls="export-popover"
-        title="Export the mix as a WAV file."
+        title="Export the mix as a WAV or MP3 file."
         onClick={toggle}
       >
         <Download />
@@ -328,6 +355,26 @@ export default function ExportPanel(props: {
           </div>
 
           <div class="share-section">
+            <p class="share-hint">Format</p>
+            <select
+              data-testid="export-format"
+              aria-label="Format"
+              title="WAV is the lossless master; MP3 is smaller for sharing."
+              value={format()}
+              onChange={(e) => {
+                const f = e.currentTarget.value === "mp3" ? "mp3" : "wav";
+                setFormat(f);
+                // The extension follows the format — a typed wrong one
+                // is replaced so the file and its format never disagree.
+                setFileName(withExt(fileName(), f));
+              }}
+            >
+              <option value="wav">WAV</option>
+              <option value="mp3">MP3</option>
+            </select>
+          </div>
+
+          <div class="share-section">
             <p class="share-hint">Sample rate</p>
             <div
               class="share-row"
@@ -362,40 +409,59 @@ export default function ExportPanel(props: {
             </div>
           </div>
 
-          <div class="share-section">
-            <p class="share-hint">Bit depth</p>
-            <div
-              class="share-row"
-              role="radiogroup"
-              aria-label="Bit depth"
-              data-testid="export-depth"
-            >
-              <label
-                style={radioLabel}
-                title="16-bit — the CD depth, smaller files."
+          <Show when={format() === "wav"}>
+            <div class="share-section">
+              <p class="share-hint">Bit depth</p>
+              <div
+                class="share-row"
+                role="radiogroup"
+                aria-label="Bit depth"
+                data-testid="export-depth"
               >
-                <input
-                  type="radio"
-                  name="export-depth"
-                  checked={depth() === 16}
-                  onChange={() => setDepth(16)}
-                />
-                16-bit
-              </label>
-              <label
-                style={radioLabel}
-                title="24-bit — more headroom for mastering (default)."
-              >
-                <input
-                  type="radio"
-                  name="export-depth"
-                  checked={depth() === 24}
-                  onChange={() => setDepth(24)}
-                />
-                24-bit
-              </label>
+                <label
+                  style={radioLabel}
+                  title="16-bit — the CD depth, smaller files."
+                >
+                  <input
+                    type="radio"
+                    name="export-depth"
+                    checked={depth() === 16}
+                    onChange={() => setDepth(16)}
+                  />
+                  16-bit
+                </label>
+                <label
+                  style={radioLabel}
+                  title="24-bit — more headroom for mastering (default)."
+                >
+                  <input
+                    type="radio"
+                    name="export-depth"
+                    checked={depth() === 24}
+                    onChange={() => setDepth(24)}
+                  />
+                  24-bit
+                </label>
+              </div>
             </div>
-          </div>
+          </Show>
+
+          <Show when={format() === "mp3"}>
+            <div class="share-section">
+              <p class="share-hint">Bitrate</p>
+              <select
+                data-testid="export-bitrate"
+                aria-label="Bitrate"
+                title="MP3 quality — higher kbps sounds better and makes a bigger file (320 is the default)."
+                value={bitrate()}
+                onChange={(e) => setBitrate(Number(e.currentTarget.value))}
+              >
+                <For each={MP3_BITRATES}>
+                  {(kbps) => <option value={kbps}>{kbps} kbps</option>}
+                </For>
+              </select>
+            </div>
+          </Show>
 
           <div class="share-section">
             <label class="share-hint" for="export-name">
@@ -415,10 +481,12 @@ export default function ExportPanel(props: {
             type="button"
             data-testid="export-go"
             disabled={busy()}
-            title="Render the mix to a WAV file in the project's exports/ folder."
+            title={`Render the mix to a ${format() === "mp3" ? "MP3" : "WAV"} file in the project's exports/ folder.`}
             onClick={doExport}
           >
-            {busy() ? "Exporting…" : "Export WAV"}
+            {busy()
+              ? "Exporting…"
+              : `Export ${format() === "mp3" ? "MP3" : "WAV"}`}
           </button>
 
           <Show when={needsSave()}>

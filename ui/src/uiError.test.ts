@@ -21,8 +21,8 @@ describe("uiError", () => {
     );
     expect_("engine_required", "That needs the app's audio engine.");
     expect_("engine_busy", "The audio engine is busy — wait a moment and try again.");
-    expect_("audio_device_unavailable", "Check Settings → Audio device.");
-    expect_("no_audio_device", "Check Settings → Audio device.");
+    expect_("audio_device_unavailable", "Check Settings → Output device.");
+    expect_("no_audio_device", "Check Settings → Output device.");
     expect_("audio_not_synced", "import it again.");
     expect_("unsupported_audio", "Only WAV and MP3 files work");
     expect_("audio_decode", "only WAV and MP3 files work.");

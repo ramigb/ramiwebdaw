@@ -1,10 +1,18 @@
 /**
- * The docked Settings region (right side dock, never a floating window). M1
- * exposes the audio output device, read via `list_audio_devices` and
- * picked with `set_audio_device` (id null = the system default); M7 adds
- * the recording latency offset from the same query, committed with
- * `set_latency_offset` once on Enter/blur, and a `run_latency_calibration`
- * loopback button. M11 adds the AI models row: `ml_status` reports each
+ * The docked Settings region (right side dock, never a floating
+ * window) — every §6.9 item a first-time user can reach, top to
+ * bottom: output and input devices (`set_audio_device`/
+ * `set_input_device`, id null = the system default), the engine's
+ * sample rate and buffer size (`set_audio_config` — one changed field
+ * per pick; `applied:false` on a silent output reads as the calm
+ * "Saved — applies when an audio output is running" note), the
+ * recording latency offset + loopback Calibrate (M7), the sample
+ * folders `list_library_folders` reports (`add_library_folder` /
+ * `remove_library_folder`), and the MCP server switch
+ * (`set_mcp_server`, state read on open with `get_mcp_server`) whose
+ * url and bearer token sit in copyable read-only fields — a host that
+ * cannot serve it shows "Not available in this build", never the raw
+ * error. M11 adds the AI models row: `ml_status` reports each
  * manifest model's state and Download AI models fetches EVERY missing
  * one — one `download_model` per missing model, in manifest order —
  * then the panel polls `ml_status` (~1 s) only while a download is in
@@ -13,12 +21,13 @@
  * re-queried after every dispatch — the core is truth, never a
  * UI-local copy.
  */
-import { X } from "lucide-solid";
+import { Copy, X } from "lucide-solid";
 import {
   createEffect,
   createSignal,
   For,
   onCleanup,
+  Show,
   type Accessor,
 } from "solid-js";
 import type { Transport } from "./transport";
@@ -27,6 +36,14 @@ import { uiError, type UiError } from "./uiError";
 
 /** `ml_status` poll interval while a model download is in flight. */
 const ML_POLL_MS = 1000;
+/** How long the "Copied" note shows after a Copy click. */
+const COPY_NOTE_MS = 1500;
+
+/** `VALID_SAMPLE_RATES` / `VALID_BUFFER_SIZES` in crates/core — the
+ * only values `set_audio_config` accepts, so the selects offer
+ * exactly these. */
+const SAMPLE_RATES = [44100, 48000, 96000];
+const BUFFER_SIZES = [64, 128, 256, 512, 1024, 2048];
 
 /** Plain names for the manifest model ids — a first-time user reads
  * what the model does, not its internal id; unknown ids fall back to
@@ -39,12 +56,34 @@ const MODEL_LABELS: Record<string, string> = {
 
 const modelLabel = (name: string) => MODEL_LABELS[name] ?? name;
 
-/** One entry of the `list_audio_devices` reply's `devices` array. */
+/** One entry of the `list_audio_devices` reply's `devices`/`inputs`
+ * arrays — the same shape both ways. */
 interface AudioDeviceInfo {
   id: string;
   name: string;
   is_default: boolean;
 }
+
+/** `get_mcp_server` → what the MCP row shows: "loading" until the
+ * first reply, "unavailable" when the host cannot serve MCP at all
+ * (a document-only core answers engine_required/unavailable). */
+type McpView =
+  | { state: "loading" }
+  | { state: "unavailable" }
+  | {
+      state: "ready";
+      enabled: boolean;
+      url: string | null;
+      token: string | null;
+    };
+
+/** `set_mcp_server` error codes meaning "this build cannot serve it". */
+const mcpUnavailable = (e: { code: string }) =>
+  e.code === "unavailable" || e.code === "engine_required";
+
+/** The masked token: a fixed bullet run — nothing of the real value
+ * (length included) leaks into the masked field. */
+const TOKEN_MASK = "••••••••••••";
 
 /** One `ml_status` model row, parsed for display. */
 interface ModelInfo {
@@ -97,6 +136,21 @@ function parseMlStatus(reply: unknown): {
   return { runtimeAvailable: v?.runtime_available !== false, models };
 }
 
+/** Keep only well-formed device entries — the reply is untrusted. */
+const parseDevices = (list: unknown): AudioDeviceInfo[] =>
+  (Array.isArray(list) ? list : []).filter(
+    (d): d is AudioDeviceInfo =>
+      typeof d === "object" &&
+      d !== null &&
+      typeof (d as AudioDeviceInfo).id === "string" &&
+      typeof (d as AudioDeviceInfo).name === "string",
+  );
+
+/** "256 frames (5.3 ms)": the buffer pick's latency at the current
+ * engine rate, one decimal — the number a person actually feels. */
+const bufferLabel = (frames: number, rate: number) =>
+  `${frames} frames (${((frames / rate) * 1000).toFixed(1)} ms)`;
+
 export default function SettingsPanel(props: {
   transport: Transport;
   open: Accessor<boolean>;
@@ -104,38 +158,59 @@ export default function SettingsPanel(props: {
 }) {
   const [devices, setDevices] = createSignal<AudioDeviceInfo[]>([]);
   const [current, setCurrent] = createSignal<string | null>(null);
+  const [inputs, setInputs] = createSignal<AudioDeviceInfo[]>([]);
+  const [currentInput, setCurrentInput] = createSignal<string | null>(null);
+  const [sampleRate, setSampleRate] = createSignal(48000);
+  const [bufferSize, setBufferSize] = createSignal(256);
+  // The calm note after set_audio_config answers applied:false — the
+  // pick was saved but the silent output cannot reopen.
+  const [configDeferred, setConfigDeferred] = createSignal(false);
   const [latencyMs, setLatencyMs] = createSignal(0);
   // `latencyDraft` is the gesture preview while the user types; the
   // command is dispatched once on commit, never per keystroke.
   const [latencyDraft, setLatencyDraft] = createSignal<string | null>(null);
   const [calibrating, setCalibrating] = createSignal(false);
   const [measured, setMeasured] = createSignal<string | null>(null);
+  const [folders, setFolders] = createSignal<string[]>([]);
+  // `folderDraft` is the typed path; add_library_folder goes out once
+  // per click/Enter, never per keystroke.
+  const [folderDraft, setFolderDraft] = createSignal("");
+  const [mcp, setMcp] = createSignal<McpView>({ state: "loading" });
+  const [showToken, setShowToken] = createSignal(false);
+  const [copied, setCopied] = createSignal<"url" | "token" | null>(null);
   const [error, setError] = createSignal<UiError | null>(null);
   const [models, setModels] = createSignal<ModelInfo[]>([]);
   const [runtimeAvailable, setRuntimeAvailable] = createSignal(true);
   // In-flight guard so one click dispatches `download_model` once.
   const [downloadPending, setDownloadPending] = createSignal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   const refresh = () => {
     props.transport.query({ query: "list_audio_devices", args: {} }).then(
       (value) => {
-        // The reply is untrusted: keep only well-formed device entries.
+        // The reply is untrusted: keep only well-formed entries and
+        // known rate/buffer values.
         const v = value as {
           devices?: unknown;
           current?: unknown;
+          inputs?: unknown;
+          current_input?: unknown;
+          sample_rate?: unknown;
+          buffer_size?: unknown;
           latency_offset_ms?: unknown;
         };
-        const list = Array.isArray(v.devices) ? v.devices : [];
-        setDevices(
-          list.filter(
-            (d): d is AudioDeviceInfo =>
-              typeof d === "object" &&
-              d !== null &&
-              typeof (d as AudioDeviceInfo).id === "string" &&
-              typeof (d as AudioDeviceInfo).name === "string",
-          ),
-        );
+        setDevices(parseDevices(v.devices));
+        setInputs(parseDevices(v.inputs));
         setCurrent(typeof v.current === "string" ? v.current : null);
+        setCurrentInput(
+          typeof v.current_input === "string" ? v.current_input : null,
+        );
+        if (SAMPLE_RATES.includes(v.sample_rate as number)) {
+          setSampleRate(v.sample_rate as number);
+        }
+        if (BUFFER_SIZES.includes(v.buffer_size as number)) {
+          setBufferSize(v.buffer_size as number);
+        }
         setLatencyMs(
           typeof v.latency_offset_ms === "number" &&
             Number.isFinite(v.latency_offset_ms)
@@ -145,6 +220,44 @@ export default function SettingsPanel(props: {
       },
       () => {
         // Keep the last good list on transport failure.
+      },
+    );
+  };
+
+  const refreshFolders = () => {
+    props.transport.query({ query: "list_library_folders", args: {} }).then(
+      (v) => {
+        const f = (v as { folders?: unknown } | null)?.folders;
+        setFolders(
+          (Array.isArray(f) ? f : []).filter(
+            (x): x is string => typeof x === "string",
+          ),
+        );
+      },
+      () => {
+        // Keep the last good list on transport failure.
+      },
+    );
+  };
+
+  const refreshMcp = () => {
+    props.transport.query({ query: "get_mcp_server", args: {} }).then(
+      (v) => {
+        const m = v as {
+          enabled?: unknown;
+          url?: unknown;
+          token?: unknown;
+        } | null;
+        setMcp({
+          state: "ready",
+          enabled: m?.enabled === true,
+          url: typeof m?.url === "string" ? m.url : null,
+          token: typeof m?.token === "string" ? m.token : null,
+        });
+      },
+      () => {
+        // A document-only core cannot answer get_mcp_server.
+        setMcp({ state: "unavailable" });
       },
     );
   };
@@ -178,17 +291,23 @@ export default function SettingsPanel(props: {
   createEffect(() => {
     if (props.open()) {
       refresh();
+      refreshFolders();
+      refreshMcp();
       refreshMl();
     }
   });
   onCleanup(
     props.transport.onChange(() => {
-      if (props.open()) refresh();
+      if (props.open()) {
+        refresh();
+        refreshFolders();
+      }
     }),
   );
   onCleanup(() => {
     mlDisposed = true;
     if (mlTimer !== undefined) clearTimeout(mlTimer);
+    if (copyTimer !== undefined) clearTimeout(copyTimer);
   });
 
   const pick = (id: string | null) => {
@@ -202,6 +321,119 @@ export default function SettingsPanel(props: {
           setError(uiError("switch the audio device", r.error));
         }
       });
+  };
+
+  const pickInput = (id: string | null) => {
+    props.transport
+      .dispatch({ cmd: "set_input_device", args: { id } })
+      .then((r) => {
+        if (r.ok) {
+          setError(null);
+          refresh();
+        } else {
+          setError(uiError("switch the input device", r.error));
+        }
+      });
+  };
+
+  /** One `set_audio_config` per pick, carrying only the field that
+   * changed — the core leaves an omitted field alone. `applied:false`
+   * (silent output: headless, no device) reads as a calm note, never
+   * an error. */
+  const applyAudioConfig = (args: {
+    sample_rate?: number;
+    buffer_size?: number;
+  }) => {
+    props.transport.dispatch({ cmd: "set_audio_config", args }).then((r) => {
+      if (r.ok) {
+        const v = (r.value ?? {}) as { applied?: unknown };
+        setConfigDeferred(v.applied === false);
+        setError(null);
+        refresh();
+      } else {
+        setConfigDeferred(false);
+        setError(uiError("set the audio config", r.error));
+      }
+    });
+  };
+
+  const addFolder = () => {
+    const path = folderDraft().trim();
+    if (path === "") return;
+    props.transport
+      .dispatch({ cmd: "add_library_folder", args: { path } })
+      .then((r) => {
+        if (r.ok) {
+          setFolderDraft("");
+          setError(null);
+          refreshFolders();
+        } else {
+          setError(uiError("add that folder", r.error));
+        }
+      });
+  };
+
+  const removeFolder = (path: string) => {
+    props.transport
+      .dispatch({ cmd: "remove_library_folder", args: { path } })
+      .then((r) => {
+        if (r.ok) {
+          setError(null);
+          refreshFolders();
+        } else {
+          setError(uiError("remove that folder", r.error));
+        }
+      });
+  };
+
+  const toggleMcp = (enabled: boolean) => {
+    props.transport
+      .dispatch({ cmd: "set_mcp_server", args: { enabled } })
+      .then((r) => {
+        if (r.ok) {
+          setError(null);
+        } else if (mcpUnavailable(r.error)) {
+          // This build cannot serve MCP — say so plainly, never JSON.
+          setMcp({ state: "unavailable" });
+          return;
+        } else {
+          setError(uiError("switch the MCP server", r.error));
+        }
+        // The mirror decides what the checkbox shows — re-read it so a
+        // refused toggle flips back.
+        refreshMcp();
+      });
+  };
+
+  /** Copy the url or token to the clipboard; the "Copied" note shows
+   * for 1.5 s. A missing clipboard (tests, odd webviews) still
+   * confirms — the field stays selectable either way. */
+  const copyField = (which: "url" | "token", text: string) => {
+    const done = () => {
+      setCopied(which);
+      if (copyTimer !== undefined) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        setCopied(null);
+        copyTimer = undefined;
+      }, COPY_NOTE_MS);
+    };
+    const clip = navigator.clipboard;
+    if (clip === undefined || typeof clip.writeText !== "function") {
+      done();
+      return;
+    }
+    clip
+      .writeText(text)
+      .then(done, (e) => setError(uiError("copy to the clipboard", e)));
+  };
+
+  const mcpReady = () => {
+    const m = mcp();
+    return m.state === "ready" ? m : null;
+  };
+  const mcpOn = () => {
+    const m = mcpReady();
+    return m !== null && m.enabled ? m : null;
   };
 
   const latencyDisplay = () => latencyDraft() ?? String(latencyMs());
@@ -315,9 +547,10 @@ export default function SettingsPanel(props: {
         </button>
       </div>
       <label class="settings-field">
-        Audio device
+        Output device
         <select
           data-testid="audio-device-select"
+          aria-label="Output device"
           title="Audio output device; “System default” follows the OS."
           onChange={(e) =>
             pick(e.currentTarget.value === "" ? null : e.currentTarget.value)
@@ -338,7 +571,80 @@ export default function SettingsPanel(props: {
       </label>
       {devices().length === 0 && (
         <p class="settings-note" data-testid="audio-devices-empty">
-          No devices reported
+          No output devices reported
+        </p>
+      )}
+      <label class="settings-field">
+        Input device
+        <select
+          data-testid="input-device-select"
+          aria-label="Input device"
+          title="Audio input device recordings capture from; “System default” follows the OS."
+          onChange={(e) =>
+            pickInput(
+              e.currentTarget.value === "" ? null : e.currentTarget.value,
+            )
+          }
+        >
+          <option value="" selected={currentInput() === null}>
+            System default
+          </option>
+          <For each={inputs()}>
+            {(d) => (
+              <option value={d.id} selected={currentInput() === d.id}>
+                {d.name}
+                {d.is_default ? " (default)" : ""}
+              </option>
+            )}
+          </For>
+        </select>
+      </label>
+      {inputs().length === 0 && (
+        <p class="settings-note" data-testid="input-devices-empty">
+          No input devices reported
+        </p>
+      )}
+      <label class="settings-field">
+        Sample rate
+        <select
+          data-testid="sample-rate-select"
+          aria-label="Sample rate"
+          title="The audio engine's sample rate in Hz."
+          onChange={(e) =>
+            applyAudioConfig({ sample_rate: Number(e.currentTarget.value) })
+          }
+        >
+          <For each={SAMPLE_RATES}>
+            {(hz) => (
+              <option value={hz} selected={sampleRate() === hz}>
+                {hz} Hz
+              </option>
+            )}
+          </For>
+        </select>
+      </label>
+      <label class="settings-field">
+        Buffer size
+        <select
+          data-testid="buffer-size-select"
+          aria-label="Buffer size"
+          title="Frames per audio block — smaller means lower latency, more CPU."
+          onChange={(e) =>
+            applyAudioConfig({ buffer_size: Number(e.currentTarget.value) })
+          }
+        >
+          <For each={BUFFER_SIZES}>
+            {(n) => (
+              <option value={n} selected={bufferSize() === n}>
+                {bufferLabel(n, sampleRate())}
+              </option>
+            )}
+          </For>
+        </select>
+      </label>
+      {configDeferred() && (
+        <p class="settings-note" data-testid="audio-config-saved">
+          Saved — applies when an audio output is running
         </p>
       )}
       <label class="settings-field">
@@ -371,6 +677,157 @@ export default function SettingsPanel(props: {
       >
         {calibrating() ? "Calibrating…" : "Calibrate"}
       </button>
+      <span class="settings-field" data-testid="sample-folders">
+        Sample folders
+        <For each={folders()}>
+          {(path) => (
+            <span class="settings-row">
+              <span class="settings-ellipsis" title={path}>
+                {path}
+              </span>
+              <button
+                type="button"
+                class="icon-btn"
+                aria-label={`Remove folder ${path}`}
+                title={`Remove ${path} from the sample library.`}
+                onClick={() => removeFolder(path)}
+              >
+                <X />
+              </button>
+            </span>
+          )}
+        </For>
+        {folders().length === 0 && (
+          <p class="settings-note" data-testid="sample-folders-empty">
+            No sample folders yet
+          </p>
+        )}
+        <span class="settings-row">
+          <input
+            type="text"
+            data-testid="sample-folder-input"
+            aria-label="New sample folder"
+            placeholder="/home/me/Samples"
+            title="Full path to a folder of samples on this computer; Enter adds it."
+            value={folderDraft()}
+            onInput={(e) => setFolderDraft(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") addFolder();
+            }}
+          />
+          <button
+            type="button"
+            data-testid="sample-folder-add"
+            aria-label="Add folder"
+            title="Index this folder's audio files so search and pads can use them."
+            onClick={addFolder}
+          >
+            Add folder
+          </button>
+        </span>
+      </span>
+      <span class="settings-field" data-testid="mcp-server">
+        MCP server
+        {mcp().state === "unavailable" ? (
+          <p class="settings-note" data-testid="mcp-unavailable">
+            Not available in this build
+          </p>
+        ) : (
+          <>
+            <label
+              class="settings-row"
+              title="Let Claude Code or another MCP client control this project over a local HTTP server (off by default)."
+            >
+              <input
+                type="checkbox"
+                data-testid="mcp-toggle"
+                aria-label="MCP server (for external agents)"
+                title="Let Claude Code or another MCP client control this project over a local HTTP server (off by default)."
+                checked={mcpReady()?.enabled === true}
+                disabled={mcpReady() === null}
+                onChange={(e) => toggleMcp(e.currentTarget.checked)}
+              />
+              MCP server (for external agents)
+            </label>
+            <Show when={mcpOn()}>
+              {(m) => (
+                <>
+                  <span class="settings-row">
+                    <input
+                      type="text"
+                      readOnly
+                      class="settings-mono"
+                      data-testid="mcp-url"
+                      aria-label="MCP url"
+                      title={m().url ?? ""}
+                      value={m().url ?? ""}
+                    />
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      aria-label="Copy MCP url"
+                      title="Copy the MCP server url."
+                      onClick={() => copyField("url", m().url ?? "")}
+                    >
+                      <Copy />
+                    </button>
+                  </span>
+                  <span class="settings-row">
+                    <input
+                      type="text"
+                      readOnly
+                      class="settings-mono"
+                      data-testid="mcp-token"
+                      aria-label="MCP token"
+                      title={
+                        showToken()
+                          ? (m().token ?? "")
+                          : "Hidden — press Show to reveal the token."
+                      }
+                      value={showToken() ? (m().token ?? "") : TOKEN_MASK}
+                    />
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      aria-label="Copy MCP token"
+                      title="Copy the bearer token an MCP client sends."
+                      onClick={() => copyField("token", m().token ?? "")}
+                    >
+                      <Copy />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="mcp-token-visibility"
+                      aria-label={
+                        showToken() ? "Hide MCP token" : "Show MCP token"
+                      }
+                      title={
+                        showToken()
+                          ? "Mask the token again."
+                          : "Reveal the token on screen."
+                      }
+                      onClick={() => setShowToken((v) => !v)}
+                    >
+                      {showToken() ? "Hide" : "Show"}
+                    </button>
+                  </span>
+                </>
+              )}
+            </Show>
+            {copied() !== null && (
+              <p class="settings-note" data-testid="mcp-copied">
+                Copied
+              </p>
+            )}
+            <Show when={mcpReady() !== null && !mcpReady()!.enabled}>
+              <p class="settings-note" data-testid="mcp-off">
+                Off — turn on to let Claude Code or another MCP client control
+                this project
+              </p>
+            </Show>
+          </>
+        )}
+      </span>
       <span class="settings-field" data-testid="ai-models">
         AI models
         <For each={models()}>

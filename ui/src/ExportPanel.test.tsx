@@ -117,6 +117,60 @@ describe("ExportPanel", () => {
     });
   });
 
+  it("mp3 format sends bitrate_kbps and an .mp3 path, no bit_depth", async () => {
+    const t = new FakeTransport();
+    const dispatch = vi.spyOn(t, "dispatch");
+    panel(t);
+    await openExport();
+
+    // The Format select swaps bit depth for Bitrate (320 default) and
+    // renames the file + button to the new extension.
+    fireEvent.change(screen.getByTestId("export-format"), {
+      target: { value: "mp3" },
+    });
+    expect(screen.queryByTestId("export-depth")).toBeNull();
+    const bitrate = screen.getByTestId("export-bitrate") as HTMLSelectElement;
+    expect(bitrate.value).toBe("320");
+    await waitFor(() =>
+      expect(
+        (screen.getByTestId("export-name") as HTMLInputElement).value,
+      ).toBe("untitled.mp3"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Export MP3" }));
+    await waitFor(() => expect(exportCalls(dispatch)).toHaveLength(1));
+    expect(exportCalls(dispatch)[0][0]).toEqual({
+      cmd: "export_mix",
+      args: {
+        path: "untitled.mp3",
+        span: "song",
+        sample_rate: 48000,
+        bitrate_kbps: 320,
+      },
+    });
+    await screen.findByTestId("export-result");
+    const written = (await screen.findByRole("textbox", {
+      name: "Exported file path",
+    })) as HTMLInputElement;
+    expect(written.value).toBe("untitled.mp3");
+
+    // A typed wrong extension is replaced, never kept.
+    fireEvent.input(screen.getByTestId("export-name"), {
+      target: { value: "my-beat.wav" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Export MP3" }));
+    await waitFor(() => expect(exportCalls(dispatch)).toHaveLength(2));
+    expect(exportCalls(dispatch)[1][0]).toEqual({
+      cmd: "export_mix",
+      args: {
+        path: "my-beat.mp3",
+        span: "song",
+        sample_rate: 48000,
+        bitrate_kbps: 320,
+      },
+    });
+  });
+
   it("shows_the_written_path_seconds_and_peak_on_success", async () => {
     const t = new FakeTransport();
     panel(t);
