@@ -37,7 +37,7 @@ async function resetPeer(page: Page, url: string): Promise<void> {
 }
 
 /** The avatar strip reports "(connecting…)" in the title until the
- * link is up — wait for the bare peer id. */
+ * link is up — wait for the bare label (a name or "Guest"). */
 async function expectPeerConnected(page: Page): Promise<string> {
   const avatar = page.getByTestId("peer-avatar");
   await expect(avatar).toHaveCount(1, { timeout: 30_000 });
@@ -47,7 +47,7 @@ async function expectPeerConnected(page: Page): Promise<string> {
     })
     .not.toContain("connecting");
   const peer = await avatar.getAttribute("title");
-  expect(peer, "peer avatar has a peer id title").toBeTruthy();
+  expect(peer, "peer avatar has a display-name title").toBeTruthy();
   return peer!;
 }
 
@@ -99,11 +99,21 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     const ticket = await ticketField.inputValue();
     await shotM15(a, "01-a-share-hosting-ticket");
 
+    // A types its name in the same popover — the field rides every
+    // session state — and it lands in A's presence for B to see.
+    const aName = a.getByRole("textbox", { name: "Your name" });
+    await expect(aName).toBeVisible();
+    await aName.fill("Sam");
+    await aName.press("Enter");
+    await expect(aName).toHaveValue("Sam");
+
     // B opens its own Share popover, pastes the ticket and confirms
     // the "replaces your project" step.
     await b.getByRole("button", { name: "Share project" }).click();
     await expect(b.getByTestId("share-popover")).toBeVisible();
     await expectMenuInViewport(b, b.getByTestId("share-popover"));
+    // The name field is offered offline too — it applies at join.
+    await expect(b.getByRole("textbox", { name: "Your name" })).toBeVisible();
     await b.getByRole("textbox", { name: "Ticket to join" }).fill(ticket);
     await b.getByRole("button", { name: "Join session" }).click();
     await expect(b.getByTestId("join-confirm")).toBeVisible();
@@ -111,13 +121,19 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     await b.getByRole("button", { name: "Join anyway" }).click();
 
     // Both pages now show the other peer's avatar — connected, not
-    // "connecting…" — and each sees a different node id: each other.
+    // "connecting…" — and the labels are names, never node ids: B
+    // sees A as "Sam", A sees the still-unnamed B as "Guest".
     const peerSeenByA = await expectPeerConnected(a);
-    const peerSeenByB = await expectPeerConnected(b);
-    expect(
-      peerSeenByA,
-      "each page should see the other node, not itself",
-    ).not.toBe(peerSeenByB);
+    await expectPeerConnected(b);
+    expect(peerSeenByA, "A sees the unnamed B as Guest").toBe("Guest");
+    // A's name rides its presence — allow a tick for it to land.
+    await expect(b.getByTestId("peer-avatar")).toHaveAttribute("title", "Sam", {
+      timeout: 30_000,
+    });
+    // The avatar itself shows the name's initials, not hex.
+    await expect(b.getByTestId("peer-avatar")).toHaveText("SA");
+    const bStrip = (await b.getByTestId("share-peers").textContent()) ?? "";
+    expect(bStrip).not.toMatch(/[0-9a-f]{64}/);
     await shotM15(a, "03-a-session-peer");
     await shotM15(b, "04-b-session-peer");
     await expectNoRawError(a);
@@ -183,6 +199,56 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     expect(dtBA).toBeLessThan(500);
     await shotM15(a, "06-a-sees-b-edit");
 
+    // C-342: a remote edit flashes the touched element in the editing
+    // peer's color with their name tag for ~1.5 s. B renames the
+    // instrument track its Steps is showing — A's step grid rings and
+    // tags B as "Guest" (B never set a name).
+    const ctxForFlash = (await engine(a, {
+      query: "get_context",
+      args: {},
+    })) as {
+      project?: { tracks?: { id?: string; kind?: { type?: string } }[] };
+    };
+    const flashTrack = ctxForFlash.project?.tracks?.find(
+      (t) => t.kind?.type === "instrument",
+    )?.id;
+    expect(flashTrack, "A's context has an instrument track").toBeTruthy();
+    // A row flash of the same peer hides the grid ring: let B's step click
+    // flash (next list_peers poll) and fade first.
+    const stepFlash = a.locator('[data-testid^="step-flash-"]');
+    await expect(stepFlash.first()).toBeAttached();
+    await expect(stepFlash).toHaveCount(0);
+
+    await engine(
+      b,
+      {
+        cmd: "rename_track",
+        args: { track: flashTrack!, name: "B was here" },
+      },
+      WS_B_URL,
+    );
+    await expect(a.getByTestId("step-flash-grid")).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(a.getByTestId("step-flash-tag-grid")).toHaveText("Guest");
+    await shotM15(a, "09-a-edit-flash");
+
+    // The same edit dispatched with origin "agent" reads "…'s agent".
+    await engine(
+      b,
+      {
+        cmd: "rename_track",
+        args: { track: flashTrack!, name: "B's agent was here" },
+        origin: "agent",
+      },
+      WS_B_URL,
+    );
+    await expect(a.getByTestId("step-flash-tag-grid")).toHaveText(
+      "Guest's agent",
+      { timeout: 10_000 },
+    );
+    await shotM15(a, "10-a-agent-edit-flash");
+
     // Follow: B presses Follow on A's peer row — the visible button
     // for the follow_peer command. A's view switches then carry B's
     // along; the same button stops following.
@@ -191,6 +257,13 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     await expect(bPopover).toBeVisible();
     await expectMenuInViewport(b, bPopover);
     const bFollow = bPopover.getByTestId("peer-follow");
+    // The peer row and the Follow action carry A's name — and the
+    // node id is only on data-peer attributes, nowhere in the text.
+    await expect(bPopover.getByTestId("peer-row")).toContainText("Sam");
+    await expect(bFollow).toHaveAttribute("aria-label", "Follow Sam's view");
+    const bPopText = (await bPopover.textContent()) ?? "";
+    expect(bPopText).not.toMatch(/[0-9a-f]{64}/);
+    await shotM15(b, "08-b-popover-peer-names");
     await bFollow.click();
     await expect(bFollow).toHaveAttribute("aria-pressed", "true", {
       timeout: 5_000,

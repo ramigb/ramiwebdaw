@@ -37,6 +37,14 @@ import { SAMPLE_DRAG_MIME } from "./Browser";
 import { addInstrumentTrack, newPatternOnTrack } from "./trackActions";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
+import {
+  flashStatus,
+  flashTagAt,
+  FlashRing,
+  FlashStatus,
+  hostFlash,
+  type FlashHost,
+} from "./editFlash";
 import "./steps.css";
 
 const STEP_TICKS = 240;
@@ -219,6 +227,40 @@ export default function StepSequencer(props: {
     if (s === null) return "";
     return rows().find((r) => r.key === s.key)?.label ?? `key ${s.key}`;
   };
+
+  // M15 remote-edit flashes: a peer's (or their agent's) edit rings
+  // the grid in their color when the track or pattern entity was
+  // touched, and the row when its pad or one of its notes was — the
+  // first flashed element per peer carries the name tag. Pure
+  // rendering off the shared peers store.
+  const noteIdsAt = (key: number): string[] =>
+    (pattern()?.notes ?? []).filter((n) => n.key === key).map((n) => n.id);
+
+  /** Entity ids a row renders as: its pad plus every note on it. */
+  const rowFlashIds = (row: RowView): (string | undefined)[] => [
+    row.pad?.id,
+    ...noteIdsAt(row.key),
+  ];
+
+  // Rows come before the grid in host order: a row flash of the same
+  // peer suppresses the grid ring (the row is the more precise
+  // answer) and takes the peer's one name tag.
+  const flashHosts = createMemo<FlashHost[]>(() => [
+    ...rows().map((r) => ({ el: `row-${r.key}`, ids: rowFlashIds(r) })),
+    { el: "grid", ids: [trackId(), patternId()] },
+  ]);
+  const gridFlash = () => hostFlash([trackId(), patternId()]);
+  const gridRing = () =>
+    rows().some((r) => hostFlash(rowFlashIds(r))?.key === gridFlash()?.key)
+      ? undefined
+      : gridFlash();
+  const flashTags = flashTagAt(flashHosts);
+  const flashLines = flashStatus(flashHosts, (id) => {
+    if (id === trackId()) return openTrack()?.name;
+    if (id === patternId()) return pattern()?.name;
+    const note = (pattern()?.notes ?? []).find((n) => n.id === id);
+    return rows().find((r) => r.pad?.id === id || r.key === note?.key)?.label;
+  });
 
   // While a history preview is active (get_context's `previewing`) the
   // grid is read-only: edit gestures dispatch nothing — the scrubber's
@@ -466,7 +508,34 @@ export default function StepSequencer(props: {
           class="step-grid"
           data-testid="step-grid"
           aria-label="Step sequencer"
+          style={{
+            position: gridRing() !== undefined ? "relative" : undefined,
+            // The grid flash is an OUTER ring: an outline just outside
+            // the scrollport, so it tints nothing — no label or cell is
+            // covered. Outlines never shift layout.
+            outline:
+              gridRing() !== undefined
+                ? `2px solid ${gridRing()!.color}`
+                : undefined,
+            "outline-offset": gridRing() !== undefined ? "2px" : undefined,
+          }}
         >
+          <Show when={gridRing()} keyed>
+            {(f) => (
+              <FlashRing
+                bare
+                flash={f}
+                testid="step-flash-grid"
+                tag={flashTags().has("grid")}
+                tagTestid="step-flash-tag-grid"
+                // The tag stays on the beat numbers' left label gutter;
+                // capped to the gutter width it never reaches the "1".
+                tagStyle={{
+                  "max-width": "calc(var(--step-label-w, 96px) - 2px)",
+                }}
+              />
+            )}
+          </Show>
           <div class="step-row step-beats-row" aria-hidden="true">
             <span class="step-row-label" />
             <div class="step-beats" data-testid="step-beats">
@@ -493,10 +562,33 @@ export default function StepSequencer(props: {
                   "pad-selected": row.pad !== null && row.pad.id === selPadId(),
                 }}
                 data-testid={`step-row-${row.key}`}
+                style={{
+                  position:
+                    hostFlash(rowFlashIds(row)) !== undefined
+                      ? "relative"
+                      : undefined,
+                }}
                 onDragOver={(e) => onRowDragOver(e, row)}
                 onDragLeave={() => setDropRow(null)}
                 onDrop={(e) => onRowDrop(e, row)}
               >
+                <Show when={hostFlash(rowFlashIds(row))} keyed>
+                  {(f) => (
+                    <FlashRing
+                      flash={f}
+                      testid={`step-flash-row-${row.key}`}
+                      tag={flashTags().has(`row-${row.key}`)}
+                      tagTestid={`step-flash-tag-row-${row.key}`}
+                      // Ring and fill start past the label gutter so
+                      // the pad name's first letter is never covered;
+                      // the tag then lands on the cells, which hold no
+                      // text.
+                      style={{
+                        left: "calc(var(--step-label-w, 96px) + var(--space-1))",
+                      }}
+                    />
+                  )}
+                </Show>
                 <Show
                   when={row.pad}
                   keyed
@@ -662,6 +754,7 @@ export default function StepSequencer(props: {
           {error()!.text}
         </p>
       </Show>
+      <FlashStatus lines={flashLines()} />
     </div>
   );
 }

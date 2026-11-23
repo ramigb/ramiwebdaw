@@ -4618,6 +4618,7 @@ describe("FakeTransport multiplayer (M15)", () => {
     t.query({ query: "list_peers", args: {} }) as Promise<{
       peers: {
         peer: string;
+        name: string | null;
         connected: boolean;
         presence: {
           view: unknown;
@@ -4627,9 +4628,11 @@ describe("FakeTransport multiplayer (M15)", () => {
           agent_busy: boolean;
         } | null;
       }[];
+      display_name: string | null;
       hosting: boolean;
       joined: boolean;
       following: string | null;
+      recent_edits: unknown[];
     }>;
 
   it("create_invite mints a rdaw1 ticket and list_peers reports hosting", async () => {
@@ -4642,9 +4645,11 @@ describe("FakeTransport multiplayer (M15)", () => {
     });
     expect(await peers(t)).toEqual({
       peers: [],
+      display_name: null,
       hosting: true,
       joined: false,
       following: null,
+      recent_edits: [],
     });
     // A second mint is a different ticket (net rotates the secret).
     const again = await cmd(t, "create_invite", {});
@@ -4665,9 +4670,11 @@ describe("FakeTransport multiplayer (M15)", () => {
     }
     expect(await peers(t)).toEqual({
       peers: [],
+      display_name: null,
       hosting: false,
       joined: false,
       following: null,
+      recent_edits: [],
     });
   });
 
@@ -4684,9 +4691,11 @@ describe("FakeTransport multiplayer (M15)", () => {
     });
     expect(await peers(t)).toEqual({
       peers: [],
+      display_name: null,
       hosting: false,
       joined: true,
       following: null,
+      recent_edits: [],
     });
     // reset_for_join's bare doc: no tracks, no stock mixer, no undo.
     const ctx = (await t.query({ query: "get_context", args: {} })) as {
@@ -4713,9 +4722,11 @@ describe("FakeTransport multiplayer (M15)", () => {
     });
     expect(await peers(t)).toEqual({
       peers: [],
+      display_name: null,
       hosting: false,
       joined: false,
       following: null,
+      recent_edits: [],
     });
   });
 
@@ -4748,9 +4759,11 @@ describe("FakeTransport multiplayer (M15)", () => {
     await cmd(t, "new_project", {});
     expect(await peers(t)).toEqual({
       peers: [],
+      display_name: null,
       hosting: false,
       joined: false,
       following: null,
+      recent_edits: [],
     });
 
     const joined = await cmd(t, "join", { ticket: "rdaw1fake00000003" });
@@ -4808,17 +4821,74 @@ describe("FakeTransport multiplayer (M15)", () => {
     await cmd(t, "follow_peer", { peer: null });
     expect(await peers(t)).toEqual({
       peers: [],
+      display_name: null,
       hosting: true,
       joined: false,
       following: null,
+      recent_edits: [],
     });
     // leave ends the session and clears the follow pick.
     await cmd(t, "leave", {});
     expect(await peers(t)).toEqual({
       peers: [],
+      display_name: null,
       hosting: false,
       joined: false,
       following: null,
+      recent_edits: [],
     });
+  });
+
+  it("set_display_name validates like core and list_peers reports it back", async () => {
+    const t = new FakeTransport();
+    // Trims and stores; the reply and list_peers both carry it.
+    const r = await cmd(t, "set_display_name", { name: "  Sam  " });
+    expect(r).toEqual({
+      ok: true,
+      value: { display_name: "Sam" },
+      changed: false,
+    });
+    expect((await peers(t)).display_name).toBe("Sam");
+
+    // Core's rules: control characters and >32 chars are invalid_args.
+    const ctrl = await cmd(t, "set_display_name", { name: "a\nb" });
+    expect(ctrl.ok).toBe(false);
+    if (!ctrl.ok) {
+      expect(ctrl.error.code).toBe("invalid_args");
+      expect(ctrl.error.message).toBe(
+        'name must not contain control characters (newlines, tabs) — pass a single-line name. Example: {"name":"Sam"}',
+      );
+    }
+    const long = await cmd(t, "set_display_name", {
+      name: "x".repeat(33),
+    });
+    expect(long.ok).toBe(false);
+    if (!long.ok) {
+      expect(long.error.code).toBe("invalid_args");
+      expect(long.error.message).toBe(
+        'name is 33 characters; the limit is 32 — pass a shorter name. Example: {"name":"Sam"}',
+      );
+    }
+    // Exactly 32 chars passes; a non-string arg is invalid_args (the
+    // drift guard fires {} at every tool).
+    expect(
+      (await cmd(t, "set_display_name", { name: "y".repeat(32) })).ok,
+    ).toBe(true);
+    const bad = await cmd(t, "set_display_name", {});
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error.code).toBe("invalid_args");
+
+    // Empty clears it — and the rejections never touched the stored
+    // name: "y…" is still what list_peers reports until the clear.
+    expect((await peers(t)).display_name).toBe("y".repeat(32));
+    const clear = await cmd(t, "set_display_name", { name: "" });
+    expect(clear).toEqual({
+      ok: true,
+      value: { display_name: null },
+      changed: false,
+    });
+    expect((await peers(t)).display_name).toBeNull();
+    // Runtime only: nothing here was undoable.
+    expect((await getContext(t)).can_undo).toBe(false);
   });
 });

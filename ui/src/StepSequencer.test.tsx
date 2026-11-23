@@ -3,12 +3,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { FakeTransport } from "./transport/fake";
 import { clearPadPick } from "./padSelection";
+import { bindPeers, inSession, peerColor, pollPeers } from "./peers";
 
 afterEach(() => {
   cleanup();
   // The fake mints the same ids per transport — a leaked pad pick
   // would still resolve in the next test's kit.
   clearPadPick();
+  // The peers store is module-level — drop any session a test bound.
+  bindPeers(null);
 });
 
 const KICK = 36; // starter-kit kick pad key
@@ -487,6 +490,135 @@ describe("step sequencer", () => {
     ).toMatchObject({ track: track_id, start: 0 });
     expect((calls[0][0] as { args: Record<string, unknown> }).args.track).toBe(
       track_id,
+    );
+  });
+});
+
+describe("step sequencer remote-edit flashes", () => {
+  /** Bind the peers store through the app's SharePanel against a
+   * mutable list_peers reply — push recent_edits, then pollPeers(). */
+  const mockListPeers = (
+    transport: FakeTransport,
+    reply: Record<string, unknown>,
+  ) => {
+    const real = transport.query.bind(transport);
+    vi.spyOn(transport, "query").mockImplementation((q) =>
+      (q as { query?: string }).query === "list_peers"
+        ? Promise.resolve(reply)
+        : real(q),
+    );
+  };
+
+  const replyWith = () => ({
+    peers: [{ peer: "peer-cc", name: "Sam", connected: true }],
+    hosting: true,
+    joined: false,
+    following: null,
+    recent_edits: [] as {
+      seq: number;
+      peer: string | null;
+      doc_peer: string;
+      agent: boolean;
+      entities: string[];
+    }[],
+  });
+
+  it("a pad edit rings its row and a track edit the grid, with one name tag each", async () => {
+    const transport = new FakeTransport();
+    await seedKit(transport);
+    const reply = replyWith();
+    reply.peers.push({ peer: "peer-dd", name: "Kim", connected: true });
+    mockListPeers(transport, reply);
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("step-grid"));
+    await waitFor(() => expect(inSession()).toBe(true));
+
+    const { track, pad } = await getKitPad(transport, KICK);
+    expect(pad).toBeDefined();
+
+    // A remote pad edit rings its row in the peer's color and tags it.
+    // The ring+fill start past the label gutter so the pad name's
+    // first letter is never covered.
+    reply.recent_edits = [
+      {
+        seq: 1,
+        peer: "peer-cc",
+        doc_peer: "5",
+        agent: false,
+        entities: [pad!.id],
+      },
+    ];
+    pollPeers();
+    await waitFor(() => utils.getByTestId(`step-flash-row-${KICK}`));
+    const rowFlash = utils.getByTestId(`step-flash-row-${KICK}`);
+    expect(rowFlash.getAttribute("style") ?? "").toContain(
+      `inset 0 0 0 2px ${peerColor("peer-cc")}`,
+    );
+    expect(rowFlash.getAttribute("style") ?? "").toContain(
+      "left: calc(var(--step-label-w",
+    );
+    expect(utils.getByTestId(`step-flash-tag-row-${KICK}`).textContent).toBe(
+      "Sam",
+    );
+
+    // A track edit from the SAME peer while the row still flashes does
+    // NOT also ring the grid — the row is the more precise answer.
+    reply.recent_edits = [
+      {
+        seq: 2,
+        peer: "peer-cc",
+        doc_peer: "5",
+        agent: false,
+        entities: [track],
+      },
+    ];
+    pollPeers();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(utils.queryByTestId("step-flash-grid")).toBeNull();
+    expect(
+      utils.getByTestId("step-grid").getAttribute("style") ?? "",
+    ).not.toContain("outline");
+    utils.getByTestId(`step-flash-row-${KICK}`);
+    expect(utils.getByTestId(`step-flash-tag-row-${KICK}`).textContent).toBe(
+      "Sam",
+    );
+
+    // A DIFFERENT peer's track edit rings the grid: an outer outline
+    // (no fill, nothing covered) — the overlay itself draws nothing.
+    reply.recent_edits = [
+      {
+        seq: 3,
+        peer: "peer-dd",
+        doc_peer: "7",
+        agent: false,
+        entities: [track],
+      },
+    ];
+    pollPeers();
+    await waitFor(() => utils.getByTestId("step-flash-grid"));
+    const gridFlash = utils.getByTestId("step-flash-grid");
+    expect(gridFlash.getAttribute("style") ?? "").not.toContain("box-shadow");
+    expect(
+      utils.getByTestId("step-grid").getAttribute("style") ?? "",
+    ).toContain(`outline: 2px solid ${peerColor("peer-dd")}`);
+    // …and its tag sits on the beat numbers' label gutter, capped so
+    // it never reaches the "1" — one tag per peer, so the row keeps
+    // Sam's while the grid gets Kim's.
+    const gridTag = utils.getByTestId("step-flash-tag-grid");
+    expect(gridTag.textContent).toBe("Kim");
+    expect(gridTag.getAttribute("style") ?? "").toContain("--step-label-w");
+    expect(utils.getByTestId(`step-flash-tag-row-${KICK}`).textContent).toBe(
+      "Sam",
+    );
+
+    // …and the rings go away when the flashes end (~1.5 s).
+    await waitFor(
+      () => expect(utils.queryByTestId("step-flash-grid")).toBeNull(),
+      { timeout: 4000 },
+    );
+    await waitFor(
+      () => expect(utils.queryByTestId(`step-flash-row-${KICK}`)).toBeNull(),
+      { timeout: 4000 },
     );
   });
 });

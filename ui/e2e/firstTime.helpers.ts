@@ -32,7 +32,14 @@ interface EngineFrame {
  */
 export function engine(
   page: Page,
-  req: { cmd?: string; query?: string; args: Record<string, unknown> },
+  req: {
+    cmd?: string;
+    query?: string;
+    args: Record<string, unknown>;
+    /** Dispatch origin — `"agent"` marks the op as the peer's agent's
+     * (list_peers → recent_edits labels it "…'s agent"). */
+    origin?: string;
+  },
   url: string = WS_URL,
 ): Promise<unknown> {
   return page.evaluate(

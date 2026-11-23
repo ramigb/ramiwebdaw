@@ -1224,6 +1224,7 @@ input[type="range"] {
 }
 
 .step-grid {
+  --step-label-w: 96px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1237,7 +1238,7 @@ input[type="range"] {
 }
 
 .step-row-label {
-  width: 96px;
+  width: var(--step-label-w, 96px);
   flex: none;
   overflow: hidden;
   color: var(--text-secondary);
@@ -2684,7 +2685,7 @@ input[type="password"]:focus {
   min-width: 0;
 }
 
-.share-peer-id {
+.share-peer-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;

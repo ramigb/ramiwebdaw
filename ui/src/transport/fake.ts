@@ -354,7 +354,7 @@ const TICKET_PARSE_HINT =
 const FAKE_PEER_ID = "fakehost";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_mcp_server, export_mix, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers, get_mcp_server";
 
@@ -374,6 +374,9 @@ const BRANCH_NAME_MAX_CHARS = 64;
 /** `undo_history` bounds, like core's UNDO_HISTORY_*_LIMIT. */
 const UNDO_HISTORY_DEFAULT_LIMIT = 20;
 const UNDO_HISTORY_MAX_LIMIT = 200;
+/** `set_display_name`'s cap, like core's MAX_DISPLAY_NAME_CHARS —
+ * counted in Unicode scalar values (code points), not UTF-16 units. */
+const MAX_DISPLAY_NAME_CHARS = 32;
 
 /** Canonical sharp spellings by pitch class, like theory::ROOT_NAMES. */
 const ROOT_NAMES = [
@@ -2578,6 +2581,11 @@ export class FakeTransport implements Transport {
   // mirrors, reported by `list_peers`. Always null in the fake: its
   // peer list is empty, so `follow_peer` can only ever unfollow.
   private following: string | null = null;
+  // `Core::display_name` — the `set_display_name` name peers see.
+  // App state, not project state: like core's carry_app_state it
+  // survives the `*self =` swaps (new/open/join), so resetRuntime
+  // must NOT clear it. Read back via `list_peers` → `display_name`.
+  private displayName: string | null = null;
   // `project_dir` — the dir `save_project` last wrote or `open_project`
   // last read, reported by get_context as `project_path`. Runtime
   // state: the `*self =` swap `new_project`/`join` run clears it.
@@ -2930,9 +2938,13 @@ export class FakeTransport implements Transport {
       // `following` the follow_peer pick.
       return Promise.resolve({
         peers: [],
+        display_name: this.displayName,
         hosting: this.hosting,
         joined: this.joined,
         following: this.following,
+        // `recent_edits` rides the same reply (the edit-flash feed);
+        // the fake has no wire, so it's always empty.
+        recent_edits: [],
       });
     }
     if (name === "get_taste") {
@@ -8035,6 +8047,36 @@ export class FakeTransport implements Transport {
         // and applies it like set_latency_offset.
         this.latencyOffsetMs = 10;
         return ok({ offset_ms: 10, delay_frames: 480 }, false);
+      }
+      case "set_display_name": {
+        // Mirrors core's `set_display_name`: runtime settings state
+        // (never the doc, not undoable → changed:false), validated the
+        // same way — trimmed, no control characters, at most 32
+        // Unicode scalar values; an empty name clears it. Read back
+        // via list_peers → display_name.
+        const name = args.name;
+        if (typeof name !== "string") {
+          return err(
+            "invalid_args",
+            'name must be a string — the display name peers see for you. Example: {"name":"Sam"}',
+          );
+        }
+        const trimmed = name.trim();
+        if (/[\p{Cc}]/u.test(trimmed)) {
+          return err(
+            "invalid_args",
+            'name must not contain control characters (newlines, tabs) — pass a single-line name. Example: {"name":"Sam"}',
+          );
+        }
+        const chars = [...trimmed].length;
+        if (chars > MAX_DISPLAY_NAME_CHARS) {
+          return err(
+            "invalid_args",
+            `name is ${chars} characters; the limit is ${MAX_DISPLAY_NAME_CHARS} — pass a shorter name. Example: {"name":"Sam"}`,
+          );
+        }
+        this.displayName = trimmed === "" ? null : trimmed;
+        return ok({ display_name: this.displayName }, false);
       }
       // `export_mix` renders through the real engine's offline path and
       // writes a WAV or MP3 — the fake has neither: it mirrors the

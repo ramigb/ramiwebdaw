@@ -22,13 +22,15 @@
 //! or joins). The dispatch-side half (command arms, remote-import
 //! effects) lives in dispatch.rs next to the fields it touches.
 
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::time::Duration;
 
-use rdaw_core::{Core, CoreError};
+use rdaw_core::{Core, CoreError, RemoteEdit};
 use rdaw_net::{
     BlobStore, DocFuture, Host, HostOptions, NetError, PeerConn, Presence, SyncDoc, SyncSession,
     Ticket, MAX_BLOB_BYTES,
@@ -37,6 +39,27 @@ use tokio::runtime::RuntimeFlavor;
 use tokio::sync::{watch, Mutex};
 
 use crate::dispatch::Dispatcher;
+
+/// The bounded ring of remote-edit records `list_peers` serves as
+/// `recent_edits` — one row per remote doc peer + agent flag per
+/// flushed import burst, newest evicting oldest.
+pub(crate) const REMOTE_EDITS_MAX: usize = 32;
+
+/// One `recent_edits` row — a [`RemoteEdit`] plus the monotonic seq
+/// the UI tracks to spot a new burst.
+#[derive(Debug, Clone)]
+pub(crate) struct RemoteEditRecord {
+    /// Ring sequence — strictly increasing within a session.
+    pub(crate) seq: u64,
+    /// The authoring Loro doc peer id (matches a peer row's
+    /// `doc_peer` — iroh node ids live in `peer`).
+    pub(crate) doc_peer: u64,
+    /// `agent:<peer>` origin (`agent:true`) vs `user:` — the "Sam's
+    /// agent" label input.
+    pub(crate) agent: bool,
+    /// Entity ids the burst touched (deduped, ≤ 64).
+    pub(crate) entities: Vec<String>,
+}
 
 /// The dispatcher's multiplayer half: an optional rdaw-net [`Host`]
 /// (bound lazily — the iroh endpoint never exists before the first
@@ -89,6 +112,28 @@ pub(crate) struct Net {
     /// recompile + missing-blob scan) so each imported frame pays a
     /// nudge under the dispatcher lock, not a full follow-up.
     pub(crate) remote_dirty: bool,
+    /// The doc version captured before the first import of an
+    /// unflushed burst — `remote_edits`' "since" for
+    /// `flush_remote_followup`. `None` when no burst is pending.
+    pub(crate) remote_since: Option<Vec<u8>>,
+    /// `join` swapped in the placeholder doc but its initial sync has
+    /// not landed yet: the first changed import IS that sync (the
+    /// host's whole history — delivered as one `Updates` frame), so
+    /// `import_remote` never arms `remote_since` for it and clears the
+    /// flag there. Resyncs on a live doc don't need it — their diffs
+    /// only cover ops new to this doc.
+    pub(crate) join_sync_pending: bool,
+    /// The bounded ring of remote-edit records `list_peers` serves as
+    /// `recent_edits` — filled by `flush_remote_followup`, cleared by
+    /// `end_sessions` (new/open/join/leave all route through it).
+    pub(crate) remote_edits: VecDeque<RemoteEditRecord>,
+    /// The seq stamped on the next pushed record — restarts on
+    /// session teardown.
+    remote_edit_seq: u64,
+    /// Blob hashes an in-flight `fetch_missing` run owns —
+    /// `kick_blob_fetch` skips them so two runs never loop on the same
+    /// hash; each run frees its marks when it ends.
+    pub(crate) blob_inflight: HashSet<[u8; 32]>,
 }
 
 impl Net {
@@ -245,6 +290,26 @@ impl Net {
             selection: view.selection.clone(),
             playing: core.transport().playing,
             agent_busy: core.agent_busy(),
+            name: core.display_name().map(str::to_owned),
+            // The live doc's peer id — moves with new/open/join, so
+            // peers' rows always carry the doc peer their edits sign.
+            doc_peer: Some(core.peer_id().to_string()),
+        });
+    }
+
+    /// Pushes a remote-edit record into the bounded ring (oldest
+    /// evicted past [`REMOTE_EDITS_MAX`]) — `list_peers` →
+    /// `recent_edits` reads it oldest-first.
+    pub(crate) fn record_remote_edit(&mut self, edit: RemoteEdit) {
+        self.remote_edit_seq = self.remote_edit_seq.wrapping_add(1);
+        if self.remote_edits.len() == REMOTE_EDITS_MAX {
+            self.remote_edits.pop_front();
+        }
+        self.remote_edits.push_back(RemoteEditRecord {
+            seq: self.remote_edit_seq,
+            doc_peer: edit.doc_peer,
+            agent: edit.agent,
+            entities: edit.entities,
         });
     }
 
@@ -260,6 +325,12 @@ impl Net {
         self.hosting = false;
         self.joined = false;
         self.following = None;
+        // The next doc (or no doc) owes the UI a blank slate — a
+        // project swap's early remote history is not "recent edits".
+        self.remote_edits.clear();
+        self.remote_edit_seq = 0;
+        self.remote_since = None;
+        self.join_sync_pending = false;
         if let Some(host) = &self.host {
             let _ = host.revoke_invites();
         }
@@ -521,14 +592,45 @@ impl SyncDoc for NetDoc {
             };
             let mut g = d.lock().await;
             let _h = d_hold(&d, "netdoc::import");
+            // The burst's "before" — captured once per unflushed burst
+            // (a version-vector encode is cheap) so the coalesced
+            // flush_remote_followup can name which entities the merged
+            // ops touched. Kept while dirty so a resync storm still
+            // diffs from the burst's true start. Never armed while the
+            // join's initial sync is outstanding — that frame brings
+            // the placeholder doc the host's whole history, which must
+            // neither flash as edits nor pay a full-history diff.
+            let pending = g.net.join_sync_pending;
+            let armed = if pending {
+                false
+            } else if g.net.remote_since.is_none() {
+                g.net.remote_since = Some(g.core().version());
+                true
+            } else {
+                false
+            };
             match g.core_mut().import_remote(bytes) {
-                Err(e) => Err(e.to_string()),
+                Err(e) => {
+                    if armed {
+                        g.net.remote_since = None;
+                    }
+                    Err(e.to_string())
+                }
                 Ok(changed) => {
                     if changed {
+                        if pending {
+                            // The initial sync just landed — every op
+                            // from now on is a genuine remote edit.
+                            g.net.join_sync_pending = false;
+                        }
                         // Engine push + client nudge + missing-blob
                         // queue — still under the dispatcher lock
                         // (never awaits, never locks a session mutex).
                         g.remote_imported();
+                    } else if armed {
+                        // Nothing merged — nothing to diff; don't
+                        // leave a stale "before" for the next burst.
+                        g.net.remote_since = None;
                     }
                     Ok(changed)
                 }
@@ -616,35 +718,155 @@ impl BlobStore for MediaStore {
     }
 }
 
+/// First gap between a `fetch_missing` run's retry rounds — doubles
+/// each round, capped at [`FETCH_RETRY_GAP_MAX`].
+const FETCH_RETRY_GAP: Duration = Duration::from_millis(250);
+/// The longest pause between retry rounds.
+const FETCH_RETRY_GAP_MAX: Duration = Duration::from_secs(5);
+/// How long one run keeps asking for a still-missing blob. The doc ops
+/// naming a blob reach a joiner long before any connected peer can
+/// serve it: on the star the host must pull it off the importing peer
+/// first, and a big take on a home uplink takes minutes. ~10 minutes
+/// keeps a healthy relay winning without looping forever — afterwards
+/// the next remote import's rescan requeues it anyway.
+const FETCH_RETRY_BUDGET: Duration = Duration::from_secs(10 * 60);
+
 /// Pulls each missing blob through [`SyncSession::fetch_blob`]; every
 /// landed blob recompiles the project into the engine and nudges ws
 /// clients — the same side effects the import that queued it had.
 /// Spawned, never under the dispatcher lock (fetch_blob awaits).
+///
+/// A hash is retried with exponential backoff (250 ms doubling to a
+/// 5 s cap) until it lands, [`FETCH_RETRY_BUDGET`] runs out, the
+/// session ends or is replaced, or the dispatcher dies — the run holds
+/// only a [`Weak`] session, so it never keeps a dead one alive. A hash
+/// that landed meanwhile answers `Ok` on the next try and drops out.
+/// Each hash warns once (its first failure), not per round. On exit
+/// the run frees its [`Net::blob_inflight`] marks, so a later
+/// `kick_blob_fetch` can requeue whatever is still missing.
 pub(crate) async fn fetch_missing(
-    session: Arc<SyncSession>,
+    session: Weak<SyncSession>,
     this: Weak<Mutex<Dispatcher>>,
     hashes: Vec<[u8; 32]>,
 ) {
-    for hash in hashes {
-        match session.fetch_blob(hash).await {
-            Ok(()) => {
-                let Some(d) = this.upgrade() else {
-                    return;
-                };
-                let mut g = d.lock().await;
-                let _h = d_hold(&d, "blob_landed");
-                g.remote_blob_landed();
-            }
-            Err(e) => {
-                // Untrusted peer failure — logged, never fatal: the
-                // next import's scan retries anything still missing.
-                eprintln!(
-                    "warning: cannot fetch synced blob {}: {} — {}",
-                    hex(&hash),
-                    e.code,
-                    e.message
-                );
+    let mut pending = hashes.clone();
+    let mut warned = HashSet::new();
+    let deadline = tokio::time::Instant::now() + FETCH_RETRY_BUDGET;
+    let mut gap = FETCH_RETRY_GAP;
+    'run: while !pending.is_empty() && tokio::time::Instant::now() < deadline {
+        let (Some(live), Some(d)) = (session.upgrade(), this.upgrade()) else {
+            break;
+        };
+        {
+            // The dispatcher still owns THIS session? A leave or a
+            // replacement session ends the run — never fetch on a
+            // session nobody drives anymore. Brief lock, released
+            // before any fetch/sleep await.
+            let g = d.lock().await;
+            let _h = d_hold(&d, "fetch_round");
+            let current = g.net.session().is_some_and(|s| Arc::ptr_eq(&s, &live));
+            drop(g);
+            if !current {
+                break;
             }
         }
+        let mut still = Vec::new();
+        for hash in pending.drain(..) {
+            match live.fetch_blob(hash).await {
+                Ok(()) => {
+                    let Some(d) = this.upgrade() else {
+                        break 'run;
+                    };
+                    let mut g = d.lock().await;
+                    let _h = d_hold(&d, "blob_landed");
+                    g.remote_blob_landed();
+                }
+                Err(e) => {
+                    // Untrusted peer failure — logged once per hash
+                    // per run, retried next round, never fatal.
+                    if warned.insert(hash) {
+                        eprintln!(
+                            "warning: cannot fetch synced blob {}: {} — {}",
+                            hex(&hash),
+                            e.code,
+                            e.message
+                        );
+                    }
+                    still.push(hash);
+                }
+            }
+        }
+        pending = still;
+        if pending.is_empty() {
+            break;
+        }
+        // Drop the strong ref across the sleep: a session that ends
+        // mid-gap stays dead — the next round's upgrade fails.
+        drop(live);
+        drop(d);
+        tokio::time::sleep(gap).await;
+        gap = (gap * 2).min(FETCH_RETRY_GAP_MAX);
+    }
+    // Free every mark this run owned — landed or not — so the next
+    // kick_blob_fetch can requeue what is still missing.
+    if let Some(d) = this.upgrade() {
+        let mut g = d.lock().await;
+        let _h = d_hold(&d, "fetch_done");
+        for h in &hashes {
+            g.net.blob_inflight.remove(h);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dispatch::OriginKind;
+
+    /// C-344 review: a fetch run whose session ends mid-retry stops
+    /// promptly — the Weak never keeps the dead session alive — and
+    /// frees its `blob_inflight` marks so a later kick requeues what
+    /// is still missing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fetch_missing_stops_when_the_session_ends() {
+        let mut d = Dispatcher::new(Core::new(), None, OriginKind::Agent);
+        d.set_net_local_only(true);
+        let d = Arc::new(Mutex::new(d));
+        d.lock().await.attach_net(&d);
+
+        // A live hosting session on this dispatcher's doc, plus the
+        // in-flight mark `kick_blob_fetch` leaves for every hash it
+        // hands out. The hash never lands — the run must still die
+        // with the session.
+        let hash = [0xabu8; 32];
+        let (this, weak) = {
+            let mut g = d.lock().await;
+            g.net.ensure_host().await.expect("bind local host");
+            let doc: Arc<dyn SyncDoc> = g.net.doc_adapter().expect("doc adapter");
+            {
+                // The Arc dies inside this scope, so `net.session`
+                // is the only strong ref left — the run's Weak is
+                // all that remains.
+                let session = Arc::new(g.net.host_ref().unwrap().enable_sync(doc));
+                g.net.set_session(session.clone());
+                g.net.blob_inflight.insert(hash);
+                (g.net.this_weak().unwrap(), Arc::downgrade(&session))
+            }
+        };
+
+        let run = tokio::spawn(fetch_missing(weak, this, vec![hash]));
+        // Let the first failed round land (no blob store → instant
+        // `no_store`), then end the session: the next round's
+        // upgrade/identity check must end the run.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        d.lock().await.net.end_sessions();
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("fetch run kept looping on a dead session")
+            .unwrap();
+        assert!(
+            d.lock().await.net.blob_inflight.is_empty(),
+            "the run's in-flight marks were freed"
+        );
     }
 }

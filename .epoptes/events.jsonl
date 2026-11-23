@@ -339,3 +339,5 @@
 {"ts":"2026-11-23T20:41:06.320Z","run":"r1","cycle":62,"src":"runner","type":"cycle.end","exit":"ok","duration_s":6352,"cost_usd":3.7928013999999988,"turns":58}
 {"ts":"2026-11-23T20:41:06.329Z","run":"r1","cycle":62,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-23T20:41:21.413Z","run":"r1","cycle":63,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-23T21:21:00.253Z","run":"r1","cycle":63,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-23T22:12:14.781Z","run":"r1","cycle":63,"src":"orchestrator","type":"blocked","text":"C-69: src-tauri must load settings at launch (Windows build)"}

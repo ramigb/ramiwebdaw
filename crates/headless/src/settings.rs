@@ -3,9 +3,9 @@
 //!
 //! The file holds the Settings-panel state that must survive a restart:
 //! the output and input device selections, the engine sample rate and
-//! buffer size, the latency offset, and the sample library folders. It
-//! is never part of the project doc, never synced to peers, and never
-//! in taste exports.
+//! buffer size, the latency offset, the display name, and the sample
+//! library folders. It is never part of the project doc, never synced
+//! to peers, and never in taste exports.
 //!
 //! [`load`] + [`apply`] run at host startup (before audio attaches so
 //! saved devices and the saved rate are honored); every successful
@@ -61,6 +61,9 @@ pub struct AppSettings {
     pub buffer_size: Option<u32>,
     /// `set_latency_offset` value in ms (`0.0`–`500.0`).
     pub latency_offset_ms: Option<f64>,
+    /// `set_display_name` value (≤ 32 chars, no control characters) —
+    /// the name peers see on this node's presence.
+    pub display_name: Option<String>,
     /// `add_library_folder`/`remove_library_folder` result — canonical
     /// directory paths.
     pub library_folders: Vec<String>,
@@ -75,6 +78,7 @@ impl AppSettings {
             sample_rate: Some(core.audio_sample_rate()),
             buffer_size: Some(core.audio_buffer_size()),
             latency_offset_ms: Some(core.latency_offset_ms()),
+            display_name: core.display_name().map(str::to_owned),
             library_folders: core.library_folders().to_vec(),
         }
     }
@@ -108,6 +112,9 @@ pub fn load(dir: &Path) -> AppSettings {
             .and_then(|v| v.as_u64())
             .and_then(|n| u32::try_from(n).ok()),
         latency_offset_ms: get("latency_offset_ms").and_then(|v| v.as_f64()),
+        display_name: get("display_name")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
         library_folders: get("library_folders")
             .and_then(|v| v.as_array())
             .map(|items| {
@@ -154,6 +161,14 @@ pub fn apply(core: &mut Core, settings: &AppSettings) {
     if let Some(ms) = settings.latency_offset_ms {
         let _ = core.dispatch(Command::SetLatencyOffset { ms }, origin.clone());
     }
+    // A saved name the command rejects (control chars, over 32 chars)
+    // is dropped by the dispatch — the rest already applied.
+    if let Some(name) = &settings.display_name {
+        let _ = core.dispatch(
+            Command::SetDisplayName { name: name.clone() },
+            origin.clone(),
+        );
+    }
     // One dispatch per folder: `add_library_folder` canonicalizes and
     // rejects missing dirs, so a stale entry is dropped rather than
     // poisoning the list.
@@ -180,6 +195,7 @@ pub fn save(dir: &Path, core: &Core) -> Result<(), String> {
         "sample_rate": s.sample_rate,
         "buffer_size": s.buffer_size,
         "latency_offset_ms": s.latency_offset_ms,
+        "display_name": s.display_name,
         "library_folders": s.library_folders,
     }))
     .map_err(|e| format!("cannot serialize settings: {e}"))?;
@@ -223,13 +239,24 @@ mod tests {
 
         std::fs::write(
             file_path(dir.path()),
-            r#"{"sample_rate":44100,"buffer_size":"big","latency_offset_ms":12.5,"library_folders":["/a",7,"/b"],"nope":1}"#,
+            r#"{"sample_rate":44100,"buffer_size":"big","latency_offset_ms":12.5,"display_name":"Sam","library_folders":["/a",7,"/b"],"nope":1}"#,
         )
         .unwrap();
         let s = load(dir.path());
         assert_eq!(s.sample_rate, Some(44_100));
         assert_eq!(s.buffer_size, None);
         assert_eq!(s.latency_offset_ms, Some(12.5));
+        assert_eq!(s.display_name.as_deref(), Some("Sam"));
         assert_eq!(s.library_folders, vec!["/a".to_string(), "/b".to_string()]);
+
+        // A non-string name is dropped; the rest still loads.
+        std::fs::write(
+            file_path(dir.path()),
+            r#"{"display_name":7,"latency_offset_ms":5.0}"#,
+        )
+        .unwrap();
+        let s = load(dir.path());
+        assert_eq!(s.display_name, None);
+        assert_eq!(s.latency_offset_ms, Some(5.0));
     }
 }

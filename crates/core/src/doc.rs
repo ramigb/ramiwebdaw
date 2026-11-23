@@ -173,14 +173,15 @@
 //! wrong-typed values fall back to defaults with a warning, and
 //! non-finite/out-of-range tempos are clamped with a warning.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::ops::ControlFlow;
 use std::str::FromStr;
 
 use loro::event::{Diff, DiffBatch};
 use loro::{
-    ChangeMeta, CommitOptions, Container, ContainerTrait, ExportMode, Frontiers, LoroDoc,
+    ChangeMeta, CommitOptions, Container, ContainerID, ContainerTrait, ExportMode, Frontiers,
+    Index, JsonListOp, JsonMapOp, JsonMovableListOp, JsonOp, JsonOpContent, LoroDoc,
     LoroEncodeError, LoroError, LoroList, LoroMap, LoroMapValue, LoroResult, LoroValue,
     ValueOrContainer, VersionVector, ID,
 };
@@ -424,6 +425,30 @@ pub struct HistoryEntry {
     /// commits): `history` still returns it but `list_history` skips it.
     pub hidden: bool,
 }
+
+/// One remote author's share of the changes an import merged — a
+/// `list_peers` `recent_edits` row: which doc peer (or its agent)
+/// touched which entities.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteEdit {
+    /// Loro peer id that authored the imported changes.
+    pub doc_peer: u64,
+    /// `true` when the change's commit envelope origin is `agent:`
+    /// (vs `user:`); foreign or unparsable envelopes read as `false`.
+    pub agent: bool,
+    /// Entity ids the changes touched — track, pattern, slot, clip,
+    /// note, effect, automation-lane and section ids (plus audio and
+    /// pad ids where a path resolves them) as `get_context`/
+    /// `get_pattern` name them. Creating, editing or moving an entity
+    /// reports its id; a deleted one is reported only when the op
+    /// itself names the id (a keyed-collection map delete). Deduped in
+    /// first-seen order, capped at [`REMOTE_EDIT_ENTITIES_MAX`].
+    pub entities: Vec<String>,
+}
+
+/// Entity-id cap per [`RemoteEdit`] — a bigger burst still names its
+/// author; the tail just isn't itemized for `list_peers`.
+const REMOTE_EDIT_ENTITIES_MAX: usize = 64;
 
 /// A RamiWebDAW project document backed by a single [`LoroDoc`].
 ///
@@ -711,6 +736,182 @@ impl ProjectDoc {
             message: label_or_fallback(message, meta.id),
             hidden,
         })
+    }
+
+    /// The remote-authored changes merged since `before` — one entry
+    /// per authoring doc peer + agent flag, in order, with the entity
+    /// ids the ops touched.
+    ///
+    /// `before` is this doc's version BEFORE an import (bytes from
+    /// [`ProjectDoc::version`]); an empty slice means all known
+    /// history. The op stream comes from Loro's JSON update export
+    /// between the two versions; each op's container path
+    /// (`get_path_to_container`) maps it to the entity ids the UI
+    /// knows, and op payloads add ids a path alone cannot name (a
+    /// keyed-collection delete's key, a list insert's new member).
+    /// Changes authored by this doc's own peer are never reported.
+    ///
+    /// Cosmetic sync metadata: never fails and never panics on
+    /// untrusted or foreign ops — a bad `before` or an unexportable
+    /// history just yields an empty list.
+    pub fn remote_edits(&self, before: &[u8]) -> Vec<RemoteEdit> {
+        let start = if before.is_empty() {
+            VersionVector::default()
+        } else {
+            match VersionVector::decode(before) {
+                Ok(v) => v,
+                Err(_) => return Vec::new(),
+            }
+        };
+        let Ok(schema) = self
+            .doc
+            .export_json_updates_without_peer_compression(&start, &self.doc.oplog_vv())
+        else {
+            return Vec::new();
+        };
+        let own = self.doc.peer_id();
+        let mut edits: Vec<RemoteEdit> = Vec::new();
+        let mut seen: Vec<HashSet<String>> = Vec::new();
+        let mut index: HashMap<(u64, bool), usize> = HashMap::new();
+        for change in &schema.changes {
+            let peer = change.id.peer;
+            if peer == own {
+                continue;
+            }
+            let (origin, _, _) = parse_commit_envelope(change.msg.as_deref().unwrap_or(""));
+            let agent = matches!(origin, Some(Origin::Agent(_)));
+            let i = *index.entry((peer, agent)).or_insert_with(|| {
+                edits.push(RemoteEdit {
+                    doc_peer: peer,
+                    agent,
+                    entities: Vec::new(),
+                });
+                seen.push(HashSet::new());
+                edits.len() - 1
+            });
+            for op in &change.ops {
+                self.op_entities(op, &mut edits[i].entities, &mut seen[i]);
+            }
+        }
+        edits
+    }
+
+    /// Every entity id one imported op touches: the ids its
+    /// container's path passes through plus ids the op payload itself
+    /// names.
+    fn op_entities(&self, op: &JsonOp, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+        if let Some(path) = self.doc.get_path_to_container(&op.container) {
+            let indices: Vec<Index> = path.into_iter().map(|(_, i)| i).collect();
+            self.path_entities(&indices, out, seen);
+        }
+        match &op.content {
+            JsonOpContent::Map(map) => {
+                let (key, value) = match map {
+                    JsonMapOp::Insert { key, value } => (key, Some(value)),
+                    JsonMapOp::Delete { key } => (key, None),
+                };
+                // A write on a keyed collection map names the member
+                // id — insert or delete (a delete is the only place a
+                // removed entity's id is still known).
+                if self.is_entity_key_map(&op.container) {
+                    push_entity(out, seen, key.clone());
+                }
+                if let Some(LoroValue::Container(cid)) = value {
+                    self.entities_at(cid, out, seen);
+                }
+            }
+            JsonOpContent::List(JsonListOp::Insert { value, .. })
+            | JsonOpContent::MovableList(JsonMovableListOp::Insert { value, .. }) => {
+                for v in value {
+                    if let LoroValue::Container(cid) = v {
+                        self.entities_at(cid, out, seen);
+                    }
+                }
+            }
+            JsonOpContent::MovableList(JsonMovableListOp::Set {
+                value: LoroValue::Container(cid),
+                ..
+            }) => self.entities_at(cid, out, seen),
+            JsonOpContent::MovableList(JsonMovableListOp::Move { to, .. }) => {
+                // The element landed at `to` — reading that slot in
+                // the current doc names the moved entity.
+                if let Some(path) = self.doc.get_path_to_container(&op.container) {
+                    let mut indices: Vec<Index> = path.into_iter().map(|(_, i)| i).collect();
+                    indices.push(Index::Seq(*to as usize));
+                    self.push_id_at(&indices, out, seen);
+                }
+            }
+            // List/text/tree deletes (the removed id is not in the
+            // op) and tree/future ops: nothing else to name.
+            _ => {}
+        }
+    }
+
+    /// Whether `cid` is one of the entity-keyed collection maps
+    /// (`project.patterns`/`slots`/`sections`/`audio`) — where a Map
+    /// op's key IS the member's entity id.
+    fn is_entity_key_map(&self, cid: &ContainerID) -> bool {
+        let Some(path) = self.doc.get_path_to_container(cid) else {
+            return false;
+        };
+        path.len() == 2
+            && matches!(&path[0].1, Index::Key(k) if k.as_str() == ROOT_PROJECT)
+            && matches!(&path[1].1, Index::Key(k) if is_entity_collection(k.as_str()))
+    }
+
+    /// Entity ids implied by a touched container's path: a member of
+    /// a keyed collection reports its map key; every `Seq`-addressed
+    /// map on the path (list and movable-list members) reports its
+    /// own `"id"` field.
+    fn path_entities(&self, indices: &[Index], out: &mut Vec<String>, seen: &mut HashSet<String>) {
+        if !matches!(indices.first(), Some(Index::Key(k)) if k.as_str() == ROOT_PROJECT) {
+            return;
+        }
+        let Some(Index::Key(collection)) = indices.get(1) else {
+            return;
+        };
+        let collection = collection.as_str();
+        // Chat is synced but is not a project entity the UI flashes.
+        if collection == K_CHAT {
+            return;
+        }
+        if is_entity_collection(collection) {
+            if let Some(Index::Key(id)) = indices.get(2) {
+                push_entity(out, seen, id.to_string());
+            }
+        }
+        for (level, index) in indices.iter().enumerate().skip(2) {
+            if matches!(index, Index::Seq(_)) {
+                self.push_id_at(&indices[..=level], out, seen);
+            }
+        }
+    }
+
+    /// The entity ids a container value's own path names — a list
+    /// insert's new member map or a map-inserted child container.
+    fn entities_at(&self, cid: &ContainerID, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+        let Some(path) = self.doc.get_path_to_container(cid) else {
+            return;
+        };
+        let indices: Vec<Index> = path.into_iter().map(|(_, i)| i).collect();
+        self.path_entities(&indices, out, seen);
+    }
+
+    /// The `"id"` of the map at `indices` (a `Seq`-addressed entity:
+    /// track, clip, note, effect, lane, pad, return) — or a string
+    /// list member (`slot.variants` holds pattern ids).
+    fn push_id_at(&self, indices: &[Index], out: &mut Vec<String>, seen: &mut HashSet<String>) {
+        match self.doc.get_by_path(indices) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => {
+                if let Some(ValueOrContainer::Value(LoroValue::String(id))) = m.get("id") {
+                    push_entity(out, seen, id.to_string());
+                }
+            }
+            Some(ValueOrContainer::Value(LoroValue::String(id))) => {
+                push_entity(out, seen, id.to_string());
+            }
+            _ => {}
+        }
     }
 
     /// `diff(from, to)` minus every op touching `project.chat` and the
@@ -1049,6 +1250,23 @@ fn history_entry(meta: &ChangeMeta) -> HistoryEntry {
         peer: meta.id.peer,
         hidden,
     }
+}
+
+/// The `project.*` collections whose member map keys ARE entity ids.
+/// Everything else keyed under `project` (`energy` tick keys, `sends`
+/// return ids, `row_lengths` midi keys) is not an entity and reports
+/// nothing.
+fn is_entity_collection(key: &str) -> bool {
+    matches!(key, K_PATTERNS | K_SLOTS | K_SECTIONS | K_AUDIO)
+}
+
+/// Appends `id` to `out` deduped (via `seen`), honoring
+/// [`REMOTE_EDIT_ENTITIES_MAX`].
+fn push_entity(out: &mut Vec<String>, seen: &mut HashSet<String>, id: String) {
+    if out.len() >= REMOTE_EDIT_ENTITIES_MAX || !seen.insert(id.clone()) {
+        return;
+    }
+    out.push(id);
 }
 
 /// A change's display label: the envelope `msg`, or a

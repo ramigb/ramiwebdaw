@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bindPeers, pollPeers } from "./peers";
+import { bindPeers, displayName, pollPeers } from "./peers";
 import SharePanel from "./SharePanel";
 import { FakeTransport } from "./transport/fake";
 
@@ -133,8 +133,11 @@ describe("SharePanel", () => {
     await waitFor(() =>
       expect(screen.getAllByTestId("peer-avatar")).toHaveLength(2),
     );
-    // A still-handshaking peer gets the "connecting…" title suffix.
-    expect(screen.getByTitle("bb-second (connecting…)")).toBeDefined();
+    // Unnamed peers label as numbered Guests (sorted peer-id order:
+    // aa-first → Guest 1, bb-second → Guest 2); a still-handshaking
+    // peer gets the "connecting…" title suffix.
+    expect(screen.getByTitle("Guest 2 (connecting…)")).toBeDefined();
+    expect(screen.getByTitle("Guest 1")).toBeDefined();
     // Six peers collapse to four avatars plus a "+2" chip.
     reply.peers = Array.from({ length: 6 }, (_, i) => ({
       peer: `peer-${i}`,
@@ -176,7 +179,8 @@ describe("SharePanel", () => {
     );
     render(() => <SharePanel transport={t} />);
     const label = await screen.findByTestId("peer-agent");
-    expect(label.textContent).toContain("aa's agent");
+    // aa-busy is the first unnamed peer in sort order → "Guest 1".
+    expect(label.textContent).toContain("Guest 1's agent");
     // The idle peer gets no label.
     expect(screen.getAllByTestId("peer-agent")).toHaveLength(1);
   });
@@ -206,10 +210,10 @@ describe("SharePanel", () => {
     await openShare();
     // A still-handshaking peer can't be followed — its row has no button.
     expect(
-      screen.queryByRole("button", { name: "Follow bb's view" }),
+      screen.queryByRole("button", { name: "Follow Guest 2's view" }),
     ).toBeNull();
     const btn = await screen.findByRole("button", {
-      name: "Follow aa's view",
+      name: "Follow Guest 1's view",
     });
     expect(btn.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(btn);
@@ -245,7 +249,7 @@ describe("SharePanel", () => {
     render(() => <SharePanel transport={t} />);
     await openShare();
     const btn = await screen.findByRole("button", {
-      name: "Follow aa's view",
+      name: "Follow Guest's view",
     });
     // Pressed is the store's `following` — straight from list_peers.
     expect(btn.getAttribute("aria-pressed")).toBe("true");
@@ -363,5 +367,123 @@ describe("SharePanel", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("share-popover")).toBeNull(),
     );
+  });
+
+  const nameCalls = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls.filter(
+      ([c]) => (c as { cmd?: string }).cmd === "set_display_name",
+    );
+
+  const nameField = () =>
+    screen.getByRole("textbox", { name: "Your name" }) as HTMLInputElement;
+
+  it("name_field_saves_on_enter_and_shows_the_saved_value", async () => {
+    const t = new FakeTransport();
+    const dispatch = vi.spyOn(t, "dispatch");
+    render(() => <SharePanel transport={t} />);
+    await openShare();
+    const field = nameField();
+    fireEvent.input(field, { target: { value: " Sam " } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => expect(nameCalls(dispatch)).toHaveLength(1));
+    // The trimmed draft goes out on the wire.
+    expect(nameCalls(dispatch)[0][0]).toEqual({
+      cmd: "set_display_name",
+      args: { name: "Sam" },
+    });
+    // The saved value (read back through list_peers) stays shown.
+    await waitFor(() => expect(field.value).toBe("Sam"));
+  });
+
+  it("name_field_saves_on_blur_and_retyping_the_same_name_dispatches_nothing", async () => {
+    const t = new FakeTransport();
+    const dispatch = vi.spyOn(t, "dispatch");
+    render(() => <SharePanel transport={t} />);
+    await openShare();
+    const field = nameField();
+    // Blurring an untouched field sends nothing.
+    fireEvent.blur(field);
+    await Promise.resolve();
+    expect(nameCalls(dispatch)).toHaveLength(0);
+    fireEvent.input(field, { target: { value: "Sam" } });
+    fireEvent.blur(field);
+    await waitFor(() => expect(nameCalls(dispatch)).toHaveLength(1));
+    // The save round-trips through list_peers before the next blur.
+    await waitFor(() => expect(displayName()).toBe("Sam"));
+    // The same value again — no second dispatch.
+    fireEvent.blur(field);
+    await Promise.resolve();
+    expect(nameCalls(dispatch)).toHaveLength(1);
+  });
+
+  it("name_field_rejection_shows_a_friendly_error_and_keeps_the_draft", async () => {
+    const t = new FakeTransport();
+    render(() => <SharePanel transport={t} />);
+    await openShare();
+    const field = nameField();
+    // 33 chars — over the limit (jsdom strips newlines on set, so a
+    // control-char name can't be exercised through the field).
+    const tooLong = "x".repeat(33);
+    fireEvent.input(field, { target: { value: tooLong } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Couldn't save your name");
+    expect(alert.textContent).not.toMatch(/[{}"]/);
+    expect(field.value).toBe(tooLong);
+  });
+
+  it("name_field_escape_restores_the_saved_name_without_closing", async () => {
+    const t = new FakeTransport();
+    render(() => <SharePanel transport={t} />);
+    await openShare();
+    const field = nameField();
+    fireEvent.input(field, { target: { value: "Sam" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => expect(displayName()).toBe("Sam"));
+    fireEvent.input(field, { target: { value: "Other" } });
+    fireEvent.keyDown(field, { key: "Escape" });
+    // The draft rolls back to the saved name and nothing closes.
+    expect(field.value).toBe("Sam");
+    expect(screen.getByTestId("share-popover")).toBeDefined();
+  });
+
+  it("peer_labels_show_names_and_never_the_node_id", async () => {
+    const t = new FakeTransport();
+    await t.dispatch({ cmd: "create_invite", args: {} });
+    const hexA = "a".repeat(64);
+    const hexB = "b".repeat(64);
+    const real = t.query.bind(t);
+    const reply = {
+      peers: [
+        { peer: hexA, name: "Sam", connected: true },
+        { peer: hexB, connected: true },
+      ],
+      hosting: true,
+      joined: false,
+      following: null,
+    };
+    vi.spyOn(t, "query").mockImplementation((q) =>
+      (q as { query?: string }).query === "list_peers"
+        ? Promise.resolve(reply)
+        : real(q),
+    );
+    render(() => <SharePanel transport={t} />);
+    await waitFor(() =>
+      expect(screen.getAllByTestId("peer-avatar")).toHaveLength(2),
+    );
+    // The strip: initials + name titles, never the hex id.
+    expect(screen.getByTitle("Sam")).toBeDefined();
+    await openShare();
+    const pop = screen.getByTestId("share-popover");
+    const rows = screen.getAllByTestId("peer-row");
+    expect(rows[0].textContent).toContain("Sam");
+    // Sole unnamed peer → "Guest"; the named one keeps its name.
+    expect(rows[1].textContent).toContain("Guest");
+    // The id lives only on data-peer attributes — never in text.
+    expect(pop.textContent).not.toContain(hexA);
+    expect(pop.textContent).not.toContain(hexB);
+    expect(rows[0].getAttribute("data-peer")).toBe(hexA);
+    // The name field rides every session state, hosting included.
+    expect(nameField()).toBeDefined();
   });
 });

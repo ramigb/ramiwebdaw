@@ -174,3 +174,5 @@ One row per round, newest at the bottom.
 | c60 | 1h02m | C-331, C-346 | ok | MP3 export (0-frame drift); Project menu Save/Open/New + Ctrl+S |
 | c62 | 0h44m | C-334, C-335, C-338 | ok | settings cmds + panel, MP3 export UI; milestones-check M16 PASS |
 | c62 | 1h45m | C-336 | ok | polish sweep (1 fix); M16 critic, 0 high; M16 done |
+| c63 | 0h39m | C-341, C-193, C-262, C-45, C-227 | ok | display names; stricter M9/M13 gates; ASIO/DirectML deferrals logged; C-69 blocked |
+| c63 | 1h45m | C-342, C-344 | ok | edit flash with names; guest-to-guest audio bug fixed; check.sh OK |

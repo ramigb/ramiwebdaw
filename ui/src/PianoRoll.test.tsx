@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import PianoRoll from "./PianoRoll";
-import { bindPeers, peerColor } from "./peers";
+import { bindPeers, peerColor, pollPeers } from "./peers";
 import { createMirror } from "./store";
 import { FakeTransport } from "./transport/fake";
 
@@ -763,6 +763,7 @@ describe("piano multiplayer presence", () => {
       peers: [
         {
           peer: "peer-bb",
+          name: "Sam",
           connected: true,
           presence: {
             view: "piano",
@@ -802,6 +803,93 @@ describe("piano multiplayer presence", () => {
     );
     const tag = utils.getByTestId(`piano-peer-tag-${noteId}`);
     expect(tag.getAttribute("data-peer")).toBe("peer-bb");
-    expect(tag.textContent).toBe("pe");
+    // The label is the peer's display name ("Sam" → "SA"), the id
+    // only on the data-peer attribute.
+    expect(tag.textContent).toBe("SA");
+    expect(tag.getAttribute("title")).toContain("Sam");
+    expect(tag.getAttribute("title")).not.toContain("peer-bb");
+  });
+
+  it("a remote edit flashes the edited notes with one name tag", async () => {
+    const transport = new FakeTransport();
+    const { patternId } = await seedProject(transport);
+    const added = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [
+          { key: 60, start: 0, len: 240, vel: 0.8 },
+          { key: 64, start: 480, len: 240, vel: 0.8 },
+        ],
+      },
+    });
+    if (!added.ok) throw new Error("add_notes failed");
+    const ids = (added.value as { note_ids?: string[] }).note_ids ?? [];
+    expect(ids).toHaveLength(2);
+
+    const reply = {
+      peers: [
+        {
+          peer: "peer-bb",
+          name: "Sam",
+          connected: true,
+          presence: null,
+        },
+      ],
+      hosting: true,
+      joined: false,
+      following: null,
+      recent_edits: [] as {
+        seq: number;
+        peer: string | null;
+        doc_peer: string;
+        agent: boolean;
+        entities: string[];
+      }[],
+    };
+    const real = transport.query.bind(transport);
+    vi.spyOn(transport, "query").mockImplementation((q) =>
+      (q as { query?: string }).query === "list_peers"
+        ? Promise.resolve(reply)
+        : real(q),
+    );
+
+    const Harness = () => {
+      const context = createMirror(transport);
+      return <PianoRoll transport={transport} context={context} />;
+    };
+    const utils = render(() => <Harness />);
+    bindPeers(transport);
+    await waitFor(() => utils.getByTestId("piano-canvas"));
+
+    // The peer edits both notes in one burst: each rings in their
+    // color, the first in start order carries the "Sam" tag.
+    reply.recent_edits = [
+      {
+        seq: 1,
+        peer: "peer-bb",
+        doc_peer: "9",
+        agent: false,
+        entities: [ids[0], ids[1]],
+      },
+    ];
+    pollPeers();
+    await waitFor(() => utils.getByTestId(`piano-flash-note-${ids[0]}`));
+    const first = utils.getByTestId(`piano-flash-note-${ids[0]}`);
+    expect(first.getAttribute("style") ?? "").toContain(
+      `inset 0 0 0 2px ${peerColor("peer-bb")}`,
+    );
+    utils.getByTestId(`piano-flash-note-${ids[1]}`);
+    const tag = utils.getByTestId(`piano-flash-tag-${ids[0]}`);
+    expect(tag.textContent).toBe("Sam");
+    // One tag per peer — the second note rings untagged.
+    expect(utils.queryByTestId(`piano-flash-tag-${ids[1]}`)).toBeNull();
+
+    // …and the rings go away when the flash ends (~1.5 s).
+    await waitFor(
+      () =>
+        expect(utils.queryByTestId(`piano-flash-note-${ids[0]}`)).toBeNull(),
+      { timeout: 4000 },
+    );
   });
 });

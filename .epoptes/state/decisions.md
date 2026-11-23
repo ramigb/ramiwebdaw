@@ -261,3 +261,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-23 · c62 C-334: output reopen must keep the recording input, fixed inside C-334 (its own breakage) · C-345 point 3
 2026-11-23 · c62 M16 critic med findings (recording guard, export overwrite, token to LLM, src-tauri MCP) go to 'For Rami', not cards · C-345 point 3; none is high, so M16 can close
 2026-11-23 · c62 M16 counts as done with hero evals + installer open · both are D4 manual (goal.json, decision c60)
+2026-11-23 · c63 C-45 and C-227 closed by logging the deferral (architecture Deviations) · both cards offer "or log"; ASIO/DirectML need a Windows build
+2026-11-23 · c63 C-69 blocked: headless side done by C-334, src-tauri launch wiring needs Windows · C-345 point 4
+2026-11-23 · c63 C-342: list_peers.recent_edits is cosmetic (doc_peer claimed in presence, never trusted); a join's initial sync is never recorded; a row flash hides the same peer's grid ring · flash the precise element only
+2026-11-23 · c63 C-344: fetch_missing retries with backoff (250 ms → 5 s, ~10 min) · test proved a guest's audio never reached another guest

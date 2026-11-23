@@ -32,16 +32,18 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
-import {
-  ArrowDown,
-  ArrowUp,
-  Power,
-  SlidersHorizontal,
-  X,
-} from "lucide-solid";
+import { ArrowDown, ArrowUp, Power, SlidersHorizontal, X } from "lucide-solid";
 import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
 import { actionForCmd, uiError, type UiError } from "./uiError";
+import {
+  flashStatus,
+  flashTagAt,
+  FlashRing,
+  FlashStatus,
+  hostFlash,
+  type FlashHost,
+} from "./editFlash";
 
 /** `STRIP_*`/`SEND_*` ranges in crates/core/src/model.rs. */
 const DB_MIN = -120;
@@ -522,6 +524,27 @@ export default function Mixer(props: {
     return out;
   });
 
+  // M15 remote-edit flashes: a peer's (or their agent's) edit rings
+  // the strip for a track/bus entity and the fx row for an effect
+  // entity — the first flashed element per peer carries the name tag.
+  // Pure rendering off the shared peers store.
+  const flashHosts = createMemo<FlashHost[]>(() =>
+    strips().flatMap((s) => [
+      { el: `strip-${s.id}`, ids: [s.id] },
+      ...s.strip.fx.map((f) => ({ el: `fx-${f.id}`, ids: [f.id] })),
+    ]),
+  );
+  const flashTags = flashTagAt(flashHosts);
+  const flashLines = flashStatus(flashHosts, (id) => {
+    const s = strips().find((s) => s.id === id);
+    if (s !== undefined) return s.name;
+    for (const s2 of strips()) {
+      const f = s2.strip.fx.find((f) => f.id === id);
+      if (f !== undefined) return `${s2.name} ${kindName(f.kind)}`;
+    }
+    return undefined;
+  });
+
   const anySolo = () => strips().some((s) => s.kind === "track" && s.solo);
 
   /** Track strips — the only valid compressor sidechain sources. */
@@ -613,7 +636,30 @@ export default function Mixer(props: {
               }}
               data-testid={`strip-${s.id}`}
               title={stripTitle(s)}
+              style={{
+                position:
+                  hostFlash([s.id]) !== undefined ? "relative" : undefined,
+              }}
             >
+              <Show when={hostFlash([s.id])} keyed>
+                {(f) => (
+                  <FlashRing
+                    flash={f}
+                    testid={`mixer-flash-strip-${s.id}`}
+                    tag={flashTags().has(`strip-${s.id}`)}
+                    tagTestid={`mixer-flash-tag-strip-${s.id}`}
+                    // Just above the fader's dB readout on the right:
+                    // the strip's only text-free corner (the name is
+                    // top, meter ticks bottom-left, dB value bottom).
+                    tagStyle={{
+                      top: "auto",
+                      left: "auto",
+                      bottom: "18px",
+                      right: "0",
+                    }}
+                  />
+                )}
+              </Show>
               <div class="strip-head">
                 <Show when={s.color !== null}>
                   <span
@@ -689,7 +735,30 @@ export default function Mixer(props: {
                       const key = () => `${s.id}:${f.id}`;
                       const expanded = () => expandedFx() === key();
                       return (
-                        <div class="fx" data-testid={`fx-${f.id}`}>
+                        <div
+                          class="fx"
+                          data-testid={`fx-${f.id}`}
+                          style={{
+                            position:
+                              hostFlash([f.id]) !== undefined
+                                ? "relative"
+                                : undefined,
+                          }}
+                        >
+                          <Show when={hostFlash([f.id])} keyed>
+                            {(fl) => (
+                              <FlashRing
+                                flash={fl}
+                                testid={`mixer-flash-fx-${f.id}`}
+                                tag={flashTags().has(`fx-${f.id}`)}
+                                tagTestid={`mixer-flash-tag-fx-${f.id}`}
+                                // On the icon-controls row (20 px name
+                                // row + 2 px gap), off the effect's
+                                // kind-name text.
+                                tagStyle={{ top: "22px" }}
+                              />
+                            )}
+                          </Show>
                           {/* C-312: the name gets the strip's full width
                               on its own row; the four slot controls sit
                               on a second row so long kind names never
@@ -1114,6 +1183,7 @@ export default function Mixer(props: {
           )}
         </For>
       </div>
+      <FlashStatus lines={flashLines()} />
     </div>
   );
 }

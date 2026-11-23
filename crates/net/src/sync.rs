@@ -28,8 +28,8 @@ use crate::blob::{self, BlobConfig};
 use crate::endpoint::{
     decode_frame, encode, lock, read_frame, write_frame, Frame, HostState, CLOSE_PROTOCOL,
 };
-use crate::MAX_PRESENCE_SELECTION;
 use crate::{connect, BlobStore, Host, NetError, PeerConn, Presence, Ticket};
+use crate::{MAX_PRESENCE_BYTES, MAX_PRESENCE_SELECTION};
 
 /// Outbound queue depth per peer. A full queue drops the *send* but never
 /// the ops: `PeerState::synced_vv` stays stale and the next pass retries.
@@ -764,17 +764,27 @@ impl SyncSession {
     }
 
     /// Sets this node's presence — the ephemeral `{view, target,
-    /// selection, playing, agent_busy}` every peer sees through
+    /// selection, playing, agent_busy, name}` every peer sees through
     /// [`SyncSession::presence`]. No-ops when the value is unchanged;
     /// otherwise a `Frame::Presence` queues on every link. The latest is
     /// also re-sent to each link as it attaches, so late joiners see it.
-    /// A selection over [`MAX_PRESENCE_SELECTION`] is truncated so the
-    /// payload stays inside the [`MAX_PRESENCE_BYTES`] wire cap.
+    /// The name is sanitized like the parse side's; a selection over
+    /// [`MAX_PRESENCE_SELECTION`] is truncated, then shrunk further if
+    /// the payload still exceeds [`MAX_PRESENCE_BYTES`] — an oversized
+    /// presence is never sent.
     ///
     /// A full outbound queue drops the send — presence is lossy, the
     /// next update just retries.
     pub fn set_local_presence(&self, mut presence: Presence) {
+        Presence::sanitize_name(&mut presence.name);
+        Presence::sanitize_doc_peer(&mut presence.doc_peer);
         presence.selection.truncate(MAX_PRESENCE_SELECTION);
+        // The wire cap is on BYTES and selection ids are unbounded —
+        // drop ids off the tail until the payload fits (with a ≤32-char
+        // name and no selection a presence always does).
+        while !presence.selection.is_empty() && presence.encode().len() > MAX_PRESENCE_BYTES {
+            presence.selection.pop();
+        }
         {
             let mut local = self.inner.local_presence_lock();
             if local.as_ref() == Some(&presence) {

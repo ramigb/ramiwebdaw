@@ -3,10 +3,15 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import Mixer from "./Mixer";
+import { bindPeers, inSession, peerColor, pollPeers } from "./peers";
 import { createMirror } from "./store";
 import { FakeTransport } from "./transport/fake";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // The peers store is module-level — drop any session a test bound.
+  bindPeers(null);
+});
 
 const dispatch = async (
   transport: FakeTransport,
@@ -294,7 +299,7 @@ describe("mixer view", () => {
     ).toHaveLength(0);
   });
 
-  it("each strip's pan row carries a visible \"Pan\" label and the slider is named", async () => {
+  it('each strip\'s pan row carries a visible "Pan" label and the slider is named', async () => {
     const transport = new FakeTransport();
     const track = await addTrack(transport, "Bass");
     const { getByTestId } = await renderMixer(transport);
@@ -304,9 +309,7 @@ describe("mixer view", () => {
       const label = getByTestId(`strip-${id}`).querySelector(
         ".strip-pan .pan-label",
       );
-      expect(label?.textContent, `${id} is missing the Pan label`).toBe(
-        "Pan",
-      );
+      expect(label?.textContent, `${id} is missing the Pan label`).toBe("Pan");
     }
     expect(getByTestId(`strip-pan-${track}`).getAttribute("aria-label")).toBe(
       "Pan Bass",
@@ -874,5 +877,77 @@ describe("mixer meters", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("mixer remote-edit flashes", () => {
+  /** A mutable list_peers reply — push recent_edits, then pollPeers(). */
+  const replyWith = () => ({
+    peers: [{ peer: "peer-dd", name: "Sam", connected: true }],
+    hosting: true,
+    joined: false,
+    following: null,
+    recent_edits: [] as {
+      seq: number;
+      peer: string | null;
+      doc_peer: string;
+      agent: boolean;
+      entities: string[];
+    }[],
+  });
+
+  const mockListPeers = (
+    transport: FakeTransport,
+    reply: Record<string, unknown>,
+  ) => {
+    const real = transport.query.bind(transport);
+    vi.spyOn(transport, "query").mockImplementation((q) =>
+      (q as { query?: string }).query === "list_peers"
+        ? Promise.resolve(reply)
+        : real(q),
+    );
+  };
+
+  it("a track edit rings the strip and an effect edit its fx row, one name tag per peer", async () => {
+    const transport = new FakeTransport();
+    const track = await addTrack(transport);
+    const { effect_id } = (await dispatch(transport, {
+      cmd: "add_effect",
+      args: { track, kind: "eq" },
+    })) as { effect_id: string };
+    const reply = replyWith();
+    mockListPeers(transport, reply);
+    const { getByTestId, queryByTestId } = await renderMixer(transport);
+    await waitFor(() => expect(inSession()).toBe(true));
+    await waitFor(() => getByTestId(`fx-${effect_id}`));
+
+    // A remote track edit rings the strip in the peer's color and
+    // tags it; an effect edit rings the fx row. The strip is the first
+    // flashed element in view order, so it keeps the one tag.
+    reply.recent_edits = [
+      {
+        seq: 1,
+        peer: "peer-dd",
+        doc_peer: "3",
+        agent: false,
+        entities: [track, effect_id],
+      },
+    ];
+    pollPeers();
+    await waitFor(() => getByTestId(`mixer-flash-strip-${track}`));
+    expect(
+      getByTestId(`mixer-flash-strip-${track}`).getAttribute("style") ?? "",
+    ).toContain(`inset 0 0 0 2px ${peerColor("peer-dd")}`);
+    getByTestId(`mixer-flash-fx-${effect_id}`);
+    const tag = getByTestId(`mixer-flash-tag-strip-${track}`);
+    expect(tag.textContent).toBe("Sam");
+    expect(queryByTestId(`mixer-flash-tag-fx-${effect_id}`)).toBeNull();
+
+    // …and the rings go away when the flash ends (~1.5 s).
+    await waitFor(
+      () => expect(queryByTestId(`mixer-flash-strip-${track}`)).toBeNull(),
+      { timeout: 4000 },
+    );
+    expect(queryByTestId(`mixer-flash-fx-${effect_id}`)).toBeNull();
   });
 });

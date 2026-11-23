@@ -253,6 +253,7 @@ mod tests {
                 "set_audio_config",
                 "set_latency_offset",
                 "run_latency_calibration",
+                "set_display_name",
                 "set_mcp_server",
                 "export_mix",
                 "import_audio",

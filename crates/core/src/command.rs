@@ -2266,6 +2266,27 @@ pub enum Command {
     /// Example: `{"cmd":"run_latency_calibration","args":{}}`
     RunLatencyCalibration {},
 
+    /// Set your display name — the name peers see for you in a
+    /// multiplayer session (your edits and cursor are labeled "Sam" /
+    /// "Sam's agent").
+    ///
+    /// `name`: free text, at most 32 characters after trimming;
+    /// control characters (newlines, tabs) are rejected — pass a
+    /// single-line name. An empty or whitespace-only name clears it:
+    /// peers then see no name for you. Runtime setting: kept in the
+    /// app's settings.json, never in the project document, NOT
+    /// undoable. While a sync session is live the host re-publishes
+    /// your presence right away so peers see the new name; read it
+    /// back any time via `list_peers` → `display_name`. Returns
+    /// `{"display_name":<string|null>}`.
+    ///
+    /// Example: `{"cmd":"set_display_name","args":{"name":"Sam"}}`
+    SetDisplayName {
+        /// Display name, at most 32 characters after trimming; an
+        /// empty string clears it.
+        name: String,
+    },
+
     /// Turn the local MCP streamable-HTTP server on or off — off by
     /// default.
     ///
@@ -3048,6 +3069,7 @@ impl Command {
             Command::SetAudioConfig { .. } => "set_audio_config",
             Command::SetLatencyOffset { .. } => "set_latency_offset",
             Command::RunLatencyCalibration {} => "run_latency_calibration",
+            Command::SetDisplayName { .. } => "set_display_name",
             Command::SetMcpServer { .. } => "set_mcp_server",
             Command::ExportMix { .. } => "export_mix",
             Command::ImportAudio { .. } => "import_audio",
@@ -3887,26 +3909,49 @@ pub enum Query {
     },
 
     /// Who is in the multiplayer session right now, plus each peer's
-    /// live presence.
+    /// live presence and what the remote peers just edited.
     ///
-    /// Returns `{"peers":[{"peer":"<node id>","connected":true|false,
-    /// "presence":{view,target,selection,playing,agent_busy}|null}],
+    /// Returns `{"peers":[{"peer":"<node id>","name":"<display
+    /// name>"|null,"doc_peer":<u64>|null,"connected":true|false,
+    /// "presence":{view,target,selection,playing,agent_busy,name,
+    /// doc_peer}|null}],"recent_edits":[{"seq":<u64>,"peer":"<node
+    /// id>"|null,"doc_peer":<u64>,"agent":bool,"entities":["<entity
+    /// id>",…]}],"display_name":"<your display name>"|null,
     /// "hosting":bool,"joined":bool,"following":"<peer id>"|null}` —
     /// `hosting:true` after `create_invite`, `joined:true` after
     /// `join`; both false means this node is offline (no session).
-    /// `following` is the `follow_peer` target.
+    /// `following` is the `follow_peer` target. `display_name` is YOUR
+    /// `set_display_name` value (null when unset — reported whether or
+    /// not a session is live); each peer row's `name` is that peer's
+    /// own `set_display_name` value as carried by its presence (null
+    /// when unset or not yet seen).
     ///
     /// `presence` is ephemeral (never in the document): the peer's
     /// focused `show` view + target, its selected entity ids, whether
-    /// it is playing, and whether an agent `begin_tx` group is open.
-    /// A peer listed with `connected:false` is still finishing its
-    /// join handshake, OR is a peer with no direct link whose presence
-    /// the host relayed (peers link only the host — the star topology —
-    /// but still see every other peer this way; such a peer shows
+    /// it is playing, whether an agent `begin_tx` group is open, its
+    /// display name, and its `doc_peer` — the peer's Loro doc peer id
+    /// as decimal text (also the row's `doc_peer` string; null until
+    /// the peer's presence carries it). A peer listed with
+    /// `connected:false` is still finishing its join handshake, OR is
+    /// a peer with no direct link whose presence the host relayed
+    /// (peers link only the host — the star topology — but still see
+    /// every other peer this way; such a peer shows
     /// `connected:false` with `presence` set). Peer entries are iroh
-    /// node ids — the sync channel, not a user name.
-    /// Served by the host (the app or `rdaw-headless`) — a
-    /// document-only core answers `engine_required`.
+    /// node ids — the sync channel; the human label is the `name`
+    /// field.
+    ///
+    /// `recent_edits` is the last ≤32 remote-edit bursts, oldest
+    /// first: `seq` grows monotonically within the session, `peer` is
+    /// the node whose presence `doc_peer` matches (null when no row
+    /// claims it), `doc_peer` the authoring Loro peer id as decimal
+    /// text (a string — u64 ids overflow JSON numbers), `agent`
+    /// whether the commits carried an `agent:` origin ("Sam's agent"
+    /// vs "Sam"), and `entities` the entity ids the burst created,
+    /// edited or moved (deduped, ≤64). Attribute a row to a person by
+    /// matching `doc_peer` to a peer row's `doc_peer`. Cleared on
+    /// new/open/join/leave. Served by the host (the app or
+    /// `rdaw-headless`) — a document-only core answers
+    /// `engine_required`.
     ///
     /// Example: `{"query":"list_peers","args":{}}`
     ListPeers {},
@@ -4408,6 +4453,12 @@ mod tests {
             (Command::SetLatencyOffset { ms: 0.0 }, "set_latency_offset"),
             (Command::RunLatencyCalibration {}, "run_latency_calibration"),
             (
+                Command::SetDisplayName {
+                    name: String::new(),
+                },
+                "set_display_name",
+            ),
+            (
                 Command::SetMcpServer {
                     enabled: true,
                     port: None,
@@ -4781,6 +4832,9 @@ mod tests {
             },
             Command::SetLatencyOffset { ms: 0.0 },
             Command::RunLatencyCalibration {},
+            Command::SetDisplayName {
+                name: String::new(),
+            },
             Command::SetMcpServer {
                 enabled: true,
                 port: None,

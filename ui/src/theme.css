@@ -70,6 +70,11 @@
   --track-10: #a365e0;
   --track-11: #d6409f;
   --track-12: #e93d82;
+
+  /* Remote-edit flash (multiplayer): how long a peer's edit rings the
+   * element in their color, and the fill strength under the 2 px ring. */
+  --flash-ms: 1500ms;
+  --flash-fill: 16%;
 }
 
 /* Settings → Sample folders / MCP server: a long value in a
@@ -89,4 +94,46 @@
 .settings-mono {
   font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
   text-overflow: ellipsis;
+}
+
+/* Announcement-only element (the edit-flash status lines): clipped
+ * out of the layout but still in the accessibility tree. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Remote-edit flash: the ring pops in, holds, and eases out just as
+ * the flash ends (the overlay is removed at --flash-ms regardless).
+ * Reduced motion shows the ring, then removes it — no animation. */
+@keyframes edit-flash {
+  0% {
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.edit-flash {
+  animation: edit-flash var(--flash-ms) linear both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .edit-flash {
+    animation: none;
+  }
 }

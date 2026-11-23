@@ -77,8 +77,8 @@ pub enum Frame {
         /// Declared byte length of the blob body that follows.
         size: u64,
     },
-    /// Ephemeral presence: the sender's live view/selection/play state —
-    /// a JSON [`crate::Presence`] in `bytes` (≤
+    /// Ephemeral presence: the sender's live view/selection/play state
+    /// and display name — a JSON [`crate::Presence`] in `bytes` (≤
     /// [`crate::MAX_PRESENCE_BYTES`]), never stored in the document.
     /// `from` is the sender's endpoint id: the host ignores the claim and
     /// stamps the link's authenticated id before relaying to every other

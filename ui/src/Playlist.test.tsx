@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import Playlist from "./Playlist";
-import { bindPeers, inSession, peerColor } from "./peers";
+import { bindPeers, inSession, peerColor, pollPeers } from "./peers";
 import type { ProjectContext } from "./store";
 import { FakeTransport } from "./transport/fake";
 
@@ -1288,9 +1288,9 @@ describe("playlist clip gain + fades", () => {
       args: { clip, curve: "equal_power" },
     });
     await waitFor(() =>
-      expect(
-        (getByTestId("clip-fade-curve") as HTMLSelectElement).value,
-      ).toBe("equal_power"),
+      expect((getByTestId("clip-fade-curve") as HTMLSelectElement).value).toBe(
+        "equal_power",
+      ),
     );
   });
 });
@@ -1498,9 +1498,9 @@ describe("playlist normalize + strip silence", () => {
     expect((getByTestId("strip-threshold") as HTMLInputElement).value).toBe(
       "-50",
     );
-    expect(
-      (getByTestId("strip-min-silence") as HTMLInputElement).value,
-    ).toBe("200");
+    expect((getByTestId("strip-min-silence") as HTMLInputElement).value).toBe(
+      "200",
+    );
     expect((getByTestId("strip-pad") as HTMLInputElement).value).toBe("10");
     expect((getByTestId("strip-fade") as HTMLInputElement).value).toBe("5");
   });
@@ -2045,6 +2045,7 @@ describe("playlist multiplayer presence", () => {
     peers: [
       {
         peer: "peer-aa",
+        name: "Sam",
         connected: true,
         presence: {
           view: "playlist",
@@ -2058,6 +2059,13 @@ describe("playlist multiplayer presence", () => {
     hosting: true,
     joined: false,
     following: null,
+    recent_edits: [] as {
+      seq: number;
+      peer: string | null;
+      doc_peer: string;
+      agent: boolean;
+      entities: string[];
+    }[],
   });
 
   const mockListPeers = (
@@ -2097,10 +2105,97 @@ describe("playlist multiplayer presence", () => {
       { timeout: 3000 },
     );
     // ... and the first selected element carries the initials tag —
-    // the peer "cursor".
+    // the peer "cursor". The label is the peer's display name ("Sam"
+    // → "SA"), the id only on the data-peer attribute.
     const tag = getByTestId(`playlist-peer-tag-${clip}`);
     expect(tag.getAttribute("data-peer")).toBe("peer-aa");
-    expect(tag.textContent).toBe("pe");
+    expect(tag.textContent).toBe("SA");
+    expect(tag.getAttribute("title")).toContain("Sam");
+    expect(tag.getAttribute("title")).not.toContain("peer-aa");
+  });
+
+  it("a remote edit flashes its elements in the peer's color with one name tag", async () => {
+    const transport = new FakeTransport();
+    const { track, clip } = await seedClip(transport);
+    const reply = peerReply();
+    mockListPeers(transport, reply);
+    const { getByTestId, queryByTestId, getAllByTestId } =
+      await renderPlaylist(transport);
+    await waitFor(() => expect(inSession()).toBe(true));
+    const clipEl = getByTestId(`playlist-clip-${clip}`);
+    const slot = clipEl.getAttribute("data-slot");
+    expect(typeof slot).toBe("string");
+
+    // Nothing edited yet → no rings.
+    expect(queryByTestId(`playlist-flash-track-${track}`)).toBeNull();
+    expect(queryByTestId(`playlist-flash-clip-${clip}`)).toBeNull();
+
+    // The peer edits the track and the clip's slot in one burst — both
+    // elements ring in the peer's color, but the name tag lands on the
+    // first element only (the lane head).
+    reply.recent_edits = [
+      {
+        seq: 1,
+        peer: "peer-aa",
+        doc_peer: "7",
+        agent: false,
+        entities: [track, slot!],
+      },
+    ];
+    pollPeers();
+    await waitFor(() => getByTestId(`playlist-flash-track-${track}`));
+    const headFlash = getByTestId(`playlist-flash-track-${track}`);
+    expect(headFlash.getAttribute("style") ?? "").toContain(
+      `inset 0 0 0 2px ${peerColor("peer-aa")}`,
+    );
+    expect(headFlash.getAttribute("aria-hidden")).toBe("true");
+    const clipFlash = getByTestId(`playlist-flash-clip-${clip}`);
+    expect(clipFlash.getAttribute("style") ?? "").toContain(
+      `inset 0 0 0 2px ${peerColor("peer-aa")}`,
+    );
+
+    const tag = getByTestId(`playlist-flash-tag-track-${track}`);
+    expect(tag.textContent).toBe("Sam");
+    expect(tag.getAttribute("aria-hidden")).toBe("true");
+    // One tag per peer per view — the clip rings untagged.
+    expect(queryByTestId(`playlist-flash-tag-${clip}`)).toBeNull();
+
+    // One polite line names the edited entity once for the burst.
+    const lines = getAllByTestId("edit-flash-status");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toMatch(/^Sam edited \S/);
+
+    // …and the ring goes away when the flash ends (~1.5 s).
+    await waitFor(
+      () => expect(queryByTestId(`playlist-flash-clip-${clip}`)).toBeNull(),
+      { timeout: 4000 },
+    );
+    expect(queryByTestId("edit-flash-status")).toBeNull();
+  });
+
+  it("an agent-origin edit's tag reads the peer's agent", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const reply = peerReply();
+    mockListPeers(transport, reply);
+    const { getByTestId } = await renderPlaylist(transport);
+    await waitFor(() => expect(inSession()).toBe(true));
+    const slot = getByTestId(`playlist-clip-${clip}`).getAttribute("data-slot");
+
+    reply.recent_edits = [
+      {
+        seq: 1,
+        peer: "peer-aa",
+        doc_peer: "7",
+        agent: true,
+        entities: [slot!],
+      },
+    ];
+    pollPeers();
+    await waitFor(() => getByTestId(`playlist-flash-tag-${clip}`));
+    expect(getByTestId(`playlist-flash-tag-${clip}`).textContent).toBe(
+      "Sam's agent",
+    );
   });
 
   it("local_selection_dispatches_select_in_session", async () => {

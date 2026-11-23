@@ -103,6 +103,15 @@ fn taste_export_contains_no_paths_names_or_peer_ids() {
         &mut core,
         "hats ~60% velocity, see /home/ada/secret_kick_sample.wav",
     );
+    // The display name is app-level identity (C-341): it must never
+    // ride a taste export either.
+    core.dispatch(
+        Command::SetDisplayName {
+            name: "Ada Lovelace".to_string(),
+        },
+        user(),
+    )
+    .expect("set_display_name");
 
     let out = dir.path().join("out.taste");
     let v = export_taste(&mut core, &out);
@@ -111,7 +120,7 @@ fn taste_export_contains_no_paths_names_or_peer_ids() {
     let file = fs::read_to_string(&out).unwrap();
     // Nothing local leaks: not the temp dir, not the file name, not
     // the path in the note, not the core's Loro peer id (decimal or
-    // hex).
+    // hex), not the display name.
     for leak in [
         dir.path().to_string_lossy().into_owned(),
         "secret_kick_sample".to_string(),
@@ -120,6 +129,8 @@ fn taste_export_contains_no_paths_names_or_peer_ids() {
         "\\".to_string(),
         core.peer_id().to_string(),
         format!("{:x}", core.peer_id()),
+        "Ada".to_string(),
+        "Lovelace".to_string(),
     ] {
         assert!(!file.contains(&leak), "export leaks {leak:?}:\n{file}");
     }

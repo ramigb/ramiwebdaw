@@ -5042,6 +5042,24 @@
       "name": "run_latency_calibration"
     },
     {
+      "description": "Set your display name — the name peers see for you in a\nmultiplayer session (your edits and cursor are labeled \"Sam\" /\n\"Sam's agent\").\n\n`name`: free text, at most 32 characters after trimming;\ncontrol characters (newlines, tabs) are rejected — pass a\nsingle-line name. An empty or whitespace-only name clears it:\npeers then see no name for you. Runtime setting: kept in the\napp's settings.json, never in the project document, NOT\nundoable. While a sync session is live the host re-publishes\nyour presence right away so peers see the new name; read it\nback any time via `list_peers` → `display_name`. Returns\n`{\"display_name\":<string|null>}`.\n\nExample: `{\"cmd\":\"set_display_name\",\"args\":{\"name\":\"Sam\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Display name, at most 32 characters after trimming; an\nempty string clears it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_display_name"
+    },
+    {
       "description": "Turn the local MCP streamable-HTTP server on or off — off by\ndefault.\n\n`enabled: true` starts an MCP server on\n`http://127.0.0.1:<port>/mcp` (loopback only) serving the same\ntools as the MCP stdio transport, guarded by a bearer token\ngenerated fresh on each enable; clients send\n`Authorization: Bearer <token>`. `enabled: false` shuts the\nlistener down (the port closes) and forgets the token.\n`port`: TCP port to bind, `0`–`65535` — default `4848`; `0`\nbinds an ephemeral port; a busy port falls back to an\nephemeral one. Enabling while already running is idempotent:\nthe current url/token are returned unchanged (the token does\nNOT rotate and the port does NOT rebind).\n\nReturns `{\"enabled\":true,\"url\":\"http://127.0.0.1:<port>/mcp\",\n\"token\":\"<64 lowercase hex>\"}` when on,\n`{\"enabled\":false,\"url\":null,\"token\":null}` when off — read the\nstate back any time with `get_mcp_server`. Served by the host\n(the app or `rdaw-headless`) — a document-only core answers\n`engine_required`; a host without the MCP dispatch handle\nanswers `unavailable`. Runtime state only: never saved in the\nproject, never synced to peers, NOT undoable.\n\nExample: `{\"cmd\":\"set_mcp_server\",\"args\":{\"enabled\":true,\"port\":4848}}`",
       "input_schema": {
         "additionalProperties": false,
@@ -6984,7 +7002,7 @@
       "name": "job_status"
     },
     {
-      "description": "Who is in the multiplayer session right now, plus each peer's\nlive presence.\n\nReturns `{\"peers\":[{\"peer\":\"<node id>\",\"connected\":true|false,\n\"presence\":{view,target,selection,playing,agent_busy}|null}],\n\"hosting\":bool,\"joined\":bool,\"following\":\"<peer id>\"|null}` —\n`hosting:true` after `create_invite`, `joined:true` after\n`join`; both false means this node is offline (no session).\n`following` is the `follow_peer` target.\n\n`presence` is ephemeral (never in the document): the peer's\nfocused `show` view + target, its selected entity ids, whether\nit is playing, and whether an agent `begin_tx` group is open.\nA peer listed with `connected:false` is still finishing its\njoin handshake, OR is a peer with no direct link whose presence\nthe host relayed (peers link only the host — the star topology —\nbut still see every other peer this way; such a peer shows\n`connected:false` with `presence` set). Peer entries are iroh\nnode ids — the sync channel, not a user name.\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"query\":\"list_peers\",\"args\":{}}`",
+      "description": "Who is in the multiplayer session right now, plus each peer's\nlive presence and what the remote peers just edited.\n\nReturns `{\"peers\":[{\"peer\":\"<node id>\",\"name\":\"<display\nname>\"|null,\"doc_peer\":<u64>|null,\"connected\":true|false,\n\"presence\":{view,target,selection,playing,agent_busy,name,\ndoc_peer}|null}],\"recent_edits\":[{\"seq\":<u64>,\"peer\":\"<node\nid>\"|null,\"doc_peer\":<u64>,\"agent\":bool,\"entities\":[\"<entity\nid>\",…]}],\"display_name\":\"<your display name>\"|null,\n\"hosting\":bool,\"joined\":bool,\"following\":\"<peer id>\"|null}` —\n`hosting:true` after `create_invite`, `joined:true` after\n`join`; both false means this node is offline (no session).\n`following` is the `follow_peer` target. `display_name` is YOUR\n`set_display_name` value (null when unset — reported whether or\nnot a session is live); each peer row's `name` is that peer's\nown `set_display_name` value as carried by its presence (null\nwhen unset or not yet seen).\n\n`presence` is ephemeral (never in the document): the peer's\nfocused `show` view + target, its selected entity ids, whether\nit is playing, whether an agent `begin_tx` group is open, its\ndisplay name, and its `doc_peer` — the peer's Loro doc peer id\nas decimal text (also the row's `doc_peer` string; null until\nthe peer's presence carries it). A peer listed with\n`connected:false` is still finishing its join handshake, OR is\na peer with no direct link whose presence the host relayed\n(peers link only the host — the star topology — but still see\nevery other peer this way; such a peer shows\n`connected:false` with `presence` set). Peer entries are iroh\nnode ids — the sync channel; the human label is the `name`\nfield.\n\n`recent_edits` is the last ≤32 remote-edit bursts, oldest\nfirst: `seq` grows monotonically within the session, `peer` is\nthe node whose presence `doc_peer` matches (null when no row\nclaims it), `doc_peer` the authoring Loro peer id as decimal\ntext (a string — u64 ids overflow JSON numbers), `agent`\nwhether the commits carried an `agent:` origin (\"Sam's agent\"\nvs \"Sam\"), and `entities` the entity ids the burst created,\nedited or moved (deduped, ≤64). Attribute a row to a person by\nmatching `doc_peer` to a peer row's `doc_peer`. Cleared on\nnew/open/join/leave. Served by the host (the app or\n`rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"query\":\"list_peers\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {},

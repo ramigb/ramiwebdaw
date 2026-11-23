@@ -3,19 +3,28 @@
 //! join by ticket on localhost and converge. Everything is `local_only`:
 //! no traffic leaves the machine.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::{RecvStream, SendStream};
-use rdaw_core::{Command, Core, Origin};
+use rdaw_core::{Clip, Command, Core, CoreError, NewNote, Origin};
 use rdaw_net::{DocFuture, Frame, Host, HostOptions, SyncDoc, SyncSession, Ticket, ALPN};
 use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(40);
 /// Fixed test seed, printed so a rare failure reproduces exactly.
 const SEED: u64 = 0xC275_5EED;
-/// ~30 random commands per peer, per the card.
-const EDITS_PER_PEER: usize = 30;
+/// Base seed for the 10-seed structural-race sweep — each run adds its index.
+const SEED_RACES: u64 = 0xC344_0000;
+/// ~40 random commands per peer — enough draws that every structural
+/// kind (remove/move track, add/remove notes) lands at least once.
+const EDITS_PER_PEER: usize = 40;
+/// Fewer edits for the 10-seed sweep so the whole file stays < 90 s.
+const RACE_EDITS_PER_PEER: usize = 12;
+/// The structural kinds C-344 added to the mix — each must land at
+/// least once across a run for the run to have exercised it.
+const NEW_KINDS: [&str; 4] = ["remove_track", "move_track", "add_notes", "remove_notes"];
 /// GM keys of the starter kit's 8 step-sequencer rows.
 const PAD_KEYS: [u64; 8] = [36, 38, 39, 42, 46, 37, 45, 70];
 
@@ -131,9 +140,22 @@ impl Rng {
     }
 }
 
-/// A random valid command against the doc's current state: add/rename a
-/// track, set the tempo, or toggle a step on a pattern that exists.
+/// A random valid command against the doc's current state: add/rename/
+/// remove/move a track, create a pattern, add or remove notes, toggle a
+/// step, or set the tempo. Ids are picked from THIS peer's materialized
+/// project, so a command that races a peer's removal can only fail
+/// "unknown <entity>" at dispatch — `random_edits` absorbs exactly
+/// those and treats anything else as a bug.
+///
+/// `create_pattern` is in the mix so removals of pattern-owning tracks
+/// leave fresh note targets behind — without it `add_notes`/
+/// `remove_notes` could never succeed once the seeded pattern went.
 fn random_cmd(rng: &mut Rng, doc: &SharedDoc) -> Command {
+    struct Pat {
+        id: String,
+        length_ticks: u64,
+        notes: Vec<String>,
+    }
     let (tracks, patterns) = {
         let project = doc.0.lock().unwrap().project();
         (
@@ -142,26 +164,75 @@ fn random_cmd(rng: &mut Rng, doc: &SharedDoc) -> Command {
                 .iter()
                 .map(|t| t.id.clone())
                 .collect::<Vec<String>>(),
-            project.patterns.keys().cloned().collect::<Vec<String>>(),
+            project
+                .patterns
+                .values()
+                .map(|p| Pat {
+                    id: p.id.clone(),
+                    length_ticks: p.length_ticks,
+                    notes: p.notes.iter().map(|n| n.id.clone()).collect(),
+                })
+                .collect::<Vec<Pat>>(),
         )
     };
-    match rng.below(4) {
-        0 => Command::AddTrack {
+    let with_notes: Vec<&Pat> = patterns.iter().filter(|p| !p.notes.is_empty()).collect();
+    match rng.below(12) {
+        0 | 1 => Command::AddTrack {
             kind: "instrument".to_string(),
             instrument_preset: None,
             name: Some(format!("track-{:x}", rng.next())),
             index: None,
         },
-        1 if !tracks.is_empty() => Command::RenameTrack {
+        2 if !tracks.is_empty() => Command::RenameTrack {
             track: rng.pick(&tracks).clone(),
             name: format!("renamed-{:x}", rng.next()),
         },
-        2 if !patterns.is_empty() => Command::ToggleStep {
-            pattern: rng.pick(&patterns).clone(),
+        3 if !patterns.is_empty() => Command::ToggleStep {
+            pattern: rng.pick(&patterns).id.clone(),
             key: *rng.pick(&PAD_KEYS),
             step: rng.below(16),
             vel: None,
             detune: None,
+        },
+        4 if !tracks.is_empty() => Command::RemoveTrack {
+            track: rng.pick(&tracks).clone(),
+        },
+        5 if !tracks.is_empty() => Command::MoveTrack {
+            track: rng.pick(&tracks).clone(),
+            // Any u64 is in bounds — values past the end clamp.
+            index: rng.below(tracks.len() as u64 + 2),
+        },
+        6 | 7 if !patterns.is_empty() => {
+            let pat = rng.pick(&patterns);
+            Command::AddNotes {
+                pattern: pat.id.clone(),
+                notes: (0..=rng.below(3))
+                    .map(|_| NewNote {
+                        // key 0–127, start < length_ticks, len ≥ 1.
+                        key: *rng.pick(&PAD_KEYS),
+                        start: rng.below(pat.length_ticks),
+                        len: 240,
+                        vel: None,
+                        detune: None,
+                    })
+                    .collect(),
+            }
+        }
+        8 | 9 if !with_notes.is_empty() => {
+            let pat = rng.pick(&with_notes);
+            let mut note_ids = pat.notes.clone();
+            let off = rng.below(note_ids.len() as u64) as usize;
+            note_ids.rotate_left(off);
+            note_ids.truncate(1 + rng.below(2) as usize);
+            Command::RemoveNotes {
+                pattern: pat.id.clone(),
+                note_ids,
+            }
+        }
+        10 if !tracks.is_empty() => Command::CreatePattern {
+            track: rng.pick(&tracks).clone(),
+            name: None,
+            length_ticks: None,
         },
         _ => Command::SetTempo {
             bpm: 40.0 + rng.below(261) as f64,
@@ -169,64 +240,203 @@ fn random_cmd(rng: &mut Rng, doc: &SharedDoc) -> Command {
     }
 }
 
-/// Runs `n` seeded random edits on `doc`, notifying the session after each.
-async fn random_edits(doc: SharedDoc, session: Arc<SyncSession>, salt: u64, n: usize) {
-    let mut rng = Rng((SEED ^ salt) | 1);
+/// Per-peer tally of a random-edits run: which command kinds actually
+/// changed the doc, and how many dispatches raced a remote removal
+/// (the only errors the run is allowed to absorb).
+#[derive(Default)]
+struct EditStats {
+    landed: BTreeMap<&'static str, u64>,
+    raced: u64,
+}
+
+impl EditStats {
+    fn merge(&mut self, other: EditStats) {
+        for (k, n) in other.landed {
+            *self.landed.entry(k).or_insert(0) += n;
+        }
+        self.raced += other.raced;
+    }
+}
+
+/// `true` when the dispatch failed because its target raced away — a
+/// remote peer's removal merged between the pick and the commit, so
+/// the id the command names no longer exists. Only `invalid_args`
+/// "unknown <entity>" errors qualify; anything else is a real bug.
+fn raced_removal(e: &CoreError) -> bool {
+    e.code == "invalid_args" && e.message.starts_with("unknown ")
+}
+
+/// Runs `n` seeded random edits on `doc`, notifying the session after
+/// each. Raced-removal errors are counted, every other error panics
+/// naming the seed, the command kind and the message.
+async fn random_edits(
+    doc: SharedDoc,
+    session: Arc<SyncSession>,
+    seed: u64,
+    salt: u64,
+    n: usize,
+) -> EditStats {
+    let mut rng = Rng((seed ^ salt) | 1);
+    let mut stats = EditStats::default();
     for _ in 0..n {
         let cmd = random_cmd(&mut rng, &doc);
-        doc.0
-            .lock()
-            .unwrap()
-            .dispatch(cmd, user())
-            .expect("dispatch");
+        let kind = cmd.name();
+        match doc.0.lock().unwrap().dispatch(cmd, user()) {
+            Ok(ok) => {
+                if ok.changed {
+                    *stats.landed.entry(kind).or_insert(0) += 1;
+                }
+            }
+            Err(e) if raced_removal(&e) => stats.raced += 1,
+            Err(e) => panic!(
+                "seed {seed:#x} salt {salt:#x}: {kind} failed: {} — {}",
+                e.code, e.message
+            ),
+        }
         session.notify_local_change().await;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    stats
+}
+
+/// C-344's bar: each structural kind the mix added landed at least
+/// once — a run that never dispatches one proves nothing about it.
+fn assert_new_kinds(stats: &EditStats, what: &str) {
+    eprintln!(
+        "{what}: landed {:?}, raced-removal tolerated {}",
+        stats.landed, stats.raced
+    );
+    for kind in NEW_KINDS {
+        assert!(
+            stats.landed.get(kind).copied().unwrap_or(0) >= 1,
+            "{what}: {kind} never landed — landed: {:?}, raced: {}",
+            stats.landed,
+            stats.raced
+        );
+    }
+}
+
+/// get_context-level validity on converged peers: every slot points at
+/// a live track and live patterns, every clip at a live slot or audio
+/// id — and all peers report the SAME materialize warnings (a
+/// convergent doc repairs the same way everywhere).
+fn assert_valid_converged(docs: &[&SharedDoc], seed: u64) {
+    let mut warnings: Option<Vec<String>> = None;
+    for (i, doc) in docs.iter().enumerate() {
+        let m = doc.0.lock().unwrap().doc().materialize();
+        let p = &m.project;
+        for s in p.slots.values() {
+            assert!(
+                p.tracks.iter().any(|t| t.id == s.track),
+                "seed {seed:#x} peer {i}: slot {} → removed track {}",
+                s.id,
+                s.track
+            );
+            for v in &s.variants {
+                assert!(
+                    p.patterns.contains_key(v),
+                    "seed {seed:#x} peer {i}: slot {} → missing pattern {v}",
+                    s.id
+                );
+            }
+        }
+        for t in &p.tracks {
+            for c in &t.clips {
+                match c {
+                    Clip::PatternClip { id, slot, .. } => assert!(
+                        p.slots.contains_key(slot),
+                        "seed {seed:#x} peer {i}: clip {id} → missing slot {slot}"
+                    ),
+                    Clip::AudioClip { id, takes, .. } => {
+                        for take in takes {
+                            assert!(
+                                p.audio.contains_key(&take.audio),
+                                "seed {seed:#x} peer {i}: clip {id} → missing audio {}",
+                                take.audio
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        match &warnings {
+            None => warnings = Some(m.warnings.clone()),
+            Some(w) => assert_eq!(
+                m.warnings, *w,
+                "seed {seed:#x} peer {i}: materialize warnings differ across converged peers"
+            ),
+        }
+    }
+}
+
+/// One seeded 3-peer structural-race run: host A holds the real
+/// project, B and C join empty and receive the full history, then all
+/// three fire `edits` random commands at once. The materialized
+/// projects must converge identical AND schema-valid — failures panic
+/// naming the seed. Returns the merged edit stats.
+async fn structural_race(seed: u64, edits: usize) -> EditStats {
+    let (a, ticket) = host_with(Core::new(), "proj-sync").await;
+    let b = join(&ticket, Core::new_empty()).await;
+    let c = join(&ticket, Core::new_empty()).await;
+
+    until("initial sync", Duration::from_secs(15), || {
+        project_json(&a.doc) == project_json(&b.doc) && project_json(&a.doc) == project_json(&c.doc)
+    })
+    .await;
+
+    let mut tasks = Vec::new();
+    for (doc, session, salt) in [
+        (a.doc.clone(), a.session.clone(), 0xAAAA),
+        (b.doc.clone(), b.session.clone(), 0xBBBB),
+        (c.doc.clone(), c.session.clone(), 0xCCCC),
+    ] {
+        tasks.push(tokio::spawn(random_edits(doc, session, seed, salt, edits)));
+    }
+    let mut stats = EditStats::default();
+    for t in tasks {
+        stats.merge(t.await.unwrap());
+    }
+
+    // B's and C's edits reach each other relayed through host A.
+    let converged = || {
+        project_json(&a.doc) == project_json(&b.doc) && project_json(&b.doc) == project_json(&c.doc)
+    };
+    until("convergence", Duration::from_secs(20), converged).await;
+    // Settle: a straggler frame would only push identical state.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        converged(),
+        "peers diverged after settling (seed {seed:#x})"
+    );
+    assert_valid_converged(&[&a.doc, &b.doc, &c.doc], seed);
+    stats
 }
 
 #[tokio::test]
 async fn three_peers_random_concurrent_edits_converge() {
     eprintln!("rng seed: {SEED:#x}");
     tokio::time::timeout(TIMEOUT, async {
-        // Host A holds the real project; B and C join empty and receive
-        // the full history over the session.
-        let (a, ticket) = host_with(Core::new(), "proj-sync").await;
-        let b = join(&ticket, Core::new_empty()).await;
-        let c = join(&ticket, Core::new_empty()).await;
+        // ~40 seeded random commands per peer, all three editing at once.
+        let stats = structural_race(SEED, EDITS_PER_PEER).await;
+        assert_new_kinds(&stats, &format!("seed {SEED:#x}"));
+    })
+    .await
+    .expect("test timed out");
+}
 
-        until("initial sync", Duration::from_secs(15), || {
-            project_json(&a.doc) == project_json(&b.doc)
-                && project_json(&a.doc) == project_json(&c.doc)
-        })
-        .await;
-
-        // ~30 seeded random commands per peer, all three editing at once.
-        let mut tasks = Vec::new();
-        for (doc, session, salt) in [
-            (a.doc.clone(), a.session.clone(), 0xAAAA),
-            (b.doc.clone(), b.session.clone(), 0xBBBB),
-            (c.doc.clone(), c.session.clone(), 0xCCCC),
-        ] {
-            tasks.push(tokio::spawn(random_edits(
-                doc,
-                session,
-                salt,
-                EDITS_PER_PEER,
-            )));
+/// The same race under 10 more seeds — fewer edits each so the sweep
+/// stays quick. Every run must converge valid; across the sweep each
+/// structural kind must have landed at least once.
+#[tokio::test]
+async fn three_peers_structural_races_many_seeds() {
+    tokio::time::timeout(Duration::from_secs(80), async {
+        let mut stats = EditStats::default();
+        for i in 0..10u64 {
+            let seed = SEED_RACES + i;
+            eprintln!("rng seed: {seed:#x}");
+            stats.merge(structural_race(seed, RACE_EDITS_PER_PEER).await);
         }
-        for t in tasks {
-            t.await.unwrap();
-        }
-
-        // B's and C's edits reach each other relayed through host A.
-        let converged = || {
-            project_json(&a.doc) == project_json(&b.doc)
-                && project_json(&b.doc) == project_json(&c.doc)
-        };
-        until("convergence", Duration::from_secs(20), converged).await;
-        // Settle: a straggler frame would only push identical state.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(converged(), "peers diverged after settling");
+        assert_new_kinds(&stats, "10-seed sweep");
     })
     .await
     .expect("test timed out");
@@ -386,7 +596,7 @@ async fn late_joiner_gets_full_history() {
             (a.doc.clone(), a.session.clone(), 0xD1A1),
             (b.doc.clone(), b.session.clone(), 0xD2B2),
         ] {
-            tasks.push(tokio::spawn(random_edits(doc, session, salt, 10)));
+            tasks.push(tokio::spawn(random_edits(doc, session, SEED, salt, 10)));
         }
         for t in tasks {
             t.await.unwrap();

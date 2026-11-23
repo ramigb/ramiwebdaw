@@ -1,8 +1,8 @@
 //! App-settings persistence (product.md §6.9): `<dir>/settings.json`
-//! holds device selections, engine rate/buffer, latency offset and
-//! library folders; a successful settings command rewrites it, and a
-//! restarted dispatcher reloads it. The settings dir is injected —
-//! tests never touch the process environment.
+//! holds device selections, engine rate/buffer, latency offset, the
+//! display name and library folders; a successful settings command
+//! rewrites it, and a restarted dispatcher reloads it. The settings
+//! dir is injected — tests never touch the process environment.
 
 use rdaw_core::{AudioDeviceInfo, Core};
 use rdaw_headless::dispatch::{Dispatcher, OriginKind};
@@ -99,6 +99,52 @@ fn settings_persist_across_restart() {
             .any(|p| p.as_str() == Some(folder.as_str())),
         "{f:?}"
     );
+}
+
+/// C-341: `set_display_name` writes settings.json like every other
+/// settings command; a restarted dispatcher reloads it and reports it
+/// on `list_peers` → `display_name` even with no session live.
+#[test]
+fn display_name_persists_across_restart() {
+    let dir = tempfile::TempDir::new().unwrap();
+
+    let mut d = dispatcher();
+    d.set_settings_dir(dir.path());
+    let r = d.call("set_display_name", json!({"name": "Sam"})).unwrap();
+    assert_eq!(r.value["display_name"], json!("Sam"));
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(settings::file_path(dir.path())).unwrap())
+            .unwrap();
+    assert_eq!(saved["display_name"], json!("Sam"));
+
+    // Restart: the name is re-applied and reported back.
+    let mut d2 = dispatcher();
+    d2.set_settings_dir(dir.path());
+    d2.load_settings();
+    let v = d2.call("list_peers", json!({})).unwrap();
+    assert_eq!(v.value["display_name"], json!("Sam"), "{v:?}");
+}
+
+/// C-341: a saved name `set_display_name` would reject (a newline —
+/// a control character) is dropped on load while the file's other
+/// fields still apply.
+#[test]
+fn bad_saved_display_name_is_dropped() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        settings::file_path(dir.path()),
+        r#"{"display_name":"two\nlines","latency_offset_ms":12.5}"#,
+    )
+    .unwrap();
+
+    let mut d = dispatcher();
+    d.set_settings_dir(dir.path());
+    d.load_settings();
+    let v = d.call("list_peers", json!({})).unwrap();
+    assert_eq!(v.value["display_name"], json!(null), "{v:?}");
+    let v = d.call("list_audio_devices", json!({})).unwrap();
+    assert_eq!(v.value["latency_offset_ms"], json!(12.5), "{v:?}");
 }
 
 /// A corrupt settings.json yields defaults, no panic (untrusted file).

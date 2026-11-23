@@ -1505,3 +1505,14 @@
 {"ts":"2026-11-23T20:52:20.685Z","op":"comment","id":"C-193","text":"M9 gate needs the exact ✓ title","by":"orchestrator","cycle":63}
 {"ts":"2026-11-23T20:52:20.990Z","op":"set","id":"C-262","by":"orchestrator","cycle":63,"column":"done"}
 {"ts":"2026-11-23T20:52:20.993Z","op":"comment","id":"C-262","text":"check_M13 runs core capture land_* tests","by":"orchestrator","cycle":63}
+{"ts":"2026-11-23T20:52:21.331Z","op":"set","id":"C-342","by":"orchestrator","cycle":63,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T21:07:48.246Z","op":"set","id":"C-341","by":"orchestrator","cycle":63,"column":"review"}
+{"ts":"2026-11-23T21:21:01.006Z","op":"set","id":"C-344","by":"orchestrator","cycle":63,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T21:34:49.541Z","op":"set","id":"C-342","by":"orchestrator","cycle":63,"column":"review"}
+{"ts":"2026-11-23T21:34:49.861Z","op":"set","id":"C-344","by":"orchestrator","cycle":63,"column":"review"}
+{"ts":"2026-11-23T22:12:13.901Z","op":"set","id":"C-341","by":"orchestrator","cycle":63,"column":"done"}
+{"ts":"2026-11-23T22:12:13.904Z","op":"comment","id":"C-341","text":"set_display_name + Your name in Share; names and initials everywhere, no ids in text","by":"orchestrator","cycle":63}
+{"ts":"2026-11-23T22:12:14.188Z","op":"set","id":"C-342","by":"orchestrator","cycle":63,"column":"done"}
+{"ts":"2026-11-23T22:12:14.191Z","op":"comment","id":"C-342","text":"remote edits flash in the peer's color with name / name's agent (list_peers.recent_edits)","by":"orchestrator","cycle":63}
+{"ts":"2026-11-23T22:12:14.489Z","op":"set","id":"C-344","by":"orchestrator","cycle":63,"column":"done"}
+{"ts":"2026-11-23T22:12:14.493Z","op":"comment","id":"C-344","text":"guest-to-guest audio test found and fixed a real bug; structural race tests on 10 seeds","by":"orchestrator","cycle":63}

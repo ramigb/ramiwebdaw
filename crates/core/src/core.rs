@@ -30,7 +30,7 @@ use crate::command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRa
 use crate::conflict::{self, Conflict};
 use crate::dice;
 use crate::doc::{
-    insert_forcing_op, key_value, DocError, Materialized, Moment, Origin, ProjectDoc,
+    insert_forcing_op, key_value, DocError, Materialized, Moment, Origin, ProjectDoc, RemoteEdit,
     CHAT_ORIGIN_PREFIX, K_AUDIO, K_AUTOMATION, K_CHAT, K_ENERGY, K_KEY, K_LOOP_REGION, K_MASTER,
     K_METRONOME, K_PATTERNS, K_RETURNS, K_SECTIONS, K_SLOTS, K_STRIP, K_TRACKS,
     MERGE_ORIGIN_PREFIX, TRANSPORT_ORIGIN_PREFIX,
@@ -410,6 +410,11 @@ pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 /// persisted app settings) says otherwise.
 pub const DEFAULT_BUFFER_SIZE: u32 = 256;
 
+/// The character cap `set_display_name` enforces — counted in Unicode
+/// scalar values (`chars().count()`), not bytes. The same limit
+/// `rdaw_net::MAX_PRESENCE_NAME` sanitizes to on the presence wire.
+pub const MAX_DISPLAY_NAME_CHARS: usize = 32;
+
 /// What a validated `preview_sample` target resolves to — the audio
 /// the host decodes and queues on the engine's preview voice. Core
 /// proves it is safe to touch: kit names are checked against the
@@ -571,6 +576,11 @@ pub struct Core {
     /// `run_latency_calibration`); runtime only, never in the doc.
     /// The host skips this much captured audio when a take lands.
     latency_offset_ms: f64,
+    /// The user's display name (`set_display_name`); runtime only,
+    /// never in the doc — the host puts it on the presence it
+    /// broadcasts so peers can label this node's edits "Sam" /
+    /// "Sam's agent".
+    display_name: Option<String>,
     /// Local sample library folders (canonical paths); runtime only,
     /// never in the doc.
     library_folders: Vec<String>,
@@ -691,6 +701,7 @@ impl Core {
             audio_host: "none".to_string(),
             audible: false,
             latency_offset_ms: 0.0,
+            display_name: None,
             library_folders: Vec::new(),
             undo_labels: Vec::new(),
             redo_labels: Vec::new(),
@@ -1034,6 +1045,19 @@ impl Core {
             self.preview = None;
         }
         Ok(changed)
+    }
+
+    /// The remote-authored changes merged since `before` — one entry
+    /// per authoring doc peer + agent flag with the entity ids the
+    /// ops touched (the host serves it as `list_peers` →
+    /// `recent_edits` so the UI can flash what a remote peer — or its
+    /// agent — just edited). `before` is a [`Core::version`] snapshot
+    /// taken before [`Core::import_remote`] merged; an empty slice
+    /// means all known history. Cosmetic metadata only: never fails
+    /// and never panics on untrusted ops — a bad `before` yields an
+    /// empty list.
+    pub fn remote_edits(&self, before: &[u8]) -> Vec<RemoteEdit> {
+        self.doc.remote_edits(before)
     }
 
     /// Branches this project: identical content and history under a NEW Loro
@@ -1581,6 +1605,7 @@ impl Core {
                 buffer_size,
             } => self.set_audio_config(sample_rate, buffer_size),
             Command::SetLatencyOffset { ms } => self.set_latency_offset(ms),
+            Command::SetDisplayName { name } => self.set_display_name(&name),
             // Loopback calibration drives the engine's recorder — the
             // document core deliberately does not know it, like
             // `render_and_analyze`. The host (app, rdaw-headless)
@@ -1957,10 +1982,10 @@ impl Core {
     /// reset `new_project`/`open_project`/`reset_for_join` perform:
     /// the taste memory plus every Settings field — the device lists
     /// and selections, the configured rate/buffer, the host name, the
-    /// latency offset, the library folders — live in the app data dir
-    /// (settings.json / the taste store), not the project doc, so a
-    /// project swap must not lose them. `audible` is host output
-    /// state: the output keeps running across the swap.
+    /// latency offset, the display name, the library folders — live
+    /// in the app data dir (settings.json / the taste store), not the
+    /// project doc, so a project swap must not lose them. `audible`
+    /// is host output state: the output keeps running across the swap.
     fn carry_app_state(&mut self, from: &mut Self) {
         std::mem::swap(&mut self.taste, &mut from.taste);
         self.audible = from.audible;
@@ -1972,6 +1997,7 @@ impl Core {
         self.audio_buffer_size = from.audio_buffer_size;
         self.audio_host = std::mem::take(&mut from.audio_host);
         self.latency_offset_ms = from.latency_offset_ms;
+        self.display_name = from.display_name.take();
         self.library_folders = std::mem::take(&mut from.library_folders);
     }
 
@@ -9456,6 +9482,38 @@ impl Core {
         self.latency_offset_ms
     }
 
+    /// `set_display_name`: stores the user's display name in runtime
+    /// state — the host broadcasts it on this node's presence so peers
+    /// can label edits "Sam" / "Sam's agent". Validated: trimmed,
+    /// no control characters, at most [`MAX_DISPLAY_NAME_CHARS`]
+    /// Unicode scalar values; an empty name clears the stored one.
+    fn set_display_name(&mut self, name: &str) -> Result<DispatchOk, CoreError> {
+        let trimmed = name.trim();
+        if trimmed.chars().any(char::is_control) {
+            return Err(invalid_args(
+                "name must not contain control characters (newlines, tabs) — pass a single-line name. Example: {\"name\":\"Sam\"}",
+            ));
+        }
+        let chars = trimmed.chars().count();
+        if chars > MAX_DISPLAY_NAME_CHARS {
+            return Err(invalid_args(format!(
+                "name is {chars} characters; the limit is {MAX_DISPLAY_NAME_CHARS} — pass a shorter name. Example: {{\"name\":\"Sam\"}}"
+            )));
+        }
+        self.display_name = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        Ok(DispatchOk {
+            value: json!({ "display_name": self.display_name }),
+            changed: false,
+        })
+    }
+
+    /// The stored display name (`None` until `set_display_name` sets
+    /// one) — runtime only, never in the doc; the host publishes it on
+    /// this node's presence.
+    pub fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
+    }
+
     /// `add_library_folder`: the path must be an existing directory and
     /// is stored canonicalized, so adding the same folder twice is a
     /// no-op. Runtime state only — writes nothing to the doc.
@@ -10832,6 +10890,7 @@ impl Core {
                 | Command::SetAudioDevice { .. }
                 | Command::SetLatencyOffset { .. }
                 | Command::RunLatencyCalibration {}
+                | Command::SetDisplayName { .. }
                 | Command::SetMcpServer { .. }
                 | Command::ExportMix { .. }
                 | Command::DownloadModel { .. }
@@ -15668,6 +15727,80 @@ mod tests {
         assert_eq!(core.undo_count(), 0);
     }
 
+    /// C-341: `set_display_name` trims, rejects control characters and
+    /// over-32-char names with fixable errors, clears on an empty
+    /// name, and stores runtime state only — no session or net feature
+    /// needed.
+    #[test]
+    fn set_display_name_validates_and_clears() {
+        let mut core = Core::new();
+        assert_eq!(core.display_name(), None);
+
+        // Trims and stores; the reply echoes the stored name.
+        let ok = dispatch(
+            &mut core,
+            Command::SetDisplayName {
+                name: "  Sam  ".to_string(),
+            },
+        )
+        .unwrap();
+        assert!(!ok.changed, "runtime setting, not a doc change");
+        assert_eq!(ok.value, json!({ "display_name": "Sam" }));
+        assert_eq!(core.display_name(), Some("Sam"));
+
+        // Interior control characters are rejected — the error says
+        // what to pass instead.
+        for bad in ["Sa\nm", "Sa\tm", "Sa\u{0}m", "Sa\u{7f}m"] {
+            let e = dispatch(
+                &mut core,
+                Command::SetDisplayName {
+                    name: bad.to_string(),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(e.code, "invalid_args", "{bad:?}");
+            assert!(e.message.contains("control"), "{bad:?}: {}", e.message);
+        }
+
+        // The cap counts Unicode scalars, not bytes: 33 'é' fails
+        // naming the limit, exactly 32 (64 bytes) passes.
+        let e = dispatch(
+            &mut core,
+            Command::SetDisplayName {
+                name: "é".repeat(33),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("32"), "{}", e.message);
+        assert!(e.message.contains("33"), "{}", e.message);
+        dispatch(
+            &mut core,
+            Command::SetDisplayName {
+                name: "é".repeat(32),
+            },
+        )
+        .unwrap();
+        assert_eq!(core.display_name().map(str::len), Some(64));
+
+        // The rejects above never touched the stored name; whitespace
+        // alone clears it to null.
+        let ok = dispatch(
+            &mut core,
+            Command::SetDisplayName {
+                name: "   ".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(ok.value, json!({ "display_name": null }));
+        assert_eq!(core.display_name(), None);
+
+        // Runtime-only: nothing entered the undo history.
+        let h = core.query(Query::UndoHistory { limit: None }).unwrap();
+        assert_eq!(h["can_undo"], json!(false), "{h}");
+        assert_eq!(core.undo_count(), 0);
+    }
+
     /// C-149: a document-only core answers `engine_required` for
     /// `run_latency_calibration` — the host intercepts it like
     /// `render_and_analyze`.
@@ -15969,5 +16102,203 @@ mod tests {
         let e = core.query(Query::GetMcpServer {}).unwrap_err();
         assert_eq!(e.code, "engine_required");
         assert!(e.message.contains("headless"), "{}", e.message);
+    }
+
+    /// C-342: `remote_edits` attributes an imported burst to the remote
+    /// doc peer — one entry for its `user:` changes and one for its
+    /// `agent:` change — naming the track/pattern/slot/clip/note ids
+    /// the UI flashes. The local peer's own ops inside the window are
+    /// never reported.
+    #[test]
+    fn remote_edits_name_entities_and_author() {
+        let mut a = Core::new();
+        let a_track = dispatch(
+            &mut a,
+            Command::AddTrack {
+                kind: "instrument".to_string(),
+                instrument_preset: None,
+                name: None,
+                index: None,
+            },
+        )
+        .unwrap()
+        .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let mut b = a.fork();
+        let b_peer = b.peer_id();
+        let mut b_user = |cmd: Command| b.dispatch(cmd, Origin::User(b_peer.to_string())).unwrap();
+        let track = b_user(Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        })
+        .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let pat = b_user(Command::CreatePattern {
+            track: track.clone(),
+            name: None,
+            length_ticks: None,
+        })
+        .value;
+        let pattern = pat["pattern_id"].as_str().unwrap().to_string();
+        let slot = pat["slot_id"].as_str().unwrap().to_string();
+        let note_ids = b_user(Command::AddNotes {
+            pattern: pattern.clone(),
+            notes: vec![
+                NewNote {
+                    key: 36,
+                    start: 0,
+                    len: 240,
+                    vel: None,
+                    detune: None,
+                },
+                NewNote {
+                    key: 38,
+                    start: 480,
+                    len: 240,
+                    vel: None,
+                    detune: None,
+                },
+            ],
+        })
+        .value["note_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        let clip = b_user(Command::AddPatternClip {
+            track: track.clone(),
+            slot: None,
+            pattern: Some(pattern.clone()),
+            start: 0,
+            len: None,
+        })
+        .value["clip_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        b_user(Command::SetTrackVolume {
+            track: track.clone(),
+            volume_db: -6.0,
+        });
+        // One edit authored by B's agent.
+        b.dispatch(
+            Command::MoveClips {
+                clips: vec![clip.clone()],
+                delta: 3840,
+            },
+            Origin::Agent(b_peer.to_string()),
+        )
+        .unwrap();
+
+        // A's own local edit falls inside the diff window — its peer
+        // must never be reported.
+        let before = a.version();
+        dispatch(
+            &mut a,
+            Command::RenameTrack {
+                track: a_track,
+                name: "mine".to_string(),
+            },
+        )
+        .unwrap();
+        let bytes = b.export_updates(&[]).unwrap();
+        assert!(a.import_remote(&bytes).unwrap());
+
+        let edits = a.remote_edits(&before);
+        assert!(!edits.is_empty(), "remote edits recorded: {edits:?}");
+        assert!(
+            edits.iter().all(|e| e.doc_peer == b_peer),
+            "own-peer ops are never reported: {edits:?}"
+        );
+        let user_entry = edits
+            .iter()
+            .find(|e| e.doc_peer == b_peer && !e.agent)
+            .expect("a user-origin entry for B");
+        for id in [&track, &pattern, &slot, &clip]
+            .into_iter()
+            .chain(note_ids.iter())
+        {
+            assert!(
+                user_entry.entities.contains(id),
+                "user entry names {id}: {:?}",
+                user_entry.entities
+            );
+        }
+        let agent_entry = edits
+            .iter()
+            .find(|e| e.doc_peer == b_peer && e.agent)
+            .expect("an agent-origin entry for B");
+        assert!(
+            agent_entry.entities.contains(&clip),
+            "agent entry names the moved clip: {:?}",
+            agent_entry.entities
+        );
+    }
+
+    /// C-342: foreign ops — containers and keys nothing materializes,
+    /// a root text container, junk under `project` — never panic
+    /// `remote_edits`; a real entity edit in the same burst still
+    /// resolves.
+    #[test]
+    fn remote_edits_survive_foreign_ops() {
+        let mut a = Core::new();
+        let mut b = a.fork();
+        let b_peer = b.peer_id();
+
+        let track = b
+            .dispatch(
+                Command::AddTrack {
+                    kind: "instrument".to_string(),
+                    instrument_preset: None,
+                    name: None,
+                    index: None,
+                },
+                Origin::User(b_peer.to_string()),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Foreign writes no command produces: an unlabeled commit with
+        // a root text container, junk keys and containers under
+        // `project`, and a bogus member of a keyed collection.
+        let raw = b.doc.raw_doc();
+        raw.get_text("garbage").insert(0, "hello").unwrap();
+        let root = raw.get_map("project");
+        root.insert("mystery", 42i64).unwrap();
+        let junk = root.insert_container("junk", LoroMap::new()).unwrap();
+        junk.insert("x", 1i64).unwrap();
+        let pats = root.ensure_mergeable_map("patterns").unwrap();
+        pats.insert("not-a-pattern", "junk").unwrap();
+        raw.commit();
+
+        let before = a.version();
+        let bytes = b.export_updates(&[]).unwrap();
+        assert!(a.import_remote(&bytes).unwrap());
+
+        // Never panics; foreign ops are empty-or-partial — the real
+        // track edit still resolves and every author is remote.
+        let edits = a.remote_edits(&before);
+        assert!(
+            edits.iter().all(|e| e.doc_peer == b_peer),
+            "every entry is remote-authored: {edits:?}"
+        );
+        assert!(
+            edits
+                .iter()
+                .flat_map(|e| e.entities.iter())
+                .any(|id| id == &track),
+            "the real entity still resolves: {edits:?}"
+        );
     }
 }

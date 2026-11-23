@@ -1871,6 +1871,7 @@ impl Dispatcher {
                         | Command::SetInputDevice { .. }
                         | Command::SetAudioConfig { .. }
                         | Command::SetLatencyOffset { .. }
+                        | Command::SetDisplayName { .. }
                         | Command::AddLibraryFolder { .. }
                         | Command::RemoveLibraryFolder { .. }
                 ) {
@@ -2855,6 +2856,11 @@ impl Dispatcher {
         // Handshake passed: now the live project swaps for the empty
         // doc the host's history will fill.
         self.core.reset_for_join()?;
+        // The first import burst after this is the join's initial
+        // sync — the host's whole history, not "recent edits" (and too
+        // big to diff). `flush_remote_followup` consumes the flag when
+        // that burst lands; resyncs on the live doc don't need it.
+        self.net.join_sync_pending = true;
         let this = self.net.this_weak()?;
         let pending = self.net.stage_join(conn, peer.clone(), doc, store);
         tokio::spawn(net::finish_join(this, pending));
@@ -2895,24 +2901,42 @@ impl Dispatcher {
     /// peer links only the host — the star topology — but still sees
     /// every other peer's presence through it) report `connected:false`
     /// with `presence` set, same as a pending join reports
-    /// `connected:false` with `presence:null`.
+    /// `connected:false` with `presence:null`. Each row's `name` is the
+    /// peer's `set_display_name` value from its latest presence (null
+    /// until one is seen) and `doc_peer` its Loro doc peer id from the
+    /// same presence as decimal text (null until seen — the
+    /// `recent_edits[].doc_peer` join key; a string because u64 ids
+    /// overflow JSON numbers); `display_name` at the top level is OUR
+    /// name from the core, reported whether or not a session is live.
+    /// `recent_edits` is the bounded ring of remote-edit records the
+    /// coalesced follow-up records per import burst — oldest first —
+    /// for the UI's edit highlights.
     fn net_list_peers(&self) -> Result<Value, CoreError> {
         let presence = self.net.session().map(|s| s.presence()).unwrap_or_default();
-        let presence_json = |id: &str| -> Value {
+        // Join key only — presence doc_peer is already canonical
+        // decimal text (parse-or-None on receipt); the wire fields
+        // carry the string form because u64 overflows JSON numbers.
+        let doc_peer_of =
+            |p: &rdaw_net::Presence| p.doc_peer.as_deref().and_then(|s| s.parse::<u64>().ok());
+        let presence_for = |id: &str| -> Option<&rdaw_net::Presence> {
             presence
                 .iter()
                 .find(|(pid, _)| pid.to_string() == id)
-                .and_then(|(_, p)| serde_json::to_value(p).ok())
-                .unwrap_or(Value::Null)
+                .map(|(_, p)| p)
         };
         let mut peers = Vec::new();
         let mut seen = HashSet::new();
         for id in self.net.connected_peers() {
             seen.insert(id.clone());
+            let p = presence_for(&id);
             peers.push(json!({
                 "peer": id,
+                "name": p.and_then(|p| p.name.clone()),
+                "doc_peer": p.and_then(|p| p.doc_peer.clone()),
                 "connected": true,
-                "presence": presence_json(&id),
+                "presence": p
+                    .and_then(|p| serde_json::to_value(p).ok())
+                    .unwrap_or(Value::Null),
             }));
         }
         // Relayed-only peers: no direct link, presence came via the host.
@@ -2923,21 +2947,53 @@ impl Dispatcher {
             .collect();
         relayed.sort();
         for id in relayed {
+            let p = presence_for(&id);
             peers.push(json!({
                 "peer": id,
+                "name": p.and_then(|p| p.name.clone()),
+                "doc_peer": p.and_then(|p| p.doc_peer.clone()),
                 "connected": false,
-                "presence": presence_json(&id),
+                "presence": p
+                    .and_then(|p| serde_json::to_value(p).ok())
+                    .unwrap_or(Value::Null),
             }));
         }
         if let Some(peer) = self.net.pending_peer() {
             peers.push(json!({
                 "peer": peer,
+                "name": Value::Null,
+                "doc_peer": Value::Null,
                 "connected": false,
                 "presence": Value::Null,
             }));
         }
+        // Doc-peer → node-id join key for recent_edits' `peer` field:
+        // the FIRST row claiming a doc peer wins (peers can claim any
+        // doc peer — cosmetic, never trust).
+        let node_for_doc_peer = |doc_peer: u64| -> Option<String> {
+            presence
+                .iter()
+                .find(|(_, p)| doc_peer_of(p) == Some(doc_peer))
+                .map(|(id, _)| id.to_string())
+        };
+        let recent_edits: Vec<Value> = self
+            .net
+            .remote_edits
+            .iter()
+            .map(|e| {
+                json!({
+                    "seq": e.seq,
+                    "peer": node_for_doc_peer(e.doc_peer),
+                    "doc_peer": e.doc_peer.to_string(),
+                    "agent": e.agent,
+                    "entities": e.entities,
+                })
+            })
+            .collect();
         Ok(json!({
             "peers": peers,
+            "recent_edits": recent_edits,
+            "display_name": self.core.display_name(),
             "hosting": self.net.hosting,
             "joined": self.net.joined,
             "following": self.net.following.clone(),
@@ -3094,6 +3150,24 @@ impl Dispatcher {
     /// references but the media dir lacks. Once per burst, never per
     /// frame.
     fn flush_remote_followup(&mut self) {
+        // What the burst touched — diffed here (coalesced) against the
+        // before-version NetDoc::import_remote captured per frame,
+        // never in the per-frame import path. The join's initial sync
+        // never reaches this: `join_sync_pending` keeps its frame from
+        // arming a "before" at all (no whole-history diff, nothing
+        // recorded).
+        let mut recorded = 0;
+        if let Some(since) = self.net.remote_since.take() {
+            for edit in self.core.remote_edits(&since) {
+                self.net.record_remote_edit(edit);
+                recorded += 1;
+            }
+        }
+        if recorded > 0 {
+            // The peers-changed push so ws clients re-query list_peers
+            // and pick up the fresh recent_edits rows.
+            let _ = self.peer_events.send(());
+        }
         if let Err(e) = self.push_remote_change() {
             eprintln!(
                 "warning: synced changes could not reach the engine: {}",
@@ -3137,21 +3211,25 @@ impl Dispatcher {
     /// through — called after every remote import AND after a session
     /// attaches (the doc rescan covers imports that landed before the
     /// session existed, e.g. the join attach window). Spawned: fetch
-    /// awaits, so it can never hold the dispatcher lock.
+    /// awaits, so it can never hold the dispatcher lock. Hashes an
+    /// in-flight run already owns stay in `net.blob_inflight` and are
+    /// skipped — two runs never loop on the same blob.
     pub(crate) fn kick_blob_fetch(&mut self) {
         let (Some(session), Some(this)) = (self.net.session(), self.net.this.clone()) else {
             return;
         };
-        let mut seen = HashSet::new();
         let hashes: Vec<[u8; 32]> = self
             .missing_blob_hashes()
             .into_iter()
-            .filter(|h| seen.insert(*h))
+            .filter(|h| self.net.blob_inflight.insert(*h))
             .collect();
         if hashes.is_empty() {
             return;
         }
-        tokio::spawn(net::fetch_missing(session, this, hashes));
+        // Only a Weak goes to the task: the run retries for minutes,
+        // and a strong Arc would keep a left/replaced session alive
+        // the whole time.
+        tokio::spawn(net::fetch_missing(Arc::downgrade(&session), this, hashes));
     }
 }
 
@@ -3547,6 +3625,7 @@ mod tests {
                 "set_audio_config",
                 "set_latency_offset",
                 "run_latency_calibration",
+                "set_display_name",
                 "set_mcp_server",
                 "export_mix",
                 "import_audio",

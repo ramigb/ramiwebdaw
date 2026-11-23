@@ -34,10 +34,19 @@ import { newPatternOnTrack } from "./trackActions";
 import {
   initials,
   peerColor,
+  peerName,
   peers,
   publishSelection,
+  flashFor,
+  type EditFlash,
   type PeerRow,
 } from "./peers";
+import {
+  flashStatus,
+  FlashRing,
+  FlashStatus,
+  type FlashHost,
+} from "./editFlash";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 
 const STEP_TICKS = 240; // 1/16 note at PPQ 960
@@ -383,6 +392,49 @@ export default function PianoRoll(props: {
     }
     return out;
   });
+
+  // M15 remote-edit flashes: a peer's (or their agent's) edit rings
+  // the note's rect in their color for ~1.5 s — a second overlay like
+  // peerMarks, since the grid is canvas — and the first flashed note
+  // per peer carries the name tag. Pure rendering; no state changes.
+  const flashMarks = createMemo(() => {
+    const ordered = [...notes()].sort(
+      (a, b) => a.start - b.start || a.key - b.key,
+    );
+    const seen = new Set<string>();
+    const out: {
+      noteId: string;
+      flash: EditFlash;
+      tag: boolean;
+      x: number;
+      y: number;
+      w: number;
+    }[] = [];
+    for (const n of ordered) {
+      const f = flashFor(n.id);
+      if (f === undefined) continue;
+      const tag = !seen.has(f.key);
+      seen.add(f.key);
+      out.push({
+        noteId: n.id,
+        flash: f,
+        tag,
+        x: n.start * PX_PER_TICK,
+        y: yForKey(n.key),
+        w: Math.max(2, n.len * PX_PER_TICK),
+      });
+    }
+    return out;
+  });
+
+  /** Note ids in render order — the status lines' host list. Notes
+   * have no mirror name, so flashes announce "… made an edit". */
+  const flashHosts = createMemo<FlashHost[]>(() =>
+    [...notes()]
+      .sort((a, b) => a.start - b.start || a.key - b.key)
+      .map((n) => ({ el: n.id, ids: [n.id] })),
+  );
+  const flashLines = flashStatus(flashHosts, () => undefined);
 
   // M15: in a session the note selection publishes to peers through
   // `select` — the host rebroadcasts it as our presence. Debounced
@@ -1339,7 +1391,7 @@ export default function PianoRoll(props: {
                             class="peer-tag"
                             data-testid={`piano-peer-tag-${m.noteId}`}
                             data-peer={p.peer}
-                            title={`${p.peer}${p.presence?.view ? ` is in ${p.presence.view}` : ""} — this is their selection.`}
+                            title={`${peerName(p)}${p.presence?.view ? ` is in ${p.presence.view}` : ""} — this is their selection.`}
                             style={{
                               position: "absolute",
                               top: `${-15 - i() * 15}px`,
@@ -1354,11 +1406,45 @@ export default function PianoRoll(props: {
                               "white-space": "nowrap",
                             }}
                           >
-                            {initials(p.peer)}
+                            {initials(peerName(p))}
                           </span>
                         )}
                       </For>
                     </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            {/* Remote-edit flashes: one peer-colored ring per edited
+             * note, the first per peer carrying the name tag. */}
+            <Show when={flashMarks().length > 0}>
+              <div
+                data-testid="piano-flash-overlay"
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  top: "0px",
+                  left: "0px",
+                  width: `${gridW()}px`,
+                  height: `${GRID_H}px`,
+                  "pointer-events": "none",
+                }}
+              >
+                <For each={flashMarks()}>
+                  {(m) => (
+                    <FlashRing
+                      flash={m.flash}
+                      testid={`piano-flash-note-${m.noteId}`}
+                      tag={m.tag}
+                      tagTestid={`piano-flash-tag-${m.noteId}`}
+                      style={{
+                        inset: undefined,
+                        left: `${m.x}px`,
+                        top: `${m.y + 1}px`,
+                        width: `${m.w}px`,
+                        height: `${ROW_H - 2}px`,
+                      }}
+                    />
                   )}
                 </For>
               </div>
@@ -1432,6 +1518,7 @@ export default function PianoRoll(props: {
           {error()!.text}
         </p>
       </Show>
+      <FlashStatus lines={flashLines()} />
     </div>
   );
 }

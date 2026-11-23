@@ -41,7 +41,7 @@ use std::fmt;
 
 pub use blob::{BlobStore, MAX_BLOB_BYTES};
 pub use endpoint::{connect, Frame, Host, HostOptions, PeerConn, PeerInfo};
-pub use presence::{Presence, MAX_PRESENCE_BYTES, MAX_PRESENCE_SELECTION};
+pub use presence::{Presence, MAX_PRESENCE_BYTES, MAX_PRESENCE_NAME, MAX_PRESENCE_SELECTION};
 pub use sync::{DocFuture, SyncDoc, SyncSession, SyncStats};
 pub use ticket::Ticket;
 

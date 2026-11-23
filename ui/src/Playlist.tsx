@@ -79,10 +79,19 @@ import { focusTrack } from "./trackActions";
 import {
   initials,
   peerColor,
+  peerName,
   peers,
   publishSelection,
   type PeerRow,
 } from "./peers";
+import {
+  flashStatus,
+  flashTagAt,
+  FlashRing,
+  FlashStatus,
+  hostFlash,
+  type FlashHost,
+} from "./editFlash";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { flipIndex } from "./keyboard";
 import StackPopover from "./StackPopover";
@@ -1082,10 +1091,50 @@ export default function Playlist(props: {
   const peerRings = (list: PeerRow[]): string =>
     list
       .map(
-        (p, i) =>
-          `inset 0 0 0 ${2 * (list.length - i)}px ${peerColor(p.peer)}`,
+        (p, i) => `inset 0 0 0 ${2 * (list.length - i)}px ${peerColor(p.peer)}`,
       )
       .join(", ");
+
+  // M15 remote-edit flashes: a peer's (or their agent's) edit rings the
+  // element in their color for ~1.5 s — a clip for its clip/slot/
+  // pattern entity, the lane head for the track entity — and the first
+  // flashed element per peer carries the name tag; the status lines
+  // announce "Sam edited Drums" once per burst. Pure rendering off the
+  // shared peers store; nothing here changes state.
+
+  /** Entity ids a clip renders as: itself, the slot it plays, and the
+   * slot's pattern variants (a pattern edit flashes its clips). */
+  const clipFlashIds = (clip: ClipView): (string | undefined)[] => [
+    clip.id,
+    clip.slot,
+    ...(clip.slot !== undefined ? (slots()[clip.slot]?.variants ?? []) : []),
+  ];
+
+  /** Flash hosts in render order: the lane head, then the track's
+   * clips by start — the first flashed one per peer gets the tag. */
+  const flashHosts = createMemo<FlashHost[]>(() => {
+    const out: FlashHost[] = [];
+    for (const t of tracks()) {
+      out.push({ el: `track-${t.id}`, ids: [t.id] });
+      for (const c of [...t.clips].sort((a, b) => a.start - b.start)) {
+        out.push({ el: `clip-${c.id}`, ids: clipFlashIds(c) });
+      }
+    }
+    return out;
+  });
+  const flashTags = flashTagAt(flashHosts);
+
+  /** The entity name a status line announces: track name, pattern
+   * name, or the clip label of a clip/slot entity. */
+  const flashName = (id: string): string | undefined => {
+    const t = tracks().find((t) => t.id === id);
+    if (t !== undefined) return t.name;
+    const p = patterns()[id];
+    if (p !== undefined) return p.name;
+    const clip = allClips().find((c) => c.id === id || c.slot === id);
+    return clip !== undefined ? clipName(clip) : undefined;
+  };
+  const flashLines = flashStatus(flashHosts, (id) => flashName(id));
 
   /** The tiny "cursor" tag: the peer's initials on its color, pinned
    * to the first element its selection draws on. `offset` stacks the
@@ -1100,7 +1149,7 @@ export default function Playlist(props: {
       class="peer-tag"
       data-testid={testid}
       data-peer={p.peer}
-      title={`${p.peer}${p.presence?.view ? ` is in ${p.presence.view}` : ""} — this is their selection.`}
+      title={`${peerName(p)}${p.presence?.view ? ` is in ${p.presence.view}` : ""} — this is their selection.`}
       style={{
         position: "absolute",
         top: `${offset * 15}px`,
@@ -1116,7 +1165,7 @@ export default function Playlist(props: {
         "z-index": "4",
       }}
     >
-      {initials(p.peer)}
+      {initials(peerName(p))}
     </span>
   );
 
@@ -1472,7 +1521,10 @@ export default function Playlist(props: {
           } else {
             setStemRow({
               kind: "error",
-              error: uiError("split the stems", st.error ?? "stem split failed"),
+              error: uiError(
+                "split the stems",
+                st.error ?? "stem split failed",
+              ),
             });
           }
         },
@@ -1908,7 +1960,8 @@ export default function Playlist(props: {
         run({ cmd: "set_loop", args: { start, end } });
       } else {
         // A click: seek to the start of the snap cell under the pointer.
-        const g = snap() === "off" ? 1 : SNAP_TICKS[snap() as Exclude<SnapMode, "off">];
+        const g =
+          snap() === "off" ? 1 : SNAP_TICKS[snap() as Exclude<SnapMode, "off">];
         props.seek?.(Math.floor(a / g) * g);
       }
     };
@@ -2624,9 +2677,11 @@ export default function Playlist(props: {
                 {(stemRow() as { error: UiError }).error.text}
               </span>
               <Show
-                when={(stemRow() as { error: UiError }).error.detail?.includes(
-                  "download_model",
-                ) === true}
+                when={
+                  (stemRow() as { error: UiError }).error.detail?.includes(
+                    "download_model",
+                  ) === true
+                }
               >
                 <button
                   type="button"
@@ -2735,7 +2790,9 @@ export default function Playlist(props: {
             <div
               class="pl-playhead"
               data-testid="playlist-playhead"
-              style={{ left: `${LANE_HEAD_PX + props.playhead!() / TICKS_PER_PX}px` }}
+              style={{
+                left: `${LANE_HEAD_PX + props.playhead!() / TICKS_PER_PX}px`,
+              }}
             />
           </Show>
           <div class="pl-auto-row pl-energy" data-testid="energy-lane">
@@ -2897,13 +2954,12 @@ export default function Playlist(props: {
                   <div
                     class="pl-lane-head"
                     data-testid={`track-header-${track.id}`}
-                    data-selected={
-                      focusedTrack() === track.id ? "" : undefined
-                    }
+                    data-selected={focusedTrack() === track.id ? "" : undefined}
                     title="Click to select this track: the Instrument panel, Steps and Piano follow it."
                     style={{
                       position:
-                        (peerTagAt().get(track.id) ?? []).length > 0
+                        (peerTagAt().get(track.id) ?? []).length > 0 ||
+                        hostFlash([track.id]) !== undefined
                           ? "relative"
                           : undefined,
                       "box-shadow":
@@ -2920,7 +2976,11 @@ export default function Playlist(props: {
                     }}
                     onClick={() =>
                       focusedTrack() !== track.id &&
-                      void focusTrack(props.transport, props.context(), track.id)
+                      void focusTrack(
+                        props.transport,
+                        props.context(),
+                        track.id,
+                      )
                     }
                   >
                     <For each={peerTagAt().get(track.id) ?? []}>
@@ -2933,6 +2993,25 @@ export default function Playlist(props: {
                         )
                       }
                     </For>
+                    <Show when={hostFlash([track.id])} keyed>
+                      {(f) => (
+                        <FlashRing
+                          flash={f}
+                          testid={`playlist-flash-track-${track.id}`}
+                          tag={flashTags().has(`track-${track.id}`)}
+                          tagTestid={`playlist-flash-tag-track-${track.id}`}
+                          // Bottom-right: the header's name and role
+                          // text sit top and bottom-left; this corner
+                          // holds only icon buttons.
+                          tagStyle={{
+                            top: "auto",
+                            left: "auto",
+                            bottom: "0",
+                            right: "0",
+                          }}
+                        />
+                      )}
+                    </Show>
                     <div class="pl-head-row">
                       <button
                         type="button"
@@ -3255,6 +3334,22 @@ export default function Playlist(props: {
                             onContextMenu={(e) => onClipContextMenu(e, clip)}
                           >
                             <span class="pl-clip-name">{clipName(clip)}</span>
+                            <Show when={hostFlash(clipFlashIds(clip))} keyed>
+                              {(f) => (
+                                <FlashRing
+                                  flash={f}
+                                  testid={`playlist-flash-clip-${clip.id}`}
+                                  tag={flashTags().has(`clip-${clip.id}`)}
+                                  tagTestid={`playlist-flash-tag-${clip.id}`}
+                                  // Bottom edge: the clip name sits on
+                                  // top, so the tag goes below it.
+                                  tagStyle={{
+                                    top: "auto",
+                                    bottom: "0",
+                                  }}
+                                />
+                              )}
+                            </Show>
                             <For
                               each={
                                 clip.slot !== undefined
@@ -3477,6 +3572,7 @@ export default function Playlist(props: {
           </Show>
         </div>
       </div>
+      <FlashStatus lines={flashLines()} />
     </div>
   );
 }

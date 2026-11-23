@@ -8,8 +8,9 @@
  * press, scroll or resize closes it.
  *
  * Every action is a wire command — `create_invite`, `join`, `leave`,
- * `revoke_invites` — and the peer list is the `list_peers` query,
- * polled once a second while a session runs and stopped when offline
+ * `revoke_invites`, `set_display_name` — and the peer list is the
+ * `list_peers` query, polled once a second while a session runs and
+ * stopped when offline
  * (parity: the UI keeps view state only — the popover flag, the last
  * minted ticket, the join draft plus its inline "replaces your project"
  * confirm, and the latest peer list). Errors render through `uiError`,
@@ -28,8 +29,10 @@ import {
 import { Portal } from "solid-js/web";
 import {
   bindPeers,
+  displayName,
   initials,
   peerColor,
+  peerName,
   peers,
   pollPeers,
   session,
@@ -45,10 +48,12 @@ export default function SharePanel(props: { transport: Transport }) {
   const [hint, setHint] = createSignal("");
   const [joinDraft, setJoinDraft] = createSignal("");
   const [confirmJoin, setConfirmJoin] = createSignal(false);
+  const [nameDraft, setNameDraft] = createSignal("");
   const [error, setError] = createSignal<UiError | null>(null);
   let buttonEl: HTMLButtonElement | undefined;
   let popEl: HTMLDivElement | undefined;
   let ticketEl: HTMLInputElement | undefined;
+  let nameEl: HTMLInputElement | undefined;
 
   const inSession = () => session().hosting || session().joined;
   const shownPeers = () => peers().slice(0, 4);
@@ -133,6 +138,32 @@ export default function SharePanel(props: { transport: Transport }) {
       setHint("");
     });
 
+  // The name field mirrors the saved name `list_peers` reports back;
+  // a fresh value lands only while the field isn't focused, so a poll
+  // never clobbers an in-progress edit.
+  createEffect(() => {
+    const n = displayName();
+    if (document.activeElement !== nameEl) setNameDraft(n ?? "");
+  });
+
+  /** Commit the name field through `set_display_name` — Enter or
+   * blur, and only when the trimmed draft differs from the saved
+   * name (an empty draft against an unset name is a no-op too). A
+   * rejection lands on the shared uiError line; the draft stays so
+   * the user can fix it. */
+  const saveName = () => {
+    const draft = nameDraft().trim();
+    if (draft === (displayName() ?? "")) return;
+    run(
+      { cmd: "set_display_name", args: { name: draft } },
+      "save your name",
+      (v) => {
+        const n = (v as { display_name?: unknown }).display_name;
+        setNameDraft(typeof n === "string" ? n : "");
+      },
+    );
+  };
+
   /** `follow_peer` — the peer row's toggle: pressed means `list_peers →
    * following` already names this peer, so the click unfollows. */
   const toggleFollow = (p: PeerRow) => {
@@ -162,6 +193,10 @@ export default function SharePanel(props: { transport: Transport }) {
     if (!open()) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // Escape inside the name field restores the saved name (the
+        // field's own handler) — it must not close the popover.
+        if (e.target instanceof Node && nameEl?.contains(e.target) === true)
+          return;
         e.stopPropagation();
         setOpen(false);
         buttonEl?.focus();
@@ -226,22 +261,24 @@ export default function SharePanel(props: { transport: Transport }) {
       </p>
       <For each={peers()}>
         {(p) => (
-          <div class="share-peer-row" data-testid="peer-row">
+          <div class="share-peer-row" data-testid="peer-row" data-peer={p.peer}>
             <span
               class="share-peer"
               style={{ background: peerColor(p.peer) }}
               aria-hidden="true"
             >
-              {initials(p.peer)}
+              {initials(peerName(p))}
             </span>
-            <span class="share-peer-id">{p.peer}</span>
+            <span class="share-peer-name" title={peerName(p)}>
+              {peerName(p)}
+            </span>
             <Show when={p.presence?.agent_busy === true}>
               <span
                 class="share-peer-state"
-                title={`${p.peer}'s agent is editing the project.`}
+                title={`${peerName(p)}'s agent is editing the project.`}
               >
                 <Bot style={{ display: "inline", "vertical-align": "-2px" }} />{" "}
-                {initials(p.peer)}'s agent
+                {peerName(p)}'s agent
               </span>
             </Show>
             <Show when={!p.connected}>
@@ -252,8 +289,9 @@ export default function SharePanel(props: { transport: Transport }) {
                 type="button"
                 class="share-follow"
                 data-testid="peer-follow"
+                data-peer={p.peer}
                 aria-pressed={session().following === p.peer}
-                aria-label={`Follow ${initials(p.peer)}'s view`}
+                aria-label={`Follow ${peerName(p)}'s view`}
                 title="Your view follows theirs: you see what they look at. Click again to stop."
                 onClick={() => toggleFollow(p)}
               >
@@ -277,16 +315,19 @@ export default function SharePanel(props: { transport: Transport }) {
                 <span
                   class="share-peer"
                   data-testid="peer-avatar"
+                  data-peer={p.peer}
                   style={{ background: peerColor(p.peer) }}
-                  title={p.connected ? p.peer : `${p.peer} (connecting…)`}
+                  title={
+                    p.connected ? peerName(p) : `${peerName(p)} (connecting…)`
+                  }
                 >
-                  {initials(p.peer)}
+                  {initials(peerName(p))}
                 </span>
                 <Show when={p.presence?.agent_busy === true}>
                   <span
                     class="share-peer-agent"
                     data-testid="peer-agent"
-                    title={`${p.peer}'s agent is editing the project.`}
+                    title={`${peerName(p)}'s agent is editing the project.`}
                     style={{
                       display: "inline-flex",
                       "align-items": "center",
@@ -297,7 +338,7 @@ export default function SharePanel(props: { transport: Transport }) {
                     }}
                   >
                     <Bot />
-                    {initials(p.peer)}'s agent
+                    {peerName(p)}'s agent
                   </span>
                 </Show>
               </>
@@ -308,7 +349,7 @@ export default function SharePanel(props: { transport: Transport }) {
               class="share-peer share-peer-more"
               data-testid="peer-more"
               title={extraPeers()
-                .map((p) => p.peer)
+                .map((p) => peerName(p))
                 .join(", ")}
             >
               +{extraPeers().length}
@@ -353,6 +394,37 @@ export default function SharePanel(props: { transport: Transport }) {
           y={pos().y}
           setEl={(el) => (popEl = el)}
         >
+          {/* Your display name — the label peers put on your cursor
+              and edits. Offered in every session state: it applies the
+              moment a session starts (or re-publishes live). */}
+          <div class="share-section" data-testid="share-name">
+            <label class="share-hint" for="share-name-input">
+              Your name
+            </label>
+            <input
+              ref={nameEl}
+              id="share-name-input"
+              type="text"
+              placeholder="e.g. Sam"
+              maxlength={32}
+              title="The name peers see for you — saved on Enter or when you click away. At most 32 characters; empty clears it."
+              value={nameDraft()}
+              onInput={(e) => setNameDraft(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  saveName();
+                } else if (e.key === "Escape") {
+                  // Restore the saved name; the popover's Escape
+                  // handler skips this field so nothing closes.
+                  e.stopPropagation();
+                  setNameDraft(displayName() ?? "");
+                }
+              }}
+              onBlur={saveName}
+            />
+          </div>
+
           <Show when={error()}>
             {(e) => (
               <p
