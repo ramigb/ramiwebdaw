@@ -58,8 +58,7 @@ export const peers = peerRows;
 export const session = peerSession;
 /** Whether a multiplayer session is running — gates the poll and
  * every `select` publish. */
-export const inSession = () =>
-  peerSession().hosting || peerSession().joined;
+export const inSession = () => peerSession().hosting || peerSession().joined;
 
 /** The number of `--track-*` tokens in theme.css the peer color hashes onto. */
 const TRACK_TOKENS = 12;
@@ -80,6 +79,19 @@ const isPeerRow = (p: unknown): p is { peer: string; connected: boolean } =>
   p !== null &&
   typeof (p as PeerRow).peer === "string" &&
   typeof (p as PeerRow).connected === "boolean";
+
+/** Field-equal presence — the poll rebuilds rows every second, so a
+ * value compare decides whether the old row object can stay. */
+const samePresence = (a: PeerPresence | null, b: PeerPresence | null) =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.view === b.view &&
+    a.target === b.target &&
+    a.playing === b.playing &&
+    a.agent_busy === b.agent_busy &&
+    a.selection.length === b.selection.length &&
+    a.selection.every((s, i) => s === b.selection[i]));
 
 /** Remote presence is untrusted: coerce each field, never throw. A
  * non-object presence is just absent (`null`). */
@@ -128,12 +140,26 @@ export function pollPeers() {
         joined?: unknown;
         following?: unknown;
       };
+      // Reuse the previous row object when nothing changed — the
+      // views' <For> keys on identity, so a stable row keeps its DOM
+      // (and a focused Follow button keeps its focus) across the 1 s
+      // poll.
+      const prev = new Map(peerRows().map((row) => [row.peer, row]));
       setPeerRows(
-        (Array.isArray(r.peers) ? r.peers.filter(isPeerRow) : []).map((p) => ({
-          peer: p.peer,
-          connected: p.connected,
-          presence: toPresence((p as { presence?: unknown }).presence),
-        })),
+        (Array.isArray(r.peers) ? r.peers.filter(isPeerRow) : [])
+          .map((p) => ({
+            peer: p.peer,
+            connected: p.connected,
+            presence: toPresence((p as { presence?: unknown }).presence),
+          }))
+          .map((row) => {
+            const old = prev.get(row.peer);
+            return old !== undefined &&
+              old.connected === row.connected &&
+              samePresence(old.presence, row.presence)
+              ? old
+              : row;
+          }),
       );
       setPeerSession({
         hosting: r.hosting === true,
@@ -175,12 +201,10 @@ export function publishSelection(
   onError: (e: UiError) => void,
 ) {
   if (!inSession()) return;
-  void transport
-    .dispatch({ cmd: "select", args: { entities } })
-    .then(
-      (r) => {
-        if (!r.ok) onError(uiError(actionForCmd("select"), r.error));
-      },
-      (e: unknown) => onError(uiError(actionForCmd("select"), e)),
-    );
+  void transport.dispatch({ cmd: "select", args: { entities } }).then(
+    (r) => {
+      if (!r.ok) onError(uiError(actionForCmd("select"), r.error));
+    },
+    (e: unknown) => onError(uiError(actionForCmd("select"), e)),
+  );
 }

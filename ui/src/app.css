@@ -2577,6 +2577,15 @@ input[type="password"]:focus {
   font-size: var(--text-xs);
 }
 
+.share-follow {
+  flex: none;
+  min-height: 20px;
+  height: 20px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+  --icon: 12px;
+}
+
 /* ---- Visual pass: icons and density (FL-ish creative tool). ---- */
 
 /* Record reads red; filled while armed/recording. */

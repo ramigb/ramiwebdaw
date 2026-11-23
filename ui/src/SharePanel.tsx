@@ -14,7 +14,7 @@
  * confirm, and the latest peer list). Errors render through `uiError`,
  * never raw.
  */
-import { Bot, Copy, Users } from "lucide-solid";
+import { Bot, Copy, Eye, Users } from "lucide-solid";
 import {
   createEffect,
   createSignal,
@@ -32,6 +32,7 @@ import {
   peers,
   pollPeers,
   session,
+  type PeerRow,
 } from "./peers";
 import type { Command, Transport } from "./transport";
 import { uiError, type UiError } from "./uiError";
@@ -129,6 +130,16 @@ export default function SharePanel(props: { transport: Transport }) {
       setHint("");
     });
 
+  /** `follow_peer` — the peer row's toggle: pressed means `list_peers →
+   * following` already names this peer, so the click unfollows. */
+  const toggleFollow = (p: PeerRow) => {
+    const stop = session().following === p.peer;
+    run(
+      { cmd: "follow_peer", args: { peer: stop ? null : p.peer } },
+      stop ? "stop following their view" : "follow their view",
+    );
+  };
+
   const toggle = () => {
     if (open()) {
       setOpen(false);
@@ -225,14 +236,26 @@ export default function SharePanel(props: { transport: Transport }) {
                 class="share-peer-state"
                 title={`${p.peer}'s agent is editing the project.`}
               >
-                <Bot
-                  style={{ display: "inline", "vertical-align": "-2px" }}
-                />{" "}
+                <Bot style={{ display: "inline", "vertical-align": "-2px" }} />{" "}
                 {initials(p.peer)}'s agent
               </span>
             </Show>
             <Show when={!p.connected}>
               <span class="share-peer-state">connecting…</span>
+            </Show>
+            <Show when={p.connected}>
+              <button
+                type="button"
+                class="share-follow"
+                data-testid="peer-follow"
+                aria-pressed={session().following === p.peer}
+                aria-label={`Follow ${initials(p.peer)}'s view`}
+                title="Your view follows theirs: you see what they look at. Click again to stop."
+                onClick={() => toggleFollow(p)}
+              >
+                <Eye />
+                {session().following === p.peer ? "Following" : "Follow"}
+              </button>
             </Show>
           </div>
         )}

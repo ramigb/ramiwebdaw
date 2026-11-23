@@ -16,3 +16,4 @@
 {"cycle":43,"milestone":"M14","scores":{"coverage":9,"honesty":8,"parity":9,"architecture":8,"ux":8}}
 {"cycle":46,"milestone":"M14.5","scores":{"coverage":7,"honesty":8,"parity":9,"architecture":8,"ux":5}}
 {"cycle":48,"milestone":"M14.5","scores":{"coverage":8,"honesty":8,"parity":9,"architecture":8,"ux":7}}
+{"cycle":58,"milestone":"M15","scores":{"coverage":8,"honesty":9,"parity":8,"architecture":7,"ux":6}}

@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { engine } from "./firstTime.helpers";
+import {
+  engine,
+  expectMenuInViewport,
+  expectNoRawError,
+} from "./firstTime.helpers";
 
 // M15-9 story (done-when): two first-time users, each on their own
 // headless peer in their own browser context. Page A rides the default
@@ -29,9 +33,7 @@ async function shotM15(page: Page, name: string): Promise<void> {
 async function resetPeer(page: Page, url: string): Promise<void> {
   await engine(page, { cmd: "leave", args: {} }, url).catch(() => {});
   await engine(page, { cmd: "end_tx", args: {} }, url).catch(() => {});
-  await engine(page, { cmd: "new_project", args: {} }, url).catch(
-    () => {},
-  );
+  await engine(page, { cmd: "new_project", args: {} }, url).catch(() => {});
 }
 
 /** The avatar strip reports "(connecting…)" in the title until the
@@ -89,6 +91,7 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     await expect(a.getByTestId("step-grid")).toBeVisible();
     await a.getByRole("button", { name: "Share project" }).click();
     await expect(a.getByTestId("share-popover")).toBeVisible();
+    await expectMenuInViewport(a, a.getByTestId("share-popover"));
     await a.getByRole("button", { name: "Invite a friend" }).click();
     const ticketField = a.getByRole("textbox", { name: "Invite ticket" });
     await expect(ticketField).toBeVisible();
@@ -99,6 +102,8 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     // B opens its own Share popover, pastes the ticket and confirms
     // the "replaces your project" step.
     await b.getByRole("button", { name: "Share project" }).click();
+    await expect(b.getByTestId("share-popover")).toBeVisible();
+    await expectMenuInViewport(b, b.getByTestId("share-popover"));
     await b.getByRole("textbox", { name: "Ticket to join" }).fill(ticket);
     await b.getByRole("button", { name: "Join session" }).click();
     await expect(b.getByTestId("join-confirm")).toBeVisible();
@@ -115,6 +120,8 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     ).not.toBe(peerSeenByB);
     await shotM15(a, "03-a-session-peer");
     await shotM15(b, "04-b-session-peer");
+    await expectNoRawError(a);
+    await expectNoRawError(b);
 
     // Close the popovers (Esc) so nothing covers the grid, then B
     // opens Steps too — join reset its runtime view to the Playlist.
@@ -134,9 +141,7 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     expect(cellId, "first step cell has a testid").toBeTruthy();
     await expectCellParity(a, b, cellId!);
 
-    const beforeAB = await a
-      .getByTestId(cellId!)
-      .getAttribute("aria-pressed");
+    const beforeAB = await a.getByTestId(cellId!).getAttribute("aria-pressed");
     const wantAB = beforeAB === "true" ? "false" : "true";
     const t0 = Date.now();
     await a.getByTestId(cellId!).click();
@@ -161,9 +166,7 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     expect(cell2Id, "second step cell has a testid").toBeTruthy();
     await expectCellParity(a, b, cell2Id!);
 
-    const beforeBA = await b
-      .getByTestId(cell2Id!)
-      .getAttribute("aria-pressed");
+    const beforeBA = await b.getByTestId(cell2Id!).getAttribute("aria-pressed");
     const wantBA = beforeBA === "true" ? "false" : "true";
     const t1 = Date.now();
     await b.getByTestId(cell2Id!).click();
@@ -179,6 +182,44 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     console.log("M15 sync latency ms", dtBA);
     expect(dtBA).toBeLessThan(500);
     await shotM15(a, "06-a-sees-b-edit");
+
+    // Follow: B presses Follow on A's peer row — the visible button
+    // for the follow_peer command. A's view switches then carry B's
+    // along; the same button stops following.
+    await b.getByRole("button", { name: "Share project" }).click();
+    const bPopover = b.getByTestId("share-popover");
+    await expect(bPopover).toBeVisible();
+    await expectMenuInViewport(b, bPopover);
+    const bFollow = bPopover.getByTestId("peer-follow");
+    await bFollow.click();
+    await expect(bFollow).toHaveAttribute("aria-pressed", "true", {
+      timeout: 5_000,
+    });
+    await b.keyboard.press("Escape");
+
+    // A moves to the Mixer — B's view follows within a few presence
+    // ticks (presence → apply_followed_view → project_changed push →
+    // mirror re-queries get_context).
+    await a.getByTestId("view-tab-mixer").click();
+    await expect(async () => {
+      await expect(b.getByTestId("view-tab-mixer")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    }).toPass({ timeout: 3_000 });
+    await shotM15(b, "07-b-follows-a");
+
+    // The same button stops following.
+    await b.getByRole("button", { name: "Share project" }).click();
+    await expect(bPopover).toBeVisible();
+    await expectMenuInViewport(b, bPopover);
+    await bFollow.click();
+    await expect(bFollow).toHaveAttribute("aria-pressed", "false", {
+      timeout: 5_000,
+    });
+    await b.keyboard.press("Escape");
+    await expectNoRawError(a);
+    await expectNoRawError(b);
   } finally {
     // Leave both headless as found — no session, no tx, a fresh
     // default project — even when the story failed halfway.

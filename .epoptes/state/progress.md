@@ -168,3 +168,4 @@ One row per round, newest at the bottom.
 | c56 | 0h26m | C-327, C-281 | ok | M1 msvc check fixed; Share button + avatars |
 | c57 | 1h13m | C-280, C-329 | ok | presence + follow_peer; net hang fixed (async SyncDoc); peer cursors |
 | c58 | 0h31m | C-282, C-26 | ok | 2-browser sync story ~100 ms; M16 split into C-330..C-338 |
+| c58 | 1h29m | C-283, C-339, C-340 | ok | M15 check PASS, critic+ux reviews, Follow button; M15 done |

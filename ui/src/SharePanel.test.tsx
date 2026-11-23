@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bindPeers } from "./peers";
+import { bindPeers, pollPeers } from "./peers";
 import SharePanel from "./SharePanel";
 import { FakeTransport } from "./transport/fake";
 
@@ -175,6 +175,89 @@ describe("SharePanel", () => {
     expect(label.textContent).toContain("aa's agent");
     // The idle peer gets no label.
     expect(screen.getAllByTestId("peer-agent")).toHaveLength(1);
+  });
+
+  it("follow_button_dispatches_follow_peer_with_the_peer_id", async () => {
+    const t = new FakeTransport();
+    // Really host on the fake — its follow_peer session guard reads
+    // its own flags, not the mocked list_peers reply.
+    await t.dispatch({ cmd: "create_invite", args: {} });
+    const real = t.query.bind(t);
+    const reply = {
+      peers: [
+        { peer: "aa-first", connected: true },
+        { peer: "bb-second", connected: false },
+      ],
+      hosting: true,
+      joined: false,
+      following: null as string | null,
+    };
+    vi.spyOn(t, "query").mockImplementation((q) =>
+      (q as { query?: string }).query === "list_peers"
+        ? Promise.resolve(reply)
+        : real(q),
+    );
+    const dispatch = vi.spyOn(t, "dispatch");
+    render(() => <SharePanel transport={t} />);
+    await openShare();
+    // A still-handshaking peer can't be followed — its row has no button.
+    expect(
+      screen.queryByRole("button", { name: "Follow bb's view" }),
+    ).toBeNull();
+    const btn = await screen.findByRole("button", {
+      name: "Follow aa's view",
+    });
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(dispatch).toHaveBeenCalledWith({
+        cmd: "follow_peer",
+        args: { peer: "aa-first" },
+      }),
+    );
+    // The fake has no wire, so the core-side refusal lands in the hint
+    // path — friendly text, never the raw message.
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Couldn't follow their view");
+    expect(alert.textContent).not.toMatch(/[{}"]/);
+  });
+
+  it("followed_peer_button_is_pressed_and_unfollows", async () => {
+    const t = new FakeTransport();
+    await t.dispatch({ cmd: "create_invite", args: {} });
+    const real = t.query.bind(t);
+    const reply = {
+      peers: [{ peer: "aa-first", connected: true }],
+      hosting: true,
+      joined: false,
+      following: "aa-first" as string | null,
+    };
+    vi.spyOn(t, "query").mockImplementation((q) =>
+      (q as { query?: string }).query === "list_peers"
+        ? Promise.resolve(reply)
+        : real(q),
+    );
+    const dispatch = vi.spyOn(t, "dispatch");
+    render(() => <SharePanel transport={t} />);
+    await openShare();
+    const btn = await screen.findByRole("button", {
+      name: "Follow aa's view",
+    });
+    // Pressed is the store's `following` — straight from list_peers.
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+    expect(btn.textContent).toContain("Following");
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(dispatch).toHaveBeenCalledWith({
+        cmd: "follow_peer",
+        args: { peer: null },
+      }),
+    );
+    // When the next list_peers reports following:null it un-presses.
+    reply.following = null;
+    pollPeers();
+    await waitFor(() => expect(btn.getAttribute("aria-pressed")).toBe("false"));
+    expect(btn.textContent?.trim()).toBe("Follow");
   });
 
   it("leave_session_returns_to_offline_view", async () => {
