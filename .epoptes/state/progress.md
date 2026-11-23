@@ -161,3 +161,4 @@ One row per round, newest at the bottom.
 | c53 | 1h42m | C-297, C-296 | ok | per_track loudness in render_and_analyze; preset gain staging (gain-only, 1 fix) |
 | c54 | 0h35m | C-258 | ok | CLAP margin 0.20 graded on 3 seeds; never worse than spectral |
 | c54 | 0h41m | C-121 | ok | decoded-audio cache evicts on swap; MP3 probe demux-only |
+| c54 | 1h03m | C-93 | ok | tx has an owner; foreign edits refused mid-tx; user can force-close |

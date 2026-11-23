@@ -81,7 +81,7 @@
       "name": "redo"
     },
     {
-      "description": "Begin a transaction: every command until `end_tx` is grouped into ONE\nundo step and one logical edit.\n\n`label`: human-readable name for the group shown in history, e.g.\n`\"Agent: make a boom bap beat\"`. Must be non-empty after trimming.\nNested transactions are not allowed — call `end_tx` before starting\nanother.\n\nExample: `{\"cmd\":\"begin_tx\",\"args\":{\"label\":\"Agent: make a beat\"}}`",
+      "description": "Begin a transaction: every command until `end_tx` is grouped into ONE\nundo step and one logical edit.\n\n`label`: human-readable name for the group shown in history, e.g.\n`\"Agent: make a boom bap beat\"`. Must be non-empty after trimming.\nNested transactions are not allowed — call `end_tx` before starting\nanother.\n\nThe transaction belongs to the origin that opened it: while it is\nopen, doc-writing commands from another origin are refused with\n`tx_open` (doc-free commands like `play`, `show` or `select` still\nrun for anyone), so one turn stays exactly one undo step.\n\nExample: `{\"cmd\":\"begin_tx\",\"args\":{\"label\":\"Agent: make a beat\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -99,7 +99,7 @@
       "name": "begin_tx"
     },
     {
-      "description": "End the transaction opened by `begin_tx`.\n\nErrors if no transaction is open — call `begin_tx` first.\n\nExample: `{\"cmd\":\"end_tx\",\"args\":{}}`",
+      "description": "End the transaction opened by `begin_tx`.\n\nOnly the origin that opened the transaction may close it: a\ndifferent `agent:` origin is refused with `tx_open`. A `user:`\norigin may force-close ANY open transaction — the escape hatch\nfor a dead agent that left one open.\n\nErrors if no transaction is open — call `begin_tx` first.\n\nExample: `{\"cmd\":\"end_tx\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {},
@@ -5739,7 +5739,7 @@
       "name": "select"
     },
     {
-      "description": "Compact snapshot of the current state, auto-included in every\nagent turn (size-capped by default — safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\nsections,tracks,patterns,slots,loop_region,metronome,audio},\nview:{view,target,range,selection}, can_undo, can_redo,\nproject_path, open_tx_label, warnings}`. `project.audio` lists\nimported files as `{id,name,hash,sample_rate,channels,frames,\nseconds}` — metadata only, never a source path. Chat is never\nincluded — read it with `get_chat`.\n\n`full`: default false caps the serialized result at ~8000\ncharacters for per-turn injection. When it would exceed that,\neach pattern's `notes` array becomes `note_count` and\n`truncated`/`hint` flag it (read one back with `get_pattern`);\nwhen still over, tracks and slots shrink to ids + names.\n`full: true` returns everything except chat — the UI mirror\npasses it.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
+      "description": "Compact snapshot of the current state, auto-included in every\nagent turn (size-capped by default — safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\nsections,tracks,patterns,slots,loop_region,metronome,audio},\nview:{view,target,range,selection}, can_undo, can_redo,\nproject_path, open_tx_label, open_tx_owner, warnings}`.\n`open_tx_label`/`open_tx_owner` describe an open `begin_tx`\ngroup — the label and the kind of origin that opened it\n(`\"user\"`/`\"agent\"`, never a peer id) — or null when none is.\n`project.audio` lists\nimported files as `{id,name,hash,sample_rate,channels,frames,\nseconds}` — metadata only, never a source path. Chat is never\nincluded — read it with `get_chat`.\n\n`full`: default false caps the serialized result at ~8000\ncharacters for per-turn injection. When it would exceed that,\neach pattern's `notes` array becomes `note_count` and\n`truncated`/`hint` flag it (read one back with `get_pattern`);\nwhen still over, tracks and slots shrink to ids + names.\n`full: true` returns everything except chat — the UI mirror\npasses it.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

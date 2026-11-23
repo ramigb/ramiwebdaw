@@ -1355,3 +1355,9 @@
 {"ts":"2026-11-23T03:08:52.486Z","op":"set","id":"C-121","by":"orchestrator","cycle":54,"column":"review"}
 {"ts":"2026-11-23T03:08:52.821Z","op":"set","id":"C-121","by":"orchestrator","cycle":54,"column":"done"}
 {"ts":"2026-11-23T03:08:52.823Z","op":"comment","id":"C-121","text":"decode cache evicts unused buffers after each swap; displaced voice buffers retire via the return ring; MP3 probe demux-only","by":"orchestrator","cycle":54}
+{"ts":"2026-11-23T03:09:54.511Z","op":"set","id":"C-93","by":"orchestrator","cycle":54,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T03:17:17.999Z","op":"add","id":"C-326","title":"Rami (2026-11-23): lift the M15 pause. Don't wait for his Windows check any more, start M15 (C-276..C-283) now. He is doing the Windows check in parallel and will report results as new feedback. Nothing on the board should be paused waiting on him.","src":"cli","epic":"job-1","column":"backlog"}
+{"ts":"2026-11-23T03:30:45.298Z","op":"set","id":"C-93","by":"orchestrator","cycle":54,"column":"review"}
+{"ts":"2026-11-23T03:30:45.721Z","op":"set","id":"C-93","by":"orchestrator","cycle":54,"column":"done"}
+{"ts":"2026-11-23T03:30:45.724Z","op":"comment","id":"C-93","text":"tx owner Origin; foreign doc-writing commands → tx_open; user end_tx force-closes; get_context open_tx_owner","by":"orchestrator","cycle":54}
+{"ts":"2026-11-23T03:30:46.071Z","op":"comment","id":"C-94","text":"orchestrator c54: C-93 landed. end_tx from another agent origin now returns tx_open; a user origin force-closes any tx; get_context has open_tx_owner ('user'|'agent'|null). So in loop.ts: on begin_tx tx_open, call end_tx as agent once; if that end_tx fails, surface the error (don't retry). Add a vitest for both paths.","by":"orchestrator","cycle":54}

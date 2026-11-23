@@ -109,6 +109,11 @@ pub enum Command {
     /// Nested transactions are not allowed — call `end_tx` before starting
     /// another.
     ///
+    /// The transaction belongs to the origin that opened it: while it is
+    /// open, doc-writing commands from another origin are refused with
+    /// `tx_open` (doc-free commands like `play`, `show` or `select` still
+    /// run for anyone), so one turn stays exactly one undo step.
+    ///
     /// Example: `{"cmd":"begin_tx","args":{"label":"Agent: make a beat"}}`
     BeginTx {
         /// Label for the grouped undo step, non-empty after trimming.
@@ -116,6 +121,11 @@ pub enum Command {
     },
 
     /// End the transaction opened by `begin_tx`.
+    ///
+    /// Only the origin that opened the transaction may close it: a
+    /// different `agent:` origin is refused with `tx_open`. A `user:`
+    /// origin may force-close ANY open transaction — the escape hatch
+    /// for a dead agent that left one open.
     ///
     /// Errors if no transaction is open — call `begin_tx` first.
     ///
@@ -2991,7 +3001,11 @@ pub enum Query {
     /// Returns `{project:{name,tempo_bpm,key:{root,scale},schema_version,
     /// sections,tracks,patterns,slots,loop_region,metronome,audio},
     /// view:{view,target,range,selection}, can_undo, can_redo,
-    /// project_path, open_tx_label, warnings}`. `project.audio` lists
+    /// project_path, open_tx_label, open_tx_owner, warnings}`.
+    /// `open_tx_label`/`open_tx_owner` describe an open `begin_tx`
+    /// group — the label and the kind of origin that opened it
+    /// (`"user"`/`"agent"`, never a peer id) — or null when none is.
+    /// `project.audio` lists
     /// imported files as `{id,name,hash,sample_rate,channels,frames,
     /// seconds}` — metadata only, never a source path. Chat is never
     /// included — read it with `get_chat`.

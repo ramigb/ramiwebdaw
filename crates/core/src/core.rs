@@ -442,9 +442,54 @@ struct Branch {
     base: Vec<String>,
 }
 
+/// An open `begin_tx`…`end_tx` group: the `begin_tx` label plus the
+/// [`Origin`] that opened it. While set, only the owner may run
+/// doc-writing commands (see [`Core::dispatch`]) — anything else is
+/// refused with `tx_open` so one turn stays exactly one undo step and
+/// a foreign edit is never swallowed into it.
+#[derive(Debug)]
+struct OpenTx {
+    /// The `begin_tx` label — what `get_context` reports as
+    /// `open_tx_label` and `end_tx` pushes onto `undo_labels`.
+    label: String,
+    /// The origin that opened the group. Equality is the whole
+    /// `Origin`: `User(p)` and `Agent(p)` are different owners.
+    owner: Origin,
+}
+
+impl OpenTx {
+    /// `"user"` or `"agent"` — `get_context`'s `open_tx_owner` and the
+    /// owner kind in `tx_open` messages. Never a peer id.
+    fn owner_kind(&self) -> &'static str {
+        match self.owner {
+            Origin::User(_) => "user",
+            Origin::Agent(_) => "agent",
+        }
+    }
+
+    /// The `tx_open` error for a doc-writing `cmd` from a different
+    /// origin: names the label and owner kind (never a peer id) and
+    /// says how to proceed — a blocked user gets a human-readable
+    /// "the agent is editing", an agent an LLM-readable retry hint.
+    fn refused(&self, cmd: &str, caller: &Origin) -> CoreError {
+        let message = match (caller, &self.owner) {
+            (Origin::User(_), Origin::Agent(_)) => format!(
+                "The agent is editing (\"{}\"). Wait for it to finish, or stop it, then try again.",
+                self.label
+            ),
+            _ => format!(
+                "\"{}\" (opened by {}) is still open, so {cmd} can't run yet: wait until its end_tx, or retry after it finishes.",
+                self.label,
+                self.owner_kind()
+            ),
+        };
+        CoreError::new("tx_open", message)
+    }
+}
+
 /// The command/query processor: one [`ProjectDoc`], one [`UndoManager`]
 /// bound to the local peer, the on-disk project directory, the open
-/// transaction label (if any), and runtime state that lives outside the
+/// transaction (if any), and runtime state that lives outside the
 /// doc (transport, audio device selection and the host's device list).
 #[derive(Debug)]
 pub struct Core {
@@ -461,7 +506,9 @@ pub struct Core {
     /// on the first `import_audio` / `save_project` copy.
     // shortcut: temp media dirs are never cleaned up; add cleanup on exit if they pile up
     media_dir: PathBuf,
-    open_tx: Option<String>,
+    /// The open `begin_tx`…`end_tx` group (label + owning origin), if
+    /// any. See [`OpenTx`].
+    open_tx: Option<OpenTx>,
     /// Monotone counter feeding [`Core::next_id`]; combined with the doc's
     /// peer id it makes every generated entity id unique across peers.
     id_counter: u64,
@@ -1049,36 +1096,33 @@ impl Core {
     ///
     /// A failed command writes nothing to the document.
     pub fn dispatch(&mut self, cmd: Command, origin: Origin) -> Result<DispatchOk, CoreError> {
-        // Transport commands drive the preview's playback and view
-        // commands never touch the doc, so a `changed` result from
-        // them keeps an active history preview. Every other command
-        // that lands ops drops it — the live doc moved on.
-        let keeps_preview = matches!(
-            cmd,
-            Command::Play {}
-                | Command::Stop {}
-                | Command::SetPlayhead { .. }
-                | Command::SetLoop { .. }
-                | Command::SetMetronome { .. }
-                | Command::SetAudioDevice { .. }
-                | Command::SetLatencyOffset { .. }
-                | Command::RunLatencyCalibration {}
-                | Command::DownloadModel { .. }
-                | Command::SplitStems { .. }
-                | Command::CancelJob { .. }
-                | Command::HumToNotes { .. }
-                | Command::BeatboxToPattern { .. }
-                | Command::Show { .. }
-                | Command::Select { .. }
-        );
+        // A `changed` result from a doc-free command keeps an active
+        // history preview; every other command that lands ops drops it
+        // — the live doc moved on.
+        let keeps_preview = Self::writes_no_doc(&cmd);
+        // A transaction is owned by the origin that opened it: while it
+        // is open, a doc-writing command from a different origin is
+        // refused so the turn stays exactly one undo step and nothing
+        // foreign is swallowed into it. Doc-free commands still run
+        // for anyone, and begin_tx/end_tx enforce their own owner
+        // rules below (a user's end_tx may force-close a dead owner's
+        // tx).
+        if let Some(tx) = &self.open_tx {
+            if tx.owner != origin
+                && !keeps_preview
+                && !matches!(cmd, Command::BeginTx { .. } | Command::EndTx {})
+            {
+                return Err(tx.refused(cmd.name(), &origin));
+            }
+        }
         let result = match cmd {
             Command::SetTempo { bpm } => self.set_tempo(bpm, &origin),
             Command::SetKey { root, scale } => self.set_key(&root, &scale, &origin),
             Command::RenameProject { name } => self.rename_project(&name, &origin),
             Command::Undo {} => self.undo_step(&origin, UndoOrRedo::Undo),
             Command::Redo {} => self.undo_step(&origin, UndoOrRedo::Redo),
-            Command::BeginTx { label } => self.begin_tx(&label),
-            Command::EndTx {} => self.end_tx(),
+            Command::BeginTx { label } => self.begin_tx(&label, &origin),
+            Command::EndTx {} => self.end_tx(&origin),
             Command::NewProject {} => self.new_project(),
             Command::SaveProject { path } => self.save_project(path.as_deref()),
             Command::OpenProject { path } => self.open_project(&path),
@@ -1687,12 +1731,13 @@ impl Core {
         })
     }
 
-    fn begin_tx(&mut self, label: &str) -> Result<DispatchOk, CoreError> {
+    fn begin_tx(&mut self, label: &str, origin: &Origin) -> Result<DispatchOk, CoreError> {
         if let Some(open) = &self.open_tx {
             return Err(CoreError::new(
                 "tx_open",
                 format!(
-                    "a transaction is already open: \"{open}\". Call end_tx first: {{\"cmd\":\"end_tx\",\"args\":{{}}}}"
+                    "a transaction is already open: \"{}\". Call end_tx first: {{\"cmd\":\"end_tx\",\"args\":{{}}}}",
+                    open.label
                 ),
             ));
         }
@@ -1706,20 +1751,34 @@ impl Core {
             .group_start()
             .map_err(|e| CoreError::new("loro", format!("begin_tx failed: {e}")))?;
         self.tx_undo_start = self.undo.undo_count();
-        self.open_tx = Some(label.to_string());
+        self.open_tx = Some(OpenTx {
+            label: label.to_string(),
+            owner: origin.clone(),
+        });
         Ok(DispatchOk {
             value: json!({ "tx": label }),
             changed: false,
         })
     }
 
-    fn end_tx(&mut self) -> Result<DispatchOk, CoreError> {
-        let Some(label) = self.open_tx.take() else {
+    /// `end_tx`: closes the open transaction. Only the owning origin may
+    /// close it — a different `agent:` origin is refused with `tx_open`
+    /// (the group stays open). A `user:` origin may force-close ANY open
+    /// transaction: the escape hatch for a dead agent that left its tx
+    /// open (whatever was committed inside still groups as one step).
+    fn end_tx(&mut self, origin: &Origin) -> Result<DispatchOk, CoreError> {
+        let Some(tx) = self.open_tx.take() else {
             return Err(CoreError::new(
                 "no_tx",
                 "no transaction is open. Call begin_tx first: {\"cmd\":\"begin_tx\",\"args\":{\"label\":\"my edit\"}}",
             ));
         };
+        if tx.owner != *origin && !matches!(origin, Origin::User(_)) {
+            let refused = tx.refused("end_tx", origin);
+            self.open_tx = Some(tx);
+            return Err(refused);
+        }
+        let label = tx.label;
         self.undo.group_end();
         // One undo label per item the tx actually recorded — normally
         // one (the whole group is one undo step), zero for a tx with no
@@ -9746,7 +9805,10 @@ impl Core {
             "can_undo": self.undo.can_undo(),
             "can_redo": self.undo.can_redo(),
             "project_path": self.project_dir.as_ref().map(|p| p.display().to_string()),
-            "open_tx_label": self.open_tx,
+            "open_tx_label": self.open_tx.as_ref().map(|tx| tx.label.as_str()),
+            // Kind of the origin that opened the tx ("user"/"agent",
+            // never a peer id) — null when no tx is open.
+            "open_tx_owner": self.open_tx.as_ref().map(OpenTx::owner_kind),
             // Open merge conflicts — runtime state from the last
             // merge_branch; `[]` when none. `resolve_conflict` consumes them.
             "conflicts": self.conflicts.iter().map(Conflict::to_json).collect::<Vec<_>>(),
@@ -10456,17 +10518,44 @@ impl Core {
     }
 
     /// Commands that would corrupt or split an open transaction are refused
-    /// with a pointer to `end_tx`.
+    /// with a pointer to `end_tx`. Applies to the tx's owner too (foreign
+    /// origins are already refused earlier in [`Core::dispatch`]).
     fn require_no_tx(&self, cmd: &str) -> Result<(), CoreError> {
         match &self.open_tx {
-            Some(label) => Err(CoreError::new(
+            Some(tx) => Err(CoreError::new(
                 "tx_open",
                 format!(
-                    "{cmd} cannot run while transaction \"{label}\" is open. Call end_tx first: {{\"cmd\":\"end_tx\",\"args\":{{}}}}"
+                    "{cmd} cannot run while transaction \"{}\" is open. Call end_tx first: {{\"cmd\":\"end_tx\",\"args\":{{}}}}",
+                    tx.label
                 ),
             )),
             None => Ok(()),
         }
+    }
+
+    /// Commands that never write doc ops — transport, view and host-job
+    /// commands. [`Core::dispatch`] uses this set twice: a `changed`
+    /// result from one of them keeps an active history preview, and any
+    /// origin may run them while another origin's transaction is open.
+    fn writes_no_doc(cmd: &Command) -> bool {
+        matches!(
+            cmd,
+            Command::Play {}
+                | Command::Stop {}
+                | Command::SetPlayhead { .. }
+                | Command::SetLoop { .. }
+                | Command::SetMetronome { .. }
+                | Command::SetAudioDevice { .. }
+                | Command::SetLatencyOffset { .. }
+                | Command::RunLatencyCalibration {}
+                | Command::DownloadModel { .. }
+                | Command::SplitStems { .. }
+                | Command::CancelJob { .. }
+                | Command::HumToNotes { .. }
+                | Command::BeatboxToPattern { .. }
+                | Command::Show { .. }
+                | Command::Select { .. }
+        )
     }
 }
 
@@ -14632,6 +14721,129 @@ mod tests {
         dispatch(&mut core, Command::EndTx {}).unwrap();
         let e = dispatch(&mut core, Command::EndTx {}).unwrap_err();
         assert_eq!(e.code, "no_tx");
+    }
+
+    #[test]
+    fn user_edit_mid_agent_tx_is_refused_and_turn_stays_one_undo() {
+        let mut core = Core::new();
+        let tracks_before = core.project().tracks.len();
+
+        // The agent opens its turn and makes its first edit.
+        core.dispatch(
+            Command::BeginTx {
+                label: "Agent: make a beat".to_string(),
+            },
+            agent(),
+        )
+        .unwrap();
+        core.dispatch(Command::SetTempo { bpm: 100.0 }, agent())
+            .unwrap();
+
+        // A user edit mid-turn is refused with tx_open and writes
+        // nothing; the message reads for a human blocked on the agent.
+        let e = core
+            .dispatch(
+                Command::AddTrack {
+                    kind: "instrument".to_string(),
+                    instrument_preset: None,
+                    name: None,
+                    index: None,
+                },
+                user(),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "tx_open");
+        assert!(e.message.contains("The agent is editing"), "{}", e.message);
+        assert!(e.message.contains("Agent: make a beat"), "{}", e.message);
+        assert_eq!(core.project().tracks.len(), tracks_before);
+
+        // Doc-free commands still work for the user mid-turn.
+        core.dispatch(Command::Play {}, user()).unwrap();
+
+        // Another agent's doc write is refused too, naming the owner
+        // kind (never a peer id).
+        let e = core
+            .dispatch(
+                Command::SetTempo { bpm: 200.0 },
+                Origin::Agent("other".to_string()),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "tx_open");
+        assert!(e.message.contains("(opened by agent)"), "{}", e.message);
+        assert!(!e.message.contains("other"), "{}", e.message);
+
+        // The owner keeps editing and closes its own turn.
+        core.dispatch(Command::SetTempo { bpm: 110.0 }, agent())
+            .unwrap();
+        core.dispatch(Command::EndTx {}, agent()).unwrap();
+        assert_eq!(tempo(&core), 110.0);
+
+        // ONE undo (as the user) reverts the whole agent turn.
+        let r = core.dispatch(Command::Undo {}, user()).unwrap();
+        assert_eq!(r.value, json!({ "undone": true }));
+        assert_eq!(tempo(&core), DEFAULT_TEMPO);
+        assert_eq!(core.project().tracks.len(), tracks_before);
+    }
+
+    #[test]
+    fn other_agent_cannot_end_foreign_tx_user_can_force_close() {
+        let mut core = Core::new();
+        core.dispatch(
+            Command::BeginTx {
+                label: "Agent: a".to_string(),
+            },
+            agent(),
+        )
+        .unwrap();
+
+        // A different agent cannot close it — the tx stays open.
+        let e = core
+            .dispatch(Command::EndTx {}, Origin::Agent("other".to_string()))
+            .unwrap_err();
+        assert_eq!(e.code, "tx_open");
+        assert!(e.message.contains("(opened by agent)"), "{}", e.message);
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
+        assert_eq!(ctx["open_tx_label"], json!("Agent: a"));
+
+        // A user may force-close any open tx (dead-owner escape hatch).
+        core.dispatch(Command::EndTx {}, user()).unwrap();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
+        assert!(ctx["open_tx_label"].is_null());
+        assert!(ctx["open_tx_owner"].is_null());
+    }
+
+    #[test]
+    fn get_context_reports_open_tx_owner() {
+        let mut core = Core::new();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
+        assert!(ctx["open_tx_owner"].is_null());
+
+        core.dispatch(
+            Command::BeginTx {
+                label: "Agent: jam".to_string(),
+            },
+            agent(),
+        )
+        .unwrap();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
+        assert_eq!(ctx["open_tx_label"], json!("Agent: jam"));
+        assert_eq!(ctx["open_tx_owner"], json!("agent"));
+        core.dispatch(Command::EndTx {}, agent()).unwrap();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
+        assert!(ctx["open_tx_owner"].is_null());
+
+        core.dispatch(
+            Command::BeginTx {
+                label: "user edit".to_string(),
+            },
+            user(),
+        )
+        .unwrap();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
+        assert_eq!(ctx["open_tx_owner"], json!("user"));
+        core.dispatch(Command::EndTx {}, user()).unwrap();
+        let ctx = core.query(Query::GetContext { full: None }).unwrap();
+        assert!(ctx["open_tx_owner"].is_null());
     }
 
     #[test]
