@@ -23,7 +23,7 @@ pub use clap::{
 };
 pub use demucs::{resample_linear, Demucs, DEMUCS_SR, SEGMENT, STEMS};
 pub use download::{download_files, download_model, model_path, model_ready, FileOpener, Progress};
-pub use drums::{zero_shot_drum_scores, DrumPrompts, DRUM_PROMPTS};
+pub use drums::{zero_shot_drum_scores, DrumPrompts, CLAP_DRUM_MARGIN, DRUM_PROMPTS};
 pub use error::MlError;
 pub use index::{
     index_dir, index_file_for, spawn_index, Embedder, FolderIndex, IndexJob, IndexProgress,

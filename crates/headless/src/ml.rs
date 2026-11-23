@@ -22,7 +22,7 @@ use rdaw_engine::decode_mono_prefix;
 use rdaw_ml::{
     index_file_for, model_ready, resample_linear, spawn_index, BasicPitch, Clap, Demucs,
     DrumPrompts, Embedder, FolderIndex, IndexJob, IndexProgress, MlError, TranscribeOptions,
-    DEMUCS_SR, EMBED_DIM, MAX_SAMPLES, STEMS,
+    CLAP_DRUM_MARGIN, DEMUCS_SR, EMBED_DIM, MAX_SAMPLES, STEMS,
 };
 use serde_json::{json, Value};
 
@@ -1361,14 +1361,6 @@ fn hum_ml_error(e: MlError) -> CoreError {
 /// The per-hit audio window CLAP embeds, in seconds at the take's
 /// native rate — the same 0.5 s window the rdaw-ml drums test scores.
 const HIT_WINDOW_SEC: f64 = 0.5;
-
-/// Cosine margin by which CLAP's top drum score must beat the
-/// runner-up before its label overrides the spectral one. The 0.12
-/// value is the rdaw-ml drums test's: synthesized mouth hits sit far
-/// from CLAP's training distribution (its wrong answers carry margins
-/// up to ~0.16, right ones down to ~0.07), so only a confident CLAP is
-/// trusted over the reliable spectral label.
-const CLAP_DRUM_MARGIN: f32 = 0.12;
 
 /// `beatbox_to_pattern` on a `CaptureSource::Audio` path:
 /// [`Core::validate_beatbox_to_pattern`](rdaw_core::Core::validate_beatbox_to_pattern)
