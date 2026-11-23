@@ -1533,3 +1533,29 @@
 {"ts":"2026-11-23T22:42:32.851Z","op":"comment","id":"C-66","text":"turns.mjs fake_matches_headless; fake.ts no-op drifts fixed","by":"orchestrator","cycle":64}
 {"ts":"2026-11-23T22:42:33.151Z","op":"set","id":"C-97","by":"orchestrator","cycle":64,"column":"done"}
 {"ts":"2026-11-23T22:42:33.155Z","op":"comment","id":"C-97","text":"turns.mjs abort_pending_dispatch_one_undo_step","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T22:42:33.846Z","op":"set","id":"C-99","by":"orchestrator","cycle":64,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T22:42:34.147Z","op":"set","id":"C-141","by":"orchestrator","cycle":64,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T22:42:34.431Z","op":"set","id":"C-218","by":"orchestrator","cycle":64,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T22:42:34.725Z","op":"set","id":"C-221","by":"orchestrator","cycle":64,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T22:42:35.000Z","op":"set","id":"C-96","by":"orchestrator","cycle":64,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T22:42:35.282Z","op":"set","id":"C-243","by":"orchestrator","cycle":64,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T22:51:25.406Z","op":"set","id":"C-99","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T22:51:25.779Z","op":"set","id":"C-141","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T22:51:26.122Z","op":"set","id":"C-218","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T22:51:26.453Z","op":"set","id":"C-221","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T22:51:26.838Z","op":"set","id":"C-96","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T22:51:27.183Z","op":"set","id":"C-243","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T23:06:50.276Z","op":"set","id":"C-99","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T23:06:50.282Z","op":"comment","id":"C-99","text":"schema value number/string, UI casts gone","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:06:50.618Z","op":"set","id":"C-141","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T23:06:50.622Z","op":"comment","id":"C-141","text":"safe branch ids, no expect in save_branches, dice + merge tests","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:06:50.927Z","op":"set","id":"C-218","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T23:06:50.931Z","op":"comment","id":"C-218","text":"read_energy drops ticks > i64::MAX","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:06:51.254Z","op":"set","id":"C-221","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T23:06:51.257Z","op":"comment","id":"C-221","text":"cumulative, truthful fill cap error","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:06:51.567Z","op":"set","id":"C-96","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T23:06:51.570Z","op":"comment","id":"C-96","text":"exact hero3 chip count; tempo 124 at setup, undo +1","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:06:51.884Z","op":"set","id":"C-243","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T23:06:51.887Z","op":"comment","id":"C-243","text":"hero4 extra-slice hint, at-0 wording","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:06:52.225Z","op":"set","id":"C-288","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T23:06:52.228Z","op":"comment","id":"C-288","text":"e2e taste/settings dirs (both servers) cleared per run","by":"orchestrator","cycle":64}

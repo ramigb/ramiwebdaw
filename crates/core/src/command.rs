@@ -28,6 +28,15 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// `SetInstrumentParam::value`'s JSON-schema override. The wire field
+/// stays `serde_json::Value` — any JSON parses and reaches the
+/// command, which rejects wrong types with the helpful param
+/// error — but the generated tool schema should only promise what is
+/// accepted: a number or a string.
+fn instrument_param_value_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": ["number", "string"] })
+}
+
 /// A mutation of project state, dispatched via
 /// [`Core::dispatch`](crate::Core::dispatch).
 ///
@@ -1643,6 +1652,7 @@ pub enum Command {
         /// New value: a number inside the param's range (whole for
         /// `int` params), or a `"kit:<name>"` string for a melodic
         /// sampler's `sample`.
+        #[schemars(schema_with = "instrument_param_value_schema")]
         value: serde_json::Value,
     },
 
@@ -4910,5 +4920,26 @@ mod tests {
         ] {
             assert!(!cmd.undoable(), "{}", cmd.name());
         }
+    }
+
+    /// C-99: `set_instrument_param`'s `value` is `serde_json::Value`
+    /// on the wire — any JSON parses, and a wrong type (e.g. a bool)
+    /// still gets the command's helpful param error — but the schema
+    /// the LLM sees must allow exactly `number` and `string`, not "any".
+    #[test]
+    fn set_instrument_param_value_schema_is_number_or_string() {
+        let schema = serde_json::to_value(schemars::schema_for!(Command)).unwrap();
+        let variant = schema["oneOf"]
+            .as_array()
+            .expect("Command oneOf")
+            .iter()
+            .find(|v| v["properties"]["cmd"]["const"] == json!("set_instrument_param"))
+            .expect("set_instrument_param variant");
+        let value = &variant["properties"]["args"]["properties"]["value"];
+        assert_eq!(
+            value["type"],
+            json!(["number", "string"]),
+            "value schema: {value}"
+        );
     }
 }

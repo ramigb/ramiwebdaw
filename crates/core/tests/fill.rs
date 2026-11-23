@@ -605,6 +605,117 @@ fn fill_at_cap_boundary_ok() {
     assert_eq!(tiles, 4096, "the section should be fully tiled");
 }
 
+/// C-221 (critic M10): the 4096-tile cap is on the RUNNING total —
+/// two sections that each fit under it can cross it together. The
+/// error must count per section AND cumulatively (each section's
+/// share named), and any suggested `end` must lie inside the
+/// section — never the section's own end or beyond (an impossible
+/// fix). A rejected fill creates no branch.
+#[test]
+fn fill_cap_error_is_cumulative_and_truthful() {
+    let mut core = Core::new_empty();
+    let track = ok(
+        &mut core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: None,
+            name: None,
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .expect("track_id")
+        .to_string();
+    let pat = ok(
+        &mut core,
+        Command::CreatePattern {
+            track: track.clone(),
+            name: None,
+            length_ticks: None,
+        },
+    );
+    // The clip starts AFTER both sections so each one has to be
+    // tiled: 2100 + 2100 = 4200 tiles > the 4096 cap.
+    ok(
+        &mut core,
+        Command::AddPatternClip {
+            track: track.clone(),
+            slot: Some(pat["slot_id"].as_str().expect("slot_id").to_string()),
+            pattern: None,
+            start: 4200 * BAR_TICKS,
+            len: Some(BAR_TICKS),
+        },
+    );
+    ok(
+        &mut core,
+        Command::AddSection {
+            name: "First".to_string(),
+            start: 0,
+            end: 2100 * BAR_TICKS,
+        },
+    );
+    ok(
+        &mut core,
+        Command::AddSection {
+            name: "Second".to_string(),
+            start: 2100 * BAR_TICKS,
+            end: 4200 * BAR_TICKS,
+        },
+    );
+    ok(
+        &mut core,
+        Command::SetEnergyPoints {
+            points: vec![EnergyPoint {
+                tick: 0,
+                value: 1.0,
+            }],
+        },
+    );
+
+    let branches_before = branches(&mut core)["branches"]
+        .as_array()
+        .expect("branches")
+        .len();
+    let e = dispatch(
+        &mut core,
+        Command::FillFromCurve {
+            seed: None,
+            name: None,
+        },
+    )
+    .expect_err("4200 tiles must fail");
+    assert_eq!(e.code, "invalid_args", "{e}");
+    let e = e.message;
+    // The cumulative total and each section's share are named.
+    assert!(e.contains("4200"), "names the cumulative total: {e}");
+    assert!(e.contains("4096"), "names the limit: {e}");
+    assert!(
+        e.contains("\"First\" 2100") && e.contains("\"Second\" 2100"),
+        "names the per-section running total: {e}"
+    );
+    // The suggested end (2100 bars + 16 bars) is inside "Second" — a
+    // real fix. The message must not propose the section's own end
+    // or anything beyond it.
+    let short_end = 2100 * BAR_TICKS + 16 * BAR_TICKS;
+    assert!(short_end < 4200 * BAR_TICKS);
+    assert!(
+        e.contains(&format!("\"end\":{short_end}")),
+        "suggests a real, inside-the-section end: {e}"
+    );
+    assert!(
+        !e.contains(&(4200 * BAR_TICKS).to_string()),
+        "no impossible end: {e}"
+    );
+    assert_eq!(
+        branches(&mut core)["branches"]
+            .as_array()
+            .expect("branches")
+            .len(),
+        branches_before,
+        "a rejected fill must not create a branch"
+    );
+}
+
 /// C-216 (critic M10): a clip spanning a section edge used to be
 /// judged only by where it STARTS — it could sound through a muted
 /// section, or get a tile copy laid over it in the next one. The fill

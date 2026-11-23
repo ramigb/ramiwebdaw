@@ -20,7 +20,7 @@ export default defineConfig({
       // dir (C-268); RDAW_SETTINGS_DIR does the same for settings.json
       // (C-334). Both scratch dirs are cleared before every run.
       command:
-        "node -e \"for (const d of ['target/e2e-taste','target/e2e-settings','target/e2e-settings-b']) require('fs').rmSync(d,{recursive:true,force:true})\" && node ui/e2e/fixtures/make-capture-input.mjs && cargo run -q -p rdaw-headless -- --ws 127.0.0.1:8766 --fake-input target/e2e-capture-input.wav --net-local-only",
+        "node -e \"for (const d of ['target/e2e-taste','target/e2e-taste-b','target/e2e-settings','target/e2e-settings-b']) require('fs').rmSync(d,{recursive:true,force:true})\" && node ui/e2e/fixtures/make-capture-input.mjs && cargo run -q -p rdaw-headless -- --ws 127.0.0.1:8766 --fake-input target/e2e-capture-input.wav --net-local-only",
       cwd: "..",
       env: {
         RDAW_TASTE_DIR: "target/e2e-taste",

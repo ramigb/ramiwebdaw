@@ -1,10 +1,12 @@
 /**
  * The hero-4 checker (evals/hero4/check.ts): a hand-made good reply
  * set — a "stem:drums" audio derived from the fixture, a slicer on it
- * with a marker at 0 plus one per hit, a pattern lighting every slice
- * row, the stem samples equal to the source drum loop, unchanged
- * digests — passes. A missing stem, the unsplit mix as "stem"
- * (corr ≈0.4 < 0.8, computed here not assumed), a marker 15 ms off,
+ * with a marker at 0 (allowed: auto_slice's "grid" method always
+ * marks the file start, and a hand-set marker may sit there) plus one
+ * per hit, a pattern lighting every slice row, the stem samples equal
+ * to the source drum loop, unchanged digests — passes. A missing
+ * stem, the unsplit mix as "stem" (corr ≈0.4 < 0.8, computed here
+ * not assumed), a marker 15 ms off, an extra slice off every hit,
  * and no step pattern each fail with a readable reason. The fixture
  * itself is byte-deterministic.
  */
@@ -27,7 +29,12 @@ const SRC = "a1";
 const STEM = "a_drums";
 const SLICER_TRACK = "t_kit";
 
-/** Markers a good auto_slice produces: file start + one per hit. */
+/**
+ * Markers a good turn produces: one per hit plus the file start — a
+ * slice start at ~0 stays allowed because auto_slice's "grid" method
+ * always marks it and a hand-set marker may sit there ("transients"
+ * forces nothing at 0, though a real onset can land there).
+ */
 const goodMarkers = () => [0, ...HIT_TIMES_SEC];
 
 /** Slices map to keys root+i: marker 0 → 36, first hit → 37, … */
@@ -174,6 +181,21 @@ describe("checkHero4", () => {
     });
     expect(result.pass).toBe(false);
     expect(result.failures.join("\n")).toMatch(/15\.0 ms/);
+  });
+
+  it("tells the agent to lower sensitivity and re-slice on an extra slice", () => {
+    // 4.36 s sits 110 ms past the hit at 4.25 s — a false transient.
+    const markers = [...goodMarkers(), 4.36];
+    const result = checkHero4({
+      ...goodReplies(),
+      context: goodContext(markers),
+    });
+    expect(result.pass).toBe(false);
+    const text = result.failures.join("\n");
+    expect(text).toMatch(/extra slice at 4\.360 s — 110\.0 ms/);
+    expect(text).toMatch(
+      /lower auto_slice sensitivity \(≈ 0\.1–0\.2 on a stem\) and re-slice/,
+    );
   });
 
   it("fails when no pattern plays the slices", () => {

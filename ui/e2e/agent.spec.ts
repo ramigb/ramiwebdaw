@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import { hero3Plan } from "../src/agent/plans/hero3";
+import type { ScriptedStepContext } from "../src/agent/scripted";
 
 // The M3 Windows-check story, automated end to end against the real
 // headless core with the scripted provider (no network): Ctrl+K opens
@@ -78,6 +80,26 @@ function engine(
   );
 }
 
+/**
+ * The tool calls the scripted hero3 plan
+ * (ui/src/agent/plans/hero3.ts) emits for this project — every call
+ * becomes exactly one chip, so this is the exact count the turn must
+ * render. Counted from the plan itself, not a literal, so a plan
+ * change moves the expectation with it. The plan's dynamic steps read
+ * the previous step's tool results; the real pre-turn get_context
+ * reply stands in for them.
+ */
+const hero3ToolCalls = (contextReply: unknown): number => {
+  const ctx: ScriptedStepContext = {
+    lastToolResults: [contextReply],
+    prompt: PROMPT,
+  };
+  return hero3Plan.reduce((total, step) => {
+    const out = typeof step === "function" ? step(ctx) : step;
+    return total + (out.toolCalls?.length ?? 0);
+  }, 0);
+};
+
 test("agent boom-bap: Ctrl+K → scripted hero3 → beat appears → one Ctrl+Z removes it", async ({
   page,
 }) => {
@@ -130,10 +152,11 @@ test("agent boom-bap: Ctrl+K → scripted hero3 → beat appears → one Ctrl+Z 
     timeout: 30_000,
   });
 
-  // hero3 makes 16 tool calls: every chip rendered, none in error
-  // (live errors carry .error; persisted error text starts with "✗").
+  // Every tool call the plan emitted is exactly one chip — the count
+  // comes from the plan itself so it can't drift — and none may be an
+  // error (live errors carry .error; persisted error text starts "✗").
   const chips = reply.getByTestId("agent-chip");
-  expect(await chips.count()).toBeGreaterThanOrEqual(5);
+  expect(await chips.count()).toBe(hero3ToolCalls(preTurn));
   await expect(page.locator('[data-testid="agent-chip"].error')).toHaveCount(0);
   await expect(chips.filter({ hasText: "✗" })).toHaveCount(0);
   await expect(page.getByTestId("agent-error")).toHaveCount(0);

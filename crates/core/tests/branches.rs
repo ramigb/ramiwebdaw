@@ -175,6 +175,10 @@ fn fork_edit_both_merge_is_union() {
     assert_eq!(v["into"], json!("main"));
     let changed = v["changed_entities"].as_u64().expect("changed_entities");
     assert!(changed > 0, "merge changed nothing: {v}");
+    // Disjoint edits merge clean — no conflicts reported, in the
+    // reply and in get_context.
+    assert_eq!(v["conflicts"], json!([]), "union merge conflicts: {v}");
+    assert_eq!(context(&core)["conflicts"], json!([]));
 
     // Main holds the union: its tempo and note, b's name, note and track.
     dispatch(
@@ -381,6 +385,95 @@ fn corrupt_branch_file_warns_not_fails() {
         .map(|br| br["id"].as_str().expect("id"))
         .collect();
     assert_eq!(ids, ["main"], "corrupt branch skipped: {listed}");
+}
+
+/// M6 "branches survive untrusted files": a crafted `branches.json`
+/// id names the `branches/<id>.loro` file, so anything outside the
+/// `[A-Za-z0-9_-]` alphabet must be skipped on load — ':' in
+/// particular resolves to a drive/ADS path on Windows. Saving must
+/// then write only the surviving ids.
+#[test]
+fn hostile_branch_ids_are_skipped_on_load_and_save() {
+    let mut core = Core::new_empty();
+    let (_track, _pattern, _slot) = beat(&mut core);
+    let dir = TempDir::new().unwrap();
+    let path = dir_str(dir.path());
+    dispatch(
+        &mut core,
+        Command::SaveProject {
+            path: Some(path.clone()),
+        },
+    );
+
+    // Replace branches.json with one listing hostile ids plus main.
+    std::fs::write(
+        dir.path().join("branches.json"),
+        serde_json::to_string_pretty(&json!({
+            "current": "main",
+            "branches": [
+                {"id": "C:evil", "name": "evil", "base": []},
+                {"id": "a:b", "name": "ab", "base": []},
+                {"id": "main", "name": "main", "base": []},
+            ],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut reopened = Core::new_empty();
+    dispatch(&mut reopened, Command::OpenProject { path: path.clone() });
+    let warnings = context(&reopened)["warnings"]
+        .as_array()
+        .expect("warnings")
+        .clone();
+    for bad in ["C:evil", "a:b"] {
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.as_str().unwrap_or("").contains(bad)),
+            "expected a skip warning naming {bad}: {warnings:?}"
+        );
+    }
+    let listed = branches(&mut reopened);
+    let ids: Vec<&str> = listed["branches"]
+        .as_array()
+        .expect("branches")
+        .iter()
+        .map(|br| br["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(ids, ["main"], "hostile ids skipped: {ids:?}");
+
+    // Saving writes only the surviving ids — no hostile file inside
+    // or outside `branches/`.
+    dispatch(
+        &mut reopened,
+        Command::SaveProject {
+            path: Some(path.clone()),
+        },
+    );
+    let mut files: Vec<String> = std::fs::read_dir(dir.path().join("branches"))
+        .expect("branches dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["main.loro"], "branches dir contents");
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("branches.json")).expect("branches.json"),
+    )
+    .expect("branches.json parses");
+    let ids: Vec<&str> = saved["branches"]
+        .as_array()
+        .expect("branches")
+        .iter()
+        .map(|br| br["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(ids, ["main"], "saved branch ids: {saved}");
+    for name in ["C:evil.loro", "a:b.loro", "C", "evil"] {
+        assert!(
+            !dir.path().join(name).exists(),
+            "unexpected file at project root: {name}"
+        );
+    }
 }
 
 /// Branch errors are written for an LLM: unknown branches list the

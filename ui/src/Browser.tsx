@@ -767,7 +767,7 @@ export default function Browser(props: {
               args: {
                 track: t!.id,
                 param: "sample",
-                value: ref as unknown as { [k: string]: unknown },
+                value: ref,
               },
             }),
             "load the sample",
@@ -783,7 +783,7 @@ export default function Browser(props: {
                 args: {
                   track,
                   param: "sample",
-                  value: ref as unknown as { [k: string]: unknown },
+                  value: ref,
                 },
               }),
             ),

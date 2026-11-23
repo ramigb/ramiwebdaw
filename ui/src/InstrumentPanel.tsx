@@ -250,9 +250,7 @@ function ParamSlider(props: {
         args: {
           track: tid,
           param: props.desc.name,
-          // The generated schema types `value` as an object; on the
-          // wire it is a JSON scalar (number or "kit:<name>" string).
-          value: v as unknown as { [k: string]: unknown },
+          value: v,
         },
       })
       .then((r) =>
@@ -317,8 +315,7 @@ function ParamEnum(props: {
               args: {
                 track: tid,
                 param: props.desc.name,
-                // Same generated-schema wart: `value` is a JSON scalar.
-                value: v as unknown as { [k: string]: unknown },
+                value: v,
               },
             })
             .then((r) =>
@@ -903,7 +900,7 @@ export default function InstrumentPanel(props: {
         args: {
           track: tid,
           param: "sample",
-          value: ref as unknown as { [k: string]: unknown },
+          value: ref,
         },
       })
       .then((r) => setError(r.ok ? null : uiError("load the sample", r.error)));

@@ -203,6 +203,41 @@ fn energy_materialize_drops_garbage() {
     assert_eq!(energy_ticks(&core), [0]);
 }
 
+/// C-218: doc ticks are i64 — a remote op could plant an energy key
+/// above i64::MAX (commands bound ticks there). Materialize must drop
+/// it with one warning naming the i64 range, never panic, and keep
+/// the valid points.
+#[test]
+fn energy_materialize_drops_ticks_above_i64_max() {
+    let doc = ProjectDoc::new();
+    let root = doc.raw_doc().get_map("project");
+    let em = root.ensure_mergeable_map("energy").unwrap();
+    em.insert("3840", 0.5).unwrap();
+    let over = (i64::MAX as u64 + 1).to_string();
+    em.insert(&over, 0.9).unwrap();
+    doc.raw_doc().commit();
+
+    let m = doc.materialize();
+    assert_eq!(m.project.energy.len(), 1, "{:?}", m.project.energy);
+    assert_eq!(m.project.energy[0].tick, 3840);
+    assert_eq!(
+        m.warnings.len(),
+        1,
+        "exactly one drop warning: {:?}",
+        m.warnings
+    );
+    assert!(
+        m.warnings[0].contains(&over),
+        "names the bad key: {}",
+        m.warnings[0]
+    );
+    assert!(
+        m.warnings[0].contains(&i64::MAX.to_string()),
+        "names the i64 range: {}",
+        m.warnings[0]
+    );
+}
+
 #[test]
 fn mean_energy_is_exact() {
     // A linear ramp 0 → 1 over one bar.

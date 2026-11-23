@@ -3475,7 +3475,11 @@
             "type": "string"
           },
           "value": {
-            "description": "New value: a number inside the param's range (whole for\n`int` params), or a `\"kit:<name>\"` string for a melodic\nsampler's `sample`."
+            "description": "New value: a number inside the param's range (whole for\n`int` params), or a `\"kit:<name>\"` string for a melodic\nsampler's `sample`.",
+            "type": [
+              "number",
+              "string"
+            ]
           }
         },
         "required": [

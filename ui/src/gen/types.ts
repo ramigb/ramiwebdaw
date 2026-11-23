@@ -1178,9 +1178,7 @@ export type Command =
          * `int` params), or a `"kit:<name>"` string for a melodic
          * sampler's `sample`.
          */
-        value: {
-          [k: string]: unknown;
-        };
+        value: number | string;
         [k: string]: unknown;
       };
       cmd: "set_instrument_param";

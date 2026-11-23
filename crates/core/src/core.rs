@@ -2233,9 +2233,15 @@ impl Core {
         })?;
         let mut metas = Vec::new();
         for (id, b) in &self.branches {
-            let doc = self
-                .branch_doc(id)
-                .expect("every branch holds a doc at save time");
+            let doc = self.branch_doc(id).ok_or_else(|| {
+                CoreError::new(
+                    "internal",
+                    format!(
+                        "branch \"{id}\" (\"{}\") has no document to snapshot",
+                        b.name
+                    ),
+                )
+            })?;
             let bytes = doc.snapshot()?;
             // `id` comes from `next_id`/validation — a plain file name,
             // never a path.
@@ -8343,13 +8349,17 @@ impl Core {
         let mut tile_total: u64 = pieces.iter().flatten().filter(|p| !p.head).count() as u64;
         if tile_total > Self::FILL_TILES_MAX {
             return Err(invalid_args(format!(
-                "fill_from_curve would split clips into {tile_total} new pieces (limit {}): the sections have too many edges inside clips. Merge or drop sections with update_section/delete_section (1 bar = {BAR_TICKS} ticks)",
+                "fill_from_curve would split clips into {tile_total} new pieces (limit {}): the sections have too many edges inside clips. Merge or drop sections with update_section/remove_section (1 bar = {BAR_TICKS} ticks)",
                 Self::FILL_TILES_MAX,
             )));
         }
         // (candidate, its template clip, span to tile) jobs in
         // section×candidate order — `adds` keeps its old order.
         let mut tilings: Vec<(&Track, &Clip, u64, u64)> = Vec::new();
+        // `"<name>" <tiles>` per section processed so far — the cap
+        // error prints it as the running total, so a cumulative
+        // crossing shows where the budget went.
+        let mut tile_run: Vec<String> = Vec::new();
         let mut sections_report: Vec<Value> = Vec::with_capacity(project.sections.len());
         for s in &project.sections {
             let m = mean_energy(&project.energy, s.start, s.end);
@@ -8360,6 +8370,7 @@ impl Core {
                 .iter()
                 .map(|t| t.role.as_str())
                 .collect();
+            let mut section_tiles = 0_u64;
             for (ti, t) in candidates.iter().enumerate() {
                 let is_active = active_tracks.iter().any(|id| id == &t.id);
                 let mut starts_in_section = false;
@@ -8393,18 +8404,38 @@ impl Core {
                     // ceil(span / tlen) without an overflowing `+ tlen`.
                     let tiles = span / tlen + u64::from(span % tlen != 0);
                     tile_total = tile_total.saturating_add(tiles);
+                    section_tiles = section_tiles.saturating_add(tiles);
                     if tile_total > Self::FILL_TILES_MAX {
                         let bars = span / BAR_TICKS + u64::from(span % BAR_TICKS != 0);
-                        // Suggest a 16-bar end, always ≤ i64::MAX and
-                        // > start so the fix itself validates.
+                        let running = tile_run
+                            .iter()
+                            .cloned()
+                            .chain(std::iter::once(format!("\"{}\" {section_tiles}", s.name)))
+                            .collect::<Vec<_>>()
+                            .join(" + ");
+                        // The suggested 16-bar end is a real fix only
+                        // when it lands inside the section — a shorter
+                        // section can't shrink, so the budget must
+                        // then come from the other sections.
                         let short_end = s.start.saturating_add(16 * BAR_TICKS).min(i64::MAX as u64);
+                        let fix = if short_end < s.end {
+                            format!(
+                                "Shorten it with update_section, e.g. {{\"cmd\":\"update_section\",\"args\":{{\"section\":\"{}\",\"start\":{},\"end\":{short_end}}}}} — or shorten/remove other sections, the limit is on the total",
+                                s.id, s.start
+                            )
+                        } else {
+                            "Shorten or remove other sections with update_section/remove_section — the limit is on the total".to_string()
+                        };
                         return Err(invalid_args(format!(
-                            "fill_from_curve would place {tile_total} tile copies (limit {}): section \"{}\" ({}) is {bars} bars long. Shorten it with update_section, e.g. {{\"cmd\":\"update_section\",\"args\":{{\"section\":\"{}\",\"start\":{},\"end\":{short_end}}}}} (1 bar = {BAR_TICKS} ticks)",
-                            Self::FILL_TILES_MAX, s.name, s.id, s.id, s.start,
+                            "fill_from_curve would place {tile_total} tile copies, over the {}-tile limit — running total per section: {running}. Section \"{}\" ({}) is {bars} bars long. {fix} (1 bar = {BAR_TICKS} ticks)",
+                            Self::FILL_TILES_MAX, s.name, s.id,
                         )));
                     }
                     tilings.push((*t, template, s.start, s.end));
                 }
+            }
+            if section_tiles > 0 {
+                tile_run.push(format!("\"{}\" {section_tiles}", s.name));
             }
             sections_report.push(json!({
                 "section": s.id,
@@ -13366,13 +13397,16 @@ fn load_branches(dir: &Path) -> (BTreeMap<String, Branch>, String, Vec<String>) 
             warnings.push("a branch entry has no id; skipped".to_string());
             continue;
         };
-        // The id names the file to read — anything but a plain file
-        // name could point outside `branches/`.
+        // The id names the file to read — only a small safe alphabet
+        // is a plain file name on every OS. Anything else ('/' and
+        // '\\' split paths, ':' opens a drive/ADS path on Windows,
+        // '.'/'..' navigate, control chars are unportable) could
+        // point outside `branches/` — skip it.
         if id.is_empty()
-            || id == "."
-            || id == ".."
             || id.len() > 128
-            || id.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         {
             warnings.push(format!(
                 "branch id \"{id}\" is not a valid file name; skipped"

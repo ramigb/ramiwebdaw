@@ -14,8 +14,11 @@
  * the shorter); a slicer on the stem audio (or a kit whose pads all
  * play it — a `slicer_to_kit` turn passes too) has a slice start
  * within ±10 ms of every planted hit, and no slice sits farther than
- * 10 ms from a hit — except a marker at 0, which auto_slice adds for
- * the file start; the result track has a pattern with a note on every
+ * 10 ms from a hit — except a slice starting within 10 ms of 0:
+ * auto_slice's "grid" method always marks the file start and a
+ * hand-set marker may sit there too ("transients" forces nothing at
+ * 0, but a real onset can land there); the result track has a pattern
+ * with a note on every
  * slice's key and a pattern clip on the playlist; and both the
  * fixture WAV's and the stored blob's bytes are untouched.
  */
@@ -254,7 +257,10 @@ export function checkHero4(replies: Hero4Replies): CheckResult {
       }
     }
     for (const s of result.slices) {
-      // A marker at 0 is the file start auto_slice adds — allowed.
+      // A slice starting at ~0 stays allowed: auto_slice "grid"
+      // always marks the file start, a hand-set marker may sit there,
+      // and "transients" — while it forces nothing at 0 — can land a
+      // real onset there.
       if (s.startSec <= SLICE_TOL_SEC) continue;
       const off = HIT_TIMES_SEC.reduce(
         (best, h) => Math.min(best, Math.abs(s.startSec - h)),
@@ -263,7 +269,9 @@ export function checkHero4(replies: Hero4Replies): CheckResult {
       if (off > SLICE_TOL_SEC) {
         failures.push(
           `extra slice at ${sec(s.startSec)} — ${ms(off)} from the ` +
-            "nearest hit: slices must start on real drum transients",
+            "nearest hit: slices must start on real drum transients — " +
+            "lower auto_slice sensitivity (≈ 0.1–0.2 on a stem) and " +
+            "re-slice",
         );
       }
     }

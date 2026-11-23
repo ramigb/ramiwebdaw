@@ -387,25 +387,30 @@ fn dice_1000_seeds_in_key_inside_pattern_non_empty() {
 
 #[test]
 fn dice_strength_low_changes_fewer_notes_on_average() {
-    let pat = melodic_pattern();
-    let kind = melodic_kind();
-    let mean_changed = |strength: f64| -> f64 {
-        (0..200_u64)
-            .map(|seed| {
-                dice::changed_notes(
-                    &pat.notes,
-                    &dice::mutate(&pat, &kind, strength, seed, Focus::All),
-                ) as f64
-            })
-            .sum::<f64>()
-            / 200.0
-    };
-    let low = mean_changed(0.1);
-    let high = mean_changed(0.9);
-    assert!(
-        low < high,
-        "strength 0.1 changed {low} notes on average, 0.9 changed {high}"
-    );
+    // The strength monotonicity holds for melodic sources and for
+    // kit pads alike — average over both pattern kinds.
+    for (pat, kind, tag) in [
+        (melodic_pattern(), melodic_kind(), "melodic"),
+        (drum_pattern(), drum_kind(), "drums"),
+    ] {
+        let mean_changed = |strength: f64| -> f64 {
+            (0..200_u64)
+                .map(|seed| {
+                    dice::changed_notes(
+                        &pat.notes,
+                        &dice::mutate(&pat, &kind, strength, seed, Focus::All),
+                    ) as f64
+                })
+                .sum::<f64>()
+                / 200.0
+        };
+        let low = mean_changed(0.1);
+        let high = mean_changed(0.9);
+        assert!(
+            low < high,
+            "{tag}: strength 0.1 changed {low} notes on average, 0.9 changed {high}"
+        );
+    }
 }
 
 #[test]

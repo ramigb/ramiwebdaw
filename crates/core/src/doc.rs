@@ -3973,8 +3973,8 @@ fn read_section(key: &str, el: &ValueOrContainer, warnings: &mut Vec<String>) ->
 
 /// `energy` root key (a `LoroMap` tick-as-decimal-string → `f64`) →
 /// `Vec<EnergyPoint>` sorted by tick. Untrusted: keys that do not parse
-/// as a `u64` and values that are not finite numbers drop with a
-/// warning; finite out-of-range values clamp to 0..=1; past
+/// as a tick in `0..=i64::MAX` and values that are not finite numbers
+/// drop with a warning; finite out-of-range values clamp to 0..=1; past
 /// [`ENERGY_POINTS_MAX`] points the lowest ticks win. Never panics.
 fn read_energy(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<EnergyPoint> {
     let em = match root.get(K_ENERGY) {
@@ -3991,12 +3991,15 @@ fn read_energy(root: &LoroMap, warnings: &mut Vec<String>) -> Vec<EnergyPoint> {
     let mut points = Vec::new();
     em.for_each(|key, el| {
         let ctx = format!("energy point \"{key}\"");
+        // Ticks are i64 in the doc — a key above i64::MAX can only
+        // come from an untrusted remote op (commands bound ticks to
+        // i64::MAX), so it drops like a non-decimal key.
         let tick = match key.parse::<u64>() {
-            Ok(t) => t,
-            Err(_) => {
+            Ok(t) if t <= i64::MAX as u64 => t,
+            _ => {
                 warnings.push(format!(
                     "{ctx} key is not a decimal tick (0–{}); dropped",
-                    u64::MAX
+                    i64::MAX
                 ));
                 return;
             }
