@@ -28,12 +28,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 
-use rdaw_core::CoreError;
+use rdaw_core::{Core, CoreError};
 use rdaw_net::{
-    BlobStore, Host, HostOptions, NetError, PeerConn, SyncDoc, SyncSession, Ticket, MAX_BLOB_BYTES,
+    BlobStore, DocFuture, Host, HostOptions, NetError, PeerConn, Presence, SyncDoc, SyncSession,
+    Ticket, MAX_BLOB_BYTES,
 };
 use tokio::runtime::RuntimeFlavor;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 
 use crate::dispatch::Dispatcher;
 
@@ -61,18 +62,33 @@ pub(crate) struct Net {
     /// The shared SyncDoc adapter — built lazily, reused by every
     /// session this `Net` ever runs (the adapter always forwards to
     /// the CURRENT core).
-    doc: Option<Arc<StdMutex<NetDoc>>>,
+    doc: Option<Arc<NetDoc>>,
     /// The shared BlobStore — same lazy/forever shape as `doc` (the
     /// media dir moves with the project; the store re-reads it per
-    /// call).
+    /// call through `media_rx`, never the dispatcher lock).
     store: Option<Arc<MediaStore>>,
+    /// The live media dir, republished by the dispatcher after every
+    /// command (it moves with save/open/join). `MediaStore` reads the
+    /// receiver — a leaf watch channel — so blob serving/fetching never
+    /// waits on the dispatcher lock from a session task. `None` until
+    /// the first publish.
+    media_tx: Option<watch::Sender<Option<PathBuf>>>,
     /// `create_invite` ran and the session is still live.
     pub(crate) hosting: bool,
     /// `join` finished handshake + attach.
     pub(crate) joined: bool,
+    /// `follow_peer`'s target — the connected peer id this node
+    /// mirrors; cleared by `end_sessions` and when the peer's link
+    /// drops (the presence watch notices).
+    pub(crate) following: Option<String>,
     /// Bumped by every teardown — a pending attach whose generation
     /// went stale drops its session instead of installing it.
     generation: u64,
+    /// `remote_imported`/`remote_blob_landed` coalescing flag: while
+    /// set, a spawned flush task owns the expensive follow-up (engine
+    /// recompile + missing-blob scan) so each imported frame pays a
+    /// nudge under the dispatcher lock, not a full follow-up.
+    pub(crate) remote_dirty: bool,
 }
 
 impl Net {
@@ -115,13 +131,13 @@ impl Net {
     /// The shared doc adapter, built lazily — needs `attach_net` to
     /// have run (both transports do it; a test's bare `Dispatcher::new`
     /// must call it too).
-    pub(crate) fn doc_adapter(&mut self) -> Result<Arc<StdMutex<NetDoc>>, CoreError> {
+    pub(crate) fn doc_adapter(&mut self) -> Result<Arc<NetDoc>, CoreError> {
         if let Some(doc) = &self.doc {
             return Ok(doc.clone());
         }
-        let doc = Arc::new(StdMutex::new(NetDoc {
+        let doc = Arc::new(NetDoc {
             this: self.this_weak()?,
-        }));
+        });
         self.doc = Some(doc.clone());
         Ok(doc)
     }
@@ -131,12 +147,33 @@ impl Net {
         if let Some(store) = &self.store {
             return Ok(store.clone());
         }
+        let media_rx = self.media_tx().subscribe();
         let store = Arc::new(MediaStore {
-            this: self.this_weak()?,
+            media_rx,
             tmp_seq: AtomicU64::new(0),
         });
         self.store = Some(store.clone());
         Ok(store)
+    }
+
+    /// The media-dir broadcaster — the store's receiver half means blob
+    /// tasks never wait on the dispatcher for the current dir.
+    fn media_tx(&mut self) -> &watch::Sender<Option<PathBuf>> {
+        self.media_tx.get_or_insert_with(|| watch::channel(None).0)
+    }
+
+    /// Republishes the media dir when it moved — runs where
+    /// `update_presence` does (end of every dispatch), so `MediaStore`
+    /// sees a save/open/join's new dir without ever taking this lock.
+    pub(crate) fn sync_media_dir(&mut self, dir: &Path) {
+        self.media_tx().send_if_modified(|d| {
+            if d.as_deref() == Some(dir) {
+                false
+            } else {
+                *d = Some(dir.to_path_buf());
+                true
+            }
+        });
     }
 
     pub(crate) fn this_weak(&self) -> Result<Weak<Mutex<Dispatcher>>, CoreError> {
@@ -179,9 +216,36 @@ impl Net {
     }
 
     /// Installs a session built by the dispatch half (host enable_sync
-    /// or a finished join attach).
+    /// or a finished join attach) and starts its presence watch task —
+    /// guarded on a live runtime + attached dispatcher so a bare
+    /// `Dispatcher::new` in a sync test still works.
     pub(crate) fn set_session(&mut self, session: Arc<SyncSession>) {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            if let Some(this) = self.this.clone() {
+                spawn_presence_watch(&session, this);
+            }
+        }
         self.session = Some(session);
+    }
+
+    /// Recomputes the local presence from core runtime state — view,
+    /// target, selection, transport, an open agent `begin_tx` — and
+    /// pushes it to the session. Cheap: `set_local_presence` no-ops
+    /// when the value is unchanged, so this runs after every command
+    /// dispatch (show/select/play/stop/begin_tx/end_tx/new_project and
+    /// everything else) rather than on a hand-picked list.
+    pub(crate) fn update_presence(&self, core: &Core) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let view = core.view();
+        session.set_local_presence(Presence {
+            view: view.view.clone(),
+            target: view.target.clone(),
+            selection: view.selection.clone(),
+            playing: core.transport().playing,
+            agent_busy: core.agent_busy(),
+        });
     }
 
     /// Drops every sync link — `leave`, and the "leave first" of every
@@ -195,6 +259,7 @@ impl Net {
         self.session = None;
         self.hosting = false;
         self.joined = false;
+        self.following = None;
         if let Some(host) = &self.host {
             let _ = host.revoke_invites();
         }
@@ -215,7 +280,7 @@ impl Net {
             return;
         };
         if let Ok(h) = tokio::runtime::Handle::try_current() {
-            h.spawn(async move { session.notify_local_change() });
+            h.spawn(async move { session.notify_local_change().await });
         }
     }
 
@@ -229,7 +294,7 @@ impl Net {
         &mut self,
         conn: PeerConn,
         peer: String,
-        doc: Arc<StdMutex<NetDoc>>,
+        doc: Arc<NetDoc>,
         store: Arc<MediaStore>,
     ) -> PendingJoin {
         self.generation = self.generation.wrapping_add(1);
@@ -249,7 +314,7 @@ impl Net {
 /// exchange) and must not run under the dispatcher lock.
 pub(crate) struct PendingJoin {
     conn: PeerConn,
-    doc: Arc<StdMutex<NetDoc>>,
+    doc: Arc<NetDoc>,
     store: Arc<MediaStore>,
     generation: u64,
 }
@@ -267,25 +332,55 @@ pub(crate) async fn finish_join(this: Weak<Mutex<Dispatcher>>, pending: PendingJ
         store,
         generation,
     } = pending;
-    let sync_doc: Arc<StdMutex<dyn SyncDoc>> = doc;
-    let session = Arc::new(SyncSession::over(conn, sync_doc));
+    let sync_doc: Arc<dyn SyncDoc> = doc;
+    let session = Arc::new(SyncSession::over(conn, sync_doc).await);
     session.enable_blobs(store, MAX_BLOB_BYTES);
     let Some(d) = this.upgrade() else {
         return;
     };
     let mut g = d.lock().await;
+    let _h = d_hold(&d, "finish_join");
     // A leave/project swap bumped the generation while the session
     // attached — drop it rather than resurrecting a dead link.
     if g.net.generation != generation {
         return;
     }
     g.net.pending_join = None;
-    g.net.session = Some(session);
+    g.net.set_session(session);
     g.net.joined = true;
     g.net.hosting = false;
+    // Publish this node's presence on the fresh host link — the host
+    // stamps and relays it so the rest of the session sees it too.
+    g.net.update_presence(g.core());
+    // The join swapped the project — the media dir moved too, and the
+    // blob store must see it without ever taking this lock.
+    let media_dir = g.core().media_dir().to_path_buf();
+    g.net.sync_media_dir(&media_dir);
     // Audio the imported history references that this machine lacks
     // starts flowing now that a session exists to fetch it through.
     g.kick_blob_fetch();
+}
+
+/// The session's presence watch: every peers/presence tick locks the
+/// dispatcher and runs [`Dispatcher::presence_changed`] — the
+/// `peers_changed` ws push and the `follow_peer` view mirror. The task
+/// holds no session handle, so it dies with the session (its watch
+/// sender drops and `changed()` errs).
+pub(crate) fn spawn_presence_watch(session: &Arc<SyncSession>, this: Weak<Mutex<Dispatcher>>) {
+    let mut rx = session.presence_changes();
+    tokio::spawn(async move {
+        loop {
+            if rx.changed().await.is_err() {
+                return;
+            }
+            let Some(d) = this.upgrade() else {
+                return;
+            };
+            let mut g = d.lock().await;
+            let _h = d_hold(&d, "presence_watch");
+            g.presence_changed();
+        }
+    });
 }
 
 /// Multi-thread runtime proof for the network paths — `block_in_place`
@@ -323,63 +418,122 @@ pub(crate) fn net_err(e: NetError) -> CoreError {
     CoreError::new(e.code, e.message)
 }
 
-/// Runs `f` under the shared dispatcher lock — the one funnel every
-/// doc/media sync access uses. On the multi_thread runtime the session
-/// tasks run on, `blocking_lock` must sit inside `block_in_place`; off
-/// a runtime it blocks directly. `None` when the host is gone (or on a
-/// runtime flavor net refuses to bind on) — the caller treats it as a
-/// dead link.
-fn with_dispatcher<R>(
-    this: &Weak<Mutex<Dispatcher>>,
-    f: impl FnOnce(&mut Dispatcher) -> R,
-) -> Option<R> {
-    let d = this.upgrade()?;
-    let mut g = match tokio::runtime::Handle::try_current() {
-        Ok(h) if matches!(h.runtime_flavor(), RuntimeFlavor::MultiThread) => {
-            tokio::task::block_in_place(|| d.blocking_lock())
-        }
-        // current_thread: net refuses to bind here (require_runtime),
-        // and neither blocking primitive is legal on this flavor.
-        Ok(_) => return None,
-        Err(_) => d.blocking_lock(),
-    };
-    Some(f(&mut g))
+// Deadlock diagnostics behind the test helper's 30 s `d.lock()` bound
+// (crates/headless/tests/net.rs): every dispatcher-lock acquisition
+// records a tag so a wedged holder is NAMED in the panic instead of a
+// silent 120 s external timeout. Cost is one HashMap insert/remove per
+// acquisition — nothing per frame.
+static D_HOLD: std::sync::LazyLock<
+    StdMutex<std::collections::HashMap<usize, (String, std::time::Instant)>>,
+> = std::sync::LazyLock::new(|| StdMutex::new(std::collections::HashMap::new()));
+
+pub(crate) struct DHold(usize);
+impl Drop for DHold {
+    fn drop(&mut self) {
+        D_HOLD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+pub(crate) fn d_hold_at(id: usize, tag: impl Into<String>) -> DHold {
+    D_HOLD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, (tag.into(), std::time::Instant::now()));
+    DHold(id)
+}
+pub(crate) fn d_hold(d: &Mutex<Dispatcher>, tag: impl Into<String>) -> DHold {
+    d_hold_at(d as *const Mutex<Dispatcher> as usize, tag)
+}
+#[doc(hidden)]
+pub fn d_holder_snapshot(d: &Mutex<Dispatcher>) -> String {
+    let id = d as *const Mutex<Dispatcher> as usize;
+    let m = D_HOLD.lock().unwrap_or_else(|e| e.into_inner());
+    match m.get(&id) {
+        Some((tag, t)) => format!("{tag} (held {:?})", t.elapsed()),
+        None => "none".into(),
+    }
 }
 
-/// The [`SyncDoc`] rdaw-net drives: every version/export/import goes
-/// through the shared dispatcher lock — Loro import/export commits any
-/// pending transaction, so a remote op can never interleave with a
-/// dispatch and split one command into two commits.
+/// The [`SyncDoc`] rdaw-net drives: every version/export/import awaits
+/// the shared dispatcher lock — Loro import/export commits any pending
+/// transaction, so a remote op can never interleave with a dispatch and
+/// split one command into two commits. The lock is taken ASYNC inside
+/// each future: a session task waiting on this dispatcher is a normal
+/// schedulable `lock().await` — parking a thread on it instead
+/// (`block_in_place` + `blocking_lock`) convoyed the wait queue with
+/// migrated workers until a queued holder's wake starved past every
+/// bound (the C-280 hang).
 pub(crate) struct NetDoc {
     this: Weak<Mutex<Dispatcher>>,
 }
 
 impl SyncDoc for NetDoc {
-    fn version(&self) -> Vec<u8> {
-        with_dispatcher(&self.this, |g| g.core().version()).unwrap_or_default()
+    fn version(&self) -> DocFuture<'_, Vec<u8>> {
+        Box::pin(async move {
+            let Some(d) = self.this.upgrade() else {
+                return Vec::new();
+            };
+            let g = d.lock().await;
+            let _h = d_hold(&d, "netdoc::version");
+            g.core().version()
+        })
     }
 
-    fn export_updates(&self, since: &[u8]) -> Result<Vec<u8>, String> {
-        with_dispatcher(&self.this, |g| {
+    fn export_updates<'a>(&'a self, since: &'a [u8]) -> DocFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            let Some(d) = self.this.upgrade() else {
+                return Err("the host is gone".to_string());
+            };
+            let g = d.lock().await;
+            let _h = d_hold(&d, "netdoc::export");
             g.core().export_updates(since).map_err(|e| e.to_string())
         })
-        .unwrap_or_else(|| Err("the host is gone".to_string()))
     }
 
-    fn import_remote(&mut self, bytes: &[u8]) -> Result<bool, String> {
-        with_dispatcher(&self.this, |g| match g.core_mut().import_remote(bytes) {
-            Err(e) => Err(e.to_string()),
-            Ok(changed) => {
-                if changed {
-                    // Engine push + client nudge + missing-blob queue —
-                    // still under the dispatcher lock (never awaits,
-                    // never locks the session's doc mutex).
-                    g.remote_imported();
+    /// One dispatcher locking for the whole sync pass — the default
+    /// loops would pay a `lock().await` per peer.
+    fn export_updates_many<'a>(
+        &'a self,
+        sinces: &'a [Vec<u8>],
+    ) -> DocFuture<'a, Vec<Result<Vec<u8>, String>>> {
+        Box::pin(async move {
+            let Some(d) = self.this.upgrade() else {
+                return sinces
+                    .iter()
+                    .map(|_| Err("the host is gone".to_string()))
+                    .collect();
+            };
+            let g = d.lock().await;
+            let _h = d_hold(&d, "netdoc::export_many");
+            sinces
+                .iter()
+                .map(|s| g.core().export_updates(s).map_err(|e| e.to_string()))
+                .collect()
+        })
+    }
+
+    fn import_remote<'a>(&'a self, bytes: &'a [u8]) -> DocFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let Some(d) = self.this.upgrade() else {
+                return Err("the host is gone".to_string());
+            };
+            let mut g = d.lock().await;
+            let _h = d_hold(&d, "netdoc::import");
+            match g.core_mut().import_remote(bytes) {
+                Err(e) => Err(e.to_string()),
+                Ok(changed) => {
+                    if changed {
+                        // Engine push + client nudge + missing-blob
+                        // queue — still under the dispatcher lock
+                        // (never awaits, never locks a session mutex).
+                        g.remote_imported();
+                    }
+                    Ok(changed)
                 }
-                Ok(changed)
             }
         })
-        .unwrap_or_else(|| Err("the host is gone".to_string()))
     }
 }
 
@@ -397,15 +551,17 @@ fn hex(hash: &[u8; 32]) -> String {
 /// same check `import_audio` runs) before renaming into place;
 /// verified-but-not-audio blobs die in the temp file.
 pub(crate) struct MediaStore {
-    this: Weak<Mutex<Dispatcher>>,
+    media_rx: watch::Receiver<Option<PathBuf>>,
     tmp_seq: AtomicU64,
 }
 
 impl MediaStore {
-    /// The live media dir — moves with save_project/open_project/join,
-    /// so it is read fresh under the dispatcher lock each call.
+    /// The live media dir — moves with save_project/open_project/join.
+    /// Read off the dispatcher's `media_tx` broadcast (a leaf watch
+    /// channel): a blob task must never wait on the dispatcher lock.
+    /// `None` until the dispatcher has published one.
     fn media_dir(&self) -> Option<PathBuf> {
-        with_dispatcher(&self.this, |g| g.core().media_dir().to_path_buf())
+        self.media_rx.borrow().clone()
     }
 
     /// `<media_dir>/<hex>` — the only path a blob hash ever maps to.
@@ -476,6 +632,7 @@ pub(crate) async fn fetch_missing(
                     return;
                 };
                 let mut g = d.lock().await;
+                let _h = d_hold(&d, "blob_landed");
                 g.remote_blob_landed();
             }
             Err(e) => {

@@ -12,8 +12,14 @@ use crate::{NetError, Ticket, ALPN};
 
 /// Largest frame we will read from a peer: 4-byte LE length + payload.
 const MAX_FRAME_LEN: u64 = 64 * 1024 * 1024; // 64 MiB
-/// How long a fresh connection gets to present its invite hello.
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a fresh connection gets to present its invite hello — a live
+/// host answers in milliseconds; 30 s leaves generous headroom for a
+/// loaded runtime while still failing a dead or mismatched one.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounds the QUIC connect itself — `ep.connect` has no application
+/// timeout, so without this a stalled network black-holes the join
+/// call (and the dispatcher lock around it) forever.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// QUIC application close code used when the host revokes invites.
 const CLOSE_INVITE_REVOKED: u32 = 0x1;
 /// QUIC application close code for protocol violations (bad frames).
@@ -70,6 +76,27 @@ pub enum Frame {
     BlobHeader {
         /// Declared byte length of the blob body that follows.
         size: u64,
+    },
+    /// Ephemeral presence: the sender's live view/selection/play state —
+    /// a JSON [`crate::Presence`] in `bytes` (≤
+    /// [`crate::MAX_PRESENCE_BYTES`]), never stored in the document.
+    /// `from` is the sender's endpoint id: the host ignores the claim and
+    /// stamps the link's authenticated id before relaying to every other
+    /// link; a peer accepts `from` as-is only from its host link.
+    Presence {
+        /// Endpoint id the presence belongs to (host-stamped on relay).
+        from: [u8; 32],
+        /// JSON-serialized [`crate::Presence`] — validated on receipt.
+        bytes: Vec<u8>,
+    },
+    /// Host → every other link: `peer` left the session, so its presence
+    /// entry dies. Peers link only the host (star topology) and cannot
+    /// observe each other's link state — the host arbitrates membership.
+    /// A `PeerGone` arriving on a host-side link is a protocol error
+    /// (peers do not arbitrate membership): counted and ignored.
+    PeerGone {
+        /// The endpoint id whose link closed.
+        peer: [u8; 32],
     },
 }
 
@@ -315,8 +342,8 @@ impl Host {
     ///
     /// Call before peers join: connections already authenticated keep the
     /// untrusted drop-on-garbage loop, not a sync session.
-    pub fn enable_sync(&self, doc: Arc<Mutex<dyn crate::SyncDoc>>) -> crate::SyncSession {
-        let session = crate::SyncSession::start(doc);
+    pub fn enable_sync(&self, doc: Arc<dyn crate::SyncDoc>) -> crate::SyncSession {
+        let session = crate::SyncSession::start(doc, Some(self.endpoint.id()));
         lock(&self.state).session = Some(session.inner());
         session
     }
@@ -354,15 +381,25 @@ async fn connect_via(
     owns_endpoint: bool,
     ticket: &Ticket,
 ) -> Result<PeerConn, NetError> {
-    let conn = endpoint
-        .connect(ticket.node.clone(), ALPN)
+    let conn = tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect(ticket.node.clone(), ALPN))
         .await
+        .map_err(|_| {
+            NetError::new(
+                "timeout",
+                format!(
+                    "no handshake from host {} in {}s — check the ticket text is \
+                 complete and the host is online",
+                    ticket.node.id.fmt_short(),
+                    CONNECT_TIMEOUT.as_secs()
+                ),
+            )
+        })?
         .map_err(|e| {
             NetError::new(
                 "connect",
                 format!(
                     "cannot reach host {}: {e} — check the ticket text is complete \
-                     and the host is online",
+                 and the host is online",
                     ticket.node.id.fmt_short()
                 ),
             )
@@ -408,8 +445,11 @@ async fn handshake_as_client(
         .map_err(|_| {
             NetError::new(
                 "timeout",
-                "host did not answer the invite hello in 10s — is it running \
-                 the same version?",
+                format!(
+                    "host did not answer the invite hello in {}s — is it \
+                     running the same version?",
+                    HELLO_TIMEOUT.as_secs()
+                ),
             )
         })??;
 
@@ -453,7 +493,11 @@ async fn handle_conn(state: Arc<Mutex<HostState>>, conn: Connection) {
     match session {
         // Sync enabled: the session owns the stream — reader/writer tasks,
         // doc lock discipline, relay fan-out, teardown bookkeeping.
-        Some(inner) => inner.attach(node_id, conn, send, recv, None, Some(state)),
+        Some(inner) => {
+            inner
+                .attach(node_id, conn, send, recv, None, Some(state))
+                .await
+        }
         None => {
             // `send` is held for the session's lifetime: dropping it would
             // FIN the stream and look like a hangup to the peer.

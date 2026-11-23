@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use iroh::endpoint::{RecvStream, SendStream};
 use rdaw_core::{Command, Core, Origin};
-use rdaw_net::{Frame, Host, HostOptions, SyncDoc, SyncSession, Ticket, ALPN};
+use rdaw_net::{DocFuture, Frame, Host, HostOptions, SyncDoc, SyncSession, Ticket, ALPN};
 use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(40);
@@ -21,27 +21,39 @@ const PAD_KEYS: [u64; 8] = [36, 38, 39, 42, 46, 37, 45, 70];
 
 /// The test-side `SyncDoc` impl: a real `Core`, the same wiring headless
 /// will use — rdaw-net itself stays independent of rdaw-core.
-struct CoreDoc(Core);
+struct CoreDoc(Mutex<Core>);
 
 impl SyncDoc for CoreDoc {
-    fn version(&self) -> Vec<u8> {
-        self.0.version()
+    fn version(&self) -> DocFuture<'_, Vec<u8>> {
+        Box::pin(async move { self.0.lock().unwrap().version() })
     }
 
-    fn export_updates(&self, since: &[u8]) -> Result<Vec<u8>, String> {
-        self.0.export_updates(since).map_err(|e| e.to_string())
+    fn export_updates<'a>(&'a self, since: &'a [u8]) -> DocFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .export_updates(since)
+                .map_err(|e| e.to_string())
+        })
     }
 
-    fn import_remote(&mut self, bytes: &[u8]) -> Result<bool, String> {
-        self.0.import_remote(bytes).map_err(|e| e.to_string())
+    fn import_remote<'a>(&'a self, bytes: &'a [u8]) -> DocFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .import_remote(bytes)
+                .map_err(|e| e.to_string())
+        })
     }
 }
 
-type SharedDoc = Arc<Mutex<CoreDoc>>;
+type SharedDoc = Arc<CoreDoc>;
 
-fn shared(core: Core) -> (SharedDoc, Arc<Mutex<dyn SyncDoc>>) {
-    let doc = Arc::new(Mutex::new(CoreDoc(core)));
-    let sync_doc: Arc<Mutex<dyn SyncDoc>> = doc.clone();
+fn shared(core: Core) -> (SharedDoc, Arc<dyn SyncDoc>) {
+    let doc = Arc::new(CoreDoc(Mutex::new(core)));
+    let sync_doc: Arc<dyn SyncDoc> = doc.clone();
     (doc, sync_doc)
 }
 
@@ -64,8 +76,8 @@ async fn until(what: &str, deadline: Duration, f: impl Fn() -> bool) {
 }
 
 fn project_json(doc: &SharedDoc) -> Value {
-    let guard = doc.lock().unwrap();
-    serde_json::to_value(guard.0.project()).unwrap()
+    let guard = doc.0.lock().unwrap();
+    serde_json::to_value(guard.project()).unwrap()
 }
 
 /// One peer: its own bound endpoint, its doc, its sync session.
@@ -123,7 +135,7 @@ impl Rng {
 /// track, set the tempo, or toggle a step on a pattern that exists.
 fn random_cmd(rng: &mut Rng, doc: &SharedDoc) -> Command {
     let (tracks, patterns) = {
-        let project = doc.lock().unwrap().0.project();
+        let project = doc.0.lock().unwrap().project();
         (
             project
                 .tracks
@@ -162,12 +174,12 @@ async fn random_edits(doc: SharedDoc, session: Arc<SyncSession>, salt: u64, n: u
     let mut rng = Rng((SEED ^ salt) | 1);
     for _ in 0..n {
         let cmd = random_cmd(&mut rng, &doc);
-        doc.lock()
+        doc.0
+            .lock()
             .unwrap()
-            .0
             .dispatch(cmd, user())
             .expect("dispatch");
-        session.notify_local_change();
+        session.notify_local_change().await;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -328,9 +340,9 @@ async fn malformed_updates_are_dropped_without_crash() {
         .await;
         until("valid update merged", Duration::from_secs(10), || {
             a.doc
+                .0
                 .lock()
                 .unwrap()
-                .0
                 .project()
                 .tracks
                 .iter()
@@ -346,15 +358,15 @@ async fn malformed_updates_are_dropped_without_crash() {
         })
         .await;
         b.doc
+            .0
             .lock()
             .unwrap()
-            .0
             .dispatch(Command::SetTempo { bpm: 123.0 }, user())
             .unwrap();
-        b.session.notify_local_change();
+        b.session.notify_local_change().await;
         until("post-garbage edit syncs", Duration::from_secs(15), || {
             project_json(&a.doc) == project_json(&b.doc)
-                && a.doc.lock().unwrap().0.project().tempo_bpm == 123.0
+                && a.doc.0.lock().unwrap().project().tempo_bpm == 123.0
         })
         .await;
     })

@@ -216,6 +216,10 @@ pub struct Dispatcher {
     /// client — remote sync imports fire it too (remote_imported), so
     /// it lives here where both producers can reach it.
     events: broadcast::Sender<()>,
+    /// The `peers_changed` broadcast `ws::serve` fans out alongside —
+    /// fired by the presence watch (`presence_changed`) whenever the
+    /// session's peers/presence picture moves.
+    peer_events: broadcast::Sender<()>,
 }
 
 impl Dispatcher {
@@ -256,6 +260,7 @@ impl Dispatcher {
             ml,
             net: Net::default(),
             events: broadcast::channel(64).0,
+            peer_events: broadcast::channel(64).0,
         }
     }
 
@@ -884,6 +889,12 @@ impl Dispatcher {
         self.events.clone()
     }
 
+    /// The `peers_changed` broadcast — `ws::serve` subscribes each
+    /// client next to `change_events`; the presence watch sends on it.
+    pub fn peer_events(&self) -> broadcast::Sender<()> {
+        self.peer_events.clone()
+    }
+
     /// Where imported/synced audio blobs live
     /// (`<media_dir>/<blake3 hex>`). Moves with save_project /
     /// open_project / join — read per call, never cached.
@@ -897,11 +908,25 @@ impl Dispatcher {
         self.core.peer_id()
     }
 
+    /// The dispatcher-identity key the lock-holder recorder uses — the
+    /// shared handle's pointer when attached, this dispatcher's own
+    /// address otherwise.
+    fn hold_key(&self) -> usize {
+        self.net
+            .this
+            .as_ref()
+            .map(|w| w.as_ptr() as usize)
+            .unwrap_or(self as *const Dispatcher as usize)
+    }
+
     /// Dispatch a tool call by name (the MCP `tools/call` path): `args` is
     /// the tool's arguments object — `{}` for tools without parameters.
     pub fn call(&mut self, name: &str, args: Value) -> Result<DispatchOk, CoreError> {
+        let _h = crate::net::d_hold_at(self.hold_key(), format!("call:{name}"));
         let i = self.lookup(name)?;
         let ok = self.run(i, args, self.origin)?;
+        self.net.update_presence(&self.core);
+        self.net.sync_media_dir(self.core.media_dir());
         self.net.notify_changed(ok.changed);
         Ok(ok)
     }
@@ -930,6 +955,7 @@ impl Dispatcher {
         args: Value,
         origin: Option<OriginKind>,
     ) -> Result<DispatchOk, CoreError> {
+        let _h = crate::net::d_hold_at(self.hold_key(), format!("call_tagged:{name}"));
         let i = self.lookup(name)?;
         let want = self.tools[i].kind.tag();
         if tag != want {
@@ -943,6 +969,8 @@ impl Dispatcher {
             ));
         }
         let ok = self.run(i, args, origin.unwrap_or(self.origin))?;
+        self.net.update_presence(&self.core);
+        self.net.sync_media_dir(self.core.media_dir());
         self.net.notify_changed(ok.changed);
         Ok(ok)
     }
@@ -1163,6 +1191,13 @@ impl Dispatcher {
                         });
                     }
                     Command::Join { ticket } => return self.net_join(ticket, before),
+                    Command::FollowPeer { peer } => {
+                        let value = self.net_follow_peer(peer.as_deref())?;
+                        return Ok(DispatchOk {
+                            value,
+                            changed: landed,
+                        });
+                    }
                     _ => {}
                 }
                 // A project swap severs every sync link: the peers were
@@ -2074,10 +2109,13 @@ impl Dispatcher {
         // (Re)start the hosting session for THIS doc: a project swap
         // tore any earlier one down.
         if self.net.session().is_none() {
-            let doc: Arc<std::sync::Mutex<dyn rdaw_net::SyncDoc>> = doc;
+            let doc: Arc<dyn rdaw_net::SyncDoc> = doc;
             let session = Arc::new(self.net.host_ref()?.enable_sync(doc));
             session.enable_blobs(store, rdaw_net::MAX_BLOB_BYTES);
             self.net.set_session(session);
+            // Store the local presence so every peer that joins from
+            // now on gets it on its fresh link.
+            self.net.update_presence(&self.core);
         }
         self.net.hosting = true;
         self.net.joined = false;
@@ -2168,53 +2206,218 @@ impl Dispatcher {
         Ok(json!({ "left": true }))
     }
 
-    /// `list_peers`: who is connected — host session state, served
-    /// from `Net` without touching the doc.
+    /// `list_peers`: who is in the session — host session state, served
+    /// from `Net` without touching the doc. Direct links report
+    /// `connected:true`; peers whose presence the host relayed (a joined
+    /// peer links only the host — the star topology — but still sees
+    /// every other peer's presence through it) report `connected:false`
+    /// with `presence` set, same as a pending join reports
+    /// `connected:false` with `presence:null`.
     fn net_list_peers(&self) -> Result<Value, CoreError> {
+        let presence = self.net.session().map(|s| s.presence()).unwrap_or_default();
+        let presence_json = |id: &str| -> Value {
+            presence
+                .iter()
+                .find(|(pid, _)| pid.to_string() == id)
+                .and_then(|(_, p)| serde_json::to_value(p).ok())
+                .unwrap_or(Value::Null)
+        };
         let mut peers = Vec::new();
-        peers.extend(
-            self.net
-                .connected_peers()
-                .into_iter()
-                .map(|id| json!({ "peer": id, "connected": true })),
-        );
+        let mut seen = HashSet::new();
+        for id in self.net.connected_peers() {
+            seen.insert(id.clone());
+            peers.push(json!({
+                "peer": id,
+                "connected": true,
+                "presence": presence_json(&id),
+            }));
+        }
+        // Relayed-only peers: no direct link, presence came via the host.
+        let mut relayed: Vec<String> = presence
+            .keys()
+            .map(|id| id.to_string())
+            .filter(|id| !seen.contains(id))
+            .collect();
+        relayed.sort();
+        for id in relayed {
+            peers.push(json!({
+                "peer": id,
+                "connected": false,
+                "presence": presence_json(&id),
+            }));
+        }
         if let Some(peer) = self.net.pending_peer() {
-            peers.push(json!({ "peer": peer, "connected": false }));
+            peers.push(json!({
+                "peer": peer,
+                "connected": false,
+                "presence": Value::Null,
+            }));
         }
         Ok(json!({
             "peers": peers,
             "hosting": self.net.hosting,
             "joined": self.net.joined,
+            "following": self.net.following.clone(),
         }))
     }
 
-    /// What the sync adapter does after `import_remote` landed new
-    /// ops: the same engine push a changed command gets (remote ops
-    /// never move the transport — they carry none), the ws
-    /// `project_changed` nudge, and a fetch for every audio blob the
-    /// project references but the media dir lacks. Runs on a session
-    /// task under the dispatcher lock — never awaits, never panics.
-    pub(crate) fn remote_imported(&mut self) {
-        if let Err(e) = self.push_remote_change() {
-            eprintln!(
-                "warning: synced ops could not reach the engine: {}",
-                e.message
-            );
+    /// `follow_peer`: set (or clear) the connected peer this node
+    /// mirrors — the watch task applies the peer's `{view, target}`
+    /// through the `show` path on every presence change.
+    fn net_follow_peer(&mut self, peer: Option<&str>) -> Result<Value, CoreError> {
+        if !self.net.hosting && !self.net.joined && !self.net.has_pending_join() {
+            return Err(CoreError::new(
+                "not_in_session",
+                "not in a multiplayer session — create_invite to host or join {\"ticket\":\"rdaw1…\"} first; list_peers then shows the peer ids follow_peer accepts",
+            ));
         }
+        match peer {
+            None => self.net.following = None,
+            Some(id) => {
+                let connected = self.net.connected_peers();
+                if !connected.iter().any(|p| p == id) {
+                    let list = if connected.is_empty() {
+                        "none yet — wait for list_peers to report connected:true".to_string()
+                    } else {
+                        connected.join(", ")
+                    };
+                    return Err(CoreError::new(
+                        "invalid_args",
+                        format!(
+                            "unknown peer \"{id}\" — follow_peer takes a connected peer id from \
+                             list_peers → peers[].peer; connected peers: {list}"
+                        ),
+                    ));
+                }
+                self.net.following = Some(id.to_string());
+                // Mirror whatever the peer last showed right away —
+                // the watch applies every later change.
+                self.apply_followed_view();
+            }
+        }
+        Ok(json!({ "following": self.net.following.clone() }))
+    }
+
+    /// One tick from the session's presence watch (`net::spawn_
+    /// presence_watch`): push `peers_changed` to ws clients, drop a
+    /// follow target whose link died, and mirror the followed peer's
+    /// latest `{view, target}` — never its selection or transport.
+    /// Runs under the dispatcher lock; never awaits.
+    pub(crate) fn presence_changed(&mut self) {
+        let _ = self.peer_events.send(());
+        self.apply_followed_view();
+    }
+
+    /// The `follow_peer` mirror: while `net.following` names a live
+    /// peer, apply its latest presence `{view, target}` locally through
+    /// `show` — best-effort: a view or target that fails validation
+    /// (an unsynced id, a view a peer invented) is dropped, never
+    /// fatal. Following stops by itself when the peer's link is gone.
+    fn apply_followed_view(&mut self) {
+        let Some(followed) = self.net.following.clone() else {
+            return;
+        };
+        let Some(session) = self.net.session() else {
+            self.net.following = None;
+            return;
+        };
+        if !session.peers().iter().any(|p| p.to_string() == followed) {
+            self.net.following = None;
+            return;
+        }
+        let Some(presence) = session
+            .presence()
+            .into_iter()
+            .find(|(id, _)| id.to_string() == followed)
+            .map(|(_, p)| p)
+        else {
+            return;
+        };
+        let origin = self.origin.origin(self.core.peer_id());
+        let show = |target: Option<Option<String>>| Command::Show {
+            view: presence.view.clone(),
+            target,
+            range: None,
+        };
+        // Try the full {view, target} first; a target that has not
+        // synced in yet falls back to the view alone.
+        if self
+            .core
+            .dispatch(show(Some(presence.target.clone())), origin.clone())
+            .is_err()
+        {
+            let _ = self.core.dispatch(show(None), origin);
+        }
+        // The mirrored view is this node's presence now — republish so
+        // the session sees where it landed, and nudge ws clients.
+        self.net.update_presence(&self.core);
         let _ = self.events.send(());
-        self.kick_blob_fetch();
+    }
+
+    /// What the sync adapter does after `import_remote` landed new
+    /// ops: the ws `project_changed` nudge now, the engine push and
+    /// missing-blob fetch through [`Self::queue_remote_followup`] —
+    /// coalesced so an op-import storm cannot convoy this lock with a
+    /// full follow-up per frame. Runs on a session task under the
+    /// dispatcher lock — never awaits, never panics.
+    pub(crate) fn remote_imported(&mut self) {
+        let _ = self.events.send(());
+        self.queue_remote_followup();
     }
 
     /// A fetched blob's landing — engine push + client nudge, same as
-    /// the import that queued it.
+    /// the import that queued it (through the same coalesced flush).
     pub(crate) fn remote_blob_landed(&mut self) {
+        let _ = self.events.send(());
+        self.queue_remote_followup();
+    }
+
+    /// Marks remote state dirty and ensures ONE spawned task runs
+    /// [`Self::flush_remote_followup`] for everything accumulated.
+    /// The expensive halves — `push_remote_change` compiles the whole
+    /// project for the engine and `kick_blob_fetch` materializes it to
+    /// scan hashes — stay out of the per-frame critical section: under
+    /// a resync storm the dispatcher lock queue is hundreds deep, and a
+    /// heavy body per waiter is what made `call()`s look deadlocked.
+    /// The flag is set/cleared only under this lock, so no two flush
+    /// tasks can overlap and none is lost while one runs.
+    fn queue_remote_followup(&mut self) {
+        if self.net.remote_dirty {
+            return;
+        }
+        let spawnable = self.net.this.is_some() && tokio::runtime::Handle::try_current().is_ok();
+        if !spawnable {
+            // Bare Dispatcher (unit tests, no shared handle/runtime):
+            // do the follow-up inline — the caller holds the lock.
+            self.flush_remote_followup();
+            return;
+        }
+        self.net.remote_dirty = true;
+        let this = self.net.this.clone().expect("spawnable checked");
+        tokio::spawn(async move {
+            let Some(d) = this.upgrade() else {
+                return;
+            };
+            let mut g = d.lock().await;
+            let _h = net::d_hold(&d, "flush_followup");
+            g.net.remote_dirty = false;
+            g.flush_remote_followup();
+        });
+    }
+
+    /// The deferred remote-change follow-up: the same engine push a
+    /// changed command gets (remote ops never move the transport —
+    /// they carry none) and a fetch for every audio blob the project
+    /// references but the media dir lacks. Once per burst, never per
+    /// frame.
+    fn flush_remote_followup(&mut self) {
         if let Err(e) = self.push_remote_change() {
             eprintln!(
-                "warning: synced blob could not reach the engine: {}",
+                "warning: synced changes could not reach the engine: {}",
                 e.message
             );
         }
-        let _ = self.events.send(());
+        self.kick_blob_fetch();
     }
 
     /// `remote_imported`/`remote_blob_landed`'s engine half —
@@ -2497,6 +2700,7 @@ mod tests {
                 "revoke_invites",
                 "join",
                 "leave",
+                "follow_peer",
                 "get_context",
                 "get_track",
                 "get_pattern",
@@ -3532,9 +3736,11 @@ mod tests {
             "join",
             "leave",
             "list_peers",
+            "follow_peer",
         ] {
             let args = match name {
                 "join" => json!({"ticket": "rdaw1anything"}),
+                "follow_peer" => json!({"peer": "somebody"}),
                 _ => json!({}),
             };
             let e = d.call(name, args).unwrap_err();

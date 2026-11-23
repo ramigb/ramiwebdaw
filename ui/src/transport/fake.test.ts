@@ -4616,9 +4616,20 @@ describe("FakeTransport scale_notes", () => {
 describe("FakeTransport multiplayer (M15)", () => {
   const peers = (t: FakeTransport) =>
     t.query({ query: "list_peers", args: {} }) as Promise<{
-      peers: { peer: string; connected: boolean }[];
+      peers: {
+        peer: string;
+        connected: boolean;
+        presence: {
+          view: unknown;
+          target: unknown;
+          selection: unknown;
+          playing: boolean;
+          agent_busy: boolean;
+        } | null;
+      }[];
       hosting: boolean;
       joined: boolean;
+      following: string | null;
     }>;
 
   it("create_invite mints a rdaw1 ticket and list_peers reports hosting", async () => {
@@ -4633,6 +4644,7 @@ describe("FakeTransport multiplayer (M15)", () => {
       peers: [],
       hosting: true,
       joined: false,
+      following: null,
     });
     // A second mint is a different ticket (net rotates the secret).
     const again = await cmd(t, "create_invite", {});
@@ -4655,6 +4667,7 @@ describe("FakeTransport multiplayer (M15)", () => {
       peers: [],
       hosting: false,
       joined: false,
+      following: null,
     });
   });
 
@@ -4673,6 +4686,7 @@ describe("FakeTransport multiplayer (M15)", () => {
       peers: [],
       hosting: false,
       joined: true,
+      following: null,
     });
     // reset_for_join's bare doc: no tracks, no stock mixer, no undo.
     const ctx = (await t.query({ query: "get_context", args: {} })) as {
@@ -4701,6 +4715,7 @@ describe("FakeTransport multiplayer (M15)", () => {
       peers: [],
       hosting: false,
       joined: false,
+      following: null,
     });
   });
 
@@ -4735,6 +4750,7 @@ describe("FakeTransport multiplayer (M15)", () => {
       peers: [],
       hosting: false,
       joined: false,
+      following: null,
     });
 
     const joined = await cmd(t, "join", { ticket: "rdaw1fake00000003" });
@@ -4742,5 +4758,67 @@ describe("FakeTransport multiplayer (M15)", () => {
     const invite = await cmd(t, "create_invite", {});
     expect(invite.ok).toBe(false);
     if (!invite.ok) expect(invite.error.code).toBe("already_joined");
+  });
+
+  it("follow_peer outside a session errors not_in_session", async () => {
+    const t = new FakeTransport();
+    for (const peer of [null, "somebody"]) {
+      const r = await cmd(t, "follow_peer", { peer });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.code).toBe("not_in_session");
+        expect(r.error.message).toBe(
+          "not in a multiplayer session — create_invite or join first",
+        );
+      }
+    }
+  });
+
+  it("follow_peer with null inside a session unfollows and succeeds", async () => {
+    const t = new FakeTransport();
+    await cmd(t, "create_invite", {});
+    const r = await cmd(t, "follow_peer", { peer: null });
+    expect(r).toEqual({
+      ok: true,
+      value: { following: null },
+      changed: false,
+    });
+    // Runtime only: not undoable, no doc write.
+    expect((await getContext(t)).can_undo).toBe(false);
+  });
+
+  it("follow_peer to an unknown peer errors and lists the connected peers", async () => {
+    const t = new FakeTransport();
+    await cmd(t, "join", { ticket: "rdaw1fake00000001" });
+    const r = await cmd(t, "follow_peer", { peer: "somebody" });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.code).toBe("invalid_args");
+      // The fake has no wire, so the connected-peers list is "none".
+      expect(r.error.message).toBe(
+        'unknown peer "somebody". Connected peers: none',
+      );
+    }
+  });
+
+  it("list_peers reports following (null in the fake) and the session flags", async () => {
+    const t = new FakeTransport();
+    expect((await peers(t)).following).toBeNull();
+    await cmd(t, "create_invite", {});
+    await cmd(t, "follow_peer", { peer: null });
+    expect(await peers(t)).toEqual({
+      peers: [],
+      hosting: true,
+      joined: false,
+      following: null,
+    });
+    // leave ends the session and clears the follow pick.
+    await cmd(t, "leave", {});
+    expect(await peers(t)).toEqual({
+      peers: [],
+      hosting: false,
+      joined: false,
+      following: null,
+    });
   });
 });

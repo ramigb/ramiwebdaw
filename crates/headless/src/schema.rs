@@ -273,6 +273,7 @@ mod tests {
                 "revoke_invites",
                 "join",
                 "leave",
+                "follow_peer",
                 "get_context",
                 "get_track",
                 "get_pattern",

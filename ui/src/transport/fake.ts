@@ -354,7 +354,7 @@ const TICKET_PARSE_HINT =
 const FAKE_PEER_ID = "fakehost";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers";
 
@@ -2552,6 +2552,10 @@ export class FakeTransport implements Transport {
   private hosting = false;
   private joined = false;
   private ticketSeq = 0;
+  // `Net`'s follow state — the peer whose presence the local UI
+  // mirrors, reported by `list_peers`. Always null in the fake: its
+  // peer list is empty, so `follow_peer` can only ever unfollow.
+  private following: string | null = null;
 
   constructor(
     opts: { devices?: FakeAudioDevice[]; library?: FakeLibrary } = {},
@@ -2652,6 +2656,7 @@ export class FakeTransport implements Transport {
     this.jobs = new Map();
     this.hosting = false;
     this.joined = false;
+    this.following = null;
     this.openTx = null;
   }
 
@@ -2875,12 +2880,15 @@ export class FakeTransport implements Transport {
     }
     if (name === "list_peers") {
       // `net_list_peers`: served from the host's session state — the
-      // fake has no wire, so `peers` is always empty; the flags carry
-      // the session mode (both false = offline, no session).
+      // fake has no wire, so `peers` is always empty (each entry would
+      // carry `{peer, connected, presence}`); the flags carry the
+      // session mode (both false = offline, no session) and
+      // `following` the follow_peer pick.
       return Promise.resolve({
         peers: [],
         hosting: this.hosting,
         joined: this.joined,
+        following: this.following,
       });
     }
     if (name === "get_taste") {
@@ -8400,7 +8408,45 @@ export class FakeTransport implements Transport {
         }
         this.hosting = false;
         this.joined = false;
+        this.following = null;
         return ok({ left: true }, false);
+      }
+      case "follow_peer": {
+        // `net_follow_peer`: picks the connected peer whose presence
+        // the UI mirrors — runtime only, not undoable, no history.
+        // The args parse first (like `join`'s ticket), then the
+        // session guard, then the peer lookup.
+        if (
+          args.peer !== undefined &&
+          args.peer !== null &&
+          typeof args.peer !== "string"
+        ) {
+          return err(
+            "invalid_args",
+            'peer must be a string or null — a peer id from list_peers to follow, or null to stop following. Example: {"peer":null}',
+          );
+        }
+        if (!this.hosting && !this.joined) {
+          return err(
+            "not_in_session",
+            "not in a multiplayer session — create_invite or join first",
+          );
+        }
+        // After the guard above `args.peer` is string|null|undefined;
+        // a missing arg follows serde's Option<String> → unfollow.
+        const peer: string | null =
+          typeof args.peer === "string" ? args.peer : null;
+        if (peer !== null) {
+          // Only connected peers may be followed; the fake's peer
+          // list is always empty (no wire), so every id misses —
+          // "none" is the empty Connected-peers list.
+          return err(
+            "invalid_args",
+            `unknown peer ${JSON.stringify(peer)}. Connected peers: none`,
+          );
+        }
+        this.following = null;
+        return ok({ following: null }, false);
       }
       default:
         return err(

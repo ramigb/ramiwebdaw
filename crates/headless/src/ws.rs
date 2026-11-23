@@ -35,18 +35,23 @@ use crate::dispatch::{Dispatcher, OriginKind};
 
 /// The push event every client receives after a `changed:true` dispatch.
 const CHANGED_EVENT: &str = r#"{"event":"project_changed"}"#;
+/// The push event every client receives after a peers/presence change —
+/// the session's watch fires it on join/leave and on every remote
+/// presence update; clients re-query `list_peers`.
+const PEERS_EVENT: &str = r#"{"event":"peers_changed"}"#;
 
 /// Binds `addr` (`"host:port"`; port `0` picks a free one), prints exactly
 /// one `listening ws://<actual addr>` line to stdout, then serves
 /// connections forever.
 pub async fn serve(dispatcher: Arc<Mutex<Dispatcher>>, addr: &str) -> std::io::Result<()> {
-    // The net half gets its back-reference and the broadcast lives on
+    // The net half gets its back-reference and the broadcasts live on
     // the dispatcher — remote sync imports fire `project_changed`
-    // through it just like a changed dispatch does.
-    let events = {
+    // through one just like a changed dispatch does, and the presence
+    // watch fires `peers_changed` through the other.
+    let (events, peer_events) = {
         let mut d = dispatcher.lock().await;
         d.attach_net(&dispatcher);
-        d.change_events()
+        (d.change_events(), d.peer_events())
     };
     let listener = TcpListener::bind(addr).await?;
     let actual = listener.local_addr()?;
@@ -61,18 +66,20 @@ pub async fn serve(dispatcher: Arc<Mutex<Dispatcher>>, addr: &str) -> std::io::R
             Arc::clone(&dispatcher),
             events.clone(),
             events.subscribe(),
+            peer_events.subscribe(),
         ));
     }
 }
 
 /// One connection: reply to request frames, forward `project_changed`
-/// pushes, never take down the server on a bad frame.
+/// and `peers_changed` pushes, never take down the server on a bad frame.
 async fn handle(
     stream: TcpStream,
     peer: SocketAddr,
     dispatcher: Arc<Mutex<Dispatcher>>,
     events: Sender<()>,
     mut rx: broadcast::Receiver<()>,
+    mut peer_rx: broadcast::Receiver<()>,
 ) {
     let ws = match accept_async(stream).await {
         Ok(ws) => ws,
@@ -85,12 +92,12 @@ async fn handle(
     loop {
         enum Next {
             Msg(Option<Result<Message, tokio_tungstenite::tungstenite::Error>>),
-            Event,
+            Event(&'static str),
         }
         let next = tokio::select! {
             m = source.next() => Next::Msg(m),
             r = rx.recv() => match r {
-                Ok(()) => Next::Event,
+                Ok(()) => Next::Event(CHANGED_EVENT),
                 // A slow client may miss a nudge; the next re-query still
                 // sees full state, so this is only worth a stderr note.
                 Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -99,10 +106,18 @@ async fn handle(
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            r = peer_rx.recv() => match r {
+                Ok(()) => Next::Event(PEERS_EVENT),
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    eprintln!("ws: {peer} lagged {n} peer events");
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
         };
         match next {
-            Next::Event => {
-                if sink.send(Message::text(CHANGED_EVENT)).await.is_err() {
+            Next::Event(event) => {
+                if sink.send(Message::text(event)).await.is_err() {
                     break;
                 }
             }

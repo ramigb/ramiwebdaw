@@ -2771,6 +2771,29 @@ pub enum Command {
     ///
     /// Example: `{"cmd":"leave","args":{}}`
     Leave {},
+
+    /// Follow a peer's view: while following, every `{view, target}`
+    /// the peer's presence reports is applied locally through the same
+    /// path as `show` — you see what they look at. Selection and
+    /// transport are never mirrored.
+    ///
+    /// NOT undoable (network/runtime view state). `peer`: a connected
+    /// peer id from `list_peers` → `peers[].peer`; `null` (or the field
+    /// omitted) stops following — which also happens by itself when the
+    /// peer leaves or the session ends. Returns
+    /// `{"following":"<peer id>"|null}`; `list_peers` → `following`
+    /// reports the same. Errors: `not_in_session` when no session runs
+    /// (`create_invite` to host or `join` a ticket first);
+    /// `invalid_args` for an id no connected peer has — the message
+    /// lists the connected peer ids.
+    ///
+    /// Example: `{"cmd":"follow_peer","args":{"peer":"k51qzi5vv7x4…"}}`
+    FollowPeer {
+        /// Connected peer id to mirror (`list_peers` → `peers[].peer`);
+        /// `null` stops following.
+        #[serde(default)]
+        peer: Option<String>,
+    },
 }
 
 impl Command {
@@ -2893,6 +2916,7 @@ impl Command {
             Command::RevokeInvites {} => "revoke_invites",
             Command::Join { .. } => "join",
             Command::Leave {} => "leave",
+            Command::FollowPeer { .. } => "follow_peer",
         }
     }
 
@@ -3700,14 +3724,25 @@ pub enum Query {
         job_id: String,
     },
 
-    /// Who is in the multiplayer session right now.
+    /// Who is in the multiplayer session right now, plus each peer's
+    /// live presence.
     ///
-    /// Returns `{"peers":[{"peer":"<node id>","connected":true|false}],
-    /// "hosting":bool,"joined":bool}` — `hosting:true` after
-    /// `create_invite`, `joined:true` after `join`; both false means
-    /// this node is offline (no session). A peer listed with
-    /// `connected:false` is still finishing its join handshake. Peer
-    /// entries are iroh node ids — the sync channel, not a user name.
+    /// Returns `{"peers":[{"peer":"<node id>","connected":true|false,
+    /// "presence":{view,target,selection,playing,agent_busy}|null}],
+    /// "hosting":bool,"joined":bool,"following":"<peer id>"|null}` —
+    /// `hosting:true` after `create_invite`, `joined:true` after
+    /// `join`; both false means this node is offline (no session).
+    /// `following` is the `follow_peer` target.
+    ///
+    /// `presence` is ephemeral (never in the document): the peer's
+    /// focused `show` view + target, its selected entity ids, whether
+    /// it is playing, and whether an agent `begin_tx` group is open.
+    /// A peer listed with `connected:false` is still finishing its
+    /// join handshake, OR is a peer with no direct link whose presence
+    /// the host relayed (peers link only the host — the star topology —
+    /// but still see every other peer this way; such a peer shows
+    /// `connected:false` with `presence` set). Peer entries are iroh
+    /// node ids — the sync channel, not a user name.
     /// Served by the host (the app or `rdaw-headless`) — a
     /// document-only core answers `engine_required`.
     ///
@@ -4613,6 +4648,13 @@ mod tests {
                 range: None,
             },
             Command::Select { entities: vec![] },
+            Command::CreateInvite {},
+            Command::RevokeInvites {},
+            Command::Join {
+                ticket: String::new(),
+            },
+            Command::Leave {},
+            Command::FollowPeer { peer: None },
         ] {
             assert!(!cmd.undoable(), "{}", cmd.name());
         }

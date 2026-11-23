@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rdaw_core::{Command, Core, Origin};
-use rdaw_net::{BlobStore, Host, HostOptions, SyncDoc, SyncSession, Ticket, MAX_BLOB_BYTES};
+use rdaw_net::{
+    BlobStore, DocFuture, Host, HostOptions, SyncDoc, SyncSession, Ticket, MAX_BLOB_BYTES,
+};
 use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(40);
@@ -144,33 +146,45 @@ fn tiny_wav() -> Vec<u8> {
 /// The test-side `SyncDoc`: a real `Core`, the same wiring the sync
 /// tests and headless use — rdaw-net itself stays independent of
 /// rdaw-core.
-struct CoreDoc(Core);
+struct CoreDoc(Mutex<Core>);
 
 impl SyncDoc for CoreDoc {
-    fn version(&self) -> Vec<u8> {
-        self.0.version()
+    fn version(&self) -> DocFuture<'_, Vec<u8>> {
+        Box::pin(async move { self.0.lock().unwrap().version() })
     }
 
-    fn export_updates(&self, since: &[u8]) -> Result<Vec<u8>, String> {
-        self.0.export_updates(since).map_err(|e| e.to_string())
+    fn export_updates<'a>(&'a self, since: &'a [u8]) -> DocFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .export_updates(since)
+                .map_err(|e| e.to_string())
+        })
     }
 
-    fn import_remote(&mut self, bytes: &[u8]) -> Result<bool, String> {
-        self.0.import_remote(bytes).map_err(|e| e.to_string())
+    fn import_remote<'a>(&'a self, bytes: &'a [u8]) -> DocFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .import_remote(bytes)
+                .map_err(|e| e.to_string())
+        })
     }
 }
 
-type SharedDoc = Arc<Mutex<CoreDoc>>;
+type SharedDoc = Arc<CoreDoc>;
 
-fn shared(core: Core) -> (SharedDoc, Arc<Mutex<dyn SyncDoc>>) {
-    let doc = Arc::new(Mutex::new(CoreDoc(core)));
-    let sync_doc: Arc<Mutex<dyn SyncDoc>> = doc.clone();
+fn shared(core: Core) -> (SharedDoc, Arc<dyn SyncDoc>) {
+    let doc = Arc::new(CoreDoc(Mutex::new(core)));
+    let sync_doc: Arc<dyn SyncDoc> = doc.clone();
     (doc, sync_doc)
 }
 
 fn project_json(doc: &SharedDoc) -> Value {
-    let guard = doc.lock().unwrap();
-    serde_json::to_value(guard.0.project()).unwrap()
+    let guard = doc.0.lock().unwrap();
+    serde_json::to_value(guard.project()).unwrap()
 }
 
 /// One peer: its own bound endpoint, doc, session, and blob store.
@@ -294,15 +308,15 @@ async fn corrupt_blob_dropped() {
         })
         .await;
         a.doc
+            .0
             .lock()
             .unwrap()
-            .0
             .dispatch(Command::SetTempo { bpm: 97.0 }, user())
             .unwrap();
-        a.session.notify_local_change();
+        a.session.notify_local_change().await;
         until("edit after bad blob syncs", Duration::from_secs(15), || {
             project_json(&a.doc) == project_json(&b.doc)
-                && b.doc.lock().unwrap().0.project().tempo_bpm == 97.0
+                && b.doc.0.lock().unwrap().project().tempo_bpm == 97.0
         })
         .await;
     })

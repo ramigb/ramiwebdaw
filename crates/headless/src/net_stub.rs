@@ -8,15 +8,15 @@
 //! call sites, exactly like `ml_stub`: `Net` carries the fields the
 //! transports set (`attach_net`, `set_net_local_only`) plus the no-ops
 //! every dispatch runs (`notify_changed`, `end_sessions`), while the
-//! five multiplayer tools (`create_invite`/`revoke_invites`/`join`/
-//! `leave`/`list_peers`) answer `net_unavailable`. The `net`-only
-//! `Dispatcher` methods and adapters (`remote_imported`,
+//! six multiplayer tools (`create_invite`/`revoke_invites`/`join`/
+//! `leave`/`list_peers`/`follow_peer`) answer `net_unavailable`. The
+//! `net`-only `Dispatcher` methods and adapters (`remote_imported`,
 //! `kick_blob_fetch`, `NetDoc`, `MediaStore`, …) stay
 //! `#[cfg(feature = "net")]` — nothing else calls them.
 
 use std::sync::Weak;
 
-use rdaw_core::{CoreError, DispatchOk, TransportState};
+use rdaw_core::{Core, CoreError, DispatchOk, TransportState};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
@@ -46,9 +46,22 @@ impl Net {
     /// No session can exist without `net` — never anything to tear
     /// down on a project swap.
     pub(crate) fn end_sessions(&mut self) {}
+
+    /// No session can exist without `net` — presence never publishes.
+    pub(crate) fn update_presence(&self, _core: &Core) {}
+
+    /// No blob store without `net` — nothing to publish a media dir to.
+    pub(crate) fn sync_media_dir(&mut self, _dir: &std::path::Path) {}
 }
 
-/// The five multiplayer tools without `net`: every call is understood
+/// No-op twin of `net::d_hold_at` (the holder-tag recorder — nothing
+/// to record when no session can exist).
+pub(crate) struct DHold;
+pub(crate) fn d_hold_at(_id: usize, _tag: impl Into<String>) -> DHold {
+    DHold
+}
+
+/// The six multiplayer tools without `net`: every call is understood
 /// (the tool list is feature-independent — the wire schema never
 /// changes) but this host cannot serve it, so each answers
 /// `net_unavailable` like `ml_stub`'s `engine_required`. Method names
@@ -83,13 +96,18 @@ impl Dispatcher {
     pub(crate) fn net_list_peers(&self) -> Result<Value, CoreError> {
         Err(unavailable())
     }
+
+    /// `follow_peer` without `net` — see [`unavailable`].
+    pub(crate) fn net_follow_peer(&mut self, _peer: Option<&str>) -> Result<Value, CoreError> {
+        Err(unavailable())
+    }
 }
 
 fn unavailable() -> CoreError {
     CoreError::new(
         "net_unavailable",
         "this rdaw-headless was built without multiplayer (the `net` feature); \
-         create_invite/join/leave/revoke_invites/list_peers are unavailable — \
+         create_invite/join/leave/revoke_invites/list_peers/follow_peer are unavailable — \
          rebuild with default features to enable them",
     )
 }

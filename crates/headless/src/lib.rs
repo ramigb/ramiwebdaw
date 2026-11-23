@@ -47,6 +47,23 @@ pub fn crate_name() -> &'static str {
     "rdaw-headless"
 }
 
+/// Who currently holds this dispatcher's lock — a tag like
+/// `call:join` or `netdoc::import` plus how long. Integration-test
+/// diagnostics (the `call` helper's lock bound panics with it); not a
+/// tool surface.
+#[cfg(feature = "net")]
+#[doc(hidden)]
+pub fn d_holder_snapshot(d: &tokio::sync::Mutex<dispatch::Dispatcher>) -> String {
+    net::d_holder_snapshot(d)
+}
+
+/// No-net twin of `d_holder_snapshot`.
+#[cfg(not(feature = "net"))]
+#[doc(hidden)]
+pub fn d_holder_snapshot(_d: &tokio::sync::Mutex<dispatch::Dispatcher>) -> String {
+    "no-net".into()
+}
+
 /// Directory the taste profiles live in: `$RDAW_TASTE_DIR` if set and
 /// non-empty, else `<app data>/ramiwebdaw/taste` — the same app-data
 /// root rdaw-ml uses for models and indexes

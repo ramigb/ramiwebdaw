@@ -5787,6 +5787,25 @@
       "name": "leave"
     },
     {
+      "description": "Follow a peer's view: while following, every `{view, target}`\nthe peer's presence reports is applied locally through the same\npath as `show` — you see what they look at. Selection and\ntransport are never mirrored.\n\nNOT undoable (network/runtime view state). `peer`: a connected\npeer id from `list_peers` → `peers[].peer`; `null` (or the field\nomitted) stops following — which also happens by itself when the\npeer leaves or the session ends. Returns\n`{\"following\":\"<peer id>\"|null}`; `list_peers` → `following`\nreports the same. Errors: `not_in_session` when no session runs\n(`create_invite` to host or `join` a ticket first);\n`invalid_args` for an id no connected peer has — the message\nlists the connected peer ids.\n\nExample: `{\"cmd\":\"follow_peer\",\"args\":{\"peer\":\"k51qzi5vv7x4…\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "peer": {
+            "default": null,
+            "description": "Connected peer id to mirror (`list_peers` → `peers[].peer`);\n`null` stops following.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "follow_peer"
+    },
+    {
       "description": "Compact snapshot of the current state, auto-included in every\nagent turn (size-capped by default — safe to call often).\n\nReturns `{project:{name,tempo_bpm,key:{root,scale},schema_version,\nsections,tracks,patterns,slots,loop_region,metronome,audio},\nview:{view,target,range,selection}, can_undo, can_redo,\nproject_path, open_tx_label, open_tx_owner, warnings}`.\n`open_tx_label`/`open_tx_owner` describe an open `begin_tx`\ngroup — the label and the kind of origin that opened it\n(`\"user\"`/`\"agent\"`, never a peer id) — or null when none is.\n`project.audio` lists\nimported files as `{id,name,hash,sample_rate,channels,frames,\nseconds}` — metadata only, never a source path. Chat is never\nincluded — read it with `get_chat`.\n\n`full`: default false caps the serialized result at ~8000\ncharacters for per-turn injection. When it would exceed that,\neach pattern's `notes` array becomes `note_count` and\n`truncated`/`hint` flag it (read one back with `get_pattern`);\nwhen still over, tracks and slots shrink to ids + names.\n`full: true` returns everything except chat — the UI mirror\npasses it.\n\nExample: `{\"query\":\"get_context\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
@@ -6521,7 +6540,7 @@
       "name": "job_status"
     },
     {
-      "description": "Who is in the multiplayer session right now.\n\nReturns `{\"peers\":[{\"peer\":\"<node id>\",\"connected\":true|false}],\n\"hosting\":bool,\"joined\":bool}` — `hosting:true` after\n`create_invite`, `joined:true` after `join`; both false means\nthis node is offline (no session). A peer listed with\n`connected:false` is still finishing its join handshake. Peer\nentries are iroh node ids — the sync channel, not a user name.\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"query\":\"list_peers\",\"args\":{}}`",
+      "description": "Who is in the multiplayer session right now, plus each peer's\nlive presence.\n\nReturns `{\"peers\":[{\"peer\":\"<node id>\",\"connected\":true|false,\n\"presence\":{view,target,selection,playing,agent_busy}|null}],\n\"hosting\":bool,\"joined\":bool,\"following\":\"<peer id>\"|null}` —\n`hosting:true` after `create_invite`, `joined:true` after\n`join`; both false means this node is offline (no session).\n`following` is the `follow_peer` target.\n\n`presence` is ephemeral (never in the document): the peer's\nfocused `show` view + target, its selected entity ids, whether\nit is playing, and whether an agent `begin_tx` group is open.\nA peer listed with `connected:false` is still finishing its\njoin handshake, OR is a peer with no direct link whose presence\nthe host relayed (peers link only the host — the star topology —\nbut still see every other peer this way; such a peer shows\n`connected:false` with `presence` set). Peer entries are iroh\nnode ids — the sync channel, not a user name.\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"query\":\"list_peers\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {},

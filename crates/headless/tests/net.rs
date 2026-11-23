@@ -40,8 +40,28 @@ async fn mkpeer() -> Shared {
 }
 
 /// One tool call (`cmd` or `query` — `call` resolves by name).
+///
+/// The dispatcher lock is held across `g.call` — including a join's
+/// `block_on` handshake (bounded by net's connect+hello timeouts) — so
+/// a wedged holder would hang the test's own deadline forever. The
+/// 30 s bound turns that into a panic naming the call AND the lock
+/// holder (`d_holder_snapshot`), so a regression fails fast with a
+/// diagnostic instead of hanging to the 120 s external timeout.
 async fn call(d: &Shared, name: &str, args: Value) -> Result<Value, (String, String)> {
-    let mut g = d.lock().await;
+    let mut g = tokio::time::timeout(Duration::from_secs(30), d.lock())
+        .await
+        .unwrap_or_else(|_| {
+            let probe = if d.try_lock().is_ok() {
+                "FREE (queue starved)"
+            } else {
+                "locked"
+            };
+            panic!(
+                "dispatcher lock not released within 30s (call {name}) — holder: {} — lock now: {}",
+                rdaw_headless::d_holder_snapshot(d),
+                probe
+            )
+        });
     g.call(name, args)
         .map(|ok| ok.value)
         .map_err(|e| (e.code, e.message))
@@ -325,5 +345,228 @@ async fn revoked_ticket_rejected_by_join() {
     assert!(
         message.contains("invite"),
         "error says to ask the host for a new invite: {message}"
+    );
+}
+
+/// M15 presence: A selects a track → B's `list_peers` carries it under
+/// A's `presence`. B's own selection reaches C the same way — relayed
+/// by the host, since peers link only the host (the star): on C it is
+/// a `connected:false` entry with `presence` set.
+#[tokio::test(flavor = "multi_thread")]
+async fn peer_b_sees_peer_a_selection() {
+    let a = mkpeer().await;
+    let b = mkpeer().await;
+    let c = mkpeer().await;
+
+    let ticket = call(&a, "create_invite", json!({}))
+        .await
+        .expect("create_invite")["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(&b, "join", json!({"ticket": ticket}))
+        .await
+        .expect("B joins");
+    call(&c, "join", json!({"ticket": ticket}))
+        .await
+        .expect("C joins");
+
+    let deadline = Instant::now() + DEADLINE;
+    wait_until(&a, deadline, "A sees two peers", |d| async move {
+        let v = call(&d, "list_peers", json!({})).await.expect("list_peers");
+        v["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["connected"] == json!(true))
+            .count()
+            >= 2
+    })
+    .await;
+
+    // A selects its new track — the presence frame lands on B.
+    let track = call(&a, "add_track", json!({"kind": "instrument"}))
+        .await
+        .expect("add_track")["track_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(&a, "select", json!({"entities": [track]}))
+        .await
+        .expect("A selects");
+
+    let want = track.clone();
+    wait_until(&b, deadline, "B sees A's selection", |d| {
+        let want = want.clone();
+        async move {
+            let v = call(&d, "list_peers", json!({})).await.expect("list_peers");
+            v["peers"].as_array().unwrap().iter().any(|p| {
+                p["connected"] == json!(true) && p["presence"]["selection"] == json!([want])
+            })
+        }
+    })
+    .await;
+
+    // B selects its own track → the host relays it to C, where B has
+    // no direct link: a `connected:false` entry with `presence` set.
+    let track_b = call(&b, "add_track", json!({"kind": "instrument"}))
+        .await
+        .expect("add_track")["track_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(&b, "select", json!({"entities": [track_b]}))
+        .await
+        .expect("B selects");
+
+    let want = track_b.clone();
+    wait_until(&c, deadline, "C sees B's selection via the relay", |d| {
+        let want = want.clone();
+        async move {
+            let v = call(&d, "list_peers", json!({})).await.expect("list_peers");
+            v["peers"].as_array().unwrap().iter().any(|p| {
+                p["connected"] == json!(false) && p["presence"]["selection"] == json!([want])
+            })
+        }
+    })
+    .await;
+}
+
+/// M15 follow: B `follow_peer`s A (the host id `join` returned); A's
+/// `show` then lands on B as its own view — through the same `show`
+/// path, never selection/transport. `follow_peer null` stops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn follow_peer_mirrors_view() {
+    let a = mkpeer().await;
+    let b = mkpeer().await;
+
+    let ticket = call(&a, "create_invite", json!({}))
+        .await
+        .expect("create_invite")["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let host_id = call(&b, "join", json!({"ticket": ticket}))
+        .await
+        .expect("B joins")["peer"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let deadline = Instant::now() + DEADLINE;
+    wait_until(&b, deadline, "B sees the host link", |d| async move {
+        let v = call(&d, "list_peers", json!({})).await.expect("list_peers");
+        v["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["connected"] == json!(true))
+    })
+    .await;
+
+    let r = call(&b, "follow_peer", json!({"peer": host_id}))
+        .await
+        .expect("follow_peer");
+    assert_eq!(r["following"], json!(host_id));
+
+    call(&a, "show", json!({"view": "steps"}))
+        .await
+        .expect("A shows steps");
+    wait_until(&b, deadline, "B mirrors A's view", |d| async move {
+        call(&d, "get_context", json!({}))
+            .await
+            .expect("get_context")["view"]["view"]
+            == json!("steps")
+    })
+    .await;
+    assert_eq!(
+        call(&b, "list_peers", json!({})).await.expect("list_peers")["following"],
+        json!(host_id)
+    );
+
+    // Unfollow: A's next view change still reaches B's presence map —
+    // but never touches B's own view again.
+    let r = call(&b, "follow_peer", json!({"peer": null}))
+        .await
+        .expect("unfollow");
+    assert_eq!(r["following"], json!(null));
+    call(&a, "show", json!({"view": "mixer"}))
+        .await
+        .expect("A shows mixer");
+    wait_until(
+        &b,
+        deadline,
+        "A's mixer presence still lands",
+        |d| async move {
+            let v = call(&d, "list_peers", json!({})).await.expect("list_peers");
+            v["peers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["presence"]["view"] == json!("mixer"))
+        },
+    )
+    .await;
+    assert_eq!(
+        call(&b, "get_context", json!({}))
+            .await
+            .expect("get_context")["view"]["view"],
+        json!("steps"),
+        "unfollowed: B keeps its own view"
+    );
+}
+
+/// M15 follow errors: off a session `follow_peer` is `not_in_session`;
+/// in one, an unknown peer id is `invalid_args` listing the connected
+/// peer ids from `list_peers`.
+#[tokio::test(flavor = "multi_thread")]
+async fn follow_peer_unknown_lists_connected_peers() {
+    // No session at all — says to create_invite or join first.
+    let solo = mkpeer().await;
+    let (code, message) = call(&solo, "follow_peer", json!({"peer": "x"}))
+        .await
+        .expect_err("follow_peer off a session fails");
+    assert_eq!(code, "not_in_session");
+    assert!(
+        message.contains("create_invite") && message.contains("join"),
+        "error names the way in: {message}"
+    );
+
+    let a = mkpeer().await;
+    let b = mkpeer().await;
+    let ticket = call(&a, "create_invite", json!({}))
+        .await
+        .expect("create_invite")["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let host_id = call(&b, "join", json!({"ticket": ticket}))
+        .await
+        .expect("B joins")["peer"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_until(
+        &b,
+        Instant::now() + DEADLINE,
+        "B sees the host link",
+        |d| async move {
+            let v = call(&d, "list_peers", json!({})).await.expect("list_peers");
+            v["peers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["connected"] == json!(true))
+        },
+    )
+    .await;
+
+    let (code, message) = call(&b, "follow_peer", json!({"peer": "bogus"}))
+        .await
+        .expect_err("unknown peer fails");
+    assert_eq!(code, "invalid_args");
+    assert!(
+        message.contains(&host_id),
+        "error lists the connected peer ids: {message}"
     );
 }

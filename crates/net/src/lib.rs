@@ -33,6 +33,7 @@
 
 mod blob;
 mod endpoint;
+mod presence;
 mod sync;
 mod ticket;
 
@@ -40,7 +41,8 @@ use std::fmt;
 
 pub use blob::{BlobStore, MAX_BLOB_BYTES};
 pub use endpoint::{connect, Frame, Host, HostOptions, PeerConn, PeerInfo};
-pub use sync::{SyncDoc, SyncSession, SyncStats};
+pub use presence::{Presence, MAX_PRESENCE_BYTES, MAX_PRESENCE_SELECTION};
+pub use sync::{DocFuture, SyncDoc, SyncSession, SyncStats};
 pub use ticket::Ticket;
 
 /// QUIC ALPN for the RamiWebDAW sync protocol.

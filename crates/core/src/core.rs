@@ -826,6 +826,15 @@ impl Core {
         &self.view
     }
 
+    /// Whether an agent-origin `begin_tx`…`end_tx` group is open right
+    /// now — the `agent_busy` flag the host's presence broadcast
+    /// carries. Runtime state, like [`Core::view`]: never in the doc.
+    pub fn agent_busy(&self) -> bool {
+        self.open_tx
+            .as_ref()
+            .is_some_and(|tx| matches!(tx.owner, Origin::Agent(_)))
+    }
+
     /// Injects the host's audio output device list. Called by the host
     /// (headless/Tauri) after enumerating devices; `list_audio_devices`
     /// returns exactly this list and `set_audio_device` validates against
@@ -1565,6 +1574,10 @@ impl Core {
             Command::Leave {} => Err(CoreError::new(
                 "engine_required",
                 "leave needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::FollowPeer { .. } => Err(CoreError::new(
+                "engine_required",
+                "follow_peer needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
         };
         if !keeps_preview {
@@ -10618,6 +10631,7 @@ impl Core {
                 | Command::CreateInvite {}
                 | Command::RevokeInvites {}
                 | Command::Leave {}
+                | Command::FollowPeer { .. }
         )
     }
 }
@@ -15510,6 +15524,9 @@ mod tests {
                 ticket: "rdaw1abc".to_string(),
             },
             Command::Leave {},
+            Command::FollowPeer {
+                peer: Some("peer-id".to_string()),
+            },
         ] {
             let name = cmd.name().to_string();
             let e = dispatch(&mut core, cmd).unwrap_err();
