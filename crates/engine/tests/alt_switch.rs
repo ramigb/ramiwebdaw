@@ -10,7 +10,10 @@
 
 use std::sync::Arc;
 
-use rdaw_core::{Command, Core, NewNote, Origin, BAR_TICKS, PPQ, STEP_TICKS};
+use rdaw_core::{
+    Command, Core, Instrument, NewNote, Origin, Project, SamplerMode, TrackKind, BAR_TICKS, PPQ,
+    STEP_TICKS,
+};
 use rdaw_engine::{compile, render_offline, render_offline_with_switch, Engine, EngineProject};
 
 const SR: u32 = 48_000;
@@ -48,6 +51,32 @@ fn kit_project(hits: &[(u64, u64)], loop_ticks: Option<u64>) -> EngineProject {
         )
         .expect("add_track");
     let track = r.value["track_id"].as_str().expect("track_id").to_string();
+    // C-296 stages the starter-kit pads' gain_db; these tests detect
+    // onsets against a shared 30%-of-peak threshold, so the fixture
+    // runs the kit flat — it exercises switch mechanics, not levels.
+    for pad in kit_pad_ids(&core.project(), &track) {
+        core.dispatch(
+            Command::UpdatePad {
+                track: track.clone(),
+                pad,
+                key: None,
+                sample: None,
+                gain_db: Some(0.0),
+                pan: None,
+                pitch: None,
+                start: None,
+                end: None,
+                attack_ms: None,
+                decay_ms: None,
+                sustain: None,
+                release_ms: None,
+                choke: None,
+                mode: None,
+            },
+            user(),
+        )
+        .expect("update_pad");
+    }
     let r = core
         .dispatch(
             Command::CreatePattern {
@@ -103,6 +132,25 @@ fn kit_project(hits: &[(u64, u64)], loop_ticks: Option<u64>) -> EngineProject {
         .expect("set_loop");
     }
     compile(&core.project(), SR)
+}
+
+/// Ids of every pad on `track`'s kit.
+fn kit_pad_ids(project: &Project, track: &str) -> Vec<String> {
+    let track = project
+        .tracks
+        .iter()
+        .find(|t| t.id == track)
+        .expect("track");
+    let TrackKind::Instrument { instrument } = &track.kind else {
+        panic!("expected an instrument track")
+    };
+    let Instrument::Sampler {
+        mode: SamplerMode::Kit { pads },
+    } = instrument
+    else {
+        panic!("track {} is not a kit sampler", track.id)
+    };
+    pads.iter().map(|p| p.id.clone()).collect()
 }
 
 /// A one-track `synth_basic` project at 120 BPM with a single sustained

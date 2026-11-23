@@ -106,6 +106,9 @@ fn sine_project(notes: &[(u8, u64, u64)], clip_len: u64) -> Project {
     synth_project(
         "synth_basic",
         &[
+            // The C-296 staging drops the preset 15 dB; these tests
+            // measure the patch itself, so run it at unity.
+            ("gain_db", 0.0),
             ("wave", 0.0),
             ("cutoff_hz", 20_000.0),
             ("resonance", 0.0),

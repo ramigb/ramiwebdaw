@@ -137,10 +137,16 @@ fn synth_params_are_default_filled_to_all_18() {
         );
     }
     // Params the preset does not override sit at their registry default.
-    for d in SYNTH_PARAMS
-        .iter()
-        .filter(|d| !["wave", "cutoff_hz", "resonance", "filter_env_oct"].contains(&d.id))
-    {
+    for d in SYNTH_PARAMS.iter().filter(|d| {
+        ![
+            "wave",
+            "gain_db",
+            "cutoff_hz",
+            "resonance",
+            "filter_env_oct",
+        ]
+        .contains(&d.id)
+    }) {
         assert_eq!(
             params[d.id], d.default,
             "un-overridden param {} must default",

@@ -123,14 +123,15 @@ fn audition_note_plays_pad_for_key() {
         "a stopped engine must be silent before the audition"
     );
 
-    // Pad defaults (gain_db 0, centered, no trims/ADSR) → buffer ×
-    // velocity on both channels.
+    // Buffer × the pad's resolved gain (C-296 stages the preset pad to
+    // −6 dB; `audition` folds that into `p.gain`) on both channels.
     let p = audition(&pad, DEFAULT_VELOCITY, SR).expect("audition resolves");
+    let gain = p.gain;
     let onset: Vec<f32> = p.buffer[..1024].to_vec();
     engine.preview(p);
     engine.process(&mut buf);
     for (i, s) in onset.iter().enumerate() {
-        let want = s * DEFAULT_VELOCITY as f32;
+        let want = s * gain;
         assert_eq!(buf[2 * i], want, "L at frame {i}");
         assert_eq!(buf[2 * i + 1], want, "R at frame {i}");
     }

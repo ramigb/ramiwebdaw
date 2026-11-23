@@ -138,6 +138,7 @@ fn pad_id(project: &Project, track: &str, key: u64) -> String {
 /// `update_pad` fields a test can set; `None` leaves the pad unchanged.
 #[derive(Default)]
 struct PadEdit {
+    gain_db: Option<f64>,
     pan: Option<f64>,
     pitch: Option<f64>,
     start: Option<f64>,
@@ -156,7 +157,7 @@ fn edit_pad(core: &mut Core, track: &str, key: u64, edit: PadEdit) {
             pad,
             key: None,
             sample: None,
-            gain_db: None,
+            gain_db: edit.gain_db,
             pan: edit.pan,
             pitch: edit.pitch,
             start: edit.start,
@@ -413,6 +414,7 @@ fn start_end_trims_the_sample() {
         &track,
         CRASH,
         PadEdit {
+            gain_db: Some(0.0),
             start: Some(0.5),
             ..PadEdit::default()
         },
@@ -478,7 +480,18 @@ fn attack_ramps_from_zero() {
 /// bit-identical to a straight sample copy.
 #[test]
 fn default_pad_output_unchanged() {
-    let (core, _) = kit_project(&[(KICK, 0, STEP_TICKS, Some(1.0))]);
+    let (mut core, track) = kit_project(&[(KICK, 0, STEP_TICKS, Some(1.0))]);
+    // The C-296 staging gives preset pads gain_db < 0; reset it so the
+    // pad is all-default again — verbatim output is what this verifies.
+    edit_pad(
+        &mut core,
+        &track,
+        KICK,
+        PadEdit {
+            gain_db: Some(0.0),
+            ..PadEdit::default()
+        },
+    );
     let ep = compile(&core.project(), SR);
     let event = &ep.events[0];
     let buffer = &ep.samples[event.sample as usize];

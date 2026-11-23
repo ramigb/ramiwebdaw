@@ -1341,3 +1341,8 @@
 {"ts":"2026-11-23T00:49:57.469Z","op":"set","id":"C-297","by":"orchestrator","cycle":53,"column":"review"}
 {"ts":"2026-11-23T01:02:53.952Z","op":"set","id":"C-297","by":"orchestrator","cycle":53,"column":"done"}
 {"ts":"2026-11-23T01:02:53.955Z","op":"comment","id":"C-297","text":"render_and_analyze per_track:true renders each track alone, returns [{track,name,lufs,peak_db}] loudest first; 2 headless tests; gen-schema","by":"orchestrator","cycle":53}
+{"ts":"2026-11-23T01:02:54.624Z","op":"set","id":"C-296","by":"orchestrator","cycle":53,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T02:09:10.513Z","op":"set","id":"C-296","by":"orchestrator","cycle":53,"column":"review"}
+{"ts":"2026-11-23T02:09:19.449Z","op":"comment","id":"C-296","text":"Done gain-only: synth_basic gain_db -15, 808 -12, starter-kit pads staged per sample (kick -6, snare/hat -18…). Measured alone: drums -23.8 LUFS / -6.3 peak, 808 -19.9 / -13.9, synth -19.2 / -7.0; mix -15.9 LUFS / -1.8 peak (no limiter crushing). Drums can't hit both -18 LUFS and peak ≤ -6: the kick's crest is ~15 dB. I kept the peak cap hard and let drum LUFS sit lower, rather than swapping the default kick sample or trimming attacks (a worker tried that; it changes the kit's sound). Only new tracks get the new levels.","by":"orchestrator","cycle":53}
+{"ts":"2026-11-23T02:27:13.621Z","op":"set","id":"C-296","by":"orchestrator","cycle":53,"column":"done"}
+{"ts":"2026-11-23T02:27:13.624Z","op":"comment","id":"C-296","text":"gain_db staging: synth_basic -15, 808 -12, kit pads per sample; gain_staging test (drums -23.8/-6.3, 808 -19.9/-13.9, synth -19.2/-7.0, mix -15.9/-1.8)","by":"orchestrator","cycle":53}

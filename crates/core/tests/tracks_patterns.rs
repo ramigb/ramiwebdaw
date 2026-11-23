@@ -82,25 +82,27 @@ fn add_track_starter_kit_has_12_gm_pads() {
         } => pads,
         _ => panic!("the track must be a kit sampler"),
     };
-    let want: &[(u8, &str)] = &[
-        (36, "kit:kick"),
-        (35, "kit:kick_808"),
-        (38, "kit:snare"),
-        (39, "kit:clap"),
-        (37, "kit:rim"),
-        (42, "kit:hat_closed"),
-        (46, "kit:hat_open"),
-        (70, "kit:shaker"),
-        (45, "kit:tom"),
-        (60, "kit:perc_1"),
-        (61, "kit:perc_2"),
-        (49, "kit:crash"),
+    // C-296 stages each preset pad's gain_db; add_pad's own pads still
+    // default to 0 dB.
+    let want: &[(u8, &str, f64)] = &[
+        (36, "kit:kick", -6.0),
+        (35, "kit:kick_808", -6.0),
+        (38, "kit:snare", -18.0),
+        (39, "kit:clap", -16.0),
+        (37, "kit:rim", -18.0),
+        (42, "kit:hat_closed", -18.0),
+        (46, "kit:hat_open", -16.0),
+        (70, "kit:shaker", -16.0),
+        (45, "kit:tom", -14.0),
+        (60, "kit:perc_1", -16.0),
+        (61, "kit:perc_2", -16.0),
+        (49, "kit:crash", -16.0),
     ];
     assert_eq!(pads.len(), 12, "starter kit must have 12 pads");
-    for (pad, (key, sample)) in pads.iter().zip(want.iter()) {
+    for (pad, (key, sample, gain_db)) in pads.iter().zip(want.iter()) {
         assert_eq!(pad.key, *key, "pad {} key", pad.id);
         assert_eq!(pad.sample, *sample, "pad {} sample", pad.id);
-        assert_eq!(pad.gain_db, 0.0);
+        assert_eq!(pad.gain_db, *gain_db);
         assert!(!pad.id.is_empty());
     }
     let ids: std::collections::HashSet<&str> = pads.iter().map(|p| p.id.as_str()).collect();

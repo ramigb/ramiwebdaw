@@ -10537,6 +10537,39 @@ const DEFAULT_PADS: &[(u8, &str, u8)] = &[
     (70, "shaker", 0),
 ];
 
+/// Pad gain staging for the bundled kit (C-296): `kit:<name>` → the
+/// `gain_db` the preset pads are written with. Every kit WAV peaks at
+/// −1 dBFS, so coincident hits (kick+snare+hat land together on beats
+/// 2 and 4 of a typical part) summed past the master limiter's
+/// −0.3 dBFS ceiling at unity. The kick carries the part's energy at
+/// −6 dB; the snare/hat sit low so the beat-2/4 coincidence peaks at
+/// ≈ −6 dBFS. Only preset pads get staged — `add_pad` still writes the
+/// documented defaults, and a sample missing from the table falls back
+/// to 0 dB.
+const KIT_PAD_STAGE: &[(&str, f64)] = &[
+    ("kick", -6.0),
+    ("kick_808", -6.0),
+    ("snare", -18.0),
+    ("clap", -16.0),
+    ("rim", -18.0),
+    ("hat_closed", -18.0),
+    ("hat_open", -16.0),
+    ("shaker", -16.0),
+    ("tom", -14.0),
+    ("perc_1", -16.0),
+    ("perc_2", -16.0),
+    ("crash", -16.0),
+];
+
+/// The staged `gain_db` for a preset pad's sample ref
+/// (`"kit:kick"` → its [`KIT_PAD_STAGE`] row); 0 dB for anything else.
+fn kit_pad_gain(sample: &str) -> f64 {
+    sample
+        .strip_prefix("kit:")
+        .and_then(|name| KIT_PAD_STAGE.iter().find(|&(n, _)| *n == name))
+        .map_or(0.0, |(_, g)| *g)
+}
+
 /// One instrument preset `add_track`'s `instrument_preset` accepts —
 /// what `list_instruments_and_presets` reports.
 struct InstrumentPreset {
@@ -10594,8 +10627,11 @@ struct TrackSpec<'a> {
 
 /// `synth_basic`'s overrides on [`SYNTH_PARAMS`] defaults: a saw through
 /// a slightly-open resonant filter with a little envelope movement.
+/// `gain_db` stages the preset to ≈ −19 LUFS on a held chord (C-296) —
+/// the raw voices peak past +8 dBFS at default.
 const SYNTH_BASIC_PARAMS: &[(&str, f64)] = &[
     ("wave", 1.0),
+    ("gain_db", -15.0),
     ("cutoff_hz", 3_000.0),
     ("resonance", 0.2),
     ("filter_env_oct", 2.0),
@@ -10603,8 +10639,10 @@ const SYNTH_BASIC_PARAMS: &[(&str, f64)] = &[
 
 /// `808`'s overrides: a sine with a pitch-envelope thump, mono with an
 /// 80 ms glide, a slow-rolling amp envelope and a touch of drive.
+/// `gain_db` stages it to ≈ −20 LUFS on a held root note (C-296).
 const BASS_808_PARAMS: &[(&str, f64)] = &[
     ("wave", 0.0),
+    ("gain_db", -12.0),
     ("mono", 1.0),
     ("glide_ms", 80.0),
     ("pitch_env_semis", 12.0),
@@ -12275,7 +12313,7 @@ fn write_instrument_body(
                 pm.insert("id", pad_id.clone())?;
                 pm.insert("key", i64::from(*key))?;
                 pm.insert("sample", sample.clone())?;
-                pm.insert("gain_db", 0.0_f64)?;
+                pm.insert("gain_db", kit_pad_gain(sample))?;
                 // The remaining pad fields default at materialize.
                 pm.insert("choke", i64::from(*choke))?;
             }
