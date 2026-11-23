@@ -2551,6 +2551,8 @@ export class FakeTransport implements Transport {
         loop_region: this.loopRegion && { ...this.loopRegion },
         metronome: { ...this.metronome },
         audio_device: this.audioDevice,
+        // The fake models a working output — always audible, no hint.
+        audible: true,
         recording: this.recording === null ? null : clone(this.recording),
       });
     }
@@ -7358,7 +7360,7 @@ export class FakeTransport implements Transport {
       }
       case "play": {
         this.playing = true;
-        return ok({ playing: true }, false);
+        return ok({ playing: true, audible: true }, false);
       }
       case "stop": {
         this.playing = false;

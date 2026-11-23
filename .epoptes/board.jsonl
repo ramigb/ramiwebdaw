@@ -1329,3 +1329,7 @@
 {"ts":"2026-11-23T00:02:42.471Z","op":"set","id":"C-294","by":"orchestrator","cycle":52,"column":"review"}
 {"ts":"2026-11-23T00:02:42.794Z","op":"set","id":"C-294","by":"orchestrator","cycle":52,"column":"done"}
 {"ts":"2026-11-23T00:02:42.797Z","op":"comment","id":"C-294","text":"set_pattern_length returns resized_clips/shorter_clips + hint; resize_clips:true grows active-variant clips at the old length in one undo step; Step sequencer passes it; fake.ts mirrors; 3 core tests + vitest; check.sh green (target/check-c52.log)","by":"orchestrator","cycle":52}
+{"ts":"2026-11-23T00:02:43.196Z","op":"set","id":"C-295","by":"orchestrator","cycle":52,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T00:19:18.657Z","op":"set","id":"C-295","by":"orchestrator","cycle":52,"column":"review"}
+{"ts":"2026-11-23T00:19:18.956Z","op":"set","id":"C-295","by":"orchestrator","cycle":52,"column":"done"}
+{"ts":"2026-11-23T00:19:18.959Z","op":"comment","id":"C-295","text":"play + get_transport report audible (host-set via Output::is_audible) + render_and_analyze hint when silent; fake.ts mirrors; core+headless tests; check.sh green (target/check-c52b.log)","by":"orchestrator","cycle":52}

@@ -631,6 +631,7 @@ impl Dispatcher {
         let (handle, renderer) = channel(audio::SAMPLE_RATE);
         let output = open(renderer);
         self.attach_engine(handle, audio::SAMPLE_RATE);
+        self.core.set_audible(output.is_audible());
         self.output = Some(output);
     }
 
@@ -668,6 +669,8 @@ impl Dispatcher {
             // never reuse it.
             drop(output.close());
         }
+        // No output is attached between the close and the reopen below.
+        self.core.set_audible(false);
         self.engine = None;
         let (handle, renderer) = channel(audio::SAMPLE_RATE);
         // attach_engine pushes this transport onto the new engine.
@@ -698,6 +701,7 @@ impl Dispatcher {
             ),
         };
         self.attach_engine(handle, audio::SAMPLE_RATE);
+        self.core.set_audible(output.is_audible());
         self.output = Some(output);
         let Some(msg) = open_err else {
             return Ok(());

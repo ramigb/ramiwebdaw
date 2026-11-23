@@ -80,6 +80,26 @@ describe("FakeTransport", () => {
     });
     expect(bad.ok).toBe(false);
   });
+
+  it("play and get_transport report audible", async () => {
+    const t = new FakeTransport();
+    const r = await t.dispatch({ cmd: "play", args: {} });
+    // The fake models a working output: always audible, never a hint.
+    expect(r).toEqual({
+      ok: true,
+      value: { playing: true, audible: true },
+      changed: false,
+    });
+
+    const tr = (await t.query({ query: "get_transport", args: {} })) as {
+      playing: boolean;
+      audible: boolean;
+      hint?: string;
+    };
+    expect(tr.playing).toBe(true);
+    expect(tr.audible).toBe(true);
+    expect(tr.hint).toBeUndefined();
+  });
 });
 
 const cmd = (t: FakeTransport, name: string, args: Record<string, unknown>) =>
@@ -1871,6 +1891,7 @@ describe("FakeTransport arm/monitor + recording", () => {
   };
   interface TransportReply {
     playing: boolean;
+    audible: boolean;
     recording: { start_tick: number; tracks: string[] } | null;
   }
   const getTransport = (t: FakeTransport) =>

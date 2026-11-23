@@ -1579,3 +1579,44 @@ fn land_recording_mid_clip_punch_in_makes_a_new_aligned_clip() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// C-295: with no real audio output attached (`audible` unset), `play`
+/// still plays but answers `audible:false` plus a `hint` pointing at
+/// `render_and_analyze` — the same for `get_transport`. Once the host
+/// injects a real output (`set_audible(true)`), both report
+/// `audible:true` with no hint.
+#[test]
+fn play_reports_not_audible_without_output() {
+    let mut core = Core::new();
+
+    let v = cmd(&mut core, Command::Play {}).unwrap();
+    assert_eq!(v["playing"], json!(true), "{v}");
+    assert_eq!(v["audible"], json!(false), "{v}");
+    assert!(
+        v["hint"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("render_and_analyze"),
+        "{v}"
+    );
+    let t = core.query(Query::GetTransport {}).unwrap();
+    assert_eq!(t["playing"], json!(true), "{t}");
+    assert_eq!(t["audible"], json!(false), "{t}");
+    assert!(
+        t["hint"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("render_and_analyze"),
+        "{t}"
+    );
+
+    // Host injected a real output: audible:true, no hint anywhere.
+    core.set_audible(true);
+    let v = cmd(&mut core, Command::Play {}).unwrap();
+    assert_eq!(v["playing"], json!(true), "{v}");
+    assert_eq!(v["audible"], json!(true), "{v}");
+    assert_eq!(v["hint"], Value::Null, "{v}");
+    let t = core.query(Query::GetTransport {}).unwrap();
+    assert_eq!(t["audible"], json!(true), "{t}");
+    assert_eq!(t["hint"], Value::Null, "{t}");
+}

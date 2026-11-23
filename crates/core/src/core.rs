@@ -220,6 +220,12 @@ pub const STEM_NAMES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 /// The focused view of a fresh [`ViewState`].
 const DEFAULT_VIEW: &str = "playlist";
 
+/// The `hint` `play`/`get_transport` add while [`Core::audible`] is
+/// false — the host opened no real audio device (silent output), so an
+/// agent calling `play` there hears nothing; the fix is the offline
+/// render path.
+const NOT_AUDIBLE_HINT: &str = "No audio output device is open (silent output), so nothing is heard here. To hear-check the song, call render_and_analyze (loudness, peaks, per-band energy) or export the mix.";
+
 /// Successful result of [`Core::dispatch`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DispatchOk {
@@ -477,6 +483,11 @@ pub struct Core {
     audio_device: Option<String>,
     /// Device list injected by the host via [`Core::set_audio_devices`].
     audio_devices: Vec<AudioDeviceInfo>,
+    /// Whether the host's current output is a real audio device —
+    /// injected via [`Core::set_audible`] (default false = silent
+    /// output, nothing heard). Runtime only, never in the doc;
+    /// `play`/`get_transport` report it as `audible`.
+    audible: bool,
     /// Input-latency compensation in ms (`set_latency_offset` /
     /// `run_latency_calibration`); runtime only, never in the doc.
     /// The host skips this much captured audio when a take lands.
@@ -594,6 +605,7 @@ impl Core {
             view: ViewState::default(),
             audio_device: None,
             audio_devices: Vec::new(),
+            audible: false,
             latency_offset_ms: 0.0,
             library_folders: Vec::new(),
             undo_labels: Vec::new(),
@@ -775,6 +787,18 @@ impl Core {
         self.audio_devices = devices;
     }
 
+    /// Injects whether the host's current output is a real audio
+    /// device (`true`) or the silent output (`false`, the default —
+    /// nothing is heard here). Called by the host (headless/Tauri)
+    /// whenever the running output changes; `play` and `get_transport`
+    /// report it as `audible` and add a hint pointing at
+    /// `render_and_analyze` when false. Host-only runtime state:
+    /// never in the doc, never synced — like
+    /// [`Core::set_audio_devices`], not a `Command`.
+    pub fn set_audible(&mut self, audible: bool) {
+        self.audible = audible;
+    }
+
     /// The local sample library folders (canonical paths) — runtime
     /// state in this `Core` only, never in the doc, never synced.
     // shortcut: not persisted across restarts yet; a later card stores
@@ -920,14 +944,19 @@ impl Core {
             Query::GetTransport {} => {
                 let live = self.doc.materialize().project;
                 let project = self.view_project(&live);
-                Ok(json!({
+                let mut value = json!({
                     "playing": self.transport.playing,
                     "playhead_ticks": self.transport.playhead_ticks,
                     "loop_region": project.loop_region,
                     "metronome": project.metronome,
                     "audio_device": self.audio_device,
+                    "audible": self.audible,
                     "recording": self.transport.recording.clone(),
-                }))
+                });
+                if !self.audible {
+                    value["hint"] = json!(NOT_AUDIBLE_HINT);
+                }
+                Ok(value)
             }
             Query::GetMeters {} => {
                 let live = self.doc.materialize().project;
@@ -1363,8 +1392,12 @@ impl Core {
                     self.play_start_ticks = self.transport.playhead_ticks;
                 }
                 self.transport.playing = true;
+                let mut value = json!({ "playing": true, "audible": self.audible });
+                if !self.audible {
+                    value["hint"] = json!(NOT_AUDIBLE_HINT);
+                }
                 Ok(DispatchOk {
-                    value: json!({ "playing": true }),
+                    value,
                     changed: false,
                 })
             }
@@ -1707,8 +1740,10 @@ impl Core {
         self.require_no_tx("new_project")?;
         let mut core = Core::new();
         // Taste memory is app data, not project data — carry it over
-        // the reset (same for `open_project` below).
+        // the reset (same for `open_project` below). `audible` is host
+        // output state: the output keeps running across a project swap.
         std::mem::swap(&mut core.taste, &mut self.taste);
+        core.audible = self.audible;
         *self = core;
         Ok(DispatchOk {
             value: json!({ "project": self.project() }),
@@ -1864,6 +1899,7 @@ impl Core {
         let (branches, current_branch, load_warnings) = load_branches(&dir);
         let mut core = Core::wrap(doc, Some(dir.clone()));
         std::mem::swap(&mut core.taste, &mut self.taste);
+        core.audible = self.audible;
         *self = core;
         self.branches = branches;
         self.current_branch = current_branch;

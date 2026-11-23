@@ -2062,6 +2062,11 @@ pub enum Command {
     /// Sets `playing` true (see `get_transport`), starting from the
     /// current playhead — use `set_playhead` first to start elsewhere.
     /// `stop` returns the playhead to where this play began.
+    /// Returns `{"playing":true,"audible":<bool>}`; `audible` is false
+    /// when the host has no real audio device open (silent output, e.g.
+    /// a headless run) — nothing is heard there, and the reply adds a
+    /// `hint` pointing at `render_and_analyze` to hear-check the song
+    /// offline.
     ///
     /// Example: `{"cmd":"play","args":{}}`
     Play {},
@@ -3067,11 +3072,15 @@ pub enum Query {
     /// Read transport, loop/metronome, and audio-device state.
     ///
     /// Returns `{playing, playhead_ticks, loop_region, metronome,
-    /// audio_device}`. `playing`/`playhead_ticks` and `audio_device` are
-    /// runtime state (never saved or synced); `loop_region` (null or
-    /// `{start,end}` in ticks) and `metronome` (`{enabled}`) are project
-    /// fields. While previewing (`preview_moment`), `loop_region` and
-    /// `metronome` answer from the previewed moment.
+    /// audio_device, audible}`. `playing`/`playhead_ticks`, `audio_device`
+    /// and `audible` are runtime state (never saved or synced);
+    /// `audible` is false when the host has no real audio device open
+    /// (silent output) — playback then makes no sound here, and the
+    /// reply adds a `hint` pointing at `render_and_analyze`.
+    /// `loop_region` (null or `{start,end}` in ticks) and `metronome`
+    /// (`{enabled}`) are project fields. While previewing
+    /// (`preview_moment`), `loop_region` and `metronome` answer from
+    /// the previewed moment.
     ///
     /// Example: `{"query":"get_transport","args":{}}`
     GetTransport {},

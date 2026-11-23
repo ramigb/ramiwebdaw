@@ -57,6 +57,18 @@ impl Output {
             Output::Cpal(out) => out.close(),
         }
     }
+
+    /// `true` when this backend plays through a real audio device —
+    /// only a cpal stream makes sound the user can hear; the silent
+    /// [`NullOutput`] renders for pacing/meters only. Feeds the core's
+    /// `audible` flag (`play`/`get_transport` report it).
+    pub fn is_audible(&self) -> bool {
+        match self {
+            Output::Null(_) => false,
+            #[cfg(feature = "audio-out")]
+            Output::Cpal(_) => true,
+        }
+    }
 }
 
 /// Attach a live engine and start output on `d`. Under `audio-out` the
@@ -252,6 +264,38 @@ mod tests {
         assert!(
             t.value["playhead_ticks"].as_u64().unwrap() > before,
             "engine kept playing after fallback: {t:?}"
+        );
+    }
+
+    /// C-295: on the silent [`NullOutput`], `play`/`get_transport` must
+    /// report `audible:false` plus a `hint` pointing at
+    /// `render_and_analyze` — not a bare `playing:true` an agent would
+    /// read as "sound is coming out".
+    #[test]
+    fn play_on_null_output_is_not_audible() {
+        let mut d = Dispatcher::new(Core::new(), None, OriginKind::Agent);
+        d.start_output(|renderer| Output::Null(NullOutput::start(renderer, NULL_BLOCK)));
+
+        let p = d.call("play", json!({})).unwrap();
+        assert_eq!(p.value["playing"], json!(true), "{p:?}");
+        assert_eq!(p.value["audible"], json!(false), "{p:?}");
+        assert!(
+            p.value["hint"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("render_and_analyze"),
+            "{p:?}"
+        );
+
+        let t = d.call("get_transport", json!({})).unwrap();
+        assert_eq!(t.value["playing"], json!(true), "{t:?}");
+        assert_eq!(t.value["audible"], json!(false), "{t:?}");
+        assert!(
+            t.value["hint"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("render_and_analyze"),
+            "{t:?}"
         );
     }
 }
