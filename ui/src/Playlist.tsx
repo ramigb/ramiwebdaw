@@ -2903,9 +2903,14 @@ export default function Playlist(props: {
                         data-testid={`playlist-section-${section.id}-rename`}
                         value={section.name}
                         title="Type the new section name — Enter commits it, Esc cancels."
+                        // The ref runs before the Show inserts the
+                        // input — focus on a detached element is a
+                        // no-op, so it waits a microtask.
                         ref={(el) => {
-                          el.focus();
-                          el.select();
+                          queueMicrotask(() => {
+                            el.focus();
+                            el.select();
+                          });
                         }}
                         onClick={(e) => e.stopPropagation()}
                         onMouseDown={(e) => e.stopPropagation()}
@@ -3049,9 +3054,14 @@ export default function Playlist(props: {
                           data-testid={`track-name-${track.id}`}
                           value={track.name}
                           title="Type the new track name — Enter commits it, Esc cancels."
+                          // The ref runs before the Show inserts the
+                          // input — focus on a detached element is a
+                          // no-op, so it waits a microtask.
                           ref={(el) => {
-                            el.focus();
-                            el.select();
+                            queueMicrotask(() => {
+                              el.focus();
+                              el.select();
+                            });
                           }}
                           onKeyDown={(e) => {
                             if (e.key === "Enter") {

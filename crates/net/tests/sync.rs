@@ -176,7 +176,7 @@ fn random_cmd(rng: &mut Rng, doc: &SharedDoc) -> Command {
         )
     };
     let with_notes: Vec<&Pat> = patterns.iter().filter(|p| !p.notes.is_empty()).collect();
-    match rng.below(12) {
+    match rng.below(13) {
         0 | 1 => Command::AddTrack {
             kind: "instrument".to_string(),
             instrument_preset: None,
@@ -194,15 +194,23 @@ fn random_cmd(rng: &mut Rng, doc: &SharedDoc) -> Command {
             vel: None,
             detune: None,
         },
-        4 if !tracks.is_empty() => Command::RemoveTrack {
+        // Never the last track — keeps tracks around for the moves/
+        // patterns the rest of the mix needs.
+        4 if tracks.len() >= 2 => Command::RemoveTrack {
             track: rng.pick(&tracks).clone(),
         },
-        5 if !tracks.is_empty() => Command::MoveTrack {
-            track: rng.pick(&tracks).clone(),
-            // Any u64 is in bounds — values past the end clamp.
-            index: rng.below(tracks.len() as u64 + 2),
-        },
-        6 | 7 if !patterns.is_empty() => {
+        // Always a different position of this peer's list: `to` can
+        // never clamp onto `from`, so a non-raced dispatch always
+        // lands (a remote move racing the pick can still no-op it).
+        5 | 6 if tracks.len() >= 2 => {
+            let len = tracks.len() as u64;
+            let i = rng.below(len);
+            Command::MoveTrack {
+                track: tracks[i as usize].clone(),
+                index: (i + 1 + rng.below(len - 1)) % len,
+            }
+        }
+        7 | 8 if !patterns.is_empty() => {
             let pat = rng.pick(&patterns);
             Command::AddNotes {
                 pattern: pat.id.clone(),
@@ -218,7 +226,7 @@ fn random_cmd(rng: &mut Rng, doc: &SharedDoc) -> Command {
                     .collect(),
             }
         }
-        8 | 9 if !with_notes.is_empty() => {
+        9 | 10 if !with_notes.is_empty() => {
             let pat = rng.pick(&with_notes);
             let mut note_ids = pat.notes.clone();
             let off = rng.below(note_ids.len() as u64) as usize;
@@ -229,7 +237,7 @@ fn random_cmd(rng: &mut Rng, doc: &SharedDoc) -> Command {
                 note_ids,
             }
         }
-        10 if !tracks.is_empty() => Command::CreatePattern {
+        11 if !tracks.is_empty() => Command::CreatePattern {
             track: rng.pick(&tracks).clone(),
             name: None,
             length_ticks: None,

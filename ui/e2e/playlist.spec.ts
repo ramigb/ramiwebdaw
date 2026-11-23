@@ -17,6 +17,13 @@ import { TICKS_PER_BAR } from "../src/position";
 // the app's own transport resolves the same value.
 const WS_URL = "ws://127.0.0.1:8766";
 
+/** Screenshot drop for this milestone: ui/test-results/screens/M5/. */
+const M5_SCREEN_DIR = "test-results/screens/M5";
+
+async function shotM5(page: Page, name: string): Promise<void> {
+  await page.screenshot({ path: `${M5_SCREEN_DIR}/${name}.png` });
+}
+
 interface EngineFrame {
   id?: number;
   ok?: boolean;
@@ -332,6 +339,150 @@ test("arrangement: place, move, split, mute (live engine)", async ({
 
   // Exactly the expected clip count across the arrangement.
   expect(tracks.flatMap((t) => t.clips)).toHaveLength(3);
+
+  // Leave the shared engine as found — fresh default project — so
+  // later specs see their clean slate.
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+});
+
+// The M5 duplicate/make-unique/track-op story against the live
+// engine (C-123): Ctrl+D copies the selected clip right after itself
+// still linked to the same slot, the toolbar's Make unique forks the
+// copy onto its own pattern stack, and a track-header rename commits
+// — each gesture exactly ONE command, one undo-history entry, proven
+// by `list_history` and `get_context` read back over a second ws
+// connection (the UI mirror is not proof alone).
+test("playlist: duplicate, make unique, track op (live engine)", async ({
+  page,
+}) => {
+  await page.goto("/");
+
+  // All specs share the run's one headless server: close any tx a
+  // crashed turn left open, reset to the default project, and reload
+  // so the mirror re-reads it.
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+  await page.goto("/");
+
+  const playlist = page.getByTestId("playlist");
+  await expect(playlist).toBeVisible();
+  const lanes = page.locator("[data-testid^='playlist-lane-']");
+  await expect(lanes).toHaveCount(1);
+  const drumsLane = lanes.first();
+  const drumsId = (await drumsLane.getAttribute("data-testid"))!.slice(
+    "playlist-lane-".length,
+  );
+  // Clip bodies only — the edge/link spans share the testid prefix but
+  // carry no data-start.
+  const drumsClips = drumsLane.locator(
+    ".pl-lane-clips [data-testid^='playlist-clip-'][data-start]",
+  );
+
+  // Product rule, checked live: every gesture commits exactly ONE
+  // command → one undo-history entry.
+  const histCount = async (): Promise<number> => {
+    const r = (await engine(page, {
+      cmd: "list_history",
+      args: { limit: 200 },
+    })) as { entries: unknown[] };
+    return r.entries.length;
+  };
+  let history = await histCount();
+
+  const getCtx = () =>
+    engine(page, {
+      query: "get_context",
+      args: { full: true },
+    }) as Promise<Ctx>;
+
+  // Click selects the default clip; Ctrl+D copies it right after
+  // itself (the default delta), still linked to the same slot.
+  const origClip = drumsClips.first();
+  await expect(origClip).toHaveAttribute("data-start", "0");
+  await expect(origClip).toHaveAttribute("data-len", String(TICKS_PER_BAR));
+  const origSlot = await origClip.getAttribute("data-slot");
+  expect(origSlot, "pattern clip carries its slot id").toBeTruthy();
+  await origClip.click();
+  await page.keyboard.press("Control+d");
+  await expect(drumsClips).toHaveCount(2);
+  history += 1; // duplicate_clips
+  expect(await histCount()).toBe(history);
+
+  // The copy starts where the original ends and keeps its slot.
+  const copyClip = drumsLane.locator(
+    `.pl-lane-clips [data-testid^='playlist-clip-'][data-start="${TICKS_PER_BAR}"]`,
+  );
+  await expect(copyClip).toHaveCount(1);
+  await expect(copyClip).toHaveAttribute("data-len", String(TICKS_PER_BAR));
+  await expect(copyClip).toHaveAttribute("data-slot", origSlot!);
+  const copyId = (await copyClip.getAttribute("data-testid"))!.slice(
+    "playlist-clip-".length,
+  );
+
+  // Engine truth: two clips on the track — the second a bar later,
+  // both on the same slot.
+  let ctx = await getCtx();
+  let drums = ctx.project.tracks.find((t) => t.id === drumsId);
+  expect(drums, "Drums track in get_context").toBeTruthy();
+  let byStart = [...drums!.clips].sort((a, b) => a.start - b.start);
+  expect(byStart).toHaveLength(2);
+  expect(byStart[0].start).toBe(0);
+  expect(byStart[1].start).toBe(TICKS_PER_BAR);
+  expect(byStart[0].slot).toBe(byStart[1].slot);
+  expect(byStart[0].slot).toBe(origSlot);
+
+  // Make unique forks the copy onto its own pattern stack: click the
+  // copy so it is the one selected clip, then the toolbar's Make
+  // unique — the link badge on it is the visible hint this does.
+  await copyClip.click();
+  const makeUnique = page.getByTestId("clip-make-unique");
+  await expect(makeUnique).toBeEnabled();
+  await makeUnique.click();
+
+  const forkedEl = page.getByTestId(`playlist-clip-${copyId}`);
+  // Wait for the mirror to show the fork, then read the new slot id.
+  await expect(forkedEl).not.toHaveAttribute("data-slot", origSlot!);
+  history += 1; // make_slot_unique
+  expect(await histCount()).toBe(history);
+  const forkedSlot = await forkedEl.getAttribute("data-slot");
+  expect(forkedSlot).toBeTruthy();
+  expect(forkedSlot).not.toBe(origSlot);
+  // The original keeps its slot — Make unique only forks the copy.
+  await expect(origClip).toHaveAttribute("data-slot", origSlot!);
+
+  // Engine truth: the forked clip's slot resolves to a DIFFERENT
+  // pattern; the original's slot and pattern are untouched.
+  ctx = await getCtx();
+  drums = ctx.project.tracks.find((t) => t.id === drumsId);
+  byStart = [...drums!.clips].sort((a, b) => a.start - b.start);
+  expect(byStart).toHaveLength(2);
+  const orig = byStart[0];
+  const forked = byStart.find((c) => c.id === copyId)!;
+  expect(forked.slot).toBe(forkedSlot);
+  expect(orig.slot).toBe(origSlot);
+  const patternOf = (slotId: string) => {
+    const s = ctx.project.slots[slotId];
+    return s.variants?.[s.active ?? 0];
+  };
+  expect(patternOf(forked.slot)).toBeTruthy();
+  expect(patternOf(forked.slot)).not.toBe(patternOf(orig.slot));
+  await shotM5(page, "duplicate-make-unique");
+
+  // One track gesture through visible controls: double-click the
+  // track name, type, Enter → ONE rename_track.
+  await page.getByTestId(`track-name-${drumsId}`).dblclick();
+  const nameInput = page.getByTestId(`track-name-${drumsId}`);
+  await expect(nameInput).toBeFocused();
+  await page.keyboard.type("Beats");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId(`track-name-${drumsId}`)).toHaveText("Beats");
+  history += 1; // rename_track
+  expect(await histCount()).toBe(history);
+
+  ctx = await getCtx();
+  expect(ctx.project.tracks.find((t) => t.id === drumsId)?.name).toBe("Beats");
+  await shotM5(page, "track-renamed");
 
   // Leave the shared engine as found — fresh default project — so
   // later specs see their clean slate.

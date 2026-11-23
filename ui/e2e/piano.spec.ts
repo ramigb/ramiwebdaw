@@ -11,6 +11,13 @@ import { expect, test, type Page } from "@playwright/test";
 // the app's own transport resolves the same value.
 const WS_URL = "ws://127.0.0.1:8766";
 
+/** Screenshot drop for this milestone: ui/test-results/screens/M4/. */
+const M4_SCREEN_DIR = "test-results/screens/M4";
+
+async function shotM4(page: Page, name: string): Promise<void> {
+  await page.screenshot({ path: `${M4_SCREEN_DIR}/${name}.png` });
+}
+
 const SNARE = 38;
 const STEP = 4; // 0-based step index → tick 960
 
@@ -183,6 +190,193 @@ test("piano draw shows in steps", async ({ page }) => {
   })) as { pattern: { notes: Array<{ key: number; start: number }> } };
   const got = reply.pattern.notes.map((n) => `${n.key}:${n.start}`).sort();
   expect(got).toEqual([`${SNARE}:${geo.tick}`]);
+
+  // Leave the shared engine as found — fresh default project — so
+  // later specs see their clean slate.
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+});
+
+// The M4 drag + instrument story against the live engine (C-111):
+// add a Basic Synth through the Browser, draw a note in its Piano
+// pattern, drag it with real mouse steps to another key and another
+// step, then move a synth slider. Every gesture is exactly ONE
+// command — one undo-history entry each, and none mid-gesture —
+// proven by `list_history`, `get_pattern` and `get_context` read back
+// over a second ws connection (the UI mirror is not proof alone).
+test("piano drag and synth slider reach the engine", async ({ page }) => {
+  await page.goto("/");
+
+  // All specs share the run's one headless server: close any tx a
+  // crashed turn left open, reset to the default project, and reload
+  // so the mirror re-reads it.
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+  await page.goto("/");
+
+  // Product rule, checked live: one gesture commits exactly ONE
+  // command → one undo-history entry (counted as playlist.spec.ts does).
+  const histCount = async (): Promise<number> => {
+    const r = (await engine(page, {
+      cmd: "list_history",
+      args: { limit: 200 },
+    })) as { entries: unknown[] };
+    return r.entries.length;
+  };
+  let history = await histCount();
+
+  // A Basic Synth from the Browser lands ready to play and focused:
+  // the Instrument strip shows its params, Piano opens its pattern.
+  // The add is one tx of three commands — three history entries.
+  await expect(
+    page.getByTestId("browser-instrument-synth_basic"),
+  ).toBeVisible();
+  await page.getByTestId("browser-instrument-synth_basic").click();
+  await expect(page.getByTestId("instrument-track")).toHaveText("Synth");
+  const cutoff = page.getByTestId("param-cutoff_hz");
+  await expect(cutoff).toBeVisible();
+  history += 3; // add_track + create_pattern + add_pattern_clip (one tx)
+  expect(await histCount()).toBe(history);
+
+  // F7 → Piano on the focused track's (empty) pattern.
+  await page.keyboard.press("F7");
+  const canvas = page.getByTestId("piano-canvas");
+  await expect(canvas).toBeVisible();
+  const geo = await pianoGeo(page);
+
+  const DRAW_KEY = 60;
+  const DRAW_TICK = 2 * geo.stepTicks; // step 2
+  const MOVE_KEY = 64;
+  const MOVE_TICK = 5 * geo.stepTicks; // step 5
+
+  // The roll opens scrolled to C4; center the row like the wheel
+  // would so the draw and the drag both sit inside the viewport.
+  const scroll = page.getByTestId("piano-scroll");
+  await scroll.evaluate((el, y) => {
+    el.scrollTop = Math.max(0, y - el.clientHeight / 2);
+  }, geo.canvasY(DRAW_KEY));
+
+  // Draw with the real mouse: down+up with no move writes the note —
+  // one add_notes. Click a hair into the step so the 1/16 snap lands
+  // on DRAW_TICK.
+  const box = await canvas.boundingBox();
+  expect(box, "piano canvas has a bounding box").not.toBeNull();
+  await page.mouse.click(
+    box!.x + geo.canvasX(DRAW_TICK + geo.stepTicks / 4),
+    box!.y + geo.canvasY(DRAW_KEY),
+  );
+  const drawn = page
+    .getByTestId("piano-notes")
+    .locator(`li[data-key="${DRAW_KEY}"][data-start="${DRAW_TICK}"]`);
+  await expect(drawn).toHaveCount(1);
+  await expect(drawn).toHaveAttribute("data-len", "240");
+  const noteId = await drawn.getAttribute("data-id");
+  expect(noteId, "drawn note has an id").toBeTruthy();
+  history += 1; // add_notes
+  expect(await histCount()).toBe(history);
+
+  // Drag the note's body three steps right (+720 ticks) and four keys
+  // up in real mouse steps. The whole move is a local preview — no
+  // commit until release — then exactly ONE update_notes.
+  const noteX = box!.x + geo.canvasX(DRAW_TICK + geo.stepTicks / 2);
+  const noteY = box!.y + geo.canvasY(DRAW_KEY);
+  const targetX = box!.x + geo.canvasX(MOVE_TICK + geo.stepTicks / 2);
+  const targetY = box!.y + geo.canvasY(MOVE_KEY);
+  await page.mouse.move(noteX, noteY);
+  await page.mouse.down();
+  for (const f of [0.25, 0.5, 0.75]) {
+    await page.mouse.move(
+      noteX + (targetX - noteX) * f,
+      noteY + (targetY - noteY) * f,
+    );
+  }
+  // Mid-drag: preview only — the undo history must not have grown.
+  expect(await histCount()).toBe(history);
+  await page.mouse.move(targetX, targetY);
+  await page.mouse.up();
+
+  // The mirror shows the same note id at its new place — nothing else.
+  const noteRows = page.getByTestId("piano-notes").locator("li");
+  await expect(noteRows).toHaveCount(1);
+  await expect(noteRows.first()).toHaveAttribute("data-id", noteId!);
+  await expect(noteRows.first()).toHaveAttribute("data-key", String(MOVE_KEY));
+  await expect(noteRows.first()).toHaveAttribute(
+    "data-start",
+    String(MOVE_TICK),
+  );
+  await expect(noteRows.first()).toHaveAttribute("data-len", "240");
+  history += 1; // update_notes
+  expect(await histCount()).toBe(history);
+  await shotM4(page, "piano-note-dragged");
+
+  // Engine truth: the Synth track's pattern holds exactly the moved
+  // note — same id, new key and start, nothing else.
+  const getCtx = () =>
+    engine(page, { query: "get_context", args: { full: true } }) as Promise<{
+      project: {
+        tracks: {
+          id: string;
+          kind?: {
+            instrument?: {
+              type?: string;
+              params?: Record<string, number>;
+            };
+          };
+        }[];
+        slots: Record<
+          string,
+          { track?: string; variants?: string[]; active?: number }
+        >;
+      };
+    }>;
+  const ctx = await getCtx();
+  const synth = ctx.project.tracks.find(
+    (t) => t.kind?.instrument?.type === "synth",
+  );
+  expect(synth, "a synth track in get_context").toBeTruthy();
+  const slot = Object.values(ctx.project.slots ?? {}).find(
+    (s) => s.track === synth!.id,
+  );
+  const patternId = slot?.variants?.[slot.active ?? 0];
+  expect(typeof patternId).toBe("string");
+  const reply = (await engine(page, {
+    query: "get_pattern",
+    args: { pattern: patternId },
+  })) as {
+    pattern: {
+      notes: { id: string; key: number; start: number; len: number }[];
+    };
+  };
+  expect(
+    reply.pattern.notes.map((n) => `${n.id}:${n.key}:${n.start}:${n.len}`),
+  ).toEqual([`${noteId}:${MOVE_KEY}:${MOVE_TICK}:240`]);
+
+  // The cutoff slider is the synth's visible param control: a pointer
+  // drag previews on input and commits ONE set_instrument_param on
+  // release — the readout then shows the engine's materialized value.
+  await cutoff.scrollIntoViewIfNeeded();
+  const sb = await cutoff.boundingBox();
+  expect(sb, "cutoff slider has a bounding box").not.toBeNull();
+  const before = Number(await cutoff.inputValue());
+  await page.mouse.move(sb!.x + sb!.width * 0.6, sb!.y + sb!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sb!.x + sb!.width * 0.8, sb!.y + sb!.height / 2, {
+    steps: 4,
+  });
+  await page.mouse.up();
+  history += 1; // set_instrument_param
+  expect(await histCount()).toBe(history);
+  // After release + the mirror's refresh the input shows the engine
+  // value again (a brief snap-back while the dispatch lands is fine).
+  await expect
+    .poll(async () => Number(await cutoff.inputValue()))
+    .not.toBe(before);
+  const shown = Number(await cutoff.inputValue());
+  const ctx2 = await getCtx();
+  const engineCutoff = ctx2.project.tracks.find((t) => t.id === synth!.id)
+    ?.kind?.instrument?.params?.cutoff_hz;
+  expect(engineCutoff).toBeCloseTo(shown, 9);
+  await shotM4(page, "synth-cutoff-slider");
 
   // Leave the shared engine as found — fresh default project — so
   // later specs see their clean slate.

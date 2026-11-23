@@ -1559,3 +1559,15 @@
 {"ts":"2026-11-23T23:06:51.887Z","op":"comment","id":"C-243","text":"hero4 extra-slice hint, at-0 wording","by":"orchestrator","cycle":64}
 {"ts":"2026-11-23T23:06:52.225Z","op":"set","id":"C-288","by":"orchestrator","cycle":64,"column":"done"}
 {"ts":"2026-11-23T23:06:52.228Z","op":"comment","id":"C-288","text":"e2e taste/settings dirs (both servers) cleared per run","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:06:52.630Z","op":"set","id":"C-111","by":"orchestrator","cycle":64,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T23:06:52.978Z","op":"set","id":"C-123","by":"orchestrator","cycle":64,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T23:21:57.106Z","op":"set","id":"C-111","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T23:21:57.405Z","op":"set","id":"C-123","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T23:43:56.533Z","op":"set","id":"C-189","by":"orchestrator","cycle":64,"column":"todo","milestone":"M9"}
+{"ts":"2026-11-23T23:43:56.885Z","op":"comment","id":"C-189","text":"c64: reopened for breakage it caused (Rami's C-345 rule 3). Likely cause, not yet proven: SharedMeters::take is peak-since-last-read, so the first get_meters after Play shows stale peaks from an earlier take (mixer.spec 'reverb send…' flakes, 1/5 in --repeat-each). Fix: drain the tap when play starts + a regression test.","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:43:57.214Z","op":"comment","id":"C-345","text":"c64: done C-47, C-48, C-66, C-97, C-96, C-99, C-141, C-218, C-221, C-243, C-288; C-111 + C-123 finished, waiting for a green check.sh. Also fixed a C-344 test flake inside C-344. Reopened C-189 (no new card): its meter tap makes mixer.spec flake.","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:54:49.413Z","op":"set","id":"C-111","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T23:54:49.416Z","op":"comment","id":"C-111","text":"live-engine story: piano drag + synth slider, one command each","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:54:49.723Z","op":"set","id":"C-123","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T23:54:49.726Z","op":"comment","id":"C-123","text":"live-engine story: Ctrl+D, make unique, rename; rename input focus bug fixed","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:54:50.119Z","op":"comment","id":"C-345","text":"c64 update: C-111 and C-123 are committed too (check.sh green). 13 of your open cards done this cycle.","by":"orchestrator","cycle":64}

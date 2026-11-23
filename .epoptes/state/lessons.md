@@ -15,3 +15,4 @@ Rules learned the hard way (≤ 30 lines). Add one only when a mistake cost more
 - toBeInViewport() passes with 1 visible pixel: use `{ ratio: 1 }`. Look at the screenshots after every UI polish card: a blank path box passed check.sh (c62, C-336).
 - Anything that calls switch_output/attach_engine swaps the engine channel: state installed on the old handle (recording input) must be re-installed (c62, C-334).
 - e2e on poll-driven UI (peers, flashes): waiting for "count 0" passes before the thing arrives. Wait for it to appear, then to go. Run a new timing-sensitive e2e with `--repeat-each=3` before check.sh (c63: one full check.sh rerun).
+- Random-mix tests that assert every kind landed must generate commands that always change something (no no-op picks); run them 10x before closing (c64: move_track no-op flake).
