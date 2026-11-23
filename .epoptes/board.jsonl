@@ -1516,3 +1516,4 @@
 {"ts":"2026-11-23T22:12:14.191Z","op":"comment","id":"C-342","text":"remote edits flash in the peer's color with name / name's agent (list_peers.recent_edits)","by":"orchestrator","cycle":63}
 {"ts":"2026-11-23T22:12:14.489Z","op":"set","id":"C-344","by":"orchestrator","cycle":63,"column":"done"}
 {"ts":"2026-11-23T22:12:14.493Z","op":"comment","id":"C-344","text":"guest-to-guest audio test found and fixed a real bug; structural race tests on 10 seeds","by":"orchestrator","cycle":63}
+{"ts":"2026-11-23T22:12:20.443Z","op":"comment","id":"C-345","text":"c63: done C-341, C-342, C-344, C-193, C-262, C-45, C-227. Blocked: C-69 (Windows). Next: M1 C-47/C-48, then M2 C-66.","by":"orchestrator","cycle":63}
