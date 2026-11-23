@@ -4364,7 +4364,11 @@ describe("FakeTransport taste", () => {
       expect(bad.error.message).toContain("likes swung 16ths");
     }
     const r = await cmd(t, "remove_taste_note", { index: 0 });
-    expect(r).toEqual({ ok: true, value: { index: 0, count: 0 }, changed: false });
+    expect(r).toEqual({
+      ok: true,
+      value: { index: 0, count: 0 },
+      changed: false,
+    });
     expect((await getTaste(t)).active.notes).toEqual([]);
   });
 
@@ -4440,11 +4444,171 @@ describe("FakeTransport taste", () => {
     expect(file).toContain("3.14");
     // The stored profile keeps the full note text — redaction is
     // export-only.
-    expect((await getTaste(t)).active.notes[0]).toContain(
-      "/home/ada/kick.wav",
-    );
+    expect((await getTaste(t)).active.notes[0]).toContain("/home/ada/kick.wav");
     // The redacted file imports cleanly.
     const im = await cmd(t, "import_taste", { path: "/fake/redact.taste" });
     expect(im.ok).toBe(true);
+  });
+});
+
+interface ScaleNotesReply {
+  root: string;
+  scale: string;
+  notes: { key: number; name: string }[];
+  keys: number[];
+}
+
+const scaleNotes = (t: FakeTransport, args: Record<string, unknown>) =>
+  t.query({ query: "scale_notes", args }) as Promise<ScaleNotesReply>;
+
+const noteNames = (r: ScaleNotesReply) => r.notes.map((n) => n.name);
+
+describe("FakeTransport scale_notes", () => {
+  it("scale_notes spells in the key's accidentals", async () => {
+    const t = new FakeTransport();
+
+    // The default project key is C minor — flats, not D#/G#/A#.
+    const cMinor = await scaleNotes(t, { low: 60, high: 71 });
+    expect(cMinor.root).toBe("C");
+    expect(cMinor.scale).toBe("minor");
+    expect(noteNames(cMinor)).toEqual([
+      "C4",
+      "D4",
+      "Eb4",
+      "F4",
+      "G4",
+      "Ab4",
+      "Bb4",
+    ]);
+    // keys = the notes' keys, in order.
+    expect(cMinor.keys).toEqual(cMinor.notes.map((n) => n.key));
+    expect(cMinor.keys).toEqual([60, 62, 63, 65, 67, 68, 70]);
+
+    // Sharp keys spell sharp.
+    const eMajor = await scaleNotes(t, {
+      root: "E",
+      scale: "major",
+      low: 64,
+      high: 75,
+    });
+    expect(eMajor.root).toBe("E");
+    expect(noteNames(eMajor)).toEqual([
+      "E4",
+      "F#4",
+      "G#4",
+      "A4",
+      "B4",
+      "C#5",
+      "D#5",
+    ]);
+
+    // Natural roots can still be flat keys: F major has Bb.
+    const fMajor = await scaleNotes(t, {
+      root: "F",
+      scale: "major",
+      low: 65,
+      high: 76,
+    });
+    expect(noteNames(fMajor)).toEqual([
+      "F4",
+      "G4",
+      "A4",
+      "Bb4",
+      "C5",
+      "D5",
+      "E5",
+    ]);
+
+    // A root arg written flat keeps that spelling.
+    const ebMajor = await scaleNotes(t, {
+      root: "Eb",
+      scale: "major",
+      low: 63,
+      high: 74,
+    });
+    expect(ebMajor.root).toBe("Eb");
+    expect(noteNames(ebMajor)).toEqual([
+      "Eb4",
+      "F4",
+      "G4",
+      "Ab4",
+      "Bb4",
+      "C5",
+      "D5",
+    ]);
+
+    // A stored/written sharp root still picks the flat spelling when it
+    // has fewer accidentals: D# major answers as Eb major.
+    const dSharp = await scaleNotes(t, {
+      root: "D#",
+      scale: "major",
+      low: 63,
+      high: 74,
+    });
+    expect(dSharp.root).toBe("Eb");
+    expect(noteNames(dSharp)).toEqual(noteNames(ebMajor));
+
+    // Bb written flat stays flat even though Bb major has only two.
+    const bbMajor = await scaleNotes(t, {
+      root: "Bb",
+      scale: "major",
+      low: 70,
+      high: 81,
+    });
+    expect(bbMajor.root).toBe("Bb");
+    expect(noteNames(bbMajor)).toEqual([
+      "Bb4",
+      "C5",
+      "D5",
+      "Eb5",
+      "F5",
+      "G5",
+      "A5",
+    ]);
+
+    // Short scales take the parent's accidental type: C blues follows
+    // C minor (flat) so its tritone is Gb, not F#.
+    const cBlues = await scaleNotes(t, {
+      root: "C",
+      scale: "blues",
+      low: 60,
+      high: 71,
+    });
+    expect(noteNames(cBlues)).toEqual(["C4", "Eb4", "F4", "Gb4", "G4", "Bb4"]);
+
+    // F minor pentatonic follows F minor — flats.
+    const fPent = await scaleNotes(t, {
+      root: "F",
+      scale: "minor_pentatonic",
+      low: 65,
+      high: 76,
+    });
+    expect(noteNames(fPent)).toEqual(["F4", "Ab4", "Bb4", "C5", "Eb5"]);
+
+    // E major pentatonic follows E major — sharps.
+    const ePent = await scaleNotes(t, {
+      root: "E",
+      scale: "major_pentatonic",
+      low: 64,
+      high: 75,
+    });
+    expect(noteNames(ePent)).toEqual(["E4", "F#4", "G#4", "B4", "C#5"]);
+
+    // Chromatic is sharps unless the root arg was written flat.
+    const chromSharp = await scaleNotes(t, {
+      root: "C",
+      scale: "chromatic",
+      low: 60,
+      high: 63,
+    });
+    expect(noteNames(chromSharp)).toEqual(["C4", "C#4", "D4", "D#4"]);
+    const chromFlat = await scaleNotes(t, {
+      root: "Db",
+      scale: "chromatic",
+      low: 60,
+      high: 63,
+    });
+    expect(chromFlat.root).toBe("Db");
+    expect(noteNames(chromFlat)).toEqual(["C4", "Db4", "D4", "Eb4"]);
   });
 });

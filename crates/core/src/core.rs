@@ -10211,7 +10211,8 @@ impl Core {
     }
 
     /// `scale_notes`: validates root/scale (defaulting to the project
-    /// key) and spells every in-scale MIDI note inside `low..=high`.
+    /// key) and spells every in-scale MIDI note inside `low..=high`,
+    /// naming tones in the key's accidentals (C minor → Eb, Ab, Bb).
     fn scale_notes(
         &self,
         root: Option<&str>,
@@ -10220,11 +10221,20 @@ impl Core {
         high: Option<u64>,
     ) -> Result<Value, CoreError> {
         let project = self.doc.materialize().project;
-        let (root_pc, root_name) = match root {
+        let (root_pc, written_flat) = match root {
             // Materialize guarantees the stored key parses.
-            None => theory::parse_root(&project.key.root)
-                .expect("materialized key root is always valid"),
-            Some(r) => theory::parse_root(r).ok_or_else(|| unknown_root_err(r))?,
+            None => {
+                let (pc, _) = theory::parse_root(&project.key.root)
+                    .expect("materialized key root is always valid");
+                (pc, None)
+            }
+            Some(r) => {
+                let (pc, spelling) =
+                    theory::parse_root_spelling(r).ok_or_else(|| unknown_root_err(r))?;
+                // A root literally typed with a flat keeps it; other
+                // spellings go through fewest-accidentals below.
+                (pc, spelling.is_flat().then_some(spelling))
+            }
         };
         let (scale_id, intervals) = match scale {
             None => theory::parse_scale(&project.key.scale)
@@ -10249,11 +10259,47 @@ impl Core {
                 high - low
             )));
         }
+        // The 7-note scale the spelling is chosen against: the scale
+        // itself, or its parent for pentatonic/blues; chromatic has
+        // none (sharps unless the root was written flat).
+        let reference = if intervals.len() == 7 {
+            Some(intervals)
+        } else {
+            theory::parent_scale(scale_id)
+        };
+        let spelling = written_flat.unwrap_or_else(|| match reference {
+            Some(scale7) => theory::choose_root_spelling(root_pc, scale7),
+            None => theory::enharmonics(root_pc)[0],
+        });
+        // Non-heptatonic scales name tones by pitch class in the
+        // parent's accidental type; 7-note scales letter-step each
+        // degree from the root instead.
+        let flat_names = intervals.len() != 7
+            && match reference {
+                Some(scale7) => theory::scale_uses_flats(spelling, scale7),
+                None => spelling.is_flat(),
+            };
+        let mut keys = Vec::new();
         let notes: Vec<Value> = (low..=high)
             .filter(|k| intervals.contains(&(((*k + 12 - u64::from(root_pc)) % 12) as u8)))
-            .map(|k| json!({ "key": k, "name": theory::note_name(k as u8) }))
+            .map(|k| {
+                keys.push(k);
+                let rel = ((k + 12 - u64::from(root_pc)) % 12) as u8;
+                let name = if intervals.len() == 7 {
+                    let degree = intervals
+                        .iter()
+                        .position(|&i| i == rel)
+                        .expect("membership filtered above");
+                    theory::spell_key(spelling, degree, k as u8)
+                } else if flat_names {
+                    theory::note_name_flat(k as u8)
+                } else {
+                    theory::note_name(k as u8)
+                };
+                json!({ "key": k, "name": name })
+            })
             .collect();
-        Ok(json!({ "root": root_name, "scale": scale_id, "notes": notes }))
+        Ok(json!({ "root": spelling.name(), "scale": scale_id, "notes": notes, "keys": keys }))
     }
 
     /// `chord_notes`: spells a chord from a symbol (`"Am7"`) or a
@@ -10281,8 +10327,8 @@ impl Core {
                 "octave must be between {CHORD_OCTAVE_MIN} and {CHORD_OCTAVE_MAX} (got {octave}). Example: {{\"octave\":3}}"
             )));
         }
-        // (root pitch class, chord intervals, canonical symbol)
-        let (root_pc, intervals, symbol) = if let Some(symbol) = chord {
+        // (root spelling, root pitch class, intervals, symbol, is dim7)
+        let (root_spelling, root_pc, intervals, symbol, dim7) = if let Some(symbol) = chord {
             let c = theory::parse_chord(symbol).ok_or_else(|| {
                 invalid_args(format!(
                     "unknown chord \"{symbol}\". Format: a root (A–G, optional # or b) + a quality. Valid qualities: {}. Examples: \"Am7\", \"F#dim\", \"Bb\"",
@@ -10290,9 +10336,11 @@ impl Core {
                 ))
             })?;
             (
+                c.root_spelling,
                 c.root_pc,
                 c.intervals.to_vec(),
-                format!("{}{}", c.root, c.quality),
+                c.symbol(),
+                c.quality == "dim7",
             )
         } else {
             let degree = degree.expect("exactly-one check above");
@@ -10319,6 +10367,12 @@ impl Core {
                 theory::diatonic_chord(scale, degree as usize, seventh.unwrap_or(false))
                     .expect("scale length and degree checked above");
             let root_pc = (key_pc + off) % 12;
+            // The degree's root inherits the key's accidental:
+            // degree 1 of an Eb key is spelled Eb, not D#.
+            let key_spelling = theory::choose_root_spelling(key_pc, scale);
+            let root_spelling =
+                theory::spelling_on_step(key_spelling, degree as usize - 1, root_pc);
+            let dim7 = suffix.as_deref() == Some("dim7");
             let suffix = suffix.unwrap_or_else(|| {
                 format!(
                     "({})",
@@ -10330,12 +10384,15 @@ impl Core {
                 )
             });
             (
+                root_spelling,
                 root_pc,
                 intervals,
-                format!("{}{}", theory::ROOT_NAMES[usize::from(root_pc)], suffix),
+                format!("{}{}", root_spelling.name(), suffix),
+                dim7,
             )
         };
         let root_key = 12 * (octave + 1) + i64::from(root_pc);
+        let mut keys = Vec::with_capacity(intervals.len());
         let mut notes = Vec::with_capacity(intervals.len());
         for &iv in &intervals {
             let key = root_key + i64::from(iv);
@@ -10344,12 +10401,18 @@ impl Core {
                     "{symbol} at octave {octave} exceeds MIDI note 127 — use a lower octave (octave {CHORD_OCTAVE_MIN}–{CHORD_OCTAVE_MAX})"
                 )));
             }
-            notes.push(json!({ "key": key, "name": theory::note_name(key as u8) }));
+            keys.push(key);
+            let name = match theory::chord_letter_step(iv, dim7) {
+                Some(steps) => theory::spell_key(root_spelling, steps, key as u8),
+                None => theory::note_name(key as u8),
+            };
+            notes.push(json!({ "key": key, "name": name }));
         }
         Ok(json!({
             "chord": symbol,
             "root_key": root_key,
             "notes": notes,
+            "keys": keys,
         }))
     }
 

@@ -294,7 +294,8 @@ fn chord_notes_spells_symbols_and_degrees() {
     assert_eq!(v["root_key"], json!(57));
     assert_eq!(note_keys(&v), vec![57, 60, 64, 67]);
 
-    // Flat root canonicalizes; empty quality = major triad.
+    // A flat root keeps its written spelling; empty quality = major
+    // triad, and the tones spell with flats too.
     let v = core
         .query(Query::ChordNotes {
             chord: Some("Bb".to_string()),
@@ -303,8 +304,9 @@ fn chord_notes_spells_symbols_and_degrees() {
             octave: None,
         })
         .unwrap();
-    assert_eq!(v["chord"], json!("A#"));
+    assert_eq!(v["chord"], json!("Bb"));
     assert_eq!(note_keys(&v), vec![58, 62, 65]);
+    assert_eq!(v["notes"][0]["name"], json!("Bb3"));
 
     // Degree 5 of C minor (default key) = G minor triad.
     let v = core
@@ -337,6 +339,127 @@ fn chord_notes_spells_symbols_and_degrees() {
         .unwrap();
     assert_eq!(v["chord"], json!("Dm7"));
     assert_eq!(note_keys(&v), vec![50, 53, 57, 60]);
+}
+
+fn note_names(v: &Value) -> Vec<&str> {
+    v["notes"]
+        .as_array()
+        .expect("notes array")
+        .iter()
+        .map(|n| n["name"].as_str().expect("name"))
+        .collect()
+}
+
+#[test]
+fn chord_notes_spells_cm7_with_flats() {
+    let core = Core::new();
+    let v = core
+        .query(Query::ChordNotes {
+            chord: Some("Cm7".to_string()),
+            degree: None,
+            seventh: None,
+            octave: Some(4),
+        })
+        .unwrap();
+    assert_eq!(v["chord"], json!("Cm7"));
+    assert_eq!(note_names(&v), ["C4", "Eb4", "G4", "Bb4"]);
+    assert_eq!(v["keys"], json!([60, 63, 67, 70]));
+}
+
+#[test]
+fn scale_notes_spells_c_minor_with_flats() {
+    let core = Core::new();
+    // Default project key is C minor.
+    let v = core
+        .query(Query::ScaleNotes {
+            root: None,
+            scale: None,
+            low: Some(60),
+            high: Some(72),
+        })
+        .unwrap();
+    assert_eq!(v["root"], json!("C"));
+    assert_eq!(
+        note_names(&v),
+        ["C4", "D4", "Eb4", "F4", "G4", "Ab4", "Bb4", "C5"]
+    );
+    // keys is the notes' key fields as a plain array, same order.
+    let keys: Vec<u64> = v["keys"]
+        .as_array()
+        .expect("keys array")
+        .iter()
+        .map(|k| k.as_u64().expect("key"))
+        .collect();
+    assert_eq!(keys, note_keys(&v));
+}
+
+#[test]
+fn scale_notes_spells_e_major_with_sharps() {
+    let mut core = Core::new();
+    dispatch(
+        &mut core,
+        Command::SetKey {
+            root: "E".to_string(),
+            scale: "major".to_string(),
+        },
+    )
+    .unwrap();
+    let v = core
+        .query(Query::ScaleNotes {
+            root: None,
+            scale: None,
+            low: Some(60),
+            high: Some(71),
+        })
+        .unwrap();
+    assert_eq!(v["root"], json!("E"));
+    assert_eq!(
+        note_names(&v),
+        ["C#4", "D#4", "E4", "F#4", "G#4", "A4", "B4"]
+    );
+}
+
+#[test]
+fn chord_notes_degree_uses_key_spelling() {
+    let mut core = Core::new();
+    // Stored canonical ("D#") but spelled as the key's accidentals.
+    dispatch(
+        &mut core,
+        Command::SetKey {
+            root: "Eb".to_string(),
+            scale: "major".to_string(),
+        },
+    )
+    .unwrap();
+    assert_eq!(core.project().key.root, "D#");
+    let v = core
+        .query(Query::ChordNotes {
+            chord: None,
+            degree: Some(1),
+            seventh: None,
+            octave: Some(4),
+        })
+        .unwrap();
+    assert_eq!(v["chord"], json!("Eb"));
+    assert_eq!(note_names(&v), ["Eb4", "G4", "Bb4"]);
+    assert_eq!(v["keys"], json!([63, 67, 70]));
+}
+
+#[test]
+fn chord_notes_dim7_avoids_double_flats() {
+    let core = Core::new();
+    let v = core
+        .query(Query::ChordNotes {
+            chord: Some("Cdim7".to_string()),
+            degree: None,
+            seventh: None,
+            octave: Some(4),
+        })
+        .unwrap();
+    // Cdim7 = C Eb Gb Bbb — the bb7 falls back to a sharp name.
+    let names = note_names(&v);
+    assert_eq!(names, ["C4", "Eb4", "Gb4", "A4"]);
+    assert!(names.iter().all(|n| !n.contains("bb")), "{names:?}");
 }
 
 #[test]

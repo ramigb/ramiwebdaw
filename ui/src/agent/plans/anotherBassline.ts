@@ -24,7 +24,7 @@ const BAR = 3840;
 const SCALE_LOW = 24;
 const SCALE_HIGH = 48;
 
-/** Canonical sharp name → pitch class, like theory::ROOT_NAMES. */
+/** Root name → pitch class; scale_notes spells roots with sharps or flats by key. */
 const PITCH_CLASS: Record<string, number> = {
   C: 0,
   "C#": 1,
@@ -38,6 +38,11 @@ const PITCH_CLASS: Record<string, number> = {
   A: 9,
   "A#": 10,
   B: 11,
+  Db: 1,
+  Eb: 3,
+  Gb: 6,
+  Ab: 8,
+  Bb: 10,
 };
 
 const obj = (v: unknown): Record<string, unknown> | null =>

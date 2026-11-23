@@ -381,6 +381,33 @@ const ROOT_NAMES = [
   "B",
 ];
 
+/** Flat spellings by pitch class — the enharmonic twin of ROOT_NAMES. */
+const FLAT_NAMES = [
+  "C",
+  "Db",
+  "D",
+  "Eb",
+  "E",
+  "F",
+  "Gb",
+  "G",
+  "Ab",
+  "A",
+  "Bb",
+  "B",
+];
+
+/** Letter → pitch class, like theory::parse_root's base table. */
+const LETTER_PC: Record<string, number> = {
+  C: 0,
+  D: 2,
+  E: 4,
+  F: 5,
+  G: 7,
+  A: 9,
+  B: 11,
+};
+
 /** Scale id → semitone intervals from the root, like theory::SCALES. */
 const SCALES: ReadonlyArray<readonly [string, readonly number[]]> = [
   ["major", [0, 2, 4, 5, 7, 9, 11]],
@@ -402,9 +429,7 @@ const SCALES: ReadonlyArray<readonly [string, readonly number[]]> = [
 const parseRoot = (s: string): [number, string] | null => {
   const t = s.trim();
   if (t.length === 0) return null;
-  const base = (
-    { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 } as Record<string, number>
-  )[t[0].toUpperCase()];
+  const base = LETTER_PC[t[0].toUpperCase()];
   if (base === undefined) return null;
   const rest = t.slice(1);
   const pc =
@@ -430,6 +455,136 @@ const parseScale = (s: string): [string, readonly number[]] | null => {
 /** theory::note_name — MIDI key → "C4" style name (60 → "C4"). */
 const noteName = (key: number): string =>
   `${ROOT_NAMES[key % 12]}${Math.floor(key / 12) - 1}`;
+
+/** The 7-note parent scale of each short scale (chromatic has none). */
+const SHORT_SCALE_PARENT: Record<string, string> = {
+  major_pentatonic: "major",
+  minor_pentatonic: "minor",
+  blues: "minor",
+};
+
+/**
+ * One diatonic degree's spelling: the letter `letterIndex` steps from C
+ * plus the accidental that lands on `pc` — or the plain sharp name when
+ * that would need a double accidental (theory's fallback).
+ */
+const spellDegree = (letterIndex: number, pc: number): string => {
+  const letter = "CDEFGAB"[letterIndex % 7];
+  const diff = (pc + 12 - LETTER_PC[letter]) % 12;
+  if (diff === 0) return letter;
+  if (diff === 1) return `${letter}#`;
+  if (diff === 11) return `${letter}b`;
+  return ROOT_NAMES[pc];
+};
+
+/**
+ * A 7-note scale spelled from `rootLetter`: degree i takes the letter
+ * root_letter+i. `accidentals` counts the degrees that ended up with a
+ * sharp or flat — the metric the enharmonic root choice compares.
+ */
+const spellDiatonic = (
+  rootPc: number,
+  rootLetter: string,
+  intervals: readonly number[],
+): { names: string[]; accidentals: number } => {
+  const first = "CDEFGAB".indexOf(rootLetter);
+  const names = intervals.map((iv, i) =>
+    spellDegree(first + i, (rootPc + iv) % 12),
+  );
+  return {
+    names,
+    accidentals: names.filter((n) => n.length > 1).length,
+  };
+};
+
+/**
+ * theory's key-aware `scale_notes` spelling: the root name the reply
+ * reports plus the name each scale tone gets.
+ *
+ * Root choice: a root arg written flat ("Bb") is kept as written;
+ * otherwise both enharmonic spellings of a black-key root are tried
+ * and the one whose scale spelling needs fewer accidentals wins (ties
+ * → the sharp). In a 7-note scale every tone keeps its diatonic
+ * letter. The short scales instead name each tone in their parent's
+ * accidental type — flat keys name black keys with the flat enharmonic
+ * — and chromatic is sharps unless the root was written flat.
+ *
+ * `rootArg` is the typed arg or null when the query defaulted to the
+ * project key — like core's `written_flat`, only the typed arg keeps
+ * a written spelling; the stored key always goes through the choice.
+ */
+const scaleSpelling = (
+  rootPc: number,
+  rootArg: string | null,
+  scaleId: string,
+  intervals: readonly number[],
+): { root: string; name: (key: number) => string } => {
+  const t = rootArg === null ? "" : rootArg.trim();
+  const writtenSpelling =
+    rootArg !== null && t.length > 1 && (t[1] === "b" || t[1] === "B")
+      ? { name: `${t[0].toUpperCase()}b`, letter: t[0].toUpperCase() }
+      : null;
+
+  /** Fewest-accidentals root spelling for the 7-note `iv` — both
+   * enharmonic names of a black-key root are tried (naturals have
+   * only themselves); ties go to the sharp name, listed first. */
+  const choose = (iv: readonly number[]): { name: string; letter: string } => {
+    const sharp = ROOT_NAMES[rootPc];
+    if (sharp.length === 1) return { name: sharp, letter: sharp };
+    const flat = FLAT_NAMES[rootPc];
+    return spellDiatonic(rootPc, flat[0], iv).accidentals <
+      spellDiatonic(rootPc, sharp[0], iv).accidentals
+      ? { name: flat, letter: flat[0] }
+      : { name: sharp, letter: sharp[0] };
+  };
+
+  // The 7-note scale the spelling is chosen against: the scale
+  // itself, or its parent for pentatonic/blues; chromatic has none.
+  const parent = SHORT_SCALE_PARENT[scaleId];
+  const reference =
+    intervals.length === 7
+      ? intervals
+      : parent === undefined
+        ? null
+        : SCALES.find(([n]) => n === parent)![1];
+
+  const spelling =
+    writtenSpelling ??
+    (reference === null
+      ? { name: ROOT_NAMES[rootPc], letter: ROOT_NAMES[rootPc][0] }
+      : choose(reference));
+
+  // Non-heptatonic scales name tones by pitch class in the parent's
+  // accidental type; 7-note scales letter-step each degree instead.
+  const flatNames =
+    intervals.length !== 7 &&
+    (reference === null
+      ? writtenSpelling !== null
+      : spellDiatonic(rootPc, spelling.letter, reference).names.some((n) =>
+          n.endsWith("b"),
+        ));
+
+  const byPc: string[] = [];
+  if (intervals.length === 7) {
+    spellDiatonic(rootPc, spelling.letter, intervals).names.forEach(
+      (name, i) => {
+        byPc[(rootPc + intervals[i]) % 12] = name;
+      },
+    );
+  } else {
+    const table = flatNames ? FLAT_NAMES : ROOT_NAMES;
+    intervals.forEach((iv) => {
+      const pc = (rootPc + iv) % 12;
+      byPc[pc] = table[pc];
+    });
+  }
+
+  return {
+    root: spelling.name,
+    name: (key: number) =>
+      `${byPc[((key % 12) + 12) % 12]}${Math.floor(key / 12) - 1}`,
+  };
+};
 
 /** The bundled starter kit: (GM key, kit sample name, choke group) in pad
  * order. The closed and open hat share group 1; 0 = no choke group. */
@@ -4517,9 +4672,7 @@ export class FakeTransport implements Transport {
           }
         }
         const resize = args.resize_clips === true;
-        const resized = linked.filter(
-          (c) => resize && c.len === oldLength,
-        );
+        const resized = linked.filter((c) => resize && c.len === oldLength);
         this.commit();
         pattern.length_ticks = newLength;
         for (const c of resized) c.len = newLength;
@@ -8227,15 +8380,26 @@ export class FakeTransport implements Transport {
         `the range high - low must be at most ${SCALE_NOTES_MAX_SPAN} semitones (got ${high - low}). Narrow it, e.g. {"low":36,"high":84}`,
       );
     }
-    const [rootPc, rootName] = parsedRoot;
+    const [rootPc] = parsedRoot;
     const [scaleId, intervals] = parsedScale;
+    const spelling = scaleSpelling(
+      rootPc,
+      typeof args.root === "string" ? args.root : null,
+      scaleId,
+      intervals,
+    );
     const notes: { key: number; name: string }[] = [];
     for (let k = low; k <= high; k++) {
       if (intervals.includes((k + 12 - rootPc) % 12)) {
-        notes.push({ key: k, name: noteName(k) });
+        notes.push({ key: k, name: spelling.name(k) });
       }
     }
-    return { root: rootName, scale: scaleId, notes };
+    return {
+      root: spelling.root,
+      scale: scaleId,
+      notes,
+      keys: notes.map((n) => n.key),
+    };
   }
 
   /**

@@ -3217,8 +3217,12 @@ pub enum Query {
     /// default = the project key's scale). `low`/`high`: MIDI note
     /// bounds, 0–127, defaults 36 and 84, `low` ≤ `high`, and the span
     /// `high - low` must be ≤ 48. Returns
-    /// `{"root","scale","notes":[{"key","name"}...]}` ascending, with
-    /// `name` like `"C4"` (C4 = MIDI 60).
+    /// `{"root","scale","notes":[{"key","name"}...],"keys":[...]}`
+    /// ascending, with `name` like `"C4"` (C4 = MIDI 60) spelled in the
+    /// key's accidentals — a flat key names flats (C minor → `Eb`,
+    /// `Ab`, `Bb`), a sharp key names sharps (E major → `F#`, `C#`).
+    /// `keys` is the same MIDI list as a plain array — map it into
+    /// `add_notes` `notes[].key` directly.
     ///
     /// Example: `{"query":"scale_notes","args":{"low":48,"high":72}}`
     ScaleNotes {
@@ -3252,9 +3256,12 @@ pub enum Query {
     /// chord root at MIDI `12*(octave+1)+pc`, −1 to 9, default 3 (so
     /// Am7 at 3 = A3 C4 E4 G4); an error names the valid octave when
     /// the chord would exceed MIDI 127. Returns
-    /// `{"chord","root_key","notes":[{"key","name"}...]}` — `chord` is
-    /// the canonical symbol (`"Bb"` → `"A#"`), `root_key` the chord
-    /// root's MIDI key.
+    /// `{"chord","root_key","notes":[{"key","name"}...],"keys":[...]}` —
+    /// `chord` is the canonical symbol with the root kept as spelled
+    /// (`"Bb"` stays `"Bb"`), `root_key` the chord root's MIDI key.
+    /// Note names follow the root/key's accidentals — `Cm7` names
+    /// `Eb`/`Bb`, a degree chord in an Eb key spells `Eb`/`Bb` — and
+    /// `keys` is the same MIDI list as a plain array for `add_notes`.
     ///
     /// Example: `{"query":"chord_notes","args":{"chord":"Am7","octave":3}}`
     ChordNotes {

@@ -155,3 +155,6 @@ One row per round, newest at the bottom.
 | c51 | 0h17m | C-284, C-285, C-259 | ok | taste export signal + 1 MiB import cap; Hum Snap-to-key checkbox |
 | c51 | 0h20m | C-46, C-49 | ok | engine tests prove loop wrap (accent click, loop off tick 0) |
 | c51 | 0h50m | C-216 | ok | fill splits clips at section edges; check.sh + M10 green |
+| c52 | 0h17m | C-294 | ok | set_pattern_length reports shorter clips, resize_clips option |
+| c52 | 0h34m | C-295 | ok | play/get_transport audible:false + render_and_analyze hint |
+| c52 | 1h02m | C-298 | ok | key-aware note spelling (Eb not D#) + keys array |
