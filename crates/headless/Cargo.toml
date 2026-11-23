@@ -19,7 +19,11 @@ rdaw-analysis = { path = "../analysis" }
 rdaw-ml = { version = "0.1.0", path = "../ml", optional = true }
 # P2P sync behind the multiplayer commands (create_invite/join/leave/
 # list_peers): iroh endpoint, Loro op exchange, blob fetch/serve.
-rdaw-net = { version = "0.1.0", path = "../net" }
+# Optional (feature `net`, default-on): rdaw-net's iroh → ring build
+# needs a Windows toolchain (lib.exe) that the WSL msvc type check
+# lacks, so that check builds rdaw-headless with --no-default-features.
+# src-tauri depends on rdaw-headless with default features and keeps it.
+rdaw-net = { version = "0.1.0", path = "../net", optional = true }
 # Content-addressed blob paths (`<media_dir>/<hex>`) + the
 # missing-blob scan.
 blake3 = "1"
@@ -42,11 +46,15 @@ tokio = { version = "1", features = ["io-util", "process", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["connect"] }
 
 [features]
-default = ["ml"]
+default = ["ml", "net"]
 # Local AI: model download + embedding index behind download_model /
 # ml_status. Off under --no-default-features (the WSL msvc type check)
 # because rdaw-ml's ring/ureq C build needs lib.exe/cl.exe.
 ml = ["dep:rdaw-ml", "dep:hound"]
+# Multiplayer: P2P sync behind create_invite / join / leave /
+# list_peers / revoke_invites. Off under --no-default-features (the WSL
+# msvc type check) because rdaw-net's iroh → ring build needs lib.exe.
+net = ["dep:rdaw-net"]
 # Live device output via cpal (rdaw-engine's `audio-out`): --ws,
 # --mcp-stdio and the Tauri app play through the real sound card. Off by
 # default: WSL has no ALSA headers, and tests must not need a device.

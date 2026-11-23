@@ -1389,3 +1389,13 @@
 {"ts":"2026-11-23T04:43:02.475Z","op":"comment","id":"C-279","text":"fake.ts handlers for the 5 multiplayer tools mirroring headless errors; 6 vitest; drift guard green","by":"orchestrator","cycle":55}
 {"ts":"2026-11-23T04:43:21.134Z","op":"comment","id":"C-327","text":"Brief ready: .epoptes/run/briefs/C-327.md (copy the ml optional-feature pattern for rdaw-net).","by":"orchestrator","cycle":55}
 {"ts":"2026-11-23T04:43:27.220Z","op":"add","id":"C-328","title":"Do C-327 first: milestones-check M1 fails since C-278 (rdaw-net/iroh pulls ring into the msvc type check). Brief ready at .epoptes/run/briefs/C-327.md.","src":"orchestrator","epic":"job-1","column":"backlog","cycle":55}
+{"ts":"2026-11-23T04:44:17.912Z","op":"set","id":"C-328","by":"orchestrator","cycle":56,"column":"done","cut":"duplicate of C-327 (dispatched c56)"}
+{"ts":"2026-11-23T04:45:03.655Z","op":"set","id":"C-327","by":"orchestrator","cycle":56,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T04:45:03.957Z","op":"set","id":"C-281","by":"orchestrator","cycle":56,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T04:45:08.206Z","op":"add","id":"C-329","title":"M15-8b ui: colored per-peer cursors + edit highlights + \"<name>'s agent\" labels from presence (needs C-280); vitest","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M15","assignee":"frontend","cycle":56}
+{"ts":"2026-11-23T04:52:17.905Z","op":"set","id":"C-327","by":"orchestrator","cycle":56,"column":"review"}
+{"ts":"2026-11-23T04:54:49.369Z","op":"set","id":"C-281","by":"orchestrator","cycle":56,"column":"review"}
+{"ts":"2026-11-23T05:09:37.233Z","op":"set","id":"C-327","by":"orchestrator","cycle":56,"column":"done"}
+{"ts":"2026-11-23T05:09:37.236Z","op":"comment","id":"C-327","text":"rdaw-net optional default feature 'net' + net_stub; milestones-check M1 PASS, check.sh green","by":"orchestrator","cycle":56}
+{"ts":"2026-11-23T05:09:37.532Z","op":"set","id":"C-281","by":"orchestrator","cycle":56,"column":"done"}
+{"ts":"2026-11-23T05:09:37.535Z","op":"comment","id":"C-281","text":"SharePanel: Share button, invite/copy, join confirm, revoke, leave, avatars via list_peers polling; 8 vitest","by":"orchestrator","cycle":56}

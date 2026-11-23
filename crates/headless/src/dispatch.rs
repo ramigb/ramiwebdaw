@@ -35,7 +35,9 @@ use tokio::sync::broadcast;
 
 use crate::audio::{self, Output};
 use crate::ml;
-use crate::net::{self, Net};
+#[cfg(feature = "net")]
+use crate::net;
+use crate::net::Net;
 use crate::schema::tools_json;
 
 /// Whether a tool mutates state (a `Command`) or only reads (a `Query`).
@@ -848,12 +850,15 @@ impl Dispatcher {
     /// The document core the `SyncDoc`/`BlobStore` adapters reach
     /// through the dispatcher lock — `pub(crate)` so net.rs can serve
     /// sync ops. Never a second handle on the Loro doc.
+    /// `net` feature only: nothing else calls it.
+    #[cfg(feature = "net")]
     pub(crate) fn core(&self) -> &Core {
         &self.core
     }
 
     /// [`Dispatcher::core`], mutable — remote `import_remote` commits
     /// through this under the same dispatcher lock dispatch uses.
+    #[cfg(feature = "net")]
     pub(crate) fn core_mut(&mut self) -> &mut Core {
         &mut self.core
     }
@@ -2046,6 +2051,9 @@ impl Dispatcher {
 /// The dispatcher-side half of multiplayer: the command arms
 /// `run()` intercepts and the side effects a remote import/blob
 /// triggers. State and the lock discipline live in [`crate::net`].
+/// `net` feature only: without it `net_stub` answers the five tools
+/// `net_unavailable` and nothing else reaches these methods.
+#[cfg(feature = "net")]
 impl Dispatcher {
     /// `create_invite`: bind lazily, (re)start the hosting session on
     /// the live doc, mint the ticket. Hosting twice on the same doc
@@ -3507,6 +3515,36 @@ mod tests {
             .value;
         assert!(v["results"].as_array().unwrap().len() >= 2, "{v:?}");
         assert!(v.get("vibe_status").is_none(), "{v:?}");
+    }
+
+    /// C-327: a headless built without the `net` feature still answers
+    /// the five multiplayer tools — with `net_unavailable` and a
+    /// message pointing at a default-features rebuild. The tool list
+    /// itself is feature-independent: the calls are understood, the
+    /// host just cannot serve them.
+    #[cfg(not(feature = "net"))]
+    #[test]
+    fn net_tools_report_feature_disabled() {
+        let mut d = dispatcher();
+        for name in [
+            "create_invite",
+            "revoke_invites",
+            "join",
+            "leave",
+            "list_peers",
+        ] {
+            let args = match name {
+                "join" => json!({"ticket": "rdaw1anything"}),
+                _ => json!({}),
+            };
+            let e = d.call(name, args).unwrap_err();
+            assert_eq!(e.code, "net_unavailable", "{name}: {e:?}");
+            assert!(
+                e.message.contains("default features"),
+                "{name}: message should name the fix — {}",
+                e.message
+            );
+        }
     }
 
     /// C-222: with no CLAP model in a tempdir `models_dir`, vibe and

@@ -33,6 +33,7 @@ import Browser from "./Browser";
 import InstrumentPanel from "./InstrumentPanel";
 import HistoryScrubber from "./HistoryScrubber";
 import BranchPicker from "./BranchPicker";
+import SharePanel from "./SharePanel";
 import ViewTabs from "./ViewTabs";
 import { openPatternTarget, viewState } from "./openPattern";
 import { uiError, type UiError } from "./uiError";
@@ -530,6 +531,7 @@ export default function App(props: { transport?: Transport }) {
         )}
         <div class="transport-spacer" />
         <BranchPicker transport={transport} context={context} />
+        <SharePanel transport={transport} />
         <button
           type="button"
           ref={(el) => (settingsButton = el)}

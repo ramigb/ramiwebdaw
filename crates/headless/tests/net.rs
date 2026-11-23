@@ -8,6 +8,10 @@
 //! this test's multi_thread runtime — the same shape ws/mcp serve.
 //! `local_only` binds 127.0.0.1; nothing leaves the machine.
 
+// Multiplayer needs rdaw-net — the whole test is empty without the
+// `net` feature (the WSL msvc type check's --no-default-features build).
+#![cfg(feature = "net")]
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

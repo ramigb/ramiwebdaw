@@ -2444,6 +2444,139 @@ input[type="password"]:focus {
   font-size: var(--text-xs);
 }
 
+/* Share cluster (transport bar): peer avatars left of the Share button.
+ * The popover is a Portal + position: fixed menu like .context-menu —
+ * anchored under the button, never clipped by a docked panel. */
+.share-cluster {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.share-peers {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-right: var(--space-1);
+}
+
+.share-peer {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  line-height: 1;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.share-peer-more {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.share-popover {
+  position: fixed;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 296px;
+  padding: var(--space-2);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+}
+
+.share-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.share-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.share-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.share-ticket-row,
+.share-join-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.share-popover input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-h);
+  padding: 0 var(--space-2);
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+}
+
+.share-popover input[type="text"]:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.share-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--bg-2);
+  border-radius: var(--radius-1);
+}
+
+.share-confirm-text {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.share-revoke {
+  color: var(--danger);
+}
+
+.share-peer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.share-peer-id {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.share-peer-state {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
 /* ---- Visual pass: icons and density (FL-ish creative tool). ---- */
 
 /* Record reads red; filled while armed/recording. */

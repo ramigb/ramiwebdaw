@@ -9,6 +9,10 @@
 //!   (`download_model`/`ml_status`) — feature `ml` (default-on); a
 //!   `ml_stub` fallback answers those tools with `engine_required` in
 //!   `--no-default-features` builds.
+//! - `net` is host-side multiplayer (P2P sync behind `create_invite`/
+//!   `join`/`leave`/`list_peers`) — feature `net` (default-on); a
+//!   `net_stub` fallback answers those tools with `net_unavailable` in
+//!   `--no-default-features` builds.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -20,6 +24,7 @@ pub mod dispatch;
 pub mod mcp;
 #[cfg(feature = "ml")]
 pub(crate) mod ml;
+#[cfg(feature = "net")]
 pub(crate) mod net;
 // Without `ml`, rdaw-ml (and its ring/ureq/ort C builds) is not a
 // dependency; the stub keeps `crate::ml`'s functions so dispatch needs
@@ -27,6 +32,13 @@ pub(crate) mod net;
 #[cfg(not(feature = "ml"))]
 #[path = "ml_stub.rs"]
 pub(crate) mod ml;
+// Without `net`, rdaw-net (and its iroh → ring build) is not a
+// dependency; the stub keeps `crate::net`'s surface so dispatch needs
+// no cfg at the call sites — the five multiplayer tools answer
+// `net_unavailable`.
+#[cfg(not(feature = "net"))]
+#[path = "net_stub.rs"]
+pub(crate) mod net;
 pub mod schema;
 pub mod ws;
 
