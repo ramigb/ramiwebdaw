@@ -14,7 +14,7 @@
  * confirm, and the latest peer list). Errors render through `uiError`,
  * never raw.
  */
-import { Copy, Users } from "lucide-solid";
+import { Bot, Copy, Users } from "lucide-solid";
 import {
   createEffect,
   createSignal,
@@ -25,43 +25,20 @@ import {
   type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
+import {
+  bindPeers,
+  initials,
+  peerColor,
+  peers,
+  pollPeers,
+  session,
+} from "./peers";
 import type { Command, Transport } from "./transport";
 import { uiError, type UiError } from "./uiError";
-
-/** One `list_peers` row: an iroh node id plus its handshake state. */
-interface PeerRow {
-  peer: string;
-  connected: boolean;
-}
-
-const isPeerRow = (p: unknown): p is PeerRow =>
-  typeof p === "object" &&
-  p !== null &&
-  typeof (p as PeerRow).peer === "string" &&
-  typeof (p as PeerRow).connected === "boolean";
-
-/** The number of `--track-*` tokens in theme.css the avatar color hashes onto. */
-const TRACK_TOKENS = 12;
-
-/** Deterministic avatar color: hash the peer id onto a track token, so
- * the same peer keeps the same color across views and sessions. */
-const peerColor = (id: string): string => {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-  return `var(--track-${(Math.abs(h) % TRACK_TOKENS) + 1})`;
-};
-
-/** The two-letter avatar label: the peer id's first two characters. */
-const initials = (id: string): string => [...id].slice(0, 2).join("");
 
 export default function SharePanel(props: { transport: Transport }) {
   const [open, setOpen] = createSignal(false);
   const [pos, setPos] = createSignal({ x: 0, y: 0 });
-  const [session, setSession] = createSignal({
-    hosting: false,
-    joined: false,
-  });
-  const [peers, setPeers] = createSignal<PeerRow[]>([]);
   const [ticket, setTicket] = createSignal<string | null>(null);
   const [hint, setHint] = createSignal("");
   const [joinDraft, setJoinDraft] = createSignal("");
@@ -75,32 +52,11 @@ export default function SharePanel(props: { transport: Transport }) {
   const shownPeers = () => peers().slice(0, 4);
   const extraPeers = () => peers().slice(4);
 
-  let seq = 0;
-  /** The one `list_peers` read — on mount, once a second while a session
-   * runs, and right after every session-changing command. A failed poll
-   * stays silent: the last list keeps showing and the next tick retries. */
-  const pollPeers = () => {
-    const mine = ++seq;
-    props.transport.query({ query: "list_peers", args: {} }).then(
-      (v) => {
-        if (mine !== seq) return;
-        const r = v as {
-          peers?: unknown;
-          hosting?: unknown;
-          joined?: unknown;
-        };
-        setPeers(Array.isArray(r.peers) ? r.peers.filter(isPeerRow) : []);
-        setSession({ hosting: r.hosting === true, joined: r.joined === true });
-      },
-      () => {},
-    );
-  };
-  onMount(pollPeers);
-  createEffect(() => {
-    if (!inSession()) return;
-    const id = setInterval(pollPeers, 1000);
-    onCleanup(() => clearInterval(id));
-  });
+  // The peer rows, session flags and the 1 s poll live in the shared
+  // peers store (./peers) — the Playlist and the Piano roll read the
+  // same presence this strip renders. Binding takes the first read;
+  // the store re-polls once a second while a session runs.
+  onMount(() => bindPeers(props.transport));
 
   /** The single dispatch path for the four session commands: a rejected
    * command becomes a friendly inline `uiError`; a success clears it and
@@ -256,6 +212,17 @@ export default function SharePanel(props: { transport: Transport }) {
               {initials(p.peer)}
             </span>
             <span class="share-peer-id">{p.peer}</span>
+            <Show when={p.presence?.agent_busy === true}>
+              <span
+                class="share-peer-state"
+                title={`${p.peer}'s agent is editing the project.`}
+              >
+                <Bot
+                  style={{ display: "inline", "vertical-align": "-2px" }}
+                />{" "}
+                {initials(p.peer)}'s agent
+              </span>
+            </Show>
             <Show when={!p.connected}>
               <span class="share-peer-state">connecting…</span>
             </Show>
@@ -271,14 +238,34 @@ export default function SharePanel(props: { transport: Transport }) {
         <div class="share-peers" data-testid="share-peers">
           <For each={shownPeers()}>
             {(p) => (
-              <span
-                class="share-peer"
-                data-testid="peer-avatar"
-                style={{ background: peerColor(p.peer) }}
-                title={p.connected ? p.peer : `${p.peer} (connecting…)`}
-              >
-                {initials(p.peer)}
-              </span>
+              <>
+                <span
+                  class="share-peer"
+                  data-testid="peer-avatar"
+                  style={{ background: peerColor(p.peer) }}
+                  title={p.connected ? p.peer : `${p.peer} (connecting…)`}
+                >
+                  {initials(p.peer)}
+                </span>
+                <Show when={p.presence?.agent_busy === true}>
+                  <span
+                    class="share-peer-agent"
+                    data-testid="peer-agent"
+                    title={`${p.peer}'s agent is editing the project.`}
+                    style={{
+                      display: "inline-flex",
+                      "align-items": "center",
+                      gap: "2px",
+                      color: "var(--text-muted)",
+                      "font-size": "var(--text-xs)",
+                      "white-space": "nowrap",
+                    }}
+                  >
+                    <Bot />
+                    {initials(p.peer)}'s agent
+                  </span>
+                </Show>
+              </>
             )}
           </For>
           <Show when={extraPeers().length > 0}>

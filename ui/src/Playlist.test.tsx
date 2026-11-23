@@ -2,10 +2,15 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import Playlist from "./Playlist";
+import { bindPeers, inSession, peerColor } from "./peers";
 import type { ProjectContext } from "./store";
 import { FakeTransport } from "./transport/fake";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // The peers store is module-level — drop any session a test bound.
+  bindPeers(null);
+});
 
 const BAR = 3840;
 /** Playlist scale: 96 px per bar → 40 ticks per px. */
@@ -2029,5 +2034,115 @@ describe("playlist stacks", () => {
 
     fireEvent.keyDown(getByTestId("playlist"), { key: "D", shiftKey: true });
     expect(callsOf(spy, "dice")).toHaveLength(0);
+  });
+});
+
+describe("playlist multiplayer presence", () => {
+  /** A list_peers reply with one connected peer; `selection` is meant
+   * to be mutated — the hosting poll picks changes up on its next
+   * 1 s tick, like the SharePanel avatar test does. */
+  const peerReply = () => ({
+    peers: [
+      {
+        peer: "peer-aa",
+        connected: true,
+        presence: {
+          view: "playlist",
+          target: null,
+          selection: [] as string[],
+          playing: false,
+          agent_busy: false,
+        },
+      },
+    ],
+    hosting: true,
+    joined: false,
+    following: null,
+  });
+
+  const mockListPeers = (
+    transport: FakeTransport,
+    reply: ReturnType<typeof peerReply>,
+  ) => {
+    const real = transport.query.bind(transport);
+    vi.spyOn(transport, "query").mockImplementation((q) =>
+      (q as { query?: string }).query === "list_peers"
+        ? Promise.resolve(reply)
+        : real(q),
+    );
+  };
+
+  it("playlist_outlines_peer_selected_clip_in_peer_color", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const reply = peerReply();
+    mockListPeers(transport, reply);
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const clipEl = getByTestId(`playlist-clip-${clip}`);
+    const slot = clipEl.getAttribute("data-slot");
+    expect(typeof slot).toBe("string");
+
+    // The peer has nothing selected yet → no ring, no tag.
+    expect(clipEl.getAttribute("style") ?? "").not.toContain("inset 0 0 0");
+    expect(queryByTestId(`playlist-peer-tag-${clip}`)).toBeNull();
+
+    // The peer selects the clip's slot (clips travel as their entity,
+    // the slot) — the next poll draws a 2 px ring in the peer's color.
+    reply.peers[0].presence.selection = [slot!];
+    await waitFor(
+      () =>
+        expect(clipEl.getAttribute("style") ?? "").toContain(
+          `inset 0 0 0 2px ${peerColor("peer-aa")}`,
+        ),
+      { timeout: 3000 },
+    );
+    // ... and the first selected element carries the initials tag —
+    // the peer "cursor".
+    const tag = getByTestId(`playlist-peer-tag-${clip}`);
+    expect(tag.getAttribute("data-peer")).toBe("peer-aa");
+    expect(tag.textContent).toBe("pe");
+  });
+
+  it("local_selection_dispatches_select_in_session", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    await dispatch(transport, { cmd: "create_invite", args: {} });
+    const { getByTestId } = await renderPlaylist(transport);
+    // The store's first list_peers read reports the hosting session.
+    await waitFor(() => expect(inSession()).toBe(true));
+    const spy = vi.spyOn(transport, "dispatch");
+    const clipEl = getByTestId(`playlist-clip-${clip}`);
+    const slot = clipEl.getAttribute("data-slot");
+
+    fireEvent.mouseDown(clipEl, { clientX: 5, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 5 });
+
+    // Debounced ~100 ms: exactly one select, carrying the clip's
+    // entity id — its slot — which the host rebroadcasts as our
+    // presence.selection.
+    await waitFor(() => expect(callsOf(spy, "select")).toHaveLength(1), {
+      timeout: 3000,
+    });
+    expect(callsOf(spy, "select")[0][0]).toEqual({
+      cmd: "select",
+      args: { entities: [slot] },
+    });
+  });
+
+  it("no_select_dispatch_outside_session", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.mouseDown(getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+      button: 0,
+    });
+    fireEvent.mouseUp(window, { clientX: 5 });
+
+    // Past the debounce window: no select leaves the app while offline.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(callsOf(spy, "select")).toHaveLength(0);
   });
 });

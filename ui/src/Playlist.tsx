@@ -76,6 +76,13 @@ import {
 } from "lucide-solid";
 import { openPatternTarget } from "./openPattern";
 import { focusTrack } from "./trackActions";
+import {
+  initials,
+  peerColor,
+  peers,
+  publishSelection,
+  type PeerRow,
+} from "./peers";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { flipIndex } from "./keyboard";
 import StackPopover from "./StackPopover";
@@ -1022,6 +1029,128 @@ export default function Playlist(props: {
   const selClips = createMemo(() =>
     allClips().filter((c) => selected().has(c.id)),
   );
+
+  // Multiplayer presence (M15): a connected peer's selection draws in
+  // its avatar color — entity id → the peers holding it in
+  // presence.selection — and the first rendered entity per peer
+  // carries its initials tag, the "cursor". Pure rendering off the
+  // shared peers store; nothing here changes state.
+  const peerSels = createMemo(() => {
+    const m = new Map<string, PeerRow[]>();
+    for (const p of peers()) {
+      if (!p.connected || p.presence === null) continue;
+      for (const id of p.presence.selection) {
+        const list = m.get(id) ?? [];
+        list.push(p);
+        m.set(id, list);
+      }
+    }
+    return m;
+  });
+
+  /** The peers outlining a clip: selections travel as entity ids, and
+   * a pattern clip's entity is the slot it plays (linked clips share
+   * it, so they all light up). Audio clips have no entity. */
+  const clipPeers = (clip: ClipView): PeerRow[] =>
+    clip.slot === undefined ? [] : (peerSels().get(clip.slot) ?? []);
+
+  /** entity id → the peers whose first rendered selected element it
+   * is (track order; each track's clips by start). */
+  const peerTagAt = createMemo(() => {
+    const order: string[] = [];
+    for (const t of tracks()) {
+      order.push(t.id);
+      for (const c of [...t.clips].sort((a, b) => a.start - b.start)) {
+        if (c.slot !== undefined) order.push(c.slot);
+      }
+    }
+    const m = new Map<string, PeerRow[]>();
+    for (const p of peers()) {
+      if (!p.connected || p.presence === null) continue;
+      const sel = new Set(p.presence.selection);
+      const first = order.find((id) => sel.has(id));
+      if (first === undefined) continue;
+      const list = m.get(first) ?? [];
+      list.push(p);
+      m.set(first, list);
+    }
+    return m;
+  });
+
+  /** Stacked 2 px rings in the peers' colors — inset shadows are the
+   * only multi-color outline one element can carry. Outermost first. */
+  const peerRings = (list: PeerRow[]): string =>
+    list
+      .map(
+        (p, i) =>
+          `inset 0 0 0 ${2 * (list.length - i)}px ${peerColor(p.peer)}`,
+      )
+      .join(", ");
+
+  /** The tiny "cursor" tag: the peer's initials on its color, pinned
+   * to the first element its selection draws on. `offset` stacks the
+   * tag 15 px down when several peers share the element. */
+  const peerTag = (
+    p: PeerRow,
+    testid: string,
+    side: "l" | "r" = "l",
+    offset = 0,
+  ) => (
+    <span
+      class="peer-tag"
+      data-testid={testid}
+      data-peer={p.peer}
+      title={`${p.peer}${p.presence?.view ? ` is in ${p.presence.view}` : ""} — this is their selection.`}
+      style={{
+        position: "absolute",
+        top: `${offset * 15}px`,
+        ...(side === "l" ? { left: "2px" } : { right: "2px" }),
+        padding: "0 3px",
+        background: peerColor(p.peer),
+        color: "var(--text-primary)",
+        "font-size": "var(--text-xs)",
+        "line-height": "14px",
+        "border-radius": "var(--radius-1)",
+        "text-transform": "uppercase",
+        "pointer-events": "none",
+        "z-index": "4",
+      }}
+    >
+      {initials(p.peer)}
+    </span>
+  );
+
+  // M15: in a session the clip selection publishes to peers through
+  // `select` — the host rebroadcasts it as our presence, which is why
+  // only entity ids (the clips' slots) go out. Debounced ~100 ms and
+  // deduped; selection here commits on press/release, never mid-drag,
+  // so a settled timer never fires inside a gesture. `select` is view
+  // state, not undoable — no history noise.
+  let selTimer: ReturnType<typeof setTimeout> | undefined;
+  let selSent: string | null = null;
+  createEffect(() => {
+    const byId = new Map(allClips().map((c) => [c.id, c]));
+    const ids = [
+      ...new Set(
+        [...selected()]
+          .map((id) => byId.get(id)?.slot)
+          .filter((s): s is string => s !== undefined),
+      ),
+    ];
+    clearTimeout(selTimer);
+    selTimer = setTimeout(() => {
+      const key = ids.join(" ");
+      if (key === selSent) return;
+      // A mount-time empty selection has nothing to announce.
+      if (selSent === null && ids.length === 0) {
+        selSent = key;
+        return;
+      }
+      selSent = key;
+      publishSelection(props.transport, ids, setError);
+    }, 100);
+  });
+  onCleanup(() => clearTimeout(selTimer));
 
   /** What "Make unique" would fork: exactly one selected clip whose
    * slot another clip also references. */
@@ -2772,11 +2901,38 @@ export default function Playlist(props: {
                       focusedTrack() === track.id ? "" : undefined
                     }
                     title="Click to select this track: the Instrument panel, Steps and Piano follow it."
+                    style={{
+                      position:
+                        (peerTagAt().get(track.id) ?? []).length > 0
+                          ? "relative"
+                          : undefined,
+                      "box-shadow":
+                        (peerSels().get(track.id) ?? []).length > 0
+                          ? [
+                              focusedTrack() === track.id
+                                ? "inset 3px 0 0 var(--accent)"
+                                : undefined,
+                              peerRings(peerSels().get(track.id) ?? []),
+                            ]
+                              .filter((s): s is string => s !== undefined)
+                              .join(", ")
+                          : undefined,
+                    }}
                     onClick={() =>
                       focusedTrack() !== track.id &&
                       void focusTrack(props.transport, props.context(), track.id)
                     }
                   >
+                    <For each={peerTagAt().get(track.id) ?? []}>
+                      {(p, i) =>
+                        peerTag(
+                          p,
+                          `playlist-peer-tag-track-${track.id}`,
+                          "r",
+                          i(),
+                        )
+                      }
+                    </For>
                     <div class="pl-head-row">
                       <button
                         type="button"
@@ -3084,6 +3240,10 @@ export default function Playlist(props: {
                             style={{
                               left: px(shown().start),
                               width: px(shown().len),
+                              "box-shadow":
+                                clipPeers(clip).length > 0
+                                  ? peerRings(clipPeers(clip))
+                                  : undefined,
                             }}
                             title={
                               clip.kind === "audio"
@@ -3095,6 +3255,22 @@ export default function Playlist(props: {
                             onContextMenu={(e) => onClipContextMenu(e, clip)}
                           >
                             <span class="pl-clip-name">{clipName(clip)}</span>
+                            <For
+                              each={
+                                clip.slot !== undefined
+                                  ? (peerTagAt().get(clip.slot) ?? [])
+                                  : []
+                              }
+                            >
+                              {(p, i) =>
+                                peerTag(
+                                  p,
+                                  `playlist-peer-tag-${clip.id}`,
+                                  "l",
+                                  i(),
+                                )
+                              }
+                            </For>
                             <Show
                               when={
                                 clip.kind === "audio" &&

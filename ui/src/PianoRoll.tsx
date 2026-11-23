@@ -31,6 +31,13 @@ import {
   type PatternView,
 } from "./openPattern";
 import { newPatternOnTrack } from "./trackActions";
+import {
+  initials,
+  peerColor,
+  peers,
+  publishSelection,
+  type PeerRow,
+} from "./peers";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 
 const STEP_TICKS = 240; // 1/16 note at PPQ 960
@@ -318,6 +325,92 @@ export default function PianoRoll(props: {
     const pv = preview();
     return p.notes.map((n) => ({ ...n, ...(pv[n.id] ?? {}) }));
   });
+
+  // Multiplayer presence (M15): note id → the connected peers holding
+  // it in presence.selection. The overlay under `piano-scroll` draws a
+  // 2 px ring per peer over the canvas (canvas can't read CSS vars
+  // cheaply, so these are DOM), and the first note in start order per
+  // peer carries its initials tag — the "cursor". Pure rendering off
+  // the shared peers store; nothing here changes state.
+  const peerSels = createMemo(() => {
+    const m = new Map<string, PeerRow[]>();
+    for (const p of peers()) {
+      if (!p.connected || p.presence === null) continue;
+      for (const id of p.presence.selection) {
+        const list = m.get(id) ?? [];
+        list.push(p);
+        m.set(id, list);
+      }
+    }
+    return m;
+  });
+
+  const peerMarks = createMemo(() => {
+    const ordered = [...notes()].sort(
+      (a, b) => a.start - b.start || a.key - b.key,
+    );
+    const seen = new Set<string>();
+    const out: {
+      noteId: string;
+      peers: PeerRow[];
+      tags: PeerRow[];
+      x: number;
+      y: number;
+      w: number;
+      rings: string;
+    }[] = [];
+    for (const n of ordered) {
+      const list = peerSels().get(n.id);
+      if (list === undefined || list.length === 0) continue;
+      const tags = list.filter((p) => !seen.has(p.peer));
+      for (const p of list) seen.add(p.peer);
+      out.push({
+        noteId: n.id,
+        peers: list,
+        tags,
+        x: n.start * PX_PER_TICK,
+        y: yForKey(n.key),
+        w: Math.max(2, n.len * PX_PER_TICK),
+        rings: list
+          .map(
+            (p, i) =>
+              `0 0 0 ${2 * (list.length - i)}px ${peerColor(p.peer)}`,
+          )
+          .join(", "),
+      });
+    }
+    return out;
+  });
+
+  // M15: in a session the note selection publishes to peers through
+  // `select` — the host rebroadcasts it as our presence. Debounced
+  // ~100 ms, deduped, and never mid-gesture: the marquee and note
+  // moves update `selected` live, so the timer checks `drag` at fire
+  // time and `finishGesture` re-arms it on release. `select` is view
+  // state, not undoable — no history noise.
+  let selTimer: ReturnType<typeof setTimeout> | undefined;
+  let selSent: string | null = null;
+  const publishSel = () => {
+    const ids = [...selected()];
+    clearTimeout(selTimer);
+    selTimer = setTimeout(() => {
+      if (drag !== null) return; // gesture in flight — release re-arms
+      const key = ids.join(" ");
+      if (key === selSent) return;
+      // A mount-time empty selection has nothing to announce.
+      if (selSent === null && ids.length === 0) {
+        selSent = key;
+        return;
+      }
+      selSent = key;
+      publishSelection(props.transport, ids, setError);
+    }, 100);
+  };
+  createEffect(() => {
+    selected();
+    publishSel();
+  });
+  onCleanup(() => clearTimeout(selTimer));
 
   /** Width of the pattern itself in pixels (≥ one step, so a zero-
    * length pattern still draws something). */
@@ -622,6 +715,9 @@ export default function PianoRoll(props: {
     if (drag === null) return;
     const d = drag;
     drag = null;
+    // The gesture swallowed any publish its selection updates armed —
+    // re-arm so the settled selection reaches peers.
+    publishSel();
     try {
       canvasEl?.releasePointerCapture(e.pointerId);
     } catch {
@@ -1168,6 +1264,10 @@ export default function PianoRoll(props: {
             class="piano-scroll"
             data-testid="piano-scroll"
             title="Click empty space to draw a note; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
+            style={{
+              position:
+                peerMarks().length > 0 ? "relative" : undefined,
+            }}
             onScroll={() => {
               // The ruler and velocity lane track the grid's horizontal
               // scroll, the keyboard column its vertical scroll.
@@ -1203,6 +1303,65 @@ export default function PianoRoll(props: {
               onPointerCancel={onPointerCancel}
               onPointerLeave={() => setHoverKey(null)}
             />
+            {/* Peer selections: one ring per peer over each note they
+             * hold, the first per peer carrying its initials tag. */}
+            <Show when={peerMarks().length > 0}>
+              <div
+                data-testid="piano-peer-overlay"
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  top: "0px",
+                  left: "0px",
+                  width: `${gridW()}px`,
+                  height: `${GRID_H}px`,
+                  "pointer-events": "none",
+                }}
+              >
+                <For each={peerMarks()}>
+                  {(m) => (
+                    <div
+                      data-testid={`piano-peer-note-${m.noteId}`}
+                      data-peers={m.peers.map((p) => p.peer).join(" ")}
+                      style={{
+                        position: "absolute",
+                        left: `${m.x}px`,
+                        top: `${m.y + 1}px`,
+                        width: `${m.w}px`,
+                        height: `${ROW_H - 2}px`,
+                        "box-shadow": m.rings,
+                      }}
+                    >
+                      <For each={m.tags}>
+                        {(p, i) => (
+                          <span
+                            class="peer-tag"
+                            data-testid={`piano-peer-tag-${m.noteId}`}
+                            data-peer={p.peer}
+                            title={`${p.peer}${p.presence?.view ? ` is in ${p.presence.view}` : ""} — this is their selection.`}
+                            style={{
+                              position: "absolute",
+                              top: `${-15 - i() * 15}px`,
+                              left: "0",
+                              padding: "0 3px",
+                              background: peerColor(p.peer),
+                              color: "var(--text-primary)",
+                              "font-size": "var(--text-xs)",
+                              "line-height": "14px",
+                              "border-radius": "var(--radius-1)",
+                              "text-transform": "uppercase",
+                              "white-space": "nowrap",
+                            }}
+                          >
+                            {initials(p.peer)}
+                          </span>
+                        )}
+                      </For>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
           </div>
           <div
             class="piano-vel-label"

@@ -165,3 +165,4 @@ One row per round, newest at the bottom.
 | c55 | 0h20m | C-277, C-94 | ok | M15 undo local-only proven; agent loop stale-tx surfaces error |
 | c55 | 0h40m | C-276 | ok | blob fetch by hash over sync ALPN; check.sh green |
 | c55 | 1h12m | C-278, C-279 | ok | multiplayer tools + 3-peer headless test; M1 msvc regressed → C-327 |
+| c56 | 0h26m | C-327, C-281 | ok | M1 msvc check fixed; Share button + avatars |

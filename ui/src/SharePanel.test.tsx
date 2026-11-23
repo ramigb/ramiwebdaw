@@ -6,11 +6,14 @@ import {
   waitFor,
 } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { bindPeers } from "./peers";
 import SharePanel from "./SharePanel";
 import { FakeTransport } from "./transport/fake";
 
 afterEach(() => {
   cleanup();
+  // The peers store is module-level — drop any session a test bound.
+  bindPeers(null);
   // Drop a clipboard stub a test installed.
   Object.defineProperty(navigator, "clipboard", {
     value: undefined,
@@ -138,6 +141,40 @@ describe("SharePanel", () => {
       { timeout: 3000 },
     );
     expect(screen.getByTestId("peer-more").textContent).toBe("+2");
+  });
+
+  it("avatar_shows_agent_label_when_agent_busy", async () => {
+    const t = new FakeTransport();
+    const real = t.query.bind(t);
+    const reply = {
+      peers: [
+        {
+          peer: "aa-busy",
+          connected: true,
+          presence: {
+            view: "playlist",
+            target: null,
+            selection: [],
+            playing: false,
+            agent_busy: true,
+          },
+        },
+        { peer: "bb-idle", connected: true, presence: null },
+      ],
+      hosting: true,
+      joined: false,
+      following: null,
+    };
+    vi.spyOn(t, "query").mockImplementation((q) =>
+      (q as { query?: string }).query === "list_peers"
+        ? Promise.resolve(reply)
+        : real(q),
+    );
+    render(() => <SharePanel transport={t} />);
+    const label = await screen.findByTestId("peer-agent");
+    expect(label.textContent).toContain("aa's agent");
+    // The idle peer gets no label.
+    expect(screen.getAllByTestId("peer-agent")).toHaveLength(1);
   });
 
   it("leave_session_returns_to_offline_view", async () => {

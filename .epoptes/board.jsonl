@@ -1399,3 +1399,12 @@
 {"ts":"2026-11-23T05:09:37.236Z","op":"comment","id":"C-327","text":"rdaw-net optional default feature 'net' + net_stub; milestones-check M1 PASS, check.sh green","by":"orchestrator","cycle":56}
 {"ts":"2026-11-23T05:09:37.532Z","op":"set","id":"C-281","by":"orchestrator","cycle":56,"column":"done"}
 {"ts":"2026-11-23T05:09:37.535Z","op":"comment","id":"C-281","text":"SharePanel: Share button, invite/copy, join confirm, revoke, leave, avatars via list_peers polling; 8 vitest","by":"orchestrator","cycle":56}
+{"ts":"2026-11-23T05:09:42.926Z","op":"set","id":"C-280","by":"orchestrator","cycle":56,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T05:31:52.466Z","op":"set","id":"C-280","by":"orchestrator","cycle":56,"column":"review"}
+{"ts":"2026-11-23T05:55:06.596Z","op":"set","id":"C-280","by":"orchestrator","cycle":56,"column":"doing"}
+{"ts":"2026-11-23T06:47:01.298Z","op":"set","id":"C-329","by":"orchestrator","cycle":57,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T06:57:33.962Z","op":"set","id":"C-329","by":"orchestrator","cycle":57,"column":"review"}
+{"ts":"2026-11-23T07:56:43.815Z","op":"set","id":"C-280","by":"orchestrator","cycle":57,"column":"done"}
+{"ts":"2026-11-23T07:56:43.818Z","op":"comment","id":"C-280","text":"presence over the session links (view/target/selection/playing/agent_busy, never in the doc) in list_peers + peers_changed push; follow_peer; SyncDoc async (no block_in_place) fixes a 2/15 net-test hang; 15/15 stress + check.sh green","by":"orchestrator","cycle":57}
+{"ts":"2026-11-23T07:56:44.161Z","op":"set","id":"C-329","by":"orchestrator","cycle":57,"column":"done"}
+{"ts":"2026-11-23T07:56:44.164Z","op":"comment","id":"C-329","text":"peers store (polls only in session); Playlist/Piano publish select + draw peer selections in peer color with initials tag; '<initials>'s agent' label on avatars","by":"orchestrator","cycle":57}

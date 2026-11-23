@@ -2,10 +2,15 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import PianoRoll from "./PianoRoll";
+import { bindPeers, peerColor } from "./peers";
 import { createMirror } from "./store";
 import { FakeTransport } from "./transport/fake";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // The peers store is module-level — drop any session a test bound.
+  bindPeers(null);
+});
 
 // Canvas geometry from PianoRoll.tsx: 1 step (240 ticks) = 40 px, so
 // 1 tick = 1/6 px; one key row = 16 px with key 127 at the top.
@@ -735,5 +740,68 @@ describe("Piano view", () => {
     await waitFor(() =>
       expect(bars.querySelector('li[data-bar="2"]')).not.toBeNull(),
     );
+  });
+});
+
+describe("piano multiplayer presence", () => {
+  it("piano_outlines_peer_selected_note", async () => {
+    const transport = new FakeTransport();
+    const { patternId } = await seedProject(transport);
+    const added = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240, vel: 0.8 }],
+      },
+    });
+    if (!added.ok) throw new Error("add_notes failed");
+    const noteId = (added.value as { note_ids?: string[] }).note_ids?.[0];
+    expect(typeof noteId).toBe("string");
+
+    // A connected peer holds the note in its presence.selection.
+    const reply = {
+      peers: [
+        {
+          peer: "peer-bb",
+          connected: true,
+          presence: {
+            view: "piano",
+            target: null,
+            selection: [noteId!],
+            playing: false,
+            agent_busy: false,
+          },
+        },
+      ],
+      hosting: true,
+      joined: false,
+      following: null,
+    };
+    const real = transport.query.bind(transport);
+    vi.spyOn(transport, "query").mockImplementation((q) =>
+      (q as { query?: string }).query === "list_peers"
+        ? Promise.resolve(reply)
+        : real(q),
+    );
+
+    const Harness = () => {
+      const context = createMirror(transport);
+      return <PianoRoll transport={transport} context={context} />;
+    };
+    const utils = render(() => <Harness />);
+    // The harness has no SharePanel, so the test binds the store.
+    bindPeers(transport);
+
+    // The overlay draws a 2 px ring in the peer's color over the note
+    // and pins the peer's initials tag — its "cursor" — on it.
+    await waitFor(() => utils.getByTestId(`piano-peer-note-${noteId}`));
+    const mark = utils.getByTestId(`piano-peer-note-${noteId}`);
+    expect(mark.getAttribute("data-peers")).toBe("peer-bb");
+    expect(mark.getAttribute("style") ?? "").toContain(
+      `0 0 0 2px ${peerColor("peer-bb")}`,
+    );
+    const tag = utils.getByTestId(`piano-peer-tag-${noteId}`);
+    expect(tag.getAttribute("data-peer")).toBe("peer-bb");
+    expect(tag.textContent).toBe("pe");
   });
 });
