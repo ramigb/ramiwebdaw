@@ -180,11 +180,12 @@ pub struct Dispatcher {
     #[cfg(feature = "audio-out")]
     input_device: Option<rdaw_engine::cpal_in::CpalInput>,
     /// Decoded audio buffers for the engine, keyed by `(AudioFile::hash,
-    /// sample_rate)` — a rate change just adds entries. INVARIANT:
-    /// entries are never evicted — every `Arc` handed to a compiled
-    /// `EngineProject` (and so to a voice) stays referenced here for
-    /// the dispatcher's lifetime, so a buffer drop on the audio thread
-    /// is only a refcount decrement, never a free.
+    /// sample_rate)` — a rate change just adds entries. INVARIANT: an
+    /// entry is evicted only right after a swapped-in `EngineProject`
+    /// no longer uses its hash, so a voice still holding the buffer
+    /// may own the last `Arc` — the engine retires displaced buffers
+    /// through its return ring and the free lands on this thread,
+    /// never the audio thread.
     audio_buffers: HashMap<(String, u32), Arc<[f32]>>,
     /// `AudioFile::hash`es whose decode failed — remembered so a bad
     /// file is not re-decoded on every dispatch. A blob that is not on
@@ -327,6 +328,22 @@ impl Dispatcher {
             .filter(|((_, sr), _)| *sr == sample_rate)
             .map(|((hash, _), buf)| (hash.clone(), Arc::clone(buf)))
             .collect()
+    }
+
+    /// Drop every cached decode (and remembered decode failure) whose
+    /// hash the just-swapped-in project does not reference — at any
+    /// sample rate. Called by [`push_to_engine`](Self::push_to_engine)
+    /// right after a swap lands: a voice still holding an evicted
+    /// buffer owns the last `Arc`, and the engine retires displaced
+    /// voice buffers through its return ring, so the free always
+    /// lands on this (dispatch) thread.
+    fn evict_unused_audio(&mut self) {
+        let project = self.project_for_engine();
+        let used: HashSet<&str> = project.audio.values().map(|f| f.hash.as_str()).collect();
+        self.audio_buffers
+            .retain(|(hash, _), _| used.contains(hash.as_str()));
+        self.audio_decode_failed
+            .retain(|hash| used.contains(hash.as_str()));
     }
 
     /// `render_and_analyze`: offline-render `range` at 48 kHz through
@@ -1398,6 +1415,14 @@ impl Dispatcher {
             sent.map_err(engine_busy)?;
             link.handle.collect_garbage();
         }
+        if ok.changed {
+            // The swap landed, so buffers the new project does not
+            // reference are dead weight: voices still holding them
+            // retire their `Arc`s through the engine's return ring,
+            // and the retired project itself is already collected
+            // above — nothing can free on the audio thread.
+            self.evict_unused_audio();
+        }
         let link = self.engine.as_mut().expect("checked above");
         let now = self.core.transport();
         if now.playhead_ticks != before.playhead_ticks {
@@ -2379,6 +2404,46 @@ mod tests {
             "the audio clip sounds through the engine: {:?}",
             &buf[..16]
         );
+    }
+
+    /// C-121: the decode cache is bounded by the project — after
+    /// `new_project` swaps in a project with no audio files, the
+    /// imported clip's buffer (and any decode-failure record) leaves
+    /// `audio_buffers`; a voice still holding it retires its `Arc`
+    /// through the engine's return ring, so the free lands on this
+    /// thread.
+    #[test]
+    fn audio_cache_evicts_unused_buffers_on_new_project() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let wav = dir.path().join("tone.wav");
+        write_wav16(&wav, 48_000, &vec![16_384i16; 4_800]);
+        let (handle, _renderer) = rdaw_engine::channel(48_000);
+        let mut d = dispatcher();
+        d.attach_engine(handle, 48_000);
+
+        let audio_id = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let track_id = d.call("add_track", json!({"kind": "audio"})).unwrap().value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        d.call(
+            "add_audio_clip",
+            json!({"track": track_id, "audio": audio_id, "start": 0}),
+        )
+        .unwrap();
+        assert!(d.cached_audio_buffers() > 0);
+
+        // The default project carries no audio files: after the swap
+        // every decoded buffer — including the imported clip's — is
+        // evicted.
+        d.call("new_project", json!({})).unwrap();
+        assert_eq!(d.cached_audio_buffers(), 0);
     }
 
     /// Regression: `handle.is_playing()` lags a drain behind, so a

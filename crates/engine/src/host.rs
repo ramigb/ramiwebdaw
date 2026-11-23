@@ -116,18 +116,20 @@ enum Control {
 }
 
 /// Deallocation work the audio thread sends home: a project swapped
-/// out by `set_project`, or a sample buffer a replaced preview voice
-/// still referenced (previewed folder files are not `OnceLock`-pinned
-/// like kit buffers, so the last `Arc` must not drop mid-callback).
-/// Either may hold the last ref; `EngineHandle::collect_garbage` frees
-/// them on the control thread.
+/// out by `set_project`, or a sample buffer a voice slot let go of —
+/// a replaced preview, or a displaced voice buffer (the Dispatcher's
+/// decode cache evicts on swaps, so either may hold the last `Arc`
+/// and must not drop mid-callback). `EngineHandle::collect_garbage`
+/// frees them on the control thread.
 // The payload is never read — it exists only to be dropped on the
 // control thread instead of the audio thread.
 #[allow(dead_code)]
 enum Garbage {
     /// The retired [`EngineProject`].
     Project(Arc<EngineProject>),
-    /// A preview buffer a voice slot let go of.
+    /// A buffer a voice slot let go of (a replaced preview, or a
+    /// displaced voice buffer the evicting decode cache no longer
+    /// backs).
     Buffer(Arc<[f32]>),
     /// A recording ring producer retired on stop/replace — its drop
     /// can free the ring, so it goes home like any other buffer.
@@ -1031,6 +1033,21 @@ impl AudioRenderer {
         }
     }
 
+    /// Send every buffer a voice slot gave up this chunk home through
+    /// the return ring — the decode cache evicts on project swaps, so
+    /// a displaced `Arc` may hold the last ref and must never free
+    /// here. Same leak-instead-of-free policy as
+    /// [`drain_retired_live`](Self::drain_retired_live).
+    fn drain_retired_buffers(&mut self) {
+        while let Some(buffer) = self.engine.take_retired_buffer() {
+            match self.retire.push(Garbage::Buffer(buffer)) {
+                Ok(()) => {}
+                // Bounded leak beats a deallocation on the audio thread.
+                Err(rtrb::PushError::Full(g)) => mem::forget(g),
+            }
+        }
+    }
+
     /// Apply a queued preview. The buffer a replaced preview slot
     /// still referenced goes home through the retire ring — a previewed
     /// folder file is not `OnceLock`-pinned, so dropping it here could
@@ -1285,6 +1302,10 @@ impl AudioRenderer {
                 self.drain_retired_scratch();
                 self.drain_retired_fx();
                 self.drain_retired_live();
+                // Voice slots re-triggered this chunk handed their
+                // displaced buffers to the engine's park — send them
+                // home with the rest.
+                self.drain_retired_buffers();
                 done += n;
             }
             for tail in &mut out[frames * channels..] {

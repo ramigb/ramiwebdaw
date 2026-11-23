@@ -4,10 +4,10 @@
 //! Real-time rules for `process`: no allocation, no locks, no I/O, no
 //! logging. All events and sample buffers are precomputed by
 //! [`crate::compile`]; voices hold an `Arc` clone on their buffer
-//! (refcount bump only — no allocation, and a drop can never free
-//! memory on this thread: kit/click buffers are `OnceLock`-pinned and
-//! user audio buffers stay alive through the host's decode-cache
-//! invariant — see [`crate::compile::AudioBuffers`]).
+//! (refcount bump only — no allocation, and a drop never frees memory
+//! on this thread: a slot's displaced `Arc` parks in
+//! [`Engine::retired_buffers`] for the return ring — see
+//! [`crate::compile::AudioBuffers`]).
 
 use std::mem;
 use std::sync::Arc;
@@ -42,6 +42,12 @@ const KIT_VOICES: usize = MAX_VOICES - 8;
 /// slots let rapid re-triggers overlap their fades.
 const PREVIEW_VOICES: usize = 4;
 
+/// Parked displaced voice buffers between return-ring drains — sized
+/// to both voice pools so every slot could hand one home in a single
+/// block; overflow leaks instead of freeing on the audio thread (the
+/// same policy as [`Engine::retire`]).
+const RETIRED_BUFFER_CAP: usize = MAX_VOICES + PREVIEW_VOICES;
+
 /// Choke scope every preview voice shares — distinct from any track
 /// scope (track scopes are `track_index as u32`).
 const PREVIEW_SCOPE: u32 = u32::MAX;
@@ -71,12 +77,11 @@ enum Stage {
 /// `buffer` is an `Arc` clone of `EngineProject::samples[i]` taken at
 /// trigger time — a refcount bump, no allocation — so a voice keeps
 /// sounding across a project swap even when the new project's table
-/// indexes its buffers differently. A voice dropping its `Arc` can
-/// never free memory on the audio thread: kit and click buffers live
-/// in process-wide `OnceLock`s, and user audio buffers are held by
-/// the host's decode cache for its whole lifetime (the
-/// [`crate::compile::AudioBuffers`] invariant — an `Arc` per buffer
-/// outlives every voice and project).
+/// indexes its buffers differently. A voice's `Arc` may be the last
+/// ref once the host's decode cache evicts what the sounding project
+/// no longer uses, so a slot never drops it here: the displaced
+/// buffer leaves through [`Engine::retired_buffers`] for the return
+/// ring (the [`crate::compile::AudioBuffers`] invariant).
 #[derive(Debug, Default, Clone)]
 struct Voice {
     active: bool,
@@ -557,6 +562,15 @@ pub struct Engine {
     /// audio thread). Drained via [`Engine::take_retired`]; a second
     /// retire before the drain leaks instead of freeing.
     retired: Option<Arc<EngineProject>>,
+    /// Buffers voice slots gave up this block (`trigger`/
+    /// `trigger_audio` overwriting a slot that still held an `Arc`) —
+    /// parked for the caller's return ring, like [`Self::retired`],
+    /// because the evicting decode cache can make any of them the
+    /// last ref. Drained via [`Engine::take_retired_buffer`]; overflow
+    /// leaks instead of freeing on the audio thread.
+    retired_buffers: [Option<Arc<[f32]>>; RETIRED_BUFFER_CAP],
+    /// Live prefix length of [`Self::retired_buffers`].
+    retired_buffers_len: usize,
     /// Per-bus stereo scratch for the mixer graph, sized
     /// `project.mixer.scratch_len()` (= buses × [`MIX_CHUNK_FRAMES`] ×
     /// 2) — allocated off the audio thread and shipped with the
@@ -619,6 +633,8 @@ impl Engine {
             choke_frames: ((u64::from(sample_rate) * 5) / 1000).max(1) as u32,
             pending_swap: None,
             retired: None,
+            retired_buffers: std::array::from_fn(|_| None),
+            retired_buffers_len: 0,
             mixer_scratch: Vec::new(),
             retired_scratch: None,
             fx_states: FxStates::default(),
@@ -833,6 +849,20 @@ impl Engine {
         self.retired_live.take()
     }
 
+    /// Take one buffer a voice slot gave up, so the caller can send
+    /// it home through the return ring — the audio thread hands these
+    /// out because a displaced `Arc` may be the last ref (the
+    /// Dispatcher's decode cache evicts buffers a swapped-in project
+    /// no longer uses). Drained once per `process` call by the live
+    /// audio path; `None` when the park is empty.
+    pub fn take_retired_buffer(&mut self) -> Option<Arc<[f32]>> {
+        if self.retired_buffers_len == 0 {
+            return None;
+        }
+        self.retired_buffers_len -= 1;
+        self.retired_buffers[self.retired_buffers_len].take()
+    }
+
     /// First frame at or after the playhead whose tick is a multiple
     /// of `quantum_ticks`, in the sounding project's frame units. The
     /// epsilon (a millionth of a tick, far under a frame) keeps a
@@ -874,6 +904,20 @@ impl Engine {
         match self.retired {
             None => self.retired = Some(project),
             Some(_) => mem::forget(project),
+        }
+    }
+
+    /// Park a buffer a voice slot gave up for
+    /// [`take_retired_buffer`](Self::take_retired_buffer) — same
+    /// leak-instead-of-free policy as [`retire`](Self::retire) when the
+    /// park is full (the caller skipped drains or a block stole every
+    /// slot more than once).
+    fn retire_buffer(&mut self, buffer: Arc<[f32]>) {
+        if self.retired_buffers_len < RETIRED_BUFFER_CAP {
+            self.retired_buffers[self.retired_buffers_len] = Some(buffer);
+            self.retired_buffers_len += 1;
+        } else {
+            mem::forget(buffer);
         }
     }
 
@@ -1518,34 +1562,36 @@ impl Engine {
     /// free slot (or steals the oldest). `buffer` is cloned from the
     /// project's table — a refcount bump, not an allocation.
     fn trigger(&mut self, buffer: Arc<[f32]>, spec: VoiceSpec) {
-        // Kit and click buffers are `OnceLock`-pinned, and user audio
-        // buffers stay alive through the host decode cache for the
-        // cache's whole lifetime (the AudioBuffers invariant): a
-        // stolen slot's dropped `Arc` is a refcount decrement either
-        // way, never a free — it can drop right here. Preview buffers
-        // have no such backing, so `preview` retires them through the
-        // ring instead.
-        drop(Self::trigger_in(
+        // A stolen slot's displaced `Arc` may be the last ref — the
+        // decode cache evicts buffers the sounding project no longer
+        // uses — so it parks for the return ring instead of dropping
+        // on this thread (kit/click buffers are `OnceLock`-pinned, but
+        // a parked slot only costs a drain anyway).
+        if let Some(retired) = Self::trigger_in(
             &mut self.voices[..KIT_VOICES],
             buffer,
             spec,
             self.choke_frames,
             &mut self.seq,
-        ));
+        ) {
+            self.retire_buffer(retired);
+        }
     }
 
     /// [`trigger`](Self::trigger) into the audio-clip slot range
     /// (`voices[KIT_VOICES..]`): compiled clip events and chases only —
     /// a burst of kit hits can never steal a sounding clip, and clips
-    /// steal only among themselves. Same retired-buffer drop rule.
+    /// steal only among themselves. Same retired-buffer park rule.
     fn trigger_audio(&mut self, buffer: Arc<[f32]>, spec: VoiceSpec) {
-        drop(Self::trigger_in(
+        if let Some(retired) = Self::trigger_in(
             &mut self.voices[KIT_VOICES..],
             buffer,
             spec,
             self.choke_frames,
             &mut self.seq,
-        ));
+        ) {
+            self.retire_buffer(retired);
+        }
     }
 
     /// Start a voice inside `pool` following `trigger`'s rules (choke

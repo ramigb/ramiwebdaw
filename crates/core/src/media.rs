@@ -38,24 +38,23 @@ pub struct AudioInfo {
     /// Channel count (1 = mono, 2 = stereo).
     pub channels: u16,
     /// Total frames (per-channel samples). For MP3 this is counted
-    /// from the decoded stream — headers can lie.
+    /// from the demuxed packets — headers can lie.
     pub frames: u64,
 }
 
 /// Reads `path`'s header without decoding the body: sample rate,
 /// channels and frame count. WAV answers from the RIFF header (hound);
-/// anything else is probed by symphonia, which counts frames by
-/// actually decoding — MP3 headers can lie about length.
+/// anything else is demuxed by symphonia, which counts frames by
+/// summing packet durations — MP3 headers can lie about length, and a
+/// probe must never pay for a full decode.
 pub fn probe(path: &Path) -> Result<AudioInfo, String> {
     check_size(path)?;
     match sniff_file(path)? {
         Container::Wav => probe_wav(path),
         Container::Other => {
-            let (rate, channels, frames, _) = decode_symphonia(
+            let (rate, channels, frames) = probe_symphonia(
                 fs::File::open(path)
                     .map_err(|e| format!("cannot read \"{}\": {e}", path.display()))?,
-                false,
-                None,
             )?;
             Ok(AudioInfo {
                 sample_rate: rate,
@@ -103,7 +102,6 @@ fn decode_limited(path: &Path, max_secs: Option<f64>) -> Result<(u32, u16, Vec<f
             let (rate, channels, _, samples) = decode_symphonia(
                 fs::File::open(path)
                     .map_err(|e| format!("cannot read \"{}\": {e}", path.display()))?,
-                true,
                 max_secs,
             )?;
             Ok((rate, channels, samples))
@@ -116,7 +114,7 @@ fn decode_limited(path: &Path, max_secs: Option<f64>) -> Result<(u32, u16, Vec<f
 pub fn decode_bytes(bytes: &[u8]) -> Result<(u32, u16, Vec<f32>), String> {
     match sniff_bytes(bytes) {
         Container::Wav => decode_wav(io::Cursor::new(bytes), None),
-        Container::Other => decode_symphonia(io::Cursor::new(bytes.to_vec()), true, None)
+        Container::Other => decode_symphonia(io::Cursor::new(bytes.to_vec()), None)
             .map(|(rate, channels, _, samples)| (rate, channels, samples)),
     }
 }
@@ -224,13 +222,98 @@ fn decode_wav<R: Read>(r: R, max_secs: Option<f64>) -> Result<(u32, u16, Vec<f32
     Ok((spec.sample_rate, spec.channels, raw))
 }
 
-/// Symphonia packet walk over `src` (a file or a byte cursor).
-/// `collect` gathers interleaved f32 samples; without it only the
-/// frame count is accumulated — `probe` counts MP3 frames this way
-/// because headers can lie. Corrupt packets are skipped, a stream with
-/// zero decodable frames is an `Err`, and the whole loop runs inside
-/// `catch_unwind` so a decoder bug on hostile bytes can never take the
-/// process down.
+/// Symphonia demux walk over `src` for [`probe`]: counts frames by
+/// summing each packet's `dur` — never `decode`s — so probing a long
+/// MP3 costs one demux pass, not a full decode. `enable_gapless` is
+/// on like [`decode_symphonia`]: the MP3 demuxer stamps each packet
+/// with `trim_start`/`trim_end` from the Xing/LAME tag and already
+/// subtracts them from `dur`, so the sum is the gapless length the
+/// decode path reports. Sample rate and channels come from the codec
+/// params; the track's `n_frames` is header-derived, so it is trusted
+/// only when it agrees with the demuxed sum. A stream with zero
+/// packets is an `Err`, and the walk runs inside `catch_unwind` so a
+/// demuxer bug on hostile bytes can never take the process down.
+fn probe_symphonia<S: MediaSource + 'static>(src: S) -> Result<(u32, u16, u64), String> {
+    let mss = MediaSourceStream::new(Box::new(src), Default::default());
+    let probed = symphonia::default::get_probe()
+        .format(
+            &Hint::new(),
+            mss,
+            &FormatOptions {
+                enable_gapless: true,
+                ..Default::default()
+            },
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| format!("not a supported audio file ({e}); {FORMATS}"))?;
+    let mut format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(|| format!("the file has no audio track; {FORMATS}"))?;
+    let track_id = track.id;
+    let rate = track
+        .codec_params
+        .sample_rate
+        .ok_or_else(|| format!("cannot determine the sample rate; {FORMATS}"))?;
+    let channels = track
+        .codec_params
+        .channels
+        .map(|c| c.count())
+        .filter(|&c| c > 0)
+        .ok_or_else(|| format!("cannot determine the channel count; {FORMATS}"))?;
+    // Packet `dur`s are in `time_base` units — 1/rate for MP3, so a
+    // `dur` already counts frames; convert for any other base.
+    let time_base = track.codec_params.time_base;
+    let n_frames = track.codec_params.n_frames;
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut durs = 0u64;
+        loop {
+            let packet = match format.next_packet() {
+                Ok(p) => p,
+                // End of stream (or a mid-stream format change we do
+                // not follow): stop with what was counted so far.
+                Err(SymError::IoError(_)) | Err(SymError::ResetRequired) => break,
+                Err(e) => return Err(format!("the audio stream is corrupt: {e}")),
+            };
+            if packet.track_id() != track_id {
+                continue;
+            }
+            durs = durs.saturating_add(packet.dur());
+        }
+        Ok(durs)
+    }));
+    let durs =
+        result.unwrap_or_else(|_| Err("the audio demuxer crashed on this file".to_string()))?;
+    let frames = match time_base {
+        Some(tb) if tb.denom != 0 => {
+            durs.saturating_mul(u64::from(tb.numer))
+                .saturating_mul(u64::from(rate))
+                / u64::from(tb.denom)
+        }
+        // No usable time base: `dur` already counts frames.
+        _ => durs,
+    };
+    // `n_frames` comes from headers and can lie, so it is trusted
+    // only when the demuxed sum agrees (then they are the same number
+    // anyway).
+    let frames = match n_frames {
+        Some(n) if n == frames => n,
+        _ => frames,
+    };
+    if frames == 0 {
+        return Err(format!("the file has no audio packets; {FORMATS}"));
+    }
+    Ok((rate, channels as u16, frames))
+}
+
+/// Symphonia packet walk over `src` (a file or a byte cursor)
+/// gathering interleaved f32 samples. Corrupt packets are skipped, a
+/// stream with zero decodable frames is an `Err`, and the whole loop
+/// runs inside `catch_unwind` so a decoder bug on hostile bytes can
+/// never take the process down.
 ///
 /// `max_secs` caps the walk at `ceil(max_secs * rate)` decoded frames
 /// ([`decode_prefix`]): once enough packets are decoded the loop stops
@@ -242,11 +325,11 @@ fn decode_wav<R: Read>(r: R, max_secs: Option<f64>) -> Result<(u32, u16, Vec<f32
 /// removed: when a Xing/LAME tag is present the demuxer stamps each
 /// packet with `trim_start`/`trim_end`, and symphonia's MP3 decoder
 /// applies those trims to the decoded buffer itself — so
-/// `decoded.frames()` below is already the trimmed count and `probe`
-/// and `decode` agree. Files without a tag decode untrimmed.
+/// `decoded.frames()` below is already the trimmed count and `probe`'s
+/// demuxed sum agrees with `decode`. Files without a tag decode
+/// untrimmed.
 fn decode_symphonia<S: MediaSource + 'static>(
     src: S,
-    collect: bool,
     max_secs: Option<f64>,
 ) -> Result<(u32, u16, u64, Vec<f32>), String> {
     let mss = MediaSourceStream::new(Box::new(src), Default::default());
@@ -317,7 +400,7 @@ fn decode_symphonia<S: MediaSource + 'static>(
             // `frames`/`samples` are exactly what was asked for.
             let keep = frame_cap.saturating_sub(frames).min(n);
             frames += keep;
-            if collect && keep > 0 {
+            if keep > 0 {
                 let mut buf = SampleBuffer::<f32>::new(n, spec);
                 buf.copy_interleaved_ref(decoded);
                 samples.extend_from_slice(&buf.samples()[..keep as usize * ch]);
@@ -413,5 +496,23 @@ mod tests {
 
         let (_, _, whole) = decode_prefix(&mp3, 10.0).unwrap();
         assert_eq!(whole, full, "cap past the end decodes the whole file");
+    }
+
+    /// C-121: `probe` counts MP3 frames by demuxing packets, never by
+    /// decoding — on the committed fixture its report must equal the
+    /// real decode's rate, channels and frame count
+    /// (`samples.len() / channels`).
+    #[test]
+    fn probe_mp3_matches_decode_length() {
+        let mp3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.mp3");
+        let info = probe(&mp3).unwrap();
+        let (rate, channels, samples) = decode(&mp3).unwrap();
+        assert_eq!(info.sample_rate, rate);
+        assert_eq!(info.channels, channels);
+        assert_eq!(
+            info.frames,
+            samples.len() as u64 / u64::from(channels),
+            "demuxed frame count must equal the decoded length"
+        );
     }
 }

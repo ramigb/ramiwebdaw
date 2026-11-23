@@ -1075,10 +1075,13 @@ fn swing_warp(t: u64, d: f64) -> f64 {
 /// [`crate::audio_file::decode_mono`]). Clips whose hash is absent
 /// compile silent.
 ///
-/// INVARIANT: the caller must keep every buffer's `Arc` alive for as
-/// long as a compiled project — or a voice triggered from it — can
-/// run. The Dispatcher's decode cache holds them forever; an
-/// audio-thread drop then only decrements a refcount, never frees.
+/// INVARIANT: the caller may evict a buffer only after the project
+/// that referenced it has been swapped OUT of the engine (the
+/// Dispatcher's decode cache drops entries the new project no longer
+/// uses, right after the swap lands). A voice still holding an
+/// evicted buffer then owns the last `Arc`, so the engine parks
+/// displaced buffers for the return ring — the free always lands on
+/// the control thread, never the audio thread.
 pub type AudioBuffers = HashMap<String, Arc<[f32]>>;
 
 /// Compile `project` into an `EngineProject` for `sample_rate`.

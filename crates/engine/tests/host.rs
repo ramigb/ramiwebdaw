@@ -7,7 +7,9 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use rdaw_core::{Command, Core, Origin, Project};
-use rdaw_engine::{channel, compile, NullOutput};
+use rdaw_engine::{
+    channel, compile, EngineProject, Event, FadeCurve, Mixer, NullOutput, DIRECT_BUS,
+};
 
 const SR: u32 = 48_000;
 
@@ -51,6 +53,116 @@ fn retired_projects_are_freed_off_thread() {
         "retired project + scratch + fx states + live graph"
     );
     assert_eq!(Arc::strong_count(&p1), 1, "only the test's clone is left");
+}
+
+/// A minimal project holding one audio-clip event (frame 0, gated at
+/// the buffer end, chaseable) that plays `buf` — the hand-built
+/// counterpart of a compiled `add_audio_clip`.
+fn clip_project(buf: Arc<[f32]>) -> EngineProject {
+    let len = buf.len() as u64;
+    EngineProject {
+        tempo_bpm: 120.0,
+        sample_rate: SR,
+        samples_per_tick: 25.0,
+        events: Vec::new(),
+        synth_events: Vec::new(),
+        audio_events: vec![Event {
+            tick: 0,
+            frame: 0,
+            sample: 0,
+            gain: 1.0,
+            pan_l: 1.0,
+            pan_r: 1.0,
+            rate: 1.0,
+            start: 0,
+            end: len as u32,
+            attack: 0,
+            decay: 0,
+            sustain: 1.0,
+            release: 0,
+            choke: 0,
+            group_scope: 0,
+            off_frame: Some(len),
+            chase: true,
+            fade_in: 0,
+            fade_out: 0,
+            fade_curve: FadeCurve::Linear,
+            bus: DIRECT_BUS,
+        }],
+        synth_patches: Vec::new(),
+        samples: vec![buf],
+        loop_region: None,
+        metronome_enabled: false,
+        metronome_click: 0,
+        metronome_accent_click: 0,
+        monitors: Vec::new(),
+        mixer: Mixer {
+            buses: Vec::new(),
+            tracks: 0,
+            returns: 0,
+            track_order: Vec::new(),
+        },
+    }
+}
+
+/// C-121: once the decode cache can evict on project swaps, a voice
+/// slot may hold the last `Arc` of a buffer the sounding project no
+/// longer references — re-triggering the slot must park that `Arc`
+/// for the return ring so `collect_garbage` frees it on the control
+/// thread, never mid-`process`.
+#[test]
+fn displaced_voice_buffer_retires_off_audio_thread() {
+    let (handle, mut renderer) = channel(SR);
+    let mut out = vec![0.0f32; 256 * 2];
+
+    // clip_a's refs: the test's, the project's `samples` entry and —
+    // after the first rendered block — the clip voice's.
+    let clip_a: Arc<[f32]> = Arc::from(vec![0.5f32; 4_800].into_boxed_slice());
+    handle
+        .set_project(Arc::new(clip_project(Arc::clone(&clip_a))))
+        .expect("set_project");
+    handle.play().expect("play");
+    renderer.render(&mut out, 2);
+    assert_eq!(
+        Arc::strong_count(&clip_a),
+        3,
+        "test + project samples + sounding voice"
+    );
+
+    // Swap in a project that does not reference clip_a — exactly what
+    // the dispatcher's cache eviction now does to unused buffers.
+    let clip_b: Arc<[f32]> = Arc::from(vec![0.25f32; 4_800].into_boxed_slice());
+    handle
+        .set_project(Arc::new(clip_project(Arc::clone(&clip_b))))
+        .expect("swap");
+    renderer.render(&mut out, 2);
+    handle.collect_garbage();
+    assert_eq!(
+        Arc::strong_count(&clip_a),
+        2,
+        "the retired project freed its ref; only the voice's remains"
+    );
+
+    // Re-trigger the slot: the seek kills voices (the voice keeps its
+    // Arc while inactive), then the re-scheduled clip event
+    // overwrites the slot — the displaced Arc must go home through
+    // the retire ring, not drop inside `process`.
+    handle.set_playhead(0).expect("seek");
+    renderer.render(&mut out, 2);
+    assert_eq!(
+        Arc::strong_count(&clip_a),
+        2,
+        "the displaced buffer is parked for the ring, still held"
+    );
+    assert!(
+        handle.collect_garbage() >= 1,
+        "the displaced buffer came back through the retire ring"
+    );
+    assert_eq!(
+        Arc::strong_count(&clip_a),
+        1,
+        "freed on the control thread — only the test's ref is left"
+    );
 }
 
 #[test]

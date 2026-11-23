@@ -160,3 +160,4 @@ One row per round, newest at the bottom.
 | c52 | 1h02m | C-298 | ok | key-aware note spelling (Eb not D#) + keys array |
 | c53 | 1h42m | C-297, C-296 | ok | per_track loudness in render_and_analyze; preset gain staging (gain-only, 1 fix) |
 | c54 | 0h35m | C-258 | ok | CLAP margin 0.20 graded on 3 seeds; never worse than spectral |
+| c54 | 0h41m | C-121 | ok | decoded-audio cache evicts on swap; MP3 probe demux-only |
