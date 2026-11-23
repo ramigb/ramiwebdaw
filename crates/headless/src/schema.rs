@@ -269,6 +269,10 @@ mod tests {
                 "add_chat_message",
                 "show",
                 "select",
+                "create_invite",
+                "revoke_invites",
+                "join",
+                "leave",
                 "get_context",
                 "get_track",
                 "get_pattern",
@@ -292,6 +296,7 @@ mod tests {
                 "view_spectrogram",
                 "ml_status",
                 "job_status",
+                "list_peers",
             ]
         );
         for t in &tools {

@@ -4274,6 +4274,83 @@
           "args"
         ],
         "type": "object"
+      },
+      {
+        "description": "Start hosting this project for multiplayer and mint a join\nticket to hand to a peer.\n\nNOT undoable (network). Returns `{\"ticket\":\"rdaw1…\"}` — the\npeer joins with `join {\"ticket\":\"<that text>\"}`. The sync\nendpoint binds lazily on this first call — no network runs\nuntil an invite is created or a join is made. Every earlier\nticket keeps admitting peers until `revoke_invites` rotates the\nsecret; the peer list is `list_peers`. Errors:\n`already_joined` when this node joined someone else's session\n(`leave` first, which keeps the synced copy); `engine_required`\nwhen the host is not a running server.\n\nExample: `{\"cmd\":\"create_invite\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "cmd": {
+            "const": "create_invite",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Kill every outstanding join ticket and drop every connected\npeer.\n\nNOT undoable (network). Rotates the invite secret so all\npreviously issued `rdaw1…` tickets stop working (a join with\none gets `invite_revoked`) and every authenticated peer is\ndisconnected. The project itself is untouched and stays fully\neditable; mint a fresh ticket with `create_invite` to admit new\npeers. Returns `{\"revoked\":true}`. Errors: `not_hosting` when\nno `create_invite` ran — start hosting first.\n\nExample: `{\"cmd\":\"revoke_invites\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "cmd": {
+            "const": "revoke_invites",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Join another peer's hosted project by invite ticket. The live\nproject is REPLACED by the host's — this node's unsaved local\nproject is discarded (every peer keeps a full synced copy\nafterwards; get it back only by joining again).\n\nNOT undoable (network). `ticket`: the whole `rdaw1…` text a\nhost's `create_invite` returned — one line starting with\n`rdaw1`. Returns `{\"joined\":true,\"peer\":\"<host node id>\"}`; the\nhost's full history then syncs in, so `get_context` fills in\nover the next moments and missing audio follows by hash.\nErrors: `invalid_ticket` (the text is not a `rdaw1…` ticket —\npaste the whole line); `invite_revoked` (the host rotated\ninvites — ask it for a new one); `wrong_project`;\n`connect`/`timeout` (host unreachable — check the ticket is\ncomplete and the host online); `already_hosting` (this node is\nhosting — `leave` first); `tx_open` (a `begin_tx` group is open\n— `end_tx` first).\n\nExample: `{\"cmd\":\"join\",\"args\":{\"ticket\":\"rdaw1abc…\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "ticket": {
+                "description": "The `rdaw1…` ticket text a host's `create_invite` returned.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ticket"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "join",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Leave the multiplayer session.\n\nNOT undoable (network). As a joined peer this drops the link to\nthe host; as the host it stops sharing — all tickets die and\nevery peer is dropped (peers keep their synced copy). The local\ncopy of the project stays fully editable either way — every\npeer owns a full copy. Returns `{\"left\":true}`. Errors:\n`not_joined` when no session is running (nothing to leave —\n`create_invite` to host or `join` a ticket first).\n\nExample: `{\"cmd\":\"leave\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "cmd": {
+            "const": "leave",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
       }
     ],
     "title": "Command"
@@ -5095,6 +5172,23 @@
           },
           "query": {
             "const": "job_status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Who is in the multiplayer session right now.\n\nReturns `{\"peers\":[{\"peer\":\"<node id>\",\"connected\":true|false}],\n\"hosting\":bool,\"joined\":bool}` — `hosting:true` after\n`create_invite`, `joined:true` after `join`; both false means\nthis node is offline (no session). A peer listed with\n`connected:false` is still finishing its join handshake. Peer\nentries are iroh node ids — the sync channel, not a user name.\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"query\":\"list_peers\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "query": {
+            "const": "list_peers",
             "type": "string"
           }
         },

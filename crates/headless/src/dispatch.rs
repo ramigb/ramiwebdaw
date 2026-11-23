@@ -31,9 +31,11 @@ use rdaw_engine::{
     InputSource, NullOutput, Preview, Recording,
 };
 use serde_json::{json, Value};
+use tokio::sync::broadcast;
 
 use crate::audio::{self, Output};
 use crate::ml;
+use crate::net::{self, Net};
 use crate::schema::tools_json;
 
 /// Whether a tool mutates state (a `Command`) or only reads (a `Query`).
@@ -201,6 +203,17 @@ pub struct Dispatcher {
     /// here (never reaching the document core), and
     /// `add/remove_library_folder` reconcile jobs after they commit.
     ml: Arc<std::sync::Mutex<ml::MlState>>,
+    /// Multiplayer state: the rdaw-net endpoint and sync session,
+    /// bound lazily by create_invite/join — never at startup. Remote
+    /// ops reach the core only through its `SyncDoc` adapter, which
+    /// serializes on the shared dispatcher lock (see net.rs).
+    /// `pub(crate)`: net.rs's attach/teardown fns take the dispatcher
+    /// lock and then mutate this — its own fields stay module-private.
+    pub(crate) net: Net,
+    /// The `project_changed` broadcast `ws::serve` fans out to every
+    /// client — remote sync imports fire it too (remote_imported), so
+    /// it lives here where both producers can reach it.
+    events: broadcast::Sender<()>,
 }
 
 impl Dispatcher {
@@ -239,6 +252,8 @@ impl Dispatcher {
             audio_decode_failed: HashSet::new(),
             recording: None,
             ml,
+            net: Net::default(),
+            events: broadcast::channel(64).0,
         }
     }
 
@@ -830,11 +845,60 @@ impl Dispatcher {
         &self.tools
     }
 
+    /// The document core the `SyncDoc`/`BlobStore` adapters reach
+    /// through the dispatcher lock — `pub(crate)` so net.rs can serve
+    /// sync ops. Never a second handle on the Loro doc.
+    pub(crate) fn core(&self) -> &Core {
+        &self.core
+    }
+
+    /// [`Dispatcher::core`], mutable — remote `import_remote` commits
+    /// through this under the same dispatcher lock dispatch uses.
+    pub(crate) fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    /// Gives the multiplayer half its back-reference to the shared
+    /// dispatcher handle — the `SyncDoc` adapter and the blob store
+    /// reach the core only through this lock. Both transports call it
+    /// at startup; a test's `Dispatcher::new` must too.
+    pub fn attach_net(&mut self, shared: &Arc<tokio::sync::Mutex<Dispatcher>>) {
+        self.net.this = Some(Arc::downgrade(shared));
+    }
+
+    /// `--net-local-only`: bind the multiplayer endpoint to 127.0.0.1
+    /// only — no relays or address lookup. Read when the endpoint
+    /// binds (first create_invite/join), never at startup.
+    pub fn set_net_local_only(&mut self, local_only: bool) {
+        self.net.local_only = local_only;
+    }
+
+    /// The `project_changed` broadcast — `ws::serve` subscribes each
+    /// client to it; remote sync imports send on it too.
+    pub fn change_events(&self) -> broadcast::Sender<()> {
+        self.events.clone()
+    }
+
+    /// Where imported/synced audio blobs live
+    /// (`<media_dir>/<blake3 hex>`). Moves with save_project /
+    /// open_project / join — read per call, never cached.
+    pub fn media_dir(&self) -> &Path {
+        self.core.media_dir()
+    }
+
+    /// This doc's Loro peer id — the `peer` value `list_history`
+    /// reports for this node's commits.
+    pub fn core_peer_id(&self) -> u64 {
+        self.core.peer_id()
+    }
+
     /// Dispatch a tool call by name (the MCP `tools/call` path): `args` is
     /// the tool's arguments object — `{}` for tools without parameters.
     pub fn call(&mut self, name: &str, args: Value) -> Result<DispatchOk, CoreError> {
         let i = self.lookup(name)?;
-        self.run(i, args, self.origin)
+        let ok = self.run(i, args, self.origin)?;
+        self.net.notify_changed(ok.changed);
+        Ok(ok)
     }
 
     /// Dispatch a websocket request where the client already declared the
@@ -873,7 +937,9 @@ impl Dispatcher {
                 format!("'{name}' is a {kind}: send {{\"{want}\":\"{name}\",\"args\":{{...}}}}"),
             ));
         }
-        self.run(i, args, origin.unwrap_or(self.origin))
+        let ok = self.run(i, args, origin.unwrap_or(self.origin))?;
+        self.net.notify_changed(ok.changed);
+        Ok(ok)
     }
 
     fn lookup(&self, name: &str) -> Result<usize, CoreError> {
@@ -1063,6 +1129,43 @@ impl Dispatcher {
                     self.push_to_engine(&cmd, &ok, before)?;
                     return Ok(ok);
                 }
+                // Multiplayer commands are host work — the document
+                // core answers `engine_required` (a bare core stays
+                // that way). The iroh endpoint binds lazily inside —
+                // never at startup; `join` handshakes under this lock
+                // and attaches its session off it (net.rs owns the
+                // lock discipline).
+                match &cmd {
+                    Command::CreateInvite {} => {
+                        let value = self.net_create_invite()?;
+                        return Ok(DispatchOk {
+                            value,
+                            changed: landed,
+                        });
+                    }
+                    Command::RevokeInvites {} => {
+                        let value = self.net_revoke_invites()?;
+                        return Ok(DispatchOk {
+                            value,
+                            changed: landed,
+                        });
+                    }
+                    Command::Leave {} => {
+                        let value = self.net_leave()?;
+                        return Ok(DispatchOk {
+                            value,
+                            changed: landed,
+                        });
+                    }
+                    Command::Join { ticket } => return self.net_join(ticket, before),
+                    _ => {}
+                }
+                // A project swap severs every sync link: the peers were
+                // merging the OLD doc — a live session would feed the
+                // new doc's ops into it and its ops into the new one.
+                if matches!(cmd, Command::NewProject {} | Command::OpenProject { .. }) {
+                    self.net.end_sessions();
+                }
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin.clone())?;
                 // A StartRecording arms the engine's capture BEFORE
@@ -1205,6 +1308,10 @@ impl Dispatcher {
                             limit,
                         )?
                     }
+                    // `list_peers` is host session state — the document
+                    // core answers `engine_required`. Served from the
+                    // live Net handle without touching the doc.
+                    Query::ListPeers {} => self.net_list_peers()?,
                     other => self.core.query(other)?,
                 };
                 Ok(DispatchOk {
@@ -1936,7 +2043,225 @@ impl Dispatcher {
     }
 }
 
-/// The loopback-calibration click: one full-scale impulse played flat
+/// The dispatcher-side half of multiplayer: the command arms
+/// `run()` intercepts and the side effects a remote import/blob
+/// triggers. State and the lock discipline live in [`crate::net`].
+impl Dispatcher {
+    /// `create_invite`: bind lazily, (re)start the hosting session on
+    /// the live doc, mint the ticket. Hosting twice on the same doc
+    /// just mints another ticket — peers from earlier tickets still
+    /// sync (same session, same doc).
+    fn net_create_invite(&mut self) -> Result<Value, CoreError> {
+        if self.net.joined || self.net.has_pending_join() {
+            return Err(CoreError::new(
+                "already_joined",
+                "this node is joined to another peer's session — leave {} first (the synced \
+                 copy stays fully editable), then create_invite",
+            ));
+        }
+        net::require_runtime()?;
+        let doc = self.net.doc_adapter()?;
+        let store = self.net.blob_store()?;
+        net::block_on(self.net.ensure_host())?;
+        // (Re)start the hosting session for THIS doc: a project swap
+        // tore any earlier one down.
+        if self.net.session().is_none() {
+            let doc: Arc<std::sync::Mutex<dyn rdaw_net::SyncDoc>> = doc;
+            let session = Arc::new(self.net.host_ref()?.enable_sync(doc));
+            session.enable_blobs(store, rdaw_net::MAX_BLOB_BYTES);
+            self.net.set_session(session);
+        }
+        self.net.hosting = true;
+        self.net.joined = false;
+        let project_id = format!("p{:x}", self.core.peer_id());
+        let ticket = self.net.host_ref()?.create_invite(project_id);
+        self.kick_blob_fetch();
+        Ok(json!({ "ticket": ticket.to_string() }))
+    }
+
+    /// `revoke_invites`: rotate the secret — every outstanding ticket
+    /// dies and every authenticated peer is dropped.
+    fn net_revoke_invites(&mut self) -> Result<Value, CoreError> {
+        if !self.net.hosting {
+            return Err(CoreError::new(
+                "not_hosting",
+                "not hosting a session — nothing to revoke. create_invite starts hosting \
+                 and returns the ticket peers join with",
+            ));
+        }
+        self.net
+            .host_ref()?
+            .revoke_invites()
+            .map_err(net::net_err)?;
+        Ok(json!({ "revoked": true }))
+    }
+
+    /// `join`: handshake under this lock, session attach off it — see
+    /// net.rs's module docs for the lock discipline. The live project
+    /// is replaced by an empty doc only AFTER the handshake succeeds,
+    /// so a bad/revoked ticket costs nothing.
+    fn net_join(
+        &mut self,
+        ticket: &str,
+        before: Option<TransportState>,
+    ) -> Result<DispatchOk, CoreError> {
+        let ticket = rdaw_net::Ticket::parse(ticket).map_err(net::net_err)?;
+        self.core.check_joinable()?;
+        if self.net.hosting {
+            return Err(CoreError::new(
+                "already_hosting",
+                "this node is hosting a session — leave {} first (peers keep their synced \
+                 copies), then join",
+            ));
+        }
+        net::require_runtime()?;
+        let doc = self.net.doc_adapter()?;
+        let store = self.net.blob_store()?;
+        // Leave-first: a joined session (or a pending attach) ends
+        // before the project is replaced.
+        self.net.end_sessions();
+        // The handshake never touches the doc — safe under the lock.
+        let conn = net::block_on(self.net.connect(&ticket))?;
+        let peer = conn.peer().node_id.to_string();
+        // Handshake passed: now the live project swaps for the empty
+        // doc the host's history will fill.
+        self.core.reset_for_join()?;
+        let this = self.net.this_weak()?;
+        let pending = self.net.stage_join(conn, peer.clone(), doc, store);
+        tokio::spawn(net::finish_join(this, pending));
+        let ok = DispatchOk {
+            value: json!({ "joined": true, "peer": peer, "syncing": true }),
+            changed: true,
+        };
+        // The live project was replaced: recompile into the engine
+        // like a changed command (Join matches none of
+        // push_to_engine's special cases).
+        self.push_to_engine(
+            &Command::Join {
+                ticket: String::new(),
+            },
+            &ok,
+            before,
+        )?;
+        Ok(ok)
+    }
+
+    /// `leave`: end the session — hosting or joined — keeping the
+    /// local synced copy.
+    fn net_leave(&mut self) -> Result<Value, CoreError> {
+        if !self.net.hosting && !self.net.joined && !self.net.has_pending_join() {
+            return Err(CoreError::new(
+                "not_joined",
+                "not in a multiplayer session — nothing to leave. Host with create_invite \
+                 or join with join {\"ticket\":\"rdaw1…\"} first",
+            ));
+        }
+        self.net.end_sessions();
+        Ok(json!({ "left": true }))
+    }
+
+    /// `list_peers`: who is connected — host session state, served
+    /// from `Net` without touching the doc.
+    fn net_list_peers(&self) -> Result<Value, CoreError> {
+        let mut peers = Vec::new();
+        peers.extend(
+            self.net
+                .connected_peers()
+                .into_iter()
+                .map(|id| json!({ "peer": id, "connected": true })),
+        );
+        if let Some(peer) = self.net.pending_peer() {
+            peers.push(json!({ "peer": peer, "connected": false }));
+        }
+        Ok(json!({
+            "peers": peers,
+            "hosting": self.net.hosting,
+            "joined": self.net.joined,
+        }))
+    }
+
+    /// What the sync adapter does after `import_remote` landed new
+    /// ops: the same engine push a changed command gets (remote ops
+    /// never move the transport — they carry none), the ws
+    /// `project_changed` nudge, and a fetch for every audio blob the
+    /// project references but the media dir lacks. Runs on a session
+    /// task under the dispatcher lock — never awaits, never panics.
+    pub(crate) fn remote_imported(&mut self) {
+        if let Err(e) = self.push_remote_change() {
+            eprintln!(
+                "warning: synced ops could not reach the engine: {}",
+                e.message
+            );
+        }
+        let _ = self.events.send(());
+        self.kick_blob_fetch();
+    }
+
+    /// A fetched blob's landing — engine push + client nudge, same as
+    /// the import that queued it.
+    pub(crate) fn remote_blob_landed(&mut self) {
+        if let Err(e) = self.push_remote_change() {
+            eprintln!(
+                "warning: synced blob could not reach the engine: {}",
+                e.message
+            );
+        }
+        let _ = self.events.send(());
+    }
+
+    /// `remote_imported`/`remote_blob_landed`'s engine half —
+    /// `push_to_engine`'s project-swap arm with no transport diff
+    /// (remote ops never carry transport state). No-op without an
+    /// attached engine.
+    fn push_remote_change(&mut self) -> Result<(), CoreError> {
+        let Some(sample_rate) = self.engine.as_ref().map(|l| l.sample_rate) else {
+            return Ok(());
+        };
+        let project = Arc::new(self.compile_for_engine(sample_rate));
+        let link = self.engine.as_mut().expect("rate checked");
+        link.handle.set_project(project).map_err(engine_busy)?;
+        link.handle.collect_garbage();
+        self.evict_unused_audio();
+        Ok(())
+    }
+
+    /// Every `project.audio` hash the media dir lacks — the fetch
+    /// queue. Content-addressed: entries whose hash is not even hex
+    /// (corrupt doc data — untrusted) skip quietly.
+    fn missing_blob_hashes(&self) -> Vec<[u8; 32]> {
+        let media = self.core.media_dir().to_path_buf();
+        self.core
+            .project()
+            .audio
+            .values()
+            .filter(|f| !media.join(&f.hash).is_file())
+            .filter_map(|f| blake3::Hash::from_hex(&f.hash).ok().map(|h| *h.as_bytes()))
+            .collect()
+    }
+
+    /// Starts the missing-blob fetch when a session exists to fetch
+    /// through — called after every remote import AND after a session
+    /// attaches (the doc rescan covers imports that landed before the
+    /// session existed, e.g. the join attach window). Spawned: fetch
+    /// awaits, so it can never hold the dispatcher lock.
+    pub(crate) fn kick_blob_fetch(&mut self) {
+        let (Some(session), Some(this)) = (self.net.session(), self.net.this.clone()) else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        let hashes: Vec<[u8; 32]> = self
+            .missing_blob_hashes()
+            .into_iter()
+            .filter(|h| seen.insert(*h))
+            .collect();
+        if hashes.is_empty() {
+            return;
+        }
+        tokio::spawn(net::fetch_missing(session, this, hashes));
+    }
+}
+
+/// A failed control send (full ring → renderer not draining) is
 /// through the preview voice on captured frame 0 (the same one-shot
 /// shape `preview_sample` uses — public fields, no envelope).
 fn calibration_click() -> Preview {
@@ -1983,7 +2308,7 @@ fn clip_end(c: &Clip) -> u64 {
 /// A failed control send (full ring → renderer not draining) is
 /// retryable, never a panic: the command already committed on the core,
 /// so the message just tells the caller to run the same call again.
-fn engine_busy(e: ControlSendError) -> CoreError {
+pub(crate) fn engine_busy(e: ControlSendError) -> CoreError {
     CoreError::new(
         "engine_busy",
         format!("the audio engine did not take the update: {e}. Retry the same call"),
@@ -2160,6 +2485,10 @@ mod tests {
                 "add_chat_message",
                 "show",
                 "select",
+                "create_invite",
+                "revoke_invites",
+                "join",
+                "leave",
                 "get_context",
                 "get_track",
                 "get_pattern",
@@ -2183,6 +2512,7 @@ mod tests {
                 "view_spectrogram",
                 "ml_status",
                 "job_status",
+                "list_peers",
             ]
         );
         assert_eq!(tools[0].kind, ToolKind::Command);

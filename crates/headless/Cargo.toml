@@ -17,6 +17,12 @@ rdaw-analysis = { path = "../analysis" }
 # lacks, so that check builds rdaw-headless with --no-default-features.
 # src-tauri depends on rdaw-headless with default features and keeps it.
 rdaw-ml = { version = "0.1.0", path = "../ml", optional = true }
+# P2P sync behind the multiplayer commands (create_invite/join/leave/
+# list_peers): iroh endpoint, Loro op exchange, blob fetch/serve.
+rdaw-net = { version = "0.1.0", path = "../net" }
+# Content-addressed blob paths (`<media_dir>/<hex>`) + the
+# missing-blob scan.
+blake3 = "1"
 # 32-bit float stereo WAVs for split_stems' stem files — only under `ml`.
 hound = { version = "3.5", optional = true }
 futures-util = "0.3"

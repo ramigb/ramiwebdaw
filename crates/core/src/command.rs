@@ -2704,6 +2704,73 @@ pub enum Command {
         /// `[]` clears the selection.
         entities: Vec<String>,
     },
+
+    /// Start hosting this project for multiplayer and mint a join
+    /// ticket to hand to a peer.
+    ///
+    /// NOT undoable (network). Returns `{"ticket":"rdaw1…"}` — the
+    /// peer joins with `join {"ticket":"<that text>"}`. The sync
+    /// endpoint binds lazily on this first call — no network runs
+    /// until an invite is created or a join is made. Every earlier
+    /// ticket keeps admitting peers until `revoke_invites` rotates the
+    /// secret; the peer list is `list_peers`. Errors:
+    /// `already_joined` when this node joined someone else's session
+    /// (`leave` first, which keeps the synced copy); `engine_required`
+    /// when the host is not a running server.
+    ///
+    /// Example: `{"cmd":"create_invite","args":{}}`
+    CreateInvite {},
+
+    /// Kill every outstanding join ticket and drop every connected
+    /// peer.
+    ///
+    /// NOT undoable (network). Rotates the invite secret so all
+    /// previously issued `rdaw1…` tickets stop working (a join with
+    /// one gets `invite_revoked`) and every authenticated peer is
+    /// disconnected. The project itself is untouched and stays fully
+    /// editable; mint a fresh ticket with `create_invite` to admit new
+    /// peers. Returns `{"revoked":true}`. Errors: `not_hosting` when
+    /// no `create_invite` ran — start hosting first.
+    ///
+    /// Example: `{"cmd":"revoke_invites","args":{}}`
+    RevokeInvites {},
+
+    /// Join another peer's hosted project by invite ticket. The live
+    /// project is REPLACED by the host's — this node's unsaved local
+    /// project is discarded (every peer keeps a full synced copy
+    /// afterwards; get it back only by joining again).
+    ///
+    /// NOT undoable (network). `ticket`: the whole `rdaw1…` text a
+    /// host's `create_invite` returned — one line starting with
+    /// `rdaw1`. Returns `{"joined":true,"peer":"<host node id>"}`; the
+    /// host's full history then syncs in, so `get_context` fills in
+    /// over the next moments and missing audio follows by hash.
+    /// Errors: `invalid_ticket` (the text is not a `rdaw1…` ticket —
+    /// paste the whole line); `invite_revoked` (the host rotated
+    /// invites — ask it for a new one); `wrong_project`;
+    /// `connect`/`timeout` (host unreachable — check the ticket is
+    /// complete and the host online); `already_hosting` (this node is
+    /// hosting — `leave` first); `tx_open` (a `begin_tx` group is open
+    /// — `end_tx` first).
+    ///
+    /// Example: `{"cmd":"join","args":{"ticket":"rdaw1abc…"}}`
+    Join {
+        /// The `rdaw1…` ticket text a host's `create_invite` returned.
+        ticket: String,
+    },
+
+    /// Leave the multiplayer session.
+    ///
+    /// NOT undoable (network). As a joined peer this drops the link to
+    /// the host; as the host it stops sharing — all tickets die and
+    /// every peer is dropped (peers keep their synced copy). The local
+    /// copy of the project stays fully editable either way — every
+    /// peer owns a full copy. Returns `{"left":true}`. Errors:
+    /// `not_joined` when no session is running (nothing to leave —
+    /// `create_invite` to host or `join` a ticket first).
+    ///
+    /// Example: `{"cmd":"leave","args":{}}`
+    Leave {},
 }
 
 impl Command {
@@ -2822,6 +2889,10 @@ impl Command {
             Command::AddChatMessage { .. } => "add_chat_message",
             Command::Show { .. } => "show",
             Command::Select { .. } => "select",
+            Command::CreateInvite {} => "create_invite",
+            Command::RevokeInvites {} => "revoke_invites",
+            Command::Join { .. } => "join",
+            Command::Leave {} => "leave",
         }
     }
 
@@ -3628,6 +3699,20 @@ pub enum Query {
         /// `split_stems`.
         job_id: String,
     },
+
+    /// Who is in the multiplayer session right now.
+    ///
+    /// Returns `{"peers":[{"peer":"<node id>","connected":true|false}],
+    /// "hosting":bool,"joined":bool}` — `hosting:true` after
+    /// `create_invite`, `joined:true` after `join`; both false means
+    /// this node is offline (no session). A peer listed with
+    /// `connected:false` is still finishing its join handshake. Peer
+    /// entries are iroh node ids — the sync channel, not a user name.
+    /// Served by the host (the app or `rdaw-headless`) — a
+    /// document-only core answers `engine_required`.
+    ///
+    /// Example: `{"query":"list_peers","args":{}}`
+    ListPeers {},
 }
 
 impl Query {
@@ -3657,6 +3742,7 @@ impl Query {
             Query::ViewSpectrogram { .. } => "view_spectrogram",
             Query::MlStatus {} => "ml_status",
             Query::JobStatus { .. } => "job_status",
+            Query::ListPeers {} => "list_peers",
         }
     }
 }

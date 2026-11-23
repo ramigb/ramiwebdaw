@@ -27,7 +27,11 @@ fn usage() -> &'static str {
      \x20                  use a fake loopback as the recording input: the\n\
      \x20                  engine's own output fed back, delayed <ms>\n\
      \x20                  (latency-compensation tests; exclusive with\n\
-     \x20                  --fake-input)"
+     \x20                  --fake-input)\n\
+     --net-local-only    bind the multiplayer endpoint to 127.0.0.1 only —\n\
+     \x20                  no relays or address lookup (tests/LAN; the\n\
+     \x20                  endpoint binds lazily on the first create_invite\n\
+     \x20                  or join regardless)"
 }
 
 enum Mode {
@@ -52,6 +56,7 @@ async fn main() -> ExitCode {
     let mut project: Option<PathBuf> = None;
     let mut fake_input: Option<String> = None;
     let mut fake_loopback_ms: Option<f64> = None;
+    let mut net_local_only = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -78,6 +83,7 @@ async fn main() -> ExitCode {
                 ws = Some(addr);
             }
             "--mcp-stdio" => mcp_stdio = true,
+            "--net-local-only" => net_local_only = true,
             "--fake-input" => {
                 i += 1;
                 let Some(wav) = args.get(i) else {
@@ -167,6 +173,13 @@ async fn main() -> ExitCode {
                 eprintln!("error: --project requires --ws or --mcp-stdio\n{}", usage());
                 return ExitCode::from(2);
             }
+            if net_local_only {
+                eprintln!(
+                    "error: --net-local-only requires --ws or --mcp-stdio\n{}",
+                    usage()
+                );
+                return ExitCode::from(2);
+            }
             Mode::Print
         }
         (Some(_), true) => unreachable!("mutual exclusion checked above"),
@@ -204,6 +217,7 @@ async fn main() -> ExitCode {
     match mode {
         Mode::Ws(addr) => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::User);
+            dispatcher.set_net_local_only(net_local_only);
             rdaw_headless::audio::start_audio(&mut dispatcher);
             if let Err(e) = install_input(&mut dispatcher, fake_input.as_deref(), fake_loopback_ms)
             {
@@ -222,6 +236,7 @@ async fn main() -> ExitCode {
         }
         Mode::McpStdio => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::Agent);
+            dispatcher.set_net_local_only(net_local_only);
             rdaw_headless::audio::start_audio(&mut dispatcher);
             if let Err(e) = install_input(&mut dispatcher, fake_input.as_deref(), fake_loopback_ms)
             {

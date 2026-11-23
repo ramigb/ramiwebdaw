@@ -245,3 +245,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-23 · c55 · M15 pause lifted (C-326, Rami): M15 runs now, Windows-check results arrive as feedback; nothing on the board waits on him · Rami's instruction
 2026-11-23 · c55 · C-276 blobs hand-rolled on rdaw/sync/1 instead of iroh-blobs (logged in architecture Deviations) · no new dep, same auth as sync
 2026-11-23 · c55 · follow_peer moved from C-278 to C-280 (presence); iroh endpoint binds lazily on first create_invite/join, never at startup · local first, and C-278 was over 45 min
+2026-11-23 · c55 · committed C-278 with check.sh green although milestones-check M1 (msvc type check) regressed on ring via iroh; filed C-327 high (same fix as C-224) · cycle over 60 min, c34 precedent, D1 gate green

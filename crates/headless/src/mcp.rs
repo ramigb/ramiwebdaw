@@ -27,7 +27,8 @@ use crate::dispatch::{Dispatcher, ToolDef};
 /// client disconnects (stdin EOF).
 pub async fn serve(dispatcher: Arc<Mutex<Dispatcher>>) -> Result<(), String> {
     let tools = {
-        let d = dispatcher.lock().await;
+        let mut d = dispatcher.lock().await;
+        d.attach_net(&dispatcher);
         d.tools().iter().map(mcp_tool).collect()
     };
     let service = RdawMcp { dispatcher, tools }

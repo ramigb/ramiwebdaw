@@ -40,12 +40,19 @@ const CHANGED_EVENT: &str = r#"{"event":"project_changed"}"#;
 /// one `listening ws://<actual addr>` line to stdout, then serves
 /// connections forever.
 pub async fn serve(dispatcher: Arc<Mutex<Dispatcher>>, addr: &str) -> std::io::Result<()> {
+    // The net half gets its back-reference and the broadcast lives on
+    // the dispatcher — remote sync imports fire `project_changed`
+    // through it just like a changed dispatch does.
+    let events = {
+        let mut d = dispatcher.lock().await;
+        d.attach_net(&dispatcher);
+        d.change_events()
+    };
     let listener = TcpListener::bind(addr).await?;
     let actual = listener.local_addr()?;
     println!("listening ws://{actual}");
     std::io::stdout().flush()?;
 
-    let (events, _) = broadcast::channel::<()>(64);
     loop {
         let (stream, peer) = listener.accept().await?;
         tokio::spawn(handle(

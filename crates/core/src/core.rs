@@ -1089,6 +1089,14 @@ impl Core {
                 "engine_required",
                 "job_status needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            // The peer list is host session state — the document core
+            // has no network session. The host (app, rdaw-headless)
+            // intercepts this query before it reaches here, like
+            // `job_status`; the error says where it runs.
+            Query::ListPeers {} => Err(CoreError::new(
+                "engine_required",
+                "list_peers needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
         }
     }
 
@@ -1537,6 +1545,27 @@ impl Core {
                 range,
             } => self.show(&view, target, range),
             Command::Select { entities } => self.select(&entities),
+            // Multiplayer runs on the host's network session — the
+            // document core has no endpoint, peer registry or sync
+            // loop of its own (like `download_model` above). The host
+            // (app, rdaw-headless) intercepts these calls before they
+            // reach here; the error tells the caller where they run.
+            Command::CreateInvite {} => Err(CoreError::new(
+                "engine_required",
+                "create_invite needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::RevokeInvites {} => Err(CoreError::new(
+                "engine_required",
+                "revoke_invites needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::Join { .. } => Err(CoreError::new(
+                "engine_required",
+                "join needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::Leave {} => Err(CoreError::new(
+                "engine_required",
+                "leave needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
         };
         if !keeps_preview {
             if let Ok(ok) = &result {
@@ -1970,6 +1999,32 @@ impl Core {
             }),
             changed: true,
         })
+    }
+
+    /// `join`'s pre-flight check — the same unsaved-changes rule
+    /// `new_project`/`open_project` use: the live project cannot be
+    /// replaced while a `begin_tx` group is open. The host calls this
+    /// before touching the network so a refused join leaves the
+    /// session and the doc exactly as they were.
+    pub fn check_joinable(&self) -> Result<(), CoreError> {
+        self.require_no_tx("join")
+    }
+
+    /// `join`'s doc half: swap the live document for a fresh EMPTY one
+    /// — no default-project seed, a new Loro peer id, a fresh undo
+    /// stack, no remembered save dir, a fresh per-doc media dir — then
+    /// the sync session pulls the host's full history into it. Same
+    /// `*self =` swap path `new_project`/`open_project` use: taste
+    /// memory and `audible` carry over, every other runtime field
+    /// resets. Call [`check_joinable`](Self::check_joinable) first so
+    /// a tx_open refusal happens before any network/session teardown.
+    pub fn reset_for_join(&mut self) -> Result<(), CoreError> {
+        self.require_no_tx("join")?;
+        let mut core = Core::new_empty();
+        std::mem::swap(&mut core.taste, &mut self.taste);
+        core.audible = self.audible;
+        *self = core;
+        Ok(())
     }
 
     /// `save_project`'s branch layout (architecture §3.2): one
@@ -10555,6 +10610,14 @@ impl Core {
                 | Command::BeatboxToPattern { .. }
                 | Command::Show { .. }
                 | Command::Select { .. }
+                // Host-session commands the document core never serves
+                // (`engine_required` here) — doc-free like the ML/host
+                // commands above. `join` is deliberately NOT listed: it
+                // replaces the whole doc, so the tx-refusal above keeps
+                // treating it as a write.
+                | Command::CreateInvite {}
+                | Command::RevokeInvites {}
+                | Command::Leave {}
         )
     }
 }
@@ -15430,6 +15493,30 @@ mod tests {
                 job_id: "j1".to_string(),
             })
             .unwrap_err();
+        assert_eq!(e.code, "engine_required");
+        assert!(e.message.contains("headless"), "{}", e.message);
+    }
+
+    /// C-278: the multiplayer commands run on the host's network
+    /// session — a document-only core answers `engine_required` like
+    /// `split_stems`/`ml_status`, and the message names the host.
+    #[test]
+    fn bare_core_answers_engine_required_for_network_commands() {
+        let mut core = Core::new();
+        for cmd in [
+            Command::CreateInvite {},
+            Command::RevokeInvites {},
+            Command::Join {
+                ticket: "rdaw1abc".to_string(),
+            },
+            Command::Leave {},
+        ] {
+            let name = cmd.name().to_string();
+            let e = dispatch(&mut core, cmd).unwrap_err();
+            assert_eq!(e.code, "engine_required", "{name}");
+            assert!(e.message.contains("headless"), "{name}: {}", e.message);
+        }
+        let e = core.query(Query::ListPeers {}).unwrap_err();
         assert_eq!(e.code, "engine_required");
         assert!(e.message.contains("headless"), "{}", e.message);
     }

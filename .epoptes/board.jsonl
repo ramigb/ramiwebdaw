@@ -1379,3 +1379,12 @@
 {"ts":"2026-11-23T03:45:51.501Z","op":"comment","id":"C-280","text":"c55 orchestrator: also add follow_peer(peer|null) here (moved from C-278): needs presence view state.","by":"orchestrator","cycle":55}
 {"ts":"2026-11-23T03:53:00.138Z","op":"set","id":"C-276","by":"orchestrator","cycle":55,"column":"done"}
 {"ts":"2026-11-23T03:53:00.141Z","op":"comment","id":"C-276","text":"rdaw-net blob stream: BlobWant/BlobHeader on a new bi stream, BLAKE3 verify, 2 GiB cap, store probes audio; 5 tests; check.sh green","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T03:53:04.626Z","op":"set","id":"C-278","by":"orchestrator","cycle":55,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T04:19:54.216Z","op":"set","id":"C-278","by":"orchestrator","cycle":55,"column":"review"}
+{"ts":"2026-11-23T04:25:52.539Z","op":"set","id":"C-279","by":"orchestrator","cycle":55,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T04:43:01.867Z","op":"add","id":"C-327","title":"M15 headless: rdaw-net behind optional default 'net' feature so milestones-check M1 msvc type check builds again (C-278 regression, ring/lib.exe; brief ready: .epoptes/run/briefs/M1-net-feature.md)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M15","assignee":"engineer","priority":"high","cycle":55}
+{"ts":"2026-11-23T04:43:02.163Z","op":"set","id":"C-278","by":"orchestrator","cycle":55,"column":"done"}
+{"ts":"2026-11-23T04:43:02.166Z","op":"comment","id":"C-278","text":"create_invite/revoke_invites/join/leave/list_peers in core+headless (lazy iroh bind, --net-local-only, dispatcher-serialized SyncDoc, MediaStore blobs); 3 headless net tests; check.sh green. M1 msvc check regressed → high card","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T04:43:02.472Z","op":"set","id":"C-279","by":"orchestrator","cycle":55,"column":"done"}
+{"ts":"2026-11-23T04:43:02.475Z","op":"comment","id":"C-279","text":"fake.ts handlers for the 5 multiplayer tools mirroring headless errors; 6 vitest; drift guard green","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T04:43:21.134Z","op":"comment","id":"C-327","text":"Brief ready: .epoptes/run/briefs/C-327.md (copy the ml optional-feature pattern for rdaw-net).","by":"orchestrator","cycle":55}

@@ -4612,3 +4612,135 @@ describe("FakeTransport scale_notes", () => {
     expect(noteNames(chromFlat)).toEqual(["C4", "Db4", "D4", "Eb4"]);
   });
 });
+
+describe("FakeTransport multiplayer (M15)", () => {
+  const peers = (t: FakeTransport) =>
+    t.query({ query: "list_peers", args: {} }) as Promise<{
+      peers: { peer: string; connected: boolean }[];
+      hosting: boolean;
+      joined: boolean;
+    }>;
+
+  it("create_invite mints a rdaw1 ticket and list_peers reports hosting", async () => {
+    const t = new FakeTransport();
+    const r = await cmd(t, "create_invite", {});
+    expect(r).toEqual({
+      ok: true,
+      value: { ticket: expect.stringMatching(/^rdaw1fake/) },
+      changed: false,
+    });
+    expect(await peers(t)).toEqual({
+      peers: [],
+      hosting: true,
+      joined: false,
+    });
+    // A second mint is a different ticket (net rotates the secret).
+    const again = await cmd(t, "create_invite", {});
+    expect(again.ok).toBe(true);
+    if (r.ok && again.ok) {
+      const a = r.value as { ticket: string };
+      const b = again.value as { ticket: string };
+      expect(b.ticket).not.toBe(a.ticket);
+    }
+  });
+
+  it("join rejects a garbage ticket with invalid_ticket and stays offline", async () => {
+    const t = new FakeTransport();
+    for (const ticket of ["garbage", "", "rdaw1", "rdaw1not b64!!"]) {
+      const r = await cmd(t, "join", { ticket });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error.code).toBe("invalid_ticket");
+    }
+    expect(await peers(t)).toEqual({
+      peers: [],
+      hosting: false,
+      joined: false,
+    });
+  });
+
+  it("join accepts a rdaw1 ticket, swaps in an empty doc and reports joined", async () => {
+    const t = new FakeTransport();
+    // The live project is REPLACED by the host's — seed a track first
+    // so the swap is observable.
+    await cmd(t, "add_track", { kind: "audio" });
+    const r = await cmd(t, "join", { ticket: "rdaw1fake00000001" });
+    expect(r).toEqual({
+      ok: true,
+      value: { joined: true, peer: expect.any(String), syncing: true },
+      changed: true,
+    });
+    expect(await peers(t)).toEqual({
+      peers: [],
+      hosting: false,
+      joined: true,
+    });
+    // reset_for_join's bare doc: no tracks, no stock mixer, no undo.
+    const ctx = (await t.query({ query: "get_context", args: {} })) as {
+      project: { tracks: unknown[]; returns: unknown[] };
+      can_undo: boolean;
+    };
+    expect(ctx.project.tracks).toEqual([]);
+    expect(ctx.project.returns).toEqual([]);
+    expect(ctx.can_undo).toBe(false);
+  });
+
+  it("leave with no session errors not_joined; after create_invite it ends hosting", async () => {
+    const t = new FakeTransport();
+    const offline = await cmd(t, "leave", {});
+    expect(offline.ok).toBe(false);
+    if (!offline.ok) expect(offline.error.code).toBe("not_joined");
+
+    await cmd(t, "create_invite", {});
+    const left = await cmd(t, "leave", {});
+    expect(left).toEqual({
+      ok: true,
+      value: { left: true },
+      changed: false,
+    });
+    expect(await peers(t)).toEqual({
+      peers: [],
+      hosting: false,
+      joined: false,
+    });
+  });
+
+  it("revoke_invites errors not_hosting until create_invite ran, then returns revoked", async () => {
+    const t = new FakeTransport();
+    const cold = await cmd(t, "revoke_invites", {});
+    expect(cold.ok).toBe(false);
+    if (!cold.ok) expect(cold.error.code).toBe("not_hosting");
+
+    await cmd(t, "create_invite", {});
+    const r = await cmd(t, "revoke_invites", {});
+    expect(r).toEqual({
+      ok: true,
+      value: { revoked: true },
+      changed: false,
+    });
+    // Tickets die but the hosting session itself stays up.
+    expect((await peers(t)).hosting).toBe(true);
+  });
+
+  it("join while hosting errors already_hosting; create_invite while joined errors already_joined; new_project ends the session", async () => {
+    const t = new FakeTransport();
+    await cmd(t, "create_invite", {});
+    const hosted = await cmd(t, "join", { ticket: "rdaw1fake00000002" });
+    expect(hosted.ok).toBe(false);
+    if (!hosted.ok) expect(hosted.error.code).toBe("already_hosting");
+
+    // A project swap severs the sync links, like headless's
+    // end_sessions — hosting stops with the old doc.
+    await cmd(t, "new_project", {});
+    expect(await peers(t)).toEqual({
+      peers: [],
+      hosting: false,
+      joined: false,
+    });
+
+    const joined = await cmd(t, "join", { ticket: "rdaw1fake00000003" });
+    expect(joined.ok).toBe(true);
+    const invite = await cmd(t, "create_invite", {});
+    expect(invite.ok).toBe(false);
+    if (!invite.ok) expect(invite.error.code).toBe("already_joined");
+  });
+});

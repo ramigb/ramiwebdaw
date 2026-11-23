@@ -343,10 +343,20 @@ const parseTasteProfile = (
   };
 };
 
+/** `TICKET_PREFIX`/`PARSE_HINT` in crates/net/src/ticket.rs — every
+ * invite is `"rdaw1"` + base64url(ticket); `Ticket::parse`'s errors
+ * name the expected shape so the caller can fix the paste. */
+const TICKET_PREFIX = "rdaw1";
+const TICKET_PARSE_HINT =
+  'paste the whole text from create_invite — it is one line starting with "rdaw1"';
+/** The fake host's stand-in iroh node id — `join`'s `peer` reply
+ * field. Deterministic, like the fake's other ids. */
+const FAKE_PEER_ID = "fakehost";
+
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste";
+  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -2533,6 +2543,15 @@ export class FakeTransport implements Transport {
   private currentBranch = "main";
   private conflicts: FakeConflict[] = [];
   private conflictSeq = 0;
+  // Multiplayer session flags (M15) — the running host's
+  // `Net::hosting`/`Net::joined` the fake stands in for. Runtime only:
+  // never in the doc, not undoable; `new_project`/`join` reset them
+  // like headless's project-swap `end_sessions`. `ticketSeq` numbers
+  // the minted `rdaw1fake…` tickets — net mints a fresh secret per
+  // `create_invite`, so the fake's tickets differ per call too.
+  private hosting = false;
+  private joined = false;
+  private ticketSeq = 0;
 
   constructor(
     opts: { devices?: FakeAudioDevice[]; library?: FakeLibrary } = {},
@@ -2584,6 +2603,13 @@ export class FakeTransport implements Transport {
       ...defaultStrip(),
       fx: [defaultEffect("limiter", this.nextId())],
     };
+    this.seedMainBranch();
+  }
+
+  /** `Core::wrap`'s `branches: {"main": …}` — the live doc IS the main
+   * branch. Called by `seedStock` (default project) and `join`'s
+   * `reset_for_join` path (bare doc — same entry, empty snapshot). */
+  private seedMainBranch(): void {
     this.branches.set("main", {
       id: "main",
       name: "main",
@@ -2592,6 +2618,41 @@ export class FakeTransport implements Transport {
       base: [],
       baseSnapshot: clone(this.project),
     });
+  }
+
+  /**
+   * The `*self = Core::…` swap `new_project` and `join`'s
+   * `reset_for_join` share: every runtime field back to defaults —
+   * undo/redo, history, branches, chat, transport, view, jobs and the
+   * multiplayer session (headless's project-swap `end_sessions`).
+   * The doc itself is the caller's: `new_project` seeds the default
+   * project after this, `join` leaves the bare doc for the host's
+   * sync to fill. Host-injected settings (devices, library, ready
+   * models) and taste memory survive, like core's carried-over fields.
+   */
+  private resetRuntime(): void {
+    this.playing = false;
+    this.playheadTicks = 0;
+    this.recording = null;
+    this.loopRegion = null;
+    this.metronome = { enabled: false };
+    this.audioDevice = null;
+    this.latencyOffsetMs = 0;
+    this.view = null;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.undoLabels = [];
+    this.redoLabels = [];
+    this.chat = [];
+    this.history = [];
+    this.previewing = null;
+    this.branches = new Map();
+    this.currentBranch = "main";
+    this.conflicts = [];
+    this.jobs = new Map();
+    this.hosting = false;
+    this.joined = false;
+    this.openTx = null;
   }
 
   /** `get_taste` mirroring core: the full active profile except
@@ -2811,6 +2872,16 @@ export class FakeTransport implements Transport {
     }
     if (name === "job_status") {
       return Promise.resolve().then(() => this.jobStatus(args));
+    }
+    if (name === "list_peers") {
+      // `net_list_peers`: served from the host's session state — the
+      // fake has no wire, so `peers` is always empty; the flags carry
+      // the session mode (both false = offline, no session).
+      return Promise.resolve({
+        peers: [],
+        hosting: this.hosting,
+        joined: this.joined,
+      });
     }
     if (name === "get_taste") {
       return Promise.resolve().then(() => this.tasteReply());
@@ -4112,30 +4183,13 @@ export class FakeTransport implements Transport {
         if (tx !== null) return tx;
         // `*self = Core::new()` in core.rs: the whole doc AND runtime
         // reset — chat, undo/redo, history, branches, preview,
-        // conflicts, transport and view all return to defaults. Only
-        // host-injected settings (device list, sample library)
-        // survive. NOT undoable and no history entry: the defaults are
-        // the new doc's ground state.
+        // conflicts, transport and view all return to defaults, and
+        // the multiplayer session ends (headless's project-swap
+        // `end_sessions`). Only host-injected settings (device list,
+        // sample library) survive. NOT undoable and no history entry:
+        // the defaults are the new doc's ground state.
         this.project = newDoc();
-        this.playing = false;
-        this.playheadTicks = 0;
-        this.recording = null;
-        this.loopRegion = null;
-        this.metronome = { enabled: false };
-        this.audioDevice = null;
-        this.latencyOffsetMs = 0;
-        this.view = null;
-        this.undoStack = [];
-        this.redoStack = [];
-        this.undoLabels = [];
-        this.redoLabels = [];
-        this.chat = [];
-        this.history = [];
-        this.previewing = null;
-        this.branches = new Map();
-        this.currentBranch = "main";
-        this.conflicts = [];
-        this.jobs = new Map();
+        this.resetRuntime();
         this.seedStock();
         return ok({ project: this.projectJson(this.project) }, true);
       }
@@ -8269,6 +8323,85 @@ export class FakeTransport implements Transport {
         this.tasteProfiles.set(p.id, p);
         return ok({ profile_id: p.id, name: p.name }, false);
       }
+      // Multiplayer (M15): host-side commands — the fake stands in
+      // for the running host, so no `engine_required` and no real
+      // endpoint; the flags model `Net::hosting`/`Net::joined` and
+      // `list_peers` reads them. None of these write the doc →
+      // changed:false, except `join`, whose project swap reports
+      // changed:true like `reset_for_join`.
+      case "create_invite": {
+        // `net_create_invite`: a joined node must `leave` first;
+        // hosting again just mints another ticket (earlier ones keep
+        // admitting peers until `revoke_invites` rotates the secret).
+        if (this.joined) {
+          return err(
+            "already_joined",
+            "this node is joined to another peer's session — leave {} first (the synced copy stays fully editable), then create_invite",
+          );
+        }
+        this.hosting = true;
+        this.joined = false;
+        const seq = (++this.ticketSeq).toString().padStart(8, "0");
+        return ok({ ticket: `${TICKET_PREFIX}fake${seq}` }, false);
+      }
+      case "revoke_invites": {
+        // `net_revoke_invites`: rotates the secret — every ticket and
+        // peer dies; the project and the hosting session itself are
+        // untouched (the flag stays up: a fresh invite can be minted).
+        if (!this.hosting) {
+          return err(
+            "not_hosting",
+            "not hosting a session — nothing to revoke. create_invite starts hosting and returns the ticket peers join with",
+          );
+        }
+        return ok({ revoked: true }, false);
+      }
+      case "join": {
+        // `net_join`'s order: the ticket parses first (a bad paste
+        // costs nothing), then the tx and hosting guards, then the
+        // project swap — a refused join leaves the session and the
+        // doc exactly as they were.
+        if (typeof args.ticket !== "string") {
+          return err(
+            "invalid_args",
+            `ticket must be a string — the whole ${TICKET_PREFIX}… line create_invite returned. Example: {"ticket":"rdaw1abc…"}`,
+          );
+        }
+        const badTicket = this.parseTicket(args.ticket);
+        if (badTicket !== null) return err("invalid_ticket", badTicket);
+        const tx = this.requireNoTx("join");
+        if (tx !== null) return tx;
+        if (this.hosting) {
+          return err(
+            "already_hosting",
+            "this node is hosting a session — leave {} first (peers keep their synced copies), then join",
+          );
+        }
+        // `reset_for_join`: the live project swaps for a fresh EMPTY
+        // doc — no seedStock; the host's history would sync in next —
+        // with the same `*self =` runtime reset new_project runs.
+        // Leave-first like `net_join`'s `end_sessions`: a previous
+        // session ends with the swap, then this join's flag lands.
+        this.project = newDoc();
+        this.resetRuntime();
+        this.seedMainBranch();
+        this.joined = true;
+        return ok({ joined: true, peer: FAKE_PEER_ID, syncing: true }, true);
+      }
+      case "leave": {
+        // `net_leave`: drops whichever session runs — hosting or
+        // joined — keeping the local copy; the fake just clears the
+        // flags (its tickets die with the session).
+        if (!this.hosting && !this.joined) {
+          return err(
+            "not_joined",
+            'not in a multiplayer session — nothing to leave. Host with create_invite or join with join {"ticket":"rdaw1…"} first',
+          );
+        }
+        this.hosting = false;
+        this.joined = false;
+        return ok({ left: true }, false);
+      }
       default:
         return err(
           "unknown_command",
@@ -8892,6 +9025,26 @@ export class FakeTransport implements Transport {
       "tx_open",
       `${cmd} cannot run while transaction "${this.openTx}" is open. Call end_tx first: {"cmd":"end_tx","args":{}}`,
     );
+  }
+
+  /** `Ticket::parse`'s checks, minus the postcard decode the fake
+   * can't run: the `rdaw1` prefix, then a base64url body (`rdaw1`
+   * alone is the truncated case). Any `rdaw1` + base64url text passes
+   * — the fake's own `rdaw1fake…` tickets and real ones alike.
+   * Returns the invalid_ticket message or null. */
+  private parseTicket(text: string): string | null {
+    const t = text.trim();
+    if (!t.startsWith(TICKET_PREFIX)) {
+      return `ticket must start with "${TICKET_PREFIX}": ${TICKET_PARSE_HINT}`;
+    }
+    const body = t.slice(TICKET_PREFIX.length);
+    if (body === "") {
+      return `ticket is truncated or corrupt (unexpected end of input): ${TICKET_PARSE_HINT}`;
+    }
+    if (!/^[A-Za-z0-9_-]+$/.test(body)) {
+      return `ticket is not valid base64url (invalid character): ${TICKET_PARSE_HINT}`;
+    }
+    return null;
   }
 
   /** `resolve_branch`: a branch arg is an id or a name (id wins);

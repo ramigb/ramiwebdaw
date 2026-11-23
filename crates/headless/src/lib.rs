@@ -20,6 +20,7 @@ pub mod dispatch;
 pub mod mcp;
 #[cfg(feature = "ml")]
 pub(crate) mod ml;
+pub(crate) mod net;
 // Without `ml`, rdaw-ml (and its ring/ureq/ort C builds) is not a
 // dependency; the stub keeps `crate::ml`'s functions so dispatch needs
 // no cfg at the call sites.

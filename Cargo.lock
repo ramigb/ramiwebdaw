@@ -3588,6 +3588,7 @@ dependencies = [
 name = "rdaw-headless"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "futures-util",
  "hound",
  "rdaw-analysis",
@@ -3595,6 +3596,7 @@ dependencies = [
  "rdaw-engine",
  "rdaw-kit-gen",
  "rdaw-ml",
+ "rdaw-net",
  "rmcp",
  "schemars",
  "serde_json",
