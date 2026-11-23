@@ -1,7 +1,8 @@
 /**
  * The transport-bar share cluster: while a multiplayer session runs it
- * shows the connected peers as round avatars, then the "Share" button
- * that opens a popover anchored under it. The popover renders through a
+ * shows the connected peers as round avatars, then the "Share" button —
+ * carrying a small live dot while a session is up — that opens a
+ * popover right-anchored under it. The popover renders through a
  * Portal at `position: fixed`, so no docked panel's overflow clips it —
  * the same anchored-menu discipline as ContextMenu. Esc, an outside
  * press, scroll or resize closes it.
@@ -39,7 +40,7 @@ import { uiError, type UiError } from "./uiError";
 
 export default function SharePanel(props: { transport: Transport }) {
   const [open, setOpen] = createSignal(false);
-  const [pos, setPos] = createSignal({ x: 0, y: 0 });
+  const [pos, setPos] = createSignal({ right: 0, y: 0 });
   const [ticket, setTicket] = createSignal<string | null>(null);
   const [hint, setHint] = createSignal("");
   const [joinDraft, setJoinDraft] = createSignal("");
@@ -88,7 +89,9 @@ export default function SharePanel(props: { transport: Transport }) {
   const revoke = () =>
     run({ cmd: "revoke_invites", args: {} }, "revoke the invites", () => {
       setTicket(null);
-      setHint("Old tickets stopped working — mint a fresh invite below.");
+      setHint(
+        "Old tickets stopped working — stop hosting and invite again for a fresh one.",
+      );
     });
 
   const copyTicket = async () => {
@@ -146,7 +149,7 @@ export default function SharePanel(props: { transport: Transport }) {
       return;
     }
     const r = buttonEl?.getBoundingClientRect();
-    setPos({ x: r?.left ?? 0, y: (r?.bottom ?? 0) + 4 });
+    setPos({ right: r?.right ?? 0, y: (r?.bottom ?? 0) + 4 });
     setConfirmJoin(false);
     setError(null);
     setOpen(true);
@@ -200,8 +203,9 @@ export default function SharePanel(props: { transport: Transport }) {
         type="text"
         readOnly
         aria-label="Invite ticket"
-        title="The join ticket — one line starting with rdaw1."
+        title={t}
         value={t}
+        style={{ overflow: "hidden", "text-overflow": "ellipsis" }}
       />
       <button
         type="button"
@@ -315,17 +319,40 @@ export default function SharePanel(props: { transport: Transport }) {
       <button
         type="button"
         ref={buttonEl}
-        aria-label="Share project"
+        aria-label={
+          inSession() ? "Share project — in a session" : "Share project"
+        }
         aria-expanded={open()}
         aria-controls="share-popover"
-        title="Share this project: invite a friend or join their session."
+        title={
+          inSession()
+            ? "Share — in a session. The popover offers leaving it."
+            : "Share this project: invite a friend or join their session."
+        }
         onClick={toggle}
       >
         <Users />
         Share
+        <Show when={inSession()}>
+          <span
+            data-testid="share-live"
+            aria-hidden="true"
+            style={{
+              width: "8px",
+              height: "8px",
+              flex: "none",
+              "border-radius": "50%",
+              background: "var(--accent)",
+            }}
+          />
+        </Show>
       </button>
       <Show when={open()}>
-        <SharePopover x={pos().x} y={pos().y} setEl={(el) => (popEl = el)}>
+        <SharePopover
+          right={pos().right}
+          y={pos().y}
+          setEl={(el) => (popEl = el)}
+        >
           <Show when={error()}>
             {(e) => (
               <p
@@ -339,7 +366,7 @@ export default function SharePanel(props: { transport: Transport }) {
             )}
           </Show>
 
-          {/* Hosting: the live ticket, a fresh invite, revoke, peers. */}
+          {/* Hosting: the live ticket, stop hosting, revoke, peers. */}
           <Show when={session().hosting}>
             <p class="share-hint">
               You're hosting — friends join with a ticket from you.
@@ -351,10 +378,11 @@ export default function SharePanel(props: { transport: Transport }) {
             <div class="share-row">
               <button
                 type="button"
-                title="Mint a fresh join ticket — earlier ones keep working until you revoke."
-                onClick={invite}
+                aria-label="Stop hosting"
+                title="Stop hosting — friends keep their synced copy of the project."
+                onClick={leave}
               >
-                Invite a friend
+                Stop hosting
               </button>
               <button
                 type="button"
@@ -457,11 +485,12 @@ export default function SharePanel(props: { transport: Transport }) {
   );
 }
 
-/** The popover shell: a fixed-position dialog anchored under the Share
- * button, flipped back on screen when it would overflow — the same
- * keep-visible rules ContextMenu applies. */
+/** The popover shell: a fixed-position dialog whose right edge anchors
+ * to the Share button's right edge, clamped back on screen with an 8 px
+ * margin and flipped above the button when it would overflow the
+ * bottom — the same keep-visible rules ContextMenu applies. */
 function SharePopover(props: {
-  x: number;
+  right: number;
   y: number;
   setEl: (el: HTMLDivElement | undefined) => void;
   children: JSX.Element;
@@ -471,11 +500,13 @@ function SharePopover(props: {
     props.setEl(el);
     if (el === undefined) return;
     const r = el.getBoundingClientRect();
-    if (r.right > window.innerWidth) {
-      el.style.left = `${Math.max(0, props.x - r.width)}px`;
-    }
-    if (r.bottom > window.innerHeight) {
-      el.style.top = `${Math.max(0, props.y - r.height)}px`;
+    el.style.left = `${Math.min(
+      Math.max(8, r.left),
+      Math.max(8, window.innerWidth - r.width - 8),
+    )}px`;
+    el.style.right = "auto";
+    if (r.bottom > window.innerHeight - 8) {
+      el.style.top = `${Math.max(8, props.y - r.height - 8)}px`;
     }
   });
   onCleanup(() => props.setEl(undefined));
@@ -488,7 +519,10 @@ function SharePopover(props: {
         data-testid="share-popover"
         role="dialog"
         aria-label="Share project"
-        style={{ left: `${props.x}px`, top: `${props.y}px` }}
+        style={{
+          right: `${window.innerWidth - props.right}px`,
+          top: `${props.y}px`,
+        }}
       >
         {props.children}
       </div>

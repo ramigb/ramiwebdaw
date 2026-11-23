@@ -23,7 +23,8 @@ afterEach(() => {
 });
 
 const openShare = async () => {
-  fireEvent.click(screen.getByRole("button", { name: "Share project" }));
+  // Regex: in a session the button's name gains "— in a session".
+  fireEvent.click(screen.getByRole("button", { name: /Share project/ }));
   await screen.findByTestId("share-popover");
 };
 
@@ -51,6 +52,9 @@ describe("SharePanel", () => {
     render(() => <SharePanel transport={t} />);
     const field = await invite();
     expect(field.value).toMatch(/^rdaw1/);
+    // One line, ellipsis on overflow, full ticket in the title.
+    expect(field.style.textOverflow).toBe("ellipsis");
+    expect(field.title).toBe(field.value);
   });
 
   it("copy_button_writes_ticket_to_clipboard", async () => {
@@ -278,7 +282,8 @@ describe("SharePanel", () => {
     render(() => <SharePanel transport={t} />);
     await invite();
     fireEvent.click(screen.getByRole("button", { name: "Revoke invites" }));
-    // The dead ticket leaves the field; a fresh invite is one click away.
+    // The dead ticket leaves the field. Still hosting, so the way to a
+    // fresh invite is Stop hosting → Invite a friend — no dead end.
     await waitFor(() =>
       expect(
         screen.queryByRole("textbox", { name: "Invite ticket" }),
@@ -286,8 +291,63 @@ describe("SharePanel", () => {
     );
     await screen.findByText(/stopped working/);
     expect(
-      screen.getByRole("button", { name: "Invite a friend" }),
-    ).toBeDefined();
+      screen.queryByRole("button", { name: "Invite a friend" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop hosting" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Invite a friend" }),
+    );
+    const field = (await screen.findByRole("textbox", {
+      name: "Invite ticket",
+    })) as HTMLInputElement;
+    expect(field.value).toMatch(/^rdaw1/);
+  });
+
+  it("idle_popover_offers_one_invite_and_no_live_dot", async () => {
+    const t = new FakeTransport();
+    render(() => <SharePanel transport={t} />);
+    expect(screen.queryByTestId("share-live")).toBeNull();
+    await openShare();
+    // Strict-mode safe: exactly one invite action, no Stop hosting.
+    expect(
+      screen.getAllByRole("button", { name: "Invite a friend" }),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Stop hosting" })).toBeNull();
+  });
+
+  it("hosting_shows_live_dot_and_stop_hosting_instead_of_invite", async () => {
+    const t = new FakeTransport();
+    await t.dispatch({ cmd: "create_invite", args: {} });
+    render(() => <SharePanel transport={t} />);
+    // In a session the Share button carries the live dot and says so.
+    await screen.findByTestId("share-live");
+    const shareBtn = screen.getByRole("button", { name: /Share project/ });
+    expect(shareBtn.getAttribute("aria-label")).toContain("in a session");
+    expect(shareBtn.getAttribute("title")).toContain("in a session");
+    await openShare();
+    await screen.findByRole("button", { name: "Stop hosting" });
+    // Hosting minted the ticket already — no second invite button.
+    expect(
+      screen.queryByRole("button", { name: "Invite a friend" }),
+    ).toBeNull();
+  });
+
+  it("stop_hosting_dispatches_leave", async () => {
+    const t = new FakeTransport();
+    await t.dispatch({ cmd: "create_invite", args: {} });
+    const dispatch = vi.spyOn(t, "dispatch");
+    render(() => <SharePanel transport={t} />);
+    await screen.findByTestId("share-live");
+    await openShare();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Stop hosting" }),
+    );
+    await waitFor(() =>
+      expect(dispatch).toHaveBeenCalledWith({ cmd: "leave", args: {} }),
+    );
+    // The session ends: the dot goes out and the offline invite returns.
+    await screen.findByRole("button", { name: "Invite a friend" });
+    await waitFor(() => expect(screen.queryByTestId("share-live")).toBeNull());
   });
 
   it("popover_closes_on_escape_and_outside_press", async () => {
