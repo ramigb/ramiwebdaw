@@ -1491,3 +1491,17 @@
 {"ts":"2026-11-23T20:07:30.338Z","op":"set","id":"C-336","by":"orchestrator","cycle":62,"column":"doing"}
 {"ts":"2026-11-23T20:40:55.838Z","op":"set","id":"C-336","by":"orchestrator","cycle":62,"column":"done"}
 {"ts":"2026-11-23T20:40:55.844Z","op":"comment","id":"C-336","text":"polish sweep: settings, export, project menu, piano keys, mixer, agent placeholder; token field fully visible; check.sh green","by":"orchestrator","cycle":62}
+{"ts":"2026-11-23T20:43:02.700Z","op":"set","id":"C-341","by":"orchestrator","cycle":63,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T20:43:02.987Z","op":"set","id":"C-193","by":"orchestrator","cycle":63,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-23T20:43:03.289Z","op":"set","id":"C-262","by":"orchestrator","cycle":63,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-23T20:43:44.067Z","op":"set","id":"C-45","by":"orchestrator","cycle":63,"column":"done"}
+{"ts":"2026-11-23T20:43:44.070Z","op":"comment","id":"C-45","text":"Logged the deferral in docs/architecture.md Deviations (no ASIO feature in Phase 0; needs SDK + Windows build)","by":"orchestrator","cycle":63}
+{"ts":"2026-11-23T20:43:44.381Z","op":"set","id":"C-227","by":"orchestrator","cycle":63,"column":"done"}
+{"ts":"2026-11-23T20:43:44.385Z","op":"comment","id":"C-227","text":"Logged CPU-only ML in docs/architecture.md Deviations (DirectML needs a Windows build to verify)","by":"orchestrator","cycle":63}
+{"ts":"2026-11-23T20:43:44.712Z","op":"set","id":"C-69","by":"orchestrator","cycle":63,"blocked":"Headless persists folders via settings.json (C-334). Remaining: src-tauri must call set_settings_dir + load_settings at launch: needs a Windows build"}
+{"ts":"2026-11-23T20:43:44.989Z","op":"comment","id":"C-345","text":"c63: started your open cards. C-45 and C-227: logged as deferred in architecture.md (their 'or log' option). C-69: done in headless, blocked for the installed app (Windows build needed).","by":"orchestrator","cycle":63}
+{"ts":"2026-11-23T20:49:46.302Z","op":"set","id":"C-341","by":"orchestrator","cycle":63,"column":"review"}
+{"ts":"2026-11-23T20:52:20.679Z","op":"set","id":"C-193","by":"orchestrator","cycle":63,"column":"done"}
+{"ts":"2026-11-23T20:52:20.685Z","op":"comment","id":"C-193","text":"M9 gate needs the exact ✓ title","by":"orchestrator","cycle":63}
+{"ts":"2026-11-23T20:52:20.990Z","op":"set","id":"C-262","by":"orchestrator","cycle":63,"column":"done"}
+{"ts":"2026-11-23T20:52:20.993Z","op":"comment","id":"C-262","text":"check_M13 runs core capture land_* tests","by":"orchestrator","cycle":63}

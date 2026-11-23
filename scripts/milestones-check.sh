@@ -861,8 +861,7 @@ check_M9() {
     else
         status=1
     fi
-    if ! { grep -F "reverb send moves the Reverb return meter" target/ms-M9-pw.log | grep -Fq "✓" ||
-        grep -Eq '(^|[^0-9])1 passed' target/ms-M9-pw.log; }; then
+    if ! grep -F "reverb send moves the Reverb return meter" target/ms-M9-pw.log | grep -Fq "✓"; then
         echo "MISSING PASS: reverb send moves the Reverb return meter" >&2
         status=1
     fi
@@ -1226,6 +1225,16 @@ check_M13() {
         basic_pitch_transcribes_vowel_tones \
         basic_pitch_load_missing_model_is_actionable \
         clap_zero_shot_beatbox_fixture || status=1
+
+    echo "== M13 core capture tests =="
+    if cargo test -p rdaw-core --test capture 2>&1 | tee target/ms-M13-core.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M13-core.log \
+        land_hum_lands_new_alternative_in_one_undo \
+        land_beatbox_maps_hits_to_kit_pads_in_one_undo || status=1
 
     # `hum_to_notes` and `beatbox_to_pattern` are separate name filters,
     # so the two runs append into the same log.
