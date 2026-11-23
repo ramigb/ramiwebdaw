@@ -167,3 +167,4 @@ One row per round, newest at the bottom.
 | c55 | 1h12m | C-278, C-279 | ok | multiplayer tools + 3-peer headless test; M1 msvc regressed → C-327 |
 | c56 | 0h26m | C-327, C-281 | ok | M1 msvc check fixed; Share button + avatars |
 | c57 | 1h13m | C-280, C-329 | ok | presence + follow_peer; net hang fixed (async SyncDoc); peer cursors |
+| c58 | 0h31m | C-282, C-26 | ok | 2-browser sync story ~100 ms; M16 split into C-330..C-338 |

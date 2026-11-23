@@ -1424,3 +1424,7 @@
 {"ts":"2026-11-23T08:19:23.024Z","op":"comment","id":"C-26","text":"split into 9 cards","by":"orchestrator","cycle":58}
 {"ts":"2026-11-23T08:28:18.595Z","op":"set","id":"C-282","by":"orchestrator","cycle":58,"column":"done"}
 {"ts":"2026-11-23T08:28:18.597Z","op":"comment","id":"C-282","text":"multiplayer.spec.ts: 2 contexts, 2 headless (8766/8767, --net-local-only), share+join via UI, step toggle both ways ~100 ms < 500; SharePanel scroll-inside no longer closes popover","by":"orchestrator","cycle":58}
+{"ts":"2026-11-23T08:28:22.548Z","op":"set","id":"C-283","by":"orchestrator","cycle":58,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T08:34:05.142Z","op":"set","id":"C-283","by":"orchestrator","cycle":58,"column":"review"}
+{"ts":"2026-11-23T08:36:56.723Z","op":"set","id":"C-283","by":"orchestrator","cycle":58,"column":"done"}
+{"ts":"2026-11-23T08:36:56.725Z","op":"comment","id":"C-283","text":"check_M15: rdaw-net (11), headless net (5), core undo-over-sync (3), multiplayer Playwright ✓ title + ≥3 screens; M15 PASS","by":"orchestrator","cycle":58}

@@ -1438,8 +1438,86 @@ check_M14_5() {
 
 # M15
 check_M15() {
-    echo "M15: not built yet"
-    return 1
+    if [ ! -d ui/node_modules ]; then
+        echo "== npm ci =="
+        (cd ui && npm ci) || return 1
+    fi
+    mkdir -p target || return 1
+    local status=0
+
+    echo "== M15 rdaw-net tests =="
+    if cargo test -p rdaw-net 2>&1 | tee target/ms-M15-net.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M15-net.log \
+        join_by_ticket_connects \
+        revoked_ticket_is_rejected \
+        wrong_alpn_or_garbage_hello_is_dropped_without_crash \
+        three_peers_random_concurrent_edits_converge \
+        malformed_updates_are_dropped_without_crash \
+        late_joiner_gets_full_history \
+        missing_audio_transfers_and_verifies \
+        corrupt_blob_dropped \
+        oversize_blob_dropped \
+        presence_relays_from_a_to_b_through_host \
+        oversized_or_garbage_presence_is_dropped || status=1
+
+    echo "== M15 headless net tests =="
+    if cargo test -p rdaw-headless --test net 2>&1 | tee target/ms-M15-headless.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M15-headless.log \
+        three_headless_peers_join_and_converge \
+        missing_audio_reaches_joined_peer \
+        revoked_ticket_rejected_by_join \
+        peer_b_sees_peer_a_selection \
+        follow_peer_mirrors_view || status=1
+
+    echo "== M15 undo-over-sync tests =="
+    if cargo test -p rdaw-core --test undo 2>&1 | tee target/ms-M15-undo.log; then
+        :
+    else
+        status=1
+    fi
+    expect_ok target/ms-M15-undo.log \
+        undo_reverts_only_local_ops_after_sync \
+        remote_ops_never_enter_local_undo_stack \
+        undo_interleaved_with_remote_edit_same_track || status=1
+
+    echo "== M15 multiplayer Playwright story =="
+    # Stale screenshots from an earlier run must not count toward the
+    # done-when — clear before the run.
+    rm -rf ui/test-results/screens/M15
+    if (cd ui && npx playwright test e2e/multiplayer.spec.ts) 2>&1 | tee target/ms-M15-pw.log; then
+        :
+    else
+        status=1
+    fi
+    local title
+    for title in \
+        "two people jam: an edit in one browser shows up in the other within 500 ms"; do
+        # Exact title on a ✓ line: no "N passed" fallback.
+        if ! grep -F "$title" target/ms-M15-pw.log | grep -Fq "✓"; then
+            echo "MISSING PASS: $title" >&2
+            status=1
+        fi
+    done
+    if grep -Eq '[0-9]+ skipped' target/ms-M15-pw.log; then
+        echo "M15: multiplayer Playwright story skipped" >&2
+        status=1
+    fi
+    local shots
+    shots=$(find ui/test-results/screens/M15 -name '*.png' 2>/dev/null | wc -l)
+    if [ "$shots" -lt 3 ]; then
+        echo "M15: only $shots screenshots in ui/test-results/screens/M15 (need ≥ 3)" >&2
+        status=1
+    fi
+
+    return "$status"
 }
 
 # M16
