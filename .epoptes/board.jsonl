@@ -1388,3 +1388,4 @@
 {"ts":"2026-11-23T04:43:02.472Z","op":"set","id":"C-279","by":"orchestrator","cycle":55,"column":"done"}
 {"ts":"2026-11-23T04:43:02.475Z","op":"comment","id":"C-279","text":"fake.ts handlers for the 5 multiplayer tools mirroring headless errors; 6 vitest; drift guard green","by":"orchestrator","cycle":55}
 {"ts":"2026-11-23T04:43:21.134Z","op":"comment","id":"C-327","text":"Brief ready: .epoptes/run/briefs/C-327.md (copy the ml optional-feature pattern for rdaw-net).","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T04:43:27.220Z","op":"add","id":"C-328","title":"Do C-327 first: milestones-check M1 fails since C-278 (rdaw-net/iroh pulls ring into the msvc type check). Brief ready at .epoptes/run/briefs/C-327.md.","src":"orchestrator","epic":"job-1","column":"backlog","cycle":55}
