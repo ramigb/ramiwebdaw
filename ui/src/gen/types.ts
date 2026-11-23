@@ -461,6 +461,12 @@ export type Command =
          * Id of an existing pattern.
          */
         pattern: string;
+        /**
+         * When true, every clip that plays this pattern and whose len
+         * equals the OLD pattern length gets the new length, in the
+         * same undo step. Default false.
+         */
+        resize_clips?: boolean | null;
         [k: string]: unknown;
       };
       cmd: "set_pattern_length";

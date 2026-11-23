@@ -1293,7 +1293,7 @@
       "name": "set_swing"
     },
     {
-      "description": "Set a pattern's loop length.\n\n`pattern`: id of an existing pattern (an unknown id errors and\nlists the valid ones). `length_ticks`: new length in ticks — must\nbe a multiple of 240 within 240–245760 (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240). Non-destructive: notes starting at or\npast the new length stay in the document, silent, and play again\nwhen the pattern grows back. Row lengths above the new step count\nread as the step count until then. Returns\n`{\"length_ticks\":<ticks>}`. Undoable.\n\nExample: `{\"cmd\":\"set_pattern_length\",\"args\":{\"pattern\":\"p3f9k1\",\"length_ticks\":7680}}`",
+      "description": "Set a pattern's loop length.\n\n`pattern`: id of an existing pattern (an unknown id errors and\nlists the valid ones). `length_ticks`: new length in ticks — must\nbe a multiple of 240 within 240–245760 (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240). Non-destructive: notes starting at or\npast the new length stay in the document, silent, and play again\nwhen the pattern grows back. Row lengths above the new step count\nread as the step count until then.\n\n`resize_clips`: when true, every clip that plays this pattern\n(its slot's ACTIVE alternative) and whose len equals the OLD\npattern length gets the new length, in the same undo step;\ndefault false. Clips on a slot where this pattern is an inactive\nalternative are never touched or listed. Returns\n`{\"length_ticks\":<ticks>,\"resized_clips\":[<clip ids>],\n\"shorter_clips\":[<clip ids>]}` — `shorter_clips` lists linked\nclips still shorter than the new length (their tail stays\nsilent); when non-empty a `\"hint\"` explains the fix (trim_clip\nor this command again with resize_clips:true). Undoable.\n\nExample: `{\"cmd\":\"set_pattern_length\",\"args\":{\"pattern\":\"p3f9k1\",\"length_ticks\":7680,\"resize_clips\":true}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -1306,6 +1306,14 @@
           "pattern": {
             "description": "Id of an existing pattern.",
             "type": "string"
+          },
+          "resize_clips": {
+            "default": null,
+            "description": "When true, every clip that plays this pattern and whose len\nequals the OLD pattern length gets the new length, in the\nsame undo step. Default false.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [

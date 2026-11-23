@@ -1213,6 +1213,124 @@ describe("FakeTransport stacks", () => {
   });
 });
 
+describe("FakeTransport set_pattern_length", () => {
+  /** Track + one pattern clip at the pattern's default 1-bar length. */
+  const seed = async (t: FakeTransport) => {
+    const tr = await cmd(t, "add_track", { kind: "instrument" });
+    if (!tr.ok) throw new Error(tr.error.message);
+    const track = (tr.value as { track_id: string }).track_id;
+    const pat = await cmd(t, "create_pattern", { track });
+    if (!pat.ok) throw new Error(pat.error.message);
+    const { pattern_id, slot_id } = pat.value as {
+      pattern_id: string;
+      slot_id: string;
+    };
+    const made = await cmd(t, "add_pattern_clip", {
+      track,
+      slot: slot_id,
+      start: 0,
+    });
+    if (!made.ok) throw new Error(made.error.message);
+    return {
+      track,
+      pattern_id,
+      slot_id,
+      clip_id: (made.value as { clip_id: string }).clip_id,
+    };
+  };
+
+  const clipLen = async (t: FakeTransport, track: string, clip: string) => {
+    const ctx = (await t.query({ query: "get_track", args: { track } })) as {
+      track: { clips: { id: string; len: number }[] };
+    };
+    return ctx.track.clips.find((c) => c.id === clip)!.len;
+  };
+
+  const patternLen = async (t: FakeTransport, pattern: string) => {
+    const ctx = (await t.query({
+      query: "get_pattern",
+      args: { pattern },
+    })) as { pattern: { length_ticks: number } };
+    return ctx.pattern.length_ticks;
+  };
+
+  it("set_pattern_length reports shorter clips and resizes with resize_clips", async () => {
+    const t = new FakeTransport();
+    const { track, pattern_id, slot_id, clip_id } = await seed(t);
+
+    // resize_clips must be a boolean when passed.
+    const badFlag = await cmd(t, "set_pattern_length", {
+      pattern: pattern_id,
+      length_ticks: 7680,
+      resize_clips: "yes",
+    });
+    expect(badFlag.ok).toBe(false);
+    if (!badFlag.ok) expect(badFlag.error.code).toBe("invalid_args");
+
+    // Growing without the flag leaves the linked clip at the old
+    // length and reports it, with a hint that says how to fix it.
+    const grew = await cmd(t, "set_pattern_length", {
+      pattern: pattern_id,
+      length_ticks: 7680,
+    });
+    expect(grew.ok).toBe(true);
+    if (!grew.ok) return;
+    const gv = grew.value as {
+      length_ticks: number;
+      resized_clips: string[];
+      shorter_clips: string[];
+      hint?: string;
+    };
+    expect(gv.length_ticks).toBe(7680);
+    expect(gv.resized_clips).toEqual([]);
+    expect(gv.shorter_clips).toEqual([clip_id]);
+    expect(gv.hint).toContain(clip_id);
+    expect(gv.hint).toContain("7680");
+    expect(gv.hint).toContain("resize_clips:true");
+    expect(await clipLen(t, track, clip_id)).toBe(3840);
+
+    await cmd(t, "undo", {});
+    expect(await patternLen(t, pattern_id)).toBe(3840);
+
+    // A second clip trimmed below the old length is linked but its
+    // len is not the old length — resize_clips leaves it, and it is
+    // still reported shorter.
+    const made = await cmd(t, "add_pattern_clip", {
+      track,
+      slot: slot_id,
+      start: 3840,
+    });
+    if (!made.ok) throw new Error(made.error.message);
+    const clip2 = (made.value as { clip_id: string }).clip_id;
+    const trimmed = await cmd(t, "trim_clip", { clip: clip2, len: 1920 });
+    if (!trimmed.ok) throw new Error(trimmed.error.message);
+
+    const resized = await cmd(t, "set_pattern_length", {
+      pattern: pattern_id,
+      length_ticks: 7680,
+      resize_clips: true,
+    });
+    expect(resized.ok).toBe(true);
+    if (!resized.ok) return;
+    const rv = resized.value as {
+      resized_clips: string[];
+      shorter_clips: string[];
+      hint?: string;
+    };
+    expect(rv.resized_clips).toEqual([clip_id]);
+    expect(rv.shorter_clips).toEqual([clip2]);
+    expect(rv.hint).toContain(clip2);
+    expect(await clipLen(t, track, clip_id)).toBe(7680);
+    expect(await clipLen(t, track, clip2)).toBe(1920);
+
+    // The pattern change and the clip resize are one undo step.
+    await cmd(t, "undo", {});
+    expect(await patternLen(t, pattern_id)).toBe(3840);
+    expect(await clipLen(t, track, clip_id)).toBe(3840);
+    expect(await clipLen(t, track, clip2)).toBe(1920);
+  });
+});
+
 describe("FakeTransport pads", () => {
   const kitTrack = async (t: FakeTransport) => {
     const r = await t.dispatch({

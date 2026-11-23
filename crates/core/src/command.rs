@@ -639,16 +639,31 @@ pub enum Command {
     /// 3840, one 16th step = 240). Non-destructive: notes starting at or
     /// past the new length stay in the document, silent, and play again
     /// when the pattern grows back. Row lengths above the new step count
-    /// read as the step count until then. Returns
-    /// `{"length_ticks":<ticks>}`. Undoable.
+    /// read as the step count until then.
     ///
-    /// Example: `{"cmd":"set_pattern_length","args":{"pattern":"p3f9k1","length_ticks":7680}}`
+    /// `resize_clips`: when true, every clip that plays this pattern
+    /// (its slot's ACTIVE alternative) and whose len equals the OLD
+    /// pattern length gets the new length, in the same undo step;
+    /// default false. Clips on a slot where this pattern is an inactive
+    /// alternative are never touched or listed. Returns
+    /// `{"length_ticks":<ticks>,"resized_clips":[<clip ids>],
+    /// "shorter_clips":[<clip ids>]}` — `shorter_clips` lists linked
+    /// clips still shorter than the new length (their tail stays
+    /// silent); when non-empty a `"hint"` explains the fix (trim_clip
+    /// or this command again with resize_clips:true). Undoable.
+    ///
+    /// Example: `{"cmd":"set_pattern_length","args":{"pattern":"p3f9k1","length_ticks":7680,"resize_clips":true}}`
     SetPatternLength {
         /// Id of an existing pattern.
         pattern: String,
         /// New pattern length in ticks: a multiple of 240 within
         /// 240–245760 (one bar is 3840).
         length_ticks: u64,
+        /// When true, every clip that plays this pattern and whose len
+        /// equals the OLD pattern length gets the new length, in the
+        /// same undo step. Default false.
+        #[serde(default)]
+        resize_clips: Option<bool>,
     },
 
     /// Set the step count of one step-sequencer row (polymeter), or reset

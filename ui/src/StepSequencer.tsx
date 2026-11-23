@@ -416,6 +416,9 @@ export default function StepSequencer(props: {
                       pattern: pid,
                       length_ticks:
                         Math.round(Number(input.value)) * STEP_TICKS,
+                      // Growing the pattern grows its playlist clips
+                      // in the same commit, so the new steps sound.
+                      resize_clips: true,
                     },
                   },
                   { input, mirror: () => String(patternSteps()) },

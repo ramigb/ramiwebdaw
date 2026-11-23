@@ -206,7 +206,7 @@ describe("step sequencer", () => {
     });
     expect(spy).toHaveBeenCalledWith({
       cmd: "set_pattern_length",
-      args: { pattern, length_ticks: 8 * 240 },
+      args: { pattern, length_ticks: 8 * 240, resize_clips: true },
     });
     await waitFor(() =>
       expect(queryAllByTestId(/^step-36-\d+$/)).toHaveLength(8),

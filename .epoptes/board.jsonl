@@ -1325,3 +1325,7 @@
 {"ts":"2026-11-22T23:32:21.021Z","op":"set","id":"C-216","by":"orchestrator","cycle":51,"column":"review"}
 {"ts":"2026-11-22T23:45:18.829Z","op":"set","id":"C-216","by":"orchestrator","cycle":51,"column":"done"}
 {"ts":"2026-11-22T23:45:18.832Z","op":"comment","id":"C-216","text":"fill_from_curve splits clips at section edges in the fill branch so each piece takes its own section's verdict, no double-play; sounding = overlap in fill tests + hero5 check.ts; test fill_splits_a_clip_spanning_intro_and_hook; M10 gate PASS","by":"orchestrator","cycle":51}
+{"ts":"2026-11-22T23:47:24.398Z","op":"set","id":"C-294","by":"orchestrator","cycle":52,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T00:02:42.471Z","op":"set","id":"C-294","by":"orchestrator","cycle":52,"column":"review"}
+{"ts":"2026-11-23T00:02:42.794Z","op":"set","id":"C-294","by":"orchestrator","cycle":52,"column":"done"}
+{"ts":"2026-11-23T00:02:42.797Z","op":"comment","id":"C-294","text":"set_pattern_length returns resized_clips/shorter_clips + hint; resize_clips:true grows active-variant clips at the old length in one undo step; Step sequencer passes it; fake.ts mirrors; 3 core tests + vitest; check.sh green (target/check-c52.log)","by":"orchestrator","cycle":52}

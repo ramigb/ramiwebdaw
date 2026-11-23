@@ -1106,7 +1106,10 @@ impl Core {
             Command::SetPatternLength {
                 pattern,
                 length_ticks,
-            } => self.set_pattern_length(&pattern, length_ticks, &origin),
+                resize_clips,
+            } => {
+                self.set_pattern_length(&pattern, length_ticks, resize_clips.unwrap_or(false), &origin)
+            }
             Command::SetRowLength {
                 pattern,
                 key,
@@ -5223,11 +5226,20 @@ impl Core {
     /// `create_pattern`, then writes it inside ONE commit. Notes are
     /// never touched — notes at or past the new length stay in the doc
     /// (silent: the engine compiler skips `start >= length_ticks`) and
-    /// come back when the pattern grows again.
+    /// come back when the pattern grows again. A "linked clip" is a
+    /// pattern clip whose slot's ACTIVE variant is this pattern — clips
+    /// on a slot where the pattern is an inactive alternative are
+    /// neither resized nor listed. With `resize_clips`, every linked
+    /// clip whose len equals the OLD length gets the new length inside
+    /// the same commit; a deliberately trimmed clip keeps its len.
+    /// The reply always reports `resized_clips` and `shorter_clips`
+    /// (linked clips still shorter than the new length), plus a `hint`
+    /// naming them when any remain.
     fn set_pattern_length(
         &mut self,
         pattern: &str,
         length_ticks: u64,
+        resize_clips: bool,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
@@ -5242,18 +5254,79 @@ impl Core {
                 "length_ticks must be a multiple of {PATTERN_LEN_STEP} between {PATTERN_LEN_MIN} and {PATTERN_LEN_MAX} (got {length_ticks}). One bar is 3840, one step is 240. Example: {{\"length_ticks\":7680}}"
             )));
         }
+        // Linked clips: pattern clips whose slot's active variant is
+        // this pattern, as `(clip_id, len)` pairs.
+        let linked: Vec<(&str, u64)> = project
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter_map(|c| match c {
+                Clip::PatternClip { id, slot, len, .. } => project
+                    .slots
+                    .get(slot.as_str())
+                    .and_then(|s| s.variants.get(s.active))
+                    .filter(|pid| pid.as_str() == pat.id)
+                    .map(|_| (id.as_str(), *len)),
+                _ => None,
+            })
+            .collect();
+        // Only clips still at the OLD length resize — a clip trimmed
+        // to a custom len is left alone and reported as shorter.
+        let mut resized: Vec<String> = if resize_clips {
+            linked
+                .iter()
+                .filter(|(_, len)| *len == pat.length_ticks)
+                .map(|(id, _)| id.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        resized.sort_unstable();
+        // Resized clips land exactly on the new length, so only
+        // untouched linked clips shorter than it are listed.
+        let mut shorter: Vec<String> = linked
+            .iter()
+            .filter(|(id, len)| *len < length_ticks && !resized.iter().any(|r| r == id))
+            .map(|(id, _)| id.to_string())
+            .collect();
+        shorter.sort_unstable();
         let pat_id = pat.id.clone();
         let pat_name = pat.name.clone();
+        let clip_lens: Vec<String> = resized.clone();
         self.commit(
             origin.clone(),
             &format!("Set length of \"{pat_name}\" to {length_ticks} ticks"),
             move |root| {
                 pattern_map(root, &pat_id)?.insert("length_ticks", length_ticks as i64)?;
+                for cid in &clip_lens {
+                    clip_map(root, cid)?.insert("len", length_ticks as i64)?;
+                }
                 Ok(())
             },
         )?;
+        let hint = shorter.first().map(|first| {
+            let n = shorter.len();
+            let (noun, verb, pronoun) = if n == 1 {
+                ("clip", "is", "it")
+            } else {
+                ("clips", "are", "them")
+            };
+            format!(
+                "{n} {noun} that play{} this pattern ({}) {verb} shorter than its new length {length_ticks}, so the end of the pattern is silent there. Grow {pronoun} with trim_clip {{\"clip\":\"{first}\",\"len\":{length_ticks}}}, or call set_pattern_length again with resize_clips:true.",
+                if n == 1 { "s" } else { "" },
+                shorter.join(", ")
+            )
+        });
+        let mut value = json!({
+            "length_ticks": length_ticks,
+            "resized_clips": resized,
+            "shorter_clips": shorter,
+        });
+        if let Some(hint) = hint {
+            value["hint"] = json!(hint);
+        }
         Ok(DispatchOk {
-            value: json!({ "length_ticks": length_ticks }),
+            value,
             changed: true,
         })
     }

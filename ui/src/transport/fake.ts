@@ -4483,11 +4483,60 @@ export class FakeTransport implements Transport {
       case "set_pattern_length": {
         const pattern = this.requirePattern(args.pattern);
         if (!("id" in pattern)) return pattern;
+        if (
+          args.resize_clips !== undefined &&
+          args.resize_clips !== null &&
+          typeof args.resize_clips !== "boolean"
+        ) {
+          return err(
+            "invalid_args",
+            `resize_clips must be true or false (got ${JSON.stringify(args.resize_clips)}). Example: {"pattern":"${pattern.id}","length_ticks":7680,"resize_clips":true}`,
+          );
+        }
         const badLength = this.checkPatternLength(args.length_ticks);
         if (badLength !== null) return err("invalid_args", badLength);
+        const newLength = args.length_ticks as number;
+        const oldLength = pattern.length_ticks;
+        // Clips that play this pattern: their slot's active variant
+        // is it. resize_clips grows (or shrinks) the ones still at
+        // the old length in the same commit; the rest are reported
+        // so the caller can decide what to do about the silent tail.
+        const linked: FakePatternClip[] = [];
+        for (const t of this.project.tracks) {
+          for (const c of t.clips) {
+            if (c.type !== "pattern_clip") continue;
+            const slot = this.project.slots[c.slot];
+            if (
+              slot !== undefined &&
+              slot.variants[slot.active] === pattern.id
+            ) {
+              linked.push(c);
+            }
+          }
+        }
+        const resize = args.resize_clips === true;
+        const resized = linked.filter(
+          (c) => resize && c.len === oldLength,
+        );
         this.commit();
-        pattern.length_ticks = args.length_ticks as number;
-        return ok({ length_ticks: args.length_ticks }, true);
+        pattern.length_ticks = newLength;
+        for (const c of resized) c.len = newLength;
+        const shorter = linked
+          .filter((c) => c.len < newLength)
+          .map((c) => c.id)
+          .sort();
+        const value: Record<string, unknown> = {
+          length_ticks: newLength,
+          resized_clips: resized.map((c) => c.id).sort(),
+          shorter_clips: shorter,
+        };
+        if (shorter.length > 0) {
+          const n = shorter.length;
+          value.hint =
+            `${n} ${n === 1 ? "clip" : "clips"} that ${n === 1 ? "plays" : "play"} this pattern (${shorter.join(", ")}) ${n === 1 ? "is" : "are"} shorter than its new length ${newLength}, so the end of the pattern is silent there. ` +
+            `Grow ${n === 1 ? "it" : "them"} with trim_clip {"clip":"${shorter[0]}","len":${newLength}}, or call set_pattern_length again with resize_clips:true.`;
+        }
+        return ok(value, true);
       }
       case "set_row_length": {
         const pattern = this.requirePattern(args.pattern);

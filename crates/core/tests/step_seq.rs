@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use loro::{LoroList, LoroMap};
-use rdaw_core::{Command, Core, Origin, ProjectDoc, Query};
+use rdaw_core::{Clip, Command, Core, Origin, ProjectDoc, Query};
 use serde_json::json;
 
 fn user() -> Origin {
@@ -229,6 +229,7 @@ fn set_pattern_length_keeps_notes_beyond_end() {
             Command::SetPatternLength {
                 pattern: pattern.clone(),
                 length_ticks: 1920,
+                resize_clips: None,
             },
             user(),
         )
@@ -245,6 +246,7 @@ fn set_pattern_length_keeps_notes_beyond_end() {
         Command::SetPatternLength {
             pattern: pattern.clone(),
             length_ticks: 3840,
+            resize_clips: None,
         },
         user(),
     )
@@ -258,6 +260,7 @@ fn set_pattern_length_keeps_notes_beyond_end() {
                 Command::SetPatternLength {
                     pattern: pattern.clone(),
                     length_ticks: bad,
+                    resize_clips: None,
                 },
                 user(),
             )
@@ -267,6 +270,139 @@ fn set_pattern_length_keeps_notes_beyond_end() {
             "error names the rule: {e}"
         );
     }
+}
+
+/// A one-bar pattern + slot plus a one-bar clip on it — the fixture for
+/// the linked-clip `set_pattern_length` tests. Returns (pattern, clip).
+fn pattern_with_clip(core: &mut Core) -> (String, String) {
+    let track = add_track(core);
+    let pattern = create_pattern(core, &track);
+    let clip = core
+        .dispatch(
+            Command::AddPatternClip {
+                track,
+                slot: None,
+                pattern: Some(pattern.clone()),
+                start: 0,
+                len: None,
+            },
+            user(),
+        )
+        .expect("add_pattern_clip")
+        .value["clip_id"]
+        .as_str()
+        .expect("clip_id")
+        .to_string();
+    (pattern, clip)
+}
+
+/// The materialized `len` of a pattern clip.
+fn clip_len(core: &Core, clip: &str) -> u64 {
+    core.project()
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find_map(|c| match c {
+            Clip::PatternClip { id, len, .. } if id == clip => Some(*len),
+            _ => None,
+        })
+        .expect("clip materialized")
+}
+
+#[test]
+fn set_pattern_length_reports_shorter_clips() {
+    let mut core = Core::new_empty();
+    let (pattern, clip) = pattern_with_clip(&mut core); // 1-bar pattern + clip
+
+    // Growing without resize_clips leaves the clip at the old length —
+    // the reply names it and explains the fix.
+    let r = core
+        .dispatch(
+            Command::SetPatternLength {
+                pattern: pattern.clone(),
+                length_ticks: 7680,
+                resize_clips: None,
+            },
+            user(),
+        )
+        .expect("set_pattern_length 7680");
+    assert_eq!(r.value["length_ticks"], json!(7680));
+    assert_eq!(r.value["shorter_clips"], json!([clip.as_str()]));
+    assert_eq!(r.value["resized_clips"], json!([]));
+    let hint = r.value["hint"].as_str().expect("hint");
+    assert!(hint.contains(&clip), "hint names the clip id: {hint}");
+    assert!(hint.contains("resize_clips"), "hint names the fix: {hint}");
+    assert_eq!(clip_len(&core, &clip), 3840, "clip keeps its length");
+}
+
+#[test]
+fn set_pattern_length_resize_clips_grows_linked_clips_in_one_undo() {
+    let mut core = Core::new_empty();
+    let (pattern, clip) = pattern_with_clip(&mut core);
+
+    let r = core
+        .dispatch(
+            Command::SetPatternLength {
+                pattern: pattern.clone(),
+                length_ticks: 7680,
+                resize_clips: Some(true),
+            },
+            user(),
+        )
+        .expect("set_pattern_length resize_clips");
+    assert_eq!(r.value["length_ticks"], json!(7680));
+    assert_eq!(r.value["resized_clips"], json!([clip.as_str()]));
+    assert_eq!(r.value["shorter_clips"], json!([]));
+    assert!(r.value["hint"].is_null(), "no hint left: {}", r.value);
+    assert_eq!(clip_len(&core, &clip), 7680, "clip grew with the pattern");
+    assert_eq!(core.project().patterns[&pattern].length_ticks, 7680);
+
+    // Pattern + clip were one commit: a single undo restores both.
+    let r = core.dispatch(Command::Undo {}, user()).expect("undo");
+    assert_eq!(r.value["undone"], json!(true));
+    assert_eq!(core.project().patterns[&pattern].length_ticks, 3840);
+    assert_eq!(clip_len(&core, &clip), 3840);
+}
+
+#[test]
+fn set_pattern_length_ignores_clips_of_inactive_alternatives() {
+    let mut core = Core::new_empty();
+    let (pattern, clip) = pattern_with_clip(&mut core);
+    // Push a second variant onto the clip's slot and make it active —
+    // the clip now plays the alternative, not `pattern`.
+    let slot = core
+        .project()
+        .slots
+        .values()
+        .find(|s| s.variants.iter().any(|v| v == &pattern))
+        .expect("slot holding the pattern")
+        .id
+        .clone();
+    core.dispatch(
+        Command::AddAlternative {
+            slot: slot.clone(),
+            from: Some("copy_active".to_string()),
+            pattern_id: None,
+        },
+        user(),
+    )
+    .expect("add_alternative");
+
+    let r = core
+        .dispatch(
+            Command::SetPatternLength {
+                pattern: pattern.clone(),
+                length_ticks: 7680,
+                resize_clips: Some(true),
+            },
+            user(),
+        )
+        .expect("set_pattern_length on inactive variant");
+    assert_eq!(r.value["length_ticks"], json!(7680));
+    assert_eq!(r.value["resized_clips"], json!([]));
+    assert_eq!(r.value["shorter_clips"], json!([]));
+    assert!(r.value["hint"].is_null(), "no hint: {}", r.value);
+    assert_eq!(clip_len(&core, &clip), 3840, "clip untouched");
 }
 
 #[test]
