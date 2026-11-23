@@ -4992,7 +4992,7 @@
       "name": "run_latency_calibration"
     },
     {
-      "description": "Export the mix to a stereo PCM WAV file on this machine.\n\nRenders the project offline through the same engine path\n`render_and_analyze` uses — the exported WAV is bit-identical to\nthat render — and writes it with no dither and no reverb tail:\nthe file is exactly the rendered span long. Served by the host\n(the app or `rdaw-headless`) on values only — the document, the\nlive engine and the transport are never touched, so it is safe\nduring playback; a document-only core answers `engine_required`.\nNOT undoable, no history entry.\n\n`path`: the `.wav` file to write. An absolute path is used as-is\n(missing parent directories are created); a relative path lands\nunder `<project dir>/exports/`; omit it for\n`<project dir>/exports/<project name>.wav`. On an unsaved\nproject a relative or omitted path errors — pass an absolute\n`.wav` path or `save_project` first. A path that would\noverwrite an imported audio file or a file under a library\nfolder is rejected — exports never destroy source audio.\nOnly `.wav` for now; a `.mp3` path errors (MP3 export is not\nimplemented yet).\n`bit_depth`: `16` or `24`, default `24`.\n`sample_rate`: `44100` or `48000`, default `48000`.\n`span`: `\"song\"` (default — tick 0 to the end of the last clip)\nor `\"loop\"` (the project loop region — errors when none is set;\nmake one with `set_loop`).\n`range`: an explicit tick range `{start,end}` (PPQ 960, 4/4:\n1 bar = 3840, `end` > `start`) — overrides `span`.\n\nReturns `{path, frames, seconds, sample_rate, bit_depth,\npeak_db}` — `peak_db` is the rendered stereo peak in dBFS,\n`null` for digital silence. A `warning` field appears when the\npost-export taste signal could not be saved; the export itself\nstill succeeded.\n\nExample: `{\"cmd\":\"export_mix\",\"args\":{\"path\":\"/home/me/mix.wav\",\"bit_depth\":16,\"sample_rate\":44100}}`",
+      "description": "Export the mix to a stereo audio file on this machine — PCM\nWAV or MP3, picked by the `path` extension.\n\nRenders the project offline through the same engine path\n`render_and_analyze` uses — a `.wav` export is bit-identical to\nthat render, an `.mp3` export is the same render encoded to\nLAME MP3 (CBR, joint stereo, Xing/Info tag so gapless players\ntrim encoder delay) — and writes it with no dither and no\nreverb tail: the file is exactly the rendered span long. Served\nby the host (the app or `rdaw-headless`) on values only — the\ndocument, the live engine and the transport are never touched,\nso it is safe during playback; a document-only core answers\n`engine_required`. NOT undoable, no history entry.\n\n`path`: the `.wav` or `.mp3` file to write — the extension is\nthe format. An absolute path is used as-is (missing parent\ndirectories are created); a relative path lands under\n`<project dir>/exports/`; omit it for\n`<project dir>/exports/<project name>.wav`. On an unsaved\nproject a relative or omitted path errors — pass an absolute\npath or `save_project` first. A path that would overwrite an\nimported audio file or a file under a library folder is\nrejected — exports never destroy source audio. Any other\nextension errors; a `.mp3` path also errors when the build has\nno MP3 encoder.\n`bit_depth`: `16` or `24`, default `24` — WAV only; passing it\nwith an `.mp3` path errors.\n`bitrate_kbps`: `128`, `160`, `192`, `224`, `256` or `320`,\ndefault `320` — MP3 only; passing it with a `.wav` path errors.\n`sample_rate`: `44100` or `48000`, default `48000`.\n`span`: `\"song\"` (default — tick 0 to the end of the last clip)\nor `\"loop\"` (the project loop region — errors when none is set;\nmake one with `set_loop`).\n`range`: an explicit tick range `{start,end}` (PPQ 960, 4/4:\n1 bar = 3840, `end` > `start`) — overrides `span`.\n\nReturns `{path, format, frames, seconds, sample_rate, peak_db}`\nplus `bit_depth` (WAV) or `bitrate_kbps` (MP3) — `peak_db` is\nthe rendered stereo peak in dBFS, `null` for digital silence.\nA `warning` field appears when the post-export taste signal\ncould not be saved; the export itself still succeeded.\n\nAn MP3 at 192 kbps: `{\"cmd\":\"export_mix\",\"args\":{\"path\":\"/home/me/mix.mp3\",\"bitrate_kbps\":192}}`\n\nExample: `{\"cmd\":\"export_mix\",\"args\":{\"path\":\"/home/me/mix.wav\",\"bit_depth\":16,\"sample_rate\":44100}}`",
       "input_schema": {
         "$defs": {
           "AutoSliceMethod": {
@@ -5292,7 +5292,18 @@
         "properties": {
           "bit_depth": {
             "default": null,
-            "description": "PCM bit depth: `16` or `24` (default `24`).",
+            "description": "PCM bit depth: `16` or `24` (default `24`) — WAV only.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "bitrate_kbps": {
+            "default": null,
+            "description": "MP3 bitrate in kbps: `128`, `160`, `192`, `224`, `256` or\n`320` (default `320`) — MP3 only.",
             "format": "uint16",
             "maximum": 65535,
             "minimum": 0,
@@ -5303,7 +5314,7 @@
           },
           "path": {
             "default": null,
-            "description": "Output `.wav` path: absolute, or relative to\n`<project dir>/exports/`; omit for\n`<project dir>/exports/<project name>.wav`.",
+            "description": "Output `.wav` or `.mp3` path (the extension picks the\nformat): absolute, or relative to\n`<project dir>/exports/`; omit for\n`<project dir>/exports/<project name>.wav`.",
             "type": [
               "string",
               "null"

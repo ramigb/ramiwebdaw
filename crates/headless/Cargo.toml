@@ -39,15 +39,24 @@ schemars = "1"
 serde_json = "1.0.154"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
 tokio-tungstenite = "0.30"
+# MP3 encoding for export_mix `.mp3` output: LAME CBR + Xing/Info tag.
+# Optional (feature `mp3`, default-on): mp3lame-sys builds the LAME C
+# sources, needing a C toolchain the WSL msvc type check lacks, so that
+# check builds rdaw-headless with --no-default-features. src-tauri
+# depends on rdaw-headless with default features and keeps it.
+mp3lame-encoder = { version = "0.3.0", optional = true }
 
 [dev-dependencies]
 rdaw-kit-gen = { path = "../../assets/kit/generate" }
+# MP3 decode in the export_mix tests: verifies exported .mp3 files
+# round-trip through a gapless decoder.
+symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "process", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["connect"] }
 
 [features]
-default = ["ml", "net"]
+default = ["ml", "net", "mp3"]
 # Local AI: model download + embedding index behind download_model /
 # ml_status. Off under --no-default-features (the WSL msvc type check)
 # because rdaw-ml's ring/ureq C build needs lib.exe/cl.exe.
@@ -56,6 +65,10 @@ ml = ["dep:rdaw-ml"]
 # list_peers / revoke_invites. Off under --no-default-features (the WSL
 # msvc type check) because rdaw-net's iroh → ring build needs lib.exe.
 net = ["dep:rdaw-net"]
+# MP3 export: LAME encoder behind export_mix's `.mp3` output. Off under
+# --no-default-features (the WSL msvc type check) because mp3lame-sys's
+# LAME C build needs a C toolchain.
+mp3 = ["dep:mp3lame-encoder"]
 # Live device output via cpal (rdaw-engine's `audio-out`): --ws,
 # --mcp-stdio and the Tauri app play through the real sound card. Off by
 # default: WSL has no ALSA headers, and tests must not need a device.

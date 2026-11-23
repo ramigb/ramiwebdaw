@@ -684,18 +684,41 @@ impl Dispatcher {
     /// `export_mix`: render the requested span through the shared
     /// [`render_range`](Self::render_range) path at the chosen rate —
     /// on values only, the live engine, the transport and the doc are
-    /// never touched — quantize to 16/24-bit PCM and write a stereo
-    /// WAV, then fold the mix into the active taste profile once via
+    /// never touched — write a stereo WAV (16/24-bit PCM) or MP3
+    /// (LAME CBR), picked by the path's extension, then fold the mix
+    /// into the active taste profile once via
     /// [`Core::record_export_signal`]. A taste-save failure surfaces
     /// as a `warning` field in the reply, never as an error.
     fn export_mix(
         &mut self,
         path: Option<String>,
         bit_depth: Option<u16>,
+        bitrate_kbps: Option<u16>,
         sample_rate: Option<u32>,
         span: Option<String>,
         range: Option<TickRange>,
     ) -> Result<Value, CoreError> {
+        // The extension is the format (an omitted path lands on
+        // <slug>.wav); format-specific args are checked before any
+        // render — the mismatched-arg errors name the right arg to use.
+        let wants_mp3 = path
+            .as_deref()
+            .and_then(|p| Path::new(p).extension())
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+        if wants_mp3 {
+            if bit_depth.is_some() {
+                return Err(CoreError::new(
+                    "invalid_args",
+                    "bit_depth applies to .wav only; use bitrate_kbps for .mp3".to_string(),
+                ));
+            }
+        } else if bitrate_kbps.is_some() {
+            return Err(CoreError::new(
+                "invalid_args",
+                "bitrate_kbps applies to .mp3 only; use bit_depth for .wav".to_string(),
+            ));
+        }
         let bit_depth = bit_depth.unwrap_or(24);
         if !matches!(bit_depth, 16 | 24) {
             return Err(CoreError::new(
@@ -703,6 +726,18 @@ impl Dispatcher {
                 format!("bit_depth must be 16 or 24 (got {bit_depth})"),
             ));
         }
+        let bitrate_kbps = if wants_mp3 {
+            let b = bitrate_kbps.unwrap_or(320);
+            if !matches!(b, 128 | 160 | 192 | 224 | 256 | 320) {
+                return Err(CoreError::new(
+                    "invalid_args",
+                    format!("bitrate_kbps must be one of 128, 160, 192, 224, 256, 320 (got {b})"),
+                ));
+            }
+            Some(b)
+        } else {
+            None
+        };
         let rate = sample_rate.unwrap_or(RENDER_RATE);
         if !matches!(rate, 44_100 | 48_000) {
             return Err(CoreError::new(
@@ -739,18 +774,39 @@ impl Dispatcher {
         };
         let target = self.export_target(path.as_deref())?;
         let r = self.render_range(range, None, rate, "export_mix")?;
-        write_wav(&target, &r.stereo, rate, bit_depth)?;
         let frames = r.stereo.len() / 2;
-        let mut out = json!({
-            "path": target.to_string_lossy(),
-            "frames": frames,
-            "seconds": frames as f64 / f64::from(rate),
-            "sample_rate": rate,
-            "bit_depth": bit_depth,
-            // Same convention as analyze_features' peak_db: null for
-            // digital silence, else dBFS at 0.1 precision.
-            "peak_db": peak_db_json(&r.stereo),
-        });
+        let mut out = match bitrate_kbps {
+            Some(kbps) => {
+                write_mp3(&target, &r.stereo, rate, kbps)?;
+                json!({
+                    "path": target.to_string_lossy(),
+                    "format": "mp3",
+                    "frames": frames,
+                    "seconds": frames as f64 / f64::from(rate),
+                    "sample_rate": rate,
+                    "bitrate_kbps": kbps,
+                    // Same convention as analyze_features' peak_db:
+                    // null for digital silence, else dBFS at 0.1
+                    // precision.
+                    "peak_db": peak_db_json(&r.stereo),
+                })
+            }
+            None => {
+                write_wav(&target, &r.stereo, rate, bit_depth)?;
+                json!({
+                    "path": target.to_string_lossy(),
+                    "format": "wav",
+                    "frames": frames,
+                    "seconds": frames as f64 / f64::from(rate),
+                    "sample_rate": rate,
+                    "bit_depth": bit_depth,
+                    // Same convention as analyze_features' peak_db:
+                    // null for digital silence, else dBFS at 0.1
+                    // precision.
+                    "peak_db": peak_db_json(&r.stereo),
+                })
+            }
+        };
         // The file is fully written and flushed at this point: fold
         // the fader offsets into the taste profile exactly once. A
         // save failure rides the reply, never fails the export.
@@ -764,8 +820,9 @@ impl Dispatcher {
     /// apply the safety rules in order: the target may never BE one
     /// of the project's pool blobs or a file under a library folder
     /// (non-destructive audio is a non-negotiable — canonicalized
-    /// where it exists, so links resolve), and only `.wav` is
-    /// writable until MP3 export lands.
+    /// where it exists, so links resolve), and the extension must be
+    /// `.wav` or `.mp3` — `.mp3` additionally requires the `mp3`
+    /// build feature.
     fn export_target(&self, path: Option<&str>) -> Result<PathBuf, CoreError> {
         let needs_saved = || {
             CoreError::new(
@@ -800,7 +857,7 @@ impl Dispatcher {
                 return Err(CoreError::new(
                     "invalid_args",
                     format!(
-                        "path \"{}\" is the project audio file \"{id}\" — exports never overwrite source audio; pick another .wav path",
+                        "path \"{}\" is the project audio file \"{id}\" — exports never overwrite source audio; pick another export path",
                         target.display()
                     ),
                 ));
@@ -827,16 +884,26 @@ impl Dispatcher {
             .as_deref()
         {
             Some("wav") => Ok(target),
+            #[cfg(feature = "mp3")]
+            Some("mp3") => Ok(target),
+            #[cfg(not(feature = "mp3"))]
             Some("mp3") => Err(CoreError::new(
                 "invalid_args",
-                "export_mix writes .wav only for now — MP3 export is not implemented yet; use a .wav path",
+                "this build has no MP3 encoder; export a .wav path instead".to_string(),
             )),
             _ => Err(CoreError::new(
                 "invalid_args",
-                format!(
-                    "path \"{}\" must end in .wav — export_mix writes WAV files only",
-                    target.display()
-                ),
+                if cfg!(feature = "mp3") {
+                    format!(
+                        "path \"{}\" must end in .wav or .mp3 — export_mix writes WAV and MP3 files",
+                        target.display()
+                    )
+                } else {
+                    format!(
+                        "path \"{}\" must end in .wav — export_mix writes WAV files only (this build has no MP3 encoder)",
+                        target.display()
+                    )
+                },
             )),
         }
     }
@@ -1261,6 +1328,7 @@ impl Dispatcher {
                 if let Command::ExportMix {
                     path,
                     bit_depth,
+                    bitrate_kbps,
                     sample_rate,
                     span,
                     range,
@@ -1269,6 +1337,7 @@ impl Dispatcher {
                     let value = self.export_mix(
                         path.clone(),
                         *bit_depth,
+                        *bitrate_kbps,
                         *sample_rate,
                         span.clone(),
                         *range,
@@ -2765,6 +2834,95 @@ fn write_wav(path: &Path, samples: &[f32], rate: u32, bit_depth: u16) -> Result<
         }
     }
     w.finalize().map_err(io)
+}
+
+/// Write interleaved stereo f32 `samples` to `path` as a CBR MP3 at
+/// `rate`/`bitrate_kbps` through LAME (joint stereo, quality ~2 — the
+/// frontend's "standard" setting). `bWriteVbrTag` stays on so LAME
+/// emits a placeholder first frame while encoding; after the flush,
+/// `lame_get_lametag_frame` renders the real Xing/Info tag — which
+/// carries the encoder delay and end padding gapless decoders trim —
+/// and it is written over that placeholder, so the decoded length
+/// matches the rendered length to the sample. Errors are `io` naming
+/// the file or the failed stage.
+#[cfg(feature = "mp3")]
+fn write_mp3(path: &Path, samples: &[f32], rate: u32, bitrate_kbps: u16) -> Result<(), CoreError> {
+    use std::num::NonZeroU32;
+
+    use mp3lame_encoder::{Bitrate, Builder, FlushGap, InterleavedPcm, Mode, Quality, VbrMode};
+
+    let fail =
+        |what: String| CoreError::new("io", format!("cannot write \"{}\": {what}", path.display()));
+    let brate = match bitrate_kbps {
+        128 => Bitrate::Kbps128,
+        160 => Bitrate::Kbps160,
+        192 => Bitrate::Kbps192,
+        224 => Bitrate::Kbps224,
+        256 => Bitrate::Kbps256,
+        // `export_mix` validates the set before encoding; any other
+        // value defaults to the 320 ceiling rather than erroring here.
+        _ => Bitrate::Kbps320,
+    };
+    let mut builder =
+        Builder::new().ok_or_else(|| fail("MP3 encoder allocation failed".to_string()))?;
+    builder
+        .set_num_channels(2)
+        .and_then(|()| builder.set_sample_rate(rate))
+        .and_then(|()| builder.set_output_sample_rate(NonZeroU32::new(rate)))
+        .and_then(|()| builder.set_brate(brate))
+        .and_then(|()| builder.set_vbr_mode(VbrMode::Off))
+        .and_then(|()| builder.set_mode(Mode::JointStereo))
+        .and_then(|()| builder.set_quality(Quality::NearBest))
+        .and_then(|()| builder.set_to_write_vbr_tag(true))
+        .map_err(|e| fail(format!("MP3 encoder setup failed: {e:?}")))?;
+    let mut encoder = builder
+        .build()
+        .map_err(|e| fail(format!("MP3 encoder init failed: {e:?}")))?;
+
+    let frames = samples.len() / 2;
+    // Capacity sized for the whole input in one call, plus the flush
+    // tail LAME can emit (~7200 bytes).
+    let mut mp3 = Vec::with_capacity(mp3lame_encoder::max_required_buffer_size(frames) + 7200);
+    encoder
+        .encode_to_vec(InterleavedPcm(samples), &mut mp3)
+        .map_err(|e| fail(format!("MP3 encode failed: {e:?}")))?;
+    encoder
+        .flush_to_vec::<FlushGap>(&mut mp3)
+        .map_err(|e| fail(format!("MP3 flush failed: {e:?}")))?;
+
+    // Overwrite the placeholder first frame with the real Xing/Info
+    // tag — `lame_tag_size` is 0 when no tag was written, which makes
+    // `lame_tag_encode_to_vec` answer None.
+    let mut tag = Vec::with_capacity(encoder.lame_tag_size());
+    let tag_len = encoder
+        .lame_tag_encode_to_vec(&mut tag)
+        .map(|n| n.get())
+        .filter(|&n| n <= mp3.len())
+        .ok_or_else(|| fail("MP3 Xing/Info tag is unavailable".to_string()))?;
+    mp3[..tag_len].copy_from_slice(&tag);
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            CoreError::new("io", format!("cannot create \"{}\": {e}", parent.display()))
+        })?;
+    }
+    std::fs::write(path, &mp3)
+        .map_err(|e| CoreError::new("io", format!("cannot write \"{}\": {e}", path.display())))
+}
+
+/// Without the `mp3` feature `export_target` rejects `.mp3` paths
+/// before this is reached; the stub keeps the call site compiling.
+#[cfg(not(feature = "mp3"))]
+fn write_mp3(
+    _path: &Path,
+    _samples: &[f32],
+    _rate: u32,
+    _bitrate_kbps: u16,
+) -> Result<(), CoreError> {
+    Err(CoreError::new(
+        "invalid_args",
+        "this build has no MP3 encoder; export a .wav path instead".to_string(),
+    ))
 }
 
 /// `export_mix`'s `peak_db` result: the rendered stereo peak in dBFS

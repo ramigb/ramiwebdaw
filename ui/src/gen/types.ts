@@ -1615,11 +1615,17 @@ export type Command =
   | {
       args: {
         /**
-         * PCM bit depth: `16` or `24` (default `24`).
+         * PCM bit depth: `16` or `24` (default `24`) — WAV only.
          */
         bit_depth?: number | null;
         /**
-         * Output `.wav` path: absolute, or relative to
+         * MP3 bitrate in kbps: `128`, `160`, `192`, `224`, `256` or
+         * `320` (default `320`) — MP3 only.
+         */
+        bitrate_kbps?: number | null;
+        /**
+         * Output `.wav` or `.mp3` path (the extension picks the
+         * format): absolute, or relative to
          * `<project dir>/exports/`; omit for
          * `<project dir>/exports/<project name>.wav`.
          */

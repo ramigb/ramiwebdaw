@@ -249,16 +249,31 @@ fn export_rejects_source_audio_path_and_non_wav() {
         "source audio must be unchanged"
     );
 
-    // Only .wav — .mp3 is a pointed "not yet", anything else the
-    // generic extension error.
-    let e = d
-        .call(
-            "export_mix",
-            json!({"path": tmp.path().join("x.mp3").to_string_lossy()}),
-        )
-        .unwrap_err();
-    assert_eq!(e.code, "invalid_args");
-    assert!(e.message.contains(".wav"), "{}", e.message);
+    // .mp3 is a real export when the `mp3` feature is built; without
+    // it the pointed "no MP3 encoder" error survives. Any other
+    // extension gets the generic rejection either way.
+    #[cfg(feature = "mp3")]
+    {
+        let v = d
+            .call(
+                "export_mix",
+                json!({"path": tmp.path().join("x.mp3").to_string_lossy()}),
+            )
+            .expect("export_mix to .mp3")
+            .value;
+        assert_eq!(v["format"], json!("mp3"));
+    }
+    #[cfg(not(feature = "mp3"))]
+    {
+        let e = d
+            .call(
+                "export_mix",
+                json!({"path": tmp.path().join("x.mp3").to_string_lossy()}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains(".wav"), "{}", e.message);
+    }
     let e = d
         .call(
             "export_mix",
@@ -361,4 +376,170 @@ fn export_records_taste_signal_once() {
     let offsets = &t["active"]["stats"]["mix_offsets_db"];
     assert_eq!(offsets["drums"]["n"], json!(1), "one export = one record");
     assert_eq!(offsets["bass"]["n"], json!(1), "one export = one record");
+}
+
+/// Decode an MP3 to interleaved f32 with symphonia's gapless mode —
+/// the same trim a real player applies to the Xing/Info tag's
+/// delay/padding. Returns `(sample_rate, frames_per_channel,
+/// samples)`.
+#[cfg(feature = "mp3")]
+fn mp3_decode(path: &Path) -> (u32, usize, Vec<f32>) {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let file = std::fs::File::open(path).expect("open exported mp3");
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let probed = symphonia::default::get_probe()
+        .format(
+            &Hint::new(),
+            mss,
+            &FormatOptions {
+                enable_gapless: true,
+                ..Default::default()
+            },
+            &MetadataOptions::default(),
+        )
+        .expect("probe exported mp3");
+    let mut format = probed.format;
+    let track_id;
+    let mut decoder = {
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .expect("audio track");
+        track_id = track.id;
+        symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .expect("mp3 decoder")
+    };
+    let mut rate = 0;
+    let mut samples = Vec::new();
+    while let Ok(packet) = format.next_packet() {
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let Ok(decoded) = decoder.decode(&packet) else {
+            continue;
+        };
+        let spec = *decoded.spec();
+        rate = spec.rate;
+        let mut buf = SampleBuffer::<f32>::new(decoded.frames() as u64, spec);
+        buf.copy_interleaved_ref(decoded);
+        samples.extend_from_slice(buf.samples());
+    }
+    (rate, samples.len() / 2, samples)
+}
+
+#[cfg(feature = "mp3")]
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt()
+}
+
+/// M16-2 done-when: a whole-song `.mp3` export decodes to within one
+/// MP3 frame (1152 samples/channel) of the offline render it encodes,
+/// at both 48 kHz/320 kbps and 44.1 kHz/128 kbps. The Xing/Info tag
+/// is what makes this exact — symphonia trims LAME's encoder delay
+/// and end padding only because the tag was written.
+#[cfg(feature = "mp3")]
+#[test]
+fn export_mp3_duration_within_one_frame() {
+    let mut d = mix_dispatcher();
+    let tmp = tempfile::tempdir().unwrap();
+
+    for (rate, kbps) in [(48_000u32, 320u16), (44_100, 128)] {
+        let mp3 = tmp.path().join(format!("mix-{rate}-{kbps}.mp3"));
+        let v = d
+            .call(
+                "export_mix",
+                json!({
+                    "path": mp3.to_string_lossy(),
+                    "sample_rate": rate,
+                    "bitrate_kbps": kbps,
+                }),
+            )
+            .expect("export_mix mp3")
+            .value;
+        assert_eq!(v["format"], json!("mp3"));
+        assert_eq!(v["sample_rate"], json!(rate));
+        assert_eq!(v["bitrate_kbps"], json!(kbps));
+        assert!(v["bit_depth"].is_null(), "no WAV field on MP3: {v}");
+        assert!(v["peak_db"].is_number(), "non-silent mix: {v}");
+        let rendered = v["frames"].as_u64().expect("frames") as usize;
+        assert_eq!(
+            v["seconds"].as_f64().unwrap(),
+            rendered as f64 / f64::from(rate)
+        );
+
+        // The same render, independently — the MP3 decodes to within
+        // one MP3 frame of it and carries its energy.
+        let mut project = d.project_for_engine();
+        project.loop_region = None;
+        let ep = compile(&project, rate);
+        let stereo = render_offline(&ep, rate, rendered, 512);
+        let render_rms = rms(&stereo);
+        assert!(render_rms > 0.01, "the mix must not be silent");
+
+        let (decoded_rate, decoded_frames, decoded) = mp3_decode(&mp3);
+        assert_eq!(decoded_rate, rate, "MP3 keeps the export rate");
+        let diff = (decoded_frames as i64 - rendered as i64).abs();
+        assert!(
+            diff <= 1152,
+            "decoded {decoded_frames} frames vs rendered {rendered} ({diff} off)"
+        );
+        let decoded_rms = rms(&decoded);
+        assert!(
+            decoded_rms > render_rms * 0.5,
+            "decoded RMS {decoded_rms} vs render RMS {render_rms}"
+        );
+    }
+}
+
+/// MP3 arg hygiene: a bad bitrate lists the valid set, and the
+/// format-pinned args error when they land on the wrong extension —
+/// each without writing a file.
+#[cfg(feature = "mp3")]
+#[test]
+fn export_mp3_rejects_bad_args() {
+    let mut d = mix_dispatcher();
+    let tmp = tempfile::tempdir().unwrap();
+
+    let bad_rate = tmp.path().join("b.mp3");
+    let e = d
+        .call(
+            "export_mix",
+            json!({"path": bad_rate.to_string_lossy(), "bitrate_kbps": 100}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    for valid in ["128", "160", "192", "224", "256", "320"] {
+        assert!(e.message.contains(valid), "{}: {e}", e.message);
+    }
+    assert!(!bad_rate.exists(), "no file written on bad args");
+
+    let wrong_arg = tmp.path().join("b.wav");
+    let e = d
+        .call(
+            "export_mix",
+            json!({"path": wrong_arg.to_string_lossy(), "bitrate_kbps": 320}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains(".mp3"), "{}", e.message);
+    assert!(!wrong_arg.exists(), "no file written on bad args");
+
+    let wrong_arg = tmp.path().join("b2.mp3");
+    let e = d
+        .call(
+            "export_mix",
+            json!({"path": wrong_arg.to_string_lossy(), "bit_depth": 24}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains(".wav"), "{}", e.message);
+    assert!(!wrong_arg.exists(), "no file written on bad args");
 }
