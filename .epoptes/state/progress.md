@@ -171,3 +171,4 @@ One row per round, newest at the bottom.
 | c58 | 1h29m | C-283, C-339, C-340 | ok | M15 check PASS, critic+ux reviews, Follow button; M15 done |
 | c59 | 0h29m | C-330, C-343, C-337 | ok | export_mix WAV bit-identical; Share polish; NSIS installer config |
 | c59 | 1h10m | C-293, C-332 | ok | MCP-only beat → WAV, every track audible; Export UI; C-346 filed |
+| c60 | 1h02m | C-331, C-346 | ok | MP3 export (0-frame drift); Project menu Save/Open/New + Ctrl+S |

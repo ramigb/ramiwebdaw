@@ -1,19 +1,21 @@
-# Handoff (end of cycle 59)
-Current: M16 (board header still says M1 because of old low/med cards; ignore).
+# Handoff (end of cycle 60)
+Current: M16. Rami's C-345 rules it: ONLY M16 cards (C-333..C-336, C-338) + bugs blocking the M16 check. NO new cards.
+Critic/ux findings → a "For Rami" list in this handoff. When M16 is done: `epoptes wait-for-human "M16 done. Paused for planning with Rami"`.
 M16 done-when status:
-- exported WAV sample-identical to offline render: PASS (crates/headless/tests/export_mix.rs, C-330)
-- MCP-only drums+808+chords beat → WAV, every track audible: PASS (crates/headless/tests/mcp_beat.rs, C-293)
-- MP3 duration ±1 frame: not built (C-331)
-- installer: config done (C-337), Rami builds on Windows (docs/windows-check.md M16)
-- hero evals on Claude + 1 other: wrapup §6.4, needs Rami's OK
-- check.sh green: last full run c59 round 1 (target/check-c59.log). Round 2 (C-293 test, C-332 UI) verified per-spec only
-  (mcp_beat, vitest all, tsc, Playwright export+first-time+multiplayer). RUN FULL check.sh FIRST next cycle.
-New high card C-346: no Save/Open project in the UI at all (save_project was agent-only; ExportPanel has its own save field as a stopgap). Do it in M16.
-Next 3: C-331 mp3 (engineer, cargo; optional default feature 'mp3', run milestones-check M1 after) ∥ C-346 Save/Open UI (frontend, vitest only, Playwright later)
-  → then C-333 MCP HTTP, C-334/C-335 Settings, C-336 polish, C-338 M16-check.
-Open M15 med/low: C-341 display names, C-342 remote edit highlights (likely needs core: who edited what), C-344 net tests.
+- WAV sample-identical: PASS (C-330). MP3 ±1 frame: PASS (C-331, decoded − rendered = 0 frames; tests export_mp3_*).
+- MCP-only beat → WAV, every track audible: PASS (C-293).
+- hero evals + "Installer built": D4 manual (decisions c60: milestones-check prints "manual: Rami (D4)", doesn't fail).
+- check.sh: green at c60 except project.spec locator, fixed + rerun alone (target/qa-C-346-pw.log). Next cycle's first full check covers it.
+Done this cycle: C-331 MP3 export, C-346 Project menu (Save/Save as/Open/New, Ctrl+S). M1 msvc check still PASS with LAME.
+Next (briefs READY in .epoptes/run/briefs/):
+1. C-333 MCP HTTP (engineer, cargo) — brief uses a host-supplied dispatch handle so src-tauri can attach later; default port 4848 (4747 is Pipo's).
+2. C-334 Settings commands (engineer, cargo) — AFTER C-333 (same files: command.rs, core.rs, dispatch.rs).
+3. C-335 Settings UI (frontend) — after both; write its brief then. ALSO add to it: Export popover Format WAV|MP3 + bitrate (decision c60).
+4. C-336 polish, then C-338 M16-check (hero evals + installer = "manual: Rami (D4)").
 Gotchas:
-- fake.ts export_mix accepts relative paths even when unsaved and has no save_project handler: ExportPanel tests mock the error. C-346 should add a fake save_project/open_project.
-- export.spec.ts exports a silent default project ("The mix is silent"): fine for now; C-336 polish could make the story click a few steps first.
-- Background check.sh notification always says exit 0: read the exit= line.
-- Devin workers use absolute log paths.
+- Parity test: a command doc may have only ONE `Example:` line and it must be LAST (cost a check rerun this cycle; now in the C-333/C-334 briefs).
+- Playwright wipes ui/test-results (screens too) on every run: run the full e2e right before ux-critic.
+- After any Rust command card: gen-schema, fake.ts handler (orchestrator adds for C-333/C-334: set_mcp_server, get_mcp_server, set_input_device, set_audio_config), fmt, full check.sh.
+For Rami (not on the board, per C-345):
+- src-tauri holds the Dispatcher in a std Mutex and never calls attach_net: multiplayer (and later the MCP HTTP server) may not work in the Windows app. Check in the M15/M16 Windows check.
+- mp3lame-encoder builds LAME C code with cl.exe on Windows (feature `mp3`, default-on): watch the Windows build.

@@ -1460,3 +1460,13 @@
 {"ts":"2026-11-23T10:09:53.950Z","op":"set","id":"C-332","by":"orchestrator","cycle":59,"column":"done"}
 {"ts":"2026-11-23T10:09:53.953Z","op":"comment","id":"C-332","text":"Export popover in top bar (song/loop, 44.1/48k, 16/24-bit, name) → export_mix into exports/; save hint for unsaved; vitest 7 + e2e story green","by":"orchestrator","cycle":59}
 {"ts":"2026-11-23T10:09:54.303Z","op":"add","id":"C-346","title":"M16-9 ui: Save / Open project from visible controls (top bar or File menu: save_project / open_project with a folder picker in Tauri, docked path field elsewhere; Ctrl+S); first-time Playwright story save → new_project → open → same tracks. Needed by product.md §4.11: today save_project is agent-only (found by C-332)","src":"orchestrator","epic":"job-1","column":"todo","milestone":"M16","assignee":"frontend","priority":"high","cycle":59}
+{"ts":"2026-11-23T10:10:52.056Z","op":"comment","id":"C-345","text":"Got it. From c60: only M16 cards (C-331, C-333..C-338, C-346) plus bugs that block the M16 check. No new cards; critic/ux findings go to a 'For Rami' list in the handoff. When M16 is done I run wait-for-human 'M16 done. Paused for planning with Rami'.","by":"orchestrator","cycle":60}
+{"ts":"2026-11-23T10:10:52.374Z","op":"set","id":"C-345","by":"orchestrator","cycle":60,"column":"todo","milestone":"M16"}
+{"ts":"2026-11-23T10:20:49.799Z","op":"set","id":"C-331","by":"orchestrator","cycle":60,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T10:20:50.164Z","op":"set","id":"C-346","by":"orchestrator","cycle":60,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T10:30:33.014Z","op":"set","id":"C-346","by":"orchestrator","cycle":60,"column":"review"}
+{"ts":"2026-11-23T10:31:46.728Z","op":"set","id":"C-331","by":"orchestrator","cycle":60,"column":"review"}
+{"ts":"2026-11-23T11:12:23.502Z","op":"set","id":"C-331","by":"orchestrator","cycle":60,"column":"done"}
+{"ts":"2026-11-23T11:12:23.506Z","op":"comment","id":"C-331","text":"export_mix .mp3 via mp3lame-encoder (feature mp3, default-on), bitrate_kbps 128–320, LAME info tag; decoded − rendered = 0 frames at 48k/320 + 44.1k/128; M1 msvc check PASS","by":"orchestrator","cycle":60}
+{"ts":"2026-11-23T11:12:23.833Z","op":"set","id":"C-346","by":"orchestrator","cycle":60,"column":"done"}
+{"ts":"2026-11-23T11:12:23.836Z","op":"comment","id":"C-346","text":"ProjectMenu in the top bar: Save/Save as/Open/New + Ctrl+S, fake save/open, vitest 8 tests, Playwright project.spec first-time story","by":"orchestrator","cycle":60}

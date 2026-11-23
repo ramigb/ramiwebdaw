@@ -321,3 +321,6 @@
 {"ts":"2026-11-23T09:02:21.615Z","run":"r1","cycle":58,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-23T09:02:36.711Z","run":"r1","cycle":59,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-23T09:31:39.012Z","run":"r1","cycle":59,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-23T10:10:18.407Z","run":"r1","cycle":59,"src":"runner","type":"cycle.end","exit":"ok","duration_s":4062,"cost_usd":2.4126224,"turns":55}
+{"ts":"2026-11-23T10:10:18.422Z","run":"r1","cycle":59,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
+{"ts":"2026-11-23T10:10:33.502Z","run":"r1","cycle":60,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
