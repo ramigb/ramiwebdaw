@@ -158,4 +158,4 @@ One row per round, newest at the bottom.
 | c52 | 0h17m | C-294 | ok | set_pattern_length reports shorter clips, resize_clips option |
 | c52 | 0h34m | C-295 | ok | play/get_transport audible:false + render_and_analyze hint |
 | c52 | 1h02m | C-298 | ok | key-aware note spelling (Eb not D#) + keys array |
-| c53 | 2h05m | C-297, C-296 | ok | per_track loudness in render_and_analyze; preset gain staging (gain-only, 1 fix) |
+| c53 | 1h42m | C-297, C-296 | ok | per_track loudness in render_and_analyze; preset gain staging (gain-only, 1 fix) |
