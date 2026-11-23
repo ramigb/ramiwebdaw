@@ -19,7 +19,8 @@ pub use crate::core::{
     analyze_features, base64_encode, spectrogram_json, AnalyzeOpts, AudioDeviceInfo,
     AuditionTarget, CaptureSource, Core, CoreError, DispatchOk, PreviewSource, RecordingState,
     StemTrack, TransportState, ViewState, ANALYZE_FEATURES, CAPTURE_RECORD_BARS_MAX,
-    METER_FLOOR_DB, STEM_NAMES,
+    DEFAULT_BUFFER_SIZE, DEFAULT_SAMPLE_RATE, METER_FLOOR_DB, STEM_NAMES, VALID_BUFFER_SIZES,
+    VALID_SAMPLE_RATES,
 };
 pub use command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
 pub use doc::{DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc};

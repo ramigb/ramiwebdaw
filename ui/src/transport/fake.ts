@@ -354,7 +354,7 @@ const TICKET_PARSE_HINT =
 const FAKE_PEER_ID = "fakehost";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, set_mcp_server, export_mix, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_mcp_server, export_mix, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers, get_mcp_server";
 
@@ -968,6 +968,12 @@ const DEFAULT_DEVICES: FakeAudioDevice[] = [
   { id: "builtin-out", name: "Built-in speakers", is_default: true },
   { id: "usb-dac", name: "USB DAC", is_default: false },
 ];
+const DEFAULT_INPUTS: FakeAudioDevice[] = [
+  { id: "builtin-mic", name: "Built-in microphone", is_default: true },
+];
+/** `VALID_SAMPLE_RATES` / `VALID_BUFFER_SIZES` in crates/core/src/core.rs. */
+const VALID_SAMPLE_RATES = [44100, 48000, 96000];
+const VALID_BUFFER_SIZES = [64, 128, 256, 512, 1024, 2048];
 
 interface FakePad {
   id: string;
@@ -2506,6 +2512,11 @@ export class FakeTransport implements Transport {
   // shortcut: fake reports no view until show (core defaults to playlist); vitest stories rely on Steps; align when App tests press F6
   private view: FakeView | null = null;
   private devices: FakeAudioDevice[];
+  /** Input side of `list_audio_devices` + host audio config (runtime only). */
+  private inputs: FakeAudioDevice[];
+  private inputDevice: string | null = null;
+  private sampleRate = 48000;
+  private bufferSize = 256;
   private libraryFolders: string[];
   private libraryFiles: string[];
   private libraryDirs: Set<string> | null;
@@ -2577,9 +2588,14 @@ export class FakeTransport implements Transport {
   private savedProjects = new Map<string, SavedProject>();
 
   constructor(
-    opts: { devices?: FakeAudioDevice[]; library?: FakeLibrary } = {},
+    opts: {
+      devices?: FakeAudioDevice[];
+      inputs?: FakeAudioDevice[];
+      library?: FakeLibrary;
+    } = {},
   ) {
     this.devices = opts.devices ?? DEFAULT_DEVICES.map((d) => ({ ...d }));
+    this.inputs = opts.inputs ?? DEFAULT_INPUTS.map((d) => ({ ...d }));
     this.libraryFolders = [...(opts.library?.folders ?? [])];
     this.libraryFiles = [...(opts.library?.files ?? [])];
     this.libraryDirs =
@@ -2804,7 +2820,12 @@ export class FakeTransport implements Transport {
       return Promise.resolve({
         devices: this.devices.map((d) => ({ ...d })),
         current: this.audioDevice,
+        inputs: this.inputs.map((d) => ({ ...d })),
+        current_input: this.inputDevice,
+        sample_rate: this.sampleRate,
+        buffer_size: this.bufferSize,
         latency_offset_ms: this.latencyOffsetMs,
+        host: "none",
       });
     }
     if (name === "get_mcp_server") {
@@ -7904,6 +7925,58 @@ export class FakeTransport implements Transport {
         this.audioDevice = id;
         return ok({ audio_device: id }, false);
       }
+      case "set_input_device": {
+        const id = args.id;
+        if (id === null || id === undefined) {
+          this.inputDevice = null;
+          return ok({ input_device: null }, false);
+        }
+        if (typeof id !== "string" || id.trim() === "") {
+          return err(
+            "invalid_args",
+            "id must be an input device id from list_audio_devices, or null for the system default",
+          );
+        }
+        if (this.inputs.length > 0 && !this.inputs.some((d) => d.id === id)) {
+          const valid = this.inputs
+            .map((d) => `${d.id} ("${d.name}")`)
+            .join(", ");
+          return err(
+            "invalid_args",
+            `unknown audio input device ${JSON.stringify(id)}. Valid input devices: ${valid}; pass null for the system default`,
+          );
+        }
+        this.inputDevice = id;
+        return ok({ input_device: id }, false);
+      }
+      case "set_audio_config": {
+        // Like the core: both validated before either applies; the
+        // fake has no device, so `applied` is always false.
+        const rate = args.sample_rate ?? null;
+        const frames = args.buffer_size ?? null;
+        if (rate !== null && !VALID_SAMPLE_RATES.includes(rate as number)) {
+          return err(
+            "invalid_args",
+            `sample_rate must be one of ${VALID_SAMPLE_RATES.join(", ")} (got ${JSON.stringify(rate)}) — the engine's output rate in Hz. Example: {"sample_rate":48000}`,
+          );
+        }
+        if (frames !== null && !VALID_BUFFER_SIZES.includes(frames as number)) {
+          return err(
+            "invalid_args",
+            `buffer_size must be one of ${VALID_BUFFER_SIZES.join(", ")} frames (got ${JSON.stringify(frames)}). Example: {"buffer_size":256}`,
+          );
+        }
+        if (rate !== null) this.sampleRate = rate as number;
+        if (frames !== null) this.bufferSize = frames as number;
+        return ok(
+          {
+            sample_rate: this.sampleRate,
+            buffer_size: this.bufferSize,
+            applied: false,
+          },
+          false,
+        );
+      }
       case "set_mcp_server": {
         // Host runtime state like the device pick: not undoable,
         // changed:false. The fake binds nothing; it mirrors the shape.
@@ -7964,14 +8037,46 @@ export class FakeTransport implements Transport {
         return ok({ offset_ms: 10, delay_frames: 480 }, false);
       }
       // `export_mix` renders through the real engine's offline path and
-      // writes a WAV — the fake has neither: it mirrors the contract
-      // (arg validation + result shape) without touching the disk.
+      // writes a WAV or MP3 — the fake has neither: it mirrors the
+      // contract (arg validation + result shape) without touching the
+      // disk. The path extension picks the format; `bit_depth` is
+      // WAV-only and `bitrate_kbps` MP3-only, like dispatch.rs.
       case "export_mix": {
+        const pathArg = typeof args.path === "string" ? args.path : null;
+        const wantsMp3 = pathArg !== null && /\.mp3$/i.test(pathArg);
+        if (
+          wantsMp3 &&
+          args.bit_depth !== undefined &&
+          args.bit_depth !== null
+        ) {
+          return err(
+            "invalid_args",
+            "bit_depth applies to .wav only; use bitrate_kbps for .mp3",
+          );
+        }
+        if (
+          !wantsMp3 &&
+          args.bitrate_kbps !== undefined &&
+          args.bitrate_kbps !== null
+        ) {
+          return err(
+            "invalid_args",
+            "bitrate_kbps applies to .mp3 only; use bit_depth for .wav",
+          );
+        }
         const bitDepth = args.bit_depth ?? 24;
         if (bitDepth !== 16 && bitDepth !== 24) {
           return err(
             "invalid_args",
             `bit_depth must be 16 or 24 (got ${JSON.stringify(args.bit_depth)})`,
+          );
+        }
+        const bitrate = args.bitrate_kbps ?? 320;
+        const BITRATES = [128, 160, 192, 224, 256, 320];
+        if (wantsMp3 && !BITRATES.includes(bitrate as number)) {
+          return err(
+            "invalid_args",
+            `bitrate_kbps must be one of 128, 160, 192, 224, 256, 320 (got ${JSON.stringify(bitrate)})`,
           );
         }
         const rate = args.sample_rate ?? 48000;
@@ -7998,24 +8103,22 @@ export class FakeTransport implements Transport {
             'span "loop" needs a loop region and the project has none — set one first with set_loop (e.g. {"cmd":"set_loop","args":{"start":0,"end":7680}}) or use span "song"',
           );
         }
-        if (typeof args.path === "string" && !args.path.endsWith(".wav")) {
+        if (pathArg !== null && !/\.(wav|mp3)$/i.test(pathArg)) {
           return err(
             "invalid_args",
-            `path ${JSON.stringify(args.path)} must end in .wav — export_mix writes WAV files only (MP3 export is not implemented yet)`,
+            `path ${JSON.stringify(pathArg)} must end in .wav or .mp3 — export_mix writes WAV and MP3 files`,
           );
         }
-        const path =
-          typeof args.path === "string"
-            ? args.path
-            : `<project>/exports/${this.project.name}.wav`;
+        const path = pathArg ?? `<project>/exports/${this.project.name}.wav`;
         const frames = Math.round(rate * 2);
         return ok(
           {
             path,
+            format: wantsMp3 ? "mp3" : "wav",
             frames,
             seconds: frames / rate,
             sample_rate: rate,
-            bit_depth: bitDepth,
+            ...(wantsMp3 ? { bitrate_kbps: bitrate } : { bit_depth: bitDepth }),
             peak_db: -6.0,
           },
           false,

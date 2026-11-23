@@ -28,7 +28,7 @@ use rdaw_core::{
 use rdaw_engine::{
     audition, audition_instrument, channel, compile_with_audio, decode_mono, kit_sample, wav_file,
     AudioBuffers, AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject,
-    InputSource, NullOutput, Preview, Recording,
+    InputSource, LoopbackLine, NullOutput, Preview, Recording,
 };
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -173,6 +173,21 @@ struct EngineLink {
     playing: bool,
 }
 
+/// A fake recording input remembered across engine channel rebuilds —
+/// an output reopen creates a fresh engine that knows nothing about the
+/// installed `InputSource`, so the dispatcher re-installs it (Buffer:
+/// the same samples; Loopback: a fresh line with the same delay, since
+/// the old line's `fed` history belongs to the dead engine anyway).
+/// `Ring` is deliberately not remembered: the live mic is reopened by
+/// `switch_input` at the new engine rate instead.
+#[derive(Clone)]
+enum RememberedInput {
+    /// `--fake-input`-style fixed buffer; the Arc makes remembering free.
+    Buffer(Arc<[f32]>),
+    /// Fake loopback, kept as its frame delay only.
+    Loopback { delay_frames: u64 },
+}
+
 /// A [`Core`] plus the shared tool list, behind a transport. One
 /// `Dispatcher` serves a whole transport; concurrent clients share it under
 /// a mutex.
@@ -250,6 +265,17 @@ pub struct Dispatcher {
     /// never synced to peers, never in `get_context` or taste exports.
     /// `None` = off (the default); dropping it closes the port.
     mcp_http: Option<mcp_http::McpHttp>,
+    /// The app-settings directory (`<dir>/settings.json`). `None` =
+    /// persistence off (the default — tests and embedded hosts opt in
+    /// with [`Dispatcher::set_settings_dir`]; `main` always sets it to
+    /// [`crate::settings::settings_dir`]).
+    settings_dir: Option<PathBuf>,
+    /// The fake input `set_input` last installed (Buffer/Loopback) —
+    /// re-installed by [`Dispatcher::reinstall_input`] after every
+    /// output reopen, which swaps in a fresh engine with no input.
+    /// A remembered fake wins over the live mic; installing a `Ring`
+    /// clears it.
+    remembered_input: Option<RememberedInput>,
 }
 
 impl Dispatcher {
@@ -294,6 +320,8 @@ impl Dispatcher {
             mcp_backend: None,
             mcp_runtime: None,
             mcp_http: None,
+            settings_dir: None,
+            remembered_input: None,
         }
     }
 
@@ -953,17 +981,119 @@ impl Dispatcher {
         self.core.set_audio_devices(devices);
     }
 
+    /// Injects the host's audio input device list into the core —
+    /// `list_audio_devices`' `inputs` and `set_input_device`'s
+    /// validation list. Host-only — see [`Core::set_input_devices`].
+    pub fn set_input_devices(&mut self, devices: Vec<AudioDeviceInfo>) {
+        self.core.set_input_devices(devices);
+    }
+
+    /// Injects the audio host's name ("WASAPI", "ALSA", …) — what
+    /// `list_audio_devices` reports as `host`. Host-only.
+    pub fn set_audio_host(&mut self, host: &str) {
+        self.core.set_audio_host(host);
+    }
+
+    /// The rate the live engine channel runs at — the configured rate,
+    /// or the rate the device negotiated on the last open. Falls back
+    /// to the core's configured rate while document-only. Hosts decode
+    /// fake inputs and buffers at this rate.
+    pub fn engine_sample_rate(&self) -> u32 {
+        self.engine
+            .as_ref()
+            .map(|l| l.sample_rate)
+            .unwrap_or_else(|| self.core.audio_sample_rate())
+    }
+
+    /// Point app-settings persistence at `dir`
+    /// (`<dir>/settings.json`) and enable it. Hosts call this once at
+    /// startup with [`crate::settings::settings_dir`], then
+    /// [`load_settings`](Self::load_settings) before audio attaches.
+    pub fn set_settings_dir(&mut self, dir: impl Into<PathBuf>) {
+        self.settings_dir = Some(dir.into());
+    }
+
+    /// Load `<settings dir>/settings.json` and apply it through the
+    /// Core's own setters — saved device selections, engine rate/buffer,
+    /// latency offset and library folders. Invalid or stale values are
+    /// dropped by the commands' own validation, never fatal. Call
+    /// BEFORE audio attaches so saved selections steer the first opens.
+    pub fn load_settings(&mut self) {
+        let Some(dir) = self.settings_dir.clone() else {
+            return;
+        };
+        let settings = crate::settings::load(&dir);
+        crate::settings::apply(&mut self.core, &settings);
+    }
+
+    /// Rewrite `<settings dir>/settings.json` from the core's current
+    /// runtime settings (temp file + rename). A write failure is a
+    /// warning string the caller folds into the tool reply — never a
+    /// failure of the setting itself.
+    fn save_settings(&self) -> Result<(), String> {
+        let Some(dir) = &self.settings_dir else {
+            return Ok(());
+        };
+        crate::settings::save(dir, &self.core)
+    }
+
     /// Install the engine's recording input (`--fake-input`, or a live
     /// input ring later): a capture pulls one input frame per recorded
-    /// frame. Errors when no engine is attached.
+    /// frame. Errors when no engine is attached. A `Buffer`/`Loopback`
+    /// source is remembered and re-installed after every output reopen
+    /// (the fresh engine would otherwise record silence); a `Ring`
+    /// clears that memory — the live mic owns the input again.
     pub fn set_input(&mut self, input: InputSource) -> Result<(), CoreError> {
+        let remembered = match &input {
+            InputSource::Buffer(samples) => Some(RememberedInput::Buffer(Arc::clone(samples))),
+            InputSource::Loopback(line) => Some(RememberedInput::Loopback {
+                delay_frames: line.delay_frames(),
+            }),
+            InputSource::Ring(_) => None,
+        };
         let Some(link) = self.engine.as_ref() else {
             return Err(CoreError::new(
                 "engine_required",
                 "no audio engine is attached — recording input needs one",
             ));
         };
-        link.handle.set_input(input).map_err(engine_busy)
+        link.handle.set_input(input).map_err(engine_busy)?;
+        self.remembered_input = remembered;
+        Ok(())
+    }
+
+    /// Restore the recording input on the fresh engine an output reopen
+    /// attached — a remembered fake input wins over the mic (`main`
+    /// installs it after `start_audio` opened the mic); else the live
+    /// mic is reopened at the new engine rate. Returns a warning
+    /// message on failure — the setting call itself still succeeds.
+    fn reinstall_input(&mut self) -> Option<String> {
+        if let Some(fake) = self.remembered_input.clone() {
+            // shortcut: a Buffer keeps its samples — it is NOT
+            // resampled when the engine rate changed (test input).
+            let source = match fake {
+                RememberedInput::Buffer(samples) => InputSource::Buffer(samples),
+                RememberedInput::Loopback { delay_frames } => {
+                    InputSource::Loopback(LoopbackLine::new(delay_frames))
+                }
+            };
+            return self.set_input(source).err().map(|e| {
+                format!(
+                    "the recording input could not be restored after the output reopen: {}",
+                    e.message
+                )
+            });
+        }
+        #[cfg(feature = "audio-out")]
+        if self.input_device.is_some() {
+            return self.switch_input().err().map(|e| {
+                format!(
+                    "the live input could not be reopened after the output switch: {}",
+                    e.message
+                )
+            });
+        }
+        None
     }
 
     /// Keep a live cpal input stream alive for the dispatcher's
@@ -978,30 +1108,36 @@ impl Dispatcher {
 
     /// Open an output on a fresh engine channel and attach its handle:
     /// `open` turns the audio-side [`AudioRenderer`] into a running
-    /// [`Output`] (see [`audio::start_audio`]). The dispatcher keeps the
+    /// [`Output`]. The channel is built at the core's configured rate
+    /// (`set_audio_config`/restored settings). The dispatcher keeps the
     /// output alive for its own lifetime and the new engine is synced to
     /// the core (project, then playhead, then playing) by
     /// [`attach_engine`](Self::attach_engine).
     pub fn start_output(&mut self, open: impl FnOnce(AudioRenderer) -> Output) {
-        let (handle, renderer) = channel(audio::SAMPLE_RATE);
+        let rate = self.core.audio_sample_rate();
+        let (handle, renderer) = channel(rate);
         let output = open(renderer);
-        self.attach_engine(handle, audio::SAMPLE_RATE);
+        self.attach_engine(handle, rate);
         self.core.set_audible(output.is_audible());
         self.output = Some(output);
     }
 
     /// Reopen the output on the device id the core's current selection
-    /// names, with `open` doing the actual device open. `open` is a
-    /// parameter so tests can inject a failing opener without hardware;
-    /// production passes [`audio::open_device_output`]. It may be called
-    /// twice: a named id that fails is retried on the system default
-    /// (`None`) before silence.
+    /// names, at the core's configured rate and buffer size, with
+    /// `open` doing the actual device open. `open` is a parameter so
+    /// tests can inject a failing opener without hardware; production
+    /// passes [`audio::open_device_output`]. It may be called twice: a
+    /// named id that fails is retried on the system default (`None`)
+    /// before silence.
     ///
     /// A fresh channel is always used: `Output::close` may return a
     /// renderer disconnected from the old handle (`CpalOutput::close`
     /// can time out on a dead device), so the returned renderer is
     /// dropped and the new engine is re-seeded with project + playhead +
-    /// playing exactly like [`attach_engine`](Self::attach_engine).
+    /// playing exactly like [`attach_engine`](Self::attach_engine). When
+    /// the device negotiated a different rate than requested, the
+    /// channel is rebuilt once at the negotiated rate — a stream running
+    /// off-rate would play the project at the wrong speed.
     ///
     /// On `open` failure the engine still comes back — on the system
     /// default when that opens, else on a [`NullOutput`], with
@@ -1010,7 +1146,7 @@ impl Dispatcher {
     /// error reports what failed plus the valid device ids.
     pub fn switch_output(
         &mut self,
-        open: impl Fn(Option<&str>, AudioRenderer) -> Result<Output, (String, AudioRenderer)>,
+        open: impl Fn(Option<&str>, AudioRenderer, u32) -> Result<Output, (String, AudioRenderer)>,
     ) -> Result<(), CoreError> {
         // Intent + live position, captured before teardown: the fresh
         // engine resumes exactly here.
@@ -1027,7 +1163,6 @@ impl Dispatcher {
         // No output is attached between the close and the reopen below.
         self.core.set_audible(false);
         self.engine = None;
-        let (handle, renderer) = channel(audio::SAMPLE_RATE);
         // attach_engine pushes this transport onto the new engine.
         self.core.set_transport(TransportState {
             playing,
@@ -1036,26 +1171,57 @@ impl Dispatcher {
             recording: None,
         });
         let id = self.selected_audio_device();
-        let (output, open_err) = match open(id.as_deref(), renderer) {
-            Ok(output) => (output, None),
-            Err((msg, renderer)) if id.is_some() => match open(None, renderer) {
+        let rate = self.core.audio_sample_rate();
+        let frames = self.core.audio_buffer_size();
+        // Open `id` on a fresh channel at the requested rate; a device
+        // that negotiated a different rate gets the channel rebuilt at
+        // that rate so the engine always runs at the stream's real rate.
+        let open_on = |id: Option<&str>| -> Result<(EngineHandle, u32, Output), String> {
+            let (handle, renderer) = channel(rate);
+            let output = open(id, renderer, frames).map_err(|(msg, _r)| msg)?;
+            match output.applied_config() {
+                Some((applied, _)) if applied != rate => {
+                    drop(handle);
+                    drop(output.close());
+                    let (handle, renderer) = channel(applied);
+                    let output = open(id, renderer, frames).map_err(|(msg, _r)| msg)?;
+                    Ok((handle, applied, output))
+                }
+                _ => Ok((handle, rate, output)),
+            }
+        };
+        let (handle, rate, output, open_err) = match open_on(id.as_deref()) {
+            Ok(ok) => (ok.0, ok.1, ok.2, None),
+            Err(msg) if id.is_some() => match open_on(None) {
                 // A bad pick falls back to the system default, not to
                 // silence — sound keeps playing.
-                Ok(output) => (
-                    output,
+                Ok(ok) => (
+                    ok.0,
+                    ok.1,
+                    ok.2,
                     Some(format!("{msg}; now playing on the system default")),
                 ),
-                Err((msg2, renderer)) => (
-                    Output::Null(NullOutput::start(renderer, audio::NULL_BLOCK)),
-                    Some(format!("{msg}; the system default also failed: {msg2}")),
-                ),
+                Err(msg2) => {
+                    let (handle, r) = channel(rate);
+                    (
+                        handle,
+                        rate,
+                        Output::Null(NullOutput::start(r, frames as usize)),
+                        Some(format!("{msg}; the system default also failed: {msg2}")),
+                    )
+                }
             },
-            Err((msg, renderer)) => (
-                Output::Null(NullOutput::start(renderer, audio::NULL_BLOCK)),
-                Some(msg),
-            ),
+            Err(msg) => {
+                let (handle, r) = channel(rate);
+                (
+                    handle,
+                    rate,
+                    Output::Null(NullOutput::start(r, frames as usize)),
+                    Some(msg),
+                )
+            }
         };
-        self.attach_engine(handle, audio::SAMPLE_RATE);
+        self.attach_engine(handle, rate);
         self.core.set_audible(output.is_audible());
         self.output = Some(output);
         let Some(msg) = open_err else {
@@ -1074,6 +1240,46 @@ impl Dispatcher {
     /// opener (cpal under `audio-out`, [`NullOutput`]-only without).
     fn reopen_output(&mut self) -> Result<(), CoreError> {
         self.switch_output(audio::open_device_output)
+    }
+
+    /// Reopen the live mic input on the device id the core's input
+    /// selection names (`None` = the system default) at the engine's
+    /// rate, and install its ring as the recording input. A named id
+    /// that fails is retried on the system default; on total failure
+    /// the previous input keeps running, the selection resets to null,
+    /// and `audio_device_unavailable` names the valid input ids.
+    #[cfg(feature = "audio-out")]
+    pub fn switch_input(&mut self) -> Result<(), CoreError> {
+        use rdaw_engine::cpal_in::CpalInput;
+        let id = self.core.input_device_id().map(str::to_owned);
+        let rate = self.engine_sample_rate();
+        let opened = match CpalInput::open(id.as_deref(), rate) {
+            Ok(ok) => Ok((ok, false)),
+            Err(first) if id.is_some() => match CpalInput::open(None, rate) {
+                Ok(ok) => Ok((ok, true)),
+                Err(msg) => Err(format!("{first}; the system default also failed: {msg}")),
+            },
+            Err(msg) => Err(msg),
+        };
+        let ((input, rx), fell_back) = match opened {
+            Ok(ok) => ok,
+            Err(msg) => {
+                let _ = self.core.dispatch(
+                    Command::SetInputDevice { id: None },
+                    self.origin.origin(self.core.peer_id()),
+                );
+                return Err(self.input_unavailable(id.as_deref(), &msg));
+            }
+        };
+        self.set_input(InputSource::Ring(rx))?;
+        self.input_device = Some(input);
+        if fell_back {
+            let _ = self.core.dispatch(
+                Command::SetInputDevice { id: None },
+                self.origin.origin(self.core.peer_id()),
+            );
+        }
+        Ok(())
     }
 
     /// The core's device selection (`None` = system default), read
@@ -1114,6 +1320,35 @@ impl Dispatcher {
         )
     }
 
+    /// `audio_device_unavailable` for inputs: same shape as
+    /// [`device_unavailable`](Self::device_unavailable) but lists the
+    /// `inputs` ids `set_input_device` accepts.
+    #[cfg(feature = "audio-out")]
+    fn input_unavailable(&self, id: Option<&str>, msg: &str) -> CoreError {
+        let valid = self
+            .core
+            .query(Query::ListAudioDevices {})
+            .ok()
+            .and_then(|v| {
+                v["inputs"].as_array().map(|ds| {
+                    ds.iter()
+                        .filter_map(|d| d["id"].as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "(none)".to_string());
+        let which = id.map_or_else(|| "the system default".to_string(), |i| format!("\"{i}\""));
+        CoreError::new(
+            "audio_device_unavailable",
+            format!(
+                "cannot open audio input {which}: {msg}. Valid input ids: {valid}; \
+                 pass null for the system default input"
+            ),
+        )
+    }
+
     /// The ordered tool list (`tools/list`, error messages).
     pub fn tools(&self) -> &[ToolDef] {
         &self.tools
@@ -1130,7 +1365,9 @@ impl Dispatcher {
 
     /// [`Dispatcher::core`], mutable — remote `import_remote` commits
     /// through this under the same dispatcher lock dispatch uses.
-    #[cfg(feature = "net")]
+    /// Tests also use it to set a device selection without triggering
+    /// `call`'s reopen intercept.
+    #[cfg(any(test, feature = "net"))]
     pub(crate) fn core_mut(&mut self) -> &mut Core {
         &mut self.core
     }
@@ -1533,6 +1770,7 @@ impl Dispatcher {
                     self.net.end_sessions();
                 }
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
+                let config_switch = matches!(cmd, Command::SetAudioConfig { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin.clone())?;
                 // A StartRecording arms the engine's capture BEFORE
                 // push_to_engine sends `play` (the control ring drains
@@ -1565,9 +1803,80 @@ impl Dispatcher {
                 // A successful device selection reopens the live output
                 // on that device. A failed open still committed (and the
                 // selection reset to null): the error reports the
-                // fallback.
+                // fallback. Either way the fresh engine has no recording
+                // input — restore it on every path, fallback included.
                 if device_switch && self.engine.is_some() {
-                    self.reopen_output()?;
+                    let res = self.reopen_output();
+                    if let Some(msg) = self.reinstall_input() {
+                        warn(&mut ok.value, &msg);
+                    }
+                    res?;
+                }
+                // A new engine config reopens the live output on the
+                // requested rate/buffer; the reply reports what the
+                // device actually negotiated (`applied:false` on the
+                // silent NullOutput or with no engine).
+                if config_switch && self.engine.is_some() {
+                    let res = self.reopen_output();
+                    if let Some(msg) = self.reinstall_input() {
+                        warn(&mut ok.value, &msg);
+                    }
+                    res?;
+                    if let Some((rate, frames)) =
+                        self.output.as_ref().and_then(Output::applied_config)
+                    {
+                        let frames = frames.unwrap_or_else(|| self.core.audio_buffer_size());
+                        if (rate, frames)
+                            != (self.core.audio_sample_rate(), self.core.audio_buffer_size())
+                        {
+                            // The device could not run the request —
+                            // report the negotiated config and keep the
+                            // stored setting honest with what plays.
+                            warn(
+                                &mut ok.value,
+                                &format!(
+                                    "device cannot run {} Hz / {} frames; opened at {} Hz / {} frames (nearest supported)",
+                                    self.core.audio_sample_rate(),
+                                    self.core.audio_buffer_size(),
+                                    rate,
+                                    frames
+                                ),
+                            );
+                            let _ = self.core.dispatch(
+                                Command::SetAudioConfig {
+                                    sample_rate: Some(rate),
+                                    buffer_size: Some(frames),
+                                },
+                                origin.clone(),
+                            );
+                        }
+                        ok.value["sample_rate"] = json!(rate);
+                        ok.value["buffer_size"] = json!(frames);
+                        ok.value["applied"] = json!(true);
+                    }
+                }
+                // A new input selection reopens the live mic input on
+                // that device — same reset-to-default discipline as the
+                // output path.
+                #[cfg(feature = "audio-out")]
+                if matches!(cmd, Command::SetInputDevice { .. }) && self.engine.is_some() {
+                    self.switch_input()?;
+                }
+                // Persist app-level settings after a successful settings
+                // command — a write failure folds into the reply as
+                // `warning`, never an error.
+                if matches!(
+                    cmd,
+                    Command::SetAudioDevice { .. }
+                        | Command::SetInputDevice { .. }
+                        | Command::SetAudioConfig { .. }
+                        | Command::SetLatencyOffset { .. }
+                        | Command::AddLibraryFolder { .. }
+                        | Command::RemoveLibraryFolder { .. }
+                ) {
+                    if let Err(e) = self.save_settings() {
+                        warn(&mut ok.value, &e);
+                    }
                 }
                 // A stems harvest that landed during this dispatch
                 // changed the project too — ws clients need the push.
@@ -3072,6 +3381,18 @@ pub(crate) fn engine_busy(e: ControlSendError) -> CoreError {
     )
 }
 
+/// Append `msg` to a reply's `warning` field (`"; "`-joined), creating
+/// it when absent — several non-fatal problems can land on one reply
+/// (a reopened input that failed AND a settings file that did not
+/// write), and none may overwrite another.
+fn warn(value: &mut Value, msg: &str) {
+    let joined = match value["warning"].as_str() {
+        Some(prev) if !prev.is_empty() => format!("{prev}; {msg}"),
+        _ => msg.to_string(),
+    };
+    value["warning"] = json!(joined);
+}
+
 /// Builds the `Core` for `--project <dir>`: opens `<dir>/project.loro` when
 /// it exists, otherwise returns a fresh project. Nothing is created on disk
 /// here — the dir is only used as `save_project {}`'s fallback target until
@@ -3222,6 +3543,8 @@ mod tests {
                 "set_loop",
                 "set_metronome",
                 "set_audio_device",
+                "set_input_device",
+                "set_audio_config",
                 "set_latency_offset",
                 "run_latency_calibration",
                 "set_mcp_server",
@@ -3824,6 +4147,44 @@ mod tests {
         assert!(
             (onset as i64 - 100_800).abs() <= 1,
             "impulse onset at {onset}, expected 100 800 ±1"
+        );
+    }
+
+    /// C-334: an output reopen (`set_audio_config` here) swaps in a
+    /// fresh engine channel — the installed recording input must be
+    /// re-installed on it, or every later take records silence.
+    #[test]
+    fn set_audio_config_keeps_the_recording_input() {
+        let mut d = dispatcher();
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        // Live engine on the silent output at the default 48 kHz.
+        d.start_output(|renderer| Output::Null(NullOutput::start(renderer, audio::NULL_BLOCK)));
+        let track = armed_track_with_fake_input(&mut d, 4_800);
+
+        // The reopen swaps the engine channel: without the re-install
+        // the fake input is gone and the capture below is silence.
+        let ok = d
+            .call("set_audio_config", json!({"buffer_size": 512}))
+            .unwrap();
+        assert_eq!(ok.value["buffer_size"], json!(512));
+
+        d.call("start_recording", json!({})).unwrap();
+        // ≥ 4 800 frames must render for the impulse to be captured
+        // (4 800 / 25 = 192 ticks at 120 BPM).
+        wait_playhead(&mut d, 384);
+        let ok = d.call("stop_recording", json!({})).unwrap();
+        assert_eq!(ok.value["dropped_frames"], json!(0), "{ok:?}");
+        let landed = ok.value["landed"].as_array().unwrap();
+        assert_eq!(landed.len(), 1, "{ok:?}");
+        assert_eq!(landed[0]["track"], json!(track));
+
+        // The take plays back through the project: the impulse must be
+        // audible — silence means the input died with the old engine.
+        let ep = d.compile_for_engine(48_000);
+        let out = rdaw_engine::render_offline(&ep, 48_000, 20_000, 512);
+        assert!(
+            onset_frame(&out, 0.5).is_some(),
+            "the recorded take is silent — the input did not survive the output reopen"
         );
     }
 

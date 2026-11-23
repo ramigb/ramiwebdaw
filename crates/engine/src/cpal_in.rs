@@ -95,6 +95,34 @@ impl Drop for CpalInput {
     }
 }
 
+/// Input devices on the default host as `(id, name)` pairs. The id IS
+/// the device name: cpal gives no portable stable id, and a name is
+/// what [`CpalInput::open`] accepts (same convention as `cpal_out`'s
+/// `list_output_devices`). Empty when the host is unreachable or has
+/// no input devices.
+pub fn list_input_devices() -> Vec<(String, String)> {
+    let host = cpal::default_host();
+    match host.input_devices() {
+        Ok(devices) => devices
+            .map(|d| {
+                let name = device_name(&d);
+                (name.clone(), name)
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The system default input device's name — its public id in
+/// [`list_input_devices`] terms — or `None` when the host has no
+/// default input. Hosts use it to mark `is_default` in the input list
+/// they inject into the core.
+pub fn default_input_device_name() -> Option<String> {
+    cpal::default_host()
+        .default_input_device()
+        .map(|d| device_name(&d))
+}
+
 /// Device name used as the public device id — cpal gives no portable
 /// stable id, and a name is what [`CpalInput::open`] accepts (same
 /// convention as `cpal_out`).

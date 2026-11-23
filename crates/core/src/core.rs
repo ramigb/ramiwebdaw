@@ -386,7 +386,8 @@ impl Default for ViewState {
 
 /// An audio output device as reported by the host (cpal/Tauri), injected
 /// via [`Core::set_audio_devices`]. `list_audio_devices` returns exactly
-/// this list; `set_audio_device` validates ids against it.
+/// this list; `set_audio_device` validates ids against it. The same
+/// shape describes input devices via [`Core::set_input_devices`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AudioDeviceInfo {
     /// Stable device id — the value `set_audio_device` accepts.
@@ -396,6 +397,18 @@ pub struct AudioDeviceInfo {
     /// Whether this is the host's system default output.
     pub is_default: bool,
 }
+
+/// The sample rates `set_audio_config` accepts, in Hz.
+pub const VALID_SAMPLE_RATES: [u32; 3] = [44_100, 48_000, 96_000];
+/// The buffer sizes `set_audio_config` accepts, in frames.
+pub const VALID_BUFFER_SIZES: [u32; 6] = [64, 128, 256, 512, 1024, 2048];
+/// Default engine sample rate until `set_audio_config` (or persisted
+/// app settings) says otherwise — the preferred device rate
+/// (docs/architecture.md §4).
+pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;
+/// Default output buffer size in frames until `set_audio_config` (or
+/// persisted app settings) says otherwise.
+pub const DEFAULT_BUFFER_SIZE: u32 = 256;
 
 /// What a validated `preview_sample` target resolves to — the audio
 /// the host decodes and queues on the engine's preview voice. Core
@@ -530,6 +543,25 @@ pub struct Core {
     audio_device: Option<String>,
     /// Device list injected by the host via [`Core::set_audio_devices`].
     audio_devices: Vec<AudioDeviceInfo>,
+    /// Selected input device id (`set_input_device`; `None` = system
+    /// default input). Runtime only, never in the doc.
+    input_device: Option<String>,
+    /// Input device list injected by the host via
+    /// [`Core::set_input_devices`]; `set_input_device` validates ids
+    /// against it.
+    input_devices: Vec<AudioDeviceInfo>,
+    /// Configured engine sample rate in Hz (`set_audio_config`;
+    /// `VALID_SAMPLE_RATES` member, `DEFAULT_SAMPLE_RATE` at first).
+    /// Runtime only, never in the doc.
+    audio_sample_rate: u32,
+    /// Configured output buffer size in frames (`set_audio_config`;
+    /// `VALID_BUFFER_SIZES` member, `DEFAULT_BUFFER_SIZE` at first).
+    /// Runtime only, never in the doc.
+    audio_buffer_size: u32,
+    /// The audio host's name — "WASAPI", "ALSA", … — injected by the
+    /// host via [`Core::set_audio_host`]; "none" until then (headless /
+    /// no live audio). Runtime only, never in the doc.
+    audio_host: String,
     /// Whether the host's current output is a real audio device —
     /// injected via [`Core::set_audible`] (default false = silent
     /// output, nothing heard). Runtime only, never in the doc;
@@ -652,6 +684,11 @@ impl Core {
             view: ViewState::default(),
             audio_device: None,
             audio_devices: Vec::new(),
+            input_device: None,
+            input_devices: Vec::new(),
+            audio_sample_rate: DEFAULT_SAMPLE_RATE,
+            audio_buffer_size: DEFAULT_BUFFER_SIZE,
+            audio_host: "none".to_string(),
             audible: false,
             latency_offset_ms: 0.0,
             library_folders: Vec::new(),
@@ -843,6 +880,49 @@ impl Core {
         self.audio_devices = devices;
     }
 
+    /// Injects the host's audio input device list — the input twin of
+    /// [`Core::set_audio_devices`]: `list_audio_devices` → `inputs`
+    /// returns exactly this list and `set_input_device` validates
+    /// against it once it is non-empty.
+    pub fn set_input_devices(&mut self, devices: Vec<AudioDeviceInfo>) {
+        self.input_devices = devices;
+    }
+
+    /// Injects the audio host's name — "WASAPI", "ALSA", … — which
+    /// `list_audio_devices` reports as `host`. Host-only runtime
+    /// state: never in the doc, never synced — like
+    /// [`Core::set_audio_devices`], not a `Command`. Defaults to
+    /// "none" (headless / no live audio).
+    pub fn set_audio_host(&mut self, host: &str) {
+        self.audio_host = host.to_string();
+    }
+
+    /// The selected output device id (`None` = system default) — the
+    /// `set_audio_device` setting, also `list_audio_devices` →
+    /// `current`.
+    pub fn audio_device_id(&self) -> Option<&str> {
+        self.audio_device.as_deref()
+    }
+
+    /// The selected input device id (`None` = system default input) —
+    /// the `set_input_device` setting, also `list_audio_devices` →
+    /// `current_input`.
+    pub fn input_device_id(&self) -> Option<&str> {
+        self.input_device.as_deref()
+    }
+
+    /// The configured engine sample rate in Hz — the `set_audio_config`
+    /// setting (`DEFAULT_SAMPLE_RATE` until set).
+    pub fn audio_sample_rate(&self) -> u32 {
+        self.audio_sample_rate
+    }
+
+    /// The configured output buffer size in frames — the
+    /// `set_audio_config` setting (`DEFAULT_BUFFER_SIZE` until set).
+    pub fn audio_buffer_size(&self) -> u32 {
+        self.audio_buffer_size
+    }
+
     /// Injects whether the host's current output is a real audio
     /// device (`true`) or the silent output (`false`, the default —
     /// nothing is heard here). Called by the host (headless/Tauri)
@@ -1022,7 +1102,12 @@ impl Core {
             Query::ListAudioDevices {} => Ok(json!({
                 "devices": self.audio_devices,
                 "current": self.audio_device,
+                "inputs": self.input_devices,
+                "current_input": self.input_device,
+                "sample_rate": self.audio_sample_rate,
+                "buffer_size": self.audio_buffer_size,
                 "latency_offset_ms": self.latency_offset_ms,
+                "host": self.audio_host,
             })),
             Query::ListLibraryFolders {} => Ok(json!({
                 "folders": self.library_folders,
@@ -1490,6 +1575,11 @@ impl Core {
             Command::SetLoop { start, end, clear } => self.set_loop(start, end, clear, &origin),
             Command::SetMetronome { enabled } => self.set_metronome(enabled, &origin),
             Command::SetAudioDevice { id } => self.set_audio_device(id.as_deref()),
+            Command::SetInputDevice { id } => self.set_input_device(id.as_deref()),
+            Command::SetAudioConfig {
+                sample_rate,
+                buffer_size,
+            } => self.set_audio_config(sample_rate, buffer_size),
             Command::SetLatencyOffset { ms } => self.set_latency_offset(ms),
             // Loopback calibration drives the engine's recorder — the
             // document core deliberately does not know it, like
@@ -1863,14 +1953,34 @@ impl Core {
         })
     }
 
+    /// Carries app-level (non-project) state across the `*self = …`
+    /// reset `new_project`/`open_project`/`reset_for_join` perform:
+    /// the taste memory plus every Settings field — the device lists
+    /// and selections, the configured rate/buffer, the host name, the
+    /// latency offset, the library folders — live in the app data dir
+    /// (settings.json / the taste store), not the project doc, so a
+    /// project swap must not lose them. `audible` is host output
+    /// state: the output keeps running across the swap.
+    fn carry_app_state(&mut self, from: &mut Self) {
+        std::mem::swap(&mut self.taste, &mut from.taste);
+        self.audible = from.audible;
+        self.audio_device = from.audio_device.take();
+        self.audio_devices = std::mem::take(&mut from.audio_devices);
+        self.input_device = from.input_device.take();
+        self.input_devices = std::mem::take(&mut from.input_devices);
+        self.audio_sample_rate = from.audio_sample_rate;
+        self.audio_buffer_size = from.audio_buffer_size;
+        self.audio_host = std::mem::take(&mut from.audio_host);
+        self.latency_offset_ms = from.latency_offset_ms;
+        self.library_folders = std::mem::take(&mut from.library_folders);
+    }
+
     fn new_project(&mut self) -> Result<DispatchOk, CoreError> {
         self.require_no_tx("new_project")?;
         let mut core = Core::new();
-        // Taste memory is app data, not project data — carry it over
-        // the reset (same for `open_project` below). `audible` is host
-        // output state: the output keeps running across a project swap.
-        std::mem::swap(&mut core.taste, &mut self.taste);
-        core.audible = self.audible;
+        // Taste memory + Settings are app data, not project data —
+        // carry them over the reset (same for `open_project` below).
+        core.carry_app_state(self);
         *self = core;
         Ok(DispatchOk {
             value: json!({ "project": self.project() }),
@@ -2025,8 +2135,7 @@ impl Core {
         })?;
         let (branches, current_branch, load_warnings) = load_branches(&dir);
         let mut core = Core::wrap(doc, Some(dir.clone()));
-        std::mem::swap(&mut core.taste, &mut self.taste);
-        core.audible = self.audible;
+        core.carry_app_state(self);
         *self = core;
         self.branches = branches;
         self.current_branch = current_branch;
@@ -2060,8 +2169,7 @@ impl Core {
     pub fn reset_for_join(&mut self) -> Result<(), CoreError> {
         self.require_no_tx("join")?;
         let mut core = Core::new_empty();
-        std::mem::swap(&mut core.taste, &mut self.taste);
-        core.audible = self.audible;
+        core.carry_app_state(self);
         *self = core;
         Ok(())
     }
@@ -9240,6 +9348,88 @@ impl Core {
         })
     }
 
+    /// `set_input_device`: stores the selected input device id (null =
+    /// system default input) in runtime state — the input twin of
+    /// [`Core::set_audio_device`]. Validated against the injected input
+    /// list once the host provides it.
+    fn set_input_device(&mut self, id: Option<&str>) -> Result<DispatchOk, CoreError> {
+        if let Some(id) = id {
+            if id.trim().is_empty() {
+                return Err(invalid_args(
+                    "id must be an input device id from list_audio_devices, or null for the system default",
+                ));
+            }
+            if !self.input_devices.is_empty() && !self.input_devices.iter().any(|d| d.id == id) {
+                let valid = self
+                    .input_devices
+                    .iter()
+                    .map(|d| format!("{} (\"{}\")", d.id, d.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(invalid_args(format!(
+                    "unknown audio input device \"{id}\". Valid input devices: {valid}; pass null for the system default"
+                )));
+            }
+        }
+        self.input_device = id.map(str::to_string);
+        Ok(DispatchOk {
+            value: json!({ "input_device": id }),
+            changed: false,
+        })
+    }
+
+    /// `set_audio_config`: validates the requested rate/frames against
+    /// [`VALID_SAMPLE_RATES`]/[`VALID_BUFFER_SIZES`] (omitted fields
+    /// keep their current value) and stores them. The host reopens
+    /// the live output with them — the reply's `applied` stays false
+    /// until it does (a document-only core, or the silent output, can
+    /// only store the setting).
+    fn set_audio_config(
+        &mut self,
+        sample_rate: Option<u32>,
+        buffer_size: Option<u32>,
+    ) -> Result<DispatchOk, CoreError> {
+        if let Some(rate) = sample_rate {
+            if !VALID_SAMPLE_RATES.contains(&rate) {
+                return Err(invalid_args(format!(
+                    "sample_rate must be one of {} (got {rate}) — the engine's output rate in Hz. Example: {{\"sample_rate\":48000}}",
+                    VALID_SAMPLE_RATES
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+        if let Some(frames) = buffer_size {
+            if !VALID_BUFFER_SIZES.contains(&frames) {
+                return Err(invalid_args(format!(
+                    "buffer_size must be one of {} frames (got {frames}). Example: {{\"buffer_size\":256}}",
+                    VALID_BUFFER_SIZES
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+        // Both validated before either applies: an error changes nothing.
+        if let Some(rate) = sample_rate {
+            self.audio_sample_rate = rate;
+        }
+        if let Some(frames) = buffer_size {
+            self.audio_buffer_size = frames;
+        }
+        Ok(DispatchOk {
+            value: json!({
+                "sample_rate": self.audio_sample_rate,
+                "buffer_size": self.audio_buffer_size,
+                "applied": false,
+            }),
+            changed: false,
+        })
+    }
+
     /// `set_latency_offset`: stores the input-latency compensation in
     /// runtime state. The host reads it when arming a recording and
     /// skips that much leading captured audio at write time, so the
@@ -15489,6 +15679,200 @@ mod tests {
         assert!(e.message.contains("set_latency_offset"), "{}", e.message);
         // The failure changed nothing: offset still default.
         assert_eq!(core.latency_offset_ms(), 0.0);
+    }
+
+    /// C-334: `set_input_device` validates against the host's reported
+    /// input list (accepting anything until it is injected) and stores
+    /// runtime state only — the input twin of `set_audio_device`.
+    #[test]
+    fn set_input_device_validates_against_reported_inputs() {
+        let mut core = Core::new();
+        // No list yet: any non-empty id is accepted unverified.
+        dispatch(
+            &mut core,
+            Command::SetInputDevice {
+                id: Some("mic-a".to_string()),
+            },
+        )
+        .unwrap();
+
+        core.set_input_devices(vec![AudioDeviceInfo {
+            id: "mic-a".to_string(),
+            name: "Mic A".to_string(),
+            is_default: true,
+        }]);
+        let e = dispatch(
+            &mut core,
+            Command::SetInputDevice {
+                id: Some("mic-b".to_string()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("mic-a"), "{}", e.message);
+        assert!(e.message.contains("null"), "{}", e.message);
+        // The failed call changed nothing.
+        let v = core.query(Query::ListAudioDevices {}).unwrap();
+        assert_eq!(v["current_input"], json!("mic-a"));
+
+        let e = dispatch(
+            &mut core,
+            Command::SetInputDevice {
+                id: Some("  ".to_string()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+
+        // null = the system default input.
+        let ok = dispatch(&mut core, Command::SetInputDevice { id: None }).unwrap();
+        assert!(!ok.changed, "runtime setting, not a doc change");
+        assert_eq!(ok.value, json!({ "input_device": null }));
+        let v = core.query(Query::ListAudioDevices {}).unwrap();
+        assert_eq!(v["current_input"], json!(null));
+    }
+
+    /// C-334: `set_audio_config` rejects rates/frames outside the
+    /// supported sets — the error lists the valid values — and stores
+    /// the valid ones; omitted fields are unchanged.
+    #[test]
+    fn set_audio_config_rejects_unlisted_values_and_lists_valid_ones() {
+        let mut core = Core::new();
+        for bad in [22_050, 44_099, 48_001, 96_001] {
+            let e = dispatch(
+                &mut core,
+                Command::SetAudioConfig {
+                    sample_rate: Some(bad),
+                    buffer_size: None,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(e.code, "invalid_args", "rate={bad}");
+            assert!(e.message.contains("44100"), "{}", e.message);
+            assert!(e.message.contains("96000"), "{}", e.message);
+        }
+        for bad in [0, 32, 100, 4096] {
+            let e = dispatch(
+                &mut core,
+                Command::SetAudioConfig {
+                    sample_rate: None,
+                    buffer_size: Some(bad),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(e.code, "invalid_args", "frames={bad}");
+            assert!(e.message.contains("64"), "{}", e.message);
+            assert!(e.message.contains("2048"), "{}", e.message);
+        }
+        // A valid rate with a bad buffer is rejected whole.
+        dispatch(
+            &mut core,
+            Command::SetAudioConfig {
+                sample_rate: Some(44_100),
+                buffer_size: Some(100),
+            },
+        )
+        .unwrap_err();
+        // Rejections changed nothing: still the defaults.
+        let v = core.query(Query::ListAudioDevices {}).unwrap();
+        assert_eq!(v["sample_rate"], json!(48_000));
+        assert_eq!(v["buffer_size"], json!(256));
+
+        let ok = dispatch(
+            &mut core,
+            Command::SetAudioConfig {
+                sample_rate: Some(44_100),
+                buffer_size: Some(512),
+            },
+        )
+        .unwrap();
+        assert!(!ok.changed, "runtime setting, not a doc change");
+        assert_eq!(ok.value["sample_rate"], json!(44_100));
+        assert_eq!(ok.value["buffer_size"], json!(512));
+        assert_eq!(
+            ok.value["applied"],
+            json!(false),
+            "a document-only core cannot apply the config"
+        );
+
+        // Omitted fields keep their values.
+        let ok = dispatch(
+            &mut core,
+            Command::SetAudioConfig {
+                sample_rate: None,
+                buffer_size: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(ok.value["sample_rate"], json!(44_100));
+        assert_eq!(ok.value["buffer_size"], json!(512));
+        assert_eq!(core.audio_sample_rate(), 44_100);
+        assert_eq!(core.audio_buffer_size(), 512);
+    }
+
+    /// C-334: `list_audio_devices` reports the input device list, the
+    /// current input, the configured rate/frames and the audio host —
+    /// alongside the existing fields.
+    #[test]
+    fn list_audio_devices_reports_inputs_and_config() {
+        let mut core = Core::new();
+        core.set_audio_devices(vec![AudioDeviceInfo {
+            id: "out-1".to_string(),
+            name: "Out 1".to_string(),
+            is_default: true,
+        }]);
+        core.set_input_devices(vec![
+            AudioDeviceInfo {
+                id: "in-1".to_string(),
+                name: "In 1".to_string(),
+                is_default: true,
+            },
+            AudioDeviceInfo {
+                id: "in-2".to_string(),
+                name: "In 2".to_string(),
+                is_default: false,
+            },
+        ]);
+        core.set_audio_host("WASAPI");
+        dispatch(
+            &mut core,
+            Command::SetInputDevice {
+                id: Some("in-2".to_string()),
+            },
+        )
+        .unwrap();
+        dispatch(
+            &mut core,
+            Command::SetAudioConfig {
+                sample_rate: Some(96_000),
+                buffer_size: Some(1024),
+            },
+        )
+        .unwrap();
+
+        let v = core.query(Query::ListAudioDevices {}).unwrap();
+        assert_eq!(v["devices"][0]["id"], json!("out-1"));
+        assert_eq!(v["inputs"].as_array().unwrap().len(), 2);
+        assert_eq!(v["inputs"][1]["id"], json!("in-2"));
+        assert_eq!(v["inputs"][0]["is_default"], json!(true));
+        assert_eq!(v["current"], json!(null));
+        assert_eq!(v["current_input"], json!("in-2"));
+        assert_eq!(v["sample_rate"], json!(96_000));
+        assert_eq!(v["buffer_size"], json!(1024));
+        assert_eq!(v["host"], json!("WASAPI"));
+        assert_eq!(v["latency_offset_ms"], json!(0.0));
+
+        // Defaults before any injection: empty lists, null currents,
+        // "none" host.
+        let core = Core::new();
+        let v = core.query(Query::ListAudioDevices {}).unwrap();
+        assert_eq!(v["devices"], json!([]));
+        assert_eq!(v["inputs"], json!([]));
+        assert_eq!(v["current"], json!(null));
+        assert_eq!(v["current_input"], json!(null));
+        assert_eq!(v["host"], json!("none"));
+        assert_eq!(v["sample_rate"], json!(48_000));
+        assert_eq!(v["buffer_size"], json!(256));
     }
 
     /// C-211: a document-only core answers `engine_required` for

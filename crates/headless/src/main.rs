@@ -208,6 +208,12 @@ async fn main() -> ExitCode {
     // the in-memory one — never fatal.
     rdaw_headless::open_taste_dir(&mut core);
 
+    // App settings live in <app data>/settings.json
+    // ($RDAW_SETTINGS_DIR overrides): loaded BEFORE `start_audio` so a
+    // saved device selection/rate/buffer steers the first opens.
+    let settings_dir = rdaw_headless::settings::settings_dir();
+    rdaw_headless::settings::apply(&mut core, &rdaw_headless::settings::load(&settings_dir));
+
     // Both server modes run a live engine: `start_audio` opens the
     // default device under `audio-out` (else the wall-clock NullOutput,
     // 48 kHz/256-frame blocks), opens the default mic the same way, and
@@ -218,6 +224,7 @@ async fn main() -> ExitCode {
         Mode::Ws(addr) => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::User);
             dispatcher.set_net_local_only(net_local_only);
+            dispatcher.set_settings_dir(settings_dir.clone());
             rdaw_headless::audio::start_audio(&mut dispatcher);
             if let Err(e) = install_input(&mut dispatcher, fake_input.as_deref(), fake_loopback_ms)
             {
@@ -237,6 +244,7 @@ async fn main() -> ExitCode {
         Mode::McpStdio => {
             let mut dispatcher = Dispatcher::new(core, save_dir, OriginKind::Agent);
             dispatcher.set_net_local_only(net_local_only);
+            dispatcher.set_settings_dir(settings_dir.clone());
             rdaw_headless::audio::start_audio(&mut dispatcher);
             if let Err(e) = install_input(&mut dispatcher, fake_input.as_deref(), fake_loopback_ms)
             {
@@ -269,7 +277,7 @@ fn install_input(
     wav: Option<&str>,
     loopback_ms: Option<f64>,
 ) -> Result<(), String> {
-    let rate = rdaw_headless::audio::SAMPLE_RATE;
+    let rate = d.engine_sample_rate();
     let input = if let Some(ms) = loopback_ms {
         let delay = (ms * f64::from(rate) / 1000.0).round() as u64;
         InputSource::Loopback(rdaw_engine::LoopbackLine::new(delay))

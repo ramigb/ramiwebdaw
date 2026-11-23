@@ -249,6 +249,8 @@ mod tests {
                 "set_loop",
                 "set_metronome",
                 "set_audio_device",
+                "set_input_device",
+                "set_audio_config",
                 "set_latency_offset",
                 "run_latency_calibration",
                 "set_mcp_server",

@@ -21,18 +21,16 @@ use crate::dispatch::Dispatcher;
 #[cfg(feature = "audio-out")]
 use rdaw_core::AudioDeviceInfo;
 #[cfg(feature = "audio-out")]
-use rdaw_engine::cpal_in::CpalInput;
+use rdaw_engine::cpal_in::{default_input_device_name, list_input_devices};
 #[cfg(feature = "audio-out")]
-use rdaw_engine::cpal_out::{default_output_device_name, list_output_devices, CpalOutput};
-#[cfg(feature = "audio-out")]
-use rdaw_engine::InputSource;
-
-/// Sample rate every output channel is built for (the preferred device
-/// rate, docs/architecture.md §4).
-pub const SAMPLE_RATE: u32 = 48_000;
+use rdaw_engine::cpal_out::{
+    default_output_device_name, host_name, list_output_devices, CpalOutput,
+};
 
 /// [`NullOutput`] block size in frames — the preferred device buffer
-/// size (256 frames ≈ 5.3 ms at 48 kHz).
+/// size (256 frames ≈ 5.3 ms at 48 kHz). Tests only: production paths
+/// use the core's configured buffer size.
+#[cfg(test)]
 pub(crate) const NULL_BLOCK: usize = 256;
 
 /// A running output backend. The dispatcher holds exactly one at a
@@ -61,7 +59,8 @@ impl Output {
     /// `true` when this backend plays through a real audio device —
     /// only a cpal stream makes sound the user can hear; the silent
     /// [`NullOutput`] renders for pacing/meters only. Feeds the core's
-    /// `audible` flag (`play`/`get_transport` report it).
+    /// `audible` flag (`play`/`get_transport` report it) and
+    /// `set_audio_config`'s `applied` flag.
     pub fn is_audible(&self) -> bool {
         match self {
             Output::Null(_) => false,
@@ -69,72 +68,87 @@ impl Output {
             Output::Cpal(_) => true,
         }
     }
+
+    /// The `(rate, buffer)` the device actually negotiated — `Some`
+    /// only for a real device stream. A rate different from the
+    /// requested one means the device could not run it and the engine
+    /// channel must be rebuilt at this rate (else playback runs at the
+    /// wrong speed).
+    pub fn applied_config(&self) -> Option<(u32, Option<u32>)> {
+        match self {
+            Output::Null(_) => None,
+            #[cfg(feature = "audio-out")]
+            Output::Cpal(out) => Some(out.applied_config()),
+        }
+    }
 }
 
-/// Attach a live engine and start output on `d`. Under `audio-out` the
-/// host's devices are injected into the core (system default marked
-/// `is_default`) and the default device is opened; on failure the
-/// message is logged and the engine runs on [`NullOutput`] instead.
-/// Without `audio-out` this is [`NullOutput`] only — no cpal code
-/// compiles in.
+/// Attach a live engine and start output + input on `d`. Under
+/// `audio-out` the host's output/input device lists and the cpal host
+/// name are injected into the core (so `list_audio_devices` and the
+/// `set_*_device` validation work), then the output opens on the
+/// core's selection at the core's configured rate/buffer — the
+/// settings a host applied before this call (saved settings via
+/// [`crate::settings`]) steer the first open. Any open failure logs to
+/// stderr and falls back — named device → system default →
+/// [`NullOutput`] — so the engine survives a missing device. Without
+/// `audio-out` this is [`NullOutput`] only — no cpal code compiles in.
 pub fn start_audio(d: &mut Dispatcher) {
     #[cfg(feature = "audio-out")]
-    d.set_audio_devices(host_devices());
-    d.start_output(|renderer| match open_device_output(None, renderer) {
-        Ok(output) => output,
-        Err((msg, renderer)) => {
-            eprintln!("audio output: {msg}; using the silent output");
-            Output::Null(NullOutput::start(renderer, NULL_BLOCK))
-        }
-    });
+    {
+        d.set_audio_devices(host_devices());
+        d.set_input_devices(host_input_devices());
+        d.set_audio_host(host_name());
+    }
+    if let Err(e) = d.switch_output(open_device_output) {
+        eprintln!("audio output: {}; using the silent output", e.message);
+    }
     #[cfg(feature = "audio-out")]
     open_device_input(d);
 }
 
-/// Open the system default input at the engine rate and install its
-/// mono ring as the recording/monitor input. Any failure (no mic,
+/// Open the input the core's selection names (saved settings restore
+/// it; `None` = the system default) at the engine's rate and install
+/// its mono ring as the recording/monitor input. Any failure (no mic,
 /// permission denied, a device that cannot run at the engine rate)
 /// logs to stderr and the session continues without a live input — a
-/// capture then records silence. Runs after `start_output` so the
+/// capture then records silence. Runs after the output opens so the
 /// engine is attached; a later `--fake-input`/`--fake-loopback-ms`
 /// `set_input` still replaces the ring.
 #[cfg(feature = "audio-out")]
 fn open_device_input(d: &mut Dispatcher) {
-    match CpalInput::open(None, SAMPLE_RATE) {
-        Ok((input, rx)) => {
-            if let Err(e) = d.set_input(InputSource::Ring(rx)) {
-                eprintln!("audio input: cannot install the live input: {}", e.message);
-                return;
-            }
-            d.set_input_device(input);
-        }
-        Err(e) => eprintln!("audio input: {e}; recording captures silence"),
+    if let Err(e) = d.switch_input() {
+        eprintln!("audio input: {}; recording captures silence", e.message);
     }
 }
 
 /// Open `id` (a name from [`list_output_devices`], `None` = the system
-/// default) on `renderer`. On failure the renderer comes back inside
-/// the error so the caller can fall back to [`NullOutput`].
+/// default) on `renderer`, requesting `frames`-sample buffers. On
+/// failure the renderer comes back inside the error so the caller can
+/// fall back to [`NullOutput`].
 #[cfg(feature = "audio-out")]
 #[allow(clippy::result_large_err)] // mirrors CpalOutput::open: the renderer must come back on failure
 pub(crate) fn open_device_output(
     id: Option<&str>,
     renderer: AudioRenderer,
+    frames: u32,
 ) -> Result<Output, (String, AudioRenderer)> {
-    CpalOutput::open(id, renderer).map(Output::Cpal)
+    CpalOutput::open(id, renderer, frames).map(Output::Cpal)
 }
 
 /// No-device build: only the null/default selection "opens" — a fresh
-/// [`NullOutput`]. A named device is an honest failure: the message is
-/// what `switch_output` wraps into `audio_device_unavailable`.
+/// [`NullOutput`] running `frames`-sample blocks. A named device is an
+/// honest failure: the message is what `switch_output` wraps into
+/// `audio_device_unavailable`.
 #[cfg(not(feature = "audio-out"))]
 #[allow(clippy::result_large_err)] // same signature as the audio-out opener
 pub(crate) fn open_device_output(
     id: Option<&str>,
     renderer: AudioRenderer,
+    frames: u32,
 ) -> Result<Output, (String, AudioRenderer)> {
     match id {
-        None => Ok(Output::Null(NullOutput::start(renderer, NULL_BLOCK))),
+        None => Ok(Output::Null(NullOutput::start(renderer, frames as usize))),
         Some(id) => Err((
             format!(
                 "this build has no device output support (feature audio-out is off); \
@@ -152,6 +166,22 @@ pub(crate) fn open_device_output(
 fn host_devices() -> Vec<AudioDeviceInfo> {
     let default = default_output_device_name();
     list_output_devices()
+        .into_iter()
+        .map(|(id, name)| AudioDeviceInfo {
+            is_default: default.as_deref() == Some(id.as_str()),
+            id,
+            name,
+        })
+        .collect()
+}
+
+/// The host's real input devices for `list_audio_devices`' `inputs`:
+/// same id convention as [`host_devices`] — the names
+/// `CpalInput::open` accepts, system default marked `is_default`.
+#[cfg(feature = "audio-out")]
+fn host_input_devices() -> Vec<AudioDeviceInfo> {
+    let default = default_input_device_name();
+    list_input_devices()
         .into_iter()
         .map(|(id, name)| AudioDeviceInfo {
             is_default: default.as_deref() == Some(id.as_str()),
@@ -198,7 +228,7 @@ mod tests {
         );
 
         // Injected opener "opens" another silent output successfully.
-        d.switch_output(|id, renderer| {
+        d.switch_output(|id, renderer, _frames| {
             assert_eq!(id, None, "no device selected");
             Ok(Output::Null(NullOutput::start(renderer, NULL_BLOCK)))
         })
@@ -220,15 +250,23 @@ mod tests {
     #[test]
     fn device_switch_failure_falls_back() {
         let mut d = Dispatcher::new(Core::new(), None, OriginKind::Agent);
-        // A named selection made while document-only (no engine yet)
-        // sticks without triggering a reopen.
         d.set_audio_devices(vec![AudioDeviceInfo {
             id: "dev-a".to_string(),
             name: "Device A".to_string(),
             is_default: true,
         }]);
-        d.call("set_audio_device", json!({"id": "dev-a"})).unwrap();
         start_audio(&mut d);
+        // Select straight on the core (no reopen): start_audio now
+        // opens the saved pick, and this build can't open "dev-a".
+        let origin = rdaw_core::Origin::User(d.core_mut().peer_id().to_string());
+        d.core_mut()
+            .dispatch(
+                rdaw_core::Command::SetAudioDevice {
+                    id: Some("dev-a".to_string()),
+                },
+                origin,
+            )
+            .unwrap();
         d.call("play", json!({})).unwrap();
         render_a_bit();
         let before = d.call("get_transport", json!({})).unwrap().value["playhead_ticks"]
@@ -240,7 +278,7 @@ mod tests {
         // system default.
         let calls = RefCell::new(Vec::new());
         let e = d
-            .switch_output(|id, renderer| {
+            .switch_output(|id, renderer, _frames| {
                 calls.borrow_mut().push(id.map(str::to_string));
                 Err(("device exploded".to_string(), renderer))
             })

@@ -16,6 +16,9 @@
 //!   `join`/`leave`/`list_peers`) — feature `net` (default-on); a
 //!   `net_stub` fallback answers those tools with `net_unavailable` in
 //!   `--no-default-features` builds.
+//! - [`settings`] is app-level settings persistence
+//!   (`<app data>/ramiwebdaw/settings.json`): devices, engine
+//!   rate/buffer, latency offset and library folders survive a restart.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -44,6 +47,7 @@ pub(crate) mod ml;
 #[path = "net_stub.rs"]
 pub(crate) mod net;
 pub mod schema;
+pub mod settings;
 pub mod ws;
 
 /// Returns this crate's package name.
@@ -91,7 +95,7 @@ fn taste_dir_from(env: Option<OsString>) -> PathBuf {
 /// here (rather than calling `rdaw_ml`) so [`taste_dir`] compiles
 /// without the `ml` feature, where rdaw-ml is not a dependency.
 #[cfg(windows)]
-fn app_data_root() -> PathBuf {
+pub(crate) fn app_data_root() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -101,7 +105,7 @@ fn app_data_root() -> PathBuf {
 
 /// See [`app_data_root`].
 #[cfg(not(windows))]
-fn app_data_root() -> PathBuf {
+pub(crate) fn app_data_root() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)

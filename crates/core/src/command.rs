@@ -2184,6 +2184,52 @@ pub enum Command {
         id: Option<String>,
     },
 
+    /// Select the audio input device recordings and monitoring
+    /// capture from.
+    ///
+    /// `id`: a device id from `list_audio_devices` → `inputs[].id`,
+    /// or null for the system default input. Runtime setting: not
+    /// saved in the project, NOT undoable. Until the host reports its
+    /// input list any non-empty id is accepted unverified. The host
+    /// reopens its capture stream on the selection; a device it
+    /// cannot open falls back to the system default input and reports
+    /// `audio_device_unavailable`.
+    ///
+    /// Example: `{"cmd":"set_input_device","args":{"id":null}}`
+    SetInputDevice {
+        /// Input device id from `list_audio_devices` → `inputs`, or
+        /// null for the system default.
+        #[serde(default)]
+        id: Option<String>,
+    },
+
+    /// Set the audio engine's sample rate and the output's buffer
+    /// size.
+    ///
+    /// `sample_rate`: Hz — one of `44100`, `48000`, `96000`.
+    /// `buffer_size`: frames per audio block — one of `64`, `128`,
+    /// `256`, `512`, `1024`, `2048` (smaller = lower latency, higher
+    /// CPU). Omit either field to leave it unchanged; defaults are
+    /// 48000 Hz / 256 frames. The host reopens the live output with
+    /// the requested config: a device that cannot run it keeps its
+    /// nearest supported values and the reply's `warning` says what
+    /// it opened. Returns `{"sample_rate":<Hz>,"buffer_size":<frames>,
+    /// "applied":<bool>}` — `applied` is false on the silent output
+    /// (headless or no audio device). Read back via
+    /// `list_audio_devices` → `sample_rate`/`buffer_size`. Runtime
+    /// setting: not saved in the project, NOT undoable.
+    ///
+    /// Example: `{"cmd":"set_audio_config","args":{"sample_rate":48000,"buffer_size":256}}`
+    SetAudioConfig {
+        /// Sample rate in Hz: `44100`, `48000` or `96000`.
+        #[serde(default)]
+        sample_rate: Option<u32>,
+        /// Buffer size in frames: `64`, `128`, `256`, `512`, `1024`
+        /// or `2048`.
+        #[serde(default)]
+        buffer_size: Option<u32>,
+    },
+
     /// Set the input-latency compensation applied when a recording
     /// lands.
     ///
@@ -2998,6 +3044,8 @@ impl Command {
             Command::SetLoop { .. } => "set_loop",
             Command::SetMetronome { .. } => "set_metronome",
             Command::SetAudioDevice { .. } => "set_audio_device",
+            Command::SetInputDevice { .. } => "set_input_device",
+            Command::SetAudioConfig { .. } => "set_audio_config",
             Command::SetLatencyOffset { .. } => "set_latency_offset",
             Command::RunLatencyCalibration {} => "run_latency_calibration",
             Command::SetMcpServer { .. } => "set_mcp_server",
@@ -3320,16 +3368,22 @@ pub enum Query {
     /// Example: `{"query":"get_meters","args":{}}`
     GetMeters {},
 
-    /// List the audio output devices the host reported, plus the
-    /// recording latency settings.
+    /// List the audio devices the host reported, plus the audio
+    /// settings.
     ///
     /// Returns `{"devices":[{"id","name","is_default"}...],"current",
-    /// "latency_offset_ms"}` — `current` is the selected device id, or
-    /// null when the system default is in use; `latency_offset_ms` is
-    /// the input-latency compensation recordings apply (set by
-    /// `set_latency_offset`/`run_latency_calibration`, 0.0 by
-    /// default). The host injects the device list; until it does,
-    /// `devices` is empty and `current` is null.
+    /// "inputs":[{"id","name","is_default"}...],"current_input",
+    /// "sample_rate","buffer_size","latency_offset_ms","host"}` —
+    /// `devices`/`inputs` are the host's output/input devices,
+    /// `current`/`current_input` the selected ids (null = system
+    /// default), `sample_rate`/`buffer_size` the configured engine
+    /// rate (Hz) and block frames (`set_audio_config`),
+    /// `latency_offset_ms` the input-latency compensation recordings
+    /// apply (set by `set_latency_offset`/`run_latency_calibration`,
+    /// 0.0 by default), and `host` the audio host's name ("WASAPI",
+    /// "ALSA", …) or "none" without live audio. The host injects the
+    /// device lists and host name; until it does the lists are empty,
+    /// the currents null and `host` is "none".
     ///
     /// Example: `{"query":"list_audio_devices","args":{}}`
     ListAudioDevices {},
@@ -4343,6 +4397,14 @@ mod tests {
             ),
             (Command::SetMetronome { enabled: false }, "set_metronome"),
             (Command::SetAudioDevice { id: None }, "set_audio_device"),
+            (Command::SetInputDevice { id: None }, "set_input_device"),
+            (
+                Command::SetAudioConfig {
+                    sample_rate: None,
+                    buffer_size: None,
+                },
+                "set_audio_config",
+            ),
             (Command::SetLatencyOffset { ms: 0.0 }, "set_latency_offset"),
             (Command::RunLatencyCalibration {}, "run_latency_calibration"),
             (
@@ -4712,6 +4774,11 @@ mod tests {
             },
             Command::SetMetronome { enabled: true },
             Command::SetAudioDevice { id: None },
+            Command::SetInputDevice { id: None },
+            Command::SetAudioConfig {
+                sample_rate: None,
+                buffer_size: None,
+            },
             Command::SetLatencyOffset { ms: 0.0 },
             Command::RunLatencyCalibration {},
             Command::SetMcpServer {

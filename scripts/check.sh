@@ -12,6 +12,8 @@ cd "$(dirname "$0")/.."
 # Tests must never write into the real user taste dir: spawned headless
 # binaries get a fresh tempdir (C-268). Left in /tmp.
 export RDAW_TASTE_DIR="${RDAW_TASTE_DIR:-$(mktemp -d)}"
+# Same for the app settings file (C-334): never the real settings.json.
+export RDAW_SETTINGS_DIR="${RDAW_SETTINGS_DIR:-$(mktemp -d)}"
 
 # Agent cycles pile up stale test binaries (hit 93 GB once); wipe the debug cache past 30 GB so WSL can't fill up.
 if [ -d target/debug ] && [ "$(du -s --block-size=1G target/debug | cut -f1)" -gt 30 ]; then rm -rf target/debug; fi

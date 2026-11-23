@@ -3635,6 +3635,72 @@
         "type": "object"
       },
       {
+        "description": "Select the audio input device recordings and monitoring\ncapture from.\n\n`id`: a device id from `list_audio_devices` → `inputs[].id`,\nor null for the system default input. Runtime setting: not\nsaved in the project, NOT undoable. Until the host reports its\ninput list any non-empty id is accepted unverified. The host\nreopens its capture stream on the selection; a device it\ncannot open falls back to the system default input and reports\n`audio_device_unavailable`.\n\nExample: `{\"cmd\":\"set_input_device\",\"args\":{\"id\":null}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "id": {
+                "default": null,
+                "description": "Input device id from `list_audio_devices` → `inputs`, or\nnull for the system default.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_input_device",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set the audio engine's sample rate and the output's buffer\nsize.\n\n`sample_rate`: Hz — one of `44100`, `48000`, `96000`.\n`buffer_size`: frames per audio block — one of `64`, `128`,\n`256`, `512`, `1024`, `2048` (smaller = lower latency, higher\nCPU). Omit either field to leave it unchanged; defaults are\n48000 Hz / 256 frames. The host reopens the live output with\nthe requested config: a device that cannot run it keeps its\nnearest supported values and the reply's `warning` says what\nit opened. Returns `{\"sample_rate\":<Hz>,\"buffer_size\":<frames>,\n\"applied\":<bool>}` — `applied` is false on the silent output\n(headless or no audio device). Read back via\n`list_audio_devices` → `sample_rate`/`buffer_size`. Runtime\nsetting: not saved in the project, NOT undoable.\n\nExample: `{\"cmd\":\"set_audio_config\",\"args\":{\"sample_rate\":48000,\"buffer_size\":256}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "buffer_size": {
+                "default": null,
+                "description": "Buffer size in frames: `64`, `128`, `256`, `512`, `1024`\nor `2048`.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "sample_rate": {
+                "default": null,
+                "description": "Sample rate in Hz: `44100`, `48000` or `96000`.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_audio_config",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Set the input-latency compensation applied when a recording\nlands.\n\n`ms`: how late the input pipeline delivers audio, in\nmilliseconds, 0.0–500.0 (run `run_latency_calibration` to\nmeasure it on real hardware). While recording, that many ms of\nleading captured audio are discarded at write time so the take\nlands on the tick it was actually played at — a recording of\nthe project's own output through a loopback lands aligned with\nthe timeline. Runtime setting: not saved in the project, NOT\nundoable. Read back via `list_audio_devices` →\n`latency_offset_ms`. Returns `{\"latency_offset_ms\":<ms>}`.\n\nExample: `{\"cmd\":\"set_latency_offset\",\"args\":{\"ms\":10.0}}`",
         "properties": {
           "args": {
@@ -4694,7 +4760,7 @@
         "type": "object"
       },
       {
-        "description": "List the audio output devices the host reported, plus the\nrecording latency settings.\n\nReturns `{\"devices\":[{\"id\",\"name\",\"is_default\"}...],\"current\",\n\"latency_offset_ms\"}` — `current` is the selected device id, or\nnull when the system default is in use; `latency_offset_ms` is\nthe input-latency compensation recordings apply (set by\n`set_latency_offset`/`run_latency_calibration`, 0.0 by\ndefault). The host injects the device list; until it does,\n`devices` is empty and `current` is null.\n\nExample: `{\"query\":\"list_audio_devices\",\"args\":{}}`",
+        "description": "List the audio devices the host reported, plus the audio\nsettings.\n\nReturns `{\"devices\":[{\"id\",\"name\",\"is_default\"}...],\"current\",\n\"inputs\":[{\"id\",\"name\",\"is_default\"}...],\"current_input\",\n\"sample_rate\",\"buffer_size\",\"latency_offset_ms\",\"host\"}` —\n`devices`/`inputs` are the host's output/input devices,\n`current`/`current_input` the selected ids (null = system\ndefault), `sample_rate`/`buffer_size` the configured engine\nrate (Hz) and block frames (`set_audio_config`),\n`latency_offset_ms` the input-latency compensation recordings\napply (set by `set_latency_offset`/`run_latency_calibration`,\n0.0 by default), and `host` the audio host's name (\"WASAPI\",\n\"ALSA\", …) or \"none\" without live audio. The host injects the\ndevice lists and host name; until it does the lists are empty,\nthe currents null and `host` is \"none\".\n\nExample: `{\"query\":\"list_audio_devices\",\"args\":{}}`",
         "properties": {
           "args": {
             "type": "object"
