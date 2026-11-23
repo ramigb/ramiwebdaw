@@ -1370,3 +1370,6 @@
 {"ts":"2026-11-23T03:33:50.199Z","op":"set","id":"C-94","by":"orchestrator","cycle":55,"column":"review"}
 {"ts":"2026-11-23T03:34:08.819Z","op":"set","id":"C-94","by":"orchestrator","cycle":55,"column":"done"}
 {"ts":"2026-11-23T03:34:08.821Z","op":"comment","id":"C-94","text":"loop.ts: a failed end_tx after begin_tx tx_open stops the turn with a plain error (no retry); 2 vitest cases","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T03:35:40.863Z","op":"set","id":"C-277","by":"orchestrator","cycle":55,"column":"review"}
+{"ts":"2026-11-23T03:35:56.574Z","op":"set","id":"C-277","by":"orchestrator","cycle":55,"column":"done"}
+{"ts":"2026-11-23T03:35:56.577Z","op":"comment","id":"C-277","text":"3 two-peer undo tests in core/tests/undo.rs; Loro undo already local-only, no core fix","by":"orchestrator","cycle":55}
