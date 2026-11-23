@@ -410,6 +410,7 @@ fn render_and_analyze_in_core_says_engine_required() {
             threshold_db: None,
             min_silence_ms: None,
             sensitivity: None,
+            per_track: None,
         })
         .unwrap_err();
     assert_eq!(e.code, "engine_required");
@@ -433,6 +434,7 @@ fn wire_names_are_the_tool_names() {
         threshold_db: None,
         min_silence_ms: None,
         sensitivity: None,
+        per_track: None,
     };
     assert_eq!(a.name(), "analyze_audio");
     assert_eq!(r.name(), "render_and_analyze");

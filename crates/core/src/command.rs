@@ -3470,6 +3470,14 @@ pub enum Query {
     /// `{"range","tracks","sample_rate", <features>}` with the same
     /// compact JSON shape — a silent render reads `null` levels.
     ///
+    /// `per_track`: optional bool, default false. When true every
+    /// track in the render set (the `tracks` arg, else all tracks) is
+    /// additionally rendered alone and the reply gains
+    /// `"per_track":[{"track","name","lufs","peak_db"}, ...]` sorted
+    /// loudest first by `lufs` (silent tracks last, `null` levels) —
+    /// "which track is loud?" is one call. The mix-level keys are
+    /// unchanged. Per-track call: `{"query":"render_and_analyze","args":{"per_track":true}}`.
+    ///
     /// Example: `{"query":"render_and_analyze","args":{"features":["onsets","peak_db","lufs"]}}`
     RenderAndAnalyze {
         /// Optional `{start, end}` tick range; default 0 .. last clip
@@ -3492,6 +3500,10 @@ pub enum Query {
         /// Onset sensitivity 0..1; default 0.5.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sensitivity: Option<f64>,
+        /// Also report `lufs`/`peak_db` per track, ranked loudest
+        /// first; default false.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        per_track: Option<bool>,
     },
 
     /// Render a labeled mel spectrogram to PNG — this is how you SEE

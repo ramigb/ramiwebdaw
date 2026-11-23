@@ -1337,3 +1337,7 @@
 {"ts":"2026-11-23T00:44:47.218Z","op":"set","id":"C-298","by":"orchestrator","cycle":52,"column":"review"}
 {"ts":"2026-11-23T00:44:47.587Z","op":"set","id":"C-298","by":"orchestrator","cycle":52,"column":"done"}
 {"ts":"2026-11-23T00:44:47.592Z","op":"comment","id":"C-298","text":"scale_notes/chord_notes spell in the key's accidentals (Cm7 → C Eb G Bb, E major sharps, no double accidentals), chord roots as written, top-level keys array; fake.ts scale_notes mirrors; anotherBassline knows flat roots; check.sh green (target/check-c52c.log)","by":"orchestrator","cycle":52}
+{"ts":"2026-11-23T00:46:02.870Z","op":"set","id":"C-297","by":"orchestrator","cycle":53,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T00:49:57.469Z","op":"set","id":"C-297","by":"orchestrator","cycle":53,"column":"review"}
+{"ts":"2026-11-23T01:02:53.952Z","op":"set","id":"C-297","by":"orchestrator","cycle":53,"column":"done"}
+{"ts":"2026-11-23T01:02:53.955Z","op":"comment","id":"C-297","text":"render_and_analyze per_track:true renders each track alone, returns [{track,name,lufs,peak_db}] loudest first; 2 headless tests; gen-schema","by":"orchestrator","cycle":53}

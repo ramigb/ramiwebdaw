@@ -334,6 +334,7 @@ impl Dispatcher {
     /// (the same `Engine` code as playback, on values only — the live
     /// engine, the transport and the document are never touched) and
     /// hand the mono mixdown to core's [`analyze_features`].
+    #[allow(clippy::too_many_arguments)]
     fn render_and_analyze(
         &mut self,
         range: Option<TickRange>,
@@ -342,6 +343,7 @@ impl Dispatcher {
         threshold_db: Option<f64>,
         min_silence_ms: Option<f64>,
         sensitivity: Option<f64>,
+        per_track: Option<bool>,
     ) -> Result<Value, CoreError> {
         let r = self.render_mono_range(range, tracks)?;
         let opts = AnalyzeOpts::resolve(threshold_db, min_silence_ms, sensitivity);
@@ -351,10 +353,57 @@ impl Dispatcher {
             features.as_deref().unwrap_or(&[]),
             opts,
         )?;
+        // `per_track`: every track that played is rendered alone over
+        // the same resolved span and ranked by loudness — "which
+        // track is loud?" in one call.
+        if per_track == Some(true) {
+            out["per_track"] = self.per_track_levels(r.start, r.end, &r.tracks, opts)?;
+        }
         out["range"] = json!({ "start": r.start, "end": r.end });
         out["tracks"] = json!(r.tracks);
         out["sample_rate"] = json!(RENDER_RATE);
         Ok(out)
+    }
+
+    /// `render_and_analyze`'s `per_track` pass: each track in the
+    /// render set is rendered alone over the mix's resolved span
+    /// (same clone-and-override path — the doc, the transport and the
+    /// live engine stay untouched) and reported as
+    /// `{track, name, lufs, peak_db}`, loudest first by `lufs` with
+    /// silent (`null`) tracks last.
+    fn per_track_levels(
+        &mut self,
+        start: u64,
+        end: u64,
+        track_ids: &[String],
+        opts: AnalyzeOpts,
+    ) -> Result<Value, CoreError> {
+        let project = self.project_for_engine();
+        let names: HashMap<&str, &str> = project
+            .tracks
+            .iter()
+            .map(|t| (t.id.as_str(), t.name.as_str()))
+            .collect();
+        let levels = ["lufs".to_string(), "peak_db".to_string()];
+        let span = Some(TickRange { start, end });
+        let mut rows = Vec::with_capacity(track_ids.len());
+        for id in track_ids {
+            let r = self.render_mono_range(span, Some(vec![id.clone()]))?;
+            let mut a = analyze_features(&r.mono, RENDER_RATE, &levels, opts)?;
+            rows.push(json!({
+                "track": id,
+                "name": names.get(id.as_str()).copied().unwrap_or(id.as_str()),
+                "lufs": a["lufs"].take(),
+                "peak_db": a["peak_db"].take(),
+            }));
+        }
+        // Loudest first; `null` (silent) sinks to the end. Stable, so
+        // equal levels keep project order.
+        rows.sort_by(|a, b| {
+            let lufs = |v: &Value| v["lufs"].as_f64().unwrap_or(f64::NEG_INFINITY);
+            lufs(b).total_cmp(&lufs(a))
+        });
+        Ok(Value::Array(rows))
     }
 
     /// `search_samples` modes `"vibe"`/`"both"`: the host path — the
@@ -1056,6 +1105,7 @@ impl Dispatcher {
                         threshold_db,
                         min_silence_ms,
                         sensitivity,
+                        per_track,
                     } => self.render_and_analyze(
                         range,
                         tracks,
@@ -1063,6 +1113,7 @@ impl Dispatcher {
                         threshold_db,
                         min_silence_ms,
                         sensitivity,
+                        per_track,
                     )?,
                     // `view_spectrogram` on a track or the mix is an
                     // offline render — served here like

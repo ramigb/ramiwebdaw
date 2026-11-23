@@ -204,3 +204,87 @@ fn render_and_analyze_empty_project_says_add_clips() {
         e.message
     );
 }
+
+/// `per_track: true` renders every track in the render set alone and
+/// ranks the results loudest-first — "which track is loud?" in one
+/// call. Two instrument tracks play the same kick pattern, one mixed
+/// 12 dB down via `set_track_volume`.
+#[test]
+fn render_and_analyze_per_track_ranks_tracks() {
+    let mut d = beat_dispatcher();
+    let loud_id = d.project_for_engine().tracks[0].id.clone();
+    let loud_name = d.project_for_engine().tracks[0].name.clone();
+
+    let quiet_id = d
+        .call("add_track", json!({"kind": "instrument"}))
+        .expect("add_track")
+        .value["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let quiet_name = d
+        .project_for_engine()
+        .tracks
+        .iter()
+        .find(|t| t.id == quiet_id)
+        .expect("quiet track")
+        .name
+        .clone();
+    let r = d
+        .call("create_pattern", json!({"track": quiet_id}))
+        .expect("create_pattern")
+        .value;
+    let pattern = r["pattern_id"].as_str().unwrap().to_string();
+    let slot = r["slot_id"].as_str().unwrap().to_string();
+    let notes: Vec<Value> = [0u64, 960, 1920, 2880]
+        .iter()
+        .map(|&s| json!({"key": 36, "start": s, "len": 240}))
+        .collect();
+    d.call("add_notes", json!({"pattern": pattern, "notes": notes}))
+        .expect("add_notes");
+    d.call(
+        "add_pattern_clip",
+        json!({"track": quiet_id, "slot": slot, "start": 0, "len": 7680}),
+    )
+    .expect("add_pattern_clip");
+    d.call(
+        "set_track_volume",
+        json!({"track": quiet_id, "volume_db": -12}),
+    )
+    .expect("set_track_volume");
+
+    let v = analyze(&mut d, json!({"per_track": true}));
+    let pt = v["per_track"].as_array().expect("per_track array");
+    assert_eq!(pt.len(), 2, "one entry per track: {pt:?}");
+    assert_eq!(pt[0]["track"], json!(loud_id));
+    assert_eq!(pt[0]["name"], json!(loud_name));
+    assert_eq!(pt[1]["track"], json!(quiet_id));
+    assert_eq!(pt[1]["name"], json!(quiet_name));
+    let loud_lufs = pt[0]["lufs"].as_f64().expect("loud lufs");
+    let quiet_lufs = pt[1]["lufs"].as_f64().expect("quiet lufs");
+    assert!(loud_lufs > quiet_lufs, "sorted by lufs desc: {pt:?}");
+    assert!(
+        loud_lufs - quiet_lufs > 5.0,
+        "12 dB down should read clearly quieter: {loud_lufs} vs {quiet_lufs}"
+    );
+    for e in pt {
+        assert!(e["peak_db"].is_number(), "numeric peak_db: {e}");
+    }
+    // The mix-level keys are still there, unchanged.
+    assert!(v["peak_db"].is_number(), "{v}");
+    assert!(v["lufs"].is_number(), "{v}");
+    assert_eq!(v["range"], json!({"start": 0, "end": 7680}));
+    assert_eq!(v["tracks"], json!([loud_id, quiet_id]));
+    assert_eq!(v["sample_rate"], json!(48_000));
+}
+
+/// `per_track` omitted or false: no `per_track` key in the reply at
+/// all — the shape stays byte-identical to before the flag existed.
+#[test]
+fn render_and_analyze_without_per_track_has_no_per_track_key() {
+    let mut d = beat_dispatcher();
+    let v = analyze(&mut d, json!({}));
+    assert!(v.get("per_track").is_none(), "{v}");
+    let v = analyze(&mut d, json!({"per_track": false}));
+    assert!(v.get("per_track").is_none(), "{v}");
+}

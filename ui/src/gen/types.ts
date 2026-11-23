@@ -2281,6 +2281,11 @@ export type Query =
          */
         min_silence_ms?: number | null;
         /**
+         * Also report `lufs`/`peak_db` per track, ranked loudest
+         * first; default false.
+         */
+        per_track?: boolean | null;
+        /**
          * Optional `{start, end}` tick range; default 0 .. last clip
          * end.
          */
