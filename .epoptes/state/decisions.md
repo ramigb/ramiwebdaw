@@ -257,3 +257,7 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-23 · c60 C-345 (Rami): scope = M16 only, no new cards (except M16-check blockers), critic/ux findings → handoff 'For Rami' list, wait-for-human after M16 done · Rami's steering
 2026-11-23 · c60 milestones-check M16: hero evals (Rami's OK) and 'Installer built' print 'manual: Rami (D4)' and don't fail the section · both are D4 per goal.json; a hard fail would keep M16 open forever and block C-345's stop
 2026-11-23 · c60 the MP3 option in the Export popover (format WAV|MP3 + bitrate) goes into the C-335 frontend brief, not a new card · product §4.11 needs MP3 reachable from visible controls; C-345 forbids new cards
+2026-11-23 · c62 C-345 updated by Rami (via board): finish M16, then every card already open (M15, then M1..M14, low + med); no new cards without approval; no stops between milestones; end = wait-for-human "All existing cards done…"; cap = end of cycle 81 · Rami's steering; replaces the c60 "stop after M16" rule
+2026-11-23 · c62 C-334: output reopen must keep the recording input, fixed inside C-334 (its own breakage) · C-345 point 3
+2026-11-23 · c62 M16 critic med findings (recording guard, export overwrite, token to LLM, src-tauri MCP) go to 'For Rami', not cards · C-345 point 3; none is high, so M16 can close
+2026-11-23 · c62 M16 counts as done with hero evals + installer open · both are D4 manual (goal.json, decision c60)

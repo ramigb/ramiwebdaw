@@ -20,14 +20,14 @@
  * never reaches the screen; any other failure renders through
  * `uiError`.
  *
- * On success the popover shows the written path (read-only field:
- * selectable, ellipsis, full path on the title) plus the rendered
+ * On success the popover shows the written path (a PathText: start
+ * elided, selectable, full path on the title) plus the rendered
  * seconds and peak dB — or the "mix is silent" note when peak_db is
  * null. The popover chrome reuses the .share-popover styles (fixed
  * dialog, hint/row/input rules) because it IS the same anchored-menu
  * pattern and app.css is shared territory.
  */
-import { Download } from "lucide-solid";
+import { Download, TriangleAlert } from "lucide-solid";
 import {
   createEffect,
   createSignal,
@@ -38,6 +38,7 @@ import {
   type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
+import PathText from "./PathText";
 import { pickPaths } from "./pickPath";
 import type { ContextMirror } from "./store";
 import type { Transport } from "./transport";
@@ -479,6 +480,7 @@ export default function ExportPanel(props: {
 
           <button
             type="button"
+            class="primary"
             data-testid="export-go"
             disabled={busy()}
             title={`Render the mix to a ${format() === "mp3" ? "MP3" : "WAV"} file in the project's exports/ folder.`}
@@ -536,20 +538,25 @@ export default function ExportPanel(props: {
             {(r) => (
               <div class="share-section" data-testid="export-result">
                 <p class="share-hint">Saved to</p>
-                <input
-                  type="text"
-                  readOnly
+                <PathText
+                  path={r().path}
+                  class="export-path"
+                  role="textbox"
+                  aria-readonly="true"
                   aria-label="Exported file path"
-                  title={r().path}
-                  value={r().path}
-                  style={{ overflow: "hidden", "text-overflow": "ellipsis" }}
                 />
                 <p class="share-hint" data-testid="export-stats">
                   {statsText(r())}
                 </p>
                 <Show when={r().peakDb === null}>
-                  <p class="share-hint" data-testid="export-silent">
-                    The mix is silent — nothing is playing in this range
+                  <p
+                    class="share-hint export-warning"
+                    data-testid="export-silent"
+                  >
+                    <TriangleAlert />
+                    <span>
+                      The mix is silent — nothing is playing in this range
+                    </span>
                   </p>
                 </Show>
               </div>

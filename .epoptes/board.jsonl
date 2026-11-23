@@ -1486,3 +1486,8 @@
 {"ts":"2026-11-23T19:38:45.965Z","op":"comment","id":"C-335","text":"full Settings panel + Export WAV|MP3; settings + MP3 Playwright stories pass; check.sh green","by":"orchestrator","cycle":62}
 {"ts":"2026-11-23T19:38:46.262Z","op":"set","id":"C-338","by":"orchestrator","cycle":62,"column":"done"}
 {"ts":"2026-11-23T19:38:46.265Z","op":"comment","id":"C-338","text":"check_M16 filled; milestones-check M16 PASS (hero evals + installer printed as manual D4)","by":"orchestrator","cycle":62}
+{"ts":"2026-11-23T19:38:46.972Z","op":"set","id":"C-336","by":"orchestrator","cycle":62,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T19:44:42.428Z","op":"set","id":"C-336","by":"orchestrator","cycle":62,"column":"review"}
+{"ts":"2026-11-23T20:07:30.338Z","op":"set","id":"C-336","by":"orchestrator","cycle":62,"column":"doing"}
+{"ts":"2026-11-23T20:40:55.838Z","op":"set","id":"C-336","by":"orchestrator","cycle":62,"column":"done"}
+{"ts":"2026-11-23T20:40:55.844Z","op":"comment","id":"C-336","text":"polish sweep: settings, export, project menu, piano keys, mixer, agent placeholder; token field fully visible; check.sh green","by":"orchestrator","cycle":62}

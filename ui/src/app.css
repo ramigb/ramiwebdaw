@@ -67,6 +67,20 @@ button:disabled {
   cursor: default;
 }
 
+/* The one loud action in a popover (Export WAV/MP3): a single
+ * accent-filled button — every other button stays quiet. */
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg-0);
+  font-weight: 600;
+}
+
+button.primary:hover:not(:disabled) {
+  border-color: var(--accent);
+  filter: brightness(1.15);
+}
+
 input[type="number"] {
   font: inherit;
   color: inherit;
@@ -1398,6 +1412,10 @@ input[type="range"] {
   font-size: var(--text-xs);
   border-top: 1px solid var(--border);
   border-right: 1px solid var(--border);
+  /* "Velocity" can't fit the 48 px key column horizontally at ≥12 px —
+   * it runs down the lane's edge instead, clear of both borders. */
+  writing-mode: vertical-rl;
+  padding: var(--space-1) 0;
 }
 
 /* Velocity lane: a docked strip under the grid, horizontally
@@ -1892,7 +1910,26 @@ input[type="password"]:focus {
   flex-direction: column;
   align-items: stretch;
   gap: var(--space-2);
-  overflow-y: auto;
+  /* Always a thin scrollbar gutter — the sections below the fold
+   * (AI models, Taste) stay discoverable. */
+  overflow-y: scroll;
+  scrollbar-width: thin;
+  scrollbar-color: var(--text-muted) transparent;
+  /* Room under the last row so nothing reads as sliced off. */
+  padding-bottom: var(--space-3);
+}
+
+.settings-panel::-webkit-scrollbar {
+  width: var(--space-2);
+}
+
+.settings-panel::-webkit-scrollbar-thumb {
+  background: var(--text-muted);
+  border-radius: var(--radius-1);
+}
+
+.settings-panel::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .settings-panel[data-collapsed] {
@@ -1928,6 +1965,23 @@ input[type="password"]:focus {
 .settings-row input {
   flex: 1;
   min-width: 0;
+}
+
+/* Settings → MCP server: the checkbox hugs the left edge, 8 px before
+ * its label — the shared ".settings-row input { flex:1 }" rule would
+ * otherwise stretch it to mid-row. */
+.settings-row.settings-check {
+  gap: var(--space-2);
+}
+
+.settings-row.settings-check input[type="checkbox"] {
+  flex: none;
+}
+
+/* The small label over a revealed field (the MCP url/token rows). */
+.settings-sublabel {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }
 
 .settings-note {
@@ -2010,8 +2064,10 @@ input[type="password"]:focus {
   border-radius: var(--radius-1);
 }
 
+/* Master reads as the bus at the end of the row, not a selection —
+ * neutral divider, never the accent. */
 .mixer-strip.master {
-  border-left: 2px solid var(--accent);
+  border-left: 2px solid var(--text-muted);
 }
 
 .mixer-strip.dimmed {
@@ -2269,7 +2325,9 @@ input[type="password"]:focus {
 
 .send-name {
   flex: none;
-  max-width: 48px;
+  /* Fixed width so the send sliders of different return names
+   * ("Reverb"/"Delay") start at the same x. */
+  width: 48px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2549,6 +2607,58 @@ input[type="password"]:focus {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+/* Export result's "the mix is silent" line: a caution, not an error —
+ * the --warning yellow plus the alert triangle. */
+.export-warning {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--warning);
+}
+
+.export-warning svg {
+  width: var(--icon);
+  height: var(--icon);
+  flex: none;
+}
+
+/* PathText.tsx: a long path keeps its END visible — the head
+ * ellipsizes away, the tail (last segment, separator included) only
+ * ellipsizes when it alone overflows the row. */
+.path-text {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.path-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path-tail {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The export result's written path — PathText styled like the
+ * read-only field it replaced: same box, selectable text. */
+.export-path {
+  align-items: center;
+  height: var(--control-h);
+  padding: 0 var(--space-2);
+  color: var(--text-primary);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
 }
 
 .share-revoke {

@@ -531,6 +531,23 @@ describe("settings MCP server", () => {
     await waitFor(() => getByTestId("mcp-off"));
   });
 
+  it("the revealed MCP fields carry visible labels", async () => {
+    const transport = new FakeTransport();
+    const { getByTestId, getByText } = renderPanel(transport);
+    await waitFor(() => getByTestId("mcp-off"));
+
+    fireEvent.click(getByTestId("mcp-toggle"));
+    const url = (await waitFor(() =>
+      getByTestId("mcp-url"),
+    )) as HTMLInputElement;
+    const token = getByTestId("mcp-token") as HTMLInputElement;
+    // Small visible labels sit above the revealed fields, tied to them
+    // by for/id — the inputs keep their own aria-labels for tests and
+    // assistive tech.
+    expect(getByText("Server URL").getAttribute("for")).toBe(url.id);
+    expect(getByText("Access token").getAttribute("for")).toBe(token.id);
+  });
+
   it("a host without MCP shows 'Not available in this build'", async () => {
     const transport: Transport = {
       dispatch: (cmd) =>

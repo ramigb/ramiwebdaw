@@ -96,13 +96,27 @@ test("first-time story: export my beat as WAV", async ({ page }) => {
     const result = page.getByTestId("export-result");
     await expect(result).toBeVisible({ timeout: 60_000 });
     await expect(result).toContainText("Saved to");
-    const written = await page
-      .getByRole("textbox", { name: "Exported file path" })
-      .inputValue();
-    expect(written.endsWith(".wav"), `export path ${written}`).toBe(true);
+    const exportPath = page.getByRole("textbox", {
+      name: "Exported file path",
+    });
+    const written = await exportPath.textContent();
+    expect(written?.endsWith(".wav"), `export path ${written}`).toBe(true);
     expect(written).toContain("exports");
+    // The long path elides its START — the file name's tail span is
+    // really visible: non-zero width, inside the field's own box.
+    const pathTail = exportPath.locator(".path-tail");
+    await expect(pathTail).toHaveText(/^\/untitled\.wav$/);
+    const tailBox = await pathTail.boundingBox();
+    const pathBox = await exportPath.boundingBox();
+    expect(tailBox, "path tail box").not.toBeNull();
+    expect(pathBox, "export path box").not.toBeNull();
+    expect(tailBox!.width).toBeGreaterThan(0);
+    expect(tailBox!.x).toBeGreaterThanOrEqual(pathBox!.x - 0.5);
+    expect(tailBox!.x + tailBox!.width).toBeLessThanOrEqual(
+      pathBox!.x + pathBox!.width + 0.5,
+    );
     // The WAV really landed under <project dir>/exports/.
-    expect(existsSync(written), `${written} exists`).toBe(true);
+    expect(existsSync(written!), `${written} exists`).toBe(true);
     // The default project's pattern is empty — digital silence reads
     // as the plain sentence, never "peak null dB".
     await expect(page.getByTestId("export-silent")).toHaveText(
@@ -128,6 +142,27 @@ test("first-time story: export my beat as MP3", async ({ page }) => {
     await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
     await engine(page, { cmd: "new_project", args: {} });
     await page.goto("/");
+
+    // A real beat first — the story exports an actual mix, not silence:
+    // a kick four-on-the-floor clicked into the Steps grid like the
+    // beat story does (Steps is one F6 from the Playlist home view).
+    await page.keyboard.press("F6");
+    const grid = page.getByTestId("step-grid");
+    await expect(grid).toBeVisible();
+    const kickRow = grid.locator(".step-row").filter({
+      has: page.getByText("kick", { exact: true }),
+    });
+    await expect(kickRow).toHaveCount(1);
+    const kickMatch = /^step-row-(\d+)$/.exec(
+      (await kickRow.getAttribute("data-testid")) ?? "",
+    );
+    expect(kickMatch, "kick row testid").not.toBeNull();
+    const kick = Number(kickMatch![1]);
+    for (const step of [0, 4, 8, 12]) {
+      const cell = page.getByTestId(`step-${kick}-${step}`);
+      await cell.click();
+      await expect(cell).toHaveAttribute("aria-pressed", "true");
+    }
 
     await page.getByRole("button", { name: "Export mix" }).click();
     const popover = page.getByTestId("export-popover");
@@ -161,15 +196,27 @@ test("first-time story: export my beat as MP3", async ({ page }) => {
     // line names it.
     const result = page.getByTestId("export-result");
     await expect(result).toBeVisible({ timeout: 60_000 });
-    const written = await page
-      .getByRole("textbox", { name: "Exported file path" })
-      .inputValue();
-    expect(written.endsWith(".mp3"), `export path ${written}`).toBe(true);
+    const exportPath = page.getByRole("textbox", {
+      name: "Exported file path",
+    });
+    const written = await exportPath.textContent();
+    expect(written?.endsWith(".mp3"), `export path ${written}`).toBe(true);
     expect(written).toContain("exports");
-    expect(existsSync(written), `${written} exists`).toBe(true);
-    await expect(page.getByTestId("export-silent")).toHaveText(
-      "The mix is silent — nothing is playing in this range",
+    // Same real-visibility check on the elided path's tail.
+    const pathTail = exportPath.locator(".path-tail");
+    await expect(pathTail).toHaveText(/^\/untitled\.mp3$/);
+    const tailBox = await pathTail.boundingBox();
+    const pathBox = await exportPath.boundingBox();
+    expect(tailBox!.width).toBeGreaterThan(0);
+    expect(tailBox!.x).toBeGreaterThanOrEqual(pathBox!.x - 0.5);
+    expect(tailBox!.x + tailBox!.width).toBeLessThanOrEqual(
+      pathBox!.x + pathBox!.width + 0.5,
     );
+    expect(existsSync(written!), `${written} exists`).toBe(true);
+    // The kick steps render a real mix: the stats line reports a peak
+    // level and the silent-range note never appears.
+    await expect(page.getByTestId("export-stats")).toContainText("peak");
+    await expect(page.getByTestId("export-silent")).toHaveCount(0);
     await expectNoRawError(page);
     await shotM16(page, "export-mp3");
   } finally {

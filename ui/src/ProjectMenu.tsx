@@ -135,27 +135,23 @@ export default function ProjectMenu(props: {
   const doOpen = (dir: string) => {
     setBusy(true);
     setError(null);
-    props.transport
-      .dispatch({ cmd: "open_project", args: { path: dir } })
-      .then(
-        (r) => {
-          setBusy(false);
-          if (r.ok) {
-            const name = (r.value as { name?: unknown })?.name;
-            setOpen(false);
-            announce(
-              `Opened ${typeof name === "string" ? name : "project"}`,
-            );
-            props.context.refresh();
-          } else {
-            fail("open the project", r.error);
-          }
-        },
-        (e) => {
-          setBusy(false);
-          fail("open the project", e);
-        },
-      );
+    props.transport.dispatch({ cmd: "open_project", args: { path: dir } }).then(
+      (r) => {
+        setBusy(false);
+        if (r.ok) {
+          const name = (r.value as { name?: unknown })?.name;
+          setOpen(false);
+          announce(`Opened ${typeof name === "string" ? name : "project"}`);
+          props.context.refresh();
+        } else {
+          fail("open the project", r.error);
+        }
+      },
+      (e) => {
+        setBusy(false);
+        fail("open the project", e);
+      },
+    );
   };
 
   const doNew = () => {
@@ -328,11 +324,7 @@ export default function ProjectMenu(props: {
         {status()}
       </span>
       <Show when={open()}>
-        <ProjectPopover
-          x={pos().x}
-          y={pos().y}
-          setEl={(el) => (popEl = el)}
-        >
+        <ProjectPopover x={pos().x} y={pos().y} setEl={(el) => (popEl = el)}>
           <Show when={error()}>
             {(e) => (
               <p
@@ -392,38 +384,44 @@ export default function ProjectMenu(props: {
           </button>
 
           <Show when={field() !== null}>
-            <div class="share-join-row" data-testid="project-folder-row">
-              <input
-                type="text"
-                aria-label="Project folder"
-                data-testid="project-folder"
-                placeholder="/home/me/beats/song1"
-                title={
-                  field() === "save"
-                    ? "The folder the project saves into."
-                    : "The folder of the saved project to open."
-                }
-                value={pathDraft()}
-                onInput={(e) => setPathDraft(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") submitField();
-                }}
-              />
-              <button
-                type="button"
-                aria-label={
-                  field() === "save" ? "Save project" : "Open project"
-                }
-                disabled={busy()}
-                title={
-                  field() === "save"
-                    ? "Save the project into this folder."
-                    : "Open the project in this folder."
-                }
-                onClick={submitField}
-              >
-                {field() === "save" ? "Save" : "Open"}
-              </button>
+            <div class="share-section">
+              <label class="share-hint" for="project-folder-field">
+                Project folder
+              </label>
+              <div class="share-join-row" data-testid="project-folder-row">
+                <input
+                  id="project-folder-field"
+                  type="text"
+                  aria-label="Project folder"
+                  data-testid="project-folder"
+                  placeholder="/home/me/beats/song1"
+                  title={
+                    field() === "save"
+                      ? "The folder the project saves into."
+                      : "The folder of the saved project to open."
+                  }
+                  value={pathDraft()}
+                  onInput={(e) => setPathDraft(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") submitField();
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-label={
+                    field() === "save" ? "Save project" : "Open project"
+                  }
+                  disabled={busy()}
+                  title={
+                    field() === "save"
+                      ? "Save the project into this folder."
+                      : "Open the project in this folder."
+                  }
+                  onClick={submitField}
+                >
+                  {field() === "save" ? "Save" : "Open"}
+                </button>
+              </div>
             </div>
           </Show>
 

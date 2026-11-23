@@ -172,3 +172,5 @@ One row per round, newest at the bottom.
 | c59 | 0h29m | C-330, C-343, C-337 | ok | export_mix WAV bit-identical; Share polish; NSIS installer config |
 | c59 | 1h10m | C-293, C-332 | ok | MCP-only beat → WAV, every track audible; Export UI; C-346 filed |
 | c60 | 1h02m | C-331, C-346 | ok | MP3 export (0-frame drift); Project menu Save/Open/New + Ctrl+S |
+| c62 | 0h44m | C-334, C-335, C-338 | ok | settings cmds + panel, MP3 export UI; milestones-check M16 PASS |
+| c62 | 1h45m | C-336 | ok | polish sweep (1 fix); M16 critic, 0 high; M16 done |

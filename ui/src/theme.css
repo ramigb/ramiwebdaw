@@ -22,6 +22,10 @@
   /* Rejected commands and other errors. */
   --danger: #e5484d;
 
+  /* A caution that isn't an error ("the mix is silent") — the
+   * --track-3 yellow, the palette's only warning hue. */
+  --warning: var(--track-3);
+
   /* Borders between docked regions and inside panels. */
   --border: #2a2e36;
 
@@ -69,9 +73,9 @@
 }
 
 /* Settings → Sample folders / MCP server: a long value in a
- * .settings-row (folder path, url, token) shrinks to an ellipsis
- * instead of pushing the 320 px dock wider; the full value sits on
- * the element's title tooltip. */
+ * .settings-row (folder path, url, token) shrinks instead of pushing
+ * the 320 px dock wider — folder rows are PathText (start elided, the
+ * full path on the title tooltip). */
 .settings-ellipsis {
   flex: 1;
   min-width: 0;

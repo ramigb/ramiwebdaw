@@ -335,3 +335,4 @@
 {"ts":"2026-11-23T18:55:14.565Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":true,"job":null}
 {"ts":"2026-11-23T18:55:14.571Z","run":"r1","cycle":62,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-23T18:55:57.961Z","run":"r1","cycle":62,"src":"user","type":"control","action":"pause"}
+{"ts":"2026-11-23T20:40:56.129Z","run":"r1","cycle":62,"src":"orchestrator","type":"milestone","active_s":197653,"text":"M16: WAV + MP3 export, full Settings, MCP HTTP server, polish; milestones-check M16 passes (hero evals + installer stay with Rami)"}

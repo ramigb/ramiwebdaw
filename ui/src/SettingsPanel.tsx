@@ -31,6 +31,7 @@ import {
   type Accessor,
 } from "solid-js";
 import type { Transport } from "./transport";
+import PathText from "./PathText";
 import TasteSection from "./TasteSection";
 import { uiError, type UiError } from "./uiError";
 
@@ -682,9 +683,7 @@ export default function SettingsPanel(props: {
         <For each={folders()}>
           {(path) => (
             <span class="settings-row">
-              <span class="settings-ellipsis" title={path}>
-                {path}
-              </span>
+              <PathText path={path} class="settings-ellipsis" />
               <button
                 type="button"
                 class="icon-btn"
@@ -735,7 +734,7 @@ export default function SettingsPanel(props: {
         ) : (
           <>
             <label
-              class="settings-row"
+              class="settings-row settings-check"
               title="Let Claude Code or another MCP client control this project over a local HTTP server (off by default)."
             >
               <input
@@ -752,64 +751,86 @@ export default function SettingsPanel(props: {
             <Show when={mcpOn()}>
               {(m) => (
                 <>
-                  <span class="settings-row">
-                    <input
-                      type="text"
-                      readOnly
-                      class="settings-mono"
-                      data-testid="mcp-url"
-                      aria-label="MCP url"
-                      title={m().url ?? ""}
-                      value={m().url ?? ""}
-                    />
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      aria-label="Copy MCP url"
-                      title="Copy the MCP server url."
-                      onClick={() => copyField("url", m().url ?? "")}
-                    >
-                      <Copy />
-                    </button>
+                  <span class="settings-field">
+                    <label class="settings-sublabel" for="mcp-url">
+                      Server URL
+                    </label>
+                    <span class="settings-row">
+                      <input
+                        id="mcp-url"
+                        type="text"
+                        readOnly
+                        class="settings-mono"
+                        data-testid="mcp-url"
+                        aria-label="MCP url"
+                        title={m().url ?? ""}
+                        value={m().url ?? ""}
+                      />
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        aria-label="Copy MCP url"
+                        title="Copy the MCP server url."
+                        onClick={() => copyField("url", m().url ?? "")}
+                      >
+                        <Copy />
+                      </button>
+                    </span>
                   </span>
-                  <span class="settings-row">
-                    <input
-                      type="text"
-                      readOnly
-                      class="settings-mono"
-                      data-testid="mcp-token"
-                      aria-label="MCP token"
-                      title={
-                        showToken()
-                          ? (m().token ?? "")
-                          : "Hidden — press Show to reveal the token."
-                      }
-                      value={showToken() ? (m().token ?? "") : TOKEN_MASK}
-                    />
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      aria-label="Copy MCP token"
-                      title="Copy the bearer token an MCP client sends."
-                      onClick={() => copyField("token", m().token ?? "")}
-                    >
-                      <Copy />
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="mcp-token-visibility"
-                      aria-label={
-                        showToken() ? "Hide MCP token" : "Show MCP token"
-                      }
-                      title={
-                        showToken()
-                          ? "Mask the token again."
-                          : "Reveal the token on screen."
-                      }
-                      onClick={() => setShowToken((v) => !v)}
-                    >
-                      {showToken() ? "Hide" : "Show"}
-                    </button>
+                  <span
+                    class="settings-field"
+                    ref={(el) => {
+                      // The token row mounts at the panel's bottom edge
+                      // when MCP turns on — scroll it into view so it
+                      // isn't sliced (jsdom has no scrollIntoView).
+                      requestAnimationFrame(() =>
+                        el.scrollIntoView?.({ block: "nearest" }),
+                      );
+                    }}
+                  >
+                    <label class="settings-sublabel" for="mcp-token">
+                      Access token
+                    </label>
+                    <span class="settings-row">
+                      <input
+                        id="mcp-token"
+                        type="text"
+                        readOnly
+                        class="settings-mono"
+                        data-testid="mcp-token"
+                        aria-label="MCP token"
+                        title={
+                          showToken()
+                            ? (m().token ?? "")
+                            : "Hidden — press Show to reveal the token."
+                        }
+                        value={showToken() ? (m().token ?? "") : TOKEN_MASK}
+                      />
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        aria-label="Copy MCP token"
+                        title="Copy the bearer token an MCP client sends."
+                        onClick={() => copyField("token", m().token ?? "")}
+                      >
+                        <Copy />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mcp-token-visibility"
+                        aria-label={
+                          showToken() ? "Hide MCP token" : "Show MCP token"
+                        }
+                        title={
+                          showToken()
+                            ? "Mask the token again."
+                            : "Reveal the token on screen."
+                        }
+                        onClick={() => setShowToken((v) => !v)}
+                      >
+                        {showToken() ? "Hide" : "Show"}
+                      </button>
+                    </span>
                   </span>
                 </>
               )}

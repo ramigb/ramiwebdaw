@@ -473,7 +473,9 @@ export default function AgentPanel(props: {
             </Show>
           </div>
           <p class="agent-key-state" data-testid="agent-key-state">
-            {keySaved() ? "Key saved" : "No key saved for this provider."}
+            {keySaved()
+              ? "Key saved"
+              : "No key saved for this provider. Paste one above to start."}
           </p>
         </Show>
       </div>
@@ -539,6 +541,7 @@ export default function AgentPanel(props: {
           ref={promptEl}
           data-testid="agent-prompt"
           rows={3}
+          placeholder="Ask for a beat, a bassline, a mix fix…"
           title="Ask the agent to change the project. Enter sends; Shift+Enter adds a line."
           value={prompt()}
           onInput={(e) => setPrompt(e.currentTarget.value)}

@@ -136,6 +136,23 @@ test("first-time story: set every kind of item in the Settings panel", async ({
       name: `Remove folder ${folderPath}`,
     });
     await expect(removeButton).toBeVisible();
+
+    // The row elides the path's START — the last segment stays fully
+    // visible inside the row's path element while the DOM text is the
+    // full path.
+    const folderTail = page
+      .getByTestId("sample-folders")
+      .locator(".path-tail", { hasText: "/fixtures" });
+    await expect(folderTail).toHaveText("/fixtures");
+    const folderPathEl = folderTail.locator("..");
+    await expect(folderPathEl).toHaveText(folderPath);
+    const folderTailBox = await folderTail.boundingBox();
+    const folderPathBox = await folderPathEl.boundingBox();
+    expect(folderTailBox!.width).toBeGreaterThan(0);
+    expect(folderTailBox!.x).toBeGreaterThanOrEqual(folderPathBox!.x - 0.5);
+    expect(folderTailBox!.x + folderTailBox!.width).toBeLessThanOrEqual(
+      folderPathBox!.x + folderPathBox!.width + 0.5,
+    );
     await shotM16(page, "settings-03-folder-added");
     await expectNoRawError(page);
 
@@ -177,6 +194,9 @@ test("first-time story: set every kind of item in the Settings panel", async ({
       page.getByRole("button", { name: "Copy MCP token" }),
     ).toBeVisible();
     await expect(page.getByTestId("mcp-token")).toHaveValue(/^•+$/);
+    // Revealing the url/token rows scrolls the token field into view —
+    // it isn't sliced by the panel's bottom edge.
+    await expect(page.getByTestId("mcp-token")).toBeInViewport({ ratio: 1 });
     await shotM16(page, "settings-05-mcp-on");
     await expectNoRawError(page);
 

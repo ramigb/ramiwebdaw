@@ -149,10 +149,10 @@ describe("ExportPanel", () => {
       },
     });
     await screen.findByTestId("export-result");
-    const written = (await screen.findByRole("textbox", {
+    const written = await screen.findByRole("textbox", {
       name: "Exported file path",
-    })) as HTMLInputElement;
-    expect(written.value).toBe("untitled.mp3");
+    });
+    expect(written.textContent).toBe("untitled.mp3");
 
     // A typed wrong extension is replaced, never kept.
     fireEvent.input(screen.getByTestId("export-name"), {
@@ -178,13 +178,17 @@ describe("ExportPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Export WAV" }));
     const result = await screen.findByTestId("export-result");
     expect(result.textContent).toContain("Saved to");
-    // The fake echoes the requested relative path back.
-    const field = (await screen.findByRole("textbox", {
+    // The fake echoes the requested relative path back — PathText
+    // keeps the whole path in the DOM and on the title, the tail
+    // span holding the file's name.
+    const field = await screen.findByRole("textbox", {
       name: "Exported file path",
-    })) as HTMLInputElement;
-    expect(field.value).toBe("untitled.wav");
+    });
+    expect(field.textContent).toBe("untitled.wav");
     expect(field.title).toBe("untitled.wav");
-    expect(field.style.textOverflow).toBe("ellipsis");
+    expect(field.querySelector(".path-tail")?.textContent).toBe(
+      "untitled.wav",
+    );
     // The fake renders a 2 s clip at −6 dBFS.
     expect(screen.getByTestId("export-stats").textContent).toContain(
       "peak -6.0 dB",
@@ -269,10 +273,10 @@ describe("ExportPanel", () => {
     );
     await waitFor(() => expect(exports).toBe(2));
     const result = await screen.findByTestId("export-result");
-    const field = (await screen.findByRole("textbox", {
+    const field = await screen.findByRole("textbox", {
       name: "Exported file path",
-    })) as HTMLInputElement;
-    expect(field.value).toBe("/tmp/proj/exports/untitled.wav");
+    });
+    expect(field.textContent).toBe("/tmp/proj/exports/untitled.wav");
     expect(result.textContent).toContain("Saved to");
     // peak_db null → the silence note, never "peak null dB".
     await screen.findByText(

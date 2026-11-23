@@ -1,21 +1,16 @@
-# Handoff (end of cycle 60)
-Current: M16. Rami's C-345 rules it: ONLY M16 cards (C-333..C-336, C-338) + bugs blocking the M16 check. NO new cards.
-Critic/ux findings → a "For Rami" list in this handoff. When M16 is done: `epoptes wait-for-human "M16 done. Paused for planning with Rami"`.
-M16 done-when status:
-- WAV sample-identical: PASS (C-330). MP3 ±1 frame: PASS (C-331, decoded − rendered = 0 frames; tests export_mp3_*).
-- MCP-only beat → WAV, every track audible: PASS (C-293).
-- hero evals + "Installer built": D4 manual (decisions c60: milestones-check prints "manual: Rami (D4)", doesn't fail).
-- check.sh: green at c60 except project.spec locator, fixed + rerun alone (target/qa-C-346-pw.log). Next cycle's first full check covers it.
-Done this cycle: C-331 MP3 export, C-346 Project menu (Save/Save as/Open/New, Ctrl+S). M1 msvc check still PASS with LAME.
-Next (briefs READY in .epoptes/run/briefs/):
-1. C-333 MCP HTTP (engineer, cargo) — brief uses a host-supplied dispatch handle so src-tauri can attach later; default port 4848 (4747 is Pipo's).
-2. C-334 Settings commands (engineer, cargo) — AFTER C-333 (same files: command.rs, core.rs, dispatch.rs).
-3. C-335 Settings UI (frontend) — after both; write its brief then. ALSO add to it: Export popover Format WAV|MP3 + bitrate (decision c60).
-4. C-336 polish, then C-338 M16-check (hero evals + installer = "manual: Rami (D4)").
-Gotchas:
-- Parity test: a command doc may have only ONE `Example:` line and it must be LAST (cost a check rerun this cycle; now in the C-333/C-334 briefs).
-- Playwright wipes ui/test-results (screens too) on every run: run the full e2e right before ux-critic.
-- After any Rust command card: gen-schema, fake.ts handler (orchestrator adds for C-333/C-334: set_mcp_server, get_mcp_server, set_input_device, set_audio_config), fmt, full check.sh.
-For Rami (not on the board, per C-345):
-- src-tauri holds the Dispatcher in a std Mutex and never calls attach_net: multiplayer (and later the MCP HTTP server) may not work in the Windows app. Check in the M15/M16 Windows check.
-- mp3lame-encoder builds LAME C code with cl.exe on Windows (feature `mp3`, default-on): watch the Windows build.
+# Handoff (end of cycle 62)
+M16 is DONE (milestones-check M16 + M1 PASS; hero evals + installer = manual D4). Rami's C-345 comment rules what's next:
+work ONLY cards already open (M15 first, then M1..M14, low + med). No new cards without `epoptes approval … --ref <card>`. No wait between milestones, no wrapup.
+Critic/ux findings → 'For Rami' below. All cards done/cut/blocked → `epoptes wait-for-human "All existing cards done. Paused for planning with Rami"` (list cards waiting on approval). End of cycle 81 with cards left → `epoptes wait-for-human "Cycle 81 cap reached"`. C-345 itself stays open until then.
+Next: M15 C-341 (engineer: set_display_name + Share field; fake.ts + gen by orchestrator), C-342 (frontend: edit flash in peer color), C-344 (engineer, net tests; stress net 15×). Then M1 C-45, C-47, C-48, M2 C-66, C-69…
+C-69 is likely absorbed by C-334 (settings.json persists folders): verify what src-tauri lacks, then close or block (Windows).
+C-193/C-262 are milestones-check.sh edits (helper, can pair with a cargo card). C-227/C-45 need Windows: approval/block per C-345 point 4.
+Gotchas: one `Example:` line per command doc, last. Playwright wipes ui/test-results: copy screens to target/ before ux-critic. Devin refuses cargo test + `bash -n`: orchestrator runs them. Wait on background check.sh with `tail --pid`.
+For Rami (not on the board):
+- Windows app: src-tauri doesn't call attach_net, attach an MCP backend, or settings::load/apply + set_settings_dir → multiplayer, the MCP switch and saved settings don't work in the installed app yet. LAME C build by cl.exe: watch it. Buffer size is now clamped to the device range (was Default): check WASAPI.
+- Recording safety: set_audio_device/set_audio_config mid-recording ends the take; refuse while recording (dispatch.rs ~1772).
+- export_mix silently overwrites an existing WAV at an absolute path outside the project/library (dispatch.rs:875); write temp + rename.
+- In-app agent can call get/set_mcp_server, so the token reaches the LLM provider: hide both (ui/src/agent/tools.ts:38).
+- settings.json: one bad rate/buffer value drops the good other; MCP HTTP tests lack bad-Host and 404; accept loop spins on error; loop-export test checks length only.
+- Flake (1 in 5): hum_to_notes_record_bars… sees another parallel test's /tmp/rdaw-rec-<pid> scratch file.
+- UX: folder pickers (save, export, sample folders), project name in the top bar, labeled History ticks, Settings sections, Share popover headings, Follow pill, Instrument 'Bars' grouping, latency help text.

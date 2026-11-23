@@ -83,9 +83,12 @@ const C_VEL_BG = "#14161b";
 const C_PAST_END = "#101114";
 const C_END_LINE = "#6d7280";
 const C_KEY_BG = "#101114";
-const C_KEY_WHITE = "#333a45";
+/* White keys read light like a real keyboard (the --text-secondary
+ * level) so black keys stand out clearly; their C labels take the dark
+ * app background so they stay readable on the light key. */
+const C_KEY_WHITE = "#a9aeba";
 const C_KEY_BLACK = "#14161b";
-const C_KEY_LABEL = "#a9aeba";
+const C_KEY_LABEL = "#101114";
 const C_KEY_LABEL_HOV = "#e7e9ee";
 const C_RULER_BG = "#17191e";
 const C_RULER_TEXT = "#a9aeba";
@@ -373,8 +376,7 @@ export default function PianoRoll(props: {
         w: Math.max(2, n.len * PX_PER_TICK),
         rings: list
           .map(
-            (p, i) =>
-              `0 0 0 ${2 * (list.length - i)}px ${peerColor(p.peer)}`,
+            (p, i) => `0 0 0 ${2 * (list.length - i)}px ${peerColor(p.peer)}`,
           )
           .join(", "),
       });
@@ -1265,8 +1267,7 @@ export default function PianoRoll(props: {
             data-testid="piano-scroll"
             title="Click empty space to draw a note; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
             style={{
-              position:
-                peerMarks().length > 0 ? "relative" : undefined,
+              position: peerMarks().length > 0 ? "relative" : undefined,
             }}
             onScroll={() => {
               // The ruler and velocity lane track the grid's horizontal
