@@ -3679,6 +3679,74 @@
         "type": "object"
       },
       {
+        "description": "Export the mix to a stereo PCM WAV file on this machine.\n\nRenders the project offline through the same engine path\n`render_and_analyze` uses — the exported WAV is bit-identical to\nthat render — and writes it with no dither and no reverb tail:\nthe file is exactly the rendered span long. Served by the host\n(the app or `rdaw-headless`) on values only — the document, the\nlive engine and the transport are never touched, so it is safe\nduring playback; a document-only core answers `engine_required`.\nNOT undoable, no history entry.\n\n`path`: the `.wav` file to write. An absolute path is used as-is\n(missing parent directories are created); a relative path lands\nunder `<project dir>/exports/`; omit it for\n`<project dir>/exports/<project name>.wav`. On an unsaved\nproject a relative or omitted path errors — pass an absolute\n`.wav` path or `save_project` first. A path that would\noverwrite an imported audio file or a file under a library\nfolder is rejected — exports never destroy source audio.\nOnly `.wav` for now; a `.mp3` path errors (MP3 export is not\nimplemented yet).\n`bit_depth`: `16` or `24`, default `24`.\n`sample_rate`: `44100` or `48000`, default `48000`.\n`span`: `\"song\"` (default — tick 0 to the end of the last clip)\nor `\"loop\"` (the project loop region — errors when none is set;\nmake one with `set_loop`).\n`range`: an explicit tick range `{start,end}` (PPQ 960, 4/4:\n1 bar = 3840, `end` > `start`) — overrides `span`.\n\nReturns `{path, frames, seconds, sample_rate, bit_depth,\npeak_db}` — `peak_db` is the rendered stereo peak in dBFS,\n`null` for digital silence. A `warning` field appears when the\npost-export taste signal could not be saved; the export itself\nstill succeeded.\n\nExample: `{\"cmd\":\"export_mix\",\"args\":{\"path\":\"/home/me/mix.wav\",\"bit_depth\":16,\"sample_rate\":44100}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "bit_depth": {
+                "default": null,
+                "description": "PCM bit depth: `16` or `24` (default `24`).",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "path": {
+                "default": null,
+                "description": "Output `.wav` path: absolute, or relative to\n`<project dir>/exports/`; omit for\n`<project dir>/exports/<project name>.wav`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TickRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Explicit tick range `{start,end}`, `end` > `start` — when\nset it wins over `span`."
+              },
+              "sample_rate": {
+                "default": null,
+                "description": "Sample rate in Hz: `44100` or `48000` (default `48000`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "span": {
+                "default": null,
+                "description": "What to render: `\"song\"` (default) or `\"loop\"` (the project\nloop region). Overridden by `range`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "cmd": {
+            "const": "export_mix",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Import a WAV or MP3 file into the project's audio media.\n\n`path`: a `.wav` or `.mp3` file on this machine. The source is\nread-only — its bytes are never modified — sniffed and\nvalidated as audio (a non-audio file errors\n`unsupported_audio` naming the supported formats: WAV, MP3),\nhashed with BLAKE3, and copied into the project media dir under\nthe hash as the file name (no extension — decoders sniff\ncontent). The document stores metadata only — the file\nbasename, BLAKE3 hex `hash`, `sample_rate`, `channels` and\n`frames` — never the path. Re-importing the same bytes returns\nthe existing audio id (dedup by content hash, no new entry).\n`get_context` → `project.audio` lists imported files; create an\naudio track for them with `add_track` `kind:\"audio\"`, and draw\nthe waveform with `audio_peaks`. Returns `{\"audio_id\":\"<id>\"}`.\nUndoable — undo removes the metadata entry; the copied file\nstays in the media dir.\n\nExample: `{\"cmd\":\"import_audio\",\"args\":{\"path\":\"/home/ada/samples/break.mp3\"}}`",
         "properties": {
           "args": {

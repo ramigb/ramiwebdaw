@@ -251,6 +251,7 @@ mod tests {
                 "set_audio_device",
                 "set_latency_offset",
                 "run_latency_calibration",
+                "export_mix",
                 "import_audio",
                 "add_library_folder",
                 "remove_library_folder",

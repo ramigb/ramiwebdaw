@@ -2220,6 +2220,64 @@ pub enum Command {
     /// Example: `{"cmd":"run_latency_calibration","args":{}}`
     RunLatencyCalibration {},
 
+    /// Export the mix to a stereo PCM WAV file on this machine.
+    ///
+    /// Renders the project offline through the same engine path
+    /// `render_and_analyze` uses — the exported WAV is bit-identical to
+    /// that render — and writes it with no dither and no reverb tail:
+    /// the file is exactly the rendered span long. Served by the host
+    /// (the app or `rdaw-headless`) on values only — the document, the
+    /// live engine and the transport are never touched, so it is safe
+    /// during playback; a document-only core answers `engine_required`.
+    /// NOT undoable, no history entry.
+    ///
+    /// `path`: the `.wav` file to write. An absolute path is used as-is
+    /// (missing parent directories are created); a relative path lands
+    /// under `<project dir>/exports/`; omit it for
+    /// `<project dir>/exports/<project name>.wav`. On an unsaved
+    /// project a relative or omitted path errors — pass an absolute
+    /// `.wav` path or `save_project` first. A path that would
+    /// overwrite an imported audio file or a file under a library
+    /// folder is rejected — exports never destroy source audio.
+    /// Only `.wav` for now; a `.mp3` path errors (MP3 export is not
+    /// implemented yet).
+    /// `bit_depth`: `16` or `24`, default `24`.
+    /// `sample_rate`: `44100` or `48000`, default `48000`.
+    /// `span`: `"song"` (default — tick 0 to the end of the last clip)
+    /// or `"loop"` (the project loop region — errors when none is set;
+    /// make one with `set_loop`).
+    /// `range`: an explicit tick range `{start,end}` (PPQ 960, 4/4:
+    /// 1 bar = 3840, `end` > `start`) — overrides `span`.
+    ///
+    /// Returns `{path, frames, seconds, sample_rate, bit_depth,
+    /// peak_db}` — `peak_db` is the rendered stereo peak in dBFS,
+    /// `null` for digital silence. A `warning` field appears when the
+    /// post-export taste signal could not be saved; the export itself
+    /// still succeeded.
+    ///
+    /// Example: `{"cmd":"export_mix","args":{"path":"/home/me/mix.wav","bit_depth":16,"sample_rate":44100}}`
+    ExportMix {
+        /// Output `.wav` path: absolute, or relative to
+        /// `<project dir>/exports/`; omit for
+        /// `<project dir>/exports/<project name>.wav`.
+        #[serde(default)]
+        path: Option<String>,
+        /// PCM bit depth: `16` or `24` (default `24`).
+        #[serde(default)]
+        bit_depth: Option<u16>,
+        /// Sample rate in Hz: `44100` or `48000` (default `48000`).
+        #[serde(default)]
+        sample_rate: Option<u32>,
+        /// What to render: `"song"` (default) or `"loop"` (the project
+        /// loop region). Overridden by `range`.
+        #[serde(default)]
+        span: Option<String>,
+        /// Explicit tick range `{start,end}`, `end` > `start` — when
+        /// set it wins over `span`.
+        #[serde(default)]
+        range: Option<TickRange>,
+    },
+
     /// Import a WAV or MP3 file into the project's audio media.
     ///
     /// `path`: a `.wav` or `.mp3` file on this machine. The source is
@@ -2894,6 +2952,7 @@ impl Command {
             Command::SetAudioDevice { .. } => "set_audio_device",
             Command::SetLatencyOffset { .. } => "set_latency_offset",
             Command::RunLatencyCalibration {} => "run_latency_calibration",
+            Command::ExportMix { .. } => "export_mix",
             Command::ImportAudio { .. } => "import_audio",
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",

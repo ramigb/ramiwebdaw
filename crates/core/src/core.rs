@@ -1492,6 +1492,15 @@ impl Core {
                 "engine_required",
                 "run_latency_calibration needs the audio engine's recorder — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface, or set the offset directly with set_latency_offset",
             )),
+            // Export renders through the engine's offline renderer —
+            // the document core deliberately has no engine, like
+            // `render_and_analyze`. The host (app, rdaw-headless)
+            // intercepts this command before it ever reaches here; the
+            // error tells the caller where the tool really runs.
+            Command::ExportMix { .. } => Err(CoreError::new(
+                "engine_required",
+                "export_mix needs the engine's offline renderer — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
             Command::ImportAudio { path } => self.import_audio(&path, &origin),
             Command::AddLibraryFolder { path } => self.add_library_folder(&path),
             Command::RemoveLibraryFolder { path } => self.remove_library_folder(&path),
@@ -10616,6 +10625,7 @@ impl Core {
                 | Command::SetAudioDevice { .. }
                 | Command::SetLatencyOffset { .. }
                 | Command::RunLatencyCalibration {}
+                | Command::ExportMix { .. }
                 | Command::DownloadModel { .. }
                 | Command::SplitStems { .. }
                 | Command::CancelJob { .. }

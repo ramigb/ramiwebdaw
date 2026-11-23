@@ -354,7 +354,7 @@ const TICKET_PARSE_HINT =
 const FAKE_PEER_ID = "fakehost";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, export_mix, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers";
 
@@ -7834,6 +7834,64 @@ export class FakeTransport implements Transport {
         // and applies it like set_latency_offset.
         this.latencyOffsetMs = 10;
         return ok({ offset_ms: 10, delay_frames: 480 }, false);
+      }
+      // `export_mix` renders through the real engine's offline path and
+      // writes a WAV — the fake has neither: it mirrors the contract
+      // (arg validation + result shape) without touching the disk.
+      case "export_mix": {
+        const bitDepth = args.bit_depth ?? 24;
+        if (bitDepth !== 16 && bitDepth !== 24) {
+          return err(
+            "invalid_args",
+            `bit_depth must be 16 or 24 (got ${JSON.stringify(args.bit_depth)})`,
+          );
+        }
+        const rate = args.sample_rate ?? 48000;
+        if (rate !== 44100 && rate !== 48000) {
+          return err(
+            "invalid_args",
+            `sample_rate must be 44100 or 48000 (got ${JSON.stringify(args.sample_rate)})`,
+          );
+        }
+        const span = args.span ?? "song";
+        if (span !== "song" && span !== "loop") {
+          return err(
+            "invalid_args",
+            `unknown span ${JSON.stringify(span)}. Valid spans: "song" (default — tick 0 to the end of the last clip), "loop" (the project loop region) — or pass "range" in ticks`,
+          );
+        }
+        if (
+          span === "loop" &&
+          args.range === undefined &&
+          this.loopRegion === null
+        ) {
+          return err(
+            "invalid_args",
+            'span "loop" needs a loop region and the project has none — set one first with set_loop (e.g. {"cmd":"set_loop","args":{"start":0,"end":7680}}) or use span "song"',
+          );
+        }
+        if (typeof args.path === "string" && !args.path.endsWith(".wav")) {
+          return err(
+            "invalid_args",
+            `path ${JSON.stringify(args.path)} must end in .wav — export_mix writes WAV files only (MP3 export is not implemented yet)`,
+          );
+        }
+        const path =
+          typeof args.path === "string"
+            ? args.path
+            : `<project>/exports/${this.project.name}.wav`;
+        const frames = Math.round(rate * 2);
+        return ok(
+          {
+            path,
+            frames,
+            seconds: frames / rate,
+            sample_rate: rate,
+            bit_depth: bitDepth,
+            peak_db: -6.0,
+          },
+          false,
+        );
       }
       case "undo": {
         const prev = this.undoStack.pop();

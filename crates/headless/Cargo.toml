@@ -27,8 +27,9 @@ rdaw-net = { version = "0.1.0", path = "../net", optional = true }
 # Content-addressed blob paths (`<media_dir>/<hex>`) + the
 # missing-blob scan.
 blake3 = "1"
-# 32-bit float stereo WAVs for split_stems' stem files — only under `ml`.
-hound = { version = "3.5", optional = true }
+# WAV read/write: export_mix's PCM output and split_stems' 32-bit
+# float stem files — pure Rust, no toolchain requirements.
+hound = "3.5"
 futures-util = "0.3"
 rmcp = { version = "3.11", default-features = false, features = [
     "server",
@@ -50,7 +51,7 @@ default = ["ml", "net"]
 # Local AI: model download + embedding index behind download_model /
 # ml_status. Off under --no-default-features (the WSL msvc type check)
 # because rdaw-ml's ring/ureq C build needs lib.exe/cl.exe.
-ml = ["dep:rdaw-ml", "dep:hound"]
+ml = ["dep:rdaw-ml"]
 # Multiplayer: P2P sync behind create_invite / join / leave /
 # list_peers / revoke_invites. Off under --no-default-features (the WSL
 # msvc type check) because rdaw-net's iroh → ring build needs lib.exe.

@@ -130,20 +130,32 @@ impl OriginKind {
     }
 }
 
-/// Offline renders (`render_and_analyze`, `view_spectrogram`) always
-/// run at 48 kHz.
+/// Analysis renders (`render_and_analyze`, `view_spectrogram`) always
+/// run at 48 kHz; `export_mix` renders at its chosen rate instead.
 const RENDER_RATE: u32 = 48_000;
 
-/// What [`Dispatcher::render_mono_range`] hands back: the mono mixdown
-/// of an offline render plus the metadata both query reports need —
-/// the rendered tick span, the project tempo (the spectrogram's bars
+/// What [`Dispatcher::render_range`] hands back: the interleaved
+/// stereo mixdown of an offline render plus the metadata callers need
+/// — the rendered tick span, the project tempo (the spectrogram's bars
 /// axis) and the track ids that played.
 struct RenderedSpan {
-    mono: Vec<f32>,
+    stereo: Vec<f32>,
     start: u64,
     end: u64,
     tempo_bpm: f64,
     tracks: Vec<String>,
+}
+
+impl RenderedSpan {
+    /// The mono mixdown `render_and_analyze`/`view_spectrogram`
+    /// analyze — the stereo average, exactly what the pre-stereo
+    /// renderer produced.
+    fn mono(&self) -> Vec<f32> {
+        self.stereo
+            .chunks_exact(2)
+            .map(|c| (c[0] + c[1]) * 0.5)
+            .collect()
+    }
 }
 
 /// A live engine wired into a [`Dispatcher`] via [`Dispatcher::attach_engine`]:
@@ -369,7 +381,7 @@ impl Dispatcher {
     }
 
     /// `render_and_analyze`: offline-render `range` at 48 kHz through
-    /// the shared [`render_mono_range`](Self::render_mono_range) path
+    /// the shared [`render_range`](Self::render_range) path
     /// (the same `Engine` code as playback, on values only — the live
     /// engine, the transport and the document are never touched) and
     /// hand the mono mixdown to core's [`analyze_features`].
@@ -384,10 +396,10 @@ impl Dispatcher {
         sensitivity: Option<f64>,
         per_track: Option<bool>,
     ) -> Result<Value, CoreError> {
-        let r = self.render_mono_range(range, tracks)?;
+        let r = self.render_range(range, tracks, RENDER_RATE, "render_and_analyze")?;
         let opts = AnalyzeOpts::resolve(threshold_db, min_silence_ms, sensitivity);
         let mut out = analyze_features(
-            &r.mono,
+            &r.mono(),
             RENDER_RATE,
             features.as_deref().unwrap_or(&[]),
             opts,
@@ -427,8 +439,13 @@ impl Dispatcher {
         let span = Some(TickRange { start, end });
         let mut rows = Vec::with_capacity(track_ids.len());
         for id in track_ids {
-            let r = self.render_mono_range(span, Some(vec![id.clone()]))?;
-            let mut a = analyze_features(&r.mono, RENDER_RATE, &levels, opts)?;
+            let r = self.render_range(
+                span,
+                Some(vec![id.clone()]),
+                RENDER_RATE,
+                "render_and_analyze",
+            )?;
+            let mut a = analyze_features(&r.mono(), RENDER_RATE, &levels, opts)?;
             rows.push(json!({
                 "track": id,
                 "name": names.get(id.as_str()).copied().unwrap_or(id.as_str()),
@@ -475,7 +492,7 @@ impl Dispatcher {
     /// `view_spectrogram` for the sources that need the offline
     /// renderer: `None`/`"mix"` renders the mix as the project is set,
     /// a track id renders just that track — both through
-    /// [`render_mono_range`](Self::render_mono_range), so the doc, the
+    /// [`render_range`](Self::render_range), so the doc, the
     /// transport and the live engine are never touched. The mono
     /// mixdown goes to `spectrogram_png` with a bar-numbered x axis.
     /// `sec_range` is an audio-id-only arg and errors naming `range`.
@@ -494,9 +511,14 @@ impl Dispatcher {
             ));
         }
         let track = source.as_deref().filter(|s| *s != "mix");
-        let r = self.render_mono_range(range, track.map(|id| vec![id.to_string()]))?;
+        let r = self.render_range(
+            range,
+            track.map(|id| vec![id.to_string()]),
+            RENDER_RATE,
+            "view_spectrogram",
+        )?;
         let spec = spectrogram_png(
-            &r.mono,
+            &r.mono(),
             RENDER_RATE,
             &SpectrogramOpts {
                 width: width.unwrap_or(1024),
@@ -522,16 +544,19 @@ impl Dispatcher {
         source.is_none_or(|s| s == "mix" || project.tracks.iter().any(|t| t.id == s))
     }
 
-    /// The offline render `render_and_analyze` and `view_spectrogram`
-    /// share: compile the project (with the `tracks` override applied
-    /// to a CLONE — never the doc), run `range` at 48 kHz through the
-    /// same `Engine` code path as playback and mix down to mono.
-    /// Everything below works on values: the live engine, the
-    /// transport and the document are never touched.
-    fn render_mono_range(
+    /// The offline render `render_and_analyze`, `view_spectrogram` and
+    /// `export_mix` share: compile the project (with the `tracks`
+    /// override applied to a CLONE — never the doc), run `range` at
+    /// `rate` through the same `Engine` code path as playback and
+    /// return the interleaved stereo mixdown. `tool` names the calling
+    /// tool in error messages. Everything below works on values: the
+    /// live engine, the transport and the document are never touched.
+    fn render_range(
         &mut self,
         range: Option<TickRange>,
         tracks: Option<Vec<String>>,
+        rate: u32,
+        tool: &str,
     ) -> Result<RenderedSpan, CoreError> {
         /// Render cap — 10 minutes.
         const MAX_SECS: f64 = 600.0;
@@ -612,28 +637,26 @@ impl Dispatcher {
             return Err(CoreError::new(
                 "invalid_args",
                 format!(
-                    "the range is {span_secs:.1} s — render_and_analyze caps at {MAX_SECS:.0} s (10 min). Pass a narrower range"
+                    "the range is {span_secs:.1} s — {tool} caps at {MAX_SECS:.0} s (10 min). Pass a narrower range"
                 ),
             ));
         }
 
-        let audio = self.engine_audio(&render, RENDER_RATE);
-        let ep = Arc::new(compile_with_audio(&render, RENDER_RATE, &audio));
+        let audio = self.engine_audio(&render, rate);
+        let ep = Arc::new(compile_with_audio(&render, rate, &audio));
         let start_frame = ep.tick_to_frame(start);
         let end_frame = ep.tick_to_frame(end);
         if end_frame <= start_frame {
             return Err(CoreError::new(
                 "invalid_args",
-                format!(
-                    "range {start}..{end} ticks is under one sample at {RENDER_RATE} Hz — widen it"
-                ),
+                format!("range {start}..{end} ticks is under one sample at {rate} Hz — widen it"),
             ));
         }
         // render_offline itself always starts at frame zero; a range
         // render runs the same loop but seeks to `start` first so a
         // mid-timeline span renders only its own frames.
         let frames = (end_frame - start_frame) as usize;
-        let mut engine = Engine::new(RENDER_RATE);
+        let mut engine = Engine::new(rate);
         engine.set_project(ep);
         engine.set_playhead(start);
         engine.play();
@@ -644,22 +667,178 @@ impl Dispatcher {
             engine.process(&mut stereo[done * 2..(done + n) * 2]);
             done += n;
         }
-        let mono: Vec<f32> = stereo
-            .chunks_exact(2)
-            .map(|c| (c[0] + c[1]) * 0.5)
-            .collect();
 
         let tracks = match &tracks {
             Some(ids) => ids.clone(),
             None => render.tracks.iter().map(|t| t.id.clone()).collect(),
         };
         Ok(RenderedSpan {
-            mono,
+            stereo,
             start,
             end,
             tempo_bpm: render.tempo_bpm,
             tracks,
         })
+    }
+
+    /// `export_mix`: render the requested span through the shared
+    /// [`render_range`](Self::render_range) path at the chosen rate —
+    /// on values only, the live engine, the transport and the doc are
+    /// never touched — quantize to 16/24-bit PCM and write a stereo
+    /// WAV, then fold the mix into the active taste profile once via
+    /// [`Core::record_export_signal`]. A taste-save failure surfaces
+    /// as a `warning` field in the reply, never as an error.
+    fn export_mix(
+        &mut self,
+        path: Option<String>,
+        bit_depth: Option<u16>,
+        sample_rate: Option<u32>,
+        span: Option<String>,
+        range: Option<TickRange>,
+    ) -> Result<Value, CoreError> {
+        let bit_depth = bit_depth.unwrap_or(24);
+        if !matches!(bit_depth, 16 | 24) {
+            return Err(CoreError::new(
+                "invalid_args",
+                format!("bit_depth must be 16 or 24 (got {bit_depth})"),
+            ));
+        }
+        let rate = sample_rate.unwrap_or(RENDER_RATE);
+        if !matches!(rate, 44_100 | 48_000) {
+            return Err(CoreError::new(
+                "invalid_args",
+                format!("sample_rate must be 44100 or 48000 (got {rate})"),
+            ));
+        }
+        // The tick span: an explicit `range` wins over `span`; "song"
+        // defers to render_range's last-clip-end default, "loop" reads
+        // the project loop region.
+        let range = match range {
+            Some(r) => Some(r),
+            None => match span.as_deref().unwrap_or("song") {
+                "song" => None,
+                "loop" => {
+                    let region = self.project_for_engine().loop_region.ok_or_else(|| {
+                        CoreError::new(
+                            "invalid_args",
+                            "span \"loop\" needs a loop region and the project has none — set one first with set_loop (e.g. {\"cmd\":\"set_loop\",\"args\":{\"start\":0,\"end\":7680}}) or use span \"song\"".to_string(),
+                        )
+                    })?;
+                    Some(TickRange {
+                        start: region.start,
+                        end: region.end,
+                    })
+                }
+                other => {
+                    return Err(CoreError::new(
+                        "invalid_args",
+                        format!("unknown span {other:?}. Valid spans: \"song\" (default — tick 0 to the end of the last clip), \"loop\" (the project loop region) — or pass \"range\" in ticks"),
+                    ));
+                }
+            },
+        };
+        let target = self.export_target(path.as_deref())?;
+        let r = self.render_range(range, None, rate, "export_mix")?;
+        write_wav(&target, &r.stereo, rate, bit_depth)?;
+        let frames = r.stereo.len() / 2;
+        let mut out = json!({
+            "path": target.to_string_lossy(),
+            "frames": frames,
+            "seconds": frames as f64 / f64::from(rate),
+            "sample_rate": rate,
+            "bit_depth": bit_depth,
+            // Same convention as analyze_features' peak_db: null for
+            // digital silence, else dBFS at 0.1 precision.
+            "peak_db": peak_db_json(&r.stereo),
+        });
+        // The file is fully written and flushed at this point: fold
+        // the fader offsets into the taste profile exactly once. A
+        // save failure rides the reply, never fails the export.
+        if let Some(warning) = self.core.record_export_signal() {
+            out["warning"] = json!(warning);
+        }
+        Ok(out)
+    }
+
+    /// Resolve `export_mix`'s `path` arg to the file to write and
+    /// apply the safety rules in order: the target may never BE one
+    /// of the project's pool blobs or a file under a library folder
+    /// (non-destructive audio is a non-negotiable — canonicalized
+    /// where it exists, so links resolve), and only `.wav` is
+    /// writable until MP3 export lands.
+    fn export_target(&self, path: Option<&str>) -> Result<PathBuf, CoreError> {
+        let needs_saved = || {
+            CoreError::new(
+                "invalid_args",
+                "an unsaved project has no exports dir — pass an absolute .wav path or call save_project first".to_string(),
+            )
+        };
+        let target = match path {
+            Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
+            Some(p) => self
+                .core
+                .project_dir()
+                .ok_or_else(needs_saved)?
+                .join("exports")
+                .join(p),
+            None => {
+                let dir = self.core.project_dir().ok_or_else(needs_saved)?;
+                dir.join("exports").join(format!(
+                    "{}.wav",
+                    export_slug(&self.project_for_engine().name)
+                ))
+            }
+        };
+        let canon = std::fs::canonicalize(&target).ok();
+        let project = self.project_for_engine();
+        for id in project.audio.keys() {
+            let Some(blob) = self.core.audio_path(id) else {
+                continue;
+            };
+            let blob = std::fs::canonicalize(&blob).unwrap_or(blob);
+            if canon.as_deref() == Some(blob.as_path()) {
+                return Err(CoreError::new(
+                    "invalid_args",
+                    format!(
+                        "path \"{}\" is the project audio file \"{id}\" — exports never overwrite source audio; pick another .wav path",
+                        target.display()
+                    ),
+                ));
+            }
+        }
+        if let Some(canon) = &canon {
+            for folder in self.core.library_folders() {
+                let root = std::fs::canonicalize(folder).unwrap_or_else(|_| PathBuf::from(folder));
+                if canon.starts_with(&root) {
+                    return Err(CoreError::new(
+                        "invalid_args",
+                        format!(
+                            "path \"{}\" is a file inside library folder \"{folder}\" — exports never overwrite library files; pick a path outside the library",
+                            canon.display()
+                        ),
+                    ));
+                }
+            }
+        }
+        match target
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("wav") => Ok(target),
+            Some("mp3") => Err(CoreError::new(
+                "invalid_args",
+                "export_mix writes .wav only for now — MP3 export is not implemented yet; use a .wav path",
+            )),
+            _ => Err(CoreError::new(
+                "invalid_args",
+                format!(
+                    "path \"{}\" must end in .wav — export_mix writes WAV files only",
+                    target.display()
+                ),
+            )),
+        }
     }
 
     /// The project the engine should play right now: the previewed
@@ -1069,6 +1248,31 @@ impl Dispatcher {
                 }
                 if let Command::CancelJob { job_id } = &cmd {
                     let value = ml::cancel_job(&self.ml, job_id)?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: landed,
+                    });
+                }
+                // `export_mix` needs the engine's offline renderer,
+                // which the document core deliberately does not know —
+                // its `dispatch` answers `engine_required`. The
+                // dispatcher serves it here, on values only: never the
+                // live engine, never the transport, never the doc.
+                if let Command::ExportMix {
+                    path,
+                    bit_depth,
+                    sample_rate,
+                    span,
+                    range,
+                } = &cmd
+                {
+                    let value = self.export_mix(
+                        path.clone(),
+                        *bit_depth,
+                        *sample_rate,
+                        span.clone(),
+                        *range,
+                    )?;
                     return Ok(DispatchOk {
                         value,
                         changed: landed,
@@ -2516,6 +2720,89 @@ fn clip_end(c: &Clip) -> u64 {
     }
 }
 
+/// The one quantizer WAV exports use: clamp each sample to
+/// [-1.0, 1.0], scale to the integer full scale (16-bit → ±32767,
+/// 24-bit → ±8388607) and round to nearest — no dither. Interleaved
+/// layout is preserved. `pub` so the export tests can run an
+/// independent `render_offline` through the exact same quantization
+/// and compare WAV bytes bit-for-bit.
+pub fn quantize_pcm(samples: &[f32], bit_depth: u16) -> Vec<i32> {
+    let scale = if bit_depth == 16 { 32767.0 } else { 8388607.0 };
+    samples
+        .iter()
+        .map(|&s| (s.clamp(-1.0, 1.0) * scale).round() as i32)
+        .collect()
+}
+
+/// Write interleaved stereo f32 `samples` to `path` as a 16/24-bit
+/// integer PCM WAV at `rate` through [`quantize_pcm`]. Missing parent
+/// directories are created; errors are `io` naming the file.
+fn write_wav(path: &Path, samples: &[f32], rate: u32, bit_depth: u16) -> Result<(), CoreError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            CoreError::new("io", format!("cannot create \"{}\": {e}", parent.display()))
+        })?;
+    }
+    let io =
+        |e: hound::Error| CoreError::new("io", format!("cannot write \"{}\": {e}", path.display()));
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: rate,
+        bits_per_sample: bit_depth,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).map_err(io)?;
+    match bit_depth {
+        16 => {
+            for s in quantize_pcm(samples, 16) {
+                w.write_sample(s as i16).map_err(io)?;
+            }
+        }
+        _ => {
+            for s in quantize_pcm(samples, 24) {
+                w.write_sample(s).map_err(io)?;
+            }
+        }
+    }
+    w.finalize().map_err(io)
+}
+
+/// `export_mix`'s `peak_db` result: the rendered stereo peak in dBFS
+/// at 0.1 precision, `null` for digital silence — the same convention
+/// `analyze_features` reports (`DB_FLOOR` and non-finite → null).
+fn peak_db_json(stereo: &[f32]) -> Value {
+    let peak = rdaw_analysis::peak_db(stereo);
+    if peak.is_finite() && peak > rdaw_analysis::DB_FLOOR {
+        json!((f64::from(peak) * 10.0).round() / 10.0)
+    } else {
+        Value::Null
+    }
+}
+
+/// `export_mix`'s default file name: the project name lowercased to
+/// ASCII alnum runs joined by `-` ("Untitled" → "untitled",
+/// "My Song!" → "my-song"); "mix" when nothing survives.
+fn export_slug(name: &str) -> String {
+    let mut slug = String::with_capacity(name.len());
+    let mut pending_dash = false;
+    for c in name.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            slug.push(c);
+            pending_dash = false;
+        } else {
+            pending_dash = true;
+        }
+    }
+    if slug.is_empty() {
+        "mix".to_string()
+    } else {
+        slug
+    }
+}
+
 /// A failed control send (full ring → renderer not draining) is
 /// retryable, never a panic: the command already committed on the core,
 /// so the message just tells the caller to run the same call again.
@@ -2678,6 +2965,7 @@ mod tests {
                 "set_audio_device",
                 "set_latency_offset",
                 "run_latency_calibration",
+                "export_mix",
                 "import_audio",
                 "add_library_folder",
                 "remove_library_folder",
