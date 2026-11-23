@@ -169,3 +169,5 @@ One row per round, newest at the bottom.
 | c57 | 1h13m | C-280, C-329 | ok | presence + follow_peer; net hang fixed (async SyncDoc); peer cursors |
 | c58 | 0h31m | C-282, C-26 | ok | 2-browser sync story ~100 ms; M16 split into C-330..C-338 |
 | c58 | 1h29m | C-283, C-339, C-340 | ok | M15 check PASS, critic+ux reviews, Follow button; M15 done |
+| c59 | 0h29m | C-330, C-343, C-337 | ok | export_mix WAV bit-identical; Share polish; NSIS installer config |
+| c59 | 1h10m | C-293, C-332 | ok | MCP-only beat → WAV, every track audible; Export UI; C-346 filed |

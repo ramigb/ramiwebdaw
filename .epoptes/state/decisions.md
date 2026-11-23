@@ -251,3 +251,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-23 · c58 M16 split: C-330..C-338; C-293 after C-330 (needs export_mix); hero evals stay in wrapup §6.4 · plan card C-26
 2026-11-23 · c58 mp3lame-encoder (LGPL, named in architecture.md §4) counts as AGPL-compatible, no approval needed; behind an optional default 'mp3' feature like ml/net · keeps M1 msvc check green
 2026-11-23 · c58 Playwright runs a 2nd headless on 8767; both headless use --net-local-only · M15 2-context story (C-282), nothing leaves the machine
+2026-11-23 · c59 export_mix: Command (not undoable), served by the headless Dispatcher like render_and_analyze (core answers engine_required); .wav only until C-331; relative/omitted path → <project_dir>/exports/, unsaved → error asking for an absolute path or save_project; rejects pool/library source paths; no dither, no tail · architecture.md §3 line 120, non-destructive audio
+2026-11-23 · c59 C-293 "length = loops × 2 bars" read as: span "loop" over the 2-bar loop = exactly 2 bars (±1 frame), song span equal; "every track audible in the WAV" = RMS(full − export with that track muted) > -50 dBFS · makes the done-when measurable on the WAV itself
+2026-11-23 · c59 C-337 installer: NSIS only, currentUser install, AGPL license page; "Installer built" stays a D4 Windows check for Rami
