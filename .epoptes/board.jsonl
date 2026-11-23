@@ -1361,3 +1361,12 @@
 {"ts":"2026-11-23T03:30:45.721Z","op":"set","id":"C-93","by":"orchestrator","cycle":54,"column":"done"}
 {"ts":"2026-11-23T03:30:45.724Z","op":"comment","id":"C-93","text":"tx owner Origin; foreign doc-writing commands → tx_open; user end_tx force-closes; get_context open_tx_owner","by":"orchestrator","cycle":54}
 {"ts":"2026-11-23T03:30:46.071Z","op":"comment","id":"C-94","text":"orchestrator c54: C-93 landed. end_tx from another agent origin now returns tx_open; a user origin force-closes any tx; get_context has open_tx_owner ('user'|'agent'|null). So in loop.ts: on begin_tx tx_open, call end_tx as agent once; if that end_tx fails, surface the error (don't retry). Add a vitest for both paths.","by":"orchestrator","cycle":54}
+{"ts":"2026-11-23T03:31:53.625Z","op":"set","id":"C-326","by":"orchestrator","cycle":55,"column":"todo","milestone":"M15"}
+{"ts":"2026-11-23T03:31:54.037Z","op":"comment","id":"C-326","text":"Done: M15 pause lifted. Starting M15 now (C-276..C-283) in order; your Windows-check results can come in as new feedback any time, nothing waits on you.","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T03:31:54.401Z","op":"set","id":"C-326","by":"orchestrator","cycle":55,"column":"done"}
+{"ts":"2026-11-23T03:31:54.404Z","op":"comment","id":"C-326","text":"M15 pause lifted; M15 cards dispatched from c55","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T03:32:48.615Z","op":"set","id":"C-277","by":"orchestrator","cycle":55,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T03:32:49.004Z","op":"set","id":"C-94","by":"orchestrator","cycle":55,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T03:33:50.199Z","op":"set","id":"C-94","by":"orchestrator","cycle":55,"column":"review"}
+{"ts":"2026-11-23T03:34:08.819Z","op":"set","id":"C-94","by":"orchestrator","cycle":55,"column":"done"}
+{"ts":"2026-11-23T03:34:08.821Z","op":"comment","id":"C-94","text":"loop.ts: a failed end_tx after begin_tx tx_open stops the turn with a plain error (no retry); 2 vitest cases","by":"orchestrator","cycle":55}

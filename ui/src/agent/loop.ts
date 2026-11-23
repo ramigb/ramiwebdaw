@@ -173,13 +173,23 @@ export async function runTurn(
   ];
 
   // 2. One transaction per turn, labeled and sent as the agent. A stale
-  //    open transaction (tx_open) is closed once, then retried.
+  //    open transaction (tx_open) is closed once and begin_tx retried —
+  //    but only when that end_tx succeeds: a failed close means another
+  //    session owns the tx, so the turn stops with that error.
   const label = `Agent: ${[...prompt].slice(0, 40).join("")}`;
   let begin: DispatchResult;
   try {
     begin = await dispatchAgent(transport, "begin_tx", { label });
     if (!begin.ok && begin.error.code === "tx_open") {
-      await dispatchAgent(transport, "end_tx", {});
+      const end = await dispatchAgent(transport, "end_tx", {});
+      if (!end.ok) {
+        onEvent?.({
+          type: "error",
+          message: `Another session's transaction is open (${end.error.message}). Wait for it to finish, then try again.`,
+        });
+        onEvent?.({ type: "done", stopped: signal?.aborted === true });
+        return messages;
+      }
       begin = await dispatchAgent(transport, "begin_tx", { label });
     }
   } catch (e) {

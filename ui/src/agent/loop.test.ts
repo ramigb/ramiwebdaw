@@ -386,6 +386,74 @@ describe("runTurn", () => {
     expect(events.at(-1)).toEqual({ type: "done", stopped: false });
   });
 
+  it("retries begin_tx once after closing a stale tx", async () => {
+    const t = new RecordingTransport();
+    let beginCalls = 0;
+    t.dispatchHandler = (cmd) => {
+      if (cmd.cmd === "begin_tx" && beginCalls++ === 0) {
+        return {
+          ok: false,
+          error: { code: "tx_open", message: "a transaction is already open" },
+        };
+      }
+      return { ok: true, value: { ok: true }, changed: true };
+    };
+    const model = scriptedModel([stepResult(...textOut("ok"), fin())]);
+    const { events, onEvent } = collect();
+    await runTurn({
+      transport: t,
+      model: model as unknown as LanguageModel,
+      system: "sys",
+      prompt: "go",
+      onEvent,
+    });
+    expect(t.dispatches().map((d) => d.name).slice(0, 3)).toEqual([
+      "begin_tx",
+      "end_tx",
+      "begin_tx",
+    ]);
+    expect(model.doStreamCalls.length).toBeGreaterThan(0);
+    expect(events.at(-1)).toEqual({ type: "done", stopped: false });
+  });
+
+  it("stops with the error when the open tx belongs to another session", async () => {
+    const t = new RecordingTransport();
+    t.dispatchHandler = (cmd) => {
+      if (cmd.cmd === "begin_tx") {
+        return {
+          ok: false,
+          error: { code: "tx_open", message: "a transaction is already open" },
+        };
+      }
+      if (cmd.cmd === "end_tx") {
+        return {
+          ok: false,
+          error: {
+            code: "tx_open",
+            message: "transaction is owned by another agent origin",
+          },
+        };
+      }
+      return { ok: true, value: {}, changed: true };
+    };
+    const model = scriptedModel([stepResult(...textOut("ok"), fin())]);
+    const { events, onEvent } = collect();
+    await runTurn({
+      transport: t,
+      model: model as unknown as LanguageModel,
+      system: "sys",
+      prompt: "go",
+      onEvent,
+    });
+    expect(t.dispatches().map((d) => d.name)).toEqual(["begin_tx", "end_tx"]);
+    expect(events).toHaveLength(2);
+    const err = events[0];
+    expect(err.type).toBe("error");
+    expect(err.type === "error" && err.message).toContain("transaction");
+    expect(events.at(-1)).toEqual({ type: "done", stopped: false });
+    expect(model.doStreamCalls).toHaveLength(0);
+  });
+
   it("emits error + done and sends no end_tx when begin_tx fails outright", async () => {
     const t = new RecordingTransport();
     t.dispatchHandler = (cmd) =>
