@@ -35,3 +35,18 @@ on. Report back before the next milestone starts.
 ## M2+ — later milestones
 
 Headings get filled in as milestones land.
+
+## M16 — build the Windows installer
+
+From a Windows checkout (not WSL), with Rust (msvc), Node 20+ and the WebView2 runtime:
+
+```
+git pull
+npm install
+npm run tauri build
+```
+
+The installer lands in `src-tauri/target/release/bundle/nsis/RamiWebDAW_0.1.0_x64-setup.exe`.
+It installs per user (no admin prompt) and shows the AGPL-3.0 license page.
+Then run the M16 Windows check: install on a clean user, make a track with and
+without the agent, use dice + history + a branch, invite a friend, export, share.
