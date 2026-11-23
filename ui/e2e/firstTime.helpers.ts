@@ -33,6 +33,7 @@ interface EngineFrame {
 export function engine(
   page: Page,
   req: { cmd?: string; query?: string; args: Record<string, unknown> },
+  url: string = WS_URL,
 ): Promise<unknown> {
   return page.evaluate(
     ({ url, req }) =>
@@ -61,7 +62,7 @@ export function engine(
           else reject(new Error(msg.error?.message ?? "engine error"));
         };
       }),
-    { url: WS_URL, req },
+    { url, req },
   );
 }
 

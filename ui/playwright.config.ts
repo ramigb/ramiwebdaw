@@ -19,10 +19,23 @@ export default defineConfig({
       // RDAW_TASTE_DIR keeps the taste store out of the real app-data
       // dir (C-268); the scratch dir is cleared before every run.
       command:
-        'node -e "require(\'fs\').rmSync(\'target/e2e-taste\',{recursive:true,force:true})" && node ui/e2e/fixtures/make-capture-input.mjs && cargo run -q -p rdaw-headless -- --ws 127.0.0.1:8766 --fake-input target/e2e-capture-input.wav',
+        'node -e "require(\'fs\').rmSync(\'target/e2e-taste\',{recursive:true,force:true})" && node ui/e2e/fixtures/make-capture-input.mjs && cargo run -q -p rdaw-headless -- --ws 127.0.0.1:8766 --fake-input target/e2e-capture-input.wav --net-local-only',
       cwd: "..",
       env: { RDAW_TASTE_DIR: "target/e2e-taste" },
       // Ready when it prints its listen line: the ws server rejects HTTP probes.
+      wait: { stdout: /listening ws:\/\// },
+      timeout: 300_000,
+      reuseExistingServer: false,
+    },
+    {
+      // Second headless for the M15 multiplayer story: page B joins it
+      // via ?ws=ws://127.0.0.1:8767 (ui/e2e/multiplayer.spec.ts).
+      // --net-local-only keeps the iroh endpoint on 127.0.0.1 — no
+      // relays, nothing leaves the machine.
+      command:
+        "cargo run -q -p rdaw-headless -- --ws 127.0.0.1:8767 --net-local-only",
+      cwd: "..",
+      env: { RDAW_TASTE_DIR: "target/e2e-taste-b" },
       wait: { stdout: /listening ws:\/\// },
       timeout: 300_000,
       reuseExistingServer: false,

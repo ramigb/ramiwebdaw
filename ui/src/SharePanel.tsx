@@ -160,15 +160,23 @@ export default function SharePanel(props: { transport: Transport }) {
       setOpen(false);
     };
     const close = () => setOpen(false);
+    // Page and panel scrolls close the menu — but a scroll INSIDE the
+    // popover doesn't: pasting a long ticket scrolls the join field's
+    // text, and that must not close the popover mid-gesture.
+    const onScroll = (e: Event) => {
+      const t = e.target;
+      if (t instanceof Node && popEl?.contains(t) === true) return;
+      setOpen(false);
+    };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", onScroll, true);
     onCleanup(() => {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", onScroll, true);
     });
   });
 
