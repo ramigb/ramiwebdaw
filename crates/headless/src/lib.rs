@@ -5,6 +5,9 @@
 //! - [`dispatch`] is the shared tool surface both transports serve.
 //! - [`ws`] is `--ws`, the UI/Playwright transport.
 //! - [`mcp`] is `--mcp-stdio`, the agent transport.
+//! - `mcp_http` is `set_mcp_server`'s streamable-HTTP MCP server on
+//!   127.0.0.1 — off by default, bearer-token guarded, serving the same
+//!   tools through a host-supplied dispatch handle.
 //! - `ml` is host-side model download + background indexing
 //!   (`download_model`/`ml_status`) — feature `ml` (default-on); a
 //!   `ml_stub` fallback answers those tools with `engine_required` in
@@ -22,6 +25,7 @@ use rdaw_core::Core;
 pub mod audio;
 pub mod dispatch;
 pub mod mcp;
+pub(crate) mod mcp_http;
 #[cfg(feature = "ml")]
 pub(crate) mod ml;
 #[cfg(feature = "net")]

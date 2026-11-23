@@ -251,6 +251,7 @@ mod tests {
                 "set_audio_device",
                 "set_latency_offset",
                 "run_latency_calibration",
+                "set_mcp_server",
                 "export_mix",
                 "import_audio",
                 "add_library_folder",
@@ -299,6 +300,7 @@ mod tests {
                 "ml_status",
                 "job_status",
                 "list_peers",
+                "get_mcp_server",
             ]
         );
         for t in &tools {

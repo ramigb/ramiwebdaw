@@ -3679,6 +3679,43 @@
         "type": "object"
       },
       {
+        "description": "Turn the local MCP streamable-HTTP server on or off — off by\ndefault.\n\n`enabled: true` starts an MCP server on\n`http://127.0.0.1:<port>/mcp` (loopback only) serving the same\ntools as the MCP stdio transport, guarded by a bearer token\ngenerated fresh on each enable; clients send\n`Authorization: Bearer <token>`. `enabled: false` shuts the\nlistener down (the port closes) and forgets the token.\n`port`: TCP port to bind, `0`–`65535` — default `4848`; `0`\nbinds an ephemeral port; a busy port falls back to an\nephemeral one. Enabling while already running is idempotent:\nthe current url/token are returned unchanged (the token does\nNOT rotate and the port does NOT rebind).\n\nReturns `{\"enabled\":true,\"url\":\"http://127.0.0.1:<port>/mcp\",\n\"token\":\"<64 lowercase hex>\"}` when on,\n`{\"enabled\":false,\"url\":null,\"token\":null}` when off — read the\nstate back any time with `get_mcp_server`. Served by the host\n(the app or `rdaw-headless`) — a document-only core answers\n`engine_required`; a host without the MCP dispatch handle\nanswers `unavailable`. Runtime state only: never saved in the\nproject, never synced to peers, NOT undoable.\n\nExample: `{\"cmd\":\"set_mcp_server\",\"args\":{\"enabled\":true,\"port\":4848}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "enabled": {
+                "description": "`true` starts the server, `false` stops it.",
+                "type": "boolean"
+              },
+              "port": {
+                "default": null,
+                "description": "TCP port on 127.0.0.1: default `4848`, `0` = ephemeral;\na busy port falls back to an ephemeral one.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "enabled"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_mcp_server",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Export the mix to a stereo audio file on this machine — PCM\nWAV or MP3, picked by the `path` extension.\n\nRenders the project offline through the same engine path\n`render_and_analyze` uses — a `.wav` export is bit-identical to\nthat render, an `.mp3` export is the same render encoded to\nLAME MP3 (CBR, joint stereo, Xing/Info tag so gapless players\ntrim encoder delay) — and writes it with no dither and no\nreverb tail: the file is exactly the rendered span long. Served\nby the host (the app or `rdaw-headless`) on values only — the\ndocument, the live engine and the transport are never touched,\nso it is safe during playback; a document-only core answers\n`engine_required`. NOT undoable, no history entry.\n\n`path`: the `.wav` or `.mp3` file to write — the extension is\nthe format. An absolute path is used as-is (missing parent\ndirectories are created); a relative path lands under\n`<project dir>/exports/`; omit it for\n`<project dir>/exports/<project name>.wav`. On an unsaved\nproject a relative or omitted path errors — pass an absolute\npath or `save_project` first. A path that would overwrite an\nimported audio file or a file under a library folder is\nrejected — exports never destroy source audio. Any other\nextension errors; a `.mp3` path also errors when the build has\nno MP3 encoder.\n`bit_depth`: `16` or `24`, default `24` — WAV only; passing it\nwith an `.mp3` path errors.\n`bitrate_kbps`: `128`, `160`, `192`, `224`, `256` or `320`,\ndefault `320` — MP3 only; passing it with a `.wav` path errors.\n`sample_rate`: `44100` or `48000`, default `48000`.\n`span`: `\"song\"` (default — tick 0 to the end of the last clip)\nor `\"loop\"` (the project loop region — errors when none is set;\nmake one with `set_loop`).\n`range`: an explicit tick range `{start,end}` (PPQ 960, 4/4:\n1 bar = 3840, `end` > `start`) — overrides `span`.\n\nReturns `{path, format, frames, seconds, sample_rate, peak_db}`\nplus `bit_depth` (WAV) or `bitrate_kbps` (MP3) — `peak_db` is\nthe rendered stereo peak in dBFS, `null` for digital silence.\nA `warning` field appears when the post-export taste signal\ncould not be saved; the export itself still succeeded.\n\nAn MP3 at 192 kbps: `{\"cmd\":\"export_mix\",\"args\":{\"path\":\"/home/me/mix.mp3\",\"bitrate_kbps\":192}}`\n\nExample: `{\"cmd\":\"export_mix\",\"args\":{\"path\":\"/home/me/mix.wav\",\"bit_depth\":16,\"sample_rate\":44100}}`",
         "properties": {
           "args": {
@@ -5295,6 +5332,23 @@
           },
           "query": {
             "const": "list_peers",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Read the MCP streamable-HTTP server state — what Settings shows.\n\nReturns `{\"enabled\":bool,\"url\":\"http://127.0.0.1:<port>/mcp\"|\nnull,\"token\":\"<64 hex>\"|null}` — `url`/`token` are null while\nthe server is off (the default; `set_mcp_server` turns it on).\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"query\":\"get_mcp_server\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "query": {
+            "const": "get_mcp_server",
             "type": "string"
           }
         },

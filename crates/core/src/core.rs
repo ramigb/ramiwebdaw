@@ -1106,6 +1106,14 @@ impl Core {
                 "engine_required",
                 "list_peers needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            // The MCP server's url/token are host state (a bound
+            // socket) — the document core has neither. The host
+            // intercepts this query before it reaches here, like
+            // `list_peers`; the error says where it runs.
+            Query::GetMcpServer { .. } => Err(CoreError::new(
+                "engine_required",
+                "get_mcp_server needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
         }
     }
 
@@ -1491,6 +1499,15 @@ impl Core {
             Command::RunLatencyCalibration {} => Err(CoreError::new(
                 "engine_required",
                 "run_latency_calibration needs the audio engine's recorder — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface, or set the offset directly with set_latency_offset",
+            )),
+            // The MCP streamable-HTTP server binds a local socket and
+            // holds a bearer token — host state the document core
+            // deliberately does not know, like `export_mix`. The host
+            // (app, rdaw-headless) intercepts the call before it
+            // reaches here; the error tells the caller where it runs.
+            Command::SetMcpServer { .. } => Err(CoreError::new(
+                "engine_required",
+                "set_mcp_server needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
             // Export renders through the engine's offline renderer —
             // the document core deliberately has no engine, like
@@ -10625,6 +10642,7 @@ impl Core {
                 | Command::SetAudioDevice { .. }
                 | Command::SetLatencyOffset { .. }
                 | Command::RunLatencyCalibration {}
+                | Command::SetMcpServer { .. }
                 | Command::ExportMix { .. }
                 | Command::DownloadModel { .. }
                 | Command::SplitStems { .. }
@@ -15544,6 +15562,27 @@ mod tests {
             assert!(e.message.contains("headless"), "{name}: {}", e.message);
         }
         let e = core.query(Query::ListPeers {}).unwrap_err();
+        assert_eq!(e.code, "engine_required");
+        assert!(e.message.contains("headless"), "{}", e.message);
+    }
+
+    /// C-333: `set_mcp_server`/`get_mcp_server` are host state (a bound
+    /// socket and its bearer token) — a document-only core answers
+    /// `engine_required` like the other host tools.
+    #[test]
+    fn mcp_server_commands_need_a_host() {
+        let mut core = Core::new();
+        let e = dispatch(
+            &mut core,
+            Command::SetMcpServer {
+                enabled: true,
+                port: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "engine_required");
+        assert!(e.message.contains("headless"), "{}", e.message);
+        let e = core.query(Query::GetMcpServer {}).unwrap_err();
         assert_eq!(e.code, "engine_required");
         assert!(e.message.contains("headless"), "{}", e.message);
     }

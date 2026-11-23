@@ -2220,6 +2220,40 @@ pub enum Command {
     /// Example: `{"cmd":"run_latency_calibration","args":{}}`
     RunLatencyCalibration {},
 
+    /// Turn the local MCP streamable-HTTP server on or off — off by
+    /// default.
+    ///
+    /// `enabled: true` starts an MCP server on
+    /// `http://127.0.0.1:<port>/mcp` (loopback only) serving the same
+    /// tools as the MCP stdio transport, guarded by a bearer token
+    /// generated fresh on each enable; clients send
+    /// `Authorization: Bearer <token>`. `enabled: false` shuts the
+    /// listener down (the port closes) and forgets the token.
+    /// `port`: TCP port to bind, `0`–`65535` — default `4848`; `0`
+    /// binds an ephemeral port; a busy port falls back to an
+    /// ephemeral one. Enabling while already running is idempotent:
+    /// the current url/token are returned unchanged (the token does
+    /// NOT rotate and the port does NOT rebind).
+    ///
+    /// Returns `{"enabled":true,"url":"http://127.0.0.1:<port>/mcp",
+    /// "token":"<64 lowercase hex>"}` when on,
+    /// `{"enabled":false,"url":null,"token":null}` when off — read the
+    /// state back any time with `get_mcp_server`. Served by the host
+    /// (the app or `rdaw-headless`) — a document-only core answers
+    /// `engine_required`; a host without the MCP dispatch handle
+    /// answers `unavailable`. Runtime state only: never saved in the
+    /// project, never synced to peers, NOT undoable.
+    ///
+    /// Example: `{"cmd":"set_mcp_server","args":{"enabled":true,"port":4848}}`
+    SetMcpServer {
+        /// `true` starts the server, `false` stops it.
+        enabled: bool,
+        /// TCP port on 127.0.0.1: default `4848`, `0` = ephemeral;
+        /// a busy port falls back to an ephemeral one.
+        #[serde(default)]
+        port: Option<u16>,
+    },
+
     /// Export the mix to a stereo audio file on this machine — PCM
     /// WAV or MP3, picked by the `path` extension.
     ///
@@ -2966,6 +3000,7 @@ impl Command {
             Command::SetAudioDevice { .. } => "set_audio_device",
             Command::SetLatencyOffset { .. } => "set_latency_offset",
             Command::RunLatencyCalibration {} => "run_latency_calibration",
+            Command::SetMcpServer { .. } => "set_mcp_server",
             Command::ExportMix { .. } => "export_mix",
             Command::ImportAudio { .. } => "import_audio",
             Command::AddLibraryFolder { .. } => "add_library_folder",
@@ -3821,6 +3856,17 @@ pub enum Query {
     ///
     /// Example: `{"query":"list_peers","args":{}}`
     ListPeers {},
+
+    /// Read the MCP streamable-HTTP server state — what Settings shows.
+    ///
+    /// Returns `{"enabled":bool,"url":"http://127.0.0.1:<port>/mcp"|
+    /// null,"token":"<64 hex>"|null}` — `url`/`token` are null while
+    /// the server is off (the default; `set_mcp_server` turns it on).
+    /// Served by the host (the app or `rdaw-headless`) — a
+    /// document-only core answers `engine_required`.
+    ///
+    /// Example: `{"query":"get_mcp_server","args":{}}`
+    GetMcpServer {},
 }
 
 impl Query {
@@ -3851,6 +3897,7 @@ impl Query {
             Query::MlStatus {} => "ml_status",
             Query::JobStatus { .. } => "job_status",
             Query::ListPeers {} => "list_peers",
+            Query::GetMcpServer {} => "get_mcp_server",
         }
     }
 }
@@ -4299,6 +4346,13 @@ mod tests {
             (Command::SetLatencyOffset { ms: 0.0 }, "set_latency_offset"),
             (Command::RunLatencyCalibration {}, "run_latency_calibration"),
             (
+                Command::SetMcpServer {
+                    enabled: true,
+                    port: None,
+                },
+                "set_mcp_server",
+            ),
+            (
                 Command::ImportAudio {
                     path: String::new(),
                 },
@@ -4660,6 +4714,10 @@ mod tests {
             Command::SetAudioDevice { id: None },
             Command::SetLatencyOffset { ms: 0.0 },
             Command::RunLatencyCalibration {},
+            Command::SetMcpServer {
+                enabled: true,
+                port: None,
+            },
             Command::AddLibraryFolder {
                 path: String::new(),
             },

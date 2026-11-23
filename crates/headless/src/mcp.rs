@@ -9,8 +9,10 @@
 //!
 //! Only MCP JSON-RPC goes to stdout; anything else logs to stderr.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
+use futures_util::future::BoxFuture;
+use rdaw_core::CoreError;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -23,15 +25,49 @@ use tokio::sync::Mutex;
 
 use crate::dispatch::{Dispatcher, ToolDef};
 
+/// The host-supplied dispatch handle both MCP transports serve
+/// through: a tool name plus its args object in, the tool's JSON
+/// result (or the [`CoreError`] an `isError` result reports) out.
+/// rdaw-headless wraps its shared `Arc<tokio::Mutex<Dispatcher>>`
+/// ([`tokio_backend`]); a host that holds the dispatcher differently —
+/// src-tauri's `std::Mutex`, via `spawn_blocking` — supplies its own
+/// closure. The streamable-HTTP server (`set_mcp_server`) takes this
+/// exact handle, never the dispatcher itself.
+pub type McpBackend =
+    Arc<dyn Fn(String, Value) -> BoxFuture<'static, Result<Value, CoreError>> + Send + Sync>;
+
+/// The [`McpBackend`] over a shared `Arc<tokio::Mutex<Dispatcher>>`:
+/// the lock is awaited — never a blocking lock on a tokio worker — and
+/// calls go through [`Dispatcher::call`] with `Origin::Agent`, exactly
+/// like the stdio handler did inline.
+pub(crate) fn tokio_backend(this: Weak<Mutex<Dispatcher>>) -> McpBackend {
+    Arc::new(move |name, args| {
+        let this = this.clone();
+        Box::pin(async move {
+            let Some(d) = this.upgrade() else {
+                return Err(CoreError::new(
+                    "unavailable",
+                    "the MCP backend's dispatcher is gone — the host dropped it",
+                ));
+            };
+            let result = d.lock().await.call(&name, args).map(|ok| ok.value);
+            result
+        })
+    })
+}
+
 /// Serves MCP over newline-delimited JSON-RPC on stdin/stdout until the
 /// client disconnects (stdin EOF).
 pub async fn serve(dispatcher: Arc<Mutex<Dispatcher>>) -> Result<(), String> {
-    let tools = {
+    let (backend, tools) = {
         let mut d = dispatcher.lock().await;
         d.attach_net(&dispatcher);
-        d.tools().iter().map(mcp_tool).collect()
+        (
+            tokio_backend(Arc::downgrade(&dispatcher)),
+            d.tools().to_vec(),
+        )
     };
-    let service = RdawMcp { dispatcher, tools }
+    let service = RdawMcp::new(backend, &tools)
         .serve(stdio())
         .await
         .map_err(|e| format!("mcp init failed: {e}"))?;
@@ -72,11 +108,24 @@ pub fn image_tool_result(name: &str, value: &Value) -> Option<CallToolResult> {
     ]))
 }
 
-/// The `ServerHandler`: stateless except for the shared `Core` and the
-/// cached tool list.
-struct RdawMcp {
-    dispatcher: Arc<Mutex<Dispatcher>>,
+/// The `ServerHandler` — stateless except for the dispatch handle and
+/// the cached tool list, and identical across transports: stdio serves
+/// it over stdin/stdout, `set_mcp_server`'s streamable-HTTP server
+/// hands one to every request.
+pub(crate) struct RdawMcp {
+    backend: McpBackend,
     tools: Vec<Tool>,
+}
+
+impl RdawMcp {
+    /// One handler for the shared tool surface — `tools` is the
+    /// dispatcher's [`ToolDef`] list (`tools.json`'s twin).
+    pub(crate) fn new(backend: McpBackend, tools: &[ToolDef]) -> Self {
+        RdawMcp {
+            backend,
+            tools: tools.iter().map(mcp_tool).collect(),
+        }
+    }
 }
 
 impl ServerHandler for RdawMcp {
@@ -108,10 +157,10 @@ impl ServerHandler for RdawMcp {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let result = self.dispatcher.lock().await.call(&request.name, args);
+        let result = (self.backend)(request.name.to_string(), args).await;
         let result = match result {
-            Ok(ok) => image_tool_result(&request.name, &ok.value).unwrap_or_else(|| {
-                CallToolResult::success(vec![ContentBlock::text(ok.value.to_string())])
+            Ok(value) => image_tool_result(&request.name, &value).unwrap_or_else(|| {
+                CallToolResult::success(vec![ContentBlock::text(value.to_string())])
             }),
             // A rejected call is a tool result, not a protocol error: the
             // message tells the caller how to fix the arguments.

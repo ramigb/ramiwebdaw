@@ -34,6 +34,8 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use crate::audio::{self, Output};
+use crate::mcp::{self, McpBackend};
+use crate::mcp_http;
 use crate::ml;
 #[cfg(feature = "net")]
 use crate::net;
@@ -232,6 +234,22 @@ pub struct Dispatcher {
     /// fired by the presence watch (`presence_changed`) whenever the
     /// session's peers/presence picture moves.
     peer_events: broadcast::Sender<()>,
+    /// The host-supplied dispatch handle `set_mcp_server`'s HTTP server
+    /// serves — a `name + args → Result<Value, CoreError>` closure.
+    /// `attach_net` installs one over the shared tokio Mutex;
+    /// `attach_mcp_backend` lets a host holding the dispatcher
+    /// differently (src-tauri's `std::Mutex` via `spawn_blocking`)
+    /// supply its own. `None` → `set_mcp_server` answers `unavailable`.
+    mcp_backend: Option<McpBackend>,
+    /// The runtime the MCP HTTP server spawns its listener on —
+    /// captured alongside `mcp_backend` because the dispatch that runs
+    /// `set_mcp_server` may not itself be inside a runtime.
+    mcp_runtime: Option<tokio::runtime::Handle>,
+    /// The running MCP streamable-HTTP server — url, bearer token and
+    /// the shutdown handles. Host state only: never in the document,
+    /// never synced to peers, never in `get_context` or taste exports.
+    /// `None` = off (the default); dropping it closes the port.
+    mcp_http: Option<mcp_http::McpHttp>,
 }
 
 impl Dispatcher {
@@ -273,6 +291,9 @@ impl Dispatcher {
             net: Net::default(),
             events: broadcast::channel(64).0,
             peer_events: broadcast::channel(64).0,
+            mcp_backend: None,
+            mcp_runtime: None,
+            mcp_http: None,
         }
     }
 
@@ -1118,8 +1139,29 @@ impl Dispatcher {
     /// dispatcher handle — the `SyncDoc` adapter and the blob store
     /// reach the core only through this lock. Both transports call it
     /// at startup; a test's `Dispatcher::new` must too.
+    ///
+    /// The same handle also backs the MCP HTTP server's dispatch
+    /// (an [`McpBackend`] that awaits the lock — never a blocking
+    /// lock on a worker) plus the runtime its listener spawns on;
+    /// without a runtime in context the backend stays unattached and
+    /// `set_mcp_server` answers `unavailable`.
     pub fn attach_net(&mut self, shared: &Arc<tokio::sync::Mutex<Dispatcher>>) {
         self.net.this = Some(Arc::downgrade(shared));
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            self.attach_mcp_backend(mcp::tokio_backend(Arc::downgrade(shared)), rt);
+        }
+    }
+
+    /// Attach the dispatch handle the MCP HTTP server serves through,
+    /// plus the runtime its listener spawns on — for hosts that do not
+    /// hold `Arc<tokio::Mutex<Dispatcher>>` (src-tauri: a `std::Mutex`,
+    /// so the closure wraps `call` in `tokio::task::spawn_blocking`
+    /// and the runtime is `tokio::runtime::Handle::current()` from
+    /// setup). The shared-handle transports never call this —
+    /// [`Dispatcher::attach_net`] does it for them.
+    pub fn attach_mcp_backend(&mut self, backend: McpBackend, runtime: tokio::runtime::Handle) {
+        self.mcp_backend = Some(backend);
+        self.mcp_runtime = Some(runtime);
     }
 
     /// `--net-local-only`: bind the multiplayer endpoint to 127.0.0.1
@@ -1342,6 +1384,17 @@ impl Dispatcher {
                         span.clone(),
                         *range,
                     )?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: landed,
+                    });
+                }
+                // `set_mcp_server` is host work like `export_mix` —
+                // the document core answers `engine_required`. The
+                // server (listener, bearer token) lives on the
+                // dispatcher only: never in the doc, never synced.
+                if let Command::SetMcpServer { enabled, port } = &cmd {
+                    let value = self.set_mcp_server(*enabled, *port)?;
                     return Ok(DispatchOk {
                         value,
                         changed: landed,
@@ -1625,6 +1678,9 @@ impl Dispatcher {
                     // core answers `engine_required`. Served from the
                     // live Net handle without touching the doc.
                     Query::ListPeers {} => self.net_list_peers()?,
+                    // `get_mcp_server` is host state too — the server's
+                    // url/token live on the dispatcher, never the doc.
+                    Query::GetMcpServer {} => self.mcp_server_info(),
                     other => self.core.query(other)?,
                 };
                 Ok(DispatchOk {
@@ -1632,6 +1688,51 @@ impl Dispatcher {
                     changed: false,
                 })
             }
+        }
+    }
+
+    /// `set_mcp_server` — served by the host like `export_mix`:
+    /// starts or stops the streamable-HTTP MCP server on 127.0.0.1.
+    /// The [`McpBackend`] is the dispatch closure a host attached
+    /// (`attach_net` for the tokio-Mutex transports,
+    /// `attach_mcp_backend` otherwise) — a dispatcher without one
+    /// answers `unavailable`, never panics.
+    fn set_mcp_server(&mut self, enabled: bool, port: Option<u16>) -> Result<Value, CoreError> {
+        if !enabled {
+            // Dropping it cancels the accept loop and graceful-shuts
+            // live connections — the port closes.
+            self.mcp_http = None;
+            return Ok(json!({"enabled": false, "url": null, "token": null}));
+        }
+        // Idempotent: already running returns the current url/token —
+        // the token does NOT rotate and `port` does not rebind.
+        if let Some(running) = &self.mcp_http {
+            return Ok(running.info());
+        }
+        let (backend, rt) = match (&self.mcp_backend, &self.mcp_runtime) {
+            (Some(backend), Some(rt)) => (backend.clone(), rt.clone()),
+            _ => {
+                return Err(CoreError::new(
+                    "unavailable",
+                    "the MCP server is not available in this build — the host must attach a \
+                     dispatch handle and a tokio runtime (rdaw-headless's transports do this via \
+                     attach_net; a bare Dispatcher::new cannot serve it)",
+                ));
+            }
+        };
+        let running = mcp_http::start(backend, &rt, &self.tools, port.unwrap_or(4848))?;
+        let info = running.info();
+        self.mcp_http = Some(running);
+        Ok(info)
+    }
+
+    /// `get_mcp_server`: `{"enabled",url,token}` — off (the default)
+    /// reports nulls; the doc core's arm answers `engine_required`
+    /// and is intercepted above before it can.
+    fn mcp_server_info(&self) -> Value {
+        match &self.mcp_http {
+            Some(running) => running.info(),
+            None => json!({"enabled": false, "url": null, "token": null}),
         }
     }
 
@@ -3123,6 +3224,7 @@ mod tests {
                 "set_audio_device",
                 "set_latency_offset",
                 "run_latency_calibration",
+                "set_mcp_server",
                 "export_mix",
                 "import_audio",
                 "add_library_folder",
@@ -3171,6 +3273,7 @@ mod tests {
                 "ml_status",
                 "job_status",
                 "list_peers",
+                "get_mcp_server",
             ]
         );
         assert_eq!(tools[0].kind, ToolKind::Command);

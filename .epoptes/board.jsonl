@@ -1470,3 +1470,6 @@
 {"ts":"2026-11-23T11:12:23.506Z","op":"comment","id":"C-331","text":"export_mix .mp3 via mp3lame-encoder (feature mp3, default-on), bitrate_kbps 128–320, LAME info tag; decoded − rendered = 0 frames at 48k/320 + 44.1k/128; M1 msvc check PASS","by":"orchestrator","cycle":60}
 {"ts":"2026-11-23T11:12:23.833Z","op":"set","id":"C-346","by":"orchestrator","cycle":60,"column":"done"}
 {"ts":"2026-11-23T11:12:23.836Z","op":"comment","id":"C-346","text":"ProjectMenu in the top bar: Save/Save as/Open/New + Ctrl+S, fake save/open, vitest 8 tests, Playwright project.spec first-time story","by":"orchestrator","cycle":60}
+{"ts":"2026-11-23T11:15:04.441Z","op":"set","id":"C-333","by":"orchestrator","cycle":61,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T11:57:45.891Z","op":"set","id":"C-333","by":"orchestrator","cycle":61,"column":"done"}
+{"ts":"2026-11-23T11:57:45.895Z","op":"comment","id":"C-333","text":"MCP streamable HTTP on 127.0.0.1 (default 4848), bearer token, Host/Origin guard; set_mcp_server/get_mcp_server; McpBackend handle for src-tauri; fake.ts handlers; 4 mcp_http tests; check.sh + M1 green","by":"orchestrator","cycle":61}
