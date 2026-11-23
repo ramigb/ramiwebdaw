@@ -162,3 +162,4 @@ One row per round, newest at the bottom.
 | c54 | 0h35m | C-258 | ok | CLAP margin 0.20 graded on 3 seeds; never worse than spectral |
 | c54 | 0h41m | C-121 | ok | decoded-audio cache evicts on swap; MP3 probe demux-only |
 | c54 | 1h03m | C-93 | ok | tx has an owner; foreign edits refused mid-tx; user can force-close |
+| c55 | 0h20m | C-277, C-94 | ok | M15 undo local-only proven; agent loop stale-tx surfaces error |

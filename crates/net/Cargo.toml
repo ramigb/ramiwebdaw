@@ -20,6 +20,9 @@ postcard = { version = "1", features = ["alloc"] }
 base64 = "0.22"
 # Warnings for dropped untrusted frames (counters are in SyncStats).
 log = "0.4"
+# Blob content addressing + receive-side verification — same version as
+# rdaw-core's media-dir hashing so wire hashes match file names.
+blake3 = "1.8"
 
 [dev-dependencies]
 # Raw endpoint access for the wrong-ALPN / garbage-hello tests.
@@ -30,3 +33,5 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 rdaw-core = { path = "../core" }
 # Project JSON for the convergence assertions.
 serde_json = "1"
+# Scratch media dirs for the blob tests.
+tempfile = "3.14"

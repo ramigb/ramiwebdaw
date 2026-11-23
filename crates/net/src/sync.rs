@@ -11,8 +11,9 @@
 //! Everything after the hello is untrusted peer input: undecodable or
 //! out-of-place frames and `Updates` blobs that fail `import_remote` are
 //! counted in [`SyncStats::dropped_frames`] — the link stays up, nothing
-//! panics. Only doc bytes (version vectors and update blobs) ever cross;
-//! no paths, settings, or keys.
+//! panics. Only doc bytes (version vectors and update blobs) ever cross
+//! the session stream; audio blobs move on separate bi streams by BLAKE3
+//! hash (see `crate::blob`), so no paths, settings, or keys.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,10 +24,11 @@ use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use iroh::{Endpoint, EndpointId};
 use tokio::sync::mpsc;
 
+use crate::blob::{self, BlobConfig};
 use crate::endpoint::{
     decode_frame, encode, lock, read_frame, write_frame, Frame, HostState, CLOSE_PROTOCOL,
 };
-use crate::{connect, Host, NetError, PeerConn, Ticket};
+use crate::{connect, BlobStore, Host, NetError, PeerConn, Ticket};
 
 /// Outbound queue depth per peer. A full queue drops the *send* but never
 /// the ops: `PeerState::synced_vv` stays stale and the next pass retries.
@@ -69,6 +71,11 @@ pub struct SyncStats {
     pub imported_updates: u64,
     /// `Updates` blobs queued for peers.
     pub sent_updates: u64,
+    /// `fetch_blob` attempts that failed — missing, oversized, corrupt,
+    /// or rejected as non-audio. A failure never kills the link.
+    pub dropped_blobs: u64,
+    /// `fetch_blob` calls that landed a verified blob in the store.
+    pub fetched_blobs: u64,
 }
 
 #[derive(Default)]
@@ -76,6 +83,8 @@ struct Counters {
     dropped: AtomicU64,
     imported: AtomicU64,
     sent: AtomicU64,
+    dropped_blobs: AtomicU64,
+    fetched_blobs: AtomicU64,
 }
 
 /// One live sync link: an outbound queue the writer task drains, plus the
@@ -103,6 +112,10 @@ pub(crate) struct Inner {
     peers: Mutex<HashMap<EndpointId, PeerState>>,
     counters: Counters,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The content-addressed audio store + size cap, once
+    /// [`SyncSession::enable_blobs`] ran; `None` = this node neither
+    /// serves nor fetches blobs.
+    blobs: Mutex<Option<BlobConfig>>,
 }
 
 fn doc_lock<'a>(doc: &'a Mutex<dyn SyncDoc>) -> MutexGuard<'a, dyn SyncDoc + 'static> {
@@ -112,6 +125,10 @@ fn doc_lock<'a>(doc: &'a Mutex<dyn SyncDoc>) -> MutexGuard<'a, dyn SyncDoc + 'st
 impl Inner {
     fn peers_lock(&self) -> MutexGuard<'_, HashMap<EndpointId, PeerState>> {
         self.peers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn blobs_lock(&self) -> MutexGuard<'_, Option<BlobConfig>> {
+        self.blobs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Queues for every lagging peer the ops its `since` is missing.
@@ -207,6 +224,7 @@ impl Inner {
 
         let reader = {
             let inner = self.clone();
+            let conn = conn.clone();
             tokio::spawn(async move {
                 loop {
                     let Ok(bytes) = read_frame(&mut recv).await else {
@@ -220,10 +238,19 @@ impl Inner {
             })
         };
 
+        let mut tasks = vec![writer, reader];
+        // Blob serving: this peer may open extra bi streams on the
+        // authenticated connection to pull blobs by hash. Spawning here
+        // — after the hello — is what keeps unauthenticated peers away
+        // from the store.
+        if let Some(cfg) = self.blobs_lock().clone() {
+            tasks.push(blob::spawn_acceptor(&conn, cfg.store));
+        }
+
         self.tasks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .extend([writer, reader]);
+            .extend(tasks);
     }
 
     /// One inbound session frame. `false` means the link must close.
@@ -331,6 +358,7 @@ impl SyncSession {
             peers: Mutex::new(HashMap::new()),
             counters: Counters::default(),
             tasks: Mutex::new(Vec::new()),
+            blobs: Mutex::new(None),
         });
         let tick = {
             let inner = inner.clone();
@@ -391,13 +419,112 @@ impl SyncSession {
         self.inner.sync_pass();
     }
 
-    /// Session counters: dropped frames plus imported/sent update blobs.
+    /// Session counters: dropped frames plus imported/sent update blobs
+    /// and blob-fetch outcomes.
     pub fn stats(&self) -> SyncStats {
         SyncStats {
             dropped_frames: self.inner.counters.dropped.load(Ordering::Relaxed),
             imported_updates: self.inner.counters.imported.load(Ordering::Relaxed),
             sent_updates: self.inner.counters.sent.load(Ordering::Relaxed),
+            dropped_blobs: self.inner.counters.dropped_blobs.load(Ordering::Relaxed),
+            fetched_blobs: self.inner.counters.fetched_blobs.load(Ordering::Relaxed),
         }
+    }
+
+    /// Enables blob sync: peers that are (or become) connected may pull
+    /// audio blobs from `store` by BLAKE3 hash, and [`SyncSession::fetch_blob`]
+    /// starts working. `max_blob_bytes` caps the declared size a peer may
+    /// offer — [`crate::MAX_BLOB_BYTES`] (2 GiB) in production; tests set
+    /// it small to exercise the cap without gigabytes. Call once; calling
+    /// again replaces the store but leaves the old acceptor tasks running
+    /// alongside (same store semantics, harmless but wasteful).
+    pub fn enable_blobs(&self, store: Arc<dyn BlobStore>, max_blob_bytes: u64) {
+        let cfg = BlobConfig {
+            store,
+            max_blob_bytes,
+        };
+        *self.inner.blobs_lock() = Some(cfg.clone());
+        // Links that attached before this call still need their acceptor.
+        let conns: Vec<Connection> = self
+            .inner
+            .peers_lock()
+            .values()
+            .map(|p| p.conn.clone())
+            .collect();
+        let mut tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        for conn in conns {
+            tasks.push(blob::spawn_acceptor(&conn, cfg.store.clone()));
+        }
+    }
+
+    /// Fetches the audio blob with BLAKE3 `hash` from a connected peer:
+    /// asks each linked peer in turn until one serves it. The bytes
+    /// arrive hash-verified, capped at the `enable_blobs` limit, and are
+    /// moved into the store by [`BlobStore::accept`] only when they probe
+    /// as audio — a failure (codes `blob_missing`, `blob_too_large`,
+    /// `blob_corrupt`, `blob_not_audio`) deletes the temp file, bumps
+    /// `stats().dropped_blobs`, and leaves the link usable. `Ok` with no
+    /// transfer when the store already has `hash`.
+    ///
+    /// `hash` is the 32 raw bytes — the value `project.audio[id].hash`
+    /// holds as 64-char lowercase hex (`blake3::Hash::from_hex` decodes
+    /// it). Do not call this while holding the doc's lock.
+    pub async fn fetch_blob(&self, hash: [u8; 32]) -> Result<(), NetError> {
+        let hex = || blake3::Hash::from_bytes(hash).to_hex().to_string();
+        let cfg = self.inner.blobs_lock().clone().ok_or_else(|| {
+            NetError::new(
+                "no_store",
+                "blob sync is not enabled on this session — call enable_blobs \
+                 with the project's blob store first",
+            )
+        })?;
+        if cfg.store.has(&hash) {
+            return Ok(());
+        }
+        let conns: Vec<Connection> = self
+            .inner
+            .peers_lock()
+            .values()
+            .map(|p| p.conn.clone())
+            .collect();
+        if conns.is_empty() {
+            return Err(NetError::new(
+                "no_peers",
+                format!(
+                    "no peer is connected, so blob {} cannot be fetched — join a host \
+                     that has the file (connect by ticket), then retry",
+                    hex()
+                ),
+            ));
+        }
+        let mut last_err: Option<NetError> = None;
+        for conn in conns {
+            match blob::fetch_from(&conn, &cfg, hash).await {
+                Ok(()) => {
+                    self.inner
+                        .counters
+                        .fetched_blobs
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.inner
+                        .counters
+                        .dropped_blobs
+                        .fetch_add(1, Ordering::Relaxed);
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            NetError::new(
+                "blob_missing",
+                format!(
+                    "no connected peer has blob {} — ask a peer to re-import the file",
+                    hex()
+                ),
+            )
+        }))
     }
 
     /// Node ids with a live sync link.

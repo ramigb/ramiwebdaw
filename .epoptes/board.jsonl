@@ -1373,3 +1373,9 @@
 {"ts":"2026-11-23T03:35:40.863Z","op":"set","id":"C-277","by":"orchestrator","cycle":55,"column":"review"}
 {"ts":"2026-11-23T03:35:56.574Z","op":"set","id":"C-277","by":"orchestrator","cycle":55,"column":"done"}
 {"ts":"2026-11-23T03:35:56.577Z","op":"comment","id":"C-277","text":"3 two-peer undo tests in core/tests/undo.rs; Loro undo already local-only, no core fix","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T03:36:07.449Z","op":"set","id":"C-276","by":"orchestrator","cycle":55,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T03:43:13.217Z","op":"set","id":"C-276","by":"orchestrator","cycle":55,"column":"review"}
+{"ts":"2026-11-23T03:45:51.190Z","op":"comment","id":"C-278","text":"c55 orchestrator: follow_peer moves to C-280 (it needs presence). C-278 = create_invite, revoke_invites, join, leave, list_peers + headless wiring + 3-peer test.","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T03:45:51.501Z","op":"comment","id":"C-280","text":"c55 orchestrator: also add follow_peer(peer|null) here (moved from C-278): needs presence view state.","by":"orchestrator","cycle":55}
+{"ts":"2026-11-23T03:53:00.138Z","op":"set","id":"C-276","by":"orchestrator","cycle":55,"column":"done"}
+{"ts":"2026-11-23T03:53:00.141Z","op":"comment","id":"C-276","text":"rdaw-net blob stream: BlobWant/BlobHeader on a new bi stream, BLAKE3 verify, 2 GiB cap, store probes audio; 5 tests; check.sh green","by":"orchestrator","cycle":55}

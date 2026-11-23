@@ -19,12 +19,18 @@ const CLOSE_INVITE_REVOKED: u32 = 0x1;
 /// QUIC application close code for protocol violations (bad frames).
 pub(crate) const CLOSE_PROTOCOL: u32 = 0x2;
 
-/// Every frame on a `rdaw/sync/1` session stream: postcard-encoded inside a
+/// Every frame on a `rdaw/sync/1` stream: postcard-encoded inside a
 /// u32-LE length prefix (max 64 MiB). `Hello`/`Accepted`/`Rejected` are the
-/// first-frame invite handshake; after `Accepted` the stream carries
-/// `Version`/`Updates` — Loro op sync, the only payload that ever crosses.
-/// `Rejected` carries a [`NetError`]-style code/message so the peer knows
-/// how to fix the call.
+/// first-frame invite handshake; after `Accepted` the hello stream carries
+/// `Version`/`Updates` — Loro op sync. `Rejected` carries a
+/// [`NetError`]-style code/message so the peer knows how to fix the call.
+///
+/// `BlobWant`/`BlobMissing`/`BlobHeader` are the blob-fetch protocol and
+/// never travel on the session stream: a fetch opens a NEW bi stream on
+/// the authenticated connection and sends `BlobWant`; the reply is
+/// `BlobMissing` or `BlobHeader` followed by `size` raw, unframed bytes.
+/// (Variants are appended — postcard encodes the variant index, so
+/// reordering would break the wire format.)
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Frame {
     /// Proves the peer holds a live invite for `project_id`.
@@ -49,6 +55,22 @@ pub enum Frame {
     /// Document ops (a `SyncDoc::export_updates` blob) covering the
     /// receiver's last-announced version.
     Updates { bytes: Vec<u8> },
+    /// Ask the peer for the audio blob with this BLAKE3 hash — the only
+    /// frame on a dedicated bi stream opened on the authenticated
+    /// connection. The wire carries hashes, never paths or file names.
+    BlobWant {
+        /// The blob's BLAKE3 content hash (64-hex in project docs).
+        hash: [u8; 32],
+    },
+    /// `BlobWant` answer: this peer does not have the blob.
+    BlobMissing,
+    /// `BlobWant` answer: the blob follows — `size` raw bytes stream on
+    /// this same stream right after this frame (unframed, in chunks; not
+    /// length-prefixed and not counted against the 64 MiB frame cap).
+    BlobHeader {
+        /// Declared byte length of the blob body that follows.
+        size: u64,
+    },
 }
 
 /// Options for [`Host::bind`].

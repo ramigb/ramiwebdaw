@@ -3635,6 +3635,7 @@ name = "rdaw-net"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "getrandom 0.3.4",
  "iroh",
  "log",
@@ -3642,6 +3643,7 @@ dependencies = [
  "rdaw-core",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
