@@ -1440,3 +1440,14 @@
 {"ts":"2026-11-23T08:52:15.285Z","op":"set","id":"C-339","by":"orchestrator","cycle":58,"column":"review"}
 {"ts":"2026-11-23T09:02:11.115Z","op":"set","id":"C-339","by":"orchestrator","cycle":58,"column":"done"}
 {"ts":"2026-11-23T09:02:11.118Z","op":"comment","id":"C-339","text":"Follow/Following toggle per peer row → follow_peer; story: B follows A to Mixer, popovers hit-tested, no raw errors; peers poll keeps row identity","by":"orchestrator","cycle":58}
+{"ts":"2026-11-23T09:04:49.923Z","op":"set","id":"C-330","by":"orchestrator","cycle":59,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T09:04:50.263Z","op":"set","id":"C-343","by":"orchestrator","cycle":59,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T09:09:23.148Z","op":"set","id":"C-343","by":"orchestrator","cycle":59,"column":"review"}
+{"ts":"2026-11-23T09:17:16.457Z","op":"set","id":"C-337","by":"orchestrator","cycle":59,"column":"doing","assignee":"helper"}
+{"ts":"2026-11-23T09:17:56.008Z","op":"set","id":"C-337","by":"orchestrator","cycle":59,"column":"review"}
+{"ts":"2026-11-23T09:31:32.600Z","op":"set","id":"C-330","by":"orchestrator","cycle":59,"column":"done"}
+{"ts":"2026-11-23T09:31:32.604Z","op":"comment","id":"C-330","text":"export_mix WAV 16/24-bit 44.1/48k, song|loop|range, bit-identical to render_offline (6 tests), path safety, taste signal","by":"orchestrator","cycle":59}
+{"ts":"2026-11-23T09:31:32.933Z","op":"set","id":"C-343","by":"orchestrator","cycle":59,"column":"done"}
+{"ts":"2026-11-23T09:31:32.935Z","op":"comment","id":"C-343","text":"Stop hosting replaces 2nd invite, right-anchored popover, live dot, ticket ellipsis; vitest + multiplayer e2e green","by":"orchestrator","cycle":59}
+{"ts":"2026-11-23T09:31:33.275Z","op":"set","id":"C-337","by":"orchestrator","cycle":59,"column":"done"}
+{"ts":"2026-11-23T09:31:33.278Z","op":"comment","id":"C-337","text":"NSIS per-user installer config + AGPL license page; build steps in docs/windows-check.md (Rami builds)","by":"orchestrator","cycle":59}
