@@ -35,6 +35,7 @@ import HistoryScrubber from "./HistoryScrubber";
 import BranchPicker from "./BranchPicker";
 import SharePanel from "./SharePanel";
 import ExportPanel from "./ExportPanel";
+import ProjectMenu, { type ProjectMenuApi } from "./ProjectMenu";
 import ViewTabs from "./ViewTabs";
 import { openPatternTarget, viewState } from "./openPattern";
 import { uiError, type UiError } from "./uiError";
@@ -67,6 +68,8 @@ export default function App(props: { transport?: Transport }) {
   const toggleSettings = () =>
     setSidePanel((open) => (open === "settings" ? null : "settings"));
   let settingsButton: HTMLButtonElement | undefined;
+  // ProjectMenu registers its Save here — Ctrl+S/Cmd+S runs it.
+  let projectMenu: ProjectMenuApi | undefined;
   const closeSettings = () => {
     setSidePanel(null);
     settingsButton?.focus();
@@ -364,6 +367,13 @@ export default function App(props: { transport?: Transport }) {
       toggleAgent();
       return;
     }
+    // Ctrl+S/Cmd+S saves the project — even while an editable control
+    // has focus (the browser's save-page dialog must never appear).
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      projectMenu?.save();
+      return;
+    }
     // PC keyboard as piano (FL layout): plain unmodified presses only,
     // and never while typing — Ctrl+Z still reaches the undo below even
     // though Z is a piano key. Auto-repeat is ignored: a held key is one
@@ -431,6 +441,11 @@ export default function App(props: { transport?: Transport }) {
         aria-label="Transport"
       >
         <h1 class="transport-title">RamiWebDAW</h1>
+        <ProjectMenu
+          transport={transport}
+          context={context}
+          register={(api) => (projectMenu = api)}
+        />
         <button
           type="button"
           class="icon-btn transport-play"

@@ -354,7 +354,7 @@ const TICKET_PARSE_HINT =
 const FAKE_PEER_ID = "fakehost";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, export_mix, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_latency_offset, run_latency_calibration, export_mix, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers";
 
@@ -1240,6 +1240,15 @@ interface Snapshot {
   returns: FakeReturnBus[];
   /** The master channel strip, like `project.master`. */
   master: FakeStrip;
+}
+
+/** A `save_project` write: what would sit in `<dir>/project.loro` —
+ * the doc snapshot plus the doc-ish fields the fake keeps outside
+ * `Snapshot` (loop region and metronome live next to it). */
+interface SavedProject {
+  project: Snapshot;
+  loopRegion: { start: number; end: number } | null;
+  metronome: { enabled: boolean };
 }
 
 /** A `list_history` moment plus the fake's restore payload: the project
@@ -2556,6 +2565,14 @@ export class FakeTransport implements Transport {
   // mirrors, reported by `list_peers`. Always null in the fake: its
   // peer list is empty, so `follow_peer` can only ever unfollow.
   private following: string | null = null;
+  // `project_dir` — the dir `save_project` last wrote or `open_project`
+  // last read, reported by get_context as `project_path`. Runtime
+  // state: the `*self =` swap `new_project`/`join` run clears it.
+  private projectPath: string | null = null;
+  // The fake's filesystem for `project.loro` files — dir → saved doc,
+  // like core's save writes and open reads. It survives every doc swap
+  // (new/open/join), the way a real disk does.
+  private savedProjects = new Map<string, SavedProject>();
 
   constructor(
     opts: { devices?: FakeAudioDevice[]; library?: FakeLibrary } = {},
@@ -2658,6 +2675,7 @@ export class FakeTransport implements Transport {
     this.joined = false;
     this.following = null;
     this.openTx = null;
+    this.projectPath = null;
   }
 
   /** `get_taste` mirroring core: the full active profile except
@@ -2728,7 +2746,7 @@ export class FakeTransport implements Transport {
         view: clone(this.view),
         can_undo: this.undoStack.length > 0,
         can_redo: this.redoStack.length > 0,
-        project_path: null,
+        project_path: this.projectPath,
         open_tx_label: this.openTx,
         previewing: this.previewing,
         branch: {
@@ -4200,6 +4218,69 @@ export class FakeTransport implements Transport {
         this.resetRuntime();
         this.seedStock();
         return ok({ project: this.projectJson(this.project) }, true);
+      }
+      case "save_project": {
+        // Like core's save_project: no tx guard (it only snapshots the
+        // doc). `savedProjects` stands in for `<dir>/project.loro`.
+        // changed:false — the doc itself is untouched.
+        const raw = args.path;
+        let dir: string;
+        if (raw === undefined || raw === null) {
+          if (this.projectPath === null) {
+            return err(
+              "no_project_path",
+              'no project path yet: pass path, e.g. {"path":"/home/me/beats/song1"}',
+            );
+          }
+          dir = this.projectPath;
+        } else if (typeof raw !== "string" || raw.trim() === "") {
+          return err(
+            "invalid_args",
+            `path must be a non-empty string (got ${JSON.stringify(raw)}). Example: {"path":"/home/me/beats/song1"}`,
+          );
+        } else {
+          dir = raw.trim();
+        }
+        this.savedProjects.set(dir, {
+          project: clone(this.project),
+          loopRegion: this.loopRegion && { ...this.loopRegion },
+          metronome: { ...this.metronome },
+        });
+        this.projectPath = dir;
+        return ok(
+          { path: dir, bytes: JSON.stringify(this.project).length },
+          false,
+        );
+      }
+      case "open_project": {
+        const tx = this.requireNoTx("open_project");
+        if (tx !== null) return tx;
+        const raw = args.path;
+        if (typeof raw !== "string" || raw.trim() === "") {
+          return err(
+            "invalid_args",
+            `path must be a non-empty string (got ${JSON.stringify(raw)}). Example: {"path":"/home/me/beats/song1"}`,
+          );
+        }
+        const dir = raw.trim();
+        const saved = this.savedProjects.get(dir);
+        if (saved === undefined) {
+          return err(
+            "io",
+            `cannot open project: failed to read "${dir}/project.loro": no project.loro in ${dir}`,
+          );
+        }
+        // Core's `*self = Core::wrap(doc, dir)` swap — the same runtime
+        // reset new_project runs, then the saved doc in place of the
+        // default seed. Only "main" comes back: the fake's saved record
+        // stands in for project.loro, which holds the live branch.
+        this.resetRuntime();
+        this.project = clone(saved.project);
+        this.loopRegion = saved.loopRegion && { ...saved.loopRegion };
+        this.metronome = { ...saved.metronome };
+        this.projectPath = dir;
+        this.seedMainBranch();
+        return ok({ path: dir, name: this.project.name }, true);
       }
       case "add_track": {
         if (args.kind === "audio") {

@@ -19,10 +19,6 @@ interface GenTool {
 const TOOLS = (toolsJsonData as { tools: GenTool[] }).tools;
 
 const FAKE_UNSUPPORTED: Record<string, string> = {
-  save_project:
-    "writes project.loro into a real directory — the fake has no filesystem",
-  open_project:
-    "reads a saved project.loro from disk — the fake has no filesystem",
   delete_range:
     "range clip surgery (delete/trim/split across clip kinds, with take offsets) not yet ported",
   chord_notes: "chord-quality spelling not yet ported to the fake",

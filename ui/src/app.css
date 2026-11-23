@@ -2555,6 +2555,18 @@ input[type="password"]:focus {
   color: var(--danger);
 }
 
+/* The ProjectMenu trigger's one-line status ("Saved", "Opened …") —
+ * an aria-live span that reads muted next to the button. */
+.project-menu-status {
+  min-width: 0;
+  max-width: 20ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
 .share-peer-row {
   display: flex;
   align-items: center;
