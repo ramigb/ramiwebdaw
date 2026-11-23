@@ -4,7 +4,10 @@
  * (ui/src/agent/loop.ts `runTurn`) with the scripted provider over a real
  * `rdaw-headless --ws` via WsTransport, and proves every turn — finished
  * or stopped mid-flight — lands as exactly ONE undo step, plus that the
- * scripted hero-3-part-1 plan passes its eval checks.
+ * scripted hero-3-part-1 plan passes its eval checks. The
+ * fake_matches_headless case also replays one fixed command/query list
+ * on FakeTransport and the real headless and compares every reply, so
+ * the fake the vitest stories run against cannot drift from the core.
  *
  *   node evals/turns.mjs        (from ui/: `node ../evals/turns.mjs`)
  *
@@ -13,7 +16,9 @@
  * model replays fixed plans. Always kills headless and closes the Vite
  * loader on the way out.
  */
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import {
   connectWs,
@@ -238,6 +243,357 @@ async function stopMidTurnOneUndoStep(env) {
   }
   await checkOneUndoStep(transport, hist0, failures);
   await checkUndoRestores(transport, preProject, failures);
+  return failures;
+}
+
+/**
+ * C-97: Stop landing while a mutating dispatch is still in flight.
+ * The wrapper aborts after the first non-transaction dispatch has been
+ * SENT but before its reply resolves — the in-flight tool execution
+ * must still land inside the turn's transaction, so the turn closes
+ * as exactly one undo step, never an open tx, and one undo restores
+ * the pre-turn project.
+ */
+async function abortDuringPendingDispatchOneUndoStep(env) {
+  const { transport, runTurn, scriptedModel, system } = env;
+  const failures = [];
+  await resetProject(transport);
+  const preProject = await projectSnapshot(transport);
+  const hist0 = await undoState(transport);
+  const ac = new AbortController();
+  let fired = false;
+  const wrapped = {
+    dispatch: (cmd, opts) => {
+      const p = transport.dispatch(cmd, opts);
+      if (!fired && cmd.cmd !== "begin_tx" && cmd.cmd !== "end_tx") {
+        fired = true;
+        ac.abort();
+      }
+      return p;
+    },
+    query: (q) => transport.query(q),
+    onChange: (cb) => transport.onChange(cb),
+  };
+  let stopped = null;
+  const timeout = new Promise((_, reject) =>
+    setTimeout(() => reject(new Error("turn did not end within 15s")), 15000),
+  );
+  try {
+    await Promise.race([
+      runTurn({
+        transport: wrapped,
+        model: scriptedModel(fiveCallPlan(), "abort-mid-dispatch"),
+        system,
+        prompt: PROMPT,
+        signal: ac.signal,
+        onEvent: (ev) => {
+          if (ev.type === "error") failures.push(`agent error: ${ev.message}`);
+          if (ev.type === "done") stopped = ev.stopped;
+        },
+      }),
+      timeout,
+    ]);
+  } catch (e) {
+    failures.push(e instanceof Error ? e.message : String(e));
+  }
+  if (!fired) {
+    failures.push(
+      "the abort never fired — no mutating dispatch reached the transport",
+    );
+  }
+  if (stopped !== true) {
+    failures.push(`done event reports stopped=${stopped}, expected true`);
+  }
+  const ctx = obj(await transport.query({ query: "get_context", args: {} }));
+  if (ctx.open_tx_label !== null && ctx.open_tx_label !== undefined) {
+    failures.push(
+      `open_tx_label is ${JSON.stringify(ctx.open_tx_label)} after the ` +
+        "stopped turn, expected null — the transaction was left open",
+    );
+  }
+  await checkOneUndoStep(transport, hist0, failures);
+  await checkUndoRestores(transport, preProject, failures);
+  await resetProject(transport);
+  return failures;
+}
+
+/**
+ * C-66: does FakeTransport answer like the core? One fixed list of
+ * commands/queries is replayed on `fake` (the FakeTransport) and `real`
+ * (the ws headless); each reply is compared on ok/err, err.code,
+ * `changed`, and the value with volatile fields masked. After every
+ * step the undo-history length must match too.
+ *
+ * Drift the fake cannot fix in a few lines goes in REPLAY_ALLOWLIST
+ * (step name → reason), like fake.drift.test.ts's FAKE_UNSUPPORTED: an
+ * allowlisted drift is reported, not failed, and an allowlist entry
+ * whose drift is gone FAILS the case so the list stays honest.
+ */
+const REPLAY_ALLOWLIST = {};
+
+/** Reply keys whose values differ between two correct implementations. */
+const VOLATILE_KEY = /(^|_)(ids?|paths?|score|at)$/i;
+
+/** Deep-copy `v` with volatile values replaced; arrays keep their length. */
+const maskVolatile = (v, key = "") => {
+  if (VOLATILE_KEY.test(key)) {
+    return Array.isArray(v) ? v.map(() => "<volatile>") : "<volatile>";
+  }
+  if (Array.isArray(v)) return v.map((x) => maskVolatile(x));
+  if (typeof v === "object" && v !== null) {
+    const out = {};
+    for (const [k, x] of Object.entries(v)) out[k] = maskVolatile(x, k);
+    return out;
+  }
+  return v;
+};
+
+/** The first {path, a, b} where normalized `a`/`b` differ, or null. */
+const firstDiff = (a, b, path = "value") => {
+  if (deepEqual(a, b)) return null;
+  const leaf =
+    typeof a !== typeof b ||
+    a === null ||
+    b === null ||
+    Array.isArray(a) !== Array.isArray(b) ||
+    typeof a !== "object";
+  if (leaf) return { path, a, b };
+  if (Array.isArray(a)) {
+    if (a.length !== b.length) {
+      return { path: `${path}.length`, a: a.length, b: b.length };
+    }
+    for (let i = 0; i < a.length; i++) {
+      const d = firstDiff(a[i], b[i], `${path}[${i}]`);
+      if (d !== null) return d;
+    }
+    return null;
+  }
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (!Object.hasOwn(a, k)) {
+      return { path: `${path}.${k}`, a: "<missing>", b: b[k] };
+    }
+    if (!Object.hasOwn(b, k)) {
+      return { path: `${path}.${k}`, a: a[k], b: "<missing>" };
+    }
+    const d = firstDiff(a[k], b[k], `${path}.${k}`);
+    if (d !== null) return d;
+  }
+  return null;
+};
+
+/**
+ * Run one wire message on `side` and normalize the reply into the
+ * comparable shape: `{ok:true, value, changed?}` or
+ * `{ok:false, error:{code,message}}`. Query rejections become the same
+ * error shape — the fake throws plain Errors (code "throw"), the ws
+ * transport's TransportError carries the core's code.
+ */
+const callSide = async (side, wire) => {
+  try {
+    if ("cmd" in wire) {
+      const r = await side.dispatch(wire);
+      return r.ok
+        ? { ok: true, value: r.value, changed: r.changed }
+        : {
+            ok: false,
+            error: { code: r.error.code, message: r.error.message },
+          };
+    }
+    return { ok: true, value: await side.query(wire) };
+  } catch (e) {
+    return {
+      ok: false,
+      error: {
+        code: typeof e?.code === "string" ? e.code : "throw",
+        message: e instanceof Error ? e.message : String(e),
+      },
+    };
+  }
+};
+
+/** `reply` with volatile value fields masked for comparison. */
+const masked = (reply) =>
+  reply.ok ? { ...reply, value: maskVolatile(reply.value) } : reply;
+
+/** A valid, tiny 8 kHz mono 16-bit WAV (80 silent frames). */
+const tinyWav = () => {
+  const data = Buffer.alloc(160);
+  const h = Buffer.alloc(44);
+  h.write("RIFF", 0);
+  h.writeUInt32LE(36 + data.length, 4);
+  h.write("WAVE", 8);
+  h.write("fmt ", 12);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(8000, 24);
+  h.writeUInt32LE(16000, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write("data", 36);
+  h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+};
+
+async function fakeMatchesHeadless(env) {
+  const { transport } = env;
+  const { FakeTransport } = await load("/ui/src/transport/fake.ts");
+  const failures = [];
+  const allowlisted = [];
+
+  // Two tiny wavs in a temp library folder: the headless walks the real
+  // fs, the fake gets the same file list injected — same names, so name
+  // hits (and kit hits) compare exactly once `path` is masked.
+  const tmp = realpathSync(
+    mkdtempSync(path.join(os.tmpdir(), "rdaw-eval-samples-")),
+  );
+  const wavNames = ["rdaweval_kick.wav", "rdaweval_snare.wav"];
+  const wavPaths = wavNames.map((n) => path.join(tmp, n));
+
+  let fake = null;
+
+  // Each step builds its wire message from the ids THAT side returned
+  // (ids are volatile), and `capture` pulls reply fields into the ids
+  // map for later steps.
+  const steps = [
+    {
+      name: "add_track",
+      wire: () => ({ cmd: "add_track", args: { kind: "instrument" } }),
+      capture: { track: "track_id" },
+    },
+    {
+      name: "create_pattern",
+      wire: (ids) => ({
+        cmd: "create_pattern",
+        args: { track: ids.track },
+      }),
+      capture: { pattern: "pattern_id", slot: "slot_id" },
+    },
+    {
+      name: "toggle_step on",
+      wire: (ids) => ({
+        cmd: "toggle_step",
+        args: { pattern: ids.pattern, key: 36, step: 0 },
+      }),
+    },
+    {
+      name: "toggle_step off",
+      wire: (ids) => ({
+        cmd: "toggle_step",
+        args: { pattern: ids.pattern, key: 36, step: 0 },
+      }),
+    },
+    {
+      name: "set_row_length",
+      wire: (ids) => ({
+        cmd: "set_row_length",
+        args: { pattern: ids.pattern, key: 36, steps: 8 },
+      }),
+    },
+    {
+      name: "set_row_length out-of-range",
+      wire: (ids) => ({
+        cmd: "set_row_length",
+        args: { pattern: ids.pattern, key: 36, steps: 99 },
+      }),
+    },
+    {
+      name: "add_library_folder",
+      wire: () => ({ cmd: "add_library_folder", args: { path: tmp } }),
+    },
+    {
+      name: "search_samples kit+folder",
+      wire: () => ({ query: "search_samples", args: { query: "kick" } }),
+    },
+    {
+      name: "search_samples folder only",
+      wire: () => ({ query: "search_samples", args: { query: "rdaweval" } }),
+    },
+    {
+      name: "set_tempo",
+      wire: () => ({ cmd: "set_tempo", args: { bpm: 97 } }),
+    },
+    {
+      name: "set_tempo same value",
+      wire: () => ({ cmd: "set_tempo", args: { bpm: 97 } }),
+    },
+    {
+      name: "rename_project",
+      wire: () => ({ cmd: "rename_project", args: { name: "Eval Replay" } }),
+    },
+    {
+      name: "rename_project same value",
+      wire: () => ({ cmd: "rename_project", args: { name: "Eval Replay" } }),
+    },
+  ];
+
+  try {
+    for (const p of wavPaths) writeFileSync(p, tinyWav());
+    fake = new FakeTransport({
+      library: { dirs: [tmp], files: wavPaths },
+    });
+    await resetProject(fake);
+    await resetProject(transport);
+    const fakeIds = {};
+    const realIds = {};
+    for (const step of steps) {
+      const fr = await callSide(fake, step.wire(fakeIds));
+      const rr = await callSide(transport, step.wire(realIds));
+      for (const [ids, r] of [
+        [fakeIds, fr],
+        [realIds, rr],
+      ]) {
+        if (r.ok && step.capture !== undefined) {
+          for (const [key, field] of Object.entries(step.capture)) {
+            ids[key] = obj(r.value)[field];
+          }
+        }
+      }
+      const d = firstDiff(masked(fr), masked(rr));
+      if (d !== null) {
+        const msg =
+          `${step.name}: fake vs headless differ at ${d.path} — ` +
+          `fake ${JSON.stringify(d.a)}, headless ${JSON.stringify(d.b)}`;
+        if (step.name in REPLAY_ALLOWLIST) {
+          allowlisted.push(
+            `${msg} (allowlisted: ${REPLAY_ALLOWLIST[step.name]})`,
+          );
+        } else {
+          failures.push(msg);
+        }
+      } else if (step.name in REPLAY_ALLOWLIST) {
+        failures.push(
+          `${step.name}: the allowlisted drift is gone — remove the ` +
+            `entry (${REPLAY_ALLOWLIST[step.name]})`,
+        );
+      }
+      // The undo-history length must track step for step.
+      const fu = await undoState(fake);
+      const ru = await undoState(transport);
+      if (fu.labels.length !== ru.labels.length || fu.canUndo !== ru.canUndo) {
+        failures.push(
+          `${step.name}: undo history drift — fake has ` +
+            `${fu.labels.length} entries (can_undo ${fu.canUndo}), ` +
+            `headless ${ru.labels.length} (can_undo ${ru.canUndo})`,
+        );
+      }
+    }
+    for (const note of allowlisted) console.log(`  ~ ${note}`);
+  } catch (e) {
+    failures.push(`case error: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    // Leave the headless as found: folder out of the library, tmp wavs
+    // gone, both projects reset.
+    await fake
+      ?.dispatch({ cmd: "remove_library_folder", args: { path: tmp } })
+      .catch(() => undefined);
+    await transport
+      .dispatch({ cmd: "remove_library_folder", args: { path: tmp } })
+      .catch(() => undefined);
+    rmSync(tmp, { recursive: true, force: true });
+    if (fake !== null) await resetProject(fake).catch(() => undefined);
+    await resetProject(transport).catch(() => undefined);
+  }
   return failures;
 }
 
@@ -567,6 +923,11 @@ async function tasteCase(env) {
 const CASES = [
   ["five_calls_one_undo_step", fiveCallsOneUndoStep],
   ["stop_mid_turn_one_undo_step", stopMidTurnOneUndoStep],
+  [
+    "abort_pending_dispatch_one_undo_step",
+    abortDuringPendingDispatchOneUndoStep,
+  ],
+  ["fake_matches_headless", fakeMatchesHeadless],
   ["hero2", (env) => heroEval(env, env.evalDefs.hero2)],
   ["hero3_part1", (env) => heroEval(env, env.evalDefs.part1)],
   ["hero3_part2", (env) => heroEval(env, env.evalDefs.part2)],

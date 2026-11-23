@@ -164,6 +164,37 @@ fn settings_file_corrupt_is_ignored() {
     assert_eq!(v.value["latency_offset_ms"], json!(0.0), "{v:?}");
 }
 
+/// C-48: launch order is `settings::apply` BEFORE the host injects
+/// the device lists — saved selections must survive through
+/// `Core::restore_device_selection`, not the commands (which reject a
+/// non-null id against an empty list). The restored ids then save
+/// back verbatim.
+#[test]
+fn saved_devices_survive_launch_without_device_list() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        settings::file_path(dir.path()),
+        r#"{"output_device":"out-b","input_device":"in-b","sample_rate":44100}"#,
+    )
+    .unwrap();
+
+    // A core with no device lists injected — exactly launch state.
+    let mut core = Core::new();
+    settings::apply(&mut core, &settings::load(dir.path()));
+    assert_eq!(core.audio_device_id(), Some("out-b"));
+    assert_eq!(core.input_device_id(), Some("in-b"));
+    assert_eq!(core.audio_sample_rate(), 44_100);
+
+    // A save writes the same selections back — nothing was lost.
+    settings::save(dir.path(), &core).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(settings::file_path(dir.path())).unwrap())
+            .unwrap();
+    assert_eq!(saved["output_device"], json!("out-b"));
+    assert_eq!(saved["input_device"], json!("in-b"));
+    assert_eq!(saved["sample_rate"], json!(44100));
+}
+
 /// With no live output (document-only / silent), `set_audio_config`
 /// stores the values but reports `applied:false`.
 #[test]

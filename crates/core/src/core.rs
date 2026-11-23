@@ -885,8 +885,8 @@ impl Core {
 
     /// Injects the host's audio output device list. Called by the host
     /// (headless/Tauri) after enumerating devices; `list_audio_devices`
-    /// returns exactly this list and `set_audio_device` validates against
-    /// it once it is non-empty.
+    /// returns exactly this list and `set_audio_device` validates
+    /// against it (a non-null id is rejected while it is empty).
     pub fn set_audio_devices(&mut self, devices: Vec<AudioDeviceInfo>) {
         self.audio_devices = devices;
     }
@@ -894,9 +894,27 @@ impl Core {
     /// Injects the host's audio input device list — the input twin of
     /// [`Core::set_audio_devices`]: `list_audio_devices` → `inputs`
     /// returns exactly this list and `set_input_device` validates
-    /// against it once it is non-empty.
+    /// against it (a non-null id is rejected while it is empty).
     pub fn set_input_devices(&mut self, devices: Vec<AudioDeviceInfo>) {
         self.input_devices = devices;
+    }
+
+    /// Restores the persisted device selections at host startup. The
+    /// host applies saved settings BEFORE it can enumerate and inject
+    /// the device lists, so the `set_audio_device`/`set_input_device`
+    /// commands would reject a saved id against an empty list — this
+    /// stores the ids verbatim instead (blank strings are ignored).
+    /// The later open already falls back to the system default when
+    /// the saved device is gone. Host-only runtime state: never in the
+    /// doc, never synced — like [`Core::set_audio_devices`], not a
+    /// `Command`.
+    pub fn restore_device_selection(&mut self, output: Option<String>, input: Option<String>) {
+        if let Some(id) = output.filter(|id| !id.trim().is_empty()) {
+            self.audio_device = Some(id);
+        }
+        if let Some(id) = input.filter(|id| !id.trim().is_empty()) {
+            self.input_device = Some(id);
+        }
     }
 
     /// Injects the audio host's name — "WASAPI", "ALSA", … — which
@@ -9347,7 +9365,9 @@ impl Core {
 
     /// `set_audio_device`: stores the selected device id (null = system
     /// default) in runtime state. Validated against the injected device
-    /// list once the host provides one.
+    /// list; a non-null id while the list is empty is rejected (the
+    /// caller has nothing valid to choose from — null still means the
+    /// system default).
     fn set_audio_device(&mut self, id: Option<&str>) -> Result<DispatchOk, CoreError> {
         if let Some(id) = id {
             if id.trim().is_empty() {
@@ -9355,7 +9375,12 @@ impl Core {
                     "id must be a device id from list_audio_devices, or null for the system default",
                 ));
             }
-            if !self.audio_devices.is_empty() && !self.audio_devices.iter().any(|d| d.id == id) {
+            if self.audio_devices.is_empty() {
+                return Err(invalid_args(
+                    "no audio output devices are available (the device list is empty); pass null for the system default",
+                ));
+            }
+            if !self.audio_devices.iter().any(|d| d.id == id) {
                 let valid = self
                     .audio_devices
                     .iter()
@@ -9377,7 +9402,8 @@ impl Core {
     /// `set_input_device`: stores the selected input device id (null =
     /// system default input) in runtime state — the input twin of
     /// [`Core::set_audio_device`]. Validated against the injected input
-    /// list once the host provides it.
+    /// list; a non-null id while the list is empty is rejected (null
+    /// still means the system default input).
     fn set_input_device(&mut self, id: Option<&str>) -> Result<DispatchOk, CoreError> {
         if let Some(id) = id {
             if id.trim().is_empty() {
@@ -9385,7 +9411,12 @@ impl Core {
                     "id must be an input device id from list_audio_devices, or null for the system default",
                 ));
             }
-            if !self.input_devices.is_empty() && !self.input_devices.iter().any(|d| d.id == id) {
+            if self.input_devices.is_empty() {
+                return Err(invalid_args(
+                    "no audio input devices are available (the device list is empty); pass null for the system default",
+                ));
+            }
+            if !self.input_devices.iter().any(|d| d.id == id) {
                 let valid = self
                     .input_devices
                     .iter()
@@ -15814,13 +15845,67 @@ mod tests {
         assert_eq!(core.latency_offset_ms(), 0.0);
     }
 
+    /// C-48: before the host injects a device list a non-null id is
+    /// rejected — there is nothing valid to point the caller at — while
+    /// null (the system default) still works. The rejection names null
+    /// as the escape hatch and changes nothing. Saved selections
+    /// survive launch through `restore_device_selection` instead.
+    #[test]
+    fn set_audio_device_rejects_id_when_no_devices() {
+        let mut core = Core::new();
+        let e = dispatch(
+            &mut core,
+            Command::SetAudioDevice {
+                id: Some("out-a".to_string()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("null"), "{}", e.message);
+        assert!(e.message.contains("empty"), "{}", e.message);
+
+        let e = dispatch(
+            &mut core,
+            Command::SetInputDevice {
+                id: Some("in-a".to_string()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("null"), "{}", e.message);
+        assert!(e.message.contains("empty"), "{}", e.message);
+
+        // The rejections changed nothing; null still selects the
+        // system default on both.
+        assert_eq!(core.audio_device_id(), None);
+        assert_eq!(core.input_device_id(), None);
+        dispatch(&mut core, Command::SetAudioDevice { id: None }).unwrap();
+        dispatch(&mut core, Command::SetInputDevice { id: None }).unwrap();
+        let v = core.query(Query::ListAudioDevices {}).unwrap();
+        assert_eq!(v["current"], json!(null));
+        assert_eq!(v["current_input"], json!(null));
+
+        // A saved selection restores verbatim without a list — the
+        // first open falls back if the device is gone.
+        core.restore_device_selection(
+            Some("out-b".to_string()),
+            Some("  ".to_string()), // blank is ignored
+        );
+        assert_eq!(core.audio_device_id(), Some("out-b"));
+        assert_eq!(core.input_device_id(), None);
+    }
+
     /// C-334: `set_input_device` validates against the host's reported
-    /// input list (accepting anything until it is injected) and stores
-    /// runtime state only — the input twin of `set_audio_device`.
+    /// input list and stores runtime state only — the input twin of
+    /// `set_audio_device`.
     #[test]
     fn set_input_device_validates_against_reported_inputs() {
         let mut core = Core::new();
-        // No list yet: any non-empty id is accepted unverified.
+        core.set_input_devices(vec![AudioDeviceInfo {
+            id: "mic-a".to_string(),
+            name: "Mic A".to_string(),
+            is_default: true,
+        }]);
         dispatch(
             &mut core,
             Command::SetInputDevice {
@@ -15829,11 +15914,6 @@ mod tests {
         )
         .unwrap();
 
-        core.set_input_devices(vec![AudioDeviceInfo {
-            id: "mic-a".to_string(),
-            name: "Mic A".to_string(),
-            is_default: true,
-        }]);
         let e = dispatch(
             &mut core,
             Command::SetInputDevice {

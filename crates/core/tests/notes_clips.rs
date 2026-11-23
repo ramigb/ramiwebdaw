@@ -633,8 +633,14 @@ fn audio_device_and_transport_queries() {
     assert_eq!(r["devices"], json!([]));
     assert_eq!(r["current"], json!(null));
 
-    // Before any device list is injected a non-empty id is accepted
-    // unverified; null selects the system default.
+    // With the host's list injected a listed id selects; null selects
+    // the system default. (C-48: a non-null id while the list is empty
+    // is rejected — see set_audio_device_rejects_id_when_no_devices.)
+    core.set_audio_devices(vec![AudioDeviceInfo {
+        id: "hw:0".to_string(),
+        name: "HW 0".to_string(),
+        is_default: true,
+    }]);
     core.dispatch(
         Command::SetAudioDevice {
             id: Some("hw:0".to_string()),

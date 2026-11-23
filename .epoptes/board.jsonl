@@ -1517,3 +1517,19 @@
 {"ts":"2026-11-23T22:12:14.489Z","op":"set","id":"C-344","by":"orchestrator","cycle":63,"column":"done"}
 {"ts":"2026-11-23T22:12:14.493Z","op":"comment","id":"C-344","text":"guest-to-guest audio test found and fixed a real bug; structural race tests on 10 seeds","by":"orchestrator","cycle":63}
 {"ts":"2026-11-23T22:12:20.443Z","op":"comment","id":"C-345","text":"c63: done C-341, C-342, C-344, C-193, C-262, C-45, C-227. Blocked: C-69 (Windows). Next: M1 C-47/C-48, then M2 C-66.","by":"orchestrator","cycle":63}
+{"ts":"2026-11-23T22:14:57.178Z","op":"set","id":"C-47","by":"orchestrator","cycle":64,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T22:14:57.463Z","op":"set","id":"C-48","by":"orchestrator","cycle":64,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-23T22:14:57.758Z","op":"set","id":"C-66","by":"orchestrator","cycle":64,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T22:14:58.052Z","op":"set","id":"C-97","by":"orchestrator","cycle":64,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-23T22:23:40.671Z","op":"set","id":"C-47","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T22:23:40.953Z","op":"set","id":"C-48","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T22:23:41.257Z","op":"set","id":"C-66","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T22:23:41.549Z","op":"set","id":"C-97","by":"orchestrator","cycle":64,"column":"review"}
+{"ts":"2026-11-23T22:42:32.245Z","op":"set","id":"C-47","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T22:42:32.249Z","op":"comment","id":"C-47","text":"cpal error callbacks only touch atomics; worker threads log","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T22:42:32.556Z","op":"set","id":"C-48","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T22:42:32.559Z","op":"comment","id":"C-48","text":"device id rejected when list is empty (input too); saved devices restored host-side","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T22:42:32.848Z","op":"set","id":"C-66","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T22:42:32.851Z","op":"comment","id":"C-66","text":"turns.mjs fake_matches_headless; fake.ts no-op drifts fixed","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T22:42:33.151Z","op":"set","id":"C-97","by":"orchestrator","cycle":64,"column":"done"}
+{"ts":"2026-11-23T22:42:33.155Z","op":"comment","id":"C-97","text":"turns.mjs abort_pending_dispatch_one_undo_step","by":"orchestrator","cycle":64}

@@ -16,13 +16,25 @@ describe("FakeTransport", () => {
     let fired = 0;
     t.onChange(() => fired++);
 
-    const r = await t.dispatch({ cmd: "set_tempo", args: { bpm: 90 } });
-    expect(r).toEqual({ ok: true, value: { tempo_bpm: 90 }, changed: true });
+    const r = await t.dispatch({ cmd: "set_tempo", args: { bpm: 120 } });
+    expect(r).toEqual({ ok: true, value: { tempo_bpm: 120 }, changed: true });
     expect(fired).toBe(1);
 
     const ctx = await getContext(t);
-    expect(ctx.project.tempo_bpm).toBe(90);
+    expect(ctx.project.tempo_bpm).toBe(120);
     expect(ctx.can_undo).toBe(true);
+  });
+
+  it("a same-value set_tempo is a no-op: changed:false, no onChange, no undo step", async () => {
+    const t = new FakeTransport();
+    let fired = 0;
+    t.onChange(() => fired++);
+
+    // 90 is the default project's tempo.
+    const r = await t.dispatch({ cmd: "set_tempo", args: { bpm: 90 } });
+    expect(r).toEqual({ ok: true, value: { tempo_bpm: 90 }, changed: false });
+    expect(fired).toBe(0);
+    expect((await getContext(t)).can_undo).toBe(false);
   });
 
   it("rejects an out-of-range bpm and names the range in the message", async () => {
@@ -73,6 +85,17 @@ describe("FakeTransport", () => {
     });
     expect(r).toEqual({ ok: true, value: { name: "Boom bap" }, changed: true });
     expect((await getContext(t)).project.name).toBe("Boom bap");
+
+    // Same value → changed:false, no undo step (like set_tempo).
+    const noop = await t.dispatch({
+      cmd: "rename_project",
+      args: { name: "Boom bap" },
+    });
+    expect(noop).toEqual({
+      ok: true,
+      value: { name: "Boom bap" },
+      changed: false,
+    });
 
     const bad = await t.dispatch({
       cmd: "rename_project",
@@ -2299,6 +2322,63 @@ describe("FakeTransport latency offset", () => {
     expect(hist.ok).toBe(true);
     if (hist.ok) {
       expect((hist.value as { entries: unknown[] }).entries).toHaveLength(0);
+    }
+  });
+});
+
+describe("FakeTransport audio devices", () => {
+  it("set_audio_device with a non-null id and an empty list is invalid_args, like core", async () => {
+    const t = new FakeTransport({ devices: [] });
+    const r = await cmd(t, "set_audio_device", { id: "usb-dac" });
+    expect(r).toEqual({
+      ok: false,
+      error: {
+        code: "invalid_args",
+        message:
+          "no audio output devices are available (the device list is empty); pass null for the system default",
+      },
+    });
+    // null still picks the system default.
+    const def = await cmd(t, "set_audio_device", { id: null });
+    expect(def).toEqual({
+      ok: true,
+      value: { audio_device: null },
+      changed: false,
+    });
+  });
+
+  it("set_input_device with a non-null id and an empty list is invalid_args, like core", async () => {
+    const t = new FakeTransport({ inputs: [] });
+    const r = await cmd(t, "set_input_device", { id: "usb-mic" });
+    expect(r).toEqual({
+      ok: false,
+      error: {
+        code: "invalid_args",
+        message:
+          "no audio input devices are available (the device list is empty); pass null for the system default",
+      },
+    });
+    const def = await cmd(t, "set_input_device", { id: null });
+    expect(def).toEqual({
+      ok: true,
+      value: { input_device: null },
+      changed: false,
+    });
+  });
+
+  it("an unknown id against a non-empty list names the valid devices", async () => {
+    const t = new FakeTransport();
+    const r = await cmd(t, "set_audio_device", { id: "nope" });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.code).toBe("invalid_args");
+      expect(r.error.message).toContain("usb-dac");
+    }
+    const inp = await cmd(t, "set_input_device", { id: "nope" });
+    expect(inp.ok).toBe(false);
+    if (!inp.ok) {
+      expect(inp.error.code).toBe("invalid_args");
+      expect(inp.error.message).toContain("builtin-mic");
     }
   });
 });

@@ -4208,6 +4208,10 @@ export class FakeTransport implements Transport {
             `bpm must be between ${TEMPO_MIN} and ${TEMPO_MAX} (got ${JSON.stringify(bpm)}). Example: {"bpm":120}`,
           );
         }
+        // Same-value no-op, like core: no commit, no undo step.
+        if (bpm === this.project.tempo_bpm) {
+          return ok({ tempo_bpm: bpm }, false);
+        }
         this.commit();
         this.project = { ...this.project, tempo_bpm: bpm };
         return ok({ tempo_bpm: bpm }, true);
@@ -4248,6 +4252,10 @@ export class FakeTransport implements Transport {
       case "rename_project": {
         const name = checkName(args.name, "name");
         if (isErr(name)) return name;
+        // Same-value no-op, like `set_tempo`: no commit, no undo step.
+        if (name === this.project.name) {
+          return ok({ name }, false);
+        }
         this.commit();
         this.project = { ...this.project, name };
         return ok({ name }, true);
@@ -7925,7 +7933,13 @@ export class FakeTransport implements Transport {
             "id must be a device id from list_audio_devices, or null for the system default",
           );
         }
-        if (this.devices.length > 0 && !this.devices.some((d) => d.id === id)) {
+        if (this.devices.length === 0) {
+          return err(
+            "invalid_args",
+            "no audio output devices are available (the device list is empty); pass null for the system default",
+          );
+        }
+        if (!this.devices.some((d) => d.id === id)) {
           const valid = this.devices
             .map((d) => `${d.id} ("${d.name}")`)
             .join(", ");
@@ -7949,7 +7963,13 @@ export class FakeTransport implements Transport {
             "id must be an input device id from list_audio_devices, or null for the system default",
           );
         }
-        if (this.inputs.length > 0 && !this.inputs.some((d) => d.id === id)) {
+        if (this.inputs.length === 0) {
+          return err(
+            "invalid_args",
+            "no audio input devices are available (the device list is empty); pass null for the system default",
+          );
+        }
+        if (!this.inputs.some((d) => d.id === id)) {
           const valid = this.inputs
             .map((d) => `${d.id} ("${d.name}")`)
             .join(", ");

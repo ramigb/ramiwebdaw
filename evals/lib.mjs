@@ -46,6 +46,13 @@ export function startHeadless() {
   if (!env.RDAW_TASTE_DIR) {
     env.RDAW_TASTE_DIR = mkdtempSync(path.join(os.tmpdir(), "rdaw-taste-"));
   }
+  // Same for app settings: the user's real settings.json could seed
+  // library folders/devices the eval then sees in command replies.
+  if (!env.RDAW_SETTINGS_DIR) {
+    env.RDAW_SETTINGS_DIR = mkdtempSync(
+      path.join(os.tmpdir(), "rdaw-settings-"),
+    );
+  }
   const child = spawn(headlessBin, ["--ws", "127.0.0.1:0"], {
     stdio: ["ignore", "pipe", "inherit"],
     env,

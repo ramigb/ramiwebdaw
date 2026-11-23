@@ -131,24 +131,18 @@ pub fn load(dir: &Path) -> AppSettings {
 /// use — the command validation doubles as the untrusted-file check:
 /// a value its command rejects (an out-of-set rate, a library folder
 /// that no longer exists) is dropped, not applied.
+///
+/// The device selections are the exception: `apply` runs BEFORE the
+/// host enumerates and injects the device lists, so the commands would
+/// reject a saved id against an empty list. They restore through
+/// [`Core::restore_device_selection`] instead; the first open still
+/// falls back to the system default when the saved device is gone.
 pub fn apply(core: &mut Core, settings: &AppSettings) {
     let origin = Origin::User(core.peer_id().to_string());
-    if settings.output_device.is_some() {
-        let _ = core.dispatch(
-            Command::SetAudioDevice {
-                id: settings.output_device.clone(),
-            },
-            origin.clone(),
-        );
-    }
-    if settings.input_device.is_some() {
-        let _ = core.dispatch(
-            Command::SetInputDevice {
-                id: settings.input_device.clone(),
-            },
-            origin.clone(),
-        );
-    }
+    core.restore_device_selection(
+        settings.output_device.clone(),
+        settings.input_device.clone(),
+    );
     if settings.sample_rate.is_some() || settings.buffer_size.is_some() {
         let _ = core.dispatch(
             Command::SetAudioConfig {

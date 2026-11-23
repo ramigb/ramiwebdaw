@@ -2173,8 +2173,8 @@ pub enum Command {
     ///
     /// `id`: a device id from `list_audio_devices` → `devices[].id`, or
     /// null for the system default. Runtime setting: not saved in the
-    /// project, NOT undoable. Until the host reports its device list any
-    /// non-empty id is accepted unverified.
+    /// project, NOT undoable. A non-null id is rejected while the
+    /// device list is empty — call `list_audio_devices` first.
     ///
     /// Example: `{"cmd":"set_audio_device","args":{"id":null}}`
     SetAudioDevice {
@@ -2189,11 +2189,11 @@ pub enum Command {
     ///
     /// `id`: a device id from `list_audio_devices` → `inputs[].id`,
     /// or null for the system default input. Runtime setting: not
-    /// saved in the project, NOT undoable. Until the host reports its
-    /// input list any non-empty id is accepted unverified. The host
-    /// reopens its capture stream on the selection; a device it
-    /// cannot open falls back to the system default input and reports
-    /// `audio_device_unavailable`.
+    /// saved in the project, NOT undoable. A non-null id is rejected
+    /// while the input list is empty — call `list_audio_devices`
+    /// first. The host reopens its capture stream on the selection; a
+    /// device it cannot open falls back to the system default input
+    /// and reports `audio_device_unavailable`.
     ///
     /// Example: `{"cmd":"set_input_device","args":{"id":null}}`
     SetInputDevice {

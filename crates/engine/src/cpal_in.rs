@@ -17,6 +17,8 @@ use std::thread::{self, JoinHandle};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
+use crate::stream_err::{StreamErrorLog, REPORT_INTERVAL};
+
 /// Preferred input buffer size in frames (same as `cpal_out`).
 const PREFERRED_FRAMES: u32 = 256;
 
@@ -157,8 +159,17 @@ fn worker(
     init_tx: mpsc::Sender<Result<String, String>>,
     stop_rx: mpsc::Receiver<()>,
 ) {
+    // The error callback records kind+count here — atomics only, it
+    // cannot log from the driver thread; this thread polls and prints.
+    let errors = Arc::new(StreamErrorLog::new());
     let built = catch_unwind(AssertUnwindSafe(|| {
-        open_stream(device_name.as_deref(), sample_rate, tx, dropped)
+        open_stream(
+            device_name.as_deref(),
+            sample_rate,
+            tx,
+            dropped,
+            Arc::clone(&errors),
+        )
     }));
     let stream = match built {
         Ok(Ok((stream, summary))) => {
@@ -174,7 +185,17 @@ fn worker(
             return;
         }
     };
-    let _ = stop_rx.recv(); // also wakes if the CpalInput was dropped
+    // Hold the stream until told to stop (Ok) or the CpalInput was
+    // dropped (Disconnected). Each timeout drains the error log the
+    // stream's error callback records into — printing happens here on
+    // the worker thread, never in the callback.
+    loop {
+        match stop_rx.recv_timeout(REPORT_INTERVAL) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => errors.report("cpal input"),
+        }
+    }
+    errors.report("cpal input"); // anything recorded since the last poll
     drop(stream);
 }
 
@@ -185,19 +206,26 @@ fn open_stream(
     sample_rate: u32,
     tx: rtrb::Producer<f32>,
     dropped: Arc<AtomicU64>,
+    errors: Arc<StreamErrorLog>,
 ) -> Result<(cpal::Stream, String), String> {
     let host = cpal::default_host();
     let device = pick_device(&host, name)?;
     let name = device_name(&device);
     let (config, format, summary) = pick_config(&device, &name, sample_rate)?;
     let stream = match format {
-        cpal::SampleFormat::F32 => build_stream::<f32>(&device, &config, tx, dropped, |s| s),
-        cpal::SampleFormat::I16 => {
-            build_stream::<i16>(&device, &config, tx, dropped, |s| f32::from(s) / 32768.0)
+        cpal::SampleFormat::F32 => {
+            build_stream::<f32>(&device, &config, tx, dropped, errors, |s| s)
         }
-        cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, tx, dropped, |s| {
-            (f32::from(s) - 32768.0) / 32768.0
-        }),
+        cpal::SampleFormat::I16 => {
+            build_stream::<i16>(&device, &config, tx, dropped, errors, |s| {
+                f32::from(s) / 32768.0
+            })
+        }
+        cpal::SampleFormat::U16 => {
+            build_stream::<u16>(&device, &config, tx, dropped, errors, |s| {
+                (f32::from(s) - 32768.0) / 32768.0
+            })
+        }
         other => {
             return Err(format!(
                 "device \"{name}\" offers only sample format {other:?}; supported: f32, i16, u16"
@@ -311,6 +339,7 @@ fn build_stream<T>(
     config: &cpal::StreamConfig,
     mut tx: rtrb::Producer<f32>,
     dropped: Arc<AtomicU64>,
+    errors: Arc<StreamErrorLog>,
     to_f32: fn(T) -> f32,
 ) -> Result<cpal::Stream, cpal::Error>
 where
@@ -330,7 +359,7 @@ where
                 }
             }
         },
-        move |e| eprintln!("cpal input stream error: {e}"),
+        move |e| errors.record(&e),
         None,
     )
 }

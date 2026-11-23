@@ -265,3 +265,4 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-23 · c63 C-69 blocked: headless side done by C-334, src-tauri launch wiring needs Windows · C-345 point 4
 2026-11-23 · c63 C-342: list_peers.recent_edits is cosmetic (doc_peer claimed in presence, never trusted); a join's initial sync is never recorded; a row flash hides the same peer's grid ring · flash the precise element only
 2026-11-23 · c63 C-344: fetch_missing retries with backoff (250 ms → 5 s, ~10 min) · test proved a guest's audio never reached another guest
+2026-11-23 · C-48 also covers set_input_device; saved device ids restore via host-only Core::restore_device_selection, not the command · same hole, and settings apply before device lists exist

@@ -20,7 +20,7 @@ use rdaw_core::{
 };
 use rdaw_engine::{
     channel, compile_with_audio, decode_mono, kit_sample, AudioBuffers, Engine, InputSource,
-    Preview,
+    Preview, StreamErrorKind, StreamErrorLog,
 };
 
 #[global_allocator]
@@ -823,6 +823,42 @@ fn renderer_never_allocates() {
         });
     }
     assert_eq!(violation_count(), 0, "render() allocated on the audio path");
+}
+
+/// C-47: `StreamErrorLog::record` is what the cpal stream-error
+/// callbacks call on the audio driver's thread — it must never
+/// allocate, lock, do I/O or print (atomics only). The kinds stand in
+/// for the `cpal::Error` values a stream would report; a control
+/// thread drains the log with `take`.
+#[test]
+fn cpal_error_record_never_allocates() {
+    let log = StreamErrorLog::new();
+    // Built outside the guarded region — like the error values the
+    // real callback receives from cpal.
+    let kinds = [
+        StreamErrorKind::DeviceNotAvailable,
+        StreamErrorKind::Xrun,
+        StreamErrorKind::DeviceNotAvailable,
+    ];
+
+    reset_violation_count();
+    assert_no_alloc(|| {
+        for _ in 0..1000 {
+            for &kind in &kinds {
+                log.record(kind);
+            }
+        }
+    });
+    assert_eq!(
+        violation_count(),
+        0,
+        "StreamErrorLog::record allocated on the audio error path"
+    );
+
+    let (kind, count) = log.take().expect("errors were recorded");
+    assert_eq!(count, 3000);
+    assert_eq!(kind, StreamErrorKind::DeviceNotAvailable);
+    assert!(log.take().is_none(), "a second take() sees an empty log");
 }
 
 /// Guard sanity check: the disabler is live, so an allocation inside

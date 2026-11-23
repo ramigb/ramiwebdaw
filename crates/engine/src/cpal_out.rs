@@ -16,6 +16,7 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::host::{channel, AudioRenderer};
+use crate::stream_err::{StreamErrorLog, REPORT_INTERVAL};
 
 /// `(sample rate, buffer frames)` the device negotiated; frames is `None` when the host picks.
 pub type AppliedConfig = (u32, Option<u32>);
@@ -189,6 +190,9 @@ fn worker(
 ) -> AudioRenderer {
     let sample_rate = renderer.sample_rate();
     let stop_flag = Arc::new(AtomicBool::new(false));
+    // The error callback records kind+count here — atomics only, it
+    // cannot log from the driver thread; this thread polls and prints.
+    let errors = Arc::new(StreamErrorLog::new());
     // The renderer is delivered to the running callback through a ring
     // (only after the stream is confirmed live), and handed back
     // through the return ring on shutdown.
@@ -203,6 +207,7 @@ fn worker(
             delivery_rx,
             return_tx,
             Arc::clone(&stop_flag),
+            Arc::clone(&errors),
         )
     }));
     let stream = match built {
@@ -223,7 +228,17 @@ fn worker(
         }
     };
 
-    let _ = stop_rx.recv(); // also wakes if the CpalOutput was dropped
+    // Hold the stream until told to stop (Ok) or the CpalOutput was
+    // dropped (Disconnected). Each timeout drains the error log the
+    // stream's error callback records into — printing happens here on
+    // the worker thread, never in the callback.
+    loop {
+        match stop_rx.recv_timeout(REPORT_INTERVAL) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => errors.report("cpal output"),
+        }
+    }
+    errors.report("cpal output"); // anything recorded since the last poll
     stop_flag.store(true, Ordering::Relaxed);
 
     // The callback returns the renderer on its next invocation. A
@@ -256,6 +271,7 @@ fn open_stream(
     delivery: rtrb::Consumer<AudioRenderer>,
     returned: rtrb::Producer<AudioRenderer>,
     stop_flag: Arc<AtomicBool>,
+    errors: Arc<StreamErrorLog>,
 ) -> Result<(cpal::Stream, String, AppliedConfig), String> {
     let host = cpal::default_host();
     let device = pick_device(&host, device_id)?;
@@ -275,6 +291,7 @@ fn open_stream(
             delivery,
             returned,
             stop_flag,
+            errors,
             AudioRenderer::render,
         )
         .map_err(|e| format!("cannot open stream on \"{name}\": {e}")),
@@ -284,6 +301,7 @@ fn open_stream(
             delivery,
             returned,
             stop_flag,
+            errors,
             AudioRenderer::render_i16,
         )
         .map_err(|e| format!("cannot open stream on \"{name}\": {e}")),
@@ -381,6 +399,7 @@ fn build_stream<T>(
     mut delivery: rtrb::Consumer<AudioRenderer>,
     mut returned: rtrb::Producer<AudioRenderer>,
     stop_flag: Arc<AtomicBool>,
+    errors: Arc<StreamErrorLog>,
     render_fn: fn(&mut AudioRenderer, &mut [T], usize),
 ) -> Result<cpal::Stream, cpal::Error>
 where
@@ -409,7 +428,7 @@ where
                 data.fill(T::default());
             }
         },
-        move |e| eprintln!("cpal output stream error: {e}"),
+        move |e| errors.record(&e),
         None,
     )
 }

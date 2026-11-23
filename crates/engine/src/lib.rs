@@ -16,6 +16,7 @@ mod host;
 mod kit;
 mod meters;
 mod preview;
+mod stream_err;
 mod synth;
 
 #[cfg(feature = "audio-out")]
@@ -37,6 +38,7 @@ pub use host::{
 };
 pub use meters::{SharedMeters, METER_BUS_CAP};
 pub use preview::{audition, audition_instrument, kit_sample, wav_file, Preview};
+pub use stream_err::{StreamErrorKind, StreamErrorLog, REPORT_INTERVAL};
 
 /// Returns this crate's package name.
 pub fn crate_name() -> &'static str {

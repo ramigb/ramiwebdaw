@@ -3608,7 +3608,7 @@
         "type": "object"
       },
       {
-        "description": "Select the audio output device.\n\n`id`: a device id from `list_audio_devices` → `devices[].id`, or\nnull for the system default. Runtime setting: not saved in the\nproject, NOT undoable. Until the host reports its device list any\nnon-empty id is accepted unverified.\n\nExample: `{\"cmd\":\"set_audio_device\",\"args\":{\"id\":null}}`",
+        "description": "Select the audio output device.\n\n`id`: a device id from `list_audio_devices` → `devices[].id`, or\nnull for the system default. Runtime setting: not saved in the\nproject, NOT undoable. A non-null id is rejected while the\ndevice list is empty — call `list_audio_devices` first.\n\nExample: `{\"cmd\":\"set_audio_device\",\"args\":{\"id\":null}}`",
         "properties": {
           "args": {
             "properties": {
@@ -3635,7 +3635,7 @@
         "type": "object"
       },
       {
-        "description": "Select the audio input device recordings and monitoring\ncapture from.\n\n`id`: a device id from `list_audio_devices` → `inputs[].id`,\nor null for the system default input. Runtime setting: not\nsaved in the project, NOT undoable. Until the host reports its\ninput list any non-empty id is accepted unverified. The host\nreopens its capture stream on the selection; a device it\ncannot open falls back to the system default input and reports\n`audio_device_unavailable`.\n\nExample: `{\"cmd\":\"set_input_device\",\"args\":{\"id\":null}}`",
+        "description": "Select the audio input device recordings and monitoring\ncapture from.\n\n`id`: a device id from `list_audio_devices` → `inputs[].id`,\nor null for the system default input. Runtime setting: not\nsaved in the project, NOT undoable. A non-null id is rejected\nwhile the input list is empty — call `list_audio_devices`\nfirst. The host reopens its capture stream on the selection; a\ndevice it cannot open falls back to the system default input\nand reports `audio_device_unavailable`.\n\nExample: `{\"cmd\":\"set_input_device\",\"args\":{\"id\":null}}`",
         "properties": {
           "args": {
             "properties": {
