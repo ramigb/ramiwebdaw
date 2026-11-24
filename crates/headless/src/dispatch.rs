@@ -28,7 +28,7 @@ use rdaw_core::{
 use rdaw_engine::{
     audition, audition_instrument, channel, compile_with_audio, decode_mono, kit_sample, wav_file,
     AudioBuffers, AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject,
-    InputSource, LoopbackLine, NullOutput, Preview, Recording,
+    InputSource, LoopbackLine, NullOutput, Preview, Recording, METER_BUS_CAP,
 };
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -171,6 +171,21 @@ struct EngineLink {
     /// `handle.is_playing()` lags one drain behind, so reading it would
     /// lose a stop sent before an earlier play drained.
     playing: bool,
+}
+
+impl EngineLink {
+    /// Drain and discard every accumulated strip peak — called on the
+    /// control thread before sending `play` on a stopped→playing edge.
+    /// The tap is peak-since-last-read with no stop/swap reset, so
+    /// peaks nobody polled while stopped would otherwise surface as
+    /// the next playback's first `get_meters` (the stale-bus flake).
+    /// `take_meters` swaps every bus slot it reads back to zero, so
+    /// reading the tap's whole capacity clears it; the values are
+    /// dropped. Control-thread work: one scratch `Vec` per call.
+    fn drain_meters(&self) {
+        let mut scratch = Vec::new();
+        self.handle.take_meters(METER_BUS_CAP, &mut scratch);
+    }
 }
 
 /// A fake recording input remembered across engine channel rebuilds —
@@ -2263,6 +2278,10 @@ impl Dispatcher {
         }
         if now.playing != before.playing {
             let sent = if now.playing {
+                // A stopped→playing edge starts every strip's meter
+                // from silence — peaks parked since the last read are
+                // stale and must never be the next playback's first.
+                link.drain_meters();
                 link.handle.play()
             } else {
                 link.handle.stop()
@@ -2412,6 +2431,12 @@ impl Dispatcher {
                 let link = self.engine.as_ref().expect("checked above");
                 let skip = (self.core.latency_offset_ms() * f64::from(link.sample_rate) / 1000.0)
                     .round() as u64;
+                // The arm's `roll:true` IS the transport start here —
+                // the tap drains before it like any other play edge,
+                // and before push_to_engine's diff sees `playing`.
+                if !link.playing {
+                    link.drain_meters();
+                }
                 let session = link.handle.start_recording(&wav, skip)?;
                 self.recording = Some(session);
                 Ok(ok)
@@ -2583,6 +2608,12 @@ impl Dispatcher {
         // spectrogram's bars axis makes).
         let target = (f64::from(bars) * 4.0 * 60.0 / bpm * f64::from(sample_rate)) as u64;
         let wav = scratch_recording_path();
+        // A take rolling from stopped starts every strip's meter from
+        // silence — the arm's `roll:true` is the real transport start
+        // here, so the tap drains BEFORE it like any other play edge.
+        if !was_playing {
+            self.engine.as_ref().expect("engine checked").drain_meters();
+        }
         let rec = match self
             .engine
             .as_ref()
@@ -2676,8 +2707,11 @@ impl Dispatcher {
         }
         let result = self.calibrate_capture(sample_rate, origin);
         // Whatever happened, hand the transport back the way it was.
+        // The resume is a stopped→playing edge too — stale peaks drain
+        // like on any other play.
         if was_playing {
             if let Some(link) = self.engine.as_ref() {
+                link.drain_meters();
                 let _ = link.handle.play();
             }
         }
@@ -3632,6 +3666,7 @@ mod tests {
                 "add_library_folder",
                 "remove_library_folder",
                 "add_taste_note",
+                "edit_taste_note",
                 "remove_taste_note",
                 "set_active_taste",
                 "export_taste",
@@ -4029,6 +4064,57 @@ mod tests {
             peak(3)[0].as_f64().unwrap() > -40.0 && peak(3)[1].as_f64().unwrap() > -40.0,
             "master should peak above -40 dBFS: {m:?}"
         );
+    }
+
+    /// C-189 fix-up: the tap is peak-since-last-read, so peaks nobody
+    /// polled while a previous playback ran must never surface as the
+    /// next playback's first `get_meters` — the play path drains the
+    /// tap before the play control is sent. Regression for the mixer
+    /// spec flake "reverb send moves the Reverb return meter".
+    #[test]
+    fn get_meters_drops_stale_peaks_on_play() {
+        let mut d = dispatcher();
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        // A kick on the seeded track + a 0 dB send into the Reverb
+        // return — the return's bus meters while playing.
+        let pattern = d.core.project().patterns.keys().next().unwrap().clone();
+        d.call(
+            "add_notes",
+            json!({"pattern": pattern, "notes": [{"key": 36, "start": 0, "len": 240}]}),
+        )
+        .unwrap();
+        let track = d.core.project().tracks[0].id.clone();
+        let reverb = d.core.project().returns[0].id.clone();
+        d.call(
+            "set_send",
+            json!({"track": track, "return_id": reverb, "level_db": 0.0}),
+        )
+        .unwrap();
+
+        let (handle, mut renderer) = rdaw_engine::channel(48_000);
+        d.attach_engine(handle, 48_000);
+        let mut buf = vec![0.0f32; 512 * 2];
+        d.call("play", json!({})).unwrap();
+        renderer.render(&mut buf, 2);
+        // The send really moved the Reverb return — but nobody polled
+        // get_meters, so its peak stays parked in the tap.
+        d.call("stop", json!({})).unwrap();
+        d.call("new_project", json!({})).unwrap();
+        d.call("play", json!({})).unwrap();
+        renderer.render(&mut buf, 2);
+
+        // First read of the new playback: the fresh project's silent
+        // strips — its send-less Reverb return included — must read
+        // the floor, not the parked peak.
+        let m = d.call("get_meters", json!({})).unwrap().value;
+        let strips = m["strips"].as_array().expect("strips array");
+        assert_eq!(strips.len(), 4, "{m:?}");
+        // The fresh project minted new return ids — same slot, new id.
+        assert_eq!(strips[1]["id"], json!(d.core.project().returns[0].id));
+        assert_eq!(strips[1]["kind"], json!("return"));
+        for s in strips {
+            assert_eq!(s["peak_db"], json!([-96.0, -96.0]), "{s:?}");
+        }
     }
 
     /// C-126: `set_active_alternative` with `quantize:"bar"` on a
