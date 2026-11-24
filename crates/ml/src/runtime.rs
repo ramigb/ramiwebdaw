@@ -23,7 +23,7 @@ static ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
 fn environment() -> Result<&'static Environment, MlError> {
     ENV.get_or_init(build_environment)
         .as_ref()
-        .map_err(|e| MlError::Ort(e.clone()))
+        .map_err(|e| MlError::RuntimeUnavailable { message: e.clone() })
 }
 
 fn build_environment() -> Result<Environment, String> {

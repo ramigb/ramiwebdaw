@@ -40,6 +40,16 @@ pub enum MlError {
         /// Underlying error.
         source: std::io::Error,
     },
+    /// The server sent more bytes for a file than the manifest's pinned
+    /// `size`; the download is cut off before writing the excess.
+    FileTooLarge {
+        /// Manifest-relative file path.
+        path: String,
+        /// Expected size from `models.toml`.
+        expected_bytes: u64,
+        /// Bytes received when the cap tripped.
+        received_bytes: u64,
+    },
     /// Downloaded bytes did not match the manifest SHA-256.
     HashMismatch {
         /// Manifest-relative file path.
@@ -64,7 +74,16 @@ pub enum MlError {
         /// Underlying error text.
         message: String,
     },
-    /// ONNX Runtime error (environment, session, or model load).
+    /// ONNX Runtime itself is missing or failed to initialize — an
+    /// environment problem, never a corrupt model file. Kept distinct
+    /// from [`MlError::Ort`] so callers can tell "fix the runtime" from
+    /// "the model may be bad".
+    RuntimeUnavailable {
+        /// What went wrong and how to install/point at the runtime.
+        message: String,
+    },
+    /// ONNX Runtime error (session or model load — a corrupt file lands
+    /// here too).
     Ort(String),
     /// Embedding-index build failed in a way that is not I/O or cancel
     /// (e.g. the background worker panicked).
@@ -102,6 +121,14 @@ impl fmt::Display for MlError {
             Self::Io { path, source } => {
                 write!(f, "I/O error on {}: {source}", path.display())
             }
+            Self::FileTooLarge {
+                path,
+                expected_bytes,
+                received_bytes,
+            } => write!(
+                f,
+                "download of \"{path}\" exceeded the manifest size of {expected_bytes} bytes (stopped at {received_bytes}); the partial file was deleted — the server sent the wrong file, retry download_model"
+            ),
             Self::HashMismatch {
                 path,
                 expected,
@@ -114,6 +141,9 @@ impl fmt::Display for MlError {
             Self::InvalidInput { message } => write!(f, "invalid input: {message}"),
             Self::Tokenizer { path, message } => {
                 write!(f, "tokenizer error on {}: {message}", path.display())
+            }
+            Self::RuntimeUnavailable { message } => {
+                write!(f, "onnx runtime error: {message}")
             }
             Self::Ort(message) => write!(f, "onnx runtime error: {message}"),
             Self::Index { message } => write!(f, "index error: {message}"),

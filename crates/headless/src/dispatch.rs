@@ -4910,13 +4910,27 @@ mod tests {
         }
         if !rdaw_ml::model_ready("clap", &rdaw_ml::models_dir()) {
             eprintln!(
-                "warning: clap model not downloaded — run scripts/fetch-models.sh; skipping search_samples_vibe_ranks_kicks"
+                "warning: skipping search_samples_vibe_ranks_kicks: clap model not downloaded — run scripts/fetch-models.sh"
             );
             return;
         }
         let tmp = tempfile::TempDir::new().unwrap();
         let kit = tmp.path().join("kit");
         rdaw_kit_gen::generate(&kit).expect("kit generated");
+        // Non-kick distractors indexed alongside the kit: the same
+        // synthesized pad the rdaw-ml clap rank test uses plus a
+        // melodic kind-"other" loop, so a non-drum hit can't edge out
+        // a kick. `write_wav` takes interleaved stereo — duplicate.
+        let stereo =
+            |mono: Vec<f32>| -> Vec<f32> { mono.into_iter().flat_map(|s| [s, s]).collect() };
+        write_wav(&kit.join("pad.wav"), &stereo(synth_pad()), 48_000, 24).unwrap();
+        write_wav(
+            &kit.join("other_loop.wav"),
+            &stereo(other_loop()),
+            48_000,
+            24,
+        )
+        .unwrap();
         let mut d = Dispatcher::new_ml(
             Core::new(),
             None,
@@ -4987,7 +5001,14 @@ mod tests {
         let (kick, kick808) = (pos("kick"), pos("kick_808"));
         assert_eq!(kick, 0, "\"kick drum\" top hit must be the kick: {v:?}");
         assert!(kick808 <= 2, "kick_808 in the top 3 (got {kick808}): {v:?}");
-        for other in ["hat_closed", "hat_open", "shaker", "crash"] {
+        for other in [
+            "hat_closed",
+            "hat_open",
+            "shaker",
+            "crash",
+            "pad",
+            "other_loop",
+        ] {
             let p = pos(other);
             assert!(
                 kick < p && kick808 < p,
@@ -5067,6 +5088,58 @@ mod tests {
             w.write_sample(s * 0.8).unwrap();
         }
         w.finalize().unwrap();
+    }
+
+    /// A sustained pad — the same synth `crates/ml/tests/clap.rs` uses
+    /// for its own non-kick distractor: 3 s of three mildly detuned
+    /// saws around C3/E3/G3 with a slow attack and a gentle one-pole
+    /// low-pass.
+    #[cfg(feature = "ml")]
+    fn synth_pad() -> Vec<f32> {
+        const SR: f32 = 48_000.0;
+        let n = (3.0 * SR) as usize;
+        // C3/E3/G3 with a few cents of detune.
+        let freqs = [130.81 * 0.995, 164.81 * 1.004, 196.00 * 0.997];
+        let lp_a = 1.0 - (-std::f32::consts::TAU * 3_000.0 / SR).exp(); // one-pole LP ~3 kHz
+        let mut lp_y = 0.0f32;
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / SR;
+                let mut s = 0.0f32;
+                for &f in &freqs {
+                    let ph = (f * t).fract();
+                    s += 2.0 * ph - 1.0;
+                }
+                s /= freqs.len() as f32;
+                lp_y += lp_a * (s - lp_y);
+                let attack = (t / 0.8).min(1.0);
+                let release = ((3.0 - t) / 0.2).min(1.0);
+                lp_y * attack * release * 0.5
+            })
+            .collect()
+    }
+
+    /// A melodic loop of kind "other" for the vibe test's indexed
+    /// folder: two bars of a plucked sine arpeggio (Am → F, eighth
+    /// notes at 120 BPM) — musical content a "kick drum" query must
+    /// still rank below the kit kicks.
+    #[cfg(feature = "ml")]
+    fn other_loop() -> Vec<f32> {
+        const SR: f32 = 48_000.0;
+        // A3 C4 E4 A4 | F3 A3 C4 F4, one note per eighth.
+        const NOTES: [f32; 8] = [
+            220.00, 261.63, 329.63, 440.00, 174.61, 220.00, 261.63, 349.23,
+        ];
+        let eighth = (0.25 * SR) as usize;
+        let n = 2 * NOTES.len() * eighth;
+        (0..n)
+            .map(|i| {
+                let note = NOTES[(i / eighth) % NOTES.len()];
+                let t = (i % eighth) as f32 / SR;
+                let env = (t / 0.005).min(1.0) * (-t / 0.09).exp();
+                0.6 * env * (std::f32::consts::TAU * note * i as f32 / SR).sin()
+            })
+            .collect()
     }
 
     /// Whether the htdemucs model + ONNX runtime can actually run —

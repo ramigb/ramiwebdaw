@@ -1,9 +1,11 @@
 //! Offline tests for the model downloader: verify, cancel, skip, and the
 //! embedded manifest.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rdaw_ml::{download_files, model, models, MlError, Model, ModelFile, Progress};
@@ -137,6 +139,74 @@ fn existing_verified_file_skipped() {
     let mut progress = |_p: Progress| {};
     download_files(&m, tmp.path(), &mut open, &mut progress, &cancel).unwrap();
     assert_eq!(opens, 0, "verified file must be skipped without opening");
+}
+
+/// A response reader that counts the bytes the download actually
+/// consumed, so the oversized test can prove the stream is cut off
+/// instead of drained.
+struct Counted {
+    inner: io::Cursor<Vec<u8>>,
+    read: Rc<Cell<u64>>,
+}
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read.set(self.read.get() + n as u64);
+        Ok(n)
+    }
+}
+
+#[test]
+fn download_caps_oversized_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    const SIZE: usize = 150_000;
+    const CHUNK: usize = 64 * 1024;
+    // The manifest pins `size` bytes but the server streams more.
+    let data = vec![0xCDu8; SIZE + 10_000];
+    let mut entry = file_entry("weights.onnx", &data[..SIZE], false);
+    entry.size = SIZE as u64;
+    let m = fake_model(vec![entry]);
+
+    let read = Rc::new(Cell::new(0u64));
+    let mut open = {
+        let read = Rc::clone(&read);
+        let data = data.clone();
+        move |_f: &ModelFile| -> Result<Box<dyn Read>, MlError> {
+            Ok(Box::new(Counted {
+                inner: io::Cursor::new(data.clone()),
+                read: Rc::clone(&read),
+            }))
+        }
+    };
+    let mut progress = |_p: Progress| {};
+    let cancel = AtomicBool::new(false);
+
+    let err = download_files(&m, tmp.path(), &mut open, &mut progress, &cancel).unwrap_err();
+    assert!(
+        matches!(err, MlError::FileTooLarge { expected_bytes, .. } if expected_bytes == SIZE as u64),
+        "got: {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("150000"),
+        "error must name the expected size: {msg}"
+    );
+    assert!(
+        msg.contains("download_model"),
+        "error must name the fix: {msg}"
+    );
+
+    let target = tmp.path().join("fake/weights.onnx");
+    assert!(!target.exists(), "final path must not exist");
+    assert!(!part_path(&target).exists(), ".part must be deleted");
+
+    // At most the declared size plus one read chunk left the reader.
+    let consumed = read.get();
+    assert!(
+        consumed > SIZE as u64 && consumed <= SIZE as u64 + CHUNK as u64,
+        "expected the stream cut at ~size + one chunk, consumed {consumed}"
+    );
 }
 
 #[test]

@@ -59,6 +59,13 @@ pub fn model_path(name: &str, dir: &Path) -> Result<PathBuf, MlError> {
 /// manifest size. Cheap on purpose — this is polled often (tool dispatch,
 /// UI status) and files at their final path were already SHA-256-verified
 /// at download time, so a size check is enough here.
+///
+/// shortcut: the check is size-only, so a same-size corrupted file still
+/// reports ready — that failure surfaces at session load instead and is
+/// recorded into `ml_status` → `models[].error` (see
+/// `crates/headless/src/ml.rs`). If that proves too late, the upgrade is
+/// to verify each file's SHA-256 once per process on first session load
+/// — never a hash per call here.
 pub fn model_ready(name: &str, dir: &Path) -> bool {
     let Ok(m) = model(name) else {
         return false;
@@ -130,6 +137,7 @@ pub fn download_files(
         })?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; CHUNK];
+        let mut file_bytes = 0u64;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 drop(out);
@@ -149,6 +157,19 @@ pub fn download_files(
             };
             if n == 0 {
                 break;
+            }
+            file_bytes += n as u64;
+            // A server sending more than the manifest size is cut off
+            // before the excess is written or hashed — `bytes_done`
+            // keeps counting only bytes actually written.
+            if file_bytes > file.size {
+                drop(out);
+                let _ = fs::remove_file(&part);
+                return Err(MlError::FileTooLarge {
+                    path: file.path.clone(),
+                    expected_bytes: file.size,
+                    received_bytes: file_bytes,
+                });
             }
             hasher.update(&buf[..n]);
             if let Err(source) = out.write_all(&buf[..n]) {

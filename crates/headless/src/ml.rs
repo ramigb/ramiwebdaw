@@ -66,7 +66,9 @@ struct DownloadState {
     running: bool,
     bytes_done: u64,
     bytes_total: u64,
-    /// The last failure, kept until the next attempt clears it.
+    /// The last failure for this model — download or session load
+    /// (see [`note_load_error`]) — kept until the next attempt or a
+    /// successful load clears it.
     error: Option<String>,
 }
 
@@ -183,7 +185,8 @@ pub(crate) fn shared(dirs: MlDirs) -> Arc<Mutex<MlState>> {
     // A model already on disk warms its text session in the background
     // so the first vibe query doesn't eat the session load.
     if model_ready(INDEX_MODEL, &dirs.models_dir) {
-        std::thread::spawn(move || text.warm());
+        let warmer = Arc::clone(&state);
+        std::thread::spawn(move || text.warm(&warmer));
     }
     state
 }
@@ -192,24 +195,66 @@ fn lock(state: &Arc<Mutex<MlState>>) -> std::sync::MutexGuard<'_, MlState> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Record a model *load* failure where `ml_status` → `models[].error`
+/// reports the model's last failure: the `downloads` entry doubles as
+/// the last-error slot — a load error means the on-disk files are
+/// untrusted (e.g. a same-size corrupted file that `model_ready`'s
+/// size check can't catch) and the fix is the same as for a failed
+/// download, so the message names `download_model`. Called only from
+/// load sites (never under the [`MlState`] lock itself); the lock is
+/// held for the map write only.
+fn note_load_error(state: &Arc<Mutex<MlState>>, name: &str, e: &MlError) {
+    // A missing/unusable ONNX Runtime is an environment problem, not
+    // corrupt model files — its own message already explains the fix,
+    // and recording "re-run download_model" here would send callers
+    // refetching ~460 MB for nothing.
+    if matches!(e, MlError::RuntimeUnavailable { .. }) {
+        return;
+    }
+    let mut s = lock(state);
+    s.downloads.entry(name.to_string()).or_default().error = Some(format!(
+        "the \"{name}\" model files failed to load: {e} — they may be corrupt or incomplete; re-run download_model {{\"name\":\"{name}\"}} to replace them"
+    ));
+}
+
+/// Clear a recorded failure after a model load succeeded — the files
+/// on disk proved good, so an earlier download or load error is stale.
+fn clear_load_error(state: &Arc<Mutex<MlState>>, name: &str) {
+    let mut s = lock(state);
+    if let Some(d) = s.downloads.get_mut(name) {
+        d.error = None;
+    }
+}
+
+/// What `download_model` answers without starting a fetch: an in-flight
+/// one is "downloading"; size-complete files are "ready" unless a load
+/// error was recorded (same-size corruption) — then `None`, refetch.
+fn settled_status(s: &MlState, name: &str, dir: &Path) -> Option<&'static str> {
+    let d = s.downloads.get(name);
+    if d.is_some_and(|d| d.running) {
+        return Some("downloading");
+    }
+    (model_ready(name, dir) && d.is_none_or(|d| d.error.is_none())).then_some("ready")
+}
+
 /// `download_model`: validate the name (an unknown one errors listing
-/// the manifest models), report `{"status":"ready"}` when every file
-/// is already on disk and verified, else start the fetch on a worker
-/// thread and return `{"status":"downloading"}` at once — a call made
-/// while that fetch runs reports the same, never spawning a second
-/// one. When the fetch lands, indexing kicks off for the current
-/// library folders.
+/// the manifest models). An in-flight fetch reports
+/// `{"status":"downloading"}` — never spawning a second one. Otherwise
+/// report `{"status":"ready"}` when every file is already on disk and
+/// verified *and no failure is recorded* for the model: a recorded
+/// download or session-load error means the files are untrusted (e.g.
+/// a same-size corrupted file `model_ready`'s size check can't see),
+/// so the fetch runs — it re-hashes each file and refetches only the
+/// bad ones, which costs nothing for valid files. When the fetch
+/// lands, indexing kicks off for the current library folders.
 pub(crate) fn download_model(state: &Arc<Mutex<MlState>>, name: &str) -> Result<Value, CoreError> {
     let model = rdaw_ml::model(name).map_err(|e| CoreError::new("invalid_args", e.to_string()))?;
     let mut s = lock(state);
     let dir = s.models_dir.clone();
-    if model_ready(&model.name, &dir) {
-        return Ok(json!({ "status": "ready" }));
+    if let Some(status) = settled_status(&s, &model.name, &dir) {
+        return Ok(json!({ "status": status }));
     }
     let entry = s.downloads.entry(model.name.clone()).or_default();
-    if entry.running {
-        return Ok(json!({ "status": "downloading" }));
-    }
     entry.running = true;
     entry.bytes_done = 0;
     // Pre-fill the manifest total so `ml_status` reports real bytes
@@ -470,7 +515,7 @@ fn maybe_spawn(state: &Arc<Mutex<MlState>>) {
         let job = spawn_index(
             folder.clone(),
             index_file,
-            ClapEmbedder::new(models_dir.join(INDEX_MODEL)),
+            ClapEmbedder::new(models_dir.join(INDEX_MODEL), Arc::clone(state)),
         );
         s.indexing.insert(
             folder,
@@ -501,18 +546,34 @@ struct ClapEmbedder {
     /// The `clap` model dir (`<models_dir>/clap`).
     dir: PathBuf,
     clap: Option<Clap>,
+    /// Shared state so a load failure reaches `ml_status` →
+    /// `models[].error`, not only the folder's `indexing[].error`.
+    state: Arc<Mutex<MlState>>,
 }
 
 impl ClapEmbedder {
-    fn new(dir: PathBuf) -> Self {
-        ClapEmbedder { dir, clap: None }
+    fn new(dir: PathBuf, state: Arc<Mutex<MlState>>) -> Self {
+        ClapEmbedder {
+            dir,
+            clap: None,
+            state,
+        }
     }
 }
 
 impl Embedder for ClapEmbedder {
     fn embed(&mut self, path: &Path) -> Result<[f32; EMBED_DIM], MlError> {
         if self.clap.is_none() {
-            self.clap = Some(Clap::load_audio(&self.dir)?);
+            match Clap::load_audio(&self.dir) {
+                Ok(clap) => {
+                    self.clap = Some(clap);
+                    clear_load_error(&self.state, INDEX_MODEL);
+                }
+                Err(e) => {
+                    note_load_error(&self.state, INDEX_MODEL, &e);
+                    return Err(e);
+                }
+            }
         }
         let mono = decode_mono_prefix(path, EMBED_RATE, CLAP_WINDOW_SECS)
             .map_err(|message| MlError::InvalidInput { message })?;
@@ -530,7 +591,8 @@ impl Embedder for ClapEmbedder {
 /// waits out the in-flight load under the same mutex).
 fn preload_text(state: &Arc<Mutex<MlState>>) {
     let text = { lock(state).text.clone() };
-    std::thread::spawn(move || text.warm());
+    let warmer = Arc::clone(state);
+    std::thread::spawn(move || text.warm(&warmer));
 }
 
 /// The lazily-loaded CLAP text session shared by `search_samples`
@@ -555,20 +617,37 @@ impl TextClap {
     }
 
     /// Loads the text session if it isn't loaded yet; errors (missing
-    /// model files, unavailable ONNX runtime) are swallowed — the next
-    /// `embed`/`warm` retries and reports the real error.
-    fn warm(&self) {
+    /// model files, unavailable ONNX runtime, corrupt bytes) leave the
+    /// cache empty — the next `embed`/`warm` retries and reports the
+    /// real error — and are recorded for `ml_status` → `models[].error`.
+    fn warm(&self, state: &Arc<Mutex<MlState>>) {
         let mut guard = self.clap.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
-            *guard = Clap::load_text(&self.dir).ok();
+            match Clap::load_text(&self.dir) {
+                Ok(clap) => {
+                    *guard = Some(clap);
+                    clear_load_error(state, INDEX_MODEL);
+                }
+                Err(e) => note_load_error(state, INDEX_MODEL, &e),
+            }
         }
     }
 
-    /// Embeds `text`, loading the session on first use.
-    fn embed(&self, text: &str) -> Result<[f32; EMBED_DIM], MlError> {
+    /// Embeds `text`, loading the session on first use. A load failure
+    /// is recorded for `ml_status` → `models[].error` before propagating.
+    fn embed(&self, text: &str, state: &Arc<Mutex<MlState>>) -> Result<[f32; EMBED_DIM], MlError> {
         let mut guard = self.clap.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
-            *guard = Some(Clap::load_text(&self.dir)?);
+            match Clap::load_text(&self.dir) {
+                Ok(clap) => {
+                    *guard = Some(clap);
+                    clear_load_error(state, INDEX_MODEL);
+                }
+                Err(e) => {
+                    note_load_error(state, INDEX_MODEL, &e);
+                    return Err(e);
+                }
+            }
         }
         guard.as_mut().expect("loaded above").embed_text(text)
     }
@@ -602,7 +681,9 @@ pub(crate) fn search_samples(
     if !model_ready(INDEX_MODEL, &models_dir) || !rdaw_ml::runtime_available() {
         return Err(vibe_model_missing(mode));
     }
-    let q = text.embed(query).map_err(|e| vibe_embed_error(mode, e))?;
+    let q = text
+        .embed(query, state)
+        .map_err(|e| vibe_embed_error(mode, e))?;
     let limit = limit.unwrap_or(SEARCH_DEFAULT_LIMIT) as usize;
     let hits = vibe_hits(&indexes, &q, kind);
     let vibe_reply = |results: Vec<Value>, total: usize| {
@@ -917,6 +998,7 @@ pub(crate) fn split_stems(
                 &demucs,
                 &progress,
                 &cancel,
+                &state,
             );
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(j) = s.jobs.get_mut(&job_id) {
@@ -1078,7 +1160,9 @@ pub(crate) fn stems_land_failed(state: &Arc<Mutex<MlState>>, job_id: &str, messa
 /// to [`DEMUCS_SR`] → `Demucs::separate` → write only the requested
 /// stems as 32-bit float stereo WAVs into `dir`. Every failure lands
 /// in the returned [`StemsOutcome`] — nothing panics; on
-/// Cancelled/Failed the temp dir is already deleted.
+/// Cancelled/Failed the temp dir is already deleted. A `Demucs::load`
+/// failure is also recorded for `ml_status` → `models[].error`.
+#[allow(clippy::too_many_arguments)]
 fn stems_work(
     source_path: &Path,
     stems: &[String],
@@ -1087,6 +1171,7 @@ fn stems_work(
     demucs_cache: &Mutex<Option<Demucs>>,
     progress: &AtomicU32,
     cancel: &AtomicBool,
+    state: &Arc<Mutex<MlState>>,
 ) -> StemsOutcome {
     let (rate, channels, interleaved) = match media::decode(source_path) {
         Ok(v) => v,
@@ -1120,18 +1205,28 @@ fn stems_work(
         ));
     }
     // Take the cached session (never loaded under the lock); a cold
-    // cache pays the ~1 s graph compile here on the worker thread.
+    // cache pays the ~1 s graph compile here on the worker thread. A
+    // load failure means the on-disk model is untrusted — record it so
+    // `ml_status` → `models[].error` names the download_model fix.
     let mut demucs = {
         let mut cache = demucs_cache.lock().unwrap_or_else(|e| e.into_inner());
         match cache.take() {
             Some(d) => d,
-            None => match Demucs::load(model_dir) {
-                Ok(d) => d,
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(dir);
-                    return StemsOutcome::Failed(e.to_string());
+            None => {
+                let loaded = Demucs::load(model_dir);
+                drop(cache);
+                match loaded {
+                    Ok(d) => {
+                        clear_load_error(state, STEMS_MODEL);
+                        d
+                    }
+                    Err(e) => {
+                        note_load_error(state, STEMS_MODEL, &e);
+                        let _ = std::fs::remove_dir_all(dir);
+                        return StemsOutcome::Failed(e.to_string());
+                    }
                 }
-            },
+            }
         }
     };
     let separated = demucs.separate(
@@ -1290,12 +1385,27 @@ pub(crate) fn hum_to_notes(
         .map(|frame| frame.iter().sum::<f32>() / ch as f32)
         .collect();
     // Take the cached session (never loaded under the lock); a cold
-    // cache pays the ~1 s graph compile here on the dispatch thread.
+    // cache pays the ~1 s graph compile here on the dispatch thread. A
+    // load failure means the on-disk model is untrusted — record it so
+    // `ml_status` → `models[].error` names the download_model fix.
     let mut bp = {
         let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
         match cache.take() {
             Some(bp) => bp,
-            None => BasicPitch::load(&models_dir.join(HUM_MODEL)).map_err(hum_ml_error)?,
+            None => {
+                let loaded = BasicPitch::load(&models_dir.join(HUM_MODEL));
+                drop(cache);
+                match loaded {
+                    Ok(bp) => {
+                        clear_load_error(state, HUM_MODEL);
+                        bp
+                    }
+                    Err(e) => {
+                        note_load_error(state, HUM_MODEL, &e);
+                        return Err(hum_ml_error(e));
+                    }
+                }
+            }
         }
     };
     let cancel = AtomicBool::new(false);
@@ -1407,7 +1517,7 @@ pub(crate) fn beatbox_hits(
     let spectral = || detected.iter().map(|&(_, c, _)| c).collect();
     let (classes, labeler): (Vec<DrumClass>, String) =
         if model_ready(INDEX_MODEL, &models_dir) && rdaw_ml::runtime_available() {
-            match clap_classes(&mono, rate, &detected, &models_dir, &cache) {
+            match clap_classes(&mono, rate, &detected, &models_dir, &cache, state) {
                 Ok(classes) => (classes, "clap+spectral".to_string()),
                 Err(e) => (spectral(), format!("spectral (clap failed: {e})")),
             }
@@ -1440,13 +1550,15 @@ struct ClapDrums {
 /// spectral label stands. The session is taken out of `cache` under a
 /// short lock, scored unlocked and handed back (a mid-take score
 /// error still returns it); a cold cache loads here on the dispatch
-/// thread like `hum_to_notes`' Basic Pitch.
+/// thread like `hum_to_notes`' Basic Pitch, and a load failure is
+/// recorded for `ml_status` → `models[].error`.
 fn clap_classes(
     mono: &[f32],
     rate: u32,
     detected: &[(f64, DrumClass, f32)],
     models_dir: &Path,
     cache: &Mutex<Option<ClapDrums>>,
+    state: &Arc<Mutex<MlState>>,
 ) -> Result<Vec<DrumClass>, MlError> {
     /// Score order of [`rdaw_ml::DRUM_PROMPTS`] — `[kick, snare, hat]`.
     const CLASSES: [DrumClass; 3] = [DrumClass::Kick, DrumClass::Snare, DrumClass::Hat];
@@ -1455,9 +1567,22 @@ fn clap_classes(
         match cache.take() {
             Some(d) => d,
             None => {
-                let mut clap = Clap::load(&models_dir.join(INDEX_MODEL))?;
-                let prompts = DrumPrompts::new(&mut clap)?;
-                ClapDrums { clap, prompts }
+                let loaded = (|| -> Result<ClapDrums, MlError> {
+                    let mut clap = Clap::load(&models_dir.join(INDEX_MODEL))?;
+                    let prompts = DrumPrompts::new(&mut clap)?;
+                    Ok(ClapDrums { clap, prompts })
+                })();
+                drop(cache);
+                match loaded {
+                    Ok(d) => {
+                        clear_load_error(state, INDEX_MODEL);
+                        d
+                    }
+                    Err(e) => {
+                        note_load_error(state, INDEX_MODEL, &e);
+                        return Err(e);
+                    }
+                }
             }
         }
     };
@@ -1629,5 +1754,303 @@ mod tests {
         s.indexing.get_mut(&fb).unwrap().state = FolderState::Ready;
         s.indexes.insert(fb.clone(), index(&[]));
         assert_eq!(vibe_status(&s), "ready");
+    }
+
+    // -----------------------------------------------------------------
+    // C-228: a model file that exists at its manifest size but holds
+    // garbage must surface in `ml_status` → `models[].error` with the
+    // `download_model` fix — from every load path, never a panic or a
+    // poisoned lock.
+    // -----------------------------------------------------------------
+
+    /// A fake model dir whose files all exist at their manifest size
+    /// but contain zeros — `model_ready`'s size check passes while the
+    /// ONNX loader must fail. `set_len` keeps the ~460 MB of sparse
+    /// zeros effectively free.
+    fn corrupt_model_dir(models_root: &Path, name: &str) -> PathBuf {
+        let m = rdaw_ml::model(name).unwrap();
+        let dir = models_root.join(name);
+        for f in &m.files {
+            let p = dir.join(&f.path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::File::create(&p).unwrap().set_len(f.size).unwrap();
+        }
+        dir
+    }
+
+    /// The `models[]` entry for `name` in an `ml_status` snapshot.
+    fn model_entry(state: &Arc<Mutex<MlState>>, name: &str) -> Value {
+        let v = status(state).unwrap();
+        v["models"]
+            .as_array()
+            .expect("models array")
+            .iter()
+            .find(|m| m["name"] == name)
+            .unwrap_or_else(|| panic!("no models[] entry for {name}: {v:?}"))
+            .clone()
+    }
+
+    /// The `models[].error` string for `name`, `None` when absent.
+    fn model_error(state: &Arc<Mutex<MlState>>, name: &str) -> Option<String> {
+        model_entry(state, name)["error"]
+            .as_str()
+            .map(str::to_string)
+    }
+
+    fn dirs(tmp: &tempfile::TempDir) -> MlDirs {
+        MlDirs {
+            models_dir: tmp.path().join("models"),
+            index_dir: tmp.path().join("index"),
+        }
+    }
+
+    /// A short mono 44.1 kHz WAV `media::decode` accepts — the input a
+    /// stems/hum path needs before it ever reaches the model loader.
+    fn write_test_wav(path: &Path) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..4_410 {
+            w.write_sample((i as f32 / 4_410.0) * 0.1).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// The direct record/clear pair behind every load site's error
+    /// reporting — fully offline.
+    #[test]
+    fn model_load_error_reaches_ml_status() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = shared(dirs(&tmp));
+        assert!(model_entry(&state, "clap").get("error").is_none());
+
+        note_load_error(&state, "clap", &MlError::Ort("garbage bytes".to_string()));
+        let error = model_error(&state, "clap").expect("models[].error");
+        assert!(error.contains("download_model"), "{error}");
+        assert!(error.contains("clap"), "{error}");
+
+        // A later successful load/download clears the stale record.
+        clear_load_error(&state, "clap");
+        assert!(model_entry(&state, "clap").get("error").is_none());
+    }
+
+    /// The recording contract for a corrupt-file load failure: with the
+    /// ONNX runtime present the load fails inside `ort` ([`MlError::Ort`])
+    /// and `ml_status` → `models[].error` names the fix; without it the
+    /// load fails earlier as [`MlError::RuntimeUnavailable`], an
+    /// environment problem that must NOT be recorded as a model error.
+    /// Used by every corrupt-load test so each runs in both worlds.
+    fn assert_load_error_recorded(state: &Arc<Mutex<MlState>>, name: &str, err: &MlError) {
+        assert!(!matches!(err, MlError::ModelNotDownloaded { .. }), "{err}");
+        if rdaw_ml::runtime_available() {
+            assert!(
+                matches!(err, MlError::Ort(_)),
+                "corrupt file + runtime should fail in ort, got {err}"
+            );
+            let error = model_error(state, name).expect("models[].error");
+            assert!(error.contains("download_model"), "{error}");
+        } else {
+            assert!(
+                matches!(err, MlError::RuntimeUnavailable { .. }),
+                "no runtime should fail as RuntimeUnavailable, got {err}"
+            );
+            assert!(model_error(state, name).is_none());
+        }
+    }
+
+    /// `ClapEmbedder` (index jobs, `Clap::load_audio`): a garbage
+    /// audio_model_quantized.onnx errors and never panics or poisons a
+    /// lock — the error reaches `ml_status` when the runtime is present.
+    #[test]
+    fn clap_audio_load_error_reaches_ml_status() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = corrupt_model_dir(&tmp.path().join("models"), "clap");
+        let state = shared(dirs(&tmp));
+
+        let mut embedder = ClapEmbedder::new(dir, Arc::clone(&state));
+        let err = embedder.embed(Path::new("anything.wav")).unwrap_err();
+        assert_load_error_recorded(&state, "clap", &err);
+    }
+
+    /// `TextClap` (vibe queries, `Clap::load_text`): same corrupt-model
+    /// path through the cached text session.
+    #[test]
+    fn clap_text_load_error_reaches_ml_status() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let models_dir = tmp.path().join("models");
+        corrupt_model_dir(&models_dir, "clap");
+        let state = shared(dirs(&tmp));
+        let text = { lock(&state).text.clone() };
+
+        let err = text.embed("kick drum", &state).unwrap_err();
+        assert_load_error_recorded(&state, "clap", &err);
+    }
+
+    /// `clap_classes` (beatbox labeling, `Clap::load` both towers):
+    /// the third clap load path — same corrupt-model assertions.
+    #[test]
+    fn clap_drums_load_error_reaches_ml_status() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let models_dir = tmp.path().join("models");
+        corrupt_model_dir(&models_dir, "clap");
+        let state = shared(dirs(&tmp));
+        let cache = Mutex::new(None);
+
+        let err =
+            clap_classes(&[0.0f32; 96], 48_000, &[], &models_dir, &cache, &state).unwrap_err();
+        assert_load_error_recorded(&state, "clap", &err);
+    }
+
+    /// `stems_work` (split_stems, `Demucs::load`): garbage htdemucs.onnx
+    /// after a real decode → `StemsOutcome::Failed`; with a runtime the
+    /// `models[].error` names the fix, without one nothing is recorded.
+    #[test]
+    fn demucs_load_error_reaches_ml_status() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let model_dir = corrupt_model_dir(&tmp.path().join("models"), "htdemucs");
+        let state = shared(dirs(&tmp));
+        let wav = tmp.path().join("mix.wav");
+        write_test_wav(&wav);
+        let stems_dir = tmp.path().join("stems-out");
+
+        let outcome = stems_work(
+            &wav,
+            &["drums".to_string()],
+            &stems_dir,
+            &model_dir,
+            &Mutex::new(None),
+            &AtomicU32::new(0),
+            &AtomicBool::new(false),
+            &state,
+        );
+        let err = match outcome {
+            StemsOutcome::Failed(e) => e,
+            StemsOutcome::Split(_) => panic!("garbage model must fail, got a split"),
+            StemsOutcome::Cancelled => panic!("garbage model must fail, got a cancel"),
+        };
+        if rdaw_ml::runtime_available() {
+            let error = model_error(&state, "htdemucs").expect("models[].error");
+            assert!(error.contains("download_model"), "{error}");
+        } else {
+            assert!(
+                model_error(&state, "htdemucs").is_none(),
+                "no runtime must not record a model error: {err}"
+            );
+        }
+    }
+
+    /// A missing/unusable ONNX Runtime is an environment problem, not
+    /// corrupt model files — `note_load_error` must leave
+    /// `models[].error` empty for it instead of pointing at a ~460 MB
+    /// refetch. Genuine load failures still record. Fully offline.
+    #[test]
+    fn runtime_missing_is_not_recorded_as_model_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = shared(dirs(&tmp));
+
+        note_load_error(
+            &state,
+            "clap",
+            &MlError::RuntimeUnavailable {
+                message: "no ONNX Runtime library found".to_string(),
+            },
+        );
+        assert!(model_error(&state, "clap").is_none());
+
+        note_load_error(&state, "clap", &MlError::Ort("bad protobuf".to_string()));
+        let error = model_error(&state, "clap").expect("models[].error");
+        assert!(error.contains("download_model"), "{error}");
+    }
+
+    /// The fix the recorded error names must actually work: a
+    /// ready-looking but corrupt dir (files exist at manifest size)
+    /// plus a recorded load error must NOT answer `{"status":"ready"}`
+    /// — `download_model` starts the fetch, which re-hashes each file
+    /// and refetches only the bad ones. Asserts only the synchronous
+    /// return: the spawned worker hits the real network, so its
+    /// outcome is environment-dependent and not asserted. Basic Pitch
+    /// is used as the smallest manifest model (~230 KB).
+    #[test]
+    fn download_model_refetches_after_load_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let models_root = tmp.path().join("models");
+        corrupt_model_dir(&models_root, "basic-pitch");
+        let state = shared(dirs(&tmp));
+
+        // Clean state + size-ready dir → "ready", no fetch.
+        assert!(model_ready("basic-pitch", &models_root));
+        let status = || settled_status(&lock(&state), "basic-pitch", &models_root);
+        assert_eq!(status(), Some("ready"));
+
+        // A recorded load error makes the same dir untrusted → fetch.
+        // (Offline: only the decision is tested, no worker spawned.)
+        note_load_error(&state, "basic-pitch", &MlError::Ort("corrupt".to_string()));
+        assert_eq!(status(), None);
+        // A fetch in flight is reported, never a second one.
+        lock(&state)
+            .downloads
+            .get_mut("basic-pitch")
+            .unwrap()
+            .running = true;
+        assert_eq!(status(), Some("downloading"));
+    }
+
+    /// `hum_to_notes` end to end (`BasicPitch::load`): a sparse
+    /// right-size garbage `nmp.onnx` passes `model_ready`, the load
+    /// fails, the tool call returns `ml_error` and `ml_status` names
+    /// the fix. Needs the ONNX runtime to reach the loader.
+    #[test]
+    fn basic_pitch_load_error_reaches_ml_status() {
+        if !rdaw_ml::runtime_available() {
+            eprintln!(
+                "warning: skipping basic_pitch_load_error_reaches_ml_status: ONNX Runtime not found — run scripts/fetch-models.sh"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        corrupt_model_dir(&tmp.path().join("models"), "basic-pitch");
+        let state = shared(dirs(&tmp));
+        let wav = tmp.path().join("hum.wav");
+        write_test_wav(&wav);
+
+        let e = hum_to_notes(&state, &wav).unwrap_err();
+        assert_eq!(e.code, "ml_error", "{e:?}");
+
+        let error = model_error(&state, "basic-pitch").expect("models[].error");
+        assert!(error.contains("download_model"), "{error}");
+    }
+
+    /// `search_samples` vibe end to end: right-size garbage clap files
+    /// pass `model_ready`, the text-session load fails, the tool call
+    /// errors and `ml_status` names the fix. Needs the ONNX runtime.
+    #[test]
+    fn vibe_search_corrupt_clap_reaches_ml_status() {
+        if !rdaw_ml::runtime_available() {
+            eprintln!(
+                "warning: skipping vibe_search_corrupt_clap_reaches_ml_status: ONNX Runtime not found — run scripts/fetch-models.sh"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        corrupt_model_dir(&tmp.path().join("models"), "clap");
+        let state = shared(dirs(&tmp));
+
+        let e = search_samples(
+            &state,
+            "kick drum",
+            "vibe",
+            None,
+            None,
+            json!({"results": []}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_args", "{e:?}");
+
+        let error = model_error(&state, "clap").expect("models[].error");
+        assert!(error.contains("download_model"), "{error}");
     }
 }
