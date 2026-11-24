@@ -3802,6 +3802,17 @@ pub enum Query {
     /// "which track is loud?" is one call. The mix-level keys are
     /// unchanged. Per-track call: `{"query":"render_and_analyze","args":{"per_track":true}}`.
     ///
+    /// `moment`: optional `id` from `list_history` (a live-branch,
+    /// non-hidden moment, like `preview_moment`) — renders the
+    /// project exactly as it was at that moment without previewing or
+    /// restoring it. `branch`: optional branch id or name from
+    /// `list_branches` — renders that branch's project without
+    /// switching to it. Passing both `moment` and `branch` is an
+    /// error — drop one; passing neither renders the project as it is
+    /// today (the live project, or the active `preview_moment`
+    /// snapshot). Everything else — `range`, `tracks`, `per_track`,
+    /// the reply shape — applies to the chosen project.
+    ///
     /// Example: `{"query":"render_and_analyze","args":{"features":["onsets","peak_db","lufs"]}}`
     RenderAndAnalyze {
         /// Optional `{start, end}` tick range; default 0 .. last clip
@@ -3828,6 +3839,14 @@ pub enum Query {
         /// first; default false.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         per_track: Option<bool>,
+        /// Render the project at this `list_history` moment instead
+        /// of the live one. Cannot be combined with `branch`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moment: Option<String>,
+        /// Render this `list_branches` id or name instead of the live
+        /// branch. Cannot be combined with `moment`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
     },
 
     /// Render a labeled mel spectrogram to PNG — this is how you SEE

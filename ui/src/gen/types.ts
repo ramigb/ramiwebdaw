@@ -2422,6 +2422,11 @@ export type Query =
   | {
       args: {
         /**
+         * Render this `list_branches` id or name instead of the live
+         * branch. Cannot be combined with `moment`.
+         */
+        branch?: string | null;
+        /**
          * Feature names; empty/omitted =
          * `["peak_db","rms_db","lufs","duration"]`.
          */
@@ -2430,6 +2435,11 @@ export type Query =
          * Shortest reported silence in ms, 1–600000; default 200.
          */
         min_silence_ms?: number | null;
+        /**
+         * Render the project at this `list_history` moment instead
+         * of the live one. Cannot be combined with `branch`.
+         */
+        moment?: string | null;
         /**
          * Also report `lufs`/`peak_db` per track, ranked loudest
          * first; default false.

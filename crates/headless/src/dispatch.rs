@@ -400,7 +400,7 @@ impl Dispatcher {
     /// decode error lands in `audio_decode_failed` so a bad file is not
     /// re-decoded on every dispatch.
     fn engine_audio(&mut self, project: &Project, sample_rate: u32) -> AudioBuffers {
-        for (id, file) in &project.audio {
+        for file in project.audio.values() {
             if self.audio_decode_failed.contains(&file.hash)
                 || self
                     .audio_buffers
@@ -408,9 +408,23 @@ impl Dispatcher {
             {
                 continue;
             }
-            let Some(path) = self.core.audio_path(id) else {
+            // The blob path comes from THIS project's own hash, not
+            // `core.audio_path(id)`: an audio id that exists only in
+            // the project being rendered (a moment snapshot or another
+            // branch — added there, or deleted live) still finds its
+            // blob in the media dir. The hash is untrusted doc data:
+            // only a well-formed blake3 hex string may name a media
+            // file (no traversal), and it is re-emitted canonically so
+            // the join can never escape the dir. A blob that has not
+            // synced to this machine yet skips quietly — same as
+            // `audio_path` returning `None`.
+            let Ok(hash) = blake3::Hash::from_hex(&file.hash) else {
                 continue;
             };
+            let path = self.core.media_dir().join(hash.to_hex().as_str());
+            if !path.is_file() {
+                continue;
+            }
             match decode_mono(&path, sample_rate) {
                 Ok(buf) => {
                     self.audio_buffers
@@ -448,7 +462,11 @@ impl Dispatcher {
     /// the shared [`render_range`](Self::render_range) path
     /// (the same `Engine` code as playback, on values only — the live
     /// engine, the transport and the document are never touched) and
-    /// hand the mono mixdown to core's [`analyze_features`].
+    /// hand the mono mixdown to core's [`analyze_features`]. The
+    /// `moment`/`branch` args pick WHICH project renders through
+    /// [`Core::project_at`] (a history snapshot or another branch's
+    /// doc — the live doc is never switched or previewed); neither
+    /// means today's behaviour, active preview included.
     #[allow(clippy::too_many_arguments)]
     fn render_and_analyze(
         &mut self,
@@ -459,8 +477,14 @@ impl Dispatcher {
         min_silence_ms: Option<f64>,
         sensitivity: Option<f64>,
         per_track: Option<bool>,
+        moment: Option<String>,
+        branch: Option<String>,
     ) -> Result<Value, CoreError> {
-        let r = self.render_range(range, tracks, RENDER_RATE, "render_and_analyze")?;
+        let project = match self.core.project_at(moment.as_deref(), branch.as_deref())? {
+            Some(project) => project,
+            None => self.project_for_engine(),
+        };
+        let r = self.render_range(&project, range, tracks, RENDER_RATE, "render_and_analyze")?;
         let opts = AnalyzeOpts::resolve(threshold_db, min_silence_ms, sensitivity);
         let mut out = analyze_features(
             &r.mono(),
@@ -472,7 +496,7 @@ impl Dispatcher {
         // the same resolved span and ranked by loudness — "which
         // track is loud?" in one call.
         if per_track == Some(true) {
-            out["per_track"] = self.per_track_levels(r.start, r.end, &r.tracks, opts)?;
+            out["per_track"] = self.per_track_levels(&project, r.start, r.end, &r.tracks, opts)?;
         }
         out["range"] = json!({ "start": r.start, "end": r.end });
         out["tracks"] = json!(r.tracks);
@@ -485,15 +509,17 @@ impl Dispatcher {
     /// (same clone-and-override path — the doc, the transport and the
     /// live engine stay untouched) and reported as
     /// `{track, name, lufs, peak_db}`, loudest first by `lufs` with
-    /// silent (`null`) tracks last.
+    /// silent (`null`) tracks last. `project` is the project the mix
+    /// rendered — a moment/branch snapshot when the caller asked for
+    /// one — so names and ranks follow THAT project's tracks.
     fn per_track_levels(
         &mut self,
+        project: &Project,
         start: u64,
         end: u64,
         track_ids: &[String],
         opts: AnalyzeOpts,
     ) -> Result<Value, CoreError> {
-        let project = self.project_for_engine();
         let names: HashMap<&str, &str> = project
             .tracks
             .iter()
@@ -504,6 +530,7 @@ impl Dispatcher {
         let mut rows = Vec::with_capacity(track_ids.len());
         for id in track_ids {
             let r = self.render_range(
+                project,
                 span,
                 Some(vec![id.clone()]),
                 RENDER_RATE,
@@ -575,7 +602,9 @@ impl Dispatcher {
             ));
         }
         let track = source.as_deref().filter(|s| *s != "mix");
+        let project = self.project_for_engine();
         let r = self.render_range(
+            &project,
             range,
             track.map(|id| vec![id.to_string()]),
             RENDER_RATE,
@@ -609,14 +638,19 @@ impl Dispatcher {
     }
 
     /// The offline render `render_and_analyze`, `view_spectrogram` and
-    /// `export_mix` share: compile the project (with the `tracks`
+    /// `export_mix` share: compile `project` (with the `tracks`
     /// override applied to a CLONE — never the doc), run `range` at
     /// `rate` through the same `Engine` code path as playback and
-    /// return the interleaved stereo mixdown. `tool` names the calling
-    /// tool in error messages. Everything below works on values: the
-    /// live engine, the transport and the document are never touched.
+    /// return the interleaved stereo mixdown. `project` is what the
+    /// caller chose — the live/previewed project from
+    /// [`project_for_engine`](Self::project_for_engine), or a
+    /// moment/branch snapshot from [`Core::project_at`]. `tool` names
+    /// the calling tool in error messages. Everything below works on
+    /// values: the live engine, the transport and the document are
+    /// never touched.
     fn render_range(
         &mut self,
+        project: &Project,
         range: Option<TickRange>,
         tracks: Option<Vec<String>>,
         rate: u32,
@@ -627,12 +661,11 @@ impl Dispatcher {
         /// Offline block size — immaterial to the output.
         const BLOCK: usize = 512;
 
-        let project = self.project_for_engine();
         // `tracks` becomes a mute/solo override on a cloned
         // materialized project: the listed ids play, everything else
         // is muted — for this render only. The doc and the live engine
         // never see it.
-        let mut render = project;
+        let mut render = project.clone();
         if let Some(ids) = &tracks {
             if ids.is_empty() {
                 return Err(CoreError::new(
@@ -831,13 +864,16 @@ impl Dispatcher {
                 other => {
                     return Err(CoreError::new(
                         "invalid_args",
-                        format!("unknown span {other:?}. Valid spans: \"song\" (default — tick 0 to the end of the last clip), \"loop\" (the project loop region) — or pass \"range\" in ticks"),
+                        format!(
+                            "unknown span {other:?}. Valid spans: \"song\" (default — tick 0 to the end of the last clip), \"loop\" (the project loop region) — or pass \"range\" in ticks"
+                        ),
                     ));
                 }
             },
         };
         let target = self.export_target(path.as_deref())?;
-        let r = self.render_range(range, None, rate, "export_mix")?;
+        let project = self.project_for_engine();
+        let r = self.render_range(&project, range, None, rate, "export_mix")?;
         let frames = r.stereo.len() / 2;
         let mut out = match bitrate_kbps {
             Some(kbps) => {
@@ -1684,14 +1720,12 @@ impl Dispatcher {
                             .land_hum(track, &notes?, key_snap.unwrap_or(true), &origin)?;
                     // land_hum wrote the doc outside a Command
                     // dispatch — push the new project like the
-                    // stems landing does. HumToNotes never
-                    // matches push_to_engine's PreviewMoment/
-                    // SetActiveAlternative checks.
+                    // stems landing does.
                     let ok = DispatchOk {
                         value: json!({ "pattern_id": pattern_id }),
                         changed: true,
                     };
-                    self.push_to_engine(&cmd, &ok, before)?;
+                    self.push_project_change(before)?;
                     return Ok(ok);
                 }
                 // `beatbox_to_pattern` is host work like
@@ -1737,7 +1771,7 @@ impl Dispatcher {
                         }),
                         changed: true,
                     };
-                    self.push_to_engine(&cmd, &ok, before)?;
+                    self.push_project_change(before)?;
                     return Ok(ok);
                 }
                 // Multiplayer commands are host work — the document
@@ -1917,6 +1951,8 @@ impl Dispatcher {
                         min_silence_ms,
                         sensitivity,
                         per_track,
+                        moment,
+                        branch,
                     } => self.render_and_analyze(
                         range,
                         tracks,
@@ -1925,6 +1961,8 @@ impl Dispatcher {
                         min_silence_ms,
                         sensitivity,
                         per_track,
+                        moment,
+                        branch,
                     )?,
                     // `view_spectrogram` on a track or the mix is an
                     // offline render — served here like
@@ -2091,22 +2129,9 @@ impl Dispatcher {
             return Ok(false);
         }
         // The stems went through add_stem_tracks directly, not a
-        // Command — push the new project like one so the attached
-        // engine recompiles. The `cmd` value only feeds
-        // push_to_engine's PreviewMoment/SetActiveAlternative checks,
-        // which SplitStems never matches.
-        let ok = DispatchOk {
-            value: Value::Null,
-            changed: true,
-        };
-        self.push_to_engine(
-            &Command::SplitStems {
-                audio: String::new(),
-                stems: None,
-            },
-            &ok,
-            before,
-        )?;
+        // Command — push the new project so the attached engine
+        // recompiles.
+        self.push_project_change(before)?;
         Ok(true)
     }
 
@@ -2232,26 +2257,61 @@ impl Dispatcher {
         ok: &DispatchOk,
         before: Option<TransportState>,
     ) -> Result<(), CoreError> {
-        let Some(sample_rate) = self.engine.as_ref().map(|l| l.sample_rate) else {
+        if self.engine.is_none() {
             return Ok(());
-        };
-        let before = before.unwrap_or_default();
+        }
         // `preview_moment` is a view command (`changed:false`) but it
         // still swaps what the engine plays — the moment snapshot or,
         // on `preview_moment(null)`, the live project again.
         let push_project = ok.changed || matches!(cmd, Command::PreviewMoment { .. });
+        // Consume the switch intent right after the command that
+        // recorded it — a stale intent can never leak into an
+        // unrelated command's swap.
+        let quantum = (push_project && matches!(cmd, Command::SetActiveAlternative { .. }))
+            .then(|| self.core.take_last_switch())
+            .flatten()
+            .and_then(|(_, q)| match q.as_str() {
+                "bar" => Some(BAR_TICKS),
+                "beat" => Some(u64::from(PPQ)),
+                _ => None,
+            });
+        self.push_engine_inner(
+            push_project,
+            ok.changed,
+            quantum,
+            Some(before.unwrap_or_default()),
+        )
+    }
+
+    /// The plain "the project changed" push — the engine half of a
+    /// doc write that never went through a `Command` dispatch: the
+    /// stems landing, a join's live-doc swap, a hum/beatbox take
+    /// landing. Exactly what `push_to_engine` does for a changed
+    /// command, minus the Command-aware bits (no PreviewMoment swap
+    /// flag, no quantized alternative switch). No-op without an
+    /// attached engine.
+    fn push_project_change(&mut self, before: Option<TransportState>) -> Result<(), CoreError> {
+        self.push_engine_inner(true, true, None, Some(before.unwrap_or_default()))
+    }
+
+    /// `push_to_engine`/`push_project_change`/`push_remote_change`'s
+    /// shared work: `push_project` swaps the freshly compiled project
+    /// in (through the engine's quantized path at `quantum` ticks
+    /// when set and playing), `evict` drops cached decodes the new
+    /// project does not reference, and `transport_before` diffs the
+    /// transport against — `None` skips the diff entirely (a remote
+    /// import burst: remote ops carry no transport state).
+    fn push_engine_inner(
+        &mut self,
+        push_project: bool,
+        evict: bool,
+        quantum: Option<u64>,
+        transport_before: Option<TransportState>,
+    ) -> Result<(), CoreError> {
+        let Some(sample_rate) = self.engine.as_ref().map(|l| l.sample_rate) else {
+            return Ok(());
+        };
         if push_project {
-            // Consume the switch intent right after the command that
-            // recorded it — a stale intent can never leak into an
-            // unrelated command's swap.
-            let quantum = matches!(cmd, Command::SetActiveAlternative { .. })
-                .then(|| self.core.take_last_switch())
-                .flatten()
-                .and_then(|(_, q)| match q.as_str() {
-                    "bar" => Some(BAR_TICKS),
-                    "beat" => Some(u64::from(PPQ)),
-                    _ => None,
-                });
             let project = Arc::new(self.compile_for_engine(sample_rate));
             let link = self.engine.as_mut().expect("checked above");
             let sent = match quantum {
@@ -2261,7 +2321,7 @@ impl Dispatcher {
             sent.map_err(engine_busy)?;
             link.handle.collect_garbage();
         }
-        if ok.changed {
+        if evict {
             // The swap landed, so buffers the new project does not
             // reference are dead weight: voices still holding them
             // retire their `Arc`s through the engine's return ring,
@@ -2269,6 +2329,9 @@ impl Dispatcher {
             // above — nothing can free on the audio thread.
             self.evict_unused_audio();
         }
+        let Some(before) = transport_before else {
+            return Ok(());
+        };
         let link = self.engine.as_mut().expect("checked above");
         let now = self.core.transport();
         if now.playhead_ticks != before.playhead_ticks {
@@ -2903,15 +2966,8 @@ impl Dispatcher {
             changed: true,
         };
         // The live project was replaced: recompile into the engine
-        // like a changed command (Join matches none of
-        // push_to_engine's special cases).
-        self.push_to_engine(
-            &Command::Join {
-                ticket: String::new(),
-            },
-            &ok,
-            before,
-        )?;
+        // like a changed command.
+        self.push_project_change(before)?;
         Ok(ok)
     }
 
@@ -3212,19 +3268,11 @@ impl Dispatcher {
     }
 
     /// `remote_imported`/`remote_blob_landed`'s engine half —
-    /// `push_to_engine`'s project-swap arm with no transport diff
+    /// `push_engine_inner`'s project-swap arm with no transport diff
     /// (remote ops never carry transport state). No-op without an
     /// attached engine.
     fn push_remote_change(&mut self) -> Result<(), CoreError> {
-        let Some(sample_rate) = self.engine.as_ref().map(|l| l.sample_rate) else {
-            return Ok(());
-        };
-        let project = Arc::new(self.compile_for_engine(sample_rate));
-        let link = self.engine.as_mut().expect("rate checked");
-        link.handle.set_project(project).map_err(engine_busy)?;
-        link.handle.collect_garbage();
-        self.evict_unused_audio();
-        Ok(())
+        self.push_engine_inner(true, true, None, None)
     }
 
     /// Every `project.audio` hash the media dir lacks — the fetch

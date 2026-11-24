@@ -6784,7 +6784,7 @@
       "name": "analyze_audio"
     },
     {
-      "description": "Offline-render the project (or a subset of tracks) and analyze\nwhat it sounds like — the same engine code path as playback, so\nthe result is exactly what you would hear. Nothing is touched:\nnot the live engine, not the transport, not the document, not\nundo history.\n\n`range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar\n= 3840, one 16th step = 240), `end` > `start`; default `0` ..\nthe end of the last clip in the project (a project with no\nclips errors — add one with `add_pattern_clip` or\n`add_audio_clip`). The rendered span is capped at 600 s (10\nmin); a longer one errors asking for a narrower range.\n`tracks`: optional list of track ids — only those play, their\ndoc mute/solo overridden for this render only (never written);\nomit it to render the mix as the project is set. An empty list\nand an unknown id both error (the latter lists the valid track\nids).\n\n`features`, `threshold_db`, `min_silence_ms`, `sensitivity`:\nexactly like `analyze_audio`. Returns\n`{\"range\",\"tracks\",\"sample_rate\", <features>}` with the same\ncompact JSON shape — a silent render reads `null` levels.\n\n`per_track`: optional bool, default false. When true every\ntrack in the render set (the `tracks` arg, else all tracks) is\nadditionally rendered alone and the reply gains\n`\"per_track\":[{\"track\",\"name\",\"lufs\",\"peak_db\"}, ...]` sorted\nloudest first by `lufs` (silent tracks last, `null` levels) —\n\"which track is loud?\" is one call. The mix-level keys are\nunchanged. Per-track call: `{\"query\":\"render_and_analyze\",\"args\":{\"per_track\":true}}`.\n\nExample: `{\"query\":\"render_and_analyze\",\"args\":{\"features\":[\"onsets\",\"peak_db\",\"lufs\"]}}`",
+      "description": "Offline-render the project (or a subset of tracks) and analyze\nwhat it sounds like — the same engine code path as playback, so\nthe result is exactly what you would hear. Nothing is touched:\nnot the live engine, not the transport, not the document, not\nundo history.\n\n`range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar\n= 3840, one 16th step = 240), `end` > `start`; default `0` ..\nthe end of the last clip in the project (a project with no\nclips errors — add one with `add_pattern_clip` or\n`add_audio_clip`). The rendered span is capped at 600 s (10\nmin); a longer one errors asking for a narrower range.\n`tracks`: optional list of track ids — only those play, their\ndoc mute/solo overridden for this render only (never written);\nomit it to render the mix as the project is set. An empty list\nand an unknown id both error (the latter lists the valid track\nids).\n\n`features`, `threshold_db`, `min_silence_ms`, `sensitivity`:\nexactly like `analyze_audio`. Returns\n`{\"range\",\"tracks\",\"sample_rate\", <features>}` with the same\ncompact JSON shape — a silent render reads `null` levels.\n\n`per_track`: optional bool, default false. When true every\ntrack in the render set (the `tracks` arg, else all tracks) is\nadditionally rendered alone and the reply gains\n`\"per_track\":[{\"track\",\"name\",\"lufs\",\"peak_db\"}, ...]` sorted\nloudest first by `lufs` (silent tracks last, `null` levels) —\n\"which track is loud?\" is one call. The mix-level keys are\nunchanged. Per-track call: `{\"query\":\"render_and_analyze\",\"args\":{\"per_track\":true}}`.\n\n`moment`: optional `id` from `list_history` (a live-branch,\nnon-hidden moment, like `preview_moment`) — renders the\nproject exactly as it was at that moment without previewing or\nrestoring it. `branch`: optional branch id or name from\n`list_branches` — renders that branch's project without\nswitching to it. Passing both `moment` and `branch` is an\nerror — drop one; passing neither renders the project as it is\ntoday (the live project, or the active `preview_moment`\nsnapshot). Everything else — `range`, `tracks`, `per_track`,\nthe reply shape — applies to the chosen project.\n\nExample: `{\"query\":\"render_and_analyze\",\"args\":{\"features\":[\"onsets\",\"peak_db\",\"lufs\"]}}`",
       "input_schema": {
         "$defs": {
           "SecRange": {
@@ -6832,6 +6832,13 @@
         },
         "additionalProperties": false,
         "properties": {
+          "branch": {
+            "description": "Render this `list_branches` id or name instead of the live\nbranch. Cannot be combined with `moment`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "features": {
             "description": "Feature names; empty/omitted =\n`[\"peak_db\",\"rms_db\",\"lufs\",\"duration\"]`.",
             "items": {
@@ -6847,6 +6854,13 @@
             "format": "double",
             "type": [
               "number",
+              "null"
+            ]
+          },
+          "moment": {
+            "description": "Render the project at this `list_history` moment instead\nof the live one. Cannot be combined with `branch`.",
+            "type": [
+              "string",
               "null"
             ]
           },

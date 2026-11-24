@@ -7,6 +7,7 @@
 use rdaw_core::{Command, Core, NewNote, Origin};
 use rdaw_headless::dispatch::{Dispatcher, OriginKind};
 use serde_json::{json, Value};
+use std::path::Path;
 
 fn dispatch(core: &mut Core, cmd: Command) -> Value {
     core.dispatch(cmd, Origin::User("test-user".to_string()))
@@ -73,6 +74,62 @@ fn beat_dispatcher() -> Dispatcher {
 
 fn analyze(d: &mut Dispatcher, args: Value) -> Value {
     d.call("render_and_analyze", args).expect("query").value
+}
+
+/// The newest `list_history` entry id — the moment just after the
+/// last commit.
+fn newest_moment_id(d: &mut Dispatcher) -> String {
+    d.call("list_history", json!({}))
+        .expect("list_history")
+        .value["entries"][0]["id"]
+        .as_str()
+        .expect("id")
+        .to_string()
+}
+
+/// A four-on-the-floor kick clip (same notes as `beat_dispatcher`)
+/// on `track` — for adding a sounding track to a branch.
+fn add_kick_clip(d: &mut Dispatcher, track: &str) {
+    let r = d
+        .call("create_pattern", json!({"track": track}))
+        .expect("create_pattern")
+        .value;
+    let pattern = r["pattern_id"].as_str().unwrap().to_string();
+    let slot = r["slot_id"].as_str().unwrap().to_string();
+    let notes: Vec<Value> = [0u64, 960, 1920, 2880]
+        .iter()
+        .map(|&s| json!({"key": 36, "start": s, "len": 240}))
+        .collect();
+    d.call("add_notes", json!({"pattern": pattern, "notes": notes}))
+        .expect("add_notes");
+    d.call(
+        "add_pattern_clip",
+        json!({"track": track, "slot": slot, "start": 0, "len": 7680}),
+    )
+    .expect("add_pattern_clip");
+}
+
+/// A minimal mono i16 PCM WAV: 44-byte RIFF header + samples (hound
+/// is not a dev-dependency).
+fn write_wav16(path: &Path, sample_rate: u32, samples: &[i16]) {
+    let data_len = (samples.len() * 2) as u32;
+    let mut b = Vec::with_capacity(44 + data_len as usize);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data_len).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    b.extend_from_slice(&1u16.to_le_bytes()); // mono
+    b.extend_from_slice(&sample_rate.to_le_bytes());
+    b.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        b.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(path, b).unwrap();
 }
 
 #[test]
@@ -287,4 +344,257 @@ fn render_and_analyze_without_per_track_has_no_per_track_key() {
     assert!(v.get("per_track").is_none(), "{v}");
     let v = analyze(&mut d, json!({"per_track": false}));
     assert!(v.get("per_track").is_none(), "{v}");
+}
+
+/// `moment` renders the project as it was at that history entry —
+/// exactly what previewing it renders — while the live doc, the
+/// preview flag, the transport, the branch and the undo stack never
+/// move.
+#[test]
+fn render_moment_matches_preview_and_leaves_doc_alone() {
+    let mut d = beat_dispatcher();
+    let features = json!(["peak_db", "onsets", "bpm"]);
+    // The moment right after the clip landed, then an edit the live
+    // project moved on from: 90 → 150 BPM renders differently.
+    let a = newest_moment_id(&mut d);
+    d.call("set_tempo", json!({"bpm": 150.0}))
+        .expect("set_tempo");
+    let v_live = analyze(&mut d, json!({"features": features}));
+
+    let ctx_before = d.call("get_context", json!({})).unwrap().value;
+    let hist_before = d.call("list_history", json!({})).unwrap().value;
+    let transport_before = d.call("get_transport", json!({})).unwrap().value;
+    let undo_before = d.call("undo_history", json!({})).unwrap().value;
+
+    // The moment render is the 90 BPM beat the live project left
+    // behind…
+    let v_moment = analyze(&mut d, json!({"features": features, "moment": a}));
+    assert_ne!(v_moment, v_live, "sanity: the moment render differs");
+    let bpm = v_moment["bpm"].as_f64().expect("bpm");
+    assert!(
+        (bpm - 90.0).abs() < 3.0 || (bpm - 180.0).abs() < 3.0,
+        "the moment renders the 90 BPM grid: {v_moment}"
+    );
+
+    // … identical to what previewing that moment renders, and both
+    // leave `previewing` alone (the preview below is set and cleared
+    // by the TEST, not the query).
+    d.call("preview_moment", json!({"moment": a}))
+        .expect("preview_moment");
+    let v_preview = analyze(&mut d, json!({"features": features}));
+    assert_eq!(v_moment, v_preview);
+    d.call("preview_moment", json!({"moment": Value::Null}))
+        .expect("exit preview");
+
+    let v_live_after = analyze(&mut d, json!({"features": features}));
+    assert_eq!(v_live, v_live_after, "the live render never moved");
+    let ctx_after = d.call("get_context", json!({})).unwrap().value;
+    assert_eq!(ctx_before["previewing"], Value::Null, "no preview leaked");
+    assert_eq!(ctx_after["previewing"], Value::Null, "{ctx_after}");
+    assert_eq!(ctx_before, ctx_after, "context untouched by the query");
+    assert_eq!(
+        d.call("list_history", json!({})).unwrap().value,
+        hist_before,
+        "no history entry added"
+    );
+    assert_eq!(
+        d.call("get_transport", json!({})).unwrap().value,
+        transport_before,
+        "playhead/playing untouched"
+    );
+    assert_eq!(
+        d.call("undo_history", json!({})).unwrap().value,
+        undo_before,
+        "undo stack untouched"
+    );
+}
+
+/// `branch` renders that branch's project without switching to it —
+/// the same answer `switch_branch` + a plain call gives, with the
+/// live branch staying put.
+#[test]
+fn render_branch_matches_switched_branch() {
+    let mut d = beat_dispatcher();
+    let features = json!(["peak_db", "onsets", "bpm"]);
+    let main = d.call("get_context", json!({})).unwrap().value["branch"]["id"]
+        .as_str()
+        .expect("branch id")
+        .to_string();
+    d.call("create_branch", json!({"name": "alt"}))
+        .expect("create_branch");
+    d.call("switch_branch", json!({"branch": "alt"}))
+        .expect("switch_branch");
+    d.call("set_tempo", json!({"bpm": 150.0}))
+        .expect("set_tempo");
+    // The reference: the same call made while the branch is live.
+    let v_on_branch = analyze(&mut d, json!({"features": features}));
+    d.call("switch_branch", json!({"branch": "main"}))
+        .expect("switch back");
+
+    let v_branch = analyze(&mut d, json!({"features": features, "branch": "alt"}));
+    assert_eq!(
+        v_branch, v_on_branch,
+        "branch render == render taken while switched to it"
+    );
+    let v_main = analyze(&mut d, json!({"features": features}));
+    assert_ne!(v_branch, v_main, "sanity: the branches differ");
+    let ctx = d.call("get_context", json!({})).unwrap().value;
+    assert_eq!(
+        ctx["branch"]["id"],
+        json!(main),
+        "the live branch never moved"
+    );
+    assert_eq!(ctx["previewing"], Value::Null);
+}
+
+/// The audio trap: an audio file imported on a branch exists in the
+/// media dir but NOT in the live doc — resolving the blob by the
+/// branch project's own hash still renders it.
+#[test]
+fn render_branch_hears_audio_only_on_that_branch() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = dir.path().join("tone.wav");
+    write_wav16(&wav, 48_000, &vec![16_384i16; 48_000]); // constant 0.5, 1 s
+
+    let mut d = beat_dispatcher();
+    d.call("create_branch", json!({"name": "alt"}))
+        .expect("create_branch");
+    d.call("switch_branch", json!({"branch": "alt"}))
+        .expect("switch_branch");
+    let audio_id = d
+        .call("import_audio", json!({"path": wav.to_string_lossy()}))
+        .expect("import_audio")
+        .value["audio_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let audio_track = d
+        .call("add_track", json!({"kind": "audio"}))
+        .expect("add_track")
+        .value["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    d.call(
+        "add_audio_clip",
+        json!({"track": audio_track, "audio": audio_id, "start": 0}),
+    )
+    .expect("add_audio_clip");
+    d.call("switch_branch", json!({"branch": "main"}))
+        .expect("switch back");
+
+    // Live, the audio track does not exist — the `tracks` arg
+    // validates against the live project and errors.
+    let e = d
+        .call(
+            "render_and_analyze",
+            json!({"tracks": [audio_track.clone()]}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains(&audio_track), "{}", e.message);
+
+    // On the branch the same track plays the tone — the audio id is
+    // unknown to the live doc, so this render only works when the
+    // blob resolves by the branch project's own hash.
+    let v = analyze(
+        &mut d,
+        json!({
+            "branch": "alt",
+            "tracks": [audio_track],
+            "features": ["peak_db", "lufs"],
+        }),
+    );
+    assert!(
+        v["peak_db"].as_f64().is_some_and(|p| p > -10.0),
+        "the 0.5 tone on the branch reads ≈ −6 dBFS: {v}"
+    );
+}
+
+/// `moment` and `branch` together is an `invalid_args` that tells
+/// the caller to drop one.
+#[test]
+fn render_moment_and_branch_together_errors() {
+    let mut d = beat_dispatcher();
+    let a = newest_moment_id(&mut d);
+    d.call("create_branch", json!({"name": "alt"}))
+        .expect("create_branch");
+    let e = d
+        .call("render_and_analyze", json!({"moment": a, "branch": "alt"}))
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("drop one"), "{}", e.message);
+}
+
+/// An unknown `branch` errors through `resolve_branch`'s existing
+/// message, which lists every valid `id ("name")` pair.
+#[test]
+fn render_unknown_branch_lists_valid() {
+    let mut d = beat_dispatcher();
+    d.call("create_branch", json!({"name": "alt"}))
+        .expect("create_branch");
+    let e = d
+        .call("render_and_analyze", json!({"branch": "nope"}))
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("alt"), "{}", e.message);
+    assert!(e.message.contains("main"), "{}", e.message);
+    // An unknown `moment` goes through `resolve_moment`'s error —
+    // it names list_history and the newest valid ids.
+    let e = d
+        .call("render_and_analyze", json!({"moment": "999@999"}))
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("list_history"), "{}", e.message);
+}
+
+/// `per_track` under `branch` renders and ranks THAT branch's
+/// tracks and names — the live project's names do not leak in.
+#[test]
+fn per_track_follows_branch() {
+    let mut d = beat_dispatcher();
+    let drums = d.project_for_engine().tracks[0].id.clone();
+    d.call("create_branch", json!({"name": "alt"}))
+        .expect("create_branch");
+    d.call("switch_branch", json!({"branch": "alt"}))
+        .expect("switch_branch");
+    // On the branch: rename the drum track and add a second, quieter
+    // one — the live project knows neither.
+    d.call(
+        "rename_track",
+        json!({"track": drums, "name": "BranchDrums"}),
+    )
+    .expect("rename_track");
+    let quiet_id = d
+        .call("add_track", json!({"kind": "instrument"}))
+        .expect("add_track")
+        .value["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    add_kick_clip(&mut d, &quiet_id);
+    d.call(
+        "set_track_volume",
+        json!({"track": quiet_id, "volume_db": -12}),
+    )
+    .expect("set_track_volume");
+    d.call("switch_branch", json!({"branch": "main"}))
+        .expect("switch back");
+
+    let v = analyze(&mut d, json!({"branch": "alt", "per_track": true}));
+    let pt = v["per_track"].as_array().expect("per_track array");
+    assert_eq!(pt.len(), 2, "the branch's two tracks rank: {pt:?}");
+    assert_eq!(pt[0]["track"], json!(drums));
+    assert_eq!(pt[0]["name"], json!("BranchDrums"), "the branch's name");
+    assert_eq!(pt[1]["track"], json!(quiet_id));
+    assert!(
+        pt[0]["lufs"].as_f64().unwrap() > pt[1]["lufs"].as_f64().unwrap(),
+        "ranked loudest first: {pt:?}"
+    );
+
+    // The live project still sees its single, unrenamed track.
+    let v_live = analyze(&mut d, json!({"per_track": true}));
+    let pt_live = v_live["per_track"].as_array().expect("per_track array");
+    assert_eq!(pt_live.len(), 1, "{pt_live:?}");
+    assert_ne!(pt_live[0]["name"], json!("BranchDrums"));
 }

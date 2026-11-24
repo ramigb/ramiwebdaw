@@ -813,6 +813,55 @@ impl Core {
         &self.doc
     }
 
+    /// The materialized [`Project`] behind `render_and_analyze`'s
+    /// `moment`/`branch` args — the project a host should render
+    /// instead of the live one. `moment` resolves exactly like
+    /// `preview_moment` (live-branch, non-hidden `list_history` ids;
+    /// the same error listing the newest valid ids) and materializes
+    /// through [`ProjectDoc::fork_at`]; `branch` resolves like
+    /// `switch_branch` (id or unique name; the same error listing
+    /// valid branches) and materializes that branch's stored doc —
+    /// the live doc when it names the current branch. Passing both is
+    /// an `invalid_args` telling the caller to drop one; passing
+    /// neither returns `None` — the host falls back to what it
+    /// renders today (the live project or the active preview).
+    /// Read-only: the live doc, preview, undo stacks and branch set
+    /// are never touched.
+    pub fn project_at(
+        &self,
+        moment: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<Option<Project>, CoreError> {
+        match (moment, branch) {
+            (Some(_), Some(_)) => Err(invalid_args(
+                "pass either \"moment\" or \"branch\", not both — drop one: \"moment\" is a live-branch history id from list_history, \"branch\" a branch id or name from list_branches".to_string(),
+            )),
+            (Some(id), None) => {
+                let m = self.resolve_moment(id)?;
+                let project = self
+                    .doc
+                    .fork_at(&m.frontiers)
+                    .map_err(|e| {
+                        CoreError::new("loro", format!("cannot materialize moment \"{id}\": {e}"))
+                    })?
+                    .materialize()
+                    .project;
+                Ok(Some(project))
+            }
+            (None, Some(branch)) => {
+                let id = self.resolve_branch(branch)?;
+                let doc = self.branch_doc(&id).ok_or_else(|| {
+                    CoreError::new(
+                        "loro",
+                        format!("branch \"{branch}\" has no document to materialize"),
+                    )
+                })?;
+                Ok(Some(doc.materialize().project))
+            }
+            (None, None) => Ok(None),
+        }
+    }
+
     /// The directory this project was last saved to / opened from.
     pub fn project_dir(&self) -> Option<&Path> {
         self.project_dir.as_deref()
