@@ -72,8 +72,9 @@ fn sine_wav(dir: &Path, name: &str, hz: f64, amp: f32, secs: f64) -> PathBuf {
     path
 }
 
-/// Audio track playing `wav` at tick 0; returns `(core, track_id)`.
-fn tone_project(wav: &Path) -> (Core, String) {
+/// Audio track playing `wav` at tick 0; returns
+/// `(core, track_id, clip_id)`.
+fn tone_project(wav: &Path) -> (Core, String, String) {
     let mut core = core_at_120();
     let audio = dispatch(
         &mut core,
@@ -86,7 +87,7 @@ fn tone_project(wav: &Path) -> (Core, String) {
         .expect("audio_id")
         .to_string();
     let track = add_audio_track(&mut core);
-    dispatch(
+    let clip = dispatch(
         &mut core,
         Command::AddAudioClip {
             track: track.clone(),
@@ -94,8 +95,12 @@ fn tone_project(wav: &Path) -> (Core, String) {
             start: 0,
             len: None,
         },
-    );
-    (core, track)
+    )
+    .value["clip_id"]
+        .as_str()
+        .expect("clip_id")
+        .to_string();
+    (core, track, clip)
 }
 
 /// Add an `eq` to `track`; returns the effect id.
@@ -181,13 +186,13 @@ fn eq_low_cut_attenuates_50hz_12db() {
     let frames = 24_000; // half a second of each render
 
     for (wav, min_drop) in [(wav50, 12.0), (wav2k, -1.0)] {
-        let (mut on_core, track) = tone_project(&wav);
+        let (mut on_core, track, _) = tone_project(&wav);
         let eq = add_eq(&mut on_core, &track);
         set_effect_param(&mut on_core, &track, &eq, "hpf_hz", 200.0);
         let on = render(&on_core, frames);
 
         // Same chain with the EQ bypassed.
-        let (mut off_core, off_track) = tone_project(&wav);
+        let (mut off_core, off_track, _) = tone_project(&wav);
         let eq2 = add_eq(&mut off_core, &off_track);
         set_effect_param(&mut off_core, &off_track, &eq2, "hpf_hz", 200.0);
         set_effect_bypass(&mut off_core, &off_track, &eq2, true);
@@ -215,13 +220,13 @@ fn eq_low_cut_attenuates_50hz_12db() {
 fn eq_peak_boosts_at_center() {
     let dir = tempfile::tempdir().unwrap();
     let wav = sine_wav(dir.path(), "t1k.wav", 1000.0, 0.05, 1.0);
-    let (mut core, track) = tone_project(&wav);
+    let (mut core, track, _) = tone_project(&wav);
     let eq = add_eq(&mut core, &track);
     set_effect_param(&mut core, &track, &eq, "peak1_hz", 1000.0);
     set_effect_param(&mut core, &track, &eq, "peak1_db", 12.0);
     let on = render(&core, 24_000);
 
-    let (mut dry_core, dry_track) = tone_project(&wav);
+    let (mut dry_core, dry_track, _) = tone_project(&wav);
     let eq2 = add_eq(&mut dry_core, &dry_track);
     set_effect_bypass(&mut dry_core, &dry_track, &eq2, true);
     let dry = render(&dry_core, 24_000);
@@ -240,7 +245,7 @@ fn eq_peak_boosts_at_center() {
 fn limiter_output_never_exceeds_ceiling() {
     let dir = tempfile::tempdir().unwrap();
     let wav = sine_wav(dir.path(), "hot.wav", 440.0, 0.9, 0.5);
-    let (mut core, track) = tone_project(&wav);
+    let (mut core, track, _) = tone_project(&wav);
     dispatch(
         &mut core,
         Command::SetTrackVolume {
@@ -272,12 +277,12 @@ fn limiter_transparent_below_ceiling() {
     // ~0.1 = −20 dBFS.
     let wav = sine_wav(dir.path(), "quiet.wav", 1000.0, 0.1, 0.5);
 
-    let (core, _) = tone_project(&wav);
+    let (core, ..) = tone_project(&wav);
     let limited = render(&core, 24_000);
 
     // Same project with the master limiter bypassed (the default
     // master strip carries exactly one effect).
-    let (mut dry_core, _) = tone_project(&wav);
+    let (mut dry_core, ..) = tone_project(&wav);
     let lim_id = dry_core.project().master.fx[0].id.clone();
     set_effect_bypass(&mut dry_core, "master", &lim_id, true);
     let dry = render(&dry_core, 24_000);
@@ -308,7 +313,7 @@ fn fx_state_survives_param_swap() {
     // 300 Hz / 0.3 amp: the natural per-sample slope is ~0.012, far
     // under the 0.05 click bound.
     let wav = sine_wav(dir.path(), "smooth.wav", 300.0, 0.3, 1.0);
-    let (mut core, track) = tone_project(&wav);
+    let (mut core, track, _) = tone_project(&wav);
     let eq = add_eq(&mut core, &track);
     set_effect_param(&mut core, &track, &eq, "peak1_hz", 1000.0);
     set_effect_param(&mut core, &track, &eq, "peak1_db", 6.0);
@@ -350,5 +355,136 @@ fn fx_state_survives_param_swap() {
     assert!(
         worst < 0.05,
         "param-only swap should be click-free; largest sample jump {worst}"
+    );
+}
+
+/// A mono i16 synthesized kick: a `hz` sine under an exponential
+/// decay of time constant `tau` seconds, unit peak.
+fn kick_wav(dir: &Path, name: &str, hz: f64, tau: f64, secs: f64) -> PathBuf {
+    let frames = (f64::from(SR) * secs) as u32;
+    let path = dir.join(name);
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SR,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(&path, spec).unwrap();
+    for i in 0..frames {
+        let t = f64::from(i) / f64::from(SR);
+        let v = (2.0 * std::f64::consts::PI * hz * t).sin() * (-t / tau).exp();
+        w.write_sample((v.clamp(-1.0, 1.0) * f64::from(i16::MAX)).round() as i16)
+            .unwrap();
+    }
+    w.finalize().unwrap();
+    path
+}
+
+/// Amplitude of `x` at `hz` by a single-bin rectangular DFT — exact
+/// when `x` spans a whole number of `hz` periods.
+fn dft_amp(x: &[f32], hz: f64) -> f64 {
+    let w = -2.0 * std::f64::consts::PI * hz / f64::from(SR);
+    let (mut re, mut im) = (0.0f64, 0.0f64);
+    for (i, &s) in x.iter().enumerate() {
+        let a = w * i as f64;
+        re += f64::from(s) * a.cos();
+        im += f64::from(s) * a.sin();
+    }
+    2.0 * (re * re + im * im).sqrt() / x.len() as f64
+}
+
+/// C-195 baseline: pin the Phase-0 limiter's distortion so a future
+/// look-ahead limiter can be judged against it. The stock master
+/// limiter (ceiling −0.3 dBFS, 50 ms release, zero-latency per-frame
+/// detector) is fed +12 dBFS of steady 100 Hz sine — deep into
+/// limiting — and a synthesized kick at +18 dBFS.
+///
+/// Measured 2026-11-24: THD(2..10) = 0.0299, kick crest = 3.804
+/// (peak 0.9661, rms 0.2539). The Phase-0 detector reads the current
+/// frame: its instant per-sample attack pins only the rising shoulder
+/// at the ceiling; the 50 ms release then holds the gain down through
+/// the rest of the half-cycle, so the waveform is a clipped-ascent +
+/// gain-reduced tail — an ideal hard clipper at this drive would read
+/// ~35.7% THD instead.
+#[test]
+fn limiter_distortion_baseline() {
+    const THD_BASELINE: f64 = 0.0299;
+    const CREST_BASELINE: f64 = 3.804;
+    let dir = tempfile::tempdir().unwrap();
+
+    // (a) THD: a steady hot sine. 100 Hz at 48 kHz → a 43 200-sample
+    // window holds exactly 90 periods of the fundamental and every
+    // harmonic 2..10 lands on its own bin.
+    let wav = sine_wav(dir.path(), "hot100.wav", 100.0, 1.0, 1.0);
+    let (mut core, _track, clip) = tone_project(&wav);
+    dispatch(
+        &mut core,
+        Command::SetClipGain {
+            clip,
+            gain_db: 12.0,
+        },
+    );
+    let out = render(&core, SR as usize);
+    // The bypassed twin proves the drive really is ~+12 dBFS into
+    // the limiter input (measured dry peak 3.98).
+    let (mut dry, .., dclip) = tone_project(&wav);
+    dispatch(
+        &mut dry,
+        Command::SetClipGain {
+            clip: dclip,
+            gain_db: 12.0,
+        },
+    );
+    let lim_id = dry.project().master.fx[0].id.clone();
+    set_effect_bypass(&mut dry, "master", &lim_id, true);
+    let dry_out = render(&dry, SR as usize);
+    let dry_peak = dry_out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    assert!(
+        (dry_peak - 3.98).abs() < 0.1,
+        "the limiter input should sit ~+12 dBFS, dry peak {dry_peak:.3}"
+    );
+    // Skip the first 100 ms — the envelope's attack/settle — then
+    // measure the steady clipped waveform.
+    let x = &out[4_800..4_800 + 43_200];
+    let a1 = dft_amp(x, 100.0);
+    assert!(a1 > 0.5, "fundamental should survive clipping (A1={a1:.3})");
+    let h2: f64 = (2..=10)
+        .map(|k| {
+            let a = dft_amp(x, 100.0 * f64::from(k));
+            a * a
+        })
+        .sum();
+    let thd = h2.sqrt() / a1;
+    assert!(
+        thd > 0.01,
+        "the limiter must really act — a bypassed chain reads ~3e-5, thd={thd:.4}"
+    );
+    assert!(
+        thd <= THD_BASELINE * 1.2,
+        "THD {thd:.4} exceeds baseline {THD_BASELINE} + 20%"
+    );
+
+    // (b) hot kick: 55 Hz decaying sine (tau = 60 ms) at +18 dB clip
+    // gain — the onset lands ~7.9 linear, far over the ceiling.
+    let kick = kick_wav(dir.path(), "kick.wav", 55.0, 0.06, 1.0);
+    let (mut kcore, _t, kclip) = tone_project(&kick);
+    dispatch(
+        &mut kcore,
+        Command::SetClipGain {
+            clip: kclip,
+            gain_db: 18.0,
+        },
+    );
+    let kout = render(&kcore, SR as usize);
+    let peak = kout.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    assert!(
+        peak <= ceil_lin() + 1e-6,
+        "kick peak {peak} must hold ≤ ceiling {}",
+        ceil_lin()
+    );
+    let crest = f64::from(peak) / rms(&kout);
+    assert!(
+        (crest - CREST_BASELINE).abs() <= CREST_BASELINE * 0.2,
+        "kick crest {crest:.3} outside ±20% of baseline {CREST_BASELINE}"
     );
 }

@@ -546,7 +546,7 @@ fn synth_field(param: &str) -> Option<SynthField> {
 ///
 /// Per-sub-chunk audio lives in the engine's preallocated scratch, not
 /// here: [`Self::scratch_len`] is the `f32` count it needs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Mixer {
     /// Per-bus strips in graph order (tracks, returns, master).
     pub buses: Vec<BusStrip>,
@@ -555,20 +555,44 @@ pub struct Mixer {
     pub tracks: u32,
     /// How many `buses` after the tracks are return buses.
     pub returns: u32,
-    /// Track-bus render order for the mixer pass: a stable
-    /// topological sort by compressor sidechain dependencies — a
-    /// keyed bus's source runs before it, so the detector reads the
-    /// source's post-insert signal from the same sub-chunk —
-    /// ascending index otherwise (see [`track_render_order`]). A
-    /// permutation of `0..tracks`; return buses always run after
-    /// every track bus, in index order.
-    pub track_order: Vec<u32>,
+    /// Track-bus render order for the mixer pass: `Some` only after
+    /// [`Self::set_track_order`] proved it an exact permutation of
+    /// `0..tracks` — the compiled order is a stable topological sort
+    /// by compressor sidechain dependencies, so a keyed bus's source
+    /// runs before it and the detector reads the source's post-insert
+    /// signal from the same sub-chunk (see [`track_render_order`]).
+    /// `None` — never set, or a rejected non-permutation — makes the
+    /// mixer pass render track buses in ascending index order. Private
+    /// so the validating setter is the only way in: no caller can
+    /// leave a stale "valid" flag next to a rewritten order. Return
+    /// buses always run after every track bus, in index order.
+    track_order: Option<Vec<u32>>,
 }
 
 impl Mixer {
     /// Index of the master bus inside [`Self::buses`].
     pub fn master_index(&self) -> usize {
         self.tracks as usize + self.returns as usize
+    }
+
+    /// The proven-valid track-bus render order — `None` when none was
+    /// adopted or the last [`Self::set_track_order`] input was not an
+    /// exact permutation of `0..tracks`; the mixer pass renders index
+    /// order then, exactly like a rejected order always did.
+    pub fn track_order(&self) -> Option<&[u32]> {
+        self.track_order.as_deref()
+    }
+
+    /// Adopt `order` as the track-bus render order after proving —
+    /// here, off the audio thread — that it is an exact permutation
+    /// of `0..tracks`: right length, every entry in range, no
+    /// duplicates. A rejected order stores `None`, which renders
+    /// index order. The check allocates `tracks` flags and must stay
+    /// out of `Engine::process`; unlike the old >64-track
+    /// sum/sum-of-squares cross-check, a duplicate-heavy order still
+    /// misses a `seen` mark and is refused.
+    pub fn set_track_order(&mut self, order: Vec<u32>) {
+        self.track_order = valid_track_order(&order, self.tracks as usize).then_some(order);
     }
 
     /// `f32` samples of engine scratch this graph's buses need per
@@ -1010,6 +1034,26 @@ fn compile_lane(
     Some(AutoLane { target, points })
 }
 
+/// `true` when `order` is an exact permutation of `0..n` — the only
+/// shape [`Mixer::set_track_order`] adopts. Runs once per
+/// compile/swap off the audio thread, so it may allocate the `n`
+/// `seen` flags: any `n` — a duplicate-carrying order that fools a
+/// checksum still misses a mark and is refused.
+fn valid_track_order(order: &[u32], n: usize) -> bool {
+    if order.len() != n || order.iter().any(|&b| b as usize >= n) {
+        return false;
+    }
+    let mut seen = vec![false; n];
+    for &b in order {
+        let s = &mut seen[b as usize];
+        if *s {
+            return false;
+        }
+        *s = true;
+    }
+    true
+}
+
 /// The track-bus render order [`Mixer::track_order`]: a stable
 /// topological sort by compressor sidechain dependencies — every
 /// keyed bus's source before it, so the detector reads the source's
@@ -1137,12 +1181,7 @@ pub fn compile_with_audio(
         metronome_click: 0,
         metronome_accent_click: 0,
         monitors: Vec::new(),
-        mixer: Mixer {
-            buses: Vec::new(),
-            tracks: 0,
-            returns: 0,
-            track_order: Vec::new(),
-        },
+        mixer: Mixer::default(),
     };
     // Ticks → frames with the same rounding every event uses, so the
     // wrap lands on exactly `round(end * spt)`. A loop with `end <=
@@ -1727,7 +1766,8 @@ pub fn compile_with_audio(
             &track_ids,
         )))
         .collect();
-    ep.mixer.track_order = track_render_order(&ep.mixer.buses, n_tracks);
+    ep.mixer
+        .set_track_order(track_render_order(&ep.mixer.buses, n_tracks));
 
     // Automation lanes: each `Track::automation` lane compiles onto
     // its track's bus with the target resolved to plain indices —

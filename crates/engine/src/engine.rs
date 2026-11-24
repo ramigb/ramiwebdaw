@@ -414,7 +414,7 @@ struct PendingSwap {
 /// previews bypass the graph — so the compiled statics effectively
 /// apply; the first rolling sub-chunk re-evaluates from position
 /// anyway.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LiveGraph {
     /// The strip graph automation writes into — bus order identical
     /// to [`Mixer`]'s. `run_mixer` reads this, never the shared
@@ -443,20 +443,6 @@ impl LiveGraph {
     /// retire-ring round-trip.
     fn is_empty(&self) -> bool {
         self.mixer.buses.is_empty() && self.patches.is_empty()
-    }
-}
-
-impl Default for LiveGraph {
-    fn default() -> Self {
-        Self {
-            mixer: Mixer {
-                buses: Vec::new(),
-                tracks: 0,
-                returns: 0,
-                track_order: Vec::new(),
-            },
-            patches: Vec::new(),
-        }
     }
 }
 
@@ -1770,42 +1756,6 @@ impl Engine {
     }
 }
 
-/// `true` when `order` is a permutation of `0..n` — the shape
-/// compile's `track_render_order` guarantees. A hand-built [`Mixer`]
-/// whose order fails the check renders its track buses in index
-/// order instead: still safe — the runtime key check self-keys
-/// whatever has not run yet — just possibly keyed on a source's
-/// pre-insert signal. Alloc-free: bounds plus an exact no-duplicate
-/// bitmask for `n <= 64`; beyond that a sum and sum-of-squares
-/// cross-check (a pathological order that fools both would render
-/// some buses oddly — inserts run twice, a skipped bus never summed —
-/// but can never panic: every bus slice stays bounds-checked).
-fn valid_track_order(order: &[u32], n: usize) -> bool {
-    if order.len() != n || order.iter().any(|&b| b as usize >= n) {
-        return false;
-    }
-    if n <= 64 {
-        let mut seen = 0u64;
-        for &b in order {
-            let bit = 1u64 << b;
-            if seen & bit != 0 {
-                return false;
-            }
-            seen |= bit;
-        }
-        true
-    } else {
-        let (mut s1, mut s2) = (0u128, 0u128);
-        for &b in order {
-            let b = u128::from(b);
-            s1 += b;
-            s2 += b * b;
-        }
-        let n = n as u128;
-        s1 == n * (n - 1) / 2 && s2 == n * (n - 1) * (2 * n - 1) / 6
-    }
-}
-
 /// Run one sub-chunk of the compiled strip graph — the
 /// docs/architecture.md §4 order: insert chain → post-fader sends →
 /// fader/pan into master → (master bus) master inserts → master
@@ -1813,8 +1763,9 @@ fn valid_track_order(order: &[u32], n: usize) -> bool {
 /// [`Mixer::track_order`] — a stable topological sort by compressor
 /// sidechain dependencies, so a keyed bus's source has already run
 /// its inserts when its signal is read as a key (sources render
-/// first); a `track_order` that is not a permutation of the track
-/// buses — a hand-built Mixer — falls back to ascending index order.
+/// first); a Mixer whose `track_order` is `None` — never adopted, or
+/// a hand-built non-permutation [`Mixer::set_track_order`] refused —
+/// falls back to ascending index order.
 /// Return buses then run in ascending index order, so a return's own
 /// inserts and fader see every send already routed into it; a send
 /// targeting an earlier bus is simply late by a sub-chunk —
@@ -1858,8 +1809,14 @@ fn run_mixer(
     // never reads stale scratch.
     let n_tracks = (mixer.tracks as usize).min(master);
     let mut rendered = 0u64;
-    if valid_track_order(&mixer.track_order, n_tracks) {
-        for (pos, &b) in mixer.track_order.iter().enumerate() {
+    // `track_order` is `Some` only when `Mixer::set_track_order`
+    // proved it an exact permutation of `0..tracks` at compile/swap
+    // time — the check itself stays off this thread. The length
+    // re-check is the free guard against a `tracks` count a
+    // hand-built Mixer mutated afterwards; anything else renders
+    // index order — the same fallback the per-chunk check picked.
+    if let Some(order) = mixer.track_order().filter(|o| o.len() == n_tracks) {
+        for (pos, &b) in order.iter().enumerate() {
             run_bus(
                 mixer,
                 fx_states,
@@ -1867,7 +1824,7 @@ fn run_mixer(
                 stride,
                 b as usize,
                 master,
-                Some(&mixer.track_order[..pos]),
+                Some(&order[..pos]),
                 &mut rendered,
                 sample_rate,
                 tempo_bpm,

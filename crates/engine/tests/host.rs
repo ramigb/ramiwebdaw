@@ -96,12 +96,7 @@ fn clip_project(buf: Arc<[f32]>) -> EngineProject {
         metronome_click: 0,
         metronome_accent_click: 0,
         monitors: Vec::new(),
-        mixer: Mixer {
-            buses: Vec::new(),
-            tracks: 0,
-            returns: 0,
-            track_order: Vec::new(),
-        },
+        mixer: Mixer::default(),
     }
 }
 
