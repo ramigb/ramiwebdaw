@@ -101,8 +101,9 @@ bash scripts/fetch-models.sh
 
 ## Known limits
 
-- In the Windows app, multiplayer, the MCP switch and saved settings are **not wired up yet**. They work in `rdaw-headless`. The current installer flow still needs a full check on a clean Windows machine.
-- The agent can currently call the MCP server settings tools, so the MCP token may be sent to your LLM provider.
+- In the Windows app, multiplayer, the MCP switch, saved settings and the clean shutdown are wired up but **not yet checked on a Windows machine**. They are tested in `rdaw-headless`.
+- The agent evals have only run with scripted replies, never with a real LLM.
+- The in-app agent can't read or change the MCP server settings (so the token stays out of the chat). MCP clients can.
 - Exporting to an existing file path overwrites it without asking.
 - Audio uses WASAPI only (no ASIO), and local AI runs on the CPU only.
 - No MIDI controllers, plugins (VST/CLAP), tempo changes or meters other than 4/4. Mac and Linux desktop builds are untested.
@@ -130,7 +131,12 @@ More in [docs/product.md](docs/product.md), [docs/architecture.md](docs/architec
 ```sh
 (cd ui && npx playwright install chromium)   # once
 bash scripts/check.sh                        # format, lint, all tests
+bash scripts/milestones-check.sh [M<n>]      # each milestone's done-when tests (all, or one)
 ```
+
+Both need Linux or WSL, and neither builds `src-tauri`: the manual Windows steps are in [docs/windows-check.md](docs/windows-check.md).
+
+Where the code differs from the plan is logged, with reasons, under "Deviations" in [docs/architecture.md](docs/architecture.md). The main ones: live output is WASAPI only (no ASIO), local AI runs on the CPU only, audio clips don't time-stretch, the limiter has no look-ahead, multiplayer is a host-relay star with a hand-rolled file transfer instead of `iroh-blobs`, and the project is rebuilt from the document on every call.
 
 `evals/` can call paid LLM APIs; see [evals/README.md](evals/README.md) before running it. Most of the code was written by AI coding agents (Claude Code and Devin) in an autonomous harness. Its notes are in `.epoptes/`.
 

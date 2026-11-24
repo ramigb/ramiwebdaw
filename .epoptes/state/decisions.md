@@ -285,3 +285,5 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-24 · c71: one critic-driven fix round inside C-347/C-348 (mid-stream 402, 400-style key errors, testable quit bound, mid-body stall test); scores in scores.jsonl are from BEFORE that round · they were the cards' own promise and money safety
 2026-11-24 · c71: read OpenRouter's public model list (GET, no key, nothing sent) to verify model ids; suggestion deepseek/deepseek-v4.1-flash + openai/gpt-6-luna, Rami confirms · deepseek-chat costs ~5x more
 2026-11-24 · c71: C-348 and C-347 blocked, not done · both wait on Rami (Windows check; key + model ok)
+2026-11-24 · c72: Rami sealed the Phase 0 job, history only; no harness lessons recorded · next work is rapid feature iterations
+2026-11-24 · the C-349 closing comment, its done moves and the final done event show by/src "user"; they were made by a Claude Code session outside a cycle · the CLI labels everything outside a cycle as the user

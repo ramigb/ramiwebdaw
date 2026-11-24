@@ -18,8 +18,7 @@ Expected: one log line per step, then `kick loop playing` — a clean kick
 on every beat at 120 BPM, looping.
 
 Device: `list_audio_devices` → `set_audio_device` over the same socket,
-or Settings → audio device in `npm run tauri dev`. Pick ASIO when the
-interface exposes it.
+or Settings → audio device in `npm run tauri dev` (WASAPI only, no ASIO).
 
 ## Every milestone — the UI check (since 2026-11-22)
 
@@ -50,3 +49,12 @@ The installer lands in `src-tauri/target/release/bundle/nsis/RamiWebDAW_0.1.0_x6
 It installs per user (no admin prompt) and shows the AGPL-3.0 license page.
 Then run the M16 Windows check: install on a clean user, make a track with and
 without the agent, use dice + history + a branch, invite a friend, export, share.
+
+## M16 — the wired Windows app (open)
+
+`git pull`, `npm run tauri dev`, then:
+
+1. Set a display name, restart: it is still there.
+2. Share > invite: a second PC joins, edits show on both sides.
+3. Settings > MCP server on: an edit from an MCP client shows up live.
+4. Close the app while a model downloads: it closes within seconds, no crash.

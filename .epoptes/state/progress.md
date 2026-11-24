@@ -188,3 +188,4 @@ One row per round, newest at the bottom.
 | c69 | 1h50 | C-348, C-347, C-69 | partial | wiring + runner committed; exit-crash fix uncommitted, check red once |
 | c70 | 1h10m | C-348, C-347 | partial | exit crash fixed + committed, D1 + D2 green; critic reopened C-348 |
 | c71 | 1h40m | C-348, C-347 | ok | bounded shutdown on app quit; eval runner fails closed; critic round fixed |
+| c72 | 0h39m | C-349 | ok | stopped by Rami at M11; wrap-up finished by hand: D1 OK, D2 18/18, critic no high; job sealed |

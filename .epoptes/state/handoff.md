@@ -1,8 +1,14 @@
-# Handoff (end of cycle 71): everything waits on Rami
-M16: D1 check.sh OK (36/36) + M1, M3, M16 milestone checks OK on c71's code; full milestones-check 18/18 last ran in c70. Quit fix and eval safety committed; 100x loops 0 failures.
-Blocked: C-348 (his Windows check, 4 steps in its c71 comment), C-347 (key + model ok). C-345 stays open (no new cards).
-NEXT, only when he answers: if OPENROUTER_API_KEY is set AND he ok'd a model: 1 smoke eval (hero2 x1, --provider openai_compatible --base-url https://openrouter.ai/api/v1 --model <his>, RDAW_EVAL_OK=1, --max-usd 1), report cost, wait-for-human. Full batch (7 evals + hero3 on a 2nd vendor) only after his go. Never read, copy or --env-file any .env.
-If Windows fails: fix inside C-348. If all passes: wrap-up (6) after he says so (he wants to plan first).
+# SEALED: Phase 0 job (final handoff, cycle 72, 2026-11-24)
+Rami sealed this job. Kept for history only: don't resume it. New feature work happens outside this harness.
+Cycle 72 was stopped by Rami during milestones-check (M11); a Claude Code session finished the wrap-up by hand.
+D1 check.sh: OK, exit 0, 36/36 stories (c72). D2 milestones-check: exit 0, M0..M16 incl. M14.5, 18/18 (rerun outside the harness). Both on code commit 6cab344, no code changed since.
+D3 final critic c72: no high; scores 8/8/8/8, ux 7 (ux from code and test reading, not screens).
+D4 NOT verified: no record of the Windows check (C-348, 4 steps in docs/windows-check.md) or of an installer build. C-347: Rami closed it; they test with a real agent in normal use. No real-LLM eval was run.
+Critic c72, not fixed:
+- med: check_M0 relies on exit codes only; a deleted or renamed M0 test would still pass.
+- med: model tests (M11-M13) print 'warning: skipping' and pass without models; check.sh doesn't notice (milestones-check does).
+- low: check_M12 never runs the hero4 eval; check_M8 accepts any '1 passed'; the mcp_beat audibility check may be skewed by the master limiter.
+- low: right-click gestures (remove slice marker, audio-clip menu, edit step): visible-button equivalents not confirmed.
 Critic c71 (before the fix round, no high): not fixed, left for Rami: no spawn test of the runner's spend loop; `--provider anthropic|openai|google --base-url http://any` sends that key there; a 30 s mid-body stall restarts a download from zero. Parity exception: get/set_mcp_server hidden from the in-app agent.
 Gotchas: Devin refuses `>` redirects and gen-schema. Watch check.sh's `exit=`. Loop new in-process test binaries 100x. check.sh wipes target/debug past 30 GB. Stress script: target/c71b-verify.sh.
 For Rami (not on the board):

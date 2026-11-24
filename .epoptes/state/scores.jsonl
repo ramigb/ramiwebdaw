@@ -20,3 +20,4 @@
 {"cycle":62,"milestone":"M16","scores":{"coverage":8,"honesty":9,"parity":8,"architecture":6,"ux":6}}
 {"cycle":70,"milestone":"M16","scores":{"coverage":6,"honesty":8,"parity":7,"architecture":6,"ux":null}}
 {"cycle":71,"milestone":"M16","scores":{"coverage":7,"honesty":8,"parity":8,"architecture":8,"ux":null}}
+{"cycle":72,"milestone":"M16","scores":{"coverage":8,"honesty":8,"parity":8,"architecture":8,"ux":7}}
