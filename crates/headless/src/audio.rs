@@ -299,9 +299,11 @@ mod tests {
         let t = d.call("get_transport", json!({})).unwrap();
         assert_eq!(t.value["audio_device"], json!(null), "{t:?}");
         assert_eq!(t.value["playing"], json!(true), "{t:?}");
-        assert!(
-            t.value["playhead_ticks"].as_u64().unwrap() > before,
-            "engine kept playing after fallback: {t:?}"
+        wait_transport(
+            &mut d,
+            "engine kept playing after fallback",
+            Duration::from_secs(3),
+            |t| t["playhead_ticks"].as_u64().unwrap_or(0) > before,
         );
     }
 
