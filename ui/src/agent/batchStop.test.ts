@@ -10,13 +10,16 @@
  * stay off the model's tool list so the MCP bearer token can never
  * reach an LLM provider — it's a Settings-page switch for the user.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import toolsJsonData from "../gen/tools.json" with { type: "json" };
 import type { Transport } from "../transport/transport";
 import {
+  errorStatusCode,
   isBatchStopStatus,
   isBatchStopper,
   isOpenRouterUrl,
+  isPaidProvider,
+  openRouterUsageUsd,
   spendDecision,
 } from "../../../evals/lib.mjs";
 import { buildTools, type ToolsJson } from "./tools";
@@ -33,10 +36,15 @@ describe("isBatchStopper", () => {
       "Unauthorized",
       "invalid API key provided",
       "missing required header: x-api-key",
+      "API key not valid. Please pass a valid API key.",
+      "API key expired. Please renew the API key.",
       "rate limit exceeded",
       "insufficient credits",
       "insufficient_quota",
       "your credit balance is too low",
+      "Insufficient Balance",
+      "Billing hard limit has been reached",
+      "This organization has been disabled",
       "you exceeded your current quota",
       "usage limit reached — try again tomorrow",
     ]) {
@@ -60,11 +68,11 @@ describe("isBatchStopper", () => {
 });
 
 describe("isBatchStopStatus", () => {
-  it("stops only on 401/402/403/429", () => {
-    for (const code of [401, 402, 403, 429]) {
+  it("stops on ANY 4xx — bad-key/billing errors often come back 400", () => {
+    for (const code of [400, 401, 402, 403, 404, 408, 422, 429, 499]) {
       expect(isBatchStopStatus(code)).toBe(true);
     }
-    for (const code of [400, 404, 408, 500, 502, null, undefined]) {
+    for (const code of [200, 399, 500, 502, 503, null, undefined]) {
       expect(isBatchStopStatus(code)).toBe(false);
     }
   });
@@ -107,6 +115,99 @@ describe("spendDecision (--max-usd, fail closed)", () => {
   it("goes on while the run's spend is under the cap", () => {
     expect(spendDecision(0.1, 0.6, 1)).toBe("go"); // $0.50 < $1
     expect(spendDecision(0.1, 1.1, 1)).toBe("go"); // exactly at the cap
+  });
+});
+
+describe("errorStatusCode", () => {
+  it("reads statusCode off an error, or off a RetryError's lastError", () => {
+    expect(errorStatusCode({ statusCode: 402 })).toBe(402);
+    expect(
+      errorStatusCode({ lastError: { statusCode: 403 } }),
+    ).toBe(403);
+    // Own statusCode wins over the wrapped one.
+    expect(
+      errorStatusCode({ statusCode: 400, lastError: { statusCode: 503 } }),
+    ).toBe(400);
+  });
+
+  it("is null for errors carrying no status", () => {
+    for (const e of [
+      new Error("transport closed"),
+      "a string",
+      null,
+      undefined,
+      42,
+      { statusCode: "403" }, // a string is not a status
+      { lastError: "also a string" },
+      { lastError: null },
+    ]) {
+      expect(errorStatusCode(e)).toBe(null);
+    }
+  });
+});
+
+describe("isPaidProvider", () => {
+  it("is false for scripted and local openai-compatible servers", () => {
+    expect(isPaidProvider("scripted", null)).toBe(false);
+    expect(isPaidProvider("openai_compatible", "http://localhost:1234/v1")).toBe(
+      false,
+    );
+    expect(
+      isPaidProvider("openai_compatible", "http://127.0.0.1:11434/v1"),
+    ).toBe(false);
+    // http://openrouter.ai is not OpenRouter (no https) → still local.
+    expect(
+      isPaidProvider("openai_compatible", "http://openrouter.ai/api/v1"),
+    ).toBe(false);
+  });
+
+  it("is true for the keyed providers and for OpenRouter", () => {
+    for (const p of ["anthropic", "openai", "google"]) {
+      expect(isPaidProvider(p, null), p).toBe(true);
+    }
+    expect(
+      isPaidProvider("openai_compatible", "https://openrouter.ai/api/v1"),
+    ).toBe(true);
+  });
+});
+
+describe("openRouterUsageUsd", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("never follows redirects with the key and gives up after 15 s", async () => {
+    const calls: Array<{ url: unknown; init: RequestInit | undefined }> = [];
+    vi.stubGlobal("fetch", (url: unknown, init?: RequestInit) => {
+      calls.push({ url, init });
+      return Promise.reject(new Error("off-network in tests"));
+    });
+    expect(await openRouterUsageUsd("https://openrouter.ai/api/v1", "K")).toBe(
+      null,
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init?.redirect).toBe("error");
+    expect(calls[0].init?.signal).toBeInstanceOf(AbortSignal);
+    expect(calls[0].init?.signal?.aborted).toBe(false);
+  });
+
+  it("returns the usage number, and null on a non-ok response", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        new Response(JSON.stringify({ data: { usage: 1.25 } }), {
+          status: 200,
+        }),
+      ),
+    );
+    expect(await openRouterUsageUsd("https://openrouter.ai/api/v1", "K")).toBe(
+      1.25,
+    );
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(new Response("nope", { status: 500 })),
+    );
+    expect(await openRouterUsageUsd("https://openrouter.ai/api/v1", "K")).toBe(
+      null,
+    );
   });
 });
 

@@ -269,32 +269,15 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(move |_app, event| {
             if let tauri::RunEvent::Exit = event {
-                shutdown_on_exit(&exit_dispatcher);
+                // Same `Dispatcher::shutdown` Drop runs, bounded so a
+                // busy dispatcher can never hang the quit — the bound
+                // (8 s) deliberately exceeds `ml::shutdown`'s own
+                // worker bound (5 s). See rdaw_headless::host.
+                if !host::shutdown_bounded(&exit_dispatcher, host::QUIT_SHUTDOWN_BOUND) {
+                    eprintln!(
+                        "ramiwebdaw: dispatcher still busy at quit — exiting without finishing ML shutdown"
+                    );
+                }
             }
         });
-}
-
-/// App quit: run [`rdaw_headless::dispatch::Dispatcher::shutdown`] —
-/// the same teardown `Drop` runs — but bound the wait so a dispatcher
-/// busy on a dispatch in flight can never hang the quit. The
-/// lock+shutdown run on the async runtime; this thread gives the
-/// result channel `QUIT_SHUTDOWN_TIMEOUT` and then exits anyway
-/// (`ml::shutdown` is itself bounded, and a worker that ignores
-/// cancel is left to the exiting process). The bound is enforced with
-/// a std channel rather than `tokio::time` — this crate has no direct
-/// tokio dependency.
-fn shutdown_on_exit(dispatcher: &SharedDispatcher) {
-    /// Hard bound on the whole lock+shutdown wait at quit.
-    const QUIT_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-    let dispatcher = Arc::clone(dispatcher);
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    tauri::async_runtime::spawn(async move {
-        dispatcher.lock().await.shutdown();
-        let _ = done_tx.send(());
-    });
-    if done_rx.recv_timeout(QUIT_SHUTDOWN_TIMEOUT).is_err() {
-        eprintln!(
-            "ramiwebdaw: dispatcher still busy {QUIT_SHUTDOWN_TIMEOUT:?} after quit — exiting without finishing ML shutdown"
-        );
-    }
 }

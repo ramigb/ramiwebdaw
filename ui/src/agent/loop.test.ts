@@ -660,6 +660,41 @@ describe("runTurn", () => {
     expect(events.at(-1)).toEqual({ type: "done", stopped: false });
   });
 
+  it("surfaces the status of an in-stream provider error ({message, code})", async () => {
+    const t = new RecordingTransport();
+    // What the openai-compatible provider puts on an error stream part:
+    // the inner error object of {"error":{message,code}}. The SDK
+    // normalizes it to StreamProviderError{statusCode: 402}; the loop
+    // must still hand the batch-stop check the number — class-checking
+    // APICallError alone would lose it.
+    const model = new MockLanguageModelV4({
+      doStream: () =>
+        Promise.resolve({
+          stream: convertArrayToReadableStream([
+            { type: "stream-start", warnings: [] },
+            {
+              type: "error",
+              error: { message: "Provider returned error", code: 402 },
+            },
+          ] as StreamPart[]),
+        }),
+    });
+    const { events, onEvent } = collect();
+    await runTurn({
+      transport: t,
+      model: model as unknown as LanguageModel,
+      system: "sys",
+      prompt: "go",
+      onEvent,
+    });
+    const err = events.find((e) => e.type === "error");
+    expect(err?.type === "error" && err.statusCode).toBe(402);
+    expect(err?.type === "error" && isBatchStopStatus(err.statusCode)).toBe(
+      true,
+    );
+    expect(t.dispatches("end_tx")).toHaveLength(1);
+  });
+
   it("unwraps RetryError.lastError for the status", async () => {
     const t = new RecordingTransport();
     const apiErr = new APICallError({

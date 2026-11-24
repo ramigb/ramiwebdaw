@@ -10,10 +10,10 @@
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rdaw_core::{Core, CoreError};
-use rdaw_headless::host::{forward_changes, start_host_on, SharedDispatcher};
+use rdaw_headless::host::{forward_changes, shutdown_bounded, start_host_on, SharedDispatcher};
 use rdaw_headless::settings;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -179,6 +179,41 @@ async fn mcp_edit_broadcasts_change() {
         .await
         .expect("get_context");
     assert_eq!(ctx["project"]["tempo_bpm"], json!(133.0), "{ctx:?}");
+}
+
+/// C-348: `shutdown_bounded` is the app-quit teardown the WSL build
+/// can't reach through src-tauri — verify it here. A free lock runs
+/// `Dispatcher::shutdown` and reports `true`; a held lock makes the
+/// wait give up at the bound and return `false` — a busy dispatcher
+/// must never hang the quit.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_bounded_runs_and_bounds() {
+    let dir = TempDir::new().unwrap();
+    let taste = TempDir::new().unwrap();
+    let d = host(&dir, &taste).await;
+
+    // Free lock: shutdown runs and reports done inside the bound.
+    let t0 = Instant::now();
+    assert!(shutdown_bounded(&d, Duration::from_secs(5)));
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "shutdown on a free dispatcher took {:?}",
+        t0.elapsed()
+    );
+
+    // Held lock (a dispatch in flight): give up at the bound.
+    let _guard = d.lock().await;
+    let bound = Duration::from_millis(300);
+    let t0 = Instant::now();
+    assert!(
+        !shutdown_bounded(&d, bound),
+        "a busy dispatcher must not report a completed shutdown"
+    );
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < bound + Duration::from_secs(5),
+        "the bounded wait took {elapsed:?}"
+    );
 }
 
 /// One POST to the MCP endpoint, read to EOF (`Connection: close`) —

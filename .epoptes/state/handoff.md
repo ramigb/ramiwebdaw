@@ -1,14 +1,10 @@
-# Handoff (end of cycle 70): two safety fixes left, briefs ready
-M16: D1 (check.sh 36/36) and D2 (milestones-check 18/18) were green in c70 on eb15945's code. Exit crash fixed: 0/100 (was 7/100).
-Story 2 flake (c69 red): test polled a blip meter once a second; now 50 ms (one line in first-time.spec.ts). Same pattern still at lines 168, 171, 503, 587, 611: not changed, no flake seen there.
-NEXT (dispatch in this order, one heavy at a time; they own disjoint files, C-347 is vitest only so both may run in one round):
- 1. C-348 (todo): .epoptes/run/briefs/C-348-quit.md = quit hook in src-tauri, ureq timeouts, a test for ml::shutdown, Deviations line.
- 2. C-347 (doing): .epoptes/run/briefs/C-347-safe.md = spend cap and batch stop fail closed. Worker ids: use fresh card ids (C-347-safe, C-348-quit).
- 3. Then check.sh + milestones-check M3 + M16 and commit; comment on both cards; then epoptes wait-for-human (key + Windows check + model id).
-Do NOT run any eval before 2 is done, even if OPENROUTER_API_KEY is set (it was not in c70). Then: 1 smoke eval (hero2), report cost, wait for his go, then 7 evals + hero3. Never read, copy or --env-file any .env.
-Critic c70 (two commits only): no high, no deadlock found. Not checked: src-tauri compiling; a real Windows quit.
-Waiting on Rami: Windows check of C-348. C-345 stays open (no new cards).
-Gotchas: Devin refuses `>` redirects and gen-schema. Watch check.sh's `exit=`. 15x stress missed a 7% crash: loop new in-process test binaries 100x. check.sh wipes target/debug past 30 GB. ONNX threads: RDAW_MODELS_DIR=empty avoids the load.
+# Handoff (end of cycle 71): everything waits on Rami
+M16: D1 check.sh OK (36/36) + M1, M3, M16 milestone checks OK on c71's code; full milestones-check 18/18 last ran in c70. Quit fix and eval safety committed; 100x loops 0 failures.
+Blocked: C-348 (his Windows check, 4 steps in its c71 comment), C-347 (key + model ok). C-345 stays open (no new cards).
+NEXT, only when he answers: if OPENROUTER_API_KEY is set AND he ok'd a model: 1 smoke eval (hero2 x1, --provider openai_compatible --base-url https://openrouter.ai/api/v1 --model <his>, RDAW_EVAL_OK=1, --max-usd 1), report cost, wait-for-human. Full batch (7 evals + hero3 on a 2nd vendor) only after his go. Never read, copy or --env-file any .env.
+If Windows fails: fix inside C-348. If all passes: wrap-up (6) after he says so (he wants to plan first).
+Critic c71 (before the fix round, no high): not fixed, left for Rami: no spawn test of the runner's spend loop; `--provider anthropic|openai|google --base-url http://any` sends that key there; a 30 s mid-body stall restarts a download from zero. Parity exception: get/set_mcp_server hidden from the in-app agent.
+Gotchas: Devin refuses `>` redirects and gen-schema. Watch check.sh's `exit=`. Loop new in-process test binaries 100x. check.sh wipes target/debug past 30 GB. Stress script: target/c71b-verify.sh.
 For Rami (not on the board):
 - A failed open_project (bad path) during a Hum take still ends the take. set_tempo mid-take changes how the take is quantized. A take nobody polls rolls until the next command or job_status.
 - Lost contact with a take clears the panel's Stop; the top bar Stop still cancels it.

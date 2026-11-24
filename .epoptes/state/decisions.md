@@ -282,3 +282,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-24 · c70: story 2 red in c69 is a test sampling flake: it can't come from the C-348 fix (one Dispatcher per process, shutdown only at drop). Fixed with a 50 ms poll on that one line · before 2/6 runs took 18 s, after 0/26 (cold first runs aside)
 2026-11-24 · c70: critic's C-348/C-347 findings are fixed inside those two cards, not filed as new ones; C-348 reopened · Rami rule 3; they are faults of those cards. M16 scores are for the two commits only (ux not scored)
 2026-11-24 · c70: asked Rami to hold the API key until the spend cap fails closed · a paid run with unknown cost would not stop
+2026-11-24 · c71: one critic-driven fix round inside C-347/C-348 (mid-stream 402, 400-style key errors, testable quit bound, mid-body stall test); scores in scores.jsonl are from BEFORE that round · they were the cards' own promise and money safety
+2026-11-24 · c71: read OpenRouter's public model list (GET, no key, nothing sent) to verify model ids; suggestion deepseek/deepseek-v4.1-flash + openai/gpt-6-luna, Rami confirms · deepseek-chat costs ~5x more
+2026-11-24 · c71: C-348 and C-347 blocked, not done · both wait on Rami (Windows check; key + model ok)

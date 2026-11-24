@@ -187,3 +187,4 @@ One row per round, newest at the bottom.
 | c68 | 0h03m | C-347 | ok | answered Rami: Windows steps + 2 questions; no code |
 | c69 | 1h50 | C-348, C-347, C-69 | partial | wiring + runner committed; exit-crash fix uncommitted, check red once |
 | c70 | 1h10m | C-348, C-347 | partial | exit crash fixed + committed, D1 + D2 green; critic reopened C-348 |
+| c71 | 1h40m | C-348, C-347 | ok | bounded shutdown on app quit; eval runner fails closed; critic round fixed |

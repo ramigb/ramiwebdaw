@@ -215,11 +215,13 @@ fn lock(state: &Arc<Mutex<MlState>>) -> std::sync::MutexGuard<'_, MlState> {
 /// How long [`shutdown`] waits for all ML workers in total before
 /// giving up on the stragglers — long enough for a cancel-flagged
 /// worker to reach its next boundary, short enough that a real app
-/// quit is never held hostage (C-348). A worker that ignores its
-/// flag is left running: at quit the exiting process reclaims it, in
-/// a test it's the caller's to release. Tests pass a smaller bound to
-/// [`shutdown_bounded`].
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// quit is never held hostage (C-348). The app-quit path wraps this
+/// in a larger outer bound (8 s — see `host::QUIT_SHUTDOWN_BOUND`) so
+/// the lock acquisition never races the joins. A worker that ignores
+/// its flag is left running: at quit the exiting process reclaims it,
+/// in a test it's the caller's to release. Tests pass a smaller bound
+/// to [`shutdown_bounded`].
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Dispatcher teardown ([`crate::dispatch::Dispatcher`]'s `Drop` and
 /// `shutdown`, and the app quit hook):
@@ -239,7 +241,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// and downloads check the flag per chunk — a stuck read returns an
 /// error within the agent's `timeout_per_read`
 /// (`crates/ml/src/download.rs`). Even so, a worker may outlive the
-/// bound (a 30 s read timeout exceeds the 10 s quit budget): then
+/// bound (a 30 s read timeout far exceeds the 5 s quit budget): then
 /// this logs one line and returns — it never panics and never waits
 /// past the deadline.
 pub(crate) fn shutdown(state: &Arc<Mutex<MlState>>) {
@@ -443,6 +445,11 @@ fn settled_status(s: &MlState, name: &str, dir: &Path) -> Option<&'static str> {
 pub(crate) fn download_model(state: &Arc<Mutex<MlState>>, name: &str) -> Result<Value, CoreError> {
     let model = rdaw_ml::model(name).map_err(|e| CoreError::new("invalid_args", e.to_string()))?;
     let mut s = lock(state);
+    // Once shutdown started, no new worker may launch — a fetch begun
+    // mid-teardown would race the collect+join and outlive it.
+    if s.closing {
+        return Err(CoreError::new("closing", "the app is closing".to_string()));
+    }
     let dir = s.models_dir.clone();
     if let Some(status) = settled_status(&s, &model.name, &dir) {
         return Ok(json!({ "status": status }));
@@ -1170,6 +1177,11 @@ pub(crate) fn split_stems(
         return Err(stems_model_missing());
     }
     let mut s = lock(state);
+    // Once shutdown started, no new worker may launch — same gate as
+    // `download_model`.
+    if s.closing {
+        return Err(CoreError::new("closing", "the app is closing".to_string()));
+    }
     if let Some((running, _)) = s.jobs.iter().find(|(_, j)| j.phase == JobPhase::Running) {
         return Err(CoreError::new(
             "job_busy",
@@ -2323,5 +2335,19 @@ mod tests {
         // Let the thread out so it doesn't spin for the rest of the
         // test run — shutdown already detached its handle.
         release.store(true, Ordering::Relaxed);
+    }
+
+    /// Once `closing` is set (shutdown ran), no new worker may start:
+    /// `download_model` answers a plain tool error instead of spawning
+    /// a fetch that would race the teardown. `split_stems` carries the
+    /// same gate.
+    #[test]
+    fn closing_refuses_new_download() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = shared(dirs(&tmp));
+        lock(&state).closing = true;
+        let e = download_model(&state, "clap").unwrap_err();
+        assert_eq!(e.code, "closing", "{e:?}");
+        assert!(e.message.contains("the app is closing"), "{e:?}");
     }
 }

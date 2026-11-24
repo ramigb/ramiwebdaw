@@ -101,7 +101,7 @@ export const isOpenRouterUrl = (baseUrl) => {
 };
 
 const BATCH_STOP_RE =
-  /\b(401|402|403|429)\b|unauthorized|forbidden|authentication|invalid api key|incorrect api key|x-api-key|\bcredit|insufficient.?credits?|insufficient.?quota|rate.?limit|quota|usage.?limit|payment required|too many requests/i;
+  /\b(401|402|403|429)\b|unauthorized|forbidden|authentication|invalid api key|incorrect api key|x-api-key|api.?key|billing|balance|\bcredit|insufficient.?credits?|insufficient.?quota|rate.?limit|quota|usage.?limit|payment required|too many requests|organization.*disabled/i;
 
 /**
  * Whether an eval-run error means the whole batch must stop now: an
@@ -114,18 +114,20 @@ export const isBatchStopper = (message) =>
   BATCH_STOP_RE.test(String(message ?? ""));
 
 /**
- * Whether an HTTP status carried by an error means the batch must stop:
- * the same 401/402/403/429 set as the message regex. The structured
- * statusCode is checked first — a provider message that omits the
- * number would slip past the regex otherwise.
+ * Whether an HTTP status carried by an error means the batch must
+ * stop: ANY 4xx, fail closed — providers report a bad key, a missing
+ * balance, or a disabled account as 400 or 403, and a 500 may still
+ * be worth retrying while a 4xx never is. The structured statusCode
+ * is checked before the message regex.
  */
 export const isBatchStopStatus = (code) =>
-  code === 401 || code === 402 || code === 403 || code === 429;
+  typeof code === "number" && code >= 400 && code <= 499;
 
 /**
- * The HTTP status a thrown error carries: `APICallError.statusCode`,
- * or the last attempt inside a `RetryError` (`lastError.statusCode`).
- * Duck-typed so this file stays dependency-free; null when absent.
+ * The HTTP status a thrown error carries: `statusCode` on an
+ * `APICallError` or `StreamProviderError`, or on the last attempt
+ * inside a `RetryError` (`lastError.statusCode`). Duck-typed so this
+ * file stays dependency-free; null when absent.
  */
 export const errorStatusCode = (e) => {
   if (e === null || typeof e !== "object") return null;
@@ -151,6 +153,17 @@ export const spendDecision = (baseline, after, maxUsd) =>
     : "go";
 
 /**
+ * Whether a provider can burn real money: everything except
+ * `scripted` and local openai-compatible servers (a non-OpenRouter
+ * base URL takes no key — LM Studio, Ollama, …). Paid providers whose
+ * spend isn't tracked get no dollar cap: run.mjs refuses when
+ * --max-usd was asked for, warns once otherwise.
+ */
+export const isPaidProvider = (provider, baseUrl) =>
+  provider !== "scripted" &&
+  !(provider === "openai_compatible" && !isOpenRouterUrl(baseUrl));
+
+/**
  * OpenRouter's running spend on this API key, in USD — `GET
  * <baseUrl>/key` with the key as a bearer token (never logged; callers
  * gate on isOpenRouterUrl so it only ever goes to OpenRouter). Returns
@@ -164,6 +177,10 @@ export const openRouterUsageUsd = async (baseUrl, apiKey) => {
     const url = new URL("key", base.endsWith("/") ? base : `${base}/`);
     const res = await fetch(url, {
       headers: { authorization: `Bearer ${apiKey}` },
+      // The bearer key must never follow a redirect off OpenRouter,
+      // and a hung read must not stall the batch.
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) return null;
     const body = await res.json();

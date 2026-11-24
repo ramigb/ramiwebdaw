@@ -23,6 +23,7 @@ import {
   isBatchStopStatus,
   isBatchStopper,
   isOpenRouterUrl,
+  isPaidProvider,
   killHeadless,
   openRouterUsageUsd,
   root,
@@ -59,6 +60,7 @@ function parseArgs(argv) {
     baseUrl: null,
     trials: 1,
     maxUsd: 1,
+    maxUsdSet: false,
     ws: null,
     dryRun: false,
   };
@@ -86,6 +88,7 @@ function parseArgs(argv) {
         if (!Number.isFinite(n) || n <= 0)
           die("--max-usd must be a positive number");
         args.maxUsd = n;
+        args.maxUsdSet = true;
         break;
       }
       case "--trials": {
@@ -210,6 +213,25 @@ try {
     die(`provider "${args.provider}" needs a key: set ${keyEnv} in the env`);
   }
 
+  // Spend tracking only exists for OpenRouter (its /key endpoint).
+  // --max-usd is a promise: asked for explicitly but untrackable here,
+  // refuse before anything spins up. An untracked PAID provider gets
+  // one warning line — the batch then runs without a dollar cap.
+  const trackSpend =
+    args.provider === "openai_compatible" &&
+    isOpenRouterUrl(args.baseUrl) &&
+    apiKey !== undefined;
+  if (!trackSpend && args.maxUsdSet) {
+    die(
+      "no dollar cap for this provider: drop --max-usd or use " +
+        "--provider openai_compatible --base-url https://openrouter.ai/api/v1",
+      2,
+    );
+  }
+  if (!trackSpend && isPaidProvider(args.provider, args.baseUrl)) {
+    console.log("no dollar cap for this provider");
+  }
+
   let wsUrl = args.ws;
   if (wsUrl === null) {
     try {
@@ -245,10 +267,6 @@ try {
   // 3 once the run's total passes --max-usd. It fails closed: a failed
   // or oddly-shaped read prints "usd: unknown" and STOPS the batch — a
   // paid run must never continue when its cost is unknown.
-  const trackSpend =
-    args.provider === "openai_compatible" &&
-    isOpenRouterUrl(args.baseUrl) &&
-    apiKey !== undefined;
   let spendBaseline = null; // first /key reading, USD — the run's zero
   let spendBefore = null; // boundary reading the current trial started at
   const readUsage = () => openRouterUsageUsd(args.baseUrl, apiKey);

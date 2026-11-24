@@ -13,7 +13,7 @@ export function isOpenRouterUrl(baseUrl: unknown): boolean;
  */
 export function isBatchStopper(message: unknown): boolean;
 
-/** True for the HTTP statuses (401/402/403/429) that stop the batch. */
+/** True for any 4xx status — fail closed on auth/billing errors. */
 export function isBatchStopStatus(code: unknown): boolean;
 
 /** HTTP status on a thrown error (unwraps RetryError), or null. */
@@ -28,6 +28,12 @@ export function spendDecision(
   after: number | null,
   maxUsd: number,
 ): "stop" | "go";
+
+/**
+ * True when the provider can burn real money — not `scripted`, not a
+ * local openai-compatible server (a non-OpenRouter base URL).
+ */
+export function isPaidProvider(provider: string, baseUrl: unknown): boolean;
 
 /** OpenRouter spend on this key in USD, or null when unknown. */
 export function openRouterUsageUsd(

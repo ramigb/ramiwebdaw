@@ -331,6 +331,25 @@ mod tests {
         }
     }
 
+    /// A listener that answers each request with a proper response
+    /// head (Content-Length bigger than what follows) and a few body
+    /// bytes, then stalls mid-body forever.
+    fn mid_body_stall_server() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\
+                      Connection: close\r\n\r\nSOME",
+                );
+                // Hold the socket open without another byte.
+                std::mem::forget(stream);
+            }
+        });
+        format!("http://{addr}")
+    }
+
     /// C-348: a server that accepts the connection and never answers
     /// must fail the download inside the agent's timeouts — never hang
     /// (a hanging download worker would hold the app quit hostage).
@@ -365,6 +384,45 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(10),
             "download waited {elapsed:?} on a stalled server"
+        );
+    }
+
+    /// C-348 follow-up: headers plus a few body bytes, then a mid-body
+    /// stall — `timeout_recv_response` cannot see it (the head already
+    /// arrived), only `timeout_per_read` catches the stuck `read`.
+    /// `recv_response` is set long here on purpose: without
+    /// `timeout_per_read` in [`download_agent`] this test hangs until
+    /// the harness kills it — it goes red.
+    #[test]
+    fn mid_body_stall_errors_within_per_read() {
+        let base = mid_body_stall_server();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let agent = download_agent(DownloadTimeouts {
+            per_read: Duration::from_millis(300),
+            connect: Duration::from_secs(5),
+            resolve: Duration::from_secs(5),
+            recv_response: Duration::from_secs(60),
+        });
+        let mut open = |file: &ModelFile| open_url(&agent, file);
+        let mut progress = |_: Progress| {};
+        let cancel = AtomicBool::new(false);
+
+        let t0 = Instant::now();
+        let result = download_files(
+            &stall_model(&base),
+            tmp.path(),
+            &mut open,
+            &mut progress,
+            &cancel,
+        );
+        let elapsed = t0.elapsed();
+        assert!(
+            result.is_err(),
+            "a mid-body stall must error, got {result:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "download waited {elapsed:?} on a mid-body stall — is timeout_per_read set?"
         );
     }
 }

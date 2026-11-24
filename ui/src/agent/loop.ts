@@ -9,8 +9,6 @@
  * settled. No DOM: this file runs under Node as well.
  */
 import {
-  APICallError,
-  RetryError,
   streamText,
   type LanguageModel,
   type ModelMessage,
@@ -60,14 +58,22 @@ const errorMessage = (e: unknown): string =>
   e instanceof Error ? e.message : String(e);
 
 /**
- * The HTTP status a failed model call carried, when it carried one:
- * `APICallError.statusCode`, unwrapping the last attempt inside a
- * `RetryError`. undefined for non-HTTP failures. The eval runner stops
- * the batch on 401/402/403/429 even when the message omits the number.
+ * The HTTP status a failed model call carried, when it carried one —
+ * `statusCode` on `APICallError`, on `StreamProviderError` (an
+ * in-stream provider error normalized by the SDK), or on a
+ * `RetryError`'s last attempt. Duck-typed rather than class-checked:
+ * providers report refused keys/credits through several error shapes
+ * and a paid eval batch must stop on every one of them. undefined for
+ * non-HTTP failures.
  */
 const errorStatusCode = (e: unknown): number | undefined => {
-  const inner = RetryError.isInstance(e) ? e.lastError : e;
-  return APICallError.isInstance(inner) ? inner.statusCode : undefined;
+  const read = (v: unknown): number | undefined => {
+    if (v === null || typeof v !== "object") return undefined;
+    const c = (v as { statusCode?: unknown }).statusCode;
+    return typeof c === "number" ? c : undefined;
+  };
+  if (e === null || typeof e !== "object") return undefined;
+  return read(e) ?? read((e as { lastError?: unknown }).lastError);
 };
 
 const dispatchAgent = (
