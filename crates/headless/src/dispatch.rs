@@ -3442,6 +3442,8 @@ impl Drop for Dispatcher {
     /// A take's scratch WAV is dispatcher-owned: the writer still
     /// finalizes the file when its [`Recording`] drops, so a drop
     /// mid-take must remove it here — never leave `rdaw-rec-*.wav`.
+    /// The ml workers are joined too: they run onnxruntime/ureq C code
+    /// that must not outlive the dispatcher into process exit.
     fn drop(&mut self) {
         if let Some(mut job) = self.capture.take() {
             if let Some(rec) = job.recording.take() {
@@ -3450,6 +3452,7 @@ impl Drop for Dispatcher {
             let _ = std::fs::remove_file(&job.wav);
         }
         self.abort_recording();
+        ml::shutdown(&self.ml);
     }
 }
 

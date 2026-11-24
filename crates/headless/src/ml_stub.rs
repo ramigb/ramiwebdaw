@@ -35,6 +35,9 @@ pub(crate) fn shared(_dirs: MlDirs) -> Arc<Mutex<MlState>> {
     Arc::new(Mutex::new(MlState))
 }
 
+/// No background workers exist without `ml` — nothing to join.
+pub(crate) fn shutdown(_state: &Arc<Mutex<MlState>>) {}
+
 /// `download_model` without `ml`: the call is understood but this host
 /// cannot serve it — answered like the other host-only tools' errors.
 pub(crate) fn download_model(

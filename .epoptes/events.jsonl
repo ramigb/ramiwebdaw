@@ -371,3 +371,6 @@
 {"ts":"2026-11-24T10:36:37.691Z","run":"r1","cycle":null,"src":"runner","type":"run.start","timebox_s":0,"resumed":true,"job":null}
 {"ts":"2026-11-24T10:36:37.698Z","run":"r1","cycle":69,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-24T11:03:14.329Z","run":"r1","cycle":69,"src":"orchestrator","type":"blocked","text":"C-347: needs OPENROUTER_API_KEY in the epoptes start environment for the 1-eval smoke test; Windows check for C-348"}
+{"ts":"2026-11-24T12:24:16.245Z","run":"r1","cycle":69,"src":"runner","type":"cycle.end","exit":"ok","duration_s":6459,"cost_usd":2.8429374,"turns":59}
+{"ts":"2026-11-24T12:24:16.253Z","run":"r1","cycle":69,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
+{"ts":"2026-11-24T12:24:31.323Z","run":"r1","cycle":70,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}

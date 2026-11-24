@@ -70,6 +70,10 @@ struct DownloadState {
     /// (see [`note_load_error`]) — kept until the next attempt or a
     /// successful load clears it.
     error: Option<String>,
+    /// The worker thread + its stop flag — [`shutdown`] cancels and
+    /// joins it so nothing fetches during teardown.
+    handle: Option<JoinHandle<()>>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 /// A folder's index lifecycle, as `ml_status` → `indexing[].state`.
@@ -155,6 +159,14 @@ pub(crate) struct MlState {
     /// [`MlState::basic_pitch`]: taken out under a short lock, used
     /// unlocked, handed back.
     clap_drums: Arc<Mutex<Option<ClapDrums>>>,
+    /// The warm-thread handles `shared`/`preload_text` spawn — kept so
+    /// [`shutdown`] can join them: a detached thread still loading an
+    /// ONNX session when the process exits is a C++ teardown race
+    /// (SIGSEGV/SIGBUS on quit or test exit).
+    warm: Vec<JoinHandle<()>>,
+    /// `true` once [`shutdown`] ran — `maybe_spawn`/`preload_text`
+    /// refuse to start one more worker mid-teardown.
+    closing: bool,
 }
 
 impl MlState {
@@ -181,18 +193,77 @@ pub(crate) fn shared(dirs: MlDirs) -> Arc<Mutex<MlState>> {
         demucs: Arc::new(Mutex::new(None)),
         basic_pitch: Arc::new(Mutex::new(None)),
         clap_drums: Arc::new(Mutex::new(None)),
+        warm: Vec::new(),
+        closing: false,
     }));
     // A model already on disk warms its text session in the background
-    // so the first vibe query doesn't eat the session load.
+    // so the first vibe query doesn't eat the session load. The handle
+    // is kept: [`shutdown`] joins it so the load can't outlive the
+    // dispatcher into process exit.
     if model_ready(INDEX_MODEL, &dirs.models_dir) {
         let warmer = Arc::clone(&state);
-        std::thread::spawn(move || text.warm(&warmer));
+        let join = std::thread::spawn(move || text.warm(&warmer));
+        lock(&state).warm.push(join);
     }
     state
 }
 
 fn lock(state: &Arc<Mutex<MlState>>) -> std::sync::MutexGuard<'_, MlState> {
     state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Dispatcher teardown ([`crate::dispatch::Dispatcher`]'s `Drop`):
+/// every worker this module spawns runs C/C++ code (onnxruntime,
+/// ureq/rustls) that must not still be live when the process exits —
+/// a detached load racing static destructors is a SIGSEGV/SIGBUS on
+/// quit. Sets `closing` so `maybe_spawn`/`preload_text` launch nothing
+/// new, cancels every worker that takes a flag, then joins all of
+/// them. Loops the collect+join because a finishing download can have
+/// queued one last warm/index worker in the previous round.
+///
+/// The state lock is only ever held to collect handles — workers take
+/// it briefly for progress/outcome writes, so joins here can't
+/// deadlock against them. Worker finishes are bounded: warm is a
+/// session load, index/stems stop at the next file/chunk boundary,
+/// downloads at the next file.
+pub(crate) fn shutdown(state: &Arc<Mutex<MlState>>) {
+    loop {
+        let (handles, mut index_jobs) = {
+            let mut s = lock(state);
+            s.closing = true;
+            let mut handles: Vec<JoinHandle<()>> = std::mem::take(&mut s.warm);
+            for d in s.downloads.values_mut() {
+                if let Some(c) = &d.cancel {
+                    c.store(true, Ordering::Relaxed);
+                }
+                if let Some(h) = d.handle.take() {
+                    handles.push(h);
+                }
+            }
+            for j in s.jobs.values_mut() {
+                j.cancel.store(true, Ordering::Relaxed);
+                if let Some(h) = j.handle.take() {
+                    handles.push(h);
+                }
+            }
+            let index_jobs: Vec<IndexJob> = s
+                .indexing
+                .values_mut()
+                .filter_map(|e| e.job.take())
+                .collect();
+            (handles, index_jobs)
+        };
+        if handles.is_empty() && index_jobs.is_empty() {
+            return;
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        for j in &mut index_jobs {
+            j.cancel();
+            let _ = j.join();
+        }
+    }
 }
 
 /// Record a model *load* failure where `ml_status` → `models[].error`
@@ -266,7 +337,8 @@ pub(crate) fn download_model(state: &Arc<Mutex<MlState>>, name: &str) -> Result<
     let worker_state = Arc::clone(state);
     let worker_dir = dir;
     let worker_name = model.name.clone();
-    std::thread::spawn(move || {
+    let worker_cancel = Arc::clone(&cancel);
+    let handle = std::thread::spawn(move || {
         let progress_state = Arc::clone(&worker_state);
         let progress_name = worker_name.clone();
         let mut progress = move |p: rdaw_ml::Progress| {
@@ -276,7 +348,8 @@ pub(crate) fn download_model(state: &Arc<Mutex<MlState>>, name: &str) -> Result<
                 d.bytes_total = p.bytes_total;
             }
         };
-        let result = rdaw_ml::download_model(&worker_name, &worker_dir, &mut progress, &cancel);
+        let result =
+            rdaw_ml::download_model(&worker_name, &worker_dir, &mut progress, &worker_cancel);
         {
             let mut s = worker_state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(d) = s.downloads.get_mut(&worker_name) {
@@ -296,6 +369,10 @@ pub(crate) fn download_model(state: &Arc<Mutex<MlState>>, name: &str) -> Result<
             }
         }
     });
+    // Kept so `shutdown` can cancel + join — a fetching worker must
+    // not outlive the dispatcher into process exit.
+    entry.handle = Some(handle);
+    entry.cancel = Some(cancel);
     Ok(json!({ "status": "downloading" }))
 }
 
@@ -488,6 +565,9 @@ fn harvest(s: &mut MlState) {
 fn maybe_spawn(state: &Arc<Mutex<MlState>>) {
     let (pending, models_dir, index_dir) = {
         let s = lock(state);
+        if s.closing {
+            return;
+        }
         (
             s.folders
                 .iter()
@@ -505,6 +585,9 @@ fn maybe_spawn(state: &Arc<Mutex<MlState>>) {
         return;
     }
     let mut s = lock(state);
+    if s.closing {
+        return;
+    }
     for folder in pending {
         // Re-check under the lock: a racing sync may have removed the
         // folder (or spawned its job) since the first pass.
@@ -588,11 +671,17 @@ impl Embedder for ClapEmbedder {
 
 /// Warm the cached CLAP text session on a background thread so the
 /// first vibe query usually finds it loaded (a query arriving sooner
-/// waits out the in-flight load under the same mutex).
+/// waits out the in-flight load under the same mutex). The handle is
+/// kept for [`shutdown`]; nothing spawns once it is closing.
 fn preload_text(state: &Arc<Mutex<MlState>>) {
-    let text = { lock(state).text.clone() };
+    let mut s = lock(state);
+    if s.closing {
+        return;
+    }
+    let text = s.text.clone();
     let warmer = Arc::clone(state);
-    std::thread::spawn(move || text.warm(&warmer));
+    let join = std::thread::spawn(move || text.warm(&warmer));
+    s.warm.push(join);
 }
 
 /// The lazily-loaded CLAP text session shared by `search_samples`
