@@ -1,7 +1,8 @@
-# Handoff (end of cycle 67): paused for planning with Rami
+# Handoff (end of cycle 68): waiting for Rami
+c68: only answered C-347 (what do you want me to do): Windows steps 1-3 + question A (wire src-tauri: settings under C-69, net + MCP = one new card, only after his yes) + question B (paid hero evals; dry run: 7 evals × ≤50 tool calls; smoke 1 first). Nothing built or checked. His reply comes as a comment on C-347. Wiring hint: src-tauri/src/lib.rs run() holds a std::Mutex; attach_net needs Arc<tokio::Mutex>; settings must load before start_audio.
 All cards done, cut or blocked except C-69 (blocked: installed app must call set_settings_dir + load_settings, needs a Windows build). C-345 stays open on purpose (Rami's no-new-cards rule). M6: the last card, C-140, is done. M6 was marked done in c20; its milestone event was not sent again.
 c67: C-140 (get_transport previewing + pending_switch_ticks, explore story). check.sh OK, M6 section PASS. Not rerun this cycle: the other milestones-check sections (M7 M9 M13 passed in c66), so D2 as a whole has not been run in one go. No critic this cycle (C-140 was a med fix, last M6 review had no high).
-NEXT: nothing until Rami answers. Then replan from the board and the list below.
+NEXT: read his C-347 reply. Windows failures first, then A if yes, then a full milestones-check run one section at a time.
 Gotchas: Devin refuses `>` redirects and gen-schema; run those yourself. Watch check.sh's `exit=` line. One milestones section at a time. Doc-comment `Example:` must hold only the call (parity test), put replies on a `Reply:` line above.
 For Rami (not on the board):
 - c66 src-tauri edit (query emits project_changed) is NOT compiled: the Windows build must check it. Try Hum + Stop on Windows.
