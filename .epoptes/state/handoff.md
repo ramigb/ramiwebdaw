@@ -1,9 +1,8 @@
-# Handoff (end of cycle 66)
-Rami's C-345 rule: work ONLY cards already open. No new cards without `epoptes approval … --ref <card>`. No wait between milestones, no wrapup.
-Critic/ux findings → 'For Rami' below. All cards done/cut/blocked → `epoptes wait-for-human "All existing cards done. Paused for planning with Rami"` (name C-69: blocked, needs a Windows build). End of cycle 81 with cards left → "Cycle 81 cap reached". C-345 stays open until then.
-c66 committed: C-195 C-196 C-155 C-245 C-260 C-261 C-263. check.sh OK; M7 M9 M13 sections PASS. M12 not rerun after C-245 (check.sh covers its tests; run it if you touch net). Nothing half-done, tree clean apart from .epoptes.
-NEXT (last real card): C-140, brief ready `.epoptes/run/briefs/C-140.md` (get_transport previewing + pending_switch_ticks, explore e2e). Engine + headless + e2e, so gen-schema, then `--repeat-each=3` on explore.spec, check.sh, M6 section. Then wait-for-human.
-Gotchas: Devin refuses `>` redirects, so the orchestrator reruns tests. Workers may reformat whole files: compare `git diff --stat`, and restore noise before committing. Watch check.sh's `exit=` line; milestones sections one at a time. Mutate the code to prove a new test can fail (done for C-195, C-196, C-155; the worker did it for C-260's play fix).
+# Handoff (end of cycle 67): paused for planning with Rami
+All cards done, cut or blocked except C-69 (blocked: installed app must call set_settings_dir + load_settings, needs a Windows build). C-345 stays open on purpose (Rami's no-new-cards rule). M6: the last card, C-140, is done. M6 was marked done in c20; its milestone event was not sent again.
+c67: C-140 (get_transport previewing + pending_switch_ticks, explore story). check.sh OK, M6 section PASS. Not rerun this cycle: the other milestones-check sections (M7 M9 M13 passed in c66), so D2 as a whole has not been run in one go. No critic this cycle (C-140 was a med fix, last M6 review had no high).
+NEXT: nothing until Rami answers. Then replan from the board and the list below.
+Gotchas: Devin refuses `>` redirects and gen-schema; run those yourself. Watch check.sh's `exit=` line. One milestones section at a time. Doc-comment `Example:` must hold only the call (parity test), put replies on a `Reply:` line above.
 For Rami (not on the board):
 - c66 src-tauri edit (query emits project_changed) is NOT compiled: the Windows build must check it. Try Hum + Stop on Windows.
 - A failed open_project (bad path) during a Hum take still ends the take. set_tempo mid-take changes how the take is quantized. A take nobody polls rolls until the next command or job_status.

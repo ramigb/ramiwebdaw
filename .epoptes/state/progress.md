@@ -183,3 +183,4 @@ One row per round, newest at the bottom.
 | c65 | 1h25m | C-226 C-228 C-229 | ok | capped model downloads, honest load errors; M11 check passes |
 | c66 | 0h39m | C-195 C-196 C-155 C-245 | ok | limiter baseline, track_order at compile, render moment/branch, plain engine push |
 | c66 | 1h36m | C-260 C-261 C-263 | ok | record_bars as a job: Stop, bar count; M13 and M7 pass |
+| c67 | 0h49m | C-140 | ok | get_transport previewing + pending switch; all cards done, paused |
