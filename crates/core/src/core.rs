@@ -1655,6 +1655,7 @@ impl Core {
             Command::AddLibraryFolder { path } => self.add_library_folder(&path),
             Command::RemoveLibraryFolder { path } => self.remove_library_folder(&path),
             Command::AddTasteNote { text } => self.add_taste_note(&text),
+            Command::EditTasteNote { index, text } => self.edit_taste_note(index, &text),
             Command::RemoveTasteNote { index } => self.remove_taste_note(index),
             Command::SetActiveTaste { profile_id } => self.set_active_taste(&profile_id),
             Command::ExportTaste { path } => self.export_taste(&path),
@@ -9687,6 +9688,47 @@ impl Core {
         })
     }
 
+    /// `edit_taste_note`: replaces the note at `index` with `text` in
+    /// place — the same 1–280 char trimmed validation as
+    /// [`Core::add_taste_note`] and the same out-of-range error as
+    /// [`Core::remove_taste_note`], listing the valid indices and the
+    /// notes. Persists via [`TasteStore::save_active`] when the store
+    /// is file-backed. App state only — writes nothing to the doc.
+    fn edit_taste_note(&mut self, index: u64, text: &str) -> Result<DispatchOk, CoreError> {
+        let text = text.trim();
+        let chars = text.chars().count();
+        if !(1..=TASTE_NOTE_MAX_CHARS).contains(&chars) {
+            return Err(invalid_args(format!(
+                "text must be 1–{TASTE_NOTE_MAX_CHARS} characters after trimming (got {chars}). Example: {{\"index\":{index},\"text\":\"hats ~60% velocity\"}}"
+            )));
+        }
+        let notes = &self.taste.active().notes;
+        if index as usize >= notes.len() {
+            let list = notes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| format!("{i}: {n:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid_args(format!(
+                "note index {index} is out of range — the active profile has {} note(s). Valid indices: {}. Notes: {}",
+                notes.len(),
+                if notes.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    format!("0..{}", notes.len() - 1)
+                },
+                if notes.is_empty() { "(none)".to_string() } else { list },
+            )));
+        }
+        self.taste.active_mut().notes[index as usize] = text.to_string();
+        self.taste.save_active()?;
+        Ok(DispatchOk {
+            value: json!({ "index": index, "text": text }),
+            changed: false,
+        })
+    }
+
     /// `remove_taste_note`: removes the note at `index` from the
     /// active profile; out-of-range errors list the valid indices and
     /// the notes. App state only — writes nothing to the doc.
@@ -9745,16 +9787,43 @@ impl Core {
     /// `export_taste`: writes [`taste::export_json`] of the ACTIVE
     /// profile to `path` (must end in `.taste`). The export carries
     /// only profile fields — paths and file names in the name/notes
-    /// are redacted to `[file]` and ids are random, never peer ids.
-    /// App state only — writes nothing to the doc.
+    /// are redacted to `[file]`, id runs to `[id]`, and ids are
+    /// random, never peer ids. App state only — writes nothing to
+    /// the doc.
     fn export_taste(&mut self, path: &str) -> Result<DispatchOk, CoreError> {
         if !path.ends_with(".taste") {
             return Err(invalid_args(format!(
                 "path must end in .taste (got \"{path}\"). Example: {{\"path\":\"/home/ada/my.taste\"}}"
             )));
         }
+        // Words the export must never carry: the stem of every
+        // imported audio file (project.audio names) and each library
+        // folder's basename — filtered through stem_is_sensitive so
+        // plain words like "samples" survive — plus this peer's own
+        // Loro id in decimal and hex, verbatim at any length since a
+        // short id would slip under the generic 16-char id rule.
+        let project = self.doc.materialize().project;
+        let mut known: Vec<String> = Vec::new();
+        for audio in project.audio.values() {
+            if let Some(stem) = Path::new(&audio.name).file_stem() {
+                let stem = stem.to_string_lossy();
+                if taste::stem_is_sensitive(&stem) {
+                    known.push(stem.into_owned());
+                }
+            }
+        }
+        for folder in &self.library_folders {
+            if let Some(base) = Path::new(folder).file_name() {
+                let base = base.to_string_lossy();
+                if taste::stem_is_sensitive(&base) {
+                    known.push(base.into_owned());
+                }
+            }
+        }
+        known.push(self.peer_id().to_string());
+        known.push(format!("{:x}", self.peer_id()));
         let active = self.taste.active();
-        fs::write(path, taste::export_json(active)).map_err(|e| {
+        fs::write(path, taste::export_json(active, &known)).map_err(|e| {
             CoreError::new("io", format!("cannot write taste file \"{path}\": {e}"))
         })?;
         Ok(DispatchOk {

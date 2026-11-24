@@ -260,6 +260,7 @@ mod tests {
                 "add_library_folder",
                 "remove_library_folder",
                 "add_taste_note",
+                "edit_taste_note",
                 "remove_taste_note",
                 "set_active_taste",
                 "export_taste",

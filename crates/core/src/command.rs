@@ -2478,6 +2478,26 @@ pub enum Command {
         text: String,
     },
 
+    /// Replace the text of one note in the active taste profile.
+    ///
+    /// `index`: a note index from `get_taste` → `active.notes`
+    /// (0-based, in list order); an out-of-range index errors and
+    /// lists the valid indices and the current notes, like
+    /// `remove_taste_note`. `text`: the new note text — 1–280
+    /// characters after trimming, like `add_taste_note` (empty or
+    /// longer errors naming the limit). The note at `index` is
+    /// replaced in place; the other notes keep their order. Taste
+    /// memory is app data, not project data: `changed:false`, NOT
+    /// undoable. Returns `{"index":<index>,"text":<new text>}`.
+    ///
+    /// Example: `{"cmd":"edit_taste_note","args":{"index":0,"text":"hats ~70% velocity"}}`
+    EditTasteNote {
+        /// 0-based index into `get_taste` → `active.notes`.
+        index: u64,
+        /// New note text, 1–280 characters after trimming.
+        text: String,
+    },
+
     /// Remove one note from the active taste profile by index.
     ///
     /// `index`: a note index from `get_taste` → `active.notes`
@@ -3086,6 +3106,7 @@ impl Command {
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
             Command::AddTasteNote { .. } => "add_taste_note",
+            Command::EditTasteNote { .. } => "edit_taste_note",
             Command::RemoveTasteNote { .. } => "remove_taste_note",
             Command::SetActiveTaste { .. } => "set_active_taste",
             Command::ExportTaste { .. } => "export_taste",
@@ -4499,6 +4520,13 @@ mod tests {
                 },
                 "add_taste_note",
             ),
+            (
+                Command::EditTasteNote {
+                    index: 0,
+                    text: String::new(),
+                },
+                "edit_taste_note",
+            ),
             (Command::RemoveTasteNote { index: 0 }, "remove_taste_note"),
             (
                 Command::SetActiveTaste {
@@ -4856,6 +4884,10 @@ mod tests {
                 path: String::new(),
             },
             Command::AddTasteNote {
+                text: String::new(),
+            },
+            Command::EditTasteNote {
+                index: 0,
                 text: String::new(),
             },
             Command::RemoveTasteNote { index: 0 },

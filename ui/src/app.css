@@ -2017,6 +2017,13 @@ input[type="password"]:focus {
   gap: var(--space-1);
 }
 
+/* The inline edit field takes the row's spare width — a long note
+ * never pushes Save/Cancel out of the panel. */
+.taste-notes li input {
+  flex: 1;
+  min-width: 0;
+}
+
 /* Mixer (F9): one docked strip per track, then returns, then master —
  * horizontal strip row inside the main view. Dark, flat, calm. */
 .mixer {

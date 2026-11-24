@@ -424,38 +424,162 @@ impl TasteStore {
 /// ids. (The file-backed store serializes verbatim instead, see
 /// [`write_profile`]: notes are the user's own text and must not be
 /// mangled on disk.)
-pub fn export_json(p: &TasteProfile) -> String {
+///
+/// `known` carries the local words an export must never leak: the
+/// caller passes the audio-file stems, library-folder names and peer
+/// ids the `Core` knows — stems filtered through
+/// [`stem_is_sensitive`], peer ids verbatim at any length.
+pub fn export_json(p: &TasteProfile, known: &[String]) -> String {
     let mut p = p.clone();
-    redact_for_export(&mut p);
+    redact_for_export(&mut p, known);
     serde_json::to_string_pretty(&p).unwrap_or_else(|_| "{}".to_string())
 }
 
-/// Redacts path and file-name tokens in `name` and `notes`, for the
-/// `.taste` export boundary only — the stored profile keeps the full
-/// text (call this on a clone made for export). A whitespace-separated
-/// token becomes `"[file]"` when it contains `'/'` or `'\'` (a path)
-/// or ends in `.<2–4 alphanumerics with at least one letter>` (a file
-/// name like `kick.wav`; a bare number like `3.14` is not redacted).
-/// Ids are random and stats carry no strings, so nothing else in the
-/// export can leak a path, a file name, or a peer id.
-pub fn redact_for_export(p: &mut TasteProfile) {
-    p.name = redact_text(&p.name);
+/// Redacts path, file-name and id tokens in `name` and `notes`, for
+/// the `.taste` export boundary only — the stored profile keeps the
+/// full text (call this on a clone made for export).
+///
+/// A whitespace-separated token becomes `"[file]"` when it contains
+/// `'/'` or `'\'` (a path) or ends in `.<2–4 alphanumerics with at
+/// least one letter>` (a file name like `kick.wav`; a bare number
+/// like `3.14` is not redacted). Inside a token, every run of ≥16
+/// ASCII hex chars — which covers all-digit runs, so a Loro u64 peer
+/// id (up to 20 digits) or an iroh endpoint id (64 hex) — becomes
+/// `"[id]"`, even glued to punctuation (`peer:1844…` → `peer:[id]`,
+/// `(abcd…,` → `([id],`). Before that, every `known` string found in
+/// the text on word boundaries (bounded by the text's edges or a
+/// non-`[0-9A-Za-z_]` char, ASCII case-insensitive — never a
+/// substring of a longer word) is replaced by `"[id]"` when it is
+/// all hex digits, `"[file]"` otherwise. `known` entries are used
+/// verbatim: callers filter file stems through [`stem_is_sensitive`]
+/// but pass peer ids at any length. Ids are random and stats carry
+/// no strings, so nothing else in the export can leak a path, a
+/// file name, or a peer id.
+pub fn redact_for_export(p: &mut TasteProfile, known: &[String]) {
+    p.name = redact_text(&p.name, known);
     for note in &mut p.notes {
-        *note = redact_text(note);
+        *note = redact_text(note, known);
     }
 }
 
-fn redact_text(s: &str) -> String {
-    s.split_whitespace()
+/// Whether a file stem or folder name is distinctive enough to hide
+/// at the export boundary: at least 4 chars AND either containing a
+/// digit, `'_'` or `'-'`, or at least 8 chars. Short plain words
+/// (`kick`, `amen`, `vocals`, `samples`) stay — they are ordinary
+/// vocabulary an exported note should be allowed to say — while
+/// stems like `secret_kick_sample`, `kick_01`, `amen-break` or
+/// `deepkick808` are unique enough that keeping them would name the
+/// user's files.
+pub fn stem_is_sensitive(stem: &str) -> bool {
+    let n = stem.chars().count();
+    n >= 4
+        && (n >= 8
+            || stem
+                .chars()
+                .any(|c| c.is_ascii_digit() || c == '_' || c == '-'))
+}
+
+fn redact_text(s: &str, known: &[String]) -> String {
+    // Known strings match on the whole text first: a stem may hold spaces.
+    redact_known(s, known)
+        .split_whitespace()
         .map(|tok| {
             if tok.contains('/') || tok.contains('\\') || looks_like_filename(tok) {
-                "[file]"
+                "[file]".to_string()
             } else {
-                tok
+                redact_id_runs(tok)
             }
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Replaces every run of ≥16 ASCII hex chars inside a token with
+/// `[id]` — in place, so ids glued to punctuation still redact
+/// (`peer:1844…` → `peer:[id]`). All-digit runs are hex runs too, so
+/// a Loro u64 peer id (up to 20 digits) and an iroh endpoint id (64
+/// lowercase hex) are both caught; ≥16 chars made only of `a–f`
+/// letters are a rare, acceptable casualty. Byte-safe: non-ASCII
+/// chars are never hex digits, so they simply bound a run. Shorter
+/// runs — tempos, percentages, `16ths`, `deadbeef-style` — are left
+/// alone.
+fn redact_id_runs(tok: &str) -> String {
+    // Bytes here equal chars: only ASCII hex digits join a run.
+    if tok.len() < 16 {
+        return tok.to_string();
+    }
+    let mut out = String::with_capacity(tok.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        if run.len() >= 16 {
+            out.push_str("[id]");
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for c in tok.chars() {
+        if c.is_ascii_hexdigit() {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// Replaces every `known` string found inside `tok` on word
+/// boundaries — bounded by the text's edges or a
+/// non-`[0-9A-Za-z_]` character, ASCII case-insensitive — with
+/// `"[id]"` when the match is all ASCII hex digits (a peer id),
+/// `"[file]"` otherwise (a file stem or folder name). Never a
+/// substring of a longer word: `x_secret_kick_sample` stays (the
+/// `_` makes it one word), while `secret_kick_sample,` and
+/// `(the_secret)` redact.
+fn redact_known(tok: &str, known: &[String]) -> String {
+    let mut needles: Vec<&str> = known
+        .iter()
+        .map(String::as_str)
+        .filter(|k| !k.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return tok.to_string();
+    }
+    // Longest first so overlapping stems resolve deterministically.
+    needles.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    needles.dedup();
+    let word_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(tok.len());
+    let mut i = 0;
+    // `i` only ever advances over a whole char or a match whose end
+    // `str::get` proved a boundary, so `tok[..i]`/`tok[i..]` never
+    // slice mid-char.
+    while i < tok.len() {
+        let hit = needles.iter().find(|k| {
+            tok.get(i..i + k.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(k))
+                && tok[..i].chars().next_back().is_none_or(|c| !word_char(c))
+                && tok[i + k.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !word_char(c))
+        });
+        if let Some(k) = hit {
+            out.push_str(if k.bytes().all(|b| b.is_ascii_hexdigit()) {
+                "[id]"
+            } else {
+                "[file]"
+            });
+            i += k.len();
+        } else {
+            let c = tok[i..].chars().next().expect("i < tok.len()");
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
 }
 
 /// `name.ext` where `ext` is 2–4 ASCII alphanumerics including at
@@ -911,7 +1035,7 @@ mod tests {
     fn taste_import_duplicate_id_gets_fresh_id() {
         let mut store = TasteStore::in_memory();
         let original_id = store.active().id.clone();
-        let dup = parse_profile(&export_json(store.active())).unwrap();
+        let dup = parse_profile(&export_json(store.active(), &[])).unwrap();
         assert_eq!(dup.id, original_id);
         let new_id = store.insert(dup).unwrap();
         assert_ne!(new_id, original_id);
@@ -937,7 +1061,7 @@ mod tests {
             stats: s,
             notes: vec!["hats at ~60% velocity".to_string()],
         };
-        let out = export_json(&p);
+        let out = export_json(&p, &[]);
         assert!(!out.contains('/'), "{out}");
         assert!(!out.contains('\\'), "{out}");
         let back = parse_profile(&out).unwrap();
@@ -960,7 +1084,7 @@ mod tests {
         };
         let stored = serde_json::to_string_pretty(&p).unwrap();
         assert!(stored.contains("/home/ada/secret_kick.wav"));
-        let out = export_json(&p);
+        let out = export_json(&p, &[]);
         assert!(!out.contains('/'), "{out}");
         assert!(!out.contains('\\'), "{out}");
         assert!(!out.contains("secret_kick"), "{out}");
@@ -970,9 +1094,81 @@ mod tests {
         assert!(out.contains("3.14"), "{out}");
         // Redaction works on a clone — the source profile is untouched.
         assert_eq!(p.name, "from /home/ada");
-        redact_for_export(&mut p);
+        redact_for_export(&mut p, &[]);
         assert_eq!(p.name, "from [file]");
         let back = parse_profile(&out).unwrap();
         assert!(back.notes[0].contains("[file]"));
+    }
+
+    #[test]
+    fn taste_export_redacts_ids_and_known_stems() {
+        let endpoint = "0123456789abcdef".repeat(4); // 64 hex, iroh-shaped
+        let peer = "18446744073709551615"; // u64 max, Loro-peer-shaped
+        let mut p = TasteProfile {
+            id: fresh_id(),
+            name: format!("peer {peer}"),
+            stats: TasteStats::default(),
+            notes: vec![
+                format!("endpoint {endpoint} and peer:{peer}"),
+                format!("glued ({endpoint},) next"),
+                "stem kick_01, and the_secret here".to_string(),
+                "x_the_secret is one longer word — it stays".to_string(),
+                "ordinary: 97 bpm, deadbeef-style decade, 16ths, ~60% velocity, 3.14".to_string(),
+                "café 42".to_string(),
+                "like My Kick Loop, ok".to_string(),
+            ],
+        };
+        let known = vec![
+            "my kick loop".to_string(),
+            "kick_01".to_string(),
+            "the_secret".to_string(),
+            peer.to_string(),
+        ];
+        let out = export_json(&p, &known);
+        for leak in [peer, &endpoint, "kick_01"] {
+            assert!(!out.contains(leak), "export leaks {leak:?}:\n{out}");
+        }
+        // The bare-stem and boundary cases redact to [file]…
+        assert!(out.contains("stem [file], and [file] here"), "{out}");
+        // …inside punctuation, too.
+        assert!(out.contains("peer:[id]"), "{out}");
+        assert!(out.contains("([id],)"), "{out}");
+        assert!(out.contains("like [file], ok"), "{out}");
+        // …while ordinary text and a longer word containing a stem
+        // survive verbatim.
+        for keep in [
+            "97 bpm",
+            "deadbeef-style decade",
+            "16ths",
+            "~60% velocity",
+            "3.14",
+            "x_the_secret",
+            "café 42",
+        ] {
+            assert!(out.contains(keep), "export mangled {keep:?}:\n{out}");
+        }
+        assert_eq!(parse_profile(&out).unwrap().notes.len(), p.notes.len());
+        // export_json cloned — the stored profile is untouched.
+        assert!(p.notes[0].contains(&endpoint));
+        // Weird input (multi-byte, empty) never panics.
+        redact_for_export(&mut p, &[]);
+        assert_eq!(p.notes[5], "café 42");
+    }
+
+    #[test]
+    fn stem_is_sensitive_rule() {
+        for yes in [
+            "secret_kick_sample",
+            "kick_01",
+            "amen-break",
+            "beat99",
+            "mysamples",
+            "deepkick808",
+        ] {
+            assert!(stem_is_sensitive(yes), "{yes}");
+        }
+        for no in ["", "808", "kick", "amen", "vocals", "samples"] {
+            assert!(!stem_is_sensitive(no), "{no}");
+        }
     }
 }

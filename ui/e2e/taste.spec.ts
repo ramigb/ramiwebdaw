@@ -119,8 +119,29 @@ test("taste note round trip: export, import, set active, get_taste returns it", 
 
     // THE GESTURE: type a note, click Add — it lands on the active
     // profile and is listed (UI and engine agree).
-    await page.getByTestId("taste-note-input").fill(note);
+    await page.getByTestId("taste-note-input").fill(`${note} tpyo`);
     await page.getByTestId("taste-note-add").click();
+    await expect(page.getByTestId("taste-section")).toContainText(
+      `${note} tpyo`,
+    );
+
+    // Fix the typo in place: Edit, retype, Enter (C-289).
+    const row = page.locator(".taste-notes li", { hasText: `${note} tpyo` });
+    const n = (await row
+      .getByRole("button", { name: /^Edit note / })
+      .getAttribute("aria-label"))!.replace("Edit note ", "");
+    await row
+      .getByRole("button", { name: `Edit note ${n}`, exact: true })
+      .click();
+    const field = page.getByLabel(`Note ${n} text`);
+    await expect(field).toBeFocused();
+    await field.fill(note);
+    await page.screenshot({
+      path: "test-results/screens/M14/taste-note-edit.png",
+    });
+    await field.press("Enter");
+    await expect(field).toHaveCount(0);
+    await expect(page.getByTestId("taste-section")).not.toContainText("tpyo");
     await expect(page.getByTestId("taste-section")).toContainText(note);
     expect(activeNotes(await getTaste(page))).toContain(note);
 

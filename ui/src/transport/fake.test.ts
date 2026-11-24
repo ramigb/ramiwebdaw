@@ -4452,6 +4452,52 @@ describe("FakeTransport taste", () => {
     expect((await getTaste(t)).active.notes).toEqual([]);
   });
 
+  it("edit_taste_note replaces the note in place, with add/remove's errors", async () => {
+    const t = new FakeTransport();
+    await cmd(t, "add_taste_note", { text: "hats ~60% velocity" });
+    await cmd(t, "add_taste_note", { text: "soft kick" });
+
+    // Trimming like add_taste_note; the other note stays put.
+    const r = await cmd(t, "edit_taste_note", {
+      index: 1,
+      text: "  dry kick  ",
+    });
+    expect(r).toEqual({
+      ok: true,
+      value: { index: 1, text: "dry kick" },
+      changed: false,
+    });
+    expect((await getTaste(t)).active.notes).toEqual([
+      "hats ~60% velocity",
+      "dry kick",
+    ]);
+
+    // A bad index reuses remove's out-of-range text, listing notes.
+    const bad = await cmd(t, "edit_taste_note", { index: 5, text: "x" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.code).toBe("invalid_args");
+      expect(bad.error.message).toContain("0..1");
+      expect(bad.error.message).toContain("hats ~60% velocity");
+    }
+
+    // Empty or over-long text reuses add's 1–280 bound.
+    for (const text of ["   ", "x".repeat(281)]) {
+      const badText = await cmd(t, "edit_taste_note", { index: 0, text });
+      expect(badText.ok).toBe(false);
+      if (!badText.ok) {
+        expect(badText.error.code).toBe("invalid_args");
+        expect(badText.error.message).toMatch(/1–280/);
+      }
+    }
+    expect((await getTaste(t)).active.notes).toEqual([
+      "hats ~60% velocity",
+      "dry kick",
+    ]);
+    // Taste is app data: still no undo entry.
+    expect((await getContext(t)).can_undo).toBe(false);
+  });
+
   it("export → import → set_active_taste: get_taste reports the imported profile", async () => {
     const t = new FakeTransport();
     await cmd(t, "add_taste_note", { text: "hats ~60% velocity" });

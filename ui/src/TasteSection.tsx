@@ -190,6 +190,8 @@ export default function TasteSection(props: {
 }) {
   const [view, setView] = createSignal<TasteView>(EMPTY_TASTE);
   const [noteDraft, setNoteDraft] = createSignal("");
+  const [editingNote, setEditingNote] = createSignal<number | null>(null);
+  const [editDraft, setEditDraft] = createSignal("");
   const [exportPath, setExportPath] = createSignal("");
   const [importPath, setImportPath] = createSignal("");
   // The inline path fields stay folded away behind the Export…/Import…
@@ -233,6 +235,7 @@ export default function TasteSection(props: {
       .dispatch({ cmd: "set_active_taste", args: { profile_id: id } })
       .then((r) => {
         if (r.ok) {
+          cancelEdit();
           setError(null);
           refresh();
         } else {
@@ -262,10 +265,44 @@ export default function TasteSection(props: {
       .dispatch({ cmd: "remove_taste_note", args: { index } })
       .then((r) => {
         if (r.ok) {
+          cancelEdit();
           setError(null);
           refresh();
         } else {
           setError(uiError("remove the note", r.error));
+        }
+      });
+  };
+
+  const startEdit = (index: number) => {
+    setEditingNote(index);
+    setEditDraft(view().notes[index] ?? "");
+  };
+
+  const cancelEdit = () => {
+    setEditingNote(null);
+    setEditDraft("");
+  };
+
+  const saveEdit = () => {
+    const index = editingNote();
+    if (index === null) return;
+    const text = editDraft().trim();
+    if (text === "") return;
+    // An unchanged save just folds the field back — nothing to send.
+    if (text === view().notes[index]) {
+      cancelEdit();
+      return;
+    }
+    props.transport
+      .dispatch({ cmd: "edit_taste_note", args: { index, text } })
+      .then((r) => {
+        if (r.ok) {
+          cancelEdit();
+          setError(null);
+          refresh();
+        } else {
+          setError(uiError("edit the note", r.error));
         }
       });
   };
@@ -404,15 +441,70 @@ export default function TasteSection(props: {
           <For each={view().notes}>
             {(note, i) => (
               <li class="settings-note">
-                {note}
-                <button
-                  type="button"
-                  data-testid={`taste-note-remove-${i()}`}
-                  title="Remove this note from the active taste profile."
-                  onClick={() => removeNote(i())}
+                <Show
+                  when={editingNote() === i()}
+                  fallback={
+                    <>
+                      {note}
+                      <button
+                        type="button"
+                        data-testid={`taste-note-edit-${i()}`}
+                        aria-label={`Edit note ${i() + 1}`}
+                        title="Edit this note."
+                        onClick={() => startEdit(i())}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`taste-note-remove-${i()}`}
+                        title="Remove this note from the active taste profile."
+                        onClick={() => removeNote(i())}
+                      >
+                        Remove
+                      </button>
+                    </>
+                  }
                 >
-                  Remove
-                </button>
+                  <input
+                    data-testid={`taste-note-edit-input-${i()}`}
+                    type="text"
+                    aria-label={`Note ${i() + 1} text`}
+                    title="Edit this taste note — Enter saves, Escape cancels."
+                    value={editDraft()}
+                    // The ref runs before the Show inserts the
+                    // input — focus on a detached element is a
+                    // no-op, so it waits a microtask.
+                    ref={(el) => {
+                      queueMicrotask(() => {
+                        el.focus();
+                        el.select();
+                      });
+                    }}
+                    onInput={(e) => setEditDraft(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") saveEdit();
+                      if (e.key === "Escape") cancelEdit();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid={`taste-note-save-${i()}`}
+                    title="Save the edited note."
+                    disabled={editDraft().trim() === ""}
+                    onClick={saveEdit}
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`taste-note-cancel-${i()}`}
+                    title="Discard the edit."
+                    onClick={cancelEdit}
+                  >
+                    Cancel
+                  </button>
+                </Show>
               </li>
             )}
           </For>

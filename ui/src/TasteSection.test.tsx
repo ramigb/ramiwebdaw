@@ -60,6 +60,143 @@ describe("settings taste section", () => {
     expect((await getTaste(transport)).active.notes).toEqual([]);
   });
 
+  it("taste: editing a note inline dispatches edit_taste_note on Enter", async () => {
+    const transport = new FakeTransport();
+    await transport.dispatch({
+      cmd: "add_taste_note",
+      args: { text: "hats ~60% velocity" },
+    });
+    const { getByTestId, queryByTestId, queryByText } = renderPanel(transport);
+    await waitFor(() => getByTestId("taste-note-edit-0"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId("taste-note-edit-0"));
+    const input = (await waitFor(() =>
+      getByTestId("taste-note-edit-input-0"),
+    )) as HTMLInputElement;
+    expect(input.value).toBe("hats ~60% velocity");
+    expect(document.activeElement).toBe(input);
+    // The note text and its Edit/Remove buttons fold away while editing.
+    expect(queryByTestId("taste-note-remove-0")).toBeNull();
+
+    fireEvent.input(input, { target: { value: "likes swung 16ths" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(spy).toHaveBeenCalledWith({
+      cmd: "edit_taste_note",
+      args: { index: 0, text: "likes swung 16ths" },
+    });
+    await waitFor(() =>
+      expect(queryByTestId("taste-note-edit-input-0")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(queryByText("likes swung 16ths")).not.toBeNull(),
+    );
+    expect((await getTaste(transport)).active.notes).toEqual([
+      "likes swung 16ths",
+    ]);
+  });
+
+  it("taste: Escape or Cancel discards the edit without dispatching", async () => {
+    const transport = new FakeTransport();
+    await transport.dispatch({
+      cmd: "add_taste_note",
+      args: { text: "soft kick" },
+    });
+    const { getByTestId, queryByTestId, queryByText } = renderPanel(transport);
+    await waitFor(() => getByTestId("taste-note-edit-0"));
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId("taste-note-edit-0"));
+    const input = (await waitFor(() =>
+      getByTestId("taste-note-edit-input-0"),
+    )) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "changed" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() =>
+      expect(queryByTestId("taste-note-edit-input-0")).toBeNull(),
+    );
+
+    // Same for the Cancel button.
+    fireEvent.click(getByTestId("taste-note-edit-0"));
+    const input2 = (await waitFor(() =>
+      getByTestId("taste-note-edit-input-0"),
+    )) as HTMLInputElement;
+    fireEvent.input(input2, { target: { value: "changed" } });
+    fireEvent.click(getByTestId("taste-note-cancel-0"));
+    await waitFor(() =>
+      expect(queryByTestId("taste-note-edit-input-0")).toBeNull(),
+    );
+
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd: string }).cmd === "edit_taste_note",
+      ),
+    ).toEqual([]);
+    expect(queryByText("soft kick")).not.toBeNull();
+    expect((await getTaste(transport)).active.notes).toEqual(["soft kick"]);
+  });
+
+  it("taste: an empty edit disables Save; an unchanged one just closes", async () => {
+    const transport = new FakeTransport();
+    await transport.dispatch({
+      cmd: "add_taste_note",
+      args: { text: "soft kick" },
+    });
+    const { getByTestId, queryByTestId } = renderPanel(transport);
+    await waitFor(() => getByTestId("taste-note-edit-0"));
+
+    fireEvent.click(getByTestId("taste-note-edit-0"));
+    const input = (await waitFor(() =>
+      getByTestId("taste-note-edit-input-0"),
+    )) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "   " } });
+    expect(
+      (getByTestId("taste-note-save-0") as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Back to the stored text: Save folds the field, no dispatch.
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.input(input, { target: { value: "soft kick" } });
+    expect(
+      (getByTestId("taste-note-save-0") as HTMLButtonElement).disabled,
+    ).toBe(false);
+    fireEvent.click(getByTestId("taste-note-save-0"));
+    await waitFor(() =>
+      expect(queryByTestId("taste-note-edit-input-0")).toBeNull(),
+    );
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd: string }).cmd === "edit_taste_note",
+      ),
+    ).toEqual([]);
+  });
+
+  it("taste: an edit error reads like the other taste errors", async () => {
+    const transport = new FakeTransport();
+    await transport.dispatch({
+      cmd: "add_taste_note",
+      args: { text: "soft kick" },
+    });
+    const { getByTestId } = renderPanel(transport);
+    await waitFor(() => getByTestId("taste-note-edit-0"));
+
+    fireEvent.click(getByTestId("taste-note-edit-0"));
+    const input = (await waitFor(() =>
+      getByTestId("taste-note-edit-input-0"),
+    )) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "x".repeat(281) } });
+    fireEvent.click(getByTestId("taste-note-save-0"));
+
+    await waitFor(() =>
+      expect(getByTestId("taste-error").textContent).toContain(
+        "Couldn't edit the note.",
+      ),
+    );
+    // Plain language on screen; the agent-facing detail sits on title.
+    expect(getByTestId("taste-error").textContent).not.toContain("{");
+    expect(getByTestId("taste-error").title).toContain("1–280");
+  });
+
   it("taste: picking a profile dispatches set_active_taste", async () => {
     const transport = new FakeTransport();
     transport.fakeTasteFiles.set("/tmp/sam.taste", SAM_TASTE);

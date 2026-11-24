@@ -3995,6 +3995,39 @@
         "type": "object"
       },
       {
+        "description": "Replace the text of one note in the active taste profile.\n\n`index`: a note index from `get_taste` → `active.notes`\n(0-based, in list order); an out-of-range index errors and\nlists the valid indices and the current notes, like\n`remove_taste_note`. `text`: the new note text — 1–280\ncharacters after trimming, like `add_taste_note` (empty or\nlonger errors naming the limit). The note at `index` is\nreplaced in place; the other notes keep their order. Taste\nmemory is app data, not project data: `changed:false`, NOT\nundoable. Returns `{\"index\":<index>,\"text\":<new text>}`.\n\nExample: `{\"cmd\":\"edit_taste_note\",\"args\":{\"index\":0,\"text\":\"hats ~70% velocity\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "index": {
+                "description": "0-based index into `get_taste` → `active.notes`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "text": {
+                "description": "New note text, 1–280 characters after trimming.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "index",
+              "text"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "edit_taste_note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Remove one note from the active taste profile by index.\n\n`index`: a note index from `get_taste` → `active.notes`\n(0-based, in list order). An out-of-range index errors and\nlists the valid indices and the current notes. Taste memory is\napp data, not project data: `changed:false`, NOT undoable.\nReturns `{\"index\":<removed index>,\"count\":<notes left>}`.\n\nExample: `{\"cmd\":\"remove_taste_note\",\"args\":{\"index\":0}}`",
         "properties": {
           "args": {

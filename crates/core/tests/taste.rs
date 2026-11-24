@@ -99,9 +99,23 @@ fn taste_export_contains_no_paths_names_or_peer_ids() {
     .expect("import_audio");
 
     populate_stats(&mut core);
+    // One note carrying every leak shape: a real path, the bare stem,
+    // this peer's Loro id (decimal and hex), an iroh-shaped 64-hex
+    // endpoint id, and ids glued to punctuation — alongside ordinary
+    // music text that must survive verbatim.
+    let peer_dec = core.peer_id().to_string();
+    let peer_hex = format!("{:x}", core.peer_id());
+    let endpoint = "0123456789abcdef".repeat(4); // 64 hex chars
     add_note(
         &mut core,
-        "hats ~60% velocity, see /home/ada/secret_kick_sample.wav",
+        "hats ~60% velocity, 97 bpm, deadbeef-style decade, 16ths, \
+         see /home/ada/secret_kick_sample.wav, stem secret_kick_sample",
+    );
+    add_note(
+        &mut core,
+        &format!(
+            "peer {peer_dec} hex {peer_hex} ep {endpoint} glued peer:{peer_dec} ({endpoint}),"
+        ),
     );
     // The display name is app-level identity (C-341): it must never
     // ride a taste export either.
@@ -118,30 +132,134 @@ fn taste_export_contains_no_paths_names_or_peer_ids() {
     assert_eq!(v["profile_id"].as_str().unwrap(), core.taste().active().id);
 
     let file = fs::read_to_string(&out).unwrap();
-    // Nothing local leaks: not the temp dir, not the file name, not
-    // the path in the note, not the core's Loro peer id (decimal or
-    // hex), not the display name.
+    // Nothing local leaks: not the temp dir, not the file name or its
+    // bare stem, not the path in the note, not the core's Loro peer id
+    // (decimal or hex), not the endpoint id, not the display name.
     for leak in [
         dir.path().to_string_lossy().into_owned(),
         "secret_kick_sample".to_string(),
         ".wav".to_string(),
         "/home".to_string(),
         "\\".to_string(),
-        core.peer_id().to_string(),
-        format!("{:x}", core.peer_id()),
+        peer_dec,
+        peer_hex,
+        endpoint,
         "Ada".to_string(),
         "Lovelace".to_string(),
     ] {
         assert!(!file.contains(&leak), "export leaks {leak:?}:\n{file}");
     }
-    // The note itself survives — only its path token is redacted.
-    assert!(file.contains("hats ~60% velocity"), "{file}");
+    // Ordinary text survives verbatim — only ids and file tokens are
+    // redacted.
+    for keep in [
+        "hats ~60% velocity",
+        "97 bpm",
+        "deadbeef-style decade",
+        "16ths",
+    ] {
+        assert!(file.contains(keep), "export mangled {keep:?}:\n{file}");
+    }
     assert!(file.contains("[file]"), "{file}");
+    assert!(file.contains("[id]"), "{file}");
+    // The profile id still rides the export — it is the import handle.
+    assert!(file.contains(&core.taste().active().id), "{file}");
     // And the file is a profile `import_taste` would accept.
     assert_eq!(
         rdaw_core::taste::parse_profile(&file).unwrap().notes.len(),
-        1
+        2
     );
+}
+
+#[test]
+fn edit_taste_note_replaces_in_place() {
+    let mut core = Core::new_empty();
+    add_note(&mut core, "first");
+    add_note(&mut core, "second");
+    add_note(&mut core, "third");
+
+    // Replaces only the addressed note, trimming like add.
+    let v = core
+        .dispatch(
+            Command::EditTasteNote {
+                index: 1,
+                text: "  second edited  ".to_string(),
+            },
+            user(),
+        )
+        .expect("edit_taste_note")
+        .value;
+    assert_eq!(v["index"], json!(1));
+    assert_eq!(v["text"], json!("second edited"));
+    assert_eq!(
+        get_taste(&core)["active"]["notes"],
+        json!(["first", "second edited", "third"])
+    );
+
+    // changed:false, nothing undoable — app data like its siblings.
+    let ok = core
+        .dispatch(
+            Command::EditTasteNote {
+                index: 0,
+                text: "first edited".to_string(),
+            },
+            user(),
+        )
+        .expect("edit_taste_note");
+    assert!(!ok.changed);
+    let undone = core.dispatch(Command::Undo {}, user()).unwrap().value;
+    assert_eq!(undone["undone"], json!(false));
+
+    // Bad index → the valid range + the notes.
+    let e = core
+        .dispatch(
+            Command::EditTasteNote {
+                index: 9,
+                text: "nope".to_string(),
+            },
+            user(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains('9'), "{}", e.message);
+    assert!(e.message.contains("0..2"), "{}", e.message);
+    assert!(e.message.contains("first edited"), "{}", e.message);
+
+    // Empty or over-long text names the limit.
+    for text in ["", "   ", &"x".repeat(281)] {
+        let e = core
+            .dispatch(
+                Command::EditTasteNote {
+                    index: 0,
+                    text: text.to_string(),
+                },
+                user(),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_args");
+        assert!(e.message.contains("280"), "{}", e.message);
+    }
+    // Failed edits changed nothing.
+    assert_eq!(
+        get_taste(&core)["active"]["notes"],
+        json!(["first edited", "second edited", "third"])
+    );
+
+    // File-backed store: the edit is persisted like add/remove.
+    let dir = TempDir::new().unwrap();
+    let mut a = Core::new_empty();
+    a.set_taste_dir(dir.path().to_path_buf()).unwrap();
+    add_note(&mut a, "old text");
+    a.dispatch(
+        Command::EditTasteNote {
+            index: 0,
+            text: "new text".to_string(),
+        },
+        user(),
+    )
+    .expect("edit_taste_note");
+    let mut b = Core::new_empty();
+    b.set_taste_dir(dir.path().to_path_buf()).unwrap();
+    assert_eq!(get_taste(&b)["active"]["notes"], json!(["new text"]));
 }
 
 #[test]
@@ -563,6 +681,65 @@ fn keeping_high_swing_dice_results_shifts_swing_mean() {
         "swing mean {} did not rise above {}",
         swing.mean,
         start.mean + 0.2
+    );
+}
+
+#[test]
+fn naturally_high_swing_dice_result_shifts_swing_mean() {
+    let mut core = Core::new_empty();
+    // Same setup: a profile that so far only saw low-swing keeps.
+    for _ in 0..3 {
+        core.taste_mut().active_mut().stats.record_swing(0.1);
+    }
+    let start = core.taste().active().stats.swing;
+    assert_eq!(start.n, 3);
+
+    // This time the roll itself produces the high swing — no
+    // SetSwing anywhere. Each dice call perturbs the ACTIVE
+    // variant's swing, so repeated rolls on one slot random-walk it
+    // up; search seeds until a result pattern clears 0.5. Rolled
+    // with use_taste:false so the profile's low swing mean does not
+    // pull each draw back down.
+    let (_t, _p, slot) = make_slot(&mut core);
+    let mut found: Option<(u64, i64, f64)> = None;
+    for seed in 0..500_u64 {
+        let v = dispatch(
+            &mut core,
+            Command::Dice {
+                slot: slot.clone(),
+                strength: 0.6,
+                seed: Some(seed),
+                focus: None,
+                use_taste: Some(false),
+            },
+        );
+        let pid = v["pattern_id"].as_str().expect("pattern_id");
+        let swung = core.project().patterns[pid].swing;
+        if swung > 0.5 {
+            found = Some((seed, v["index"].as_i64().expect("index"), swung));
+            break;
+        }
+    }
+    let (seed, index, swung) =
+        found.expect("no seed in 0..500 rolled swing > 0.5 without SetSwing");
+    assert!(swung > 0.5, "seed {seed}: swing {swung}");
+
+    dispatch(
+        &mut core,
+        Command::SetKeeper {
+            slot,
+            index: Some(Some(index)),
+        },
+    );
+
+    let swing = core.taste().active().stats.swing;
+    assert_eq!(swing.n, start.n + 1);
+    // The recorded sample is exactly the rolled swing: mean of
+    // {0.1×3, swung}.
+    assert!(
+        (swing.mean - (0.3 + swung) / 4.0).abs() < 1e-9,
+        "seed {seed}: swing mean {} != rolled {swung} folded in",
+        swing.mean
     );
 }
 
