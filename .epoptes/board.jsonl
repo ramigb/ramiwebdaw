@@ -1609,3 +1609,35 @@
 {"ts":"2026-11-24T01:16:53.302Z","op":"set","id":"C-229","by":"orchestrator","cycle":65,"column":"done"}
 {"ts":"2026-11-24T01:16:53.306Z","op":"comment","id":"C-229","text":"skip message fixed, pad + other loop distractors added","by":"orchestrator","cycle":65}
 {"ts":"2026-11-24T01:16:53.652Z","op":"comment","id":"C-345","text":"c65: done C-189, C-159, C-160, C-162, C-286, C-287, C-289, C-226, C-228, C-229 (10 cards; check.sh + M11 check green). Left: C-140, C-155, C-195, C-196, C-245, C-260, C-261, C-263. C-69 blocked (Windows).","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T01:31:05.683Z","op":"set","id":"C-195","by":"orchestrator","cycle":66,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T01:31:06.022Z","op":"set","id":"C-196","by":"orchestrator","cycle":66,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T01:40:10.432Z","op":"set","id":"C-195","by":"orchestrator","cycle":66,"column":"review"}
+{"ts":"2026-11-24T01:40:10.729Z","op":"set","id":"C-196","by":"orchestrator","cycle":66,"column":"review"}
+{"ts":"2026-11-24T01:44:09.291Z","op":"comment","id":"C-195","text":"c66: tests green, both mutations red, M9 section passes. Waiting for check.sh.","by":"orchestrator","cycle":66}
+{"ts":"2026-11-24T01:44:09.600Z","op":"set","id":"C-155","by":"orchestrator","cycle":66,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T01:44:09.907Z","op":"set","id":"C-245","by":"orchestrator","cycle":66,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T01:57:05.445Z","op":"set","id":"C-155","by":"orchestrator","cycle":66,"column":"review"}
+{"ts":"2026-11-24T01:57:05.813Z","op":"set","id":"C-245","by":"orchestrator","cycle":66,"column":"review"}
+{"ts":"2026-11-24T02:09:29.419Z","op":"set","id":"C-195","by":"orchestrator","cycle":66,"column":"done"}
+{"ts":"2026-11-24T02:09:29.422Z","op":"comment","id":"C-195","text":"limiter_distortion_baseline: THD and crest pinned; mutation turns it red","by":"orchestrator","cycle":66}
+{"ts":"2026-11-24T02:09:29.731Z","op":"set","id":"C-196","by":"orchestrator","cycle":66,"column":"done"}
+{"ts":"2026-11-24T02:09:29.734Z","op":"comment","id":"C-196","text":"track_order validated once at set_track_order, off the audio thread; >64 tracks covered","by":"orchestrator","cycle":66}
+{"ts":"2026-11-24T02:09:30.058Z","op":"set","id":"C-155","by":"orchestrator","cycle":66,"column":"done"}
+{"ts":"2026-11-24T02:09:30.061Z","op":"comment","id":"C-155","text":"render_and_analyze moment|branch, read-only; branch-only audio renders","by":"orchestrator","cycle":66}
+{"ts":"2026-11-24T02:09:30.385Z","op":"set","id":"C-245","by":"orchestrator","cycle":66,"column":"done"}
+{"ts":"2026-11-24T02:09:30.389Z","op":"comment","id":"C-245","text":"push_project_change: no placeholder Commands left","by":"orchestrator","cycle":66}
+{"ts":"2026-11-24T02:09:31.378Z","op":"set","id":"C-260","by":"orchestrator","cycle":66,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T02:09:31.686Z","op":"set","id":"C-261","by":"orchestrator","cycle":66,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T02:28:02.107Z","op":"set","id":"C-263","by":"orchestrator","cycle":66,"column":"doing","assignee":"frontend"}
+{"ts":"2026-11-24T02:30:58.486Z","op":"set","id":"C-260","by":"orchestrator","cycle":66,"column":"review"}
+{"ts":"2026-11-24T02:30:58.788Z","op":"set","id":"C-261","by":"orchestrator","cycle":66,"column":"review"}
+{"ts":"2026-11-24T02:32:33.101Z","op":"set","id":"C-260","by":"orchestrator","cycle":66,"column":"doing"}
+{"ts":"2026-11-24T02:41:59.975Z","op":"set","id":"C-260","by":"orchestrator","cycle":66,"column":"review"}
+{"ts":"2026-11-24T02:44:59.295Z","op":"set","id":"C-263","by":"orchestrator","cycle":66,"column":"review"}
+{"ts":"2026-11-24T03:06:23.409Z","op":"set","id":"C-260","by":"orchestrator","cycle":66,"column":"done"}
+{"ts":"2026-11-24T03:06:23.412Z","op":"comment","id":"C-260","text":"record_bars is a job: Stop/cancel, bars_done, nothing blocks; deviation logged","by":"orchestrator","cycle":66}
+{"ts":"2026-11-24T03:06:23.713Z","op":"set","id":"C-261","by":"orchestrator","cycle":66,"column":"done"}
+{"ts":"2026-11-24T03:06:23.718Z","op":"comment","id":"C-261","text":"playhead restored only when the take started from stopped","by":"orchestrator","cycle":66}
+{"ts":"2026-11-24T03:06:24.020Z","op":"set","id":"C-263","by":"orchestrator","cycle":66,"column":"done"}
+{"ts":"2026-11-24T03:06:24.023Z","op":"comment","id":"C-263","text":"status counts bars, docked Stop, top bar shows playing","by":"orchestrator","cycle":66}
+{"ts":"2026-11-24T03:13:45.776Z","op":"comment","id":"C-345","text":"c66: done C-195, C-196, C-155, C-245, C-260, C-261, C-263 (7 cards; check.sh + M7, M9, M13 checks green). Left: C-140 (brief ready). C-69 blocked (Windows). Please check on Windows: Hum a take, press Stop, and that a landed take shows up without a manual refresh (src-tauri edit, not compiled here).","by":"orchestrator","cycle":66}

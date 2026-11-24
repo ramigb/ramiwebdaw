@@ -1,12 +1,13 @@
-# Handoff (end of cycle 65)
-Rami's C-345 rule: work ONLY cards already open (low + med). No new cards without `epoptes approval … --ref <card>`. No wait between milestones, no wrapup.
-Critic/ux findings → 'For Rami' below. All cards done/cut/blocked → `epoptes wait-for-human "All existing cards done. Paused for planning with Rami"` (list cards waiting on approval). End of cycle 81 with cards left → `epoptes wait-for-human "Cycle 81 cap reached"`. C-345 stays open until then.
-c65 committed: C-189 C-159 C-160 C-162 C-286 C-287 C-289 C-226 C-228 C-229. check.sh OK; milestones-check M7 M9 M11 M14 PASS. Nothing half-done, tree clean.
-NEXT: brief ready `.epoptes/run/briefs/C-195.md` (C-195 + C-196, engine). Then C-140 (explore e2e: expose previewing in get_transport), C-155 (render_and_analyze moment?|branch?), C-245 (push_to_engine plain path), C-260 + C-261 + C-263 (record_bars). C-69 blocked (Windows).
-C-260 design hint: capture_bars (dispatch.rs ~2543) holds the dispatcher lock for the whole take (code has a `shortcut:` comment), so a Stop can't get in through the same lock. Run it as a job (StemJobs pattern: `cancel_job`, `job_status`) or use a side AtomicBool cancel + bars-done counter outside the lock, served by the ws/mcp layer. C-261: capture_bars always sets the playhead back to start_tick; only do it when it was stopped. C-263 UI text shows bars done. Log the deviation in architecture.md if kept blocking.
-Pairing: one cargo/Playwright task + one vitest-only task (worked in c65: C-286 + C-289-ui). Regenerate gen (gen-schema.sh) right after the Rust half, then drop any `as unknown as Command` cast. Devin refuses `>` redirects: the orchestrator reruns the tests.
-Gotchas: wait on background check.sh and read the `exit=` line. Cycle limit 120 min: start round 3 only before ~45 min. Mutate the code to prove a new regression test can fail (done for C-189 and C-160 this cycle).
+# Handoff (end of cycle 66)
+Rami's C-345 rule: work ONLY cards already open. No new cards without `epoptes approval … --ref <card>`. No wait between milestones, no wrapup.
+Critic/ux findings → 'For Rami' below. All cards done/cut/blocked → `epoptes wait-for-human "All existing cards done. Paused for planning with Rami"` (name C-69: blocked, needs a Windows build). End of cycle 81 with cards left → "Cycle 81 cap reached". C-345 stays open until then.
+c66 committed: C-195 C-196 C-155 C-245 C-260 C-261 C-263. check.sh OK; M7 M9 M13 sections PASS. M12 not rerun after C-245 (check.sh covers its tests; run it if you touch net). Nothing half-done, tree clean apart from .epoptes.
+NEXT (last real card): C-140, brief ready `.epoptes/run/briefs/C-140.md` (get_transport previewing + pending_switch_ticks, explore e2e). Engine + headless + e2e, so gen-schema, then `--repeat-each=3` on explore.spec, check.sh, M6 section. Then wait-for-human.
+Gotchas: Devin refuses `>` redirects, so the orchestrator reruns tests. Workers may reformat whole files: compare `git diff --stat`, and restore noise before committing. Watch check.sh's `exit=` line; milestones sections one at a time. Mutate the code to prove a new test can fail (done for C-195, C-196, C-155; the worker did it for C-260's play fix).
 For Rami (not on the board):
+- c66 src-tauri edit (query emits project_changed) is NOT compiled: the Windows build must check it. Try Hum + Stop on Windows.
+- A failed open_project (bad path) during a Hum take still ends the take. set_tempo mid-take changes how the take is quantized. A take nobody polls rolls until the next command or job_status.
+- Lost contact with a take clears the panel's Stop; the top bar Stop still cancels it.
 - Windows app: src-tauri doesn't call attach_net, attach an MCP backend, or settings::load/apply + set_settings_dir → multiplayer, the MCP switch and saved settings don't work in the installed app yet. LAME C build by cl.exe: watch it. Check WASAPI buffer sizes.
 - Recording safety: set_audio_device/set_audio_config mid-recording ends the take; refuse while recording.
 - export_mix silently overwrites an existing WAV at an absolute path; write temp + rename.

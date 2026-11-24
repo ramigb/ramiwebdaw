@@ -181,3 +181,5 @@ One row per round, newest at the bottom.
 | c64 | 1h42m | C-111 C-123 (C-344 flake) | ok | live-engine gesture stories; check.sh green on the 3rd run (2 flakes) |
 | c65 | 0h49m | C-189 C-159 C-160 C-162 C-286 C-287 C-289 | ok | meter drain, RT-safe recording, taste redaction + note edit |
 | c65 | 1h25m | C-226 C-228 C-229 | ok | capped model downloads, honest load errors; M11 check passes |
+| c66 | 0h39m | C-195 C-196 C-155 C-245 | ok | limiter baseline, track_order at compile, render moment/branch, plain engine push |
+| c66 | 1h36m | C-260 C-261 C-263 | ok | record_bars as a job: Stop, bar count; M13 and M7 pass |
