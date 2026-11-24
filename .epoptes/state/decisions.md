@@ -274,3 +274,8 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-24 · src-tauri query command now emits project_changed when a query lands a job (job_status) · the installed app would not refresh after a Hum take; mirrors the dispatch command's code; not built in WSL, Rami must check on Windows (C-260)
 2026-11-24 · get_transport.previewing = what the engine was last SENT (not what it sounds); a send during a pending switch sounds when the switch lands · simplest true statement; the engine does not report its own project id back
 2026-11-24 · C-345 left open after pausing · it carries Rami's no-new-cards rule until they replan; the M6 milestone event is not re-sent (done in c20)
+2026-11-24 · C-348 added as the one new card · Rami's "A. Yes" on C-347; C-69 folded into it
+2026-11-24 · did not read, copy or load any .env for the eval key · deny rule Read(./.env) and a look was refused; Rami's permission to copy does not lift his own block, so he was asked to set OPENROUTER_API_KEY himself
+2026-11-24 · get/set_mcp_server hidden from the in-app agent · C-348 makes the MCP token reachable in the installed app; the token must not reach an LLM provider
+2026-11-24 · tokio_backend sends change_events on changed calls · MCP edits did not refresh any UI
+2026-11-24 · C-348 crash fix left uncommitted · check.sh was red once (story 2), no time for a second full run in this cycle

@@ -185,3 +185,4 @@ One row per round, newest at the bottom.
 | c66 | 1h36m | C-260 C-261 C-263 | ok | record_bars as a job: Stop, bar count; M13 and M7 pass |
 | c67 | 0h49m | C-140 | ok | get_transport previewing + pending switch; all cards done, paused |
 | c68 | 0h03m | C-347 | ok | answered Rami: Windows steps + 2 questions; no code |
+| c69 | 1h50 | C-348, C-347, C-69 | partial | wiring + runner committed; exit-crash fix uncommitted, check red once |
