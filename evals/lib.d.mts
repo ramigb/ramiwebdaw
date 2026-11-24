@@ -3,7 +3,7 @@
  * from evals/lib.mjs — keep in sync with that file.
  */
 
-/** True only for `openrouter.ai` or a subdomain of it. */
+/** True only for `https:` `openrouter.ai` or a subdomain of it. */
 export function isOpenRouterUrl(baseUrl: unknown): boolean;
 
 /**
@@ -12,6 +12,22 @@ export function isOpenRouterUrl(baseUrl: unknown): boolean;
  * like "insufficient credits", "rate limit", "quota").
  */
 export function isBatchStopper(message: unknown): boolean;
+
+/** True for the HTTP statuses (401/402/403/429) that stop the batch. */
+export function isBatchStopStatus(code: unknown): boolean;
+
+/** HTTP status on a thrown error (unwraps RetryError), or null. */
+export function errorStatusCode(e: unknown): number | null;
+
+/**
+ * The --max-usd gate: "stop" when either read is null (cost unknown)
+ * or `after - baseline` passes `maxUsd`; "go" otherwise.
+ */
+export function spendDecision(
+  baseline: number | null,
+  after: number | null,
+  maxUsd: number,
+): "stop" | "go";
 
 /** OpenRouter spend on this key in USD, or null when unknown. */
 export function openRouterUsageUsd(

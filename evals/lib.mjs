@@ -82,21 +82,26 @@ export function startHeadless() {
 }
 
 /**
- * True when `baseUrl` points at OpenRouter: hostname `openrouter.ai` or
- * a subdomain (`api.openrouter.ai`, …). OPENROUTER_API_KEY may only
- * ever be sent to such a host — false here means no key is read.
+ * True when `baseUrl` points at OpenRouter over https: hostname
+ * `openrouter.ai` or a subdomain (`api.openrouter.ai`, …), scheme
+ * `https:`. OPENROUTER_API_KEY may only ever be sent to such a URL —
+ * false here means no key is read.
  */
 export const isOpenRouterUrl = (baseUrl) => {
   try {
-    const host = new URL(String(baseUrl)).hostname;
-    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+    const url = new URL(String(baseUrl));
+    return (
+      url.protocol === "https:" &&
+      (url.hostname === "openrouter.ai" ||
+        url.hostname.endsWith(".openrouter.ai"))
+    );
   } catch {
     return false;
   }
 };
 
 const BATCH_STOP_RE =
-  /\b(401|402|403|429)\b|unauthorized|forbidden|authentication|invalid api key|incorrect api key|insufficient.?credits?|insufficient.?quota|rate.?limit|quota|payment required|too many requests/i;
+  /\b(401|402|403|429)\b|unauthorized|forbidden|authentication|invalid api key|incorrect api key|x-api-key|\bcredit|insufficient.?credits?|insufficient.?quota|rate.?limit|quota|usage.?limit|payment required|too many requests/i;
 
 /**
  * Whether an eval-run error means the whole batch must stop now: an
@@ -109,12 +114,49 @@ export const isBatchStopper = (message) =>
   BATCH_STOP_RE.test(String(message ?? ""));
 
 /**
+ * Whether an HTTP status carried by an error means the batch must stop:
+ * the same 401/402/403/429 set as the message regex. The structured
+ * statusCode is checked first — a provider message that omits the
+ * number would slip past the regex otherwise.
+ */
+export const isBatchStopStatus = (code) =>
+  code === 401 || code === 402 || code === 403 || code === 429;
+
+/**
+ * The HTTP status a thrown error carries: `APICallError.statusCode`,
+ * or the last attempt inside a `RetryError` (`lastError.statusCode`).
+ * Duck-typed so this file stays dependency-free; null when absent.
+ */
+export const errorStatusCode = (e) => {
+  if (e === null || typeof e !== "object") return null;
+  const inner =
+    typeof e.statusCode === "number"
+      ? e
+      : e.lastError !== null && typeof e.lastError === "object"
+        ? e.lastError
+        : e;
+  return typeof inner.statusCode === "number" ? inner.statusCode : null;
+};
+
+/**
+ * The --max-usd gate at a trial boundary: `baseline` is the run's
+ * first GET /key reading (USD, taken before the first model call),
+ * `after` the reading just taken. Fails closed — a null on either side
+ * means the run's cost is unknowable, and a paid batch must not
+ * continue blind. Checked between trials, so one trial can overshoot.
+ */
+export const spendDecision = (baseline, after, maxUsd) =>
+  baseline === null || after === null || after - baseline > maxUsd
+    ? "stop"
+    : "go";
+
+/**
  * OpenRouter's running spend on this API key, in USD — `GET
  * <baseUrl>/key` with the key as a bearer token (never logged; callers
  * gate on isOpenRouterUrl so it only ever goes to OpenRouter). Returns
  * null on any failure or unexpected shape: the response field names
- * are unverified, so a surprise just means "usd: unknown" and the run
- * goes on.
+ * are unverified, so a surprise is just "usd: unknown" — and run.mjs
+ * treats unknown spend as a stop, never as "go on".
  */
 export const openRouterUsageUsd = async (baseUrl, apiKey) => {
   try {

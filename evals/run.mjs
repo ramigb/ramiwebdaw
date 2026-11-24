@@ -18,12 +18,15 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import {
   connectWs,
+  errorStatusCode,
   evalsDir,
+  isBatchStopStatus,
   isBatchStopper,
   isOpenRouterUrl,
   killHeadless,
   openRouterUsageUsd,
   root,
+  spendDecision,
   startHeadless,
   startLoader,
   systemPath,
@@ -237,16 +240,31 @@ try {
     process.exit(3);
   };
 
-  // OpenRouter spend tracking: GET <base-url>/key before and after each
-  // eval (the first eval doubles as the smoke run), usd_spent per JSON
-  // line, exit 3 once the run's total passes --max-usd. A failed or
-  // oddly-shaped read prints "usd: unknown" and the run goes on.
+  // OpenRouter spend tracking: GET <base-url>/key once before the first
+  // model call and once after each trial, usd_spent per JSON line, exit
+  // 3 once the run's total passes --max-usd. It fails closed: a failed
+  // or oddly-shaped read prints "usd: unknown" and STOPS the batch — a
+  // paid run must never continue when its cost is unknown.
   const trackSpend =
     args.provider === "openai_compatible" &&
     isOpenRouterUrl(args.baseUrl) &&
     apiKey !== undefined;
-  let spendBaseline = null; // first successful /key reading, USD
+  let spendBaseline = null; // first /key reading, USD — the run's zero
+  let spendBefore = null; // boundary reading the current trial started at
   const readUsage = () => openRouterUsageUsd(args.baseUrl, apiKey);
+  if (trackSpend) {
+    // Before the first model call — if spend can't be read at all, the
+    // batch must not start.
+    spendBaseline = await readUsage();
+    if (spendBaseline === null) {
+      await stop3(
+        "could not read OpenRouter spend (GET <base-url>/key failed or " +
+          "its shape was unexpected) — refusing to run a paid batch " +
+          "with unknown cost",
+      );
+    }
+    spendBefore = spendBaseline;
+  }
 
   for (const evalDef of evals) {
     const model = createModel({
@@ -259,10 +277,6 @@ try {
       const failures = [];
       let toolCalls = 0;
       let stopWhy = null;
-      const spendBefore = trackSpend ? await readUsage() : null;
-      if (spendBefore !== null && spendBaseline === null) {
-        spendBaseline = spendBefore;
-      }
       try {
         await evalDef.setup(transport);
         await runTurn({
@@ -274,7 +288,10 @@ try {
             if (ev.type === "tool") toolCalls++;
             if (ev.type === "error") {
               failures.push(`agent error: ${ev.message}`);
-              if (isBatchStopper(ev.message)) {
+              if (
+                isBatchStopStatus(ev.statusCode) ||
+                isBatchStopper(ev.message)
+              ) {
                 stopWhy ??= `usage-limit/auth failure: ${ev.message}`;
               }
             }
@@ -300,14 +317,11 @@ try {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         failures.push(`eval error: ${msg}`);
-        if (isBatchStopper(msg)) {
+        if (isBatchStopStatus(errorStatusCode(e)) || isBatchStopper(msg)) {
           stopWhy ??= `usage-limit/auth failure: ${msg}`;
         }
       }
       const spendAfter = trackSpend ? await readUsage() : null;
-      if (spendAfter !== null && spendBaseline === null) {
-        spendBaseline = spendAfter; // latch the first reading we can get
-      }
       const usdSpent =
         spendBefore !== null && spendAfter !== null
           ? Number((spendAfter - spendBefore).toFixed(6))
@@ -331,15 +345,18 @@ try {
         await stop3(stopWhy);
       }
       if (
-        spendAfter !== null &&
-        spendBaseline !== null &&
-        spendAfter - spendBaseline > args.maxUsd
+        trackSpend &&
+        spendDecision(spendBaseline, spendAfter, args.maxUsd) === "stop"
       ) {
         await stop3(
-          `spend cap: $${(spendAfter - spendBaseline).toFixed(4)} used ` +
-            `this run exceeds --max-usd ${args.maxUsd}`,
+          spendAfter === null
+            ? "could not read OpenRouter spend after the trial — " +
+                "stopping the batch (cost unknown)"
+            : `spend cap: $${(spendAfter - spendBaseline).toFixed(4)} ` +
+                `used this run exceeds --max-usd ${args.maxUsd}`,
         );
       }
+      spendBefore = spendAfter;
     }
   }
   kill();

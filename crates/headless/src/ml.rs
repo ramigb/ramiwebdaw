@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rdaw_analysis::{label_hits, DrumClass};
 use rdaw_core::core::sample_kind;
@@ -212,23 +212,46 @@ fn lock(state: &Arc<Mutex<MlState>>) -> std::sync::MutexGuard<'_, MlState> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Dispatcher teardown ([`crate::dispatch::Dispatcher`]'s `Drop`):
+/// How long [`shutdown`] waits for all ML workers in total before
+/// giving up on the stragglers — long enough for a cancel-flagged
+/// worker to reach its next boundary, short enough that a real app
+/// quit is never held hostage (C-348). A worker that ignores its
+/// flag is left running: at quit the exiting process reclaims it, in
+/// a test it's the caller's to release. Tests pass a smaller bound to
+/// [`shutdown_bounded`].
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Dispatcher teardown ([`crate::dispatch::Dispatcher`]'s `Drop` and
+/// `shutdown`, and the app quit hook):
 /// every worker this module spawns runs C/C++ code (onnxruntime,
 /// ureq/rustls) that must not still be live when the process exits —
 /// a detached load racing static destructors is a SIGSEGV/SIGBUS on
 /// quit. Sets `closing` so `maybe_spawn`/`preload_text` launch nothing
 /// new, cancels every worker that takes a flag, then joins all of
-/// them. Loops the collect+join because a finishing download can have
-/// queued one last warm/index worker in the previous round.
+/// them — bounded by [`SHUTDOWN_TIMEOUT`], never longer. Loops the
+/// collect+join because a finishing download can have queued one last
+/// warm/index worker in the previous round.
 ///
 /// The state lock is only ever held to collect handles — workers take
 /// it briefly for progress/outcome writes, so joins here can't
 /// deadlock against them. Worker finishes are bounded: warm is a
 /// session load, index/stems stop at the next file/chunk boundary,
-/// downloads at the next file.
+/// and downloads check the flag per chunk — a stuck read returns an
+/// error within the agent's `timeout_per_read`
+/// (`crates/ml/src/download.rs`). Even so, a worker may outlive the
+/// bound (a 30 s read timeout exceeds the 10 s quit budget): then
+/// this logs one line and returns — it never panics and never waits
+/// past the deadline.
 pub(crate) fn shutdown(state: &Arc<Mutex<MlState>>) {
+    shutdown_bounded(state, SHUTDOWN_TIMEOUT);
+}
+
+/// [`shutdown`] with an explicit bound — tests inject a shorter one
+/// instead of waiting out [`SHUTDOWN_TIMEOUT`].
+fn shutdown_bounded(state: &Arc<Mutex<MlState>>, bound: Duration) {
+    let deadline = Instant::now() + bound;
     loop {
-        let (handles, mut index_jobs) = {
+        let (handles, index_jobs) = {
             let mut s = lock(state);
             s.closing = true;
             let mut handles: Vec<JoinHandle<()>> = std::mem::take(&mut s.warm);
@@ -246,24 +269,123 @@ pub(crate) fn shutdown(state: &Arc<Mutex<MlState>>) {
                     handles.push(h);
                 }
             }
+            // Cancel every index job BEFORE the first join — a worker
+            // only sees its flag at a file boundary, so signalling them
+            // all up front keeps the wait one boundary, not one per
+            // folder.
             let index_jobs: Vec<IndexJob> = s
                 .indexing
                 .values_mut()
-                .filter_map(|e| e.job.take())
+                .filter_map(|e| {
+                    if let Some(job) = &e.job {
+                        job.cancel();
+                    }
+                    e.job.take()
+                })
                 .collect();
             (handles, index_jobs)
         };
         if handles.is_empty() && index_jobs.is_empty() {
             return;
         }
-        for h in handles {
-            let _ = h.join();
-        }
-        for j in &mut index_jobs {
-            j.cancel();
-            let _ = j.join();
+        let mut still_running = join_within(handles, deadline).len();
+        still_running += join_index_within(index_jobs, deadline).len();
+        if still_running > 0 {
+            eprintln!(
+                "rdaw ml shutdown: {still_running} worker(s) still running after the {bound:?} bound — left running"
+            );
+            return;
         }
     }
+}
+
+/// Join each handle the moment it reports finished — an `is_finished`
+/// join returns at once — polling the rest until `deadline`. Returns
+/// the handles still running then; dropping a `JoinHandle` only
+/// detaches its thread, so a caller giving up hangs on nothing.
+fn join_within(handles: Vec<JoinHandle<()>>, deadline: Instant) -> Vec<JoinHandle<()>> {
+    let mut pending = handles;
+    loop {
+        let mut left = Vec::new();
+        for h in pending {
+            if h.is_finished() {
+                let _ = h.join();
+            } else {
+                left.push(h);
+            }
+        }
+        if left.is_empty() || Instant::now() >= deadline {
+            return left;
+        }
+        pending = left;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// [`join_within`] for index jobs — `IndexJob::join` blocks, so it is
+/// called only once `is_finished` says the wait is over. Leftovers are
+/// returned and dropped: `IndexJob` has no `Drop` that joins, so
+/// dropping it just detaches the worker thread (no `mem::forget`
+/// needed).
+fn join_index_within(jobs: Vec<IndexJob>, deadline: Instant) -> Vec<IndexJob> {
+    let mut pending = jobs;
+    loop {
+        let mut left = Vec::new();
+        for mut j in pending {
+            if j.is_finished() {
+                let _ = j.join();
+            } else {
+                left.push(j);
+            }
+        }
+        if left.is_empty() || Instant::now() >= deadline {
+            return left;
+        }
+        pending = left;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Test-only: register a fake "download" worker under `name` so the
+/// real collect+cancel+join path has something to tear down. With
+/// `honour_cancel` the worker exits when shutdown sets its flag; with
+/// `false` it ignores that flag and only exits once the returned
+/// `release` flag is set — the bounded-shutdown test releases it after
+/// asserting shutdown gave up on time. Returns `(release, finished)`;
+/// `finished` is set by the worker on its way out.
+#[cfg(test)]
+pub(crate) fn inject_fake_download(
+    state: &Arc<Mutex<MlState>>,
+    name: &str,
+    honour_cancel: bool,
+) -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let (c, r, f) = (
+        Arc::clone(&cancel),
+        Arc::clone(&release),
+        Arc::clone(&finished),
+    );
+    let handle = std::thread::spawn(move || {
+        loop {
+            if (honour_cancel && c.load(Ordering::Relaxed)) || r.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        f.store(true, Ordering::Relaxed);
+    });
+    lock(state).downloads.insert(
+        name.to_string(),
+        DownloadState {
+            running: true,
+            handle: Some(handle),
+            cancel: Some(cancel),
+            ..DownloadState::default()
+        },
+    );
+    (release, finished)
 }
 
 /// Record a model *load* failure where `ml_status` → `models[].error`
@@ -2148,5 +2270,58 @@ mod tests {
 
         let error = model_error(&state, "clap").expect("models[].error");
         assert!(error.contains("download_model"), "{error}");
+    }
+
+    // -----------------------------------------------------------------
+    // C-348: shutdown is bounded — a worker that never sees its cancel
+    // flag cannot hold the teardown (and with it the app quit) hostage.
+    // -----------------------------------------------------------------
+
+    /// A worker honouring cancel is cancelled and joined — the path
+    /// the dispatcher's Drop exercises end-to-end in dispatch.rs's
+    /// `dispatcher_drop_joins_ml_workers`.
+    #[test]
+    fn shutdown_cancels_and_joins_worker() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = shared(dirs(&tmp));
+        let (_release, finished) = inject_fake_download(&state, "clap", true);
+
+        let t0 = Instant::now();
+        shutdown(&state);
+        assert!(
+            finished.load(Ordering::Relaxed),
+            "a worker honouring cancel must have exited — was shutdown's collect+join removed?"
+        );
+        assert!(
+            t0.elapsed() < SHUTDOWN_TIMEOUT,
+            "join took {:?}",
+            t0.elapsed()
+        );
+    }
+
+    /// A worker that ignores its cancel flag: shutdown must still
+    /// return inside the (injected, small) bound — it logs one line
+    /// and leaves the thread running instead of joining forever.
+    #[test]
+    fn shutdown_bounded_gives_up_on_worker_ignoring_cancel() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = shared(dirs(&tmp));
+        let (release, finished) = inject_fake_download(&state, "clap", false);
+        let bound = Duration::from_millis(250);
+
+        let t0 = Instant::now();
+        shutdown_bounded(&state, bound);
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "shutdown waited {elapsed:?} on a worker that ignores cancel"
+        );
+        assert!(
+            !finished.load(Ordering::Relaxed),
+            "the stubborn worker should still be running"
+        );
+        // Let the thread out so it doesn't spin for the rest of the
+        // test run — shutdown already detached its handle.
+        release.store(true, Ordering::Relaxed);
     }
 }

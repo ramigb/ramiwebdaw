@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -27,6 +28,50 @@ pub struct Progress {
     pub bytes_total: u64,
 }
 
+/// The ureq agent's socket bounds for model downloads — one struct so
+/// tests can shrink them. `per_read` restarts on every socket read, so
+/// a slow 460 MB download is fine; only a read that stalls trips it.
+/// Deliberately no `timeout_global`, `timeout_per_call` or
+/// `timeout_recv_body` — a whole-request/whole-body cap would kill a
+/// healthy long fetch.
+#[derive(Debug, Clone, Copy)]
+pub struct DownloadTimeouts {
+    /// Per-socket-read bound: how long one `read` may block before the
+    /// request errors. Restarted on every read, so it bounds a stall,
+    /// never a slow stream.
+    pub per_read: Duration,
+    /// TCP connect bound (includes the proxy's own connect).
+    pub connect: Duration,
+    /// DNS resolve bound.
+    pub resolve: Duration,
+    /// Bound on waiting for the response headers once the request is
+    /// sent — catches a server that accepts and never answers.
+    pub recv_response: Duration,
+}
+
+impl Default for DownloadTimeouts {
+    fn default() -> Self {
+        DownloadTimeouts {
+            per_read: Duration::from_secs(30),
+            connect: Duration::from_secs(15),
+            resolve: Duration::from_secs(15),
+            recv_response: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A ureq agent bounded by `t` (see [`DownloadTimeouts`]).
+pub fn download_agent(t: DownloadTimeouts) -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_per_read(Some(t.per_read))
+            .timeout_connect(Some(t.connect))
+            .timeout_resolve(Some(t.resolve))
+            .timeout_recv_response(Some(t.recv_response))
+            .build(),
+    )
+}
+
 /// Download every file of the named model into `dir/<name>/`.
 ///
 /// `dir` is the models root (see [`crate::models_dir`]). `progress` is called
@@ -39,7 +84,9 @@ pub fn download_model(
     progress: &mut dyn FnMut(Progress),
     cancel: &AtomicBool,
 ) -> Result<PathBuf, MlError> {
-    download_files(model(name)?, dir, &mut open_url, progress, cancel)
+    let agent = download_agent(DownloadTimeouts::default());
+    let mut open = |file: &ModelFile| open_url(&agent, file);
+    download_files(model(name)?, dir, &mut open, progress, cancel)
 }
 
 /// Path to a model's directory if it is fully downloaded, else an error that
@@ -204,8 +251,8 @@ pub fn download_files(
     Ok(model_dir)
 }
 
-fn open_url(file: &ModelFile) -> Result<Box<dyn Read>, MlError> {
-    let response = ureq::get(&file.url).call().map_err(|e| MlError::Download {
+fn open_url(agent: &ureq::Agent, file: &ModelFile) -> Result<Box<dyn Read>, MlError> {
+    let response = agent.get(&file.url).call().map_err(|e| MlError::Download {
         path: file.path.clone(),
         url: file.url.clone(),
         message: e.to_string(),
@@ -242,4 +289,82 @@ fn hex(bytes: &[u8]) -> String {
         s.push(HEX[(b & 0x0f) as usize] as char);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    /// A TCP listener that accepts every connection and then says
+    /// nothing — the stalled server a download (and therefore the app
+    /// quit that waits on it) must not hang on. Returns its base URL.
+    fn silent_server() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                // Keep the accepted socket open forever without ever
+                // answering — `forget` leaks it rather than closing.
+                std::mem::forget(stream);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// A one-file manifest model pointing at `base` — `download_files`
+    /// takes `Model`/`ModelFile` values, so the test's URL needs no
+    /// real CDN.
+    fn stall_model(base: &str) -> Model {
+        Model {
+            name: "stall".to_string(),
+            description: "test".to_string(),
+            license: "test".to_string(),
+            homepage: "test".to_string(),
+            files: vec![ModelFile {
+                path: "a.bin".to_string(),
+                url: format!("{base}/a.bin"),
+                sha256: "0".repeat(64),
+                size: 4,
+            }],
+        }
+    }
+
+    /// C-348: a server that accepts the connection and never answers
+    /// must fail the download inside the agent's timeouts — never hang
+    /// (a hanging download worker would hold the app quit hostage).
+    /// The bound is injected small so the test stays fast.
+    #[test]
+    fn stalled_server_download_errors_within_timeout() {
+        let base = silent_server();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let agent = download_agent(DownloadTimeouts {
+            per_read: Duration::from_millis(500),
+            connect: Duration::from_secs(5),
+            resolve: Duration::from_secs(5),
+            recv_response: Duration::from_millis(500),
+        });
+        let mut open = |file: &ModelFile| open_url(&agent, file);
+        let mut progress = |_: Progress| {};
+        let cancel = AtomicBool::new(false);
+
+        let t0 = Instant::now();
+        let result = download_files(
+            &stall_model(&base),
+            tmp.path(),
+            &mut open,
+            &mut progress,
+            &cancel,
+        );
+        let elapsed = t0.elapsed();
+        assert!(
+            result.is_err(),
+            "a server that never answers must error, got {result:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "download waited {elapsed:?} on a stalled server"
+        );
+    }
 }

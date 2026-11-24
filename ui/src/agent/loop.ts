@@ -9,6 +9,8 @@
  * settled. No DOM: this file runs under Node as well.
  */
 import {
+  APICallError,
+  RetryError,
   streamText,
   type LanguageModel,
   type ModelMessage,
@@ -29,7 +31,7 @@ export type AgentEvent =
   | { type: "text"; delta: string }
   | { type: "tool"; id: string; name: string; args: unknown; chip: string }
   | { type: "tool_result"; id: string; ok: boolean; chip: string }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; statusCode?: number }
   | { type: "done"; stopped: boolean };
 
 export interface RunTurnOptions {
@@ -56,6 +58,17 @@ export interface RunTurnOptions {
 
 const errorMessage = (e: unknown): string =>
   e instanceof Error ? e.message : String(e);
+
+/**
+ * The HTTP status a failed model call carried, when it carried one:
+ * `APICallError.statusCode`, unwrapping the last attempt inside a
+ * `RetryError`. undefined for non-HTTP failures. The eval runner stops
+ * the batch on 401/402/403/429 even when the message omits the number.
+ */
+const errorStatusCode = (e: unknown): number | undefined => {
+  const inner = RetryError.isInstance(e) ? e.lastError : e;
+  return APICallError.isInstance(inner) ? inner.statusCode : undefined;
+};
 
 const dispatchAgent = (
   transport: Transport,
@@ -193,7 +206,11 @@ export async function runTurn(
       begin = await dispatchAgent(transport, "begin_tx", { label });
     }
   } catch (e) {
-    onEvent?.({ type: "error", message: errorMessage(e) });
+    onEvent?.({
+      type: "error",
+      message: errorMessage(e),
+      statusCode: errorStatusCode(e),
+    });
     onEvent?.({ type: "done", stopped: signal?.aborted === true });
     return messages;
   }
@@ -237,14 +254,22 @@ export async function runTurn(
       } else if (part.type === "abort") {
         stopped = true;
       } else if (part.type === "error") {
-        onEvent?.({ type: "error", message: errorMessage(part.error) });
+        onEvent?.({
+          type: "error",
+          message: errorMessage(part.error),
+          statusCode: errorStatusCode(part.error),
+        });
       }
     }
   } catch (e) {
     if (signal?.aborted === true) {
       stopped = true; // Stop is not an error.
     } else {
-      onEvent?.({ type: "error", message: errorMessage(e) });
+      onEvent?.({
+        type: "error",
+        message: errorMessage(e),
+        statusCode: errorStatusCode(e),
+      });
     }
   } finally {
     // Wait for every in-flight tool execution so no dispatch lands after

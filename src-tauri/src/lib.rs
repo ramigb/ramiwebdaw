@@ -21,6 +21,8 @@
 //  6. MCP switch on + an agent edit shows up live: Settings → MCP server
 //     on → url + token print; point an MCP client at it → its edits
 //     refresh the UI without a click (change_events → "project_changed").
+//  7. close the app while a model downloads: it closes within seconds,
+//     no crash.
 // ---------------------------------------------------------------------------
 
 //! Tauri host for the Rust core: the UI talks to the shared
@@ -49,6 +51,8 @@
 //! `ok:false` reply that shows the correct shape, and core errors are
 //! never returned as `Err` — the reply is always `Ok`, so the JS side
 //! never sees a rejected promise for a domain error.
+
+use std::sync::Arc;
 
 use rdaw_headless::dispatch::OriginKind;
 use rdaw_headless::host::{self, SharedDispatcher};
@@ -235,6 +239,9 @@ pub fn run() {
         let changes = dispatcher.lock().await.change_events().subscribe();
         (dispatcher, changes)
     });
+    // A second handle for the quit hook: `dispatcher` moves into
+    // managed state, and `RunEvent::Exit` still needs to reach it.
+    let exit_dispatcher = Arc::clone(&dispatcher);
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_dialog::init())
@@ -258,6 +265,36 @@ pub fn run() {
             }));
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(move |_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                shutdown_on_exit(&exit_dispatcher);
+            }
+        });
+}
+
+/// App quit: run [`rdaw_headless::dispatch::Dispatcher::shutdown`] —
+/// the same teardown `Drop` runs — but bound the wait so a dispatcher
+/// busy on a dispatch in flight can never hang the quit. The
+/// lock+shutdown run on the async runtime; this thread gives the
+/// result channel `QUIT_SHUTDOWN_TIMEOUT` and then exits anyway
+/// (`ml::shutdown` is itself bounded, and a worker that ignores
+/// cancel is left to the exiting process). The bound is enforced with
+/// a std channel rather than `tokio::time` — this crate has no direct
+/// tokio dependency.
+fn shutdown_on_exit(dispatcher: &SharedDispatcher) {
+    /// Hard bound on the whole lock+shutdown wait at quit.
+    const QUIT_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    let dispatcher = Arc::clone(dispatcher);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    tauri::async_runtime::spawn(async move {
+        dispatcher.lock().await.shutdown();
+        let _ = done_tx.send(());
+    });
+    if done_rx.recv_timeout(QUIT_SHUTDOWN_TIMEOUT).is_err() {
+        eprintln!(
+            "ramiwebdaw: dispatcher still busy {QUIT_SHUTDOWN_TIMEOUT:?} after quit — exiting without finishing ML shutdown"
+        );
+    }
 }

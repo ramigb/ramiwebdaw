@@ -33,9 +33,9 @@ export interface ToolDef {
  * (`begin_tx`/`end_tx`), undo lives behind one transaction per turn
  * (`undo`/`redo`), project/chat lifecycle commands are UI gestures,
  * not agent actions, and `get_mcp_server`/`set_mcp_server` stay a
- * Settings-page switch — the MCP bearer token must never reach an LLM
- * provider. Names that do not exist in tools.json yet are skipped
- * silently.
+ * Settings-page switch — the MCP bearer token must never reach the
+ * in-app agent's provider. Names that do not exist in tools.json yet
+ * are skipped silently.
  */
 const HIDDEN_TOOLS = new Set([
   "begin_tx",

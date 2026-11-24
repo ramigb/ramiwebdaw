@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { LanguageModel, ModelMessage } from "ai";
+import {
+  APICallError,
+  RetryError,
+  type LanguageModel,
+  type ModelMessage,
+} from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
+import {
+  isBatchStopStatus,
+  isBatchStopper,
+} from "../../../evals/lib.mjs";
 import type {
   Command,
   DispatchOptions,
@@ -607,6 +616,84 @@ describe("runTurn", () => {
       message: "model exploded",
     });
     expect(events.at(-1)).toEqual({ type: "done", stopped: false });
+  });
+
+  it("carries the HTTP status on an APICallError whose message has no number — the batch still stops", async () => {
+    const t = new RecordingTransport();
+    // A provider refusal that never spells out the status: the message
+    // regex can't see it, only the structured statusCode can.
+    const apiErr = new APICallError({
+      message: "provider refused the request",
+      url: "https://api.example.com/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 402,
+    });
+    expect(isBatchStopper(apiErr.message)).toBe(false);
+    const model = new MockLanguageModelV4({
+      doStream: () =>
+        Promise.resolve({
+          stream: convertArrayToReadableStream([
+            { type: "stream-start", warnings: [] },
+            { type: "error", error: apiErr },
+          ] as StreamPart[]),
+        }),
+    });
+    const { events, onEvent } = collect();
+    await runTurn({
+      transport: t,
+      model: model as unknown as LanguageModel,
+      system: "sys",
+      prompt: "go",
+      onEvent,
+    });
+    const err = events.find((e) => e.type === "error");
+    expect(err).toMatchObject({
+      type: "error",
+      message: "provider refused the request",
+      statusCode: 402,
+    });
+    // This is the check run.mjs stops the batch on.
+    expect(err?.type === "error" && isBatchStopStatus(err.statusCode)).toBe(
+      true,
+    );
+    expect(t.dispatches("end_tx")).toHaveLength(1);
+    expect(events.at(-1)).toEqual({ type: "done", stopped: false });
+  });
+
+  it("unwraps RetryError.lastError for the status", async () => {
+    const t = new RecordingTransport();
+    const apiErr = new APICallError({
+      message: "please top up your balance",
+      url: "https://api.example.com/v1/chat",
+      requestBodyValues: {},
+      statusCode: 403,
+    });
+    const wrapped = new RetryError({
+      message: "failed after several attempts",
+      reason: "errorNotRetryable",
+      errors: [apiErr],
+    });
+    const model = new MockLanguageModelV4({
+      doStream: () =>
+        Promise.resolve({
+          stream: convertArrayToReadableStream([
+            { type: "stream-start", warnings: [] },
+            { type: "error", error: wrapped },
+          ] as StreamPart[]),
+        }),
+    });
+    const { events, onEvent } = collect();
+    await runTurn({
+      transport: t,
+      model: model as unknown as LanguageModel,
+      system: "sys",
+      prompt: "go",
+      onEvent,
+    });
+    const err = events.find((e) => e.type === "error");
+    expect(err?.type === "error" && err.statusCode).toBe(403);
+    expect(isBatchStopStatus(403)).toBe(true);
+    expect(t.dispatches("end_tx")).toHaveLength(1);
   });
 
   it("old spectrogram images are stripped from history", async () => {

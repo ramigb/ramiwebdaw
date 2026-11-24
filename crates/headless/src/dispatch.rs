@@ -3436,15 +3436,18 @@ impl Dispatcher {
         drop(recording);
         let _ = std::fs::remove_file(wav);
     }
-}
 
-impl Drop for Dispatcher {
-    /// A take's scratch WAV is dispatcher-owned: the writer still
-    /// finalizes the file when its [`Recording`] drops, so a drop
-    /// mid-take must remove it here — never leave `rdaw-rec-*.wav`.
-    /// The ml workers are joined too: they run onnxruntime/ureq C code
-    /// that must not outlive the dispatcher into process exit.
-    fn drop(&mut self) {
+    /// Graceful teardown — idempotent, and the same body `Drop` runs,
+    /// so a host can shut down on a quit signal (src-tauri's
+    /// `RunEvent::Exit` hook) and get identical behaviour whether or
+    /// not the dispatcher is then dropped. A take's scratch WAV is
+    /// dispatcher-owned: the writer still finalizes the file when its
+    /// [`Recording`] drops, so teardown mid-take must remove it —
+    /// never leave `rdaw-rec-*.wav`. The ml workers are cancelled and
+    /// joined too (bounded — see [`ml::shutdown`]): they run
+    /// onnxruntime/ureq C code that must not outlive the dispatcher
+    /// into process exit.
+    pub fn shutdown(&mut self) {
         if let Some(mut job) = self.capture.take() {
             if let Some(rec) = job.recording.take() {
                 drop(rec);
@@ -3453,6 +3456,14 @@ impl Drop for Dispatcher {
         }
         self.abort_recording();
         ml::shutdown(&self.ml);
+    }
+}
+
+impl Drop for Dispatcher {
+    /// [`Dispatcher::shutdown`] runs on drop too, so explicit and
+    /// drop-driven teardown share one path.
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -5341,6 +5352,39 @@ mod tests {
             .unwrap();
         let v = d.call("ml_status", json!({})).unwrap().value;
         assert_eq!(v["indexing"].as_array().unwrap().len(), 0, "{v:?}");
+    }
+
+    /// C-348: dropping the Dispatcher cancels and joins the ML worker
+    /// threads — a worker looping on its cancel flag must have exited
+    /// by the time `drop` returns. Goes red if `ml::shutdown` is
+    /// removed from `Dispatcher::shutdown` (the flag is then never set
+    /// and nothing joins the thread).
+    #[cfg(feature = "ml")]
+    #[test]
+    fn dispatcher_drop_joins_ml_workers() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: tmp.path().join("models"),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        let (_release, finished) = ml::inject_fake_download(&d.ml, "clap", true);
+
+        let t0 = Instant::now();
+        drop(d);
+        assert!(
+            finished.load(Ordering::Relaxed),
+            "the fake worker never saw its cancel flag — was ml::shutdown removed from Dispatcher::shutdown?"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "drop waited {:?} on ML workers",
+            t0.elapsed()
+        );
     }
 
     /// C-211 end to end on the real CLAP model (skipped with a warning
