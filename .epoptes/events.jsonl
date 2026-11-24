@@ -379,3 +379,4 @@
 {"ts":"2026-11-24T13:42:04.880Z","run":"r1","cycle":70,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-24T13:42:19.986Z","run":"r1","cycle":71,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
 {"ts":"2026-11-24T14:28:00.508Z","run":"r1","cycle":71,"src":"orchestrator","type":"round","n":2}
+{"ts":"2026-11-24T15:06:29.653Z","run":"r1","cycle":71,"src":"orchestrator","type":"needs_you","text":"1) Windows check, 4 steps in the C-348 comment (git pull, npm run tauri dev). 2) OPENROUTER_API_KEY in the terminal you run epoptes start from, plus ok to deepseek/deepseek-v4.1-flash (hero 3: openai/gpt-6-luna) in a C-347 comment; first only 1 small paid test, then I report the cost. All other cards are done. Then we plan together."}
