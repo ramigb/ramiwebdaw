@@ -279,3 +279,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-24 · get/set_mcp_server hidden from the in-app agent · C-348 makes the MCP token reachable in the installed app; the token must not reach an LLM provider
 2026-11-24 · tokio_backend sends change_events on changed calls · MCP edits did not refresh any UI
 2026-11-24 · C-348 crash fix left uncommitted · check.sh was red once (story 2), no time for a second full run in this cycle
+2026-11-24 · c70: story 2 red in c69 is a test sampling flake: it can't come from the C-348 fix (one Dispatcher per process, shutdown only at drop). Fixed with a 50 ms poll on that one line · before 2/6 runs took 18 s, after 0/26 (cold first runs aside)
+2026-11-24 · c70: critic's C-348/C-347 findings are fixed inside those two cards, not filed as new ones; C-348 reopened · Rami rule 3; they are faults of those cards. M16 scores are for the two commits only (ux not scored)
+2026-11-24 · c70: asked Rami to hold the API key until the spend cap fails closed · a paid run with unknown cost would not stop

@@ -319,7 +319,7 @@ test("first-time story 2: add a Melodic Sampler, pick a sample, draw notes in Pi
     await loop.click();
     await expect(loop).toHaveAttribute("aria-pressed", "true");
     await expect
-      .poll(() => peakDb(page, trackId!), { timeout: 15_000 })
+      .poll(() => peakDb(page, trackId!), { timeout: 15_000, intervals: [50] })
       .toBeGreaterThan(-96);
     await shot(page, "08-mixer-sampler");
     await expectNoRawError(page);

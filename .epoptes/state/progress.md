@@ -186,3 +186,4 @@ One row per round, newest at the bottom.
 | c67 | 0h49m | C-140 | ok | get_transport previewing + pending switch; all cards done, paused |
 | c68 | 0h03m | C-347 | ok | answered Rami: Windows steps + 2 questions; no code |
 | c69 | 1h50 | C-348, C-347, C-69 | partial | wiring + runner committed; exit-crash fix uncommitted, check red once |
+| c70 | 1h10m | C-348, C-347 | partial | exit crash fixed + committed, D1 + D2 green; critic reopened C-348 |

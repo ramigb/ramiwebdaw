@@ -374,3 +374,4 @@
 {"ts":"2026-11-24T12:24:16.245Z","run":"r1","cycle":69,"src":"runner","type":"cycle.end","exit":"ok","duration_s":6459,"cost_usd":2.8429374,"turns":59}
 {"ts":"2026-11-24T12:24:16.253Z","run":"r1","cycle":69,"src":"runner","type":"wait","reason":"between_cycles","seconds":15}
 {"ts":"2026-11-24T12:24:31.323Z","run":"r1","cycle":70,"src":"runner","type":"cycle.start","mode":"build","model":"opus","effort":"high","timeout_s":7200}
+{"ts":"2026-11-24T13:14:13.921Z","run":"r1","cycle":70,"src":"orchestrator","type":"round","n":2}
