@@ -203,8 +203,8 @@ test("taste note round trip: export, import, set active, get_taste returns it", 
         cmd: "set_active_taste",
         args: { profile_id: originalId },
       }).catch(() => {});
-      const idx = activeNotes(await getTaste(page).catch(() => null)).indexOf(
-        note,
+      const idx = activeNotes(await getTaste(page).catch(() => null)).findIndex(
+        (t) => t.startsWith(note),
       );
       if (idx >= 0) {
         await engine(page, {
