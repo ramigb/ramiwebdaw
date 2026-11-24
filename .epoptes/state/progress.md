@@ -179,3 +179,5 @@ One row per round, newest at the bottom.
 | c64 | 0h28m | C-47 C-48 C-66 C-97 | ok | RT-safe cpal errors, empty device list, fake-vs-core contract |
 | c64 | 0h54m | C-96 C-99 C-141 C-218 C-221 C-243 C-288 | ok | core hardening batch, stricter hero evals |
 | c64 | 1h42m | C-111 C-123 (C-344 flake) | ok | live-engine gesture stories; check.sh green on the 3rd run (2 flakes) |
+| c65 | 0h49m | C-189 C-159 C-160 C-162 C-286 C-287 C-289 | ok | meter drain, RT-safe recording, taste redaction + note edit |
+| c65 | 1h25m | C-226 C-228 C-229 | ok | capped model downloads, honest load errors; M11 check passes |

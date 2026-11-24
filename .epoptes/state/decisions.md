@@ -267,3 +267,6 @@ Append-only. Each entry: date · decision · why. To change one, add an entry th
 2026-11-23 · c63 C-344: fetch_missing retries with backoff (250 ms → 5 s, ~10 min) · test proved a guest's audio never reached another guest
 2026-11-23 · C-48 also covers set_input_device; saved device ids restore via host-only Core::restore_device_selection, not the command · same hole, and settings apply before device lists exist
 2026-11-24 · C-344 flake fixed inside C-344; C-189 reopened for the meter flake instead of a new card · Rami's rule 3 (fix breakage inside the card that caused it)
+2026-11-24 · C-189 e2e flake fixed inside C-189 (drain meters on play edges; mixer.spec 20/20); device_switch_failure_falls_back now polls instead of a fixed sleep (pre-existing flake under load) · Rami rule 3, test-only
+2026-11-24 · C-228: no hash-on-first-load (~460 MB reread); size check stays with a shortcut comment; download_model refetches when a load error is recorded · "re-run download_model" was a dead end for same-size corruption
+2026-11-24 · C-286 stem rule: ≥4 chars with digit/_/- or ≥8 chars, whole-text match (stems with spaces too); short plain words like "kick" are not redacted · conservative, keeps notes readable

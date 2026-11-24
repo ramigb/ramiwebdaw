@@ -1571,3 +1571,41 @@
 {"ts":"2026-11-23T23:54:49.723Z","op":"set","id":"C-123","by":"orchestrator","cycle":64,"column":"done"}
 {"ts":"2026-11-23T23:54:49.726Z","op":"comment","id":"C-123","text":"live-engine story: Ctrl+D, make unique, rename; rename input focus bug fixed","by":"orchestrator","cycle":64}
 {"ts":"2026-11-23T23:54:50.119Z","op":"comment","id":"C-345","text":"c64 update: C-111 and C-123 are committed too (check.sh green). 13 of your open cards done this cycle.","by":"orchestrator","cycle":64}
+{"ts":"2026-11-23T23:55:29.969Z","op":"set","id":"C-189","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T00:08:40.679Z","op":"set","id":"C-189","by":"orchestrator","cycle":65,"column":"review"}
+{"ts":"2026-11-24T00:08:41.000Z","op":"set","id":"C-159","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T00:08:41.328Z","op":"set","id":"C-160","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T00:08:41.671Z","op":"set","id":"C-162","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T00:15:52.466Z","op":"set","id":"C-159","by":"orchestrator","cycle":65,"column":"review"}
+{"ts":"2026-11-24T00:15:52.814Z","op":"set","id":"C-160","by":"orchestrator","cycle":65,"column":"review"}
+{"ts":"2026-11-24T00:15:53.120Z","op":"set","id":"C-162","by":"orchestrator","cycle":65,"column":"review"}
+{"ts":"2026-11-24T00:15:53.452Z","op":"set","id":"C-286","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T00:15:53.755Z","op":"set","id":"C-287","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T00:15:54.064Z","op":"set","id":"C-289","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T00:24:59.624Z","op":"set","id":"C-286","by":"orchestrator","cycle":65,"column":"review"}
+{"ts":"2026-11-24T00:24:59.970Z","op":"set","id":"C-287","by":"orchestrator","cycle":65,"column":"review"}
+{"ts":"2026-11-24T00:25:00.313Z","op":"set","id":"C-289","by":"orchestrator","cycle":65,"column":"review"}
+{"ts":"2026-11-24T00:44:07.578Z","op":"set","id":"C-189","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T00:44:07.582Z","op":"comment","id":"C-189","text":"drain parked meter peaks on every play edge; mixer.spec 20/20; regression test fails without the drain","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T00:44:07.900Z","op":"set","id":"C-159","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T00:44:07.903Z","op":"comment","id":"C-159","text":"no-alloc recording cycle test (mutant proven red)","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T00:44:08.205Z","op":"set","id":"C-160","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T00:44:08.209Z","op":"comment","id":"C-160","text":"whole Capture retires through the return ring","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T00:44:08.533Z","op":"set","id":"C-162","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T00:44:08.536Z","op":"comment","id":"C-162","text":"abort sends a take-targeted stop; stale abort never stops a newer take","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T00:44:08.897Z","op":"set","id":"C-286","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T00:44:08.901Z","op":"comment","id":"C-286","text":"redacts id runs, known stems (spaces too), own peer id; leak test extended","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T00:44:09.201Z","op":"set","id":"C-287","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T00:44:09.204Z","op":"comment","id":"C-287","text":"natural high-swing dice roll test","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T00:44:09.513Z","op":"set","id":"C-289","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T00:44:09.517Z","op":"comment","id":"C-289","text":"edit_taste_note command + inline Edit in Taste section + e2e","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T00:44:10.211Z","op":"set","id":"C-226","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T00:44:10.542Z","op":"set","id":"C-228","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T00:44:10.867Z","op":"set","id":"C-229","by":"orchestrator","cycle":65,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T01:16:52.677Z","op":"set","id":"C-226","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T01:16:52.680Z","op":"comment","id":"C-226","text":"per-file download cap (FileTooLarge), refetch works after a load error","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T01:16:52.996Z","op":"set","id":"C-228","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T01:16:52.999Z","op":"comment","id":"C-228","text":"load failures reach ml_status models[].error; download_model refetches instead of answering ready; hash-on-load left as a shortcut comment","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T01:16:53.302Z","op":"set","id":"C-229","by":"orchestrator","cycle":65,"column":"done"}
+{"ts":"2026-11-24T01:16:53.306Z","op":"comment","id":"C-229","text":"skip message fixed, pad + other loop distractors added","by":"orchestrator","cycle":65}
+{"ts":"2026-11-24T01:16:53.652Z","op":"comment","id":"C-345","text":"c65: done C-189, C-159, C-160, C-162, C-286, C-287, C-289, C-226, C-228, C-229 (10 cards; check.sh + M11 check green). Left: C-140, C-155, C-195, C-196, C-245, C-260, C-261, C-263. C-69 blocked (Windows).","by":"orchestrator","cycle":65}
