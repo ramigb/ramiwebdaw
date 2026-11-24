@@ -623,3 +623,32 @@ fn plain_set_project_while_pending_keeps_switch_frame() {
     );
     assert_eq!(engine.pending_switch_frame(), None, "the swap landed");
 }
+
+/// C-140: `Engine::pending_switch_tick` — the publish-facing tick view
+/// of a pending swap: the landing frame rounded to the sounding
+/// project's ticks, or the loop START's tick when the loop wraps
+/// before the switch frame (the flip lands there instead).
+#[test]
+fn pending_switch_tick_reports_landing() {
+    let mut engine = Engine::new(SR);
+    engine.set_project(Arc::new(kit_project(&[(KICK, 0)], None)));
+    engine.play();
+    let mut out = vec![0.0f32; 2 * 10_000];
+    engine.process(&mut out); // playhead ≈ tick 400, mid-bar
+    engine.set_project_quantized(Arc::new(kit_project(&[(SNARE, 0)], None)), BAR_TICKS);
+    assert_eq!(engine.pending_switch_tick(), Some(BAR_TICKS));
+
+    // A `[0, 1920)` loop wraps at frame 48 000 — before the bar-line
+    // switch frame at 96 000: the swap lands on the loop start, so the
+    // published tick is 0, not 3 840.
+    let mut engine = Engine::new(SR);
+    engine.set_project(Arc::new(kit_project(&[(KICK, 0)], Some(1920))));
+    engine.play();
+    engine.process(&mut out); // playhead ≈ tick 400, inside the loop
+    engine.set_project_quantized(Arc::new(kit_project(&[(SNARE, 0)], None)), BAR_TICKS);
+    assert_eq!(
+        engine.pending_switch_tick(),
+        Some(0),
+        "the loop wraps before the switch frame — the swap lands on the loop start"
+    );
+}

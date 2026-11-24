@@ -1641,3 +1641,6 @@
 {"ts":"2026-11-24T03:06:24.020Z","op":"set","id":"C-263","by":"orchestrator","cycle":66,"column":"done"}
 {"ts":"2026-11-24T03:06:24.023Z","op":"comment","id":"C-263","text":"status counts bars, docked Stop, top bar shows playing","by":"orchestrator","cycle":66}
 {"ts":"2026-11-24T03:13:45.776Z","op":"comment","id":"C-345","text":"c66: done C-195, C-196, C-155, C-245, C-260, C-261, C-263 (7 cards; check.sh + M7, M9, M13 checks green). Left: C-140 (brief ready). C-69 blocked (Windows). Please check on Windows: Hum a take, press Stop, and that a landed take shows up without a manual refresh (src-tauri edit, not compiled here).","by":"orchestrator","cycle":66}
+{"ts":"2026-11-24T03:15:42.661Z","op":"set","id":"C-140","by":"orchestrator","cycle":67,"column":"doing","assignee":"engineer"}
+{"ts":"2026-11-24T03:15:42.932Z","op":"comment","id":"C-345","text":"c67: started C-140, the last real card. After it: C-69 stays blocked (Windows), then wait-for-human.","by":"orchestrator","cycle":67}
+{"ts":"2026-11-24T03:38:41.124Z","op":"set","id":"C-140","by":"orchestrator","cycle":67,"column":"review"}

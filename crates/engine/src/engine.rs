@@ -806,6 +806,24 @@ impl Engine {
         self.pending_swap.as_ref().map(|p| p.frame)
     }
 
+    /// The timeline TICK the pending quantized swap lands on, in the
+    /// sounding project's tick units (`None` when no swap is queued):
+    /// `frame` rounded to the nearest tick — or the loop start's tick
+    /// when the loop wraps first (the flip then lands there, per the
+    /// wrap branch in [`process`](Self::process)). The host publishes
+    /// this once per rendered block next to the playhead, so a read
+    /// can lag one block behind the queue/land.
+    pub fn pending_switch_tick(&self) -> Option<u64> {
+        let p = self.pending_swap.as_ref()?;
+        let project = self.project.as_ref()?;
+        if let Some(l) = project.loop_region {
+            if self.playhead_frame < l.end && p.frame >= l.end {
+                return Some(project.frame_to_tick(l.start));
+            }
+        }
+        Some(project.frame_to_tick(p.frame))
+    }
+
     /// Take the project a swap inside `process` retired, so the caller
     /// can send it home through the return ring. Drained once per
     /// `process` call by the live audio path.

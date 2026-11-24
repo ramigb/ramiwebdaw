@@ -251,6 +251,17 @@ export interface TransportView {
    * `stop_recording` clears it): the tick it began on and the audio
    * track ids armed at that moment. Null when not recording. */
   recording: { start_tick: number; tracks: string[] } | null;
+  /** The moment id whose snapshot the ENGINE was last sent, or null
+   * for the live project. With no
+   * engine attached, the core's own preview id (get_context's
+   * `previewing`). */
+  previewing: string | null;
+  /** The timeline tick a queued quantized alternative switch
+   * (`set_active_alternative` with quantize bar/beat while playing)
+   * lands on — a multiple of the quantum strictly after the playhead —
+   * or null when no switch is pending. The loop start when the loop
+   * wraps first. Clears when the swap lands (stop lands it at once). */
+  pending_switch_ticks: number | null;
 }
 
 // jsdom in tests may lack rAF; a ~60 fps timeout keeps the same polling pace.

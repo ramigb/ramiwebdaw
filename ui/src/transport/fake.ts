@@ -2858,6 +2858,10 @@ export class FakeTransport implements Transport {
         // The fake models a working output — always audible, no hint.
         audible: true,
         recording: this.recording === null ? null : clone(this.recording),
+        // No engine behind the fake: the "sent" project is the preview
+        // flag itself, and there is no quantized-switch queue to read.
+        previewing: this.previewing,
+        pending_switch_ticks: null,
       });
     }
     if (name === "get_meters") {

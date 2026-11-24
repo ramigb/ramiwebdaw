@@ -171,6 +171,13 @@ struct EngineLink {
     /// `handle.is_playing()` lags one drain behind, so reading it would
     /// lose a stop sent before an earlier play drained.
     playing: bool,
+    /// The moment id whose snapshot the engine was last sent
+    /// (`Some` = that preview, `None` = the live project) — recorded
+    /// only on a landed `set_project`/`set_project_quantized` send, so
+    /// `get_transport` → `previewing` reports what the engine actually
+    /// plays, which can differ from the core's own preview flag while
+    /// a send is still queued.
+    previewing: Option<String>,
 }
 
 impl EngineLink {
@@ -493,7 +500,7 @@ impl Dispatcher {
         // A fresh ring is never full; a send that still fails means the
         // renderer never ran, and the next dispatched call reports it as
         // `engine_busy` instead of panicking here.
-        let _ = handle.set_project(Arc::new(project));
+        let sent = handle.set_project(Arc::new(project));
         let t = self.core.transport();
         let _ = handle.set_playhead(t.playhead_ticks);
         if t.playing {
@@ -503,6 +510,11 @@ impl Dispatcher {
             handle,
             sample_rate,
             playing: t.playing,
+            previewing: if sent.is_ok() {
+                self.core.preview_id().map(String::from)
+            } else {
+                None
+            },
         });
     }
 
@@ -1346,6 +1358,8 @@ impl Dispatcher {
         self.core.set_transport(TransportState {
             playing,
             playhead_ticks,
+            // The engine went away — nothing is queued on it.
+            pending_switch_ticks: None,
             // Core-owned (start_recording): set_transport keeps it.
             recording: None,
         });
@@ -2450,6 +2464,9 @@ impl Dispatcher {
         let link = self.engine.as_ref()?;
         let t = TransportState {
             playing: link.playing,
+            // Read first: a cleared switch is then never paired with a
+            // playhead from before its landing.
+            pending_switch_ticks: link.handle.pending_switch_ticks(),
             playhead_ticks: link.handle.playhead_ticks(),
             // The engine never reports recording state — the core's
             // `start_recording`/`stop_recording` own it and
@@ -2457,6 +2474,7 @@ impl Dispatcher {
             recording: None,
         };
         self.core.set_transport(t.clone());
+        self.core.set_engine_previewing(link.previewing.clone());
         Some(t)
     }
 
@@ -2560,6 +2578,10 @@ impl Dispatcher {
                 _ => link.handle.set_project(project),
             };
             sent.map_err(engine_busy)?;
+            // Record what the engine was actually sent — the previewed
+            // moment's snapshot or the live project — only on a landed
+            // send; a failed send keeps the engine's truth.
+            link.previewing = self.core.preview_id().map(String::from);
             link.handle.collect_garbage();
         }
         if evict {
@@ -2913,6 +2935,7 @@ impl Dispatcher {
             let edge = before.unwrap_or(TransportState {
                 playing: false,
                 playhead_ticks: start_tick,
+                pending_switch_ticks: None,
                 recording: None,
             });
             if let Err(e) = self.push_engine_inner(false, false, None, Some(edge)) {

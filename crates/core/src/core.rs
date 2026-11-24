@@ -347,6 +347,12 @@ pub struct TransportState {
     pub playing: bool,
     /// Playhead position in ticks (PPQ 960).
     pub playhead_ticks: u64,
+    /// Timeline tick a queued quantized alternative switch lands on —
+    /// engine-published like `playhead_ticks` (the audio thread posts
+    /// it once per rendered block, so it can lag one block), `None`
+    /// when no switch is pending. Always `None` without an attached
+    /// engine.
+    pub pending_switch_ticks: Option<u64>,
     /// The running recording, if any — set by `start_recording`,
     /// cleared by `stop_recording`. Core-owned: the engine never
     /// reports it, so [`Core::set_transport`] leaves it untouched.
@@ -615,6 +621,13 @@ pub struct Core {
     /// doc (the UI is read-only while previewing). The engine bridge
     /// compiles this project instead of the live one while it is set.
     preview: Option<(String, Project)>,
+    /// The moment id whose snapshot the attached engine was last sent
+    /// (`Some(id)` = that moment, `Some(None)` = the live project) —
+    /// synced in by the host via [`Core::set_engine_previewing`] like
+    /// [`Self::transport`]. Outer `None` = no engine has reported, so
+    /// `get_transport` falls back to [`Self::preview`]'s id. Runtime
+    /// only, never in the doc.
+    engine_previewing: Option<Option<String>>,
     /// Warnings collected while loading (`open_project` skipping a
     /// corrupt branch file, …) — runtime only, surfaced through
     /// `get_context`'s `warnings` alongside materialize's.
@@ -709,6 +722,7 @@ impl Core {
             peaks_cache: RefCell::new(HashMap::new()),
             last_switch: None,
             preview: None,
+            engine_previewing: None,
             load_warnings: Vec::new(),
             conflicts: Vec::new(),
             conflict_seq: 0,
@@ -796,6 +810,13 @@ impl Core {
     /// plays the snapshot without touching the live doc.
     pub fn preview_project(&self) -> Option<&Project> {
         self.preview.as_ref().map(|(_, project)| project)
+    }
+
+    /// The id of the history moment being previewed — the
+    /// [`Core::preview_project`] half the host records as "what the
+    /// engine was last sent" on each project swap.
+    pub fn preview_id(&self) -> Option<&str> {
+        self.preview.as_ref().map(|(id, _)| id.as_str())
     }
 
     /// The project a read query answers from: the previewed moment's
@@ -1062,6 +1083,19 @@ impl Core {
     pub fn set_transport(&mut self, t: TransportState) {
         self.transport.playing = t.playing;
         self.transport.playhead_ticks = t.playhead_ticks;
+        self.transport.pending_switch_ticks = t.pending_switch_ticks;
+    }
+
+    /// Syncs which project snapshot the attached engine was last SENT
+    /// into this core: `Some(id)` while the engine plays a previewed
+    /// moment, `None` when it plays the live project (or no send has
+    /// landed yet). Called by the host (headless/Tauri) before
+    /// answering `get_transport` — the engine's truth can differ from
+    /// [`Core::preview`] while a project send is still queued.
+    /// Host-only: not a `Command` — it writes no ops and never enters
+    /// the doc.
+    pub fn set_engine_previewing(&mut self, id: Option<String>) {
+        self.engine_previewing = Some(id);
     }
 
     /// Syncs the engine's latest per-strip peak readings into this
@@ -1179,6 +1213,15 @@ impl Core {
                     "audio_device": self.audio_device,
                     "audible": self.audible,
                     "recording": self.transport.recording.clone(),
+                    // What the ENGINE was last sent — the host syncs
+                    // `engine_previewing` before this answers; without
+                    // an engine report fall back to the core's own
+                    // preview id.
+                    "previewing": match &self.engine_previewing {
+                        Some(id) => json!(id),
+                        None => json!(self.preview_id()),
+                    },
+                    "pending_switch_ticks": self.transport.pending_switch_ticks,
                 });
                 if !self.audible {
                     value["hint"] = json!(NOT_AUDIBLE_HINT);

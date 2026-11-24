@@ -3416,9 +3416,10 @@ pub enum Query {
 
     /// Read transport, loop/metronome, and audio-device state.
     ///
-    /// Returns `{playing, playhead_ticks, loop_region, metronome,
-    /// audio_device, audible}`. `playing`/`playhead_ticks`, `audio_device`
-    /// and `audible` are runtime state (never saved or synced);
+    /// Returns `{playing, playhead_ticks, pending_switch_ticks,
+    /// previewing, loop_region, metronome, audio_device, audible,
+    /// recording}`. `playing`/`playhead_ticks`, `audio_device` and
+    /// `audible` are runtime state (never saved or synced);
     /// `audible` is false when the host has no real audio device open
     /// (silent output) — playback then makes no sound here, and the
     /// reply adds a `hint` pointing at `render_and_analyze`.
@@ -3426,6 +3427,21 @@ pub enum Query {
     /// (`{enabled}`) are project fields. While previewing
     /// (`preview_moment`), `loop_region` and `metronome` answer from
     /// the previewed moment.
+    ///
+    /// `previewing`: the moment id whose snapshot the ENGINE was last
+    /// sent, or null for the live project (a send made while a switch
+    /// is pending sounds when that switch lands); without an engine,
+    /// the core's own preview id (same as `get_context` →
+    /// `previewing`). `pending_switch_ticks`: the timeline tick a
+    /// queued quantized alternative switch (`set_active_alternative`
+    /// with `quantize:"bar"|"beat"` while playing) lands on, or null
+    /// when no switch is pending — a bar flip reads a multiple of 3840
+    /// after the playhead (or on it), or the loop start's tick when the
+    /// loop wraps first. It clears when the swap lands; `stop` and a
+    /// playhead jump land it at once. The engine publishes it once per
+    /// rendered block like `playhead_ticks`, so a read can lag one block.
+    ///
+    /// Reply: `{"playing":true,"playhead_ticks":2010,"pending_switch_ticks":3840,"previewing":null,"loop_region":null,"metronome":{"enabled":false},"audio_device":"default","audible":true,"recording":null}`
     ///
     /// Example: `{"query":"get_transport","args":{}}`
     GetTransport {},

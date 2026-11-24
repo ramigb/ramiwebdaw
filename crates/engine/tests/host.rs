@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
-use rdaw_core::{Command, Core, Origin, Project};
+use rdaw_core::{Command, Core, Origin, Project, BAR_TICKS};
 use rdaw_engine::{
     channel, compile, EngineProject, Event, FadeCurve, Mixer, NullOutput, DIRECT_BUS,
 };
@@ -204,5 +204,58 @@ fn set_project_keeps_playhead_tick_across_tempo_change() {
         handle.playhead_ticks(),
         1920,
         "the playhead tick must survive a tempo change"
+    );
+}
+
+/// C-140: `EngineHandle::pending_switch_ticks` — the landing tick of a
+/// pending quantized swap the audio thread publishes once per rendered
+/// block (`None` = no switch queued): `None` until a block drains the
+/// send, the next bar's tick while queued, `None` again once the swap
+/// lands or is cancelled.
+#[test]
+fn pending_switch_tick_is_published_and_clears() {
+    let (handle, mut renderer) = channel(SR);
+    let mut out = vec![0.0f32; 256 * 2];
+    let project = || Arc::new(compile(&project_at(120.0), SR));
+
+    handle.set_project(project()).expect("set_project");
+    handle.play().expect("play");
+    renderer.render(&mut out, 2);
+    assert_eq!(handle.pending_switch_ticks(), None);
+
+    // Mid-bar at 120 BPM (one bar = 96 000 frames): a bar-quantized
+    // swap targets the next bar line — tick 3 840.
+    handle
+        .set_project_quantized(project(), BAR_TICKS)
+        .expect("set_project_quantized");
+    // The send sits on the control ring: nothing is published until a
+    // rendered block drains it.
+    assert_eq!(handle.pending_switch_ticks(), None);
+    renderer.render(&mut out, 2);
+    assert_eq!(handle.pending_switch_ticks(), Some(3840));
+
+    // Render across the boundary: the swap lands mid-block and the
+    // publish at the block's end already reads cleared.
+    let mut big = vec![0.0f32; 200_000];
+    renderer.render(&mut big, 2);
+    assert_eq!(
+        handle.pending_switch_ticks(),
+        None,
+        "cleared once the swap landed"
+    );
+
+    // A cancelled switch clears the same way: `stop` flushes the
+    // pending swap at once on the next block.
+    handle.play().expect("play");
+    renderer.render(&mut out, 2);
+    handle
+        .set_project_quantized(project(), BAR_TICKS)
+        .expect("set_project_quantized");
+    handle.stop().expect("stop");
+    renderer.render(&mut out, 2);
+    assert_eq!(
+        handle.pending_switch_ticks(),
+        None,
+        "cleared once the swap was cancelled"
     );
 }

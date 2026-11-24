@@ -123,6 +123,34 @@ describe("FakeTransport", () => {
     expect(tr.audible).toBe(true);
     expect(tr.hint).toBeUndefined();
   });
+
+  it("get_transport reports previewing and pending_switch_ticks", async () => {
+    const t = new FakeTransport();
+    const transport = () =>
+      t.query({ query: "get_transport", args: {} }) as Promise<{
+        previewing: string | null;
+        pending_switch_ticks: number | null;
+      }>;
+
+    // No engine behind the fake: `previewing` is the fake's own
+    // preview flag and there is no quantized-switch queue to read.
+    expect(await transport()).toMatchObject({
+      previewing: null,
+      pending_switch_ticks: null,
+    });
+
+    // A commit lands a history moment; previewing it shows on
+    // get_transport until the preview is exited.
+    await cmd(t, "rename_project", { name: "Beats" });
+    const hist = await cmd(t, "list_history", { limit: 1 });
+    expect(hist.ok).toBe(true);
+    if (!hist.ok) return;
+    const id = (hist.value as { entries: { id: string }[] }).entries[0].id;
+    await cmd(t, "preview_moment", { moment: id });
+    expect((await transport()).previewing).toBe(id);
+    await cmd(t, "preview_moment", { moment: null });
+    expect((await transport()).previewing).toBeNull();
+  });
 });
 
 const cmd = (t: FakeTransport, name: string, args: Record<string, unknown>) =>

@@ -161,6 +161,10 @@ enum Garbage {
 /// reads them without touching the audio thread.
 struct Shared {
     playhead_ticks: AtomicU64,
+    /// Timeline tick a queued quantized alternative switch lands on —
+    /// `u64::MAX` stands for "none pending" (an atomic can't hold an
+    /// Option). Published next to `playhead_ticks`.
+    pending_switch_tick: AtomicU64,
     playing: AtomicBool,
 }
 
@@ -202,6 +206,7 @@ pub fn channel(sample_rate: u32) -> (EngineHandle, AudioRenderer) {
     let (retire, retired) = rtrb::RingBuffer::new(RETIRE_CAP);
     let shared = Arc::new(Shared {
         playhead_ticks: AtomicU64::new(0),
+        pending_switch_tick: AtomicU64::new(u64::MAX),
         playing: AtomicBool::new(false),
     });
     let engine = Engine::new(sample_rate);
@@ -324,6 +329,19 @@ impl EngineHandle {
     /// Latest published transport state.
     pub fn is_playing(&self) -> bool {
         self.shared.playing.load(Ordering::Relaxed)
+    }
+
+    /// Latest published landing tick of a pending quantized
+    /// alternative switch (`set_active_alternative` with
+    /// `quantize:"bar"|"beat"` while playing), `None` when no switch
+    /// is queued. Updated once per rendered block — like
+    /// [`playhead_ticks`](Self::playhead_ticks), a read can lag one
+    /// block behind the queue/land/cancel.
+    pub fn pending_switch_ticks(&self) -> Option<u64> {
+        match self.shared.pending_switch_tick.load(Ordering::Relaxed) {
+            u64::MAX => None,
+            tick => Some(tick),
+        }
     }
 
     /// Drain the per-strip peak meters the audio thread publishes:
@@ -1279,12 +1297,16 @@ impl AudioRenderer {
         cap.shared.captured.store(cap.frames, Ordering::Relaxed);
     }
 
-    /// Publish the readouts `EngineHandle` reads. Two relaxed stores
+    /// Publish the readouts `EngineHandle` reads. Three relaxed stores
     /// per block — display values, not synchronization data.
     fn publish(&self) {
         self.shared
             .playhead_ticks
             .store(self.engine.playhead_ticks(), Ordering::Relaxed);
+        self.shared.pending_switch_tick.store(
+            self.engine.pending_switch_tick().unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         self.shared
             .playing
             .store(self.engine.is_playing(), Ordering::Relaxed);

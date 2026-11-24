@@ -83,6 +83,8 @@ interface ContextReply {
 interface TransportReply {
   playing?: boolean;
   playhead_ticks?: number;
+  previewing?: string | null;
+  pending_switch_ticks?: number | null;
 }
 interface HistoryReply {
   entries?: Array<{ id?: string }>;
@@ -220,6 +222,17 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
   await expect
     .poll(() => getTransport(page).then((t) => t.playing), { timeout: 10_000 })
     .toBe(true);
+  // Press `]` early in a bar — the bar-quantized window below is then
+  // at least three quarters of a bar, so the pending-switch polls can't
+  // race the landing.
+  await expect
+    .poll(
+      () => getTransport(page).then((t) => (t.playhead_ticks ?? 0) % 3840),
+      // Fixed short interval: the default 1 s backoff aliases with the
+      // 2 s bar and can miss the window forever.
+      { timeout: 10_000, intervals: [100] },
+    )
+    .toBeLessThan(960);
   const playheadAtFlip = (await getTransport(page)).playhead_ticks ?? 0;
   const activeBeforeFlip = (await getContext(page)).project.slots?.[slot]
     ?.active;
@@ -231,6 +244,42 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
   await expect
     .poll(() => getContext(page).then(active), { timeout: 10_000 })
     .toBe(0);
+  // The engine's side of the flip: `pending_switch_ticks` is the queued
+  // landing tick — the next multiple of 3840 strictly after the playhead
+  // read before the press (no loop is set in this story; a loop would
+  // repoint the landing onto its start tick). The engine publishes it
+  // once per rendered block, so the first non-null read can lag a block.
+  let landTick = -1;
+  await expect
+    .poll(
+      async () => {
+        landTick = (await getTransport(page)).pending_switch_ticks ?? -1;
+        return landTick;
+      },
+      { timeout: 10_000 },
+    )
+    .toBeGreaterThan(0);
+  expect(landTick % 3840).toBe(0);
+  const barAfterPress = Math.floor(playheadAtFlip / 3840) + 1;
+  const playheadAfter = (await getTransport(page)).playhead_ticks ?? 0;
+  expect(Math.floor(playheadAfter / 3840)).toBeLessThanOrEqual(barAfterPress);
+  expect(landTick).toBe(barAfterPress * 3840);
+  // Once the swap lands the pending read clears — and the first playhead
+  // that sees it null is already past the landing tick (the e2e can't
+  // hear; the tick plus the clear is the audible switch's proof).
+  let playheadAtClear = 0;
+  await expect
+    .poll(
+      async () => {
+        const t = await getTransport(page);
+        playheadAtClear = t.playhead_ticks ?? 0;
+        return t.pending_switch_ticks ?? null;
+      },
+      { timeout: 10_000 },
+    )
+    .toBeNull();
+  expect(playheadAtClear).toBeGreaterThanOrEqual(landTick);
+
   // Still playing, and the playhead really advanced — the flip cost
   // no pause.
   await expect.poll(() => getTransport(page).then((t) => t.playing)).toBe(true);
@@ -278,14 +327,6 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
   expect(noteSig(await getPatternNotes(page, keptPid as string))).toEqual(
     keptNotes,
   );
-
-  // Show the keeper in Steps before scrubbing. (Caveat on the real
-  // engine: get_pattern reads the live doc, so while previewing a
-  // moment whose pattern was deleted live the grid can't resolve it —
-  // entering Steps first keeps the last-good pattern rendered so the
-  // read-only grid itself stays testable below.)
-  await page.keyboard.press("F6");
-  await expect(grid).toBeVisible();
 
   // ── 6 · scrub history back to the moment right after the beat ────────
   const canvas = page.getByTestId("history-canvas");
@@ -343,6 +384,15 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
     })
     .toBe(beatMoment);
 
+  // And the ENGINE was sent that moment's snapshot — get_transport's
+  // `previewing` is the bridge's record of the last project send, not
+  // the doc's preview flag.
+  await expect
+    .poll(() => getTransport(page).then((t) => t.previewing ?? null), {
+      timeout: 10_000,
+    })
+    .toBe(beatMoment);
+
   // While previewing, get_context IS that moment: the slot holds the
   // single original alternative with exactly the step-1 beat notes.
   const pctx = await getContext(page);
@@ -363,10 +413,13 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
     })
     .toBeGreaterThan(playheadInPreview);
 
-  // The preview banner explains the read-only state; a step-grid click
-  // dispatches nothing — get_pattern answers from the moment while
-  // previewing (C-139), and a doc write would end the preview (polled below).
+  // The preview banner explains the read-only state. Entering Steps
+  // WHILE previewing still resolves the moment's grid — get_pattern
+  // answers from the preview since C-139 — and a step-grid click
+  // dispatches nothing (a doc write would end the preview, polled below).
   await expect(page.getByTestId("preview-banner")).toBeVisible();
+  await page.keyboard.press("F6");
+  await expect(grid).toBeVisible();
   await expect(page.getByTestId("main-view")).toHaveAttribute(
     "data-readonly",
     "true",
@@ -385,6 +438,12 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
       timeout: 10_000,
     })
     .toBeNull();
+  // The engine is back on the live project too.
+  await expect
+    .poll(() => getTransport(page).then((t) => t.previewing ?? null), {
+      timeout: 10_000,
+    })
+    .toBeNull();
   const rctx = await getContext(page);
   const rvariants = rctx.project.slots?.[slot]?.variants ?? [];
   // Exactly the step-1 moment: the original pattern id is back on the
@@ -399,7 +458,9 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
   // Stop playback, then leave the shared engine as found — fresh
   // default project so later specs see their clean slate.
   await page.getByRole("button", { name: "Stop" }).click();
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Play", exact: true }),
+  ).toBeVisible();
   await expect
     .poll(() => getTransport(page).then((t) => t.playing))
     .toBe(false);
