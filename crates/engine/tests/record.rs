@@ -216,6 +216,81 @@ fn dropped_recording_still_finalizes_the_file() {
     assert!(samples.iter().all(|&s| s == 0.5));
 }
 
+/// C-162: dropping a `Recording` mid-take also ends the AUDIO-side
+/// capture promptly — `abort` queues a take-targeted `StopRecording`,
+/// so the next render's drain retires the capture instead of letting
+/// it push into an abandoned ring until some later control happens
+/// by.
+#[test]
+fn recording_abort_sends_stop() {
+    let (handle, mut renderer) = channel(SR);
+    let input = vec![0.5f32; 96_000];
+    handle
+        .set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+        .expect("set_input");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("take.wav");
+    let rec = handle.start_recording(&wav, 0).expect("start_recording");
+    render_frames(&mut renderer, 700);
+    assert_eq!(renderer.capture_frames(), Some(700));
+    drop(rec); // abort: queues the take-targeted stop, joins the writer
+               // The next render drains the stop: the captured count stops
+               // growing because the capture itself is gone — no
+               // `stop_recording` call was needed.
+    render_frames(&mut renderer, 512);
+    assert_eq!(
+        renderer.capture_frames(),
+        None,
+        "the abort ended the renderer's capture"
+    );
+    // The ended capture retired home through the return ring.
+    assert!(
+        handle.collect_garbage() >= 1,
+        "the retired capture came home"
+    );
+}
+
+/// C-162: the abort's stop is take-targeted — a stale `Recording`
+/// dropped after a NEWER take was armed (its `StartRecording` still
+/// queued) must never stop the new take: the audio side matches the
+/// take id.
+#[test]
+fn stale_recording_abort_never_stops_newer_take() {
+    let (handle, mut renderer) = channel(SR);
+    let input = vec![0.5f32; 96_000];
+    handle
+        .set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+        .expect("set_input");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let rec1 = handle
+        .start_recording(&dir.path().join("take1.wav"), 0)
+        .expect("start take 1");
+    render_frames(&mut renderer, 512);
+    // Arm take 2, then drop take 1 BEFORE the arm drains: the ring
+    // holds StartRecording(2) then StopRecording(take 1) — in one
+    // drain pass the arm replaces take 1's capture and the stale
+    // stop misses the new take by id.
+    let rec2 = handle
+        .start_recording(&dir.path().join("take2.wav"), 0)
+        .expect("start take 2");
+    drop(rec1);
+    render_frames(&mut renderer, 512);
+    render_frames(&mut renderer, 1_024);
+    assert_eq!(
+        rec2.captured_frames(),
+        512 + 1_024,
+        "take 2 captured straight through the stale abort's stop"
+    );
+    handle.request_recording_stop().expect("request stop");
+    render_frames(&mut renderer, 512);
+    let report = handle
+        .finish_recording(rec2, Duration::from_secs(2))
+        .expect("finish");
+    assert_eq!(report.frames, 512 + 1_024);
+    let (_, samples) = read_wav(&dir.path().join("take2.wav"));
+    assert_eq!(samples.len(), 512 + 1_024);
+}
+
 /// A single full-scale impulse through the preview voice — the
 /// calibration click.
 fn click() -> Preview {

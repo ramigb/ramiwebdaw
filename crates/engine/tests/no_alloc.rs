@@ -12,6 +12,7 @@
 #![cfg(debug_assertions)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use assert_no_alloc::{assert_no_alloc, reset_violation_count, violation_count, AllocDisabler};
 use rdaw_core::{
@@ -20,7 +21,7 @@ use rdaw_core::{
 };
 use rdaw_engine::{
     channel, compile_with_audio, decode_mono, kit_sample, AudioBuffers, Engine, InputSource,
-    Preview, StreamErrorKind, StreamErrorLog,
+    LoopbackLine, Preview, StreamErrorKind, StreamErrorLog,
 };
 
 #[global_allocator]
@@ -823,6 +824,84 @@ fn renderer_never_allocates() {
         });
     }
     assert_eq!(violation_count(), 0, "render() allocated on the audio path");
+}
+
+/// C-159/C-160/C-162: a whole recording cycle — arm, stamp, capture,
+/// Loopback feed, `end_capture`'s ack and the retired capture's ride
+/// home through the return ring — runs under the same guard as
+/// `renderer_never_allocates`. Control-side calls
+/// (`start_recording`, `request_recording_stop`, `finish_recording`,
+/// `collect_garbage`, the `Recording` drop) spawn the writer, join it
+/// and free what retired: they stay OUTSIDE the guard, exactly like
+/// the control sends above.
+///
+/// Take 2's arm REPLACES take 1's running capture, so `begin_capture`
+/// → `end_capture` retires the whole capture (producer + shared)
+/// inside a guarded render. Dropping take 1's `Recording` then queues
+/// a take-targeted stop that drains under the guard and must leave
+/// take 2 capturing — the take-id match is all that stands between a
+/// stale abort and the wrong take.
+#[test]
+fn renderer_recording_cycle_never_allocates() {
+    let (handle, mut renderer) = channel(SR);
+    // Loopback input installed before the guard — its `feed` and
+    // `delayed` reads then run inside the guarded renders.
+    handle
+        .set_input(InputSource::Loopback(LoopbackLine::new(96)))
+        .expect("set_input");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let rec1 = handle
+        .start_recording(&dir.path().join("take1.wav"), 0)
+        .expect("start take 1");
+    let mut out = vec![0.0f32; 512 * 2];
+
+    reset_violation_count();
+    // Cycle 1: the first guarded render drains SetInput +
+    // StartRecording — arm, stamp, capture and the loopback feed all
+    // happen under the guard.
+    for _ in 0..4 {
+        assert_no_alloc(|| renderer.render(&mut out, 2));
+    }
+    assert_eq!(renderer.capture_frames(), Some(4 * 512));
+    // Cycle 2 REPLACES the running capture: the arm drains
+    // begin_capture → end_capture(1), retiring the whole capture
+    // through the return ring inside this guarded render.
+    let rec2 = handle
+        .start_recording(&dir.path().join("take2.wav"), 0)
+        .expect("start take 2");
+    assert_no_alloc(|| renderer.render(&mut out, 2));
+    // Dropping take 1's Recording queues its take-targeted stop
+    // (C-162); it drains under the guard and must miss take 2.
+    drop(rec1);
+    for _ in 0..2 {
+        assert_no_alloc(|| renderer.render(&mut out, 2));
+    }
+    assert_eq!(
+        renderer.capture_frames(),
+        Some(3 * 512),
+        "take 2 kept capturing through the stale stop"
+    );
+    // A normal stop ends take 2 under the guard: the ack stores, then
+    // the second capture retires through the return ring.
+    handle.request_recording_stop().expect("request stop");
+    assert_no_alloc(|| renderer.render(&mut out, 2));
+    assert_eq!(renderer.capture_frames(), None, "take 2 ended");
+    assert_eq!(
+        violation_count(),
+        0,
+        "a recording cycle allocated on the audio path"
+    );
+    // The retired take-2 capture came home through the return ring —
+    // freed here on the control thread, never mid-render (take 1's
+    // retired the same way and was freed inside `drop`'s GC pass).
+    assert!(
+        handle.collect_garbage() >= 1,
+        "the retired capture came home"
+    );
+    // Control-side aftermath: join take 2's writer.
+    handle
+        .finish_recording(rec2, Duration::from_secs(2))
+        .expect("finish take 2");
 }
 
 /// C-47: `StreamErrorLog::record` is what the cpal stream-error

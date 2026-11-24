@@ -111,8 +111,14 @@ enum Control {
         roll: bool,
     },
     /// End the running capture at this frame (no-op when none): the
-    /// audio thread acks through `RecShared` and retires the producer.
-    StopRecording,
+    /// audio thread acks through `RecShared` and retires the capture.
+    /// `take` (`Some`) only ends the capture whose [`RecShared::id`]
+    /// matches — a `Recording::abort` sent after a NEWER take already
+    /// armed must never stop the wrong take; `None` stops whatever is
+    /// running.
+    StopRecording {
+        take: Option<u64>,
+    },
 }
 
 /// Deallocation work the audio thread sends home: a project swapped
@@ -131,9 +137,10 @@ enum Garbage {
     /// displaced voice buffer the evicting decode cache no longer
     /// backs).
     Buffer(Arc<[f32]>),
-    /// A recording ring producer retired on stop/replace — its drop
-    /// can free the ring, so it goes home like any other buffer.
-    RecProducer(rtrb::Producer<f32>),
+    /// A capture retired on stop/replace — the ring producer's drop
+    /// can free the ring and the shared counters' drop the
+    /// `RecShared` allocation, so the whole thing goes home together.
+    Capture(Capture),
     /// An input source `set_input` replaced — a ring consumer's drop
     /// can free the ring.
     Input(InputSource),
@@ -203,7 +210,7 @@ pub fn channel(sample_rate: u32) -> (EngineHandle, AudioRenderer) {
     // bus, the handle drains it.
     let meters = engine.meters();
     let handle = EngineHandle {
-        side: Mutex::new(ControlSide { tx, retired }),
+        side: Arc::new(Mutex::new(ControlSide { tx, retired })),
         shared: Arc::clone(&shared),
         meters,
         sample_rate,
@@ -226,7 +233,9 @@ pub fn channel(sample_rate: u32) -> (EngineHandle, AudioRenderer) {
 /// Reads (`playhead_ticks`, `is_playing`) come from atomics the
 /// renderer publishes once per rendered block.
 pub struct EngineHandle {
-    side: Mutex<ControlSide>,
+    /// Shared with every [`Recording`] so `abort` can queue its
+    /// take-targeted stop — one control ring total, cloned cheaply.
+    side: Arc<Mutex<ControlSide>>,
     shared: Arc<Shared>,
     /// The audio thread's per-bus peak tap — [`Self::take_meters`]
     /// drains it without touching the audio thread.
@@ -373,8 +382,9 @@ impl EngineHandle {
     /// Send `play` (or let the transport push send it) AFTER this call
     /// so the drain applies recorder-then-play in order. Stop with
     /// [`stop_recording`](Self::stop_recording); dropping the
-    /// [`Recording`] aborts honestly — the writer is always joined so
-    /// the file is never left torn.
+    /// [`Recording`] aborts honestly — it queues a take-targeted stop
+    /// so the audio side ends the capture promptly, and the writer is
+    /// always joined so the file is never left torn.
     pub fn start_recording(
         &self,
         wav_path: &Path,
@@ -453,6 +463,7 @@ impl EngineHandle {
         }
         Ok(Recording {
             shared,
+            side: Arc::clone(&self.side),
             writer: Some(writer),
             path: wav_path.to_path_buf(),
         })
@@ -475,12 +486,15 @@ impl EngineHandle {
     /// the drain by hand before calling
     /// [`finish_recording`](Self::finish_recording).
     pub fn request_recording_stop(&self) -> Result<(), CoreError> {
-        self.send(Control::StopRecording).map_err(|e| {
-            CoreError::new(
-                "engine_busy",
-                format!("cannot stop the recording: {e}. Retry once the audio output is running"),
-            )
-        })
+        self.send(Control::StopRecording { take: None })
+            .map_err(|e| {
+                CoreError::new(
+                    "engine_busy",
+                    format!(
+                        "cannot stop the recording: {e}. Retry once the audio output is running"
+                    ),
+                )
+            })
     }
 
     /// The wait + join half of [`stop_recording`](Self::stop_recording):
@@ -670,6 +684,11 @@ impl LoopbackLine {
     }
 }
 
+/// Take ids for [`Control::StopRecording`]'s `take` guard: a stale
+/// `Recording::abort` compares by id so it can never end a NEWER
+/// capture armed after its own already stopped.
+static NEXT_TAKE_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Atomics the recorder's three threads share. The AUDIO thread writes
 /// `start_tick` (once, at the first captured frame), `dropped`
 /// (ring-full count), the running `captured` count (per captured
@@ -681,6 +700,10 @@ impl LoopbackLine {
 /// (a lock there would block it).
 #[derive(Default)]
 struct RecShared {
+    /// This take's id — fixed at arm time, read-only afterwards; the
+    /// audio side compares it against a take-targeted
+    /// [`Control::StopRecording`].
+    id: u64,
     /// Playhead tick of the first captured frame (`u64::MAX` = not yet).
     start_tick: AtomicU64,
     /// Frames pushed to the ring — updated by the audio thread after
@@ -701,6 +724,7 @@ struct RecShared {
 impl RecShared {
     fn new() -> Self {
         Self {
+            id: NEXT_TAKE_ID.fetch_add(1, Ordering::Relaxed),
             start_tick: AtomicU64::new(u64::MAX),
             ..Self::default()
         }
@@ -720,9 +744,16 @@ impl RecShared {
 /// thread draining the recording ring into the WAV. Passed to
 /// [`EngineHandle::stop_recording`]. Dropping one aborts honestly —
 /// the writer is told to stop and joined, so the file at
-/// [`path`](Self::path) is always finalized, never torn.
+/// [`path`](Self::path) is always finalized, never torn, and the
+/// audio-side capture is told to end (best effort) instead of
+/// capturing into an abandoned ring until a later control.
 pub struct Recording {
     shared: Arc<RecShared>,
+    /// The control side `abort` sends this take's stop through — a
+    /// clone of the handle's (one control ring total). `try_lock`
+    /// only there: a drop must never block, or deadlock a caller
+    /// holding the lock mid-send.
+    side: Arc<Mutex<ControlSide>>,
     writer: Option<JoinHandle<()>>,
     /// The WAV the writer is filling.
     path: PathBuf,
@@ -748,9 +779,25 @@ impl Recording {
     }
 
     /// End the writer without an audio-side ack (drop, send failure,
-    /// engine teardown): force `stopped` and join so the file
-    /// finalizes. Idempotent.
+    /// engine teardown): queue this take's stop so the audio side
+    /// ends the capture promptly, then force `stopped` and join so
+    /// the file finalizes. Idempotent.
+    ///
+    /// The send is best effort — `try_lock` never blocks, and a busy
+    /// or full ring or a dead engine just skips it (the force-stop
+    /// still finishes the writer). `take` matching by
+    /// [`RecShared::id`] means a stale abort — this `Recording`
+    /// dropped after a newer take armed — can never end a capture
+    /// that is not its own.
     fn abort(&mut self) {
+        if let Ok(mut side) = self.side.try_lock() {
+            // Same opportunistic GC as `EngineHandle::send` — the
+            // lock is held anyway.
+            while side.retired.pop().is_ok() {}
+            let _ = side.tx.push(Control::StopRecording {
+                take: Some(self.shared.id),
+            });
+        }
         self.shared.stopped.store(true, Ordering::Release);
         self.join_writer();
     }
@@ -893,6 +940,16 @@ impl AudioRenderer {
         self.engine.pending_switch_frame()
     }
 
+    /// Frames the running capture has pushed to its ring so far
+    /// (`None` when no capture is armed) — diagnostic/test surface
+    /// for C-162, like
+    /// [`pending_switch_frame`](Self::pending_switch_frame): a
+    /// dropped `Recording`'s take-targeted stop turns this `None` on
+    /// the next drained render.
+    pub fn capture_frames(&self) -> Option<u64> {
+        self.recording.as_ref().map(|cap| cap.frames)
+    }
+
     /// Render into interleaved f32 `out` with `channels` channels
     /// (`out.len() = frames * channels`). Channel mapping: 1 = stereo
     /// mid mix, 2 = copy, >2 = L/R into the first two and silence in
@@ -948,7 +1005,7 @@ impl AudioRenderer {
                     on_start,
                     roll,
                 }) => self.begin_capture(tx, shared, skip, on_start, roll),
-                Ok(Control::StopRecording) => self.end_capture(),
+                Ok(Control::StopRecording { take }) => self.end_capture(take),
                 Err(_) => break,
             }
         }
@@ -1080,8 +1137,8 @@ impl AudioRenderer {
     /// next rendered frame — `on_start` (the calibration click) fires
     /// on that same frame, which is what makes captured frame 0 pair
     /// with output frame 0 exactly. A capture already running is
-    /// ended first — acked and its producer retired — so its writer
-    /// always finishes.
+    /// ended first — acked and retired through the return ring — so
+    /// its writer always finishes.
     ///
     /// A take (`roll`) also rolls the transport HERE, in the same
     /// drain pass as the arm: a capture armed while stopped would
@@ -1103,7 +1160,7 @@ impl AudioRenderer {
             self.engine.play();
         }
         if self.recording.is_some() {
-            self.end_capture();
+            self.end_capture(None);
         }
         self.recording = Some(Capture {
             tx,
@@ -1120,18 +1177,29 @@ impl AudioRenderer {
 
     /// Apply a queued capture stop: ack the total captured count
     /// (`Release` before `stopped`, so the control side's `Acquire`
-    /// read of `stopped` sees it), then retire the producer — its
-    /// drop can free the ring, which never happens on this thread.
-    fn end_capture(&mut self) {
+    /// read of `stopped` sees it), then retire the WHOLE capture —
+    /// the producer's drop can free the ring and the shared
+    /// counters' drop the `RecShared` allocation, neither of which
+    /// may happen on this thread. `take` (`Some`) only ends the
+    /// capture whose [`RecShared::id`] matches: a stale
+    /// `Recording::abort`, queued behind a newer take's arm, misses
+    /// and leaves the running take alone.
+    fn end_capture(&mut self, take: Option<u64>) {
+        if let Some(take) = take {
+            match &self.recording {
+                Some(cap) if cap.shared.id == take => {}
+                _ => return,
+            }
+        }
         let Some(cap) = self.recording.take() else {
             return;
         };
         cap.shared.captured.store(cap.frames, Ordering::Relaxed);
         cap.shared.stopped.store(true, Ordering::Release);
-        match self.retire.push(Garbage::RecProducer(cap.tx)) {
+        match self.retire.push(Garbage::Capture(cap)) {
             Ok(()) => {}
             // Bounded leak beats a deallocation on the audio thread.
-            Err(rtrb::PushError::Full(tx)) => mem::forget(tx),
+            Err(rtrb::PushError::Full(g)) => mem::forget(g),
         }
     }
 
