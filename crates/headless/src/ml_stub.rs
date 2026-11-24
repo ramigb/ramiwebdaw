@@ -93,6 +93,12 @@ pub(crate) fn job_status(_state: &Arc<Mutex<MlState>>, _job_id: &str) -> Result<
     Err(feature_missing())
 }
 
+/// No jobs exist without `ml` — the dispatcher's unknown-id error
+/// lists only its own capture ids.
+pub(crate) fn job_ids(_state: &Arc<Mutex<MlState>>) -> Vec<String> {
+    Vec::new()
+}
+
 /// See `ml::StemsLanding`. No stems job can exist without `ml`, so
 /// `stems_take_ready` always returns empty and this is never built —
 /// the fields only exist so `dispatch`'s harvest compiles unchanged.

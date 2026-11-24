@@ -3,28 +3,32 @@ import { expect, test, type Page } from "@playwright/test";
 // The M13 story (done-when): "Hum / Beatbox buttons that record N
 // bars from the input." Against the shared live headless each button
 // dispatches ONE hum_to_notes / beatbox_to_pattern with record_bars —
+// the reply is a `job_id` at once (a "capture-<n>" job), the docked
+// status line polls `job_status` (~250 ms) and counts the bars while
 // the host rolls the transport from the playhead, captures N bars
 // from the recording input, transcribes/labels the take and lands
 // ONE new active alternative in the track's slot, then restores
-// transport + playhead so nothing but the landing remains.
+// transport + playhead so nothing but the landing remains. A docked
+// Stop sends ONE `cancel_job`; transport `stop` cancels the same way.
 //
 // WSL has no mic: playwright.config.ts installs `target/
 // e2e-capture-input.wav` as a fake `Buffer` input (--fake-input),
-// replayed from frame 0 on EVERY take, so both stories hear the same
+// replayed from frame 0 on EVERY take, so all stories hear the same
 // file — a hero-6-style sung C-major melody for the hum plus a
 // synthesized kick/snare/hat groove layered over its first two bars
-// for the beatbox. The dispatcher BLOCKS for the capture (2 bars ≈
-// 4 s at 120 BPM plus model time), so the status wait is generous.
+// for the beatbox. The take itself still records in real time (2 bars
+// ≈ 4 s at 120 BPM plus model time), so the status waits are generous.
 //
 // Truth is re-read over a second ws connection — get_slot /
-// get_pattern / get_transport / undo_history — never the UI mirror
-// alone. page.routeWebSocket taps the protocol so the story can also
-// count the app's own dispatches and read the beatbox reply's
-// `labeler`, which the docked status line does not show.
+// get_pattern / get_transport / undo_history / job_status — never the
+// UI mirror alone. page.on("websocket") taps the protocol so the
+// story can also count the app's own dispatches and read the beatbox
+// job result's `labeler`, which the docked status line does not show.
 //
 // The headless ws URL must match playwright.config.ts's VITE_RDAW_WS —
 // the app's own transport resolves the same value.
 const WS_URL = "ws://127.0.0.1:8766";
+const M13_SCREEN_DIR = "test-results/screens/M13";
 
 interface EngineFrame {
   id?: number;
@@ -81,7 +85,7 @@ interface WireConn {
 /** Passively mirrors every frame between the page and the headless.
  * `page.on("websocket")` observes without touching the wire — safer
  * than routeWebSocket forwarding around the long-running record_bars
- * dispatch. Ids are per-connection, so sent/replies live on the
+ * take. Ids are per-connection, so sent/replies live on the
  * connection — a helper's id 1 never shadows the app's. */
 function tapProtocol(page: Page): WireConn[] {
   const conns: WireConn[] = [];
@@ -149,6 +153,15 @@ interface TransportReply {
 interface UndoHistory {
   undo?: Array<{ label?: string }>;
 }
+interface JobStatusReply {
+  job_id?: string;
+  kind?: string;
+  state?: string;
+  bars_done?: number;
+  bars_total?: number;
+  error?: string;
+  result?: { pattern_id?: string; hits?: number; labeler?: string };
+}
 interface CtxClip {
   type?: string;
 }
@@ -179,6 +192,12 @@ const undoHistory = (page: Page) =>
     query: "undo_history",
     args: { limit: 100 },
   }) as Promise<UndoHistory>;
+
+const jobStatus = (page: Page, jobId: string) =>
+  engine(page, {
+    query: "job_status",
+    args: { job_id: jobId },
+  }) as Promise<JobStatusReply>;
 
 const getPatternNotes = async (page: Page, pid: string) => {
   const r = (await engine(page, {
@@ -258,31 +277,38 @@ test("hum button records 2 bars into a new active alternative", async ({
   const ctx0 = await getContext(page);
   const audio0 = Object.keys(ctx0.project.audio ?? {}).length;
 
-  // THE GESTURE: pick 2 bars, click Hum.
+  // THE GESTURE: pick 2 bars, click Hum — the job's status line
+  // counts the bars while the take records.
   await page.getByTestId("capture-bars").selectOption("2");
   await page.getByTestId("capture-start").click();
-  await expect(page.getByTestId("capture-status")).toHaveText(
-    "Recording 2 bars…",
-  );
-
-  // The host records 2 bars from the fake input, transcribes and lands
-  // — the dispatcher blocks for the take (~4 s + model), so wait long.
   const status = page
     .getByTestId("instrument-panel")
     .getByTestId("capture-status");
+  await expect(status).toHaveText("Recording bar 1 of 2…", {
+    timeout: 15_000,
+  });
+  // The docked Stop shows while the take runs — nothing floats.
+  await expect(page.getByTestId("capture-stop")).toBeVisible();
+
+  // The host records 2 bars from the fake input, transcribes and lands
+  // — the take runs in real time (~4 s + model), so wait long.
   await expect(status).toHaveText("New alternative added", {
     timeout: 60_000,
   });
   await expect(page.getByTestId("capture-start")).toBeEnabled();
-  // The status docks in the strip — nothing floats.
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  // The button dispatched exactly ONE hum_to_notes with record_bars.
+  // The button dispatched exactly ONE hum_to_notes with record_bars;
+  // its reply is the job, and the job's done record names the landed
+  // pattern.
   const calls = callsTo(conns, "hum_to_notes");
   expect(calls).toHaveLength(1);
   expect(calls[0].args).toMatchObject({ track: trackId, record_bars: 2 });
-  const landedPid = (calls[0].value as { pattern_id?: string } | undefined)
-    ?.pattern_id;
+  const jobId = (calls[0].value as { job_id?: string } | undefined)?.job_id;
+  expect(jobId).toMatch(/^capture-/);
+  const jobDone = await jobStatus(page, jobId as string);
+  expect(jobDone.state).toBe("done");
+  const landedPid = jobDone.result?.pattern_id;
 
   // ONE undo step on the stack, named for the landing.
   const hist = await undoHistory(page);
@@ -355,27 +381,32 @@ test("beatbox button records 2 bars into a new active alternative", async ({
   // THE GESTURE: pick 2 bars, click Beatbox.
   await page.getByTestId("capture-bars").selectOption("2");
   await page.getByTestId("capture-start").click();
-  await expect(page.getByTestId("capture-status")).toHaveText(
-    "Recording 2 bars…",
-  );
-
   const status = page
     .getByTestId("instrument-panel")
     .getByTestId("capture-status");
+  await expect(status).toHaveText("Recording bar 1 of 2…", {
+    timeout: 15_000,
+  });
+  await expect(page.getByTestId("capture-stop")).toBeVisible();
+
   await expect(status).toHaveText("New alternative added", {
     timeout: 60_000,
   });
   await expect(page.getByTestId("capture-start")).toBeEnabled();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
-  // Exactly ONE beatbox_to_pattern with record_bars; its reply names
-  // the landed pattern, counts the hits, and says which labeler ran
-  // (CLAP zero-shot when confident, spectral otherwise).
+  // Exactly ONE beatbox_to_pattern with record_bars; its reply is the
+  // job. The job's done record names the landed pattern, counts the
+  // hits, and says which labeler ran (CLAP zero-shot when confident,
+  // spectral otherwise).
   const calls = callsTo(conns, "beatbox_to_pattern");
   expect(calls).toHaveLength(1);
   expect(calls[0].args).toMatchObject({ track: trackId, record_bars: 2 });
-  const reply = calls[0].value as
-    { pattern_id?: string; hits?: number; labeler?: string } | undefined;
+  const jobId = (calls[0].value as { job_id?: string } | undefined)?.job_id;
+  expect(jobId).toMatch(/^capture-/);
+  const jobDone = await jobStatus(page, jobId as string);
+  expect(jobDone.state).toBe("done");
+  const reply = jobDone.result;
   expect(typeof reply?.pattern_id).toBe("string");
   expect(reply?.hits ?? 0).toBeGreaterThanOrEqual(1);
   expect(String(reply?.labeler)).toMatch(/^(clap\+spectral|spectral)/);
@@ -423,4 +454,68 @@ test("beatbox button records 2 bars into a new active alternative", async ({
       { timeout: 10_000 },
     )
     .toEqual({ n: stack0, active: patternId });
+});
+
+test("a first-time user stops an 8-bar hum take — the count moves, Stop cancels, nothing is added", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const conns = tapProtocol(page);
+  await freshProject(page);
+  const { slotId } = await seedCaptureTrack(page, "synth_basic");
+
+  const slot0 = await getSlot(page, slotId);
+  const stack0 = slot0.variants?.length ?? -1;
+  const undoBefore = (await undoHistory(page)).undo?.length ?? -1;
+
+  // THE GESTURE: pick 8 bars, click Hum — the status line counts the
+  // recorded bars while the docked Stop waits next to it.
+  await page.getByTestId("capture-bars").selectOption("8");
+  await page.getByTestId("capture-start").click();
+  const status = page
+    .getByTestId("instrument-panel")
+    .getByTestId("capture-status");
+  await expect(status).toHaveText("Recording bar 1 of 8…", {
+    timeout: 15_000,
+  });
+  const stop = page.getByTestId("capture-stop");
+  await expect(stop).toBeVisible();
+  await expect(page.getByTestId("capture-start")).toBeDisabled();
+  // The song rolls along, and the top bar says so.
+  const playing = page.getByRole("button", { name: "Stop", exact: true });
+  await expect(playing).toBeVisible();
+  // The count moves as the take records (a bar is 2 s at 120 BPM).
+  await expect(status).toHaveText("Recording bar 2 of 8…", {
+    timeout: 20_000,
+  });
+  await page.screenshot({
+    path: `${M13_SCREEN_DIR}/capture-recording.png`,
+  });
+
+  // THE STOP: one click sends ONE cancel_job; the next poll reports
+  // the cancelled take and the status says nothing was added.
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  await expect(status).toHaveText("Recording stopped. Nothing was added.", {
+    timeout: 15_000,
+  });
+  await expect(page.getByTestId("capture-stop")).toHaveCount(0);
+  await expect(page.getByTestId("capture-start")).toBeEnabled();
+  await expect(playing).toHaveCount(0);
+
+  // The wire saw exactly one take and one cancel carrying its job id.
+  expect(callsTo(conns, "hum_to_notes")).toHaveLength(1);
+  const cancels = callsTo(conns, "cancel_job");
+  expect(cancels).toHaveLength(1);
+  expect(
+    String((cancels[0].args as { job_id?: string } | undefined)?.job_id),
+  ).toMatch(/^capture-/);
+
+  // Nothing landed: the slot and the undo stack are exactly as they
+  // were, and the transport is stopped again.
+  const slot1 = await getSlot(page, slotId);
+  expect(slot1.variants ?? []).toHaveLength(stack0);
+  expect((await undoHistory(page)).undo?.length ?? -1).toBe(undoBefore);
+  const t1 = await getTransport(page);
+  expect(t1.playing).toBe(false);
 });

@@ -1838,7 +1838,7 @@ export type Command =
       args: {
         /**
          * Job id returned by a background command such as
-         * `split_stems`.
+         * `split_stems` or a `record_bars` call.
          */
         job_id: string;
         [k: string]: unknown;
@@ -1858,7 +1858,9 @@ export type Command =
          */
         key_snap?: boolean | null;
         /**
-         * Bars to record from the input, 1–16 — rolls the transport
+         * Bars to record from the input, 1–16 — a background job:
+         * returns `{"job_id","bars"}` at once; poll `job_status` for
+         * the take and its `result.pattern_id`. Rolls the transport
          * from the playhead at the project tempo; needs the audio
          * engine. Exactly one of `audio`/`record_bars`.
          */
@@ -1881,7 +1883,9 @@ export type Command =
          */
         audio?: string | null;
         /**
-         * Bars to record from the input, 1–16 — rolls the transport
+         * Bars to record from the input, 1–16 — a background job:
+         * returns `{"job_id","bars"}` at once; poll `job_status` for
+         * the take and its `result.pattern_id`. Rolls the transport
          * from the playhead at the project tempo; needs the audio
          * engine. Exactly one of `audio`/`record_bars`.
          */
@@ -2508,7 +2512,7 @@ export type Query =
       args: {
         /**
          * Job id returned by a background command such as
-         * `split_stems`.
+         * `split_stems` or a `record_bars` call.
          */
         job_id: string;
         [k: string]: unknown;

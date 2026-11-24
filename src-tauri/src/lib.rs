@@ -70,7 +70,7 @@ fn dispatch(state: State<'_, AppState>, app: AppHandle, request: Value) -> Value
 }
 
 #[tauri::command]
-fn query(state: State<'_, AppState>, request: Value) -> Value {
+fn query(state: State<'_, AppState>, app: AppHandle, request: Value) -> Value {
     let (name, args) = match extract(&request, "query") {
         Ok(ok) => ok,
         Err(reply) => return reply,
@@ -78,11 +78,18 @@ fn query(state: State<'_, AppState>, request: Value) -> Value {
     if let Err(reply) = parse_origin(&request) {
         return reply;
     }
-    let mut dispatcher = lock(&state);
-    match dispatcher.call_tagged("query", name, args) {
-        Ok(ok) => json!({"ok": true, "value": ok.value}),
-        Err(e) => err(&e.code, e.message),
+    let (reply, changed) = {
+        let mut dispatcher = lock(&state);
+        match dispatcher.call_tagged("query", name, args) {
+            Ok(ok) => (json!({"ok": true, "value": ok.value}), ok.changed),
+            Err(e) => return err(&e.code, e.message),
+        }
+    };
+    // A query can land a finished background job (job_status).
+    if changed {
+        let _ = app.emit("project_changed", ());
     }
+    reply
 }
 
 /// Pulls the optional `"origin":"user"|"agent"` override out of a

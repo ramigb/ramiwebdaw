@@ -51,142 +51,344 @@ const undoLabels = (transport: FakeTransport) =>
     .query({ query: "undo_history", args: { limit: 5 } })
     .then((v) => (v as { undo: { label: string }[] }).undo.map((e) => e.label));
 
+const callsOf = (spy: { mock: { calls: unknown[][] } }, name: string) =>
+  spy.mock.calls.filter(([c]) => (c as { cmd?: string }).cmd === name);
+
+const queriesOf = (spy: { mock: { calls: unknown[][] } }, name: string) =>
+  spy.mock.calls.filter(([q]) => (q as { query?: string }).query === name);
+
 describe("instrument panel capture (hum / beatbox)", () => {
-  it("Hum on a synth track dispatches one hum_to_notes and lands a new active alternative in one undo step", async () => {
-    const transport = new FakeTransport();
-    const { trackId, slotId } = await seedClippedTrack(
-      transport,
-      "synth_basic",
-    );
-    const before = await getSlot(transport, slotId);
-    const utils = render(() => <App transport={transport} />);
-    await waitFor(() => utils.getByTestId("capture-hum"));
-    expect(utils.queryByTestId("capture-beatbox")).toBeNull();
-    // The bars picker defaults to 4.
-    expect((utils.getByTestId("capture-bars") as HTMLSelectElement).value).toBe(
-      "4",
-    );
-    const spy = vi.spyOn(transport, "dispatch");
+  it("Hum on a synth track starts a capture job; polls count bars until the take lands — one undo step", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new FakeTransport();
+      const { trackId, slotId } = await seedClippedTrack(
+        transport,
+        "synth_basic",
+      );
+      const before = await getSlot(transport, slotId);
+      const utils = render(() => <App transport={transport} />);
+      await vi.waitFor(() => utils.getByTestId("capture-hum"));
+      expect(utils.queryByTestId("capture-beatbox")).toBeNull();
+      // The bars picker defaults to 4.
+      expect(
+        (utils.getByTestId("capture-bars") as HTMLSelectElement).value,
+      ).toBe("4");
+      const spy = vi.spyOn(transport, "dispatch");
 
-    fireEvent.change(utils.getByTestId("capture-bars"), {
-      target: { value: "2" },
-    });
-    fireEvent.click(utils.getByTestId("capture-start"));
+      fireEvent.change(utils.getByTestId("capture-bars"), {
+        target: { value: "2" },
+      });
+      fireEvent.click(utils.getByTestId("capture-start"));
 
-    // The pending status shows synchronously while the command runs.
-    expect(utils.getByTestId("capture-status").textContent).toBe(
-      "Recording 2 bars…",
-    );
-    expect(
-      (utils.getByTestId("capture-start") as HTMLButtonElement).disabled,
-    ).toBe(true);
+      // The pending status shows synchronously while the command runs.
+      expect(utils.getByTestId("capture-status").textContent).toBe(
+        "Recording 2 bars…",
+      );
+      expect(
+        (utils.getByTestId("capture-start") as HTMLButtonElement).disabled,
+      ).toBe(true);
 
-    await waitFor(() =>
+      // The job starts: the status counts bars and the docked Stop
+      // shows while the take runs.
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "Recording bar 1 of 2…",
+        ),
+      );
+      await vi.waitFor(() => utils.getByTestId("capture-stop"));
+      expect(
+        (utils.getByTestId("capture-start") as HTMLButtonElement).disabled,
+      ).toBe(true);
+
+      // Bar 2 records, then the model step, then the landing.
+      await vi.advanceTimersByTimeAsync(250);
+      expect(utils.getByTestId("capture-status").textContent).toBe(
+        "Recording bar 2 of 2…",
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      expect(utils.getByTestId("capture-status").textContent).toBe(
+        "Turning it into notes…",
+      );
+      await vi.advanceTimersByTimeAsync(250);
       expect(utils.getByTestId("capture-status").textContent).toBe(
         "New alternative added",
-      ),
-    );
-    expect(
-      spy.mock.calls.filter(
-        ([c]) => (c as { cmd?: string }).cmd === "hum_to_notes",
-      ),
-    ).toEqual([
-      [
-        {
-          cmd: "hum_to_notes",
-          args: { track: trackId, record_bars: 2, key_snap: true },
-        },
-      ],
-    ]);
+      );
+      expect(utils.queryByTestId("capture-stop")).toBeNull();
+      expect(
+        (utils.getByTestId("capture-start") as HTMLButtonElement).disabled,
+      ).toBe(false);
 
-    const after = await getSlot(transport, slotId);
-    expect(after.variants).toHaveLength(before.variants.length + 1);
-    expect(after.active).toBe(after.variants.length - 1);
-    expect(after.variants[after.active].origin).toEqual({ type: "hum" });
-    expect((await undoLabels(transport))[0]).toBe("Hum to notes");
+      expect(callsOf(spy, "hum_to_notes")).toEqual([
+        [
+          {
+            cmd: "hum_to_notes",
+            args: { track: trackId, record_bars: 2, key_snap: true },
+          },
+        ],
+      ]);
+
+      const after = await getSlot(transport, slotId);
+      expect(after.variants).toHaveLength(before.variants.length + 1);
+      expect(after.active).toBe(after.variants.length - 1);
+      expect(after.variants[after.active].origin).toEqual({ type: "hum" });
+      expect((await undoLabels(transport))[0]).toBe("Hum to notes");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("unchecking Snap to key sends key_snap false in the one hum_to_notes call", async () => {
-    const transport = new FakeTransport();
-    const { trackId } = await seedClippedTrack(transport, "synth_basic");
-    const utils = render(() => <App transport={transport} />);
-    await waitFor(() => utils.getByTestId("capture-hum"));
+    vi.useFakeTimers();
+    try {
+      const transport = new FakeTransport();
+      const { trackId } = await seedClippedTrack(transport, "synth_basic");
+      const utils = render(() => <App transport={transport} />);
+      await vi.waitFor(() => utils.getByTestId("capture-hum"));
 
-    // Default checked; uncheck before recording.
-    const snap = utils.getByTestId("capture-key-snap") as HTMLInputElement;
-    expect(snap.checked).toBe(true);
-    fireEvent.click(snap);
-    expect(snap.checked).toBe(false);
+      // Default checked; uncheck before recording.
+      const snap = utils.getByTestId("capture-key-snap") as HTMLInputElement;
+      expect(snap.checked).toBe(true);
+      fireEvent.click(snap);
+      expect(snap.checked).toBe(false);
 
-    const spy = vi.spyOn(transport, "dispatch");
-    fireEvent.click(utils.getByTestId("capture-start"));
+      const spy = vi.spyOn(transport, "dispatch");
+      fireEvent.click(utils.getByTestId("capture-start"));
 
-    await waitFor(() =>
-      expect(utils.getByTestId("capture-status").textContent).toBe(
-        "New alternative added",
-      ),
-    );
-    expect(
-      spy.mock.calls.filter(
-        ([c]) => (c as { cmd?: string }).cmd === "hum_to_notes",
-      ),
-    ).toEqual([
-      [
-        {
-          cmd: "hum_to_notes",
-          args: { track: trackId, record_bars: 4, key_snap: false },
-        },
-      ],
-    ]);
+      // Four bars: 4 running polls + the landing poll.
+      await vi.waitFor(() => utils.getByTestId("capture-stop"));
+      await vi.advanceTimersByTimeAsync(250 * 5);
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "New alternative added",
+        ),
+      );
+      expect(callsOf(spy, "hum_to_notes")).toEqual([
+        [
+          {
+            cmd: "hum_to_notes",
+            args: { track: trackId, record_bars: 4, key_snap: false },
+          },
+        ],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("Beatbox on a kit track dispatches one beatbox_to_pattern and lands a new active alternative in one undo step", async () => {
-    const transport = new FakeTransport();
-    const { trackId, slotId } = await seedClippedTrack(
-      transport,
-      "starter_kit",
-    );
-    const before = await getSlot(transport, slotId);
-    const utils = render(() => <App transport={transport} />);
-    await waitFor(() => utils.getByTestId("capture-beatbox"));
-    expect(utils.queryByTestId("capture-hum")).toBeNull();
-    // Snap to key is hum-only — a kit's beatbox block never shows it.
-    expect(utils.queryByTestId("capture-key-snap")).toBeNull();
-    const spy = vi.spyOn(transport, "dispatch");
+  it("Beatbox on a kit track starts a capture job and lands a new active alternative in one undo step", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new FakeTransport();
+      const { trackId, slotId } = await seedClippedTrack(
+        transport,
+        "starter_kit",
+      );
+      const before = await getSlot(transport, slotId);
+      const utils = render(() => <App transport={transport} />);
+      await vi.waitFor(() => utils.getByTestId("capture-beatbox"));
+      expect(utils.queryByTestId("capture-hum")).toBeNull();
+      // Snap to key is hum-only — a kit's beatbox block never shows it.
+      expect(utils.queryByTestId("capture-key-snap")).toBeNull();
+      const spy = vi.spyOn(transport, "dispatch");
 
-    fireEvent.change(utils.getByTestId("capture-bars"), {
-      target: { value: "8" },
-    });
-    fireEvent.click(utils.getByTestId("capture-start"));
+      fireEvent.change(utils.getByTestId("capture-bars"), {
+        target: { value: "8" },
+      });
+      fireEvent.click(utils.getByTestId("capture-start"));
 
-    expect(utils.getByTestId("capture-status").textContent).toBe(
-      "Recording 8 bars…",
-    );
-    await waitFor(() =>
       expect(utils.getByTestId("capture-status").textContent).toBe(
-        "New alternative added",
-      ),
-    );
-    expect(
-      spy.mock.calls.filter(
-        ([c]) => (c as { cmd?: string }).cmd === "beatbox_to_pattern",
-      ),
-    ).toEqual([
-      [
-        {
-          cmd: "beatbox_to_pattern",
-          args: { track: trackId, record_bars: 8 },
-        },
-      ],
-    ]);
+        "Recording 8 bars…",
+      );
+      // 8 recorded bars + the landing poll.
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "Recording bar 1 of 8…",
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(250 * 9);
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "New alternative added",
+        ),
+      );
+      expect(callsOf(spy, "beatbox_to_pattern")).toEqual([
+        [
+          {
+            cmd: "beatbox_to_pattern",
+            args: { track: trackId, record_bars: 8 },
+          },
+        ],
+      ]);
 
-    const after = await getSlot(transport, slotId);
-    expect(after.variants).toHaveLength(before.variants.length + 1);
-    expect(after.active).toBe(after.variants.length - 1);
-    expect(after.variants[after.active].origin).toEqual({
-      type: "beatbox",
-    });
-    expect((await undoLabels(transport))[0]).toBe("Beatbox to pattern");
+      const after = await getSlot(transport, slotId);
+      expect(after.variants).toHaveLength(before.variants.length + 1);
+      expect(after.active).toBe(after.variants.length - 1);
+      expect(after.variants[after.active].origin).toEqual({
+        type: "beatbox",
+      });
+      expect((await undoLabels(transport))[0]).toBe("Beatbox to pattern");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the docked Stop sends ONE cancel_job and the status says nothing was added", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new FakeTransport();
+      const { slotId } = await seedClippedTrack(transport, "synth_basic");
+      const before = await getSlot(transport, slotId);
+      const undoBefore = (await undoLabels(transport)).length;
+      const utils = render(() => <App transport={transport} />);
+      await vi.waitFor(() => utils.getByTestId("capture-hum"));
+      fireEvent.change(utils.getByTestId("capture-bars"), {
+        target: { value: "8" },
+      });
+      const spy = vi.spyOn(transport, "dispatch");
+      fireEvent.click(utils.getByTestId("capture-start"));
+
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "Recording bar 1 of 8…",
+        ),
+      );
+      const stop = utils.getByTestId("capture-stop") as HTMLButtonElement;
+      expect(stop.getAttribute("aria-label")).toBe("Stop recording hum");
+
+      fireEvent.click(stop);
+      // The button latches off and ONE cancel_job carries the take's id.
+      await vi.waitFor(() => expect(stop.disabled).toBe(true));
+      await vi.waitFor(() =>
+        expect(callsOf(spy, "cancel_job")).toHaveLength(1),
+      );
+      const cancelArgs = callsOf(spy, "cancel_job")[0][0] as {
+        args: { job_id: string };
+      };
+      expect(cancelArgs.args.job_id).toMatch(/^capture-/);
+
+      // The next poll reports cancelled — the note docks and the
+      // block is ready for another take.
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "Recording stopped. Nothing was added.",
+        ),
+      );
+      expect(utils.queryByTestId("capture-stop")).toBeNull();
+      expect(
+        (utils.getByTestId("capture-start") as HTMLButtonElement).disabled,
+      ).toBe(false);
+      // Still ONE cancel_job — the take reports its end through the
+      // poll, not through a second click.
+      expect(callsOf(spy, "cancel_job")).toHaveLength(1);
+
+      // Nothing landed and no undo step was recorded.
+      const after = await getSlot(transport, slotId);
+      expect(after.variants).toHaveLength(before.variants.length);
+      expect(await undoLabels(transport)).toHaveLength(undoBefore);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the job poll stops after the take ends and after the panel unmounts", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new FakeTransport();
+      await seedClippedTrack(transport, "synth_basic");
+      const utils = render(() => <App transport={transport} />);
+      await vi.waitFor(() => utils.getByTestId("capture-hum"));
+      fireEvent.change(utils.getByTestId("capture-bars"), {
+        target: { value: "1" },
+      });
+      const querySpy = vi.spyOn(transport, "query");
+
+      fireEvent.click(utils.getByTestId("capture-start"));
+      await vi.waitFor(() => utils.getByTestId("capture-stop"));
+      // One bar + the landing poll → done.
+      await vi.advanceTimersByTimeAsync(250 * 2);
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "New alternative added",
+        ),
+      );
+      // No more polls after the terminal state.
+      const afterDone = queriesOf(querySpy, "job_status").length;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(queriesOf(querySpy, "job_status").length).toBe(afterDone);
+
+      // A running take's timer dies with the panel: unmount mid-take
+      // stops the polls — nothing lands in the fake either.
+      fireEvent.change(utils.getByTestId("capture-bars"), {
+        target: { value: "8" },
+      });
+      fireEvent.click(utils.getByTestId("capture-start"));
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "Recording bar 1 of 8…",
+        ),
+      );
+      const running = queriesOf(querySpy, "job_status").length;
+      utils.unmount();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(queriesOf(querySpy, "job_status").length).toBe(running);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("switching tracks mid-take keeps the running status + Stop, named for the take's track — no second take", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new FakeTransport();
+      const first = await seedClippedTrack(transport, "synth_basic");
+      const second = await seedClippedTrack(transport, "synth_basic");
+      const utils = render(() => <App transport={transport} />);
+      await vi.waitFor(() => utils.getByTestId("capture-hum"));
+      const spy = vi.spyOn(transport, "dispatch");
+
+      fireEvent.click(utils.getByTestId("capture-start"));
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "Recording bar 1 of 4…",
+        ),
+      );
+
+      // Move the panel to the second track: the take runs on, the
+      // line names its own track, and Stop stays reachable.
+      await dispatch(transport, {
+        cmd: "show",
+        args: { view: "steps", target: second.trackId },
+      });
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("instrument-track").textContent).toBe(
+          "Synth 2",
+        ),
+      );
+      expect(utils.getByTestId("capture-status").textContent).toBe(
+        "Recording bar 1 of 4 on Synth…",
+      );
+      await vi.waitFor(() => utils.getByTestId("capture-stop"));
+      expect(
+        (utils.getByTestId("capture-start") as HTMLButtonElement).disabled,
+      ).toBe(true);
+
+      // Stop from the other track still ends THIS take — one
+      // cancel_job, and nothing lands.
+      fireEvent.click(utils.getByTestId("capture-stop"));
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.waitFor(() =>
+        expect(utils.getByTestId("capture-status").textContent).toBe(
+          "Recording stopped on Synth. Nothing was added.",
+        ),
+      );
+      expect(callsOf(spy, "cancel_job")).toHaveLength(1);
+      expect(callsOf(spy, "hum_to_notes")).toHaveLength(1);
+      expect((await getSlot(transport, first.slotId)).variants).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a slicer track shows no capture block — Hum stays on melodic instruments", async () => {

@@ -669,7 +669,11 @@ export default function App(props: { transport?: Transport }) {
         data-testid="detail-strip"
         aria-label="Detail strip"
       >
-        <InstrumentPanel transport={transport} context={context} />
+        <InstrumentPanel
+          transport={transport}
+          context={context}
+          onTransportChange={transportView.refresh}
+        />
       </section>
 
       <section

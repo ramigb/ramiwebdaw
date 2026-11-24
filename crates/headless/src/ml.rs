@@ -1318,6 +1318,13 @@ pub(crate) fn stems_job_dir(state: &Arc<Mutex<MlState>>, job_id: &str) -> Option
     lock(state).jobs.get(job_id).map(|j| j.dir.clone())
 }
 
+/// The known job ids — `dispatch` lists them (alongside its own
+/// capture job ids) when `job_status`/`cancel_job` gets an id no
+/// table knows.
+pub(crate) fn job_ids(state: &Arc<Mutex<MlState>>) -> Vec<String> {
+    lock(state).jobs.keys().cloned().collect()
+}
+
 /// `invalid_args` for `job_status`/`cancel_job` on an unknown job id —
 /// lists the known jobs, or how to start one. Caller holds the lock.
 fn unknown_job(s: &MlState, job_id: &str) -> CoreError {

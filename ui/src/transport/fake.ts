@@ -1210,21 +1210,27 @@ interface FakeChatMsg {
   timestamp: number;
 }
 
-/** A host-side background job — today the only kind is a `split_stems`
- * stem split. Runtime state, never in a snapshot: `polls` stands in
- * for wall-clock progress (the fake has no worker thread — each
+/** A host-side background job — a `split_stems` stem split or a
+ * `record_bars` capture take (`hum_to_notes`/`beatbox_to_pattern`).
+ * Runtime state, never in a snapshot: `polls` stands in for
+ * wall-clock progress (the fake has no worker thread — each
  * `job_status` advances it) and `result`/`error` hold the terminal
  * record `job_status` keeps reporting after the job ends. */
-interface FakeJob {
+interface FakeJobBase {
   id: string;
-  kind: "split_stems";
   state: "running" | "done" | "cancelled" | "error";
   progress: number;
   polls: number;
+  error: string | null;
+}
+
+/** A `split_stems` job: `polls` advances progress 0→1, the last poll
+ * lands the stem tracks via `finishStemJob`. */
+interface FakeStemJob extends FakeJobBase {
+  kind: "split_stems";
   /** The `project.audio` id being split and the normalized stem set. */
   audio: string;
   stems: string[];
-  error: string | null;
   result: {
     tracks: {
       stem: string;
@@ -1234,6 +1240,34 @@ interface FakeJob {
     }[];
   } | null;
 }
+
+/** A `record_bars` capture job: each `job_status` poll records one
+ * more bar (`barsDone` 0→`barsTotal`), the poll after the last bar
+ * runs the stand-in model and lands `notes` via `finishCaptureJob`.
+ * `notes` are resolved at dispatch (pad mapping for beatbox happens
+ * up front, like `land_beatbox`) so the take survives mid-record
+ * edits. */
+interface FakeCaptureJob extends FakeJobBase {
+  kind: "hum_to_notes" | "beatbox_to_pattern";
+  /** The track id the take lands on. */
+  track: string;
+  notes: FakeNote[];
+  barsDone: number;
+  barsTotal: number;
+  /** The transport as the arm found it: a take that rolled from
+   * stopped started playback itself and hands it back when it ends
+   * (`wasPlaying` false → stopped + `startTick`); a take armed
+   * mid-play leaves the transport alone. */
+  wasPlaying: boolean;
+  startTick: number;
+  result: {
+    pattern_id: string;
+    hits?: number;
+    labeler?: string;
+  } | null;
+}
+
+type FakeJob = FakeStemJob | FakeCaptureJob;
 
 interface Snapshot {
   name: string;
@@ -2533,9 +2567,12 @@ export class FakeTransport implements Transport {
   /** Models `download_model` has "fetched" — the fake's download and
    * the folder indexing it kicks both finish inside the call. */
   private readyModels = new Set<string>();
-  /** The host's background-job table — `split_stems` adds, `cancel_job`
-   * flags, `job_status` reads (and drives the fake job forward). */
+  /** The host's background-job table — `split_stems` and `record_bars`
+   * captures add, `cancel_job` flags, `job_status` reads (and drives
+   * the fake job forward). */
   private jobs = new Map<string, FakeJob>();
+  /** `capture-<n>` job ids for `record_bars` takes. */
+  private captureCounter = 0;
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
   // Labels mirroring the snapshot stacks (core's `undo_labels`/
@@ -2696,7 +2733,9 @@ export class FakeTransport implements Transport {
     this.branches = new Map();
     this.currentBranch = "main";
     this.conflicts = [];
-    this.jobs = new Map();
+    // `jobs` is host state, not doc state — the swap's own end_capture
+    // parks any running take, and ended records keep answering
+    // job_status like the headless dispatcher's tables.
     this.hosting = false;
     this.joined = false;
     this.following = null;
@@ -3823,6 +3862,74 @@ export class FakeTransport implements Transport {
     return null;
   }
 
+  /** The busy check a `record_bars` take runs before starting its job:
+   * none while `start_recording`'s take runs, and one capture at a
+   * time (the take rolls the transport off the same input). The
+   * refusals mirror the host's wording, naming the job to poll or
+   * cancel. */
+  private captureBusy(): DispatchResult | null {
+    if (this.recording !== null) {
+      return err(
+        "recording_in_progress",
+        "a recording is in progress — stop it with stop_recording, then retry the call",
+      );
+    }
+    const running = this.runningCapture();
+    if (running !== undefined) {
+      return err(
+        "recording_in_progress",
+        `a record_bars take is already running as "${running.id}": poll it with job_status or end it with cancel_job {"job_id":"${running.id}"} or stop, then retry`,
+      );
+    }
+    return null;
+  }
+
+  /** A running capture take, if any — `start_recording`, the
+   * transport `stop` and the doc swaps all look at the same table. */
+  private runningCapture(): FakeCaptureJob | undefined {
+    return [...this.jobs.values()].find(
+      (j): j is FakeCaptureJob =>
+        j.kind !== "split_stems" && j.state === "running",
+    );
+  }
+
+  /** `restore_capture_transport`: a take that started playback hands
+   * the transport back stopped + rewound to where it rolled from; a
+   * take armed mid-play leaves it alone. */
+  private restoreCaptureTransport(job: FakeCaptureJob): void {
+    if (job.wasPlaying) return;
+    this.playing = false;
+    this.playheadTicks = job.startTick;
+  }
+
+  /** `end_capture`: end a running take WITHOUT landing — the
+   * transport goes back like a finish and the job parks with `state`/
+   * `error` for `job_status` to keep reporting. `cancel_job` and the
+   * transport `stop` park it cancelled; a doc swap parks it error —
+   * the take belonged to the project it armed on. */
+  private endCaptureJob(
+    job: FakeCaptureJob,
+    state: "cancelled" | "error",
+    error: string | null,
+  ): void {
+    this.restoreCaptureTransport(job);
+    job.state = state;
+    job.error = error;
+  }
+
+  /** A running take belongs to the project it armed on — every doc
+   * swap (new_project/open_project/switch_branch/join) ends it with
+   * error first; the parked record is what `job_status` reports. */
+  private endTakeForDocSwap(): void {
+    const take = this.runningCapture();
+    if (take === undefined) return;
+    this.endCaptureJob(
+      take,
+      "error",
+      "the project changed while the take was recording — nothing landed; retry the call on the new project",
+    );
+  }
+
   /** `melodic_track` + `non_melodic_track_err` (core.rs): the id must
    * resolve to a melodic instrument track — a synth, melodic sampler
    * or slicer. Unknown ids list all tracks; a kit or audio track
@@ -4270,6 +4377,7 @@ export class FakeTransport implements Transport {
         // `end_sessions`). Only host-injected settings (device list,
         // sample library) survive. NOT undoable and no history entry:
         // the defaults are the new doc's ground state.
+        this.endTakeForDocSwap();
         this.project = newDoc();
         this.resetRuntime();
         this.seedStock();
@@ -4330,6 +4438,7 @@ export class FakeTransport implements Transport {
         // reset new_project runs, then the saved doc in place of the
         // default seed. Only "main" comes back: the fake's saved record
         // stands in for project.loro, which holds the live branch.
+        this.endTakeForDocSwap();
         this.resetRuntime();
         this.project = clone(saved.project);
         this.loopRegion = saved.loopRegion && { ...saved.loopRegion };
@@ -7420,11 +7529,13 @@ export class FakeTransport implements Transport {
       }
       // `hum_to_notes`/`beatbox_to_pattern` run the host's ML workers
       // in the real app — the fake's stand-in for the model is the
-      // fixed one-bar take above (HUM_TAKE / BEATBOX_TAKE). It still
-      // mirrors the full contract: `capture_source` validation, the
-      // track-kind check, then `land_capture`'s new-active-alternative
-      // write as ONE commit (undo label "Hum to notes"/"Beatbox to
-      // pattern").
+      // fixed one-bar take above (HUM_TAKE / BEATBOX_TAKE). The
+      // `audio` source still lands synchronously like before
+      // (`land_capture`'s new-active-alternative write as ONE commit,
+      // undo label "Hum to notes"/"Beatbox to pattern"); `record_bars`
+      // is a host-side job instead: this call returns the job_id at
+      // once and each `job_status` poll records a bar until
+      // `finishCaptureJob` lands the take.
       case "hum_to_notes": {
         const badSource = this.captureSource(
           "hum_to_notes",
@@ -7452,7 +7563,31 @@ export class FakeTransport implements Transport {
           vel: DEFAULT_VELOCITY,
           detune: 0,
         }));
-        return this.landCapture(track, notes, "hum");
+        if (args.audio !== undefined && args.audio !== null) {
+          return this.landCapture(track, notes, "hum");
+        }
+        const busy = this.captureBusy();
+        if (busy !== null) return busy;
+        const jobId = `capture-${++this.captureCounter}`;
+        this.jobs.set(jobId, {
+          id: jobId,
+          kind: "hum_to_notes",
+          state: "running",
+          progress: 0,
+          polls: 0,
+          track: track.id,
+          notes,
+          barsDone: 0,
+          barsTotal: args.record_bars as number,
+          wasPlaying: this.playing,
+          startTick: this.playheadTicks,
+          error: null,
+          result: null,
+        });
+        // The take honestly rolls the transport: armed from stopped it
+        // starts playback like `play`, and hands it back when it ends.
+        if (!this.playing) this.playing = true;
+        return ok({ job_id: jobId, bars: args.record_bars }, false);
       }
       case "beatbox_to_pattern": {
         const badSource = this.captureSource(
@@ -7482,7 +7617,31 @@ export class FakeTransport implements Transport {
           vel: DEFAULT_VELOCITY,
           detune: 0,
         })).sort((a, b) => a.start - b.start || a.key - b.key);
-        return this.landCapture(kit.track, notes, "beatbox");
+        if (args.audio !== undefined && args.audio !== null) {
+          return this.landCapture(kit.track, notes, "beatbox");
+        }
+        const busy = this.captureBusy();
+        if (busy !== null) return busy;
+        const jobId = `capture-${++this.captureCounter}`;
+        this.jobs.set(jobId, {
+          id: jobId,
+          kind: "beatbox_to_pattern",
+          state: "running",
+          progress: 0,
+          polls: 0,
+          track: kit.track.id,
+          notes,
+          barsDone: 0,
+          barsTotal: args.record_bars as number,
+          wasPlaying: this.playing,
+          startTick: this.playheadTicks,
+          error: null,
+          result: null,
+        });
+        // The take honestly rolls the transport: armed from stopped it
+        // starts playback like `play`, and hands it back when it ends.
+        if (!this.playing) this.playing = true;
+        return ok({ job_id: jobId, bars: args.record_bars }, false);
       }
       // `split_stems` is a host-side job in core: the model must be
       // downloaded, then the split runs in the background while
@@ -7562,7 +7721,13 @@ export class FakeTransport implements Transport {
         if (job === undefined) {
           return err("invalid_args", this.unknownJobMessage(args.job_id));
         }
-        if (job.state === "running") job.state = "cancelled";
+        if (job.state === "running") {
+          if (job.kind === "split_stems") {
+            job.state = "cancelled";
+          } else {
+            this.endCaptureJob(job, "cancelled", null);
+          }
+        }
         return ok({ job_id: job.id, state: job.state }, false);
       }
       // Runtime-only preview commands: they validate like the core but
@@ -7716,12 +7881,26 @@ export class FakeTransport implements Transport {
       }
       case "stop": {
         this.playing = false;
+        // Transport stop during a capture take cancels it — nothing
+        // lands (same as cancel_job on the take's job). The take's own
+        // restore is a no-op here beyond the playhead: stop already
+        // ended playback.
+        const capture = this.runningCapture();
+        if (capture !== undefined)
+          this.endCaptureJob(capture, "cancelled", null);
         return ok({ playing: false }, false);
       }
       case "start_recording": {
         // Runtime state only — changed:false like `play`, never in the
         // doc. Recording starts at the playhead on every armed audio
         // track and starts playback.
+        const capture = this.runningCapture();
+        if (capture !== undefined) {
+          return err(
+            "recording_in_progress",
+            `a record_bars take is already running as "${capture.id}": poll it with job_status or end it with cancel_job {"job_id":"${capture.id}"} or stop, then retry start_recording`,
+          );
+        }
         if (this.recording !== null) {
           return err(
             "invalid_args",
@@ -8396,6 +8575,9 @@ export class FakeTransport implements Transport {
         this.redoLabels = [];
         this.previewing = null;
         this.conflicts = [];
+        // A capture take dies with the doc swap — landing it now would
+        // write onto the wrong branch's slot, so it ends with error.
+        this.endTakeForDocSwap();
         return ok({ current: id, name: target.name }, true);
       }
       case "list_branches": {
@@ -8769,6 +8951,7 @@ export class FakeTransport implements Transport {
         // with the same `*self =` runtime reset new_project runs.
         // Leave-first like `net_join`'s `end_sessions`: a previous
         // session ends with the swap, then this join's flag lands.
+        this.endTakeForDocSwap();
         this.project = newDoc();
         this.resetRuntime();
         this.seedMainBranch();
@@ -9160,15 +9343,31 @@ export class FakeTransport implements Transport {
       throw new Error(this.unknownJobMessage(args.job_id));
     }
     if (job.state === "running") {
-      job.polls += 1;
-      job.progress = Math.min(1, job.polls / FAKE_STEM_POLLS);
-      if (job.progress >= 1) this.finishStemJob(job);
+      if (job.kind === "split_stems") {
+        job.polls += 1;
+        job.progress = Math.min(1, job.polls / FAKE_STEM_POLLS);
+        if (job.progress >= 1) this.finishStemJob(job);
+      } else {
+        // One poll = one more recorded bar; the poll AFTER the last
+        // bar runs the stand-in transcription and lands the take via
+        // `finishCaptureJob` (a doc commit + onChange, exactly like
+        // the host's landing).
+        job.barsDone += 1;
+        job.progress = Math.min(1, job.barsDone / job.barsTotal);
+        if (job.barsDone > job.barsTotal) this.finishCaptureJob(job);
+      }
     }
     return {
       job_id: job.id,
       kind: job.kind,
       state: job.state,
       progress: job.progress,
+      ...(job.kind !== "split_stems"
+        ? {
+            bars_done: Math.min(job.barsDone, job.barsTotal),
+            bars_total: job.barsTotal,
+          }
+        : {}),
       ...(job.error !== null ? { error: job.error } : {}),
       ...(job.result !== null ? { result: job.result } : {}),
     };
@@ -9184,7 +9383,7 @@ export class FakeTransport implements Transport {
    * commit, one undo step ("Split stems: <source>") — dispatch()'s
    * bookkeeping is replayed by hand because this runs inside a query.
    */
-  private finishStemJob(job: FakeJob): void {
+  private finishStemJob(job: FakeStemJob): void {
     const source = this.project.audio[job.audio];
     if (source === undefined) {
       job.state = "error";
@@ -9297,12 +9496,64 @@ export class FakeTransport implements Transport {
     this.emit();
   }
 
+  /**
+   * The finished capture take's landing — the host transcribes/labels
+   * the take when the last bar is in, then lands it through the same
+   * `land_capture` write a synchronous `audio` call makes: a NEW
+   * active alternative on the take's track in ONE commit, one undo
+   * step ("Hum to notes"/"Beatbox to pattern"). The take survives a
+   * missing track as a job `error`, never a crash — the record the
+   * job keeps is what `job_status` reports.
+   */
+  private finishCaptureJob(job: FakeCaptureJob): void {
+    // The transport goes back the way the arm found it BEFORE the
+    // stand-in transcription — a take that started playback stops the
+    // moment it is complete.
+    this.restoreCaptureTransport(job);
+    job.barsDone = job.barsTotal;
+    const track = this.project.tracks.find((t) => t.id === job.track);
+    if (track === undefined) {
+      job.state = "error";
+      job.error = `track "${job.track}" no longer exists — the take landed nowhere`;
+      return;
+    }
+    const r = this.landCapture(
+      track,
+      job.notes,
+      job.kind === "hum_to_notes" ? "hum" : "beatbox",
+    );
+    if (!r.ok) {
+      job.state = "error";
+      job.error = r.error.message;
+      return;
+    }
+    job.state = "done";
+    job.progress = 1;
+    const { pattern_id } = r.value as { pattern_id: string };
+    job.result =
+      job.kind === "beatbox_to_pattern"
+        ? { pattern_id, hits: job.notes.length, labeler: "clap+spectral" }
+        : { pattern_id };
+    // The doc-commit bookkeeping dispatch() would run, replayed for
+    // this query-side landing like finishStemJob: the undo label
+    // landCapture stashed, one history moment, then the change
+    // notification so the mirror refetches.
+    const label =
+      this.pendingLabel ??
+      (job.kind === "hum_to_notes" ? "Hum to notes" : "Beatbox to pattern");
+    this.pendingLabel = null;
+    this.undoLabels.push(label);
+    this.previewing = null;
+    this.recordMoment(label);
+    this.emit();
+  }
+
   /** `unknown_job_err`: a job id that is not on the table — names the
    * live jobs or says there are none. */
   private unknownJobMessage(id: unknown): string {
     const known = [...this.jobs.keys()].join(", ");
     return known === ""
-      ? `unknown job ${JSON.stringify(id)}: no background jobs have run — split_stems returns the job_id`
+      ? `unknown job ${JSON.stringify(id)}: no background jobs have run — split_stems and record_bars captures (hum_to_notes, beatbox_to_pattern) return the job_id`
       : `unknown job ${JSON.stringify(id)}. Known jobs: ${known}`;
   }
 

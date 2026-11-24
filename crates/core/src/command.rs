@@ -2629,23 +2629,26 @@ pub enum Command {
         stems: Option<Vec<String>>,
     },
 
-    /// Cancel a running background job — today that is a `split_stems`
-    /// stem split.
+    /// Cancel a running background job — a `split_stems` stem split
+    /// or a `record_bars` take (`hum_to_notes`/`beatbox_to_pattern`
+    /// return `job_id`s like `"capture-<n>"`).
     ///
-    /// `job_id`: the id the background command returned
-    /// (`split_stems` → `job_id`). A still-running job stops and this
-    /// returns `{"job_id","state":"cancelled"}`; a job that already
-    /// ended returns its final state (`"done"`, `"cancelled"` or
-    /// `"error"`) instead — check `job_status` for the full record.
-    /// Cancelling a finished stem split never removes tracks that
-    /// already landed; `undo` does. Runtime only, NOT undoable.
+    /// `job_id`: the id the background command returned. A
+    /// still-running job stops and this returns
+    /// `{"job_id","state":"cancelled"}`; a job that already ended
+    /// returns its final state (`"done"`, `"cancelled"` or `"error"`)
+    /// instead — check `job_status` for the full record. Cancelling
+    /// a running `record_bars` take also returns the transport to the
+    /// state it had when the take armed (the `stop` transport command
+    /// does the same). Cancelling a finished job never removes what
+    /// already landed — `undo` does. Runtime only, NOT undoable.
     /// Served by the host (the app or `rdaw-headless`) — a
     /// document-only core answers `engine_required`.
     ///
-    /// Example: `{"cmd":"cancel_job","args":{"job_id":"j9k2f1"}}`
+    /// Example: `{"cmd":"cancel_job","args":{"job_id":"capture-1"}}`
     CancelJob {
         /// Job id returned by a background command such as
-        /// `split_stems`.
+        /// `split_stems` or a `record_bars` call.
         job_id: String,
     },
 
@@ -2662,13 +2665,23 @@ pub enum Command {
     /// neither errors saying which to pass):
     /// - `audio`: an audio id from `get_context` → `project.audio`
     ///   whose take is transcribed (the source file is never
-    ///   modified).
-    /// - `record_bars`: record this many bars — 1–16 — from the
-    ///   input: the capture starts at the playhead with the
-    ///   transport rolling (hum along to the song) at the project
-    ///   tempo, then the take is transcribed. Needs the audio
-    ///   engine — a document-only host answers `engine_required`
-    ///   and suggests `audio` instead.
+    ///   modified). Synchronous: returns `{"pattern_id":"<id>"}`.
+    /// - `record_bars`: a BACKGROUND job — record this many bars
+    ///   (1–16) from the input while the transport rolls from the
+    ///   playhead at the project tempo (hum along to the song). The
+    ///   call returns at once with `{"job_id":"capture-<n>","bars":
+    ///   <n>}` — poll `job_status {"job_id":"capture-<n>"}` until
+    ///   `state` is not `"running"` (it reports `bars_done` of
+    ///   `bars_total` as the take rolls), then read
+    ///   `result.pattern_id` — or `error` when it failed.
+    ///   `cancel_job` or the `stop` transport command ends the take
+    ///   early and lands nothing. When the take ends the transport
+    ///   goes back the way it was: stopped at the take's start tick
+    ///   when it was not already playing, left rolling when it was.
+    ///   Needs the audio engine — a document-only host answers
+    ///   `engine_required` and suggests `audio` instead. If nobody
+    ///   polls, the take still finishes (and lands or fails) at the
+    ///   next command or `job_status` call.
     ///
     /// `key_snap`: snap every detected note to the nearest pitch in
     /// the project key (default true) — pass false to keep the
@@ -2676,10 +2689,9 @@ pub enum Command {
     ///
     /// The result lands in the slot of the track's earliest clip as
     /// the new active alternative — a track with no clip gets a slot
-    /// and a clip at tick 0. Returns `{"pattern_id":"<id>"}`; the
-    /// landing is ONE undo step ("Hum to notes"). Served by the host
-    /// (the app or `rdaw-headless`) — a document-only core answers
-    /// `engine_required`.
+    /// and a clip at tick 0. The landing is ONE undo step ("Hum to
+    /// notes"). Served by the host (the app or `rdaw-headless`) — a
+    /// document-only core answers `engine_required`.
     ///
     /// Example: `{"cmd":"hum_to_notes","args":{"track":"t3f9k1","record_bars":4}}`
     HumToNotes {
@@ -2690,7 +2702,9 @@ pub enum Command {
         /// `audio`/`record_bars`.
         #[serde(default)]
         audio: Option<String>,
-        /// Bars to record from the input, 1–16 — rolls the transport
+        /// Bars to record from the input, 1–16 — a background job:
+        /// returns `{"job_id","bars"}` at once; poll `job_status` for
+        /// the take and its `result.pattern_id`. Rolls the transport
         /// from the playhead at the project tempo; needs the audio
         /// engine. Exactly one of `audio`/`record_bars`.
         #[serde(default)]
@@ -2714,21 +2728,32 @@ pub enum Command {
     /// neither errors saying which to pass):
     /// - `audio`: an audio id from `get_context` → `project.audio`
     ///   whose take is transcribed (the source file is never
-    ///   modified).
-    /// - `record_bars`: record this many bars — 1–16 — from the
-    ///   input: the capture starts at the playhead with the
-    ///   transport rolling (beatbox along to the song) at the
-    ///   project tempo, then the take is transcribed. Needs the
-    ///   audio engine — a document-only host answers
-    ///   `engine_required` and suggests `audio` instead.
+    ///   modified). Synchronous: returns `{"pattern_id":"<id>",
+    ///   "hits":<n>,"labeler":"<which labeler ran>"}`.
+    /// - `record_bars`: a BACKGROUND job — record this many bars
+    ///   (1–16) from the input while the transport rolls from the
+    ///   playhead at the project tempo (beatbox along to the song).
+    ///   The call returns at once with `{"job_id":"capture-<n>",
+    ///   "bars":<n>}` — poll `job_status {"job_id":"capture-<n>"}`
+    ///   until `state` is not `"running"` (it reports `bars_done` of
+    ///   `bars_total` as the take rolls), then read
+    ///   `result.pattern_id` (plus `result.hits`/`result.labeler`) —
+    ///   or `error` when it failed. `cancel_job` or the `stop`
+    ///   transport command ends the take early and lands nothing.
+    ///   When the take ends the transport goes back the way it was:
+    ///   stopped at the take's start tick when it was not already
+    ///   playing, left rolling when it was. Needs the audio engine —
+    ///   a document-only host answers `engine_required` and suggests
+    ///   `audio` instead. If nobody polls, the take still finishes
+    ///   (and lands or fails) at the next command or `job_status`
+    ///   call.
     ///
     /// Hits land as one-step notes on the kit's kick/snare/hat pads —
     /// matched by sample name (`kit:kick`, `kit:snare`,
     /// `kit:hat_closed`, …); a kit missing a needed pad errors and
     /// lists its pads. The result is the new active alternative in
     /// the slot of the track's earliest clip — a track with no clip
-    /// gets a slot and a clip at tick 0. Returns
-    /// `{"pattern_id":"<id>"}`; the landing is ONE undo step
+    /// gets a slot and a clip at tick 0. The landing is ONE undo step
     /// ("Beatbox to pattern"). Served by the host (the app or
     /// `rdaw-headless`) — a document-only core answers
     /// `engine_required`.
@@ -2741,7 +2766,9 @@ pub enum Command {
         /// `audio`/`record_bars`.
         #[serde(default)]
         audio: Option<String>,
-        /// Bars to record from the input, 1–16 — rolls the transport
+        /// Bars to record from the input, 1–16 — a background job:
+        /// returns `{"job_id","bars"}` at once; poll `job_status` for
+        /// the take and its `result.pattern_id`. Rolls the transport
         /// from the playhead at the project tempo; needs the audio
         /// engine. Exactly one of `audio`/`record_bars`.
         #[serde(default)]
@@ -3931,30 +3958,38 @@ pub enum Query {
     /// Example: `{"query":"ml_status","args":{}}`
     MlStatus {},
 
-    /// Status of a background job the host runs — today that is a
-    /// `split_stems` stem split.
+    /// Status of a background job the host runs — a `split_stems`
+    /// stem split (`"stems-<n>"`) or a `record_bars` take
+    /// (`"capture-<n>"`, armed by `hum_to_notes`/`beatbox_to_pattern`).
     ///
-    /// `job_id`: the id the background command returned
-    /// (`split_stems` → `job_id`; an unknown id errors naming it).
-    /// Always instant — never waits on the job. Returns
-    /// `{"job_id","kind":"split_stems","state","progress","error"?,
-    /// "result"?}`:
+    /// `job_id`: the id the background command returned (an unknown
+    /// id errors naming the valid ones). Always instant — never waits
+    /// on the job. Returns
+    /// `{"job_id","kind","state","progress","error"?,"result"?}`
+    /// plus, for a capture job, `bars_done`/`bars_total` (whole bars
+    /// captured so far):
+    /// - `kind`: `"split_stems"`, `"hum_to_notes"` or
+    ///   `"beatbox_to_pattern"`.
     /// - `state`: `"running"`, `"done"`, `"cancelled"` or `"error"`.
     /// - `progress`: 0–1 while running.
     /// - `error`: why it failed, when `state` is `"error"`.
     /// - `result`: when `state` is `"done"` — for `split_stems`,
-    ///   `{"tracks":[{"stem","track_id","audio_id","clip_id"}]}`, one
-    ///   entry per landed stem track.
+    ///   `{"tracks":[{"stem","track_id","audio_id","clip_id"}]}`; for
+    ///   a capture job, `{"pattern_id"}` (`beatbox_to_pattern` adds
+    ///   `"hits"`/`"labeler"`).
     ///
     /// Poll it until `state` is not `"running"` — a stem split takes
-    /// about 3 s per 8 s of audio on CPU. Served by the host (the app
-    /// or `rdaw-headless`) — a document-only core answers
+    /// about 3 s per 8 s of audio on CPU; a `record_bars` take takes
+    /// its bars at the project tempo. A finished take lands (or
+    /// fails) on the next `job_status` poll or command — keep polling
+    /// to learn the outcome. Served by the host (the app or
+    /// `rdaw-headless`) — a document-only core answers
     /// `engine_required`.
     ///
-    /// Example: `{"query":"job_status","args":{"job_id":"j9k2f1"}}`
+    /// Example: `{"query":"job_status","args":{"job_id":"capture-1"}}`
     JobStatus {
         /// Job id returned by a background command such as
-        /// `split_stems`.
+        /// `split_stems` or a `record_bars` call.
         job_id: String,
     },
 

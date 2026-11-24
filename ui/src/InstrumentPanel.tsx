@@ -38,7 +38,7 @@ import { effectivePad, padLabel, setPadPick } from "./padSelection";
 import { pickPaths } from "./pickPath";
 import { noteName } from "./keyboard";
 import { actionForCmd, DispatchError, uiError, type UiError } from "./uiError";
-import { FileUp, Trash2 } from "lucide-solid";
+import { FileUp, Square, Trash2 } from "lucide-solid";
 import "./steps.css";
 
 /** One `list_instruments_and_presets` preset row. */
@@ -113,6 +113,62 @@ function parseDescriptors(reply: unknown): ParamDesc[] {
 /** The `record_bars` choices the capture block offers (core's
  * `CAPTURE_RECORD_BARS_MAX` is 16). */
 const CAPTURE_BARS = Array.from({ length: 16 }, (_, i) => i + 1);
+
+/** `job_status` poll interval while a capture take records. */
+const CAPTURE_JOB_POLL_MS = 250;
+
+/** The running take a `record_bars` dispatch started — polled via
+ * `job_status` until the host lands it as a new alternative (one undo
+ * step) or it is stopped. Kept apart from the per-track status line
+ * so a track switch mid-take neither drops the take nor lets a
+ * second one start. */
+interface CaptureTake {
+  jobId: string;
+  /** The track the take lands on (the one it was clicked on). */
+  trackId: string;
+  trackName: string;
+  kind: "hum" | "beatbox";
+  barsDone: number;
+  barsTotal: number;
+}
+
+/** `job_status` for a capture take → the fields the block shows
+ * (untrusted: keep only the four known states, clamp the bar
+ * numbers). */
+function parseCaptureJob(reply: unknown): {
+  state: string;
+  barsDone: number;
+  barsTotal: number | null;
+  error: string | null;
+} | null {
+  const o = reply as {
+    state?: unknown;
+    bars_done?: unknown;
+    bars_total?: unknown;
+    error?: unknown;
+  } | null;
+  if (
+    o === null ||
+    typeof o.state !== "string" ||
+    !["running", "done", "cancelled", "error"].includes(o.state)
+  ) {
+    return null;
+  }
+  return {
+    state: o.state,
+    barsDone:
+      typeof o.bars_done === "number" && Number.isFinite(o.bars_done)
+        ? Math.max(0, Math.floor(o.bars_done))
+        : 0,
+    barsTotal:
+      typeof o.bars_total === "number" &&
+      Number.isInteger(o.bars_total) &&
+      o.bars_total >= 1
+        ? o.bars_total
+        : null,
+    error: typeof o.error === "string" ? o.error : null,
+  };
+}
 
 const STEP_TICKS = 240;
 
@@ -417,6 +473,9 @@ function PadSlider(props: {
 export default function InstrumentPanel(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
+  /** A started take rolls the transport without a doc change, so the
+   * app's transport mirror must be told to re-query. */
+  onTransportChange?: () => void;
 }) {
   const [presets, setPresets] = createSignal<PresetOption[]>([]);
   const [params, setParams] = createSignal<ParamDesc[]>([]);
@@ -443,6 +502,12 @@ export default function InstrumentPanel(props: {
   const [captureBars, setCaptureBars] = createSignal(4);
   const [capturePending, setCapturePending] = createSignal(false);
   const [captureStatus, setCaptureStatus] = createSignal<UiError | null>(null);
+  /** The take `record_bars` started — set until its `job_status` poll
+   * reports done/cancelled/error, whichever track the block shows. */
+  const [captureTake, setCaptureTake] = createSignal<CaptureTake | null>(null);
+  /** Stop sends ONE `cancel_job` then waits on the poll — this latches
+   * the button disabled until the take's end state docks. */
+  const [captureStopSent, setCaptureStopSent] = createSignal(false);
   /** Hum-only gesture option: snap detected notes to the project key.
    * Local UI state — it travels in the one hum_to_notes dispatch,
    * never in the doc. */
@@ -616,44 +681,233 @@ export default function InstrumentPanel(props: {
   const padMode = () => pad()?.mode ?? "one_shot";
 
   /** The Hum/Beatbox click dispatches ONE command —
-   * `hum_to_notes`/`beatbox_to_pattern` with the picked bar count —
-   * through the transport (the mirror refreshes when the landing
-   * commits); the docked status line reports pending/done/error. */
+   * `hum_to_notes`/`beatbox_to_pattern` with the picked bar count.
+   * The reply's `job_id` starts the `job_status` poll chain (~250 ms,
+   * only while the take reports `running`); the docked status line
+   * counts bars and offers Stop, then docks the end state. A take
+   * keeps running on its own track when the panel moves to another —
+   * the line names the track there and no second take can start. */
   const startCapture = () => {
     const tid = trackId();
     const capture = captureKind();
-    if (tid === undefined || capture === null || capturePending()) {
+    if (
+      tid === undefined ||
+      capture === null ||
+      capturePending() ||
+      captureTake() !== null
+    ) {
       return;
     }
     const bars = captureBars();
+    const name = track()?.name ?? tid;
+    const cmd = capture === "hum" ? "hum_to_notes" : "beatbox_to_pattern";
+    const action =
+      capture === "hum"
+        ? "turn the hum into notes"
+        : "turn the beatbox into a pattern";
     setCapturePending(true);
     setCaptureStatus({ text: `Recording ${bars} bars…` });
     props.transport
       .dispatch({
-        cmd: capture === "hum" ? "hum_to_notes" : "beatbox_to_pattern",
+        cmd,
         args: {
           track: tid,
           record_bars: bars,
           ...(capture === "hum" ? { key_snap: keySnap() } : {}),
         },
       })
-      .then((r) => {
-        setCapturePending(false);
-        // The panel moved to another track while the call was in
-        // flight — the landing is real but this status line is not.
-        if (trackId() !== tid) return;
-        setCaptureStatus(
-          r.ok
-            ? { text: "New alternative added" }
-            : uiError(
-                capture === "hum"
+      .then(
+        (r) => {
+          setCapturePending(false);
+          if (captureDisposed) return;
+          // The panel moved to another track while the call was in
+          // flight — the landing is real but this status line is not.
+          const here = trackId() === tid;
+          if (!r.ok) {
+            if (here) setCaptureStatus(uiError(action, r.error));
+            return;
+          }
+          const v = r.value as {
+            job_id?: unknown;
+            bars?: unknown;
+            pattern_id?: unknown;
+          } | null;
+          if (typeof v?.job_id === "string") {
+            // A `record_bars` take: the job runs until a poll lands it
+            // (or a cancel stops it) — track it on whichever track
+            // the block ends up showing.
+            const jobId = v.job_id;
+            setCaptureTake({
+              jobId,
+              trackId: tid,
+              trackName: name,
+              kind: capture,
+              barsDone: 0,
+              barsTotal:
+                typeof v.bars === "number" &&
+                Number.isInteger(v.bars) &&
+                v.bars >= 1
+                  ? v.bars
+                  : bars,
+            });
+            setCaptureStopSent(false);
+            setCaptureStatus(null);
+            props.onTransportChange?.();
+            // First poll on the same ~250 ms tick as the rest — the
+            // just-started take reads "Recording bar 1" until then.
+            captureTimer = setTimeout(
+              () => pollCaptureJob(jobId),
+              CAPTURE_JOB_POLL_MS,
+            );
+            return;
+          }
+          if (!here) return;
+          // A `pattern_id` reply is the `audio`-source contract — the
+          // take already landed synchronously.
+          setCaptureStatus(
+            typeof v?.pattern_id === "string"
+              ? { text: "New alternative added" }
+              : {
+                  text: "Couldn't start the take — the reply was empty. Try again.",
+                  detail: `${cmd} returned no job_id`,
+                },
+          );
+        },
+        (e) => {
+          setCapturePending(false);
+          if (captureDisposed || trackId() !== tid) return;
+          setCaptureStatus(uiError(action, e));
+        },
+      );
+  };
+
+  // The poll chain's each reply decides: running → update the bar
+  // count and poll again in ~250 ms; done → "New alternative added"
+  // (the landing's own project_changed refreshes the mirror);
+  // cancelled → the nothing-added note; error → the uiError mapping.
+  // A failed or malformed reply stops the chain rather than guessing.
+  let captureTimer: ReturnType<typeof setTimeout> | undefined;
+  let captureDisposed = false;
+  onCleanup(() => {
+    captureDisposed = true;
+    if (captureTimer !== undefined) clearTimeout(captureTimer);
+  });
+
+  const pollCaptureJob = (jobId: string) => {
+    props.transport
+      .query({ query: "job_status", args: { job_id: jobId } })
+      .then(
+        (v) => {
+          if (captureDisposed) return;
+          const job = captureTake();
+          if (job === null || job.jobId !== jobId) {
+            // The take already ended or was replaced — drop the reply.
+            captureTimer = undefined;
+            return;
+          }
+          const st = parseCaptureJob(v);
+          if (st === null) {
+            captureTimer = undefined;
+            setCaptureTake(null);
+            setCaptureStatus({
+              text: "Couldn't check on the recording — try again.",
+              detail: "job_status returned an unreadable reply",
+            });
+            return;
+          }
+          if (st.state === "running") {
+            setCaptureTake({
+              ...job,
+              barsDone: Math.min(st.barsDone, job.barsTotal),
+              barsTotal: st.barsTotal ?? job.barsTotal,
+            });
+            captureTimer = setTimeout(
+              () => pollCaptureJob(jobId),
+              CAPTURE_JOB_POLL_MS,
+            );
+            return;
+          }
+          captureTimer = undefined;
+          setCaptureTake(null);
+          // The take landed on its own track — when the block is
+          // showing another one the line says whose take ended.
+          const on = trackId() !== job.trackId ? ` on ${job.trackName}` : "";
+          if (st.state === "done") {
+            setCaptureStatus({ text: `New alternative added${on}` });
+          } else if (st.state === "cancelled") {
+            setCaptureStatus({
+              text: `Recording stopped${on}. Nothing was added.`,
+            });
+          } else {
+            setCaptureStatus(
+              uiError(
+                job.kind === "hum"
                   ? "turn the hum into notes"
                   : "turn the beatbox into a pattern",
-                r.error,
+                st.error ?? "the capture failed",
               ),
-        );
-      });
+            );
+          }
+        },
+        () => {
+          if (captureDisposed) return;
+          captureTimer = undefined;
+          setCaptureTake(null);
+          setCaptureStatus({
+            text: "Lost contact with the recording — it may still be running; check the track in a moment.",
+            detail: "lost contact with the capture job",
+          });
+        },
+      );
   };
+
+  /** The docked Stop: ONE `cancel_job` — the poll chain reads the
+   * take's cancelled state on its next tick and docks the note. The
+   * button latches disabled until then; a failed cancel re-arms it
+   * and docks the error instead. */
+  const stopCapture = () => {
+    const job = captureTake();
+    if (job === null || captureStopSent()) return;
+    setCaptureStopSent(true);
+    props.transport
+      .dispatch({ cmd: "cancel_job", args: { job_id: job.jobId } })
+      .then(
+        (r) => {
+          if (captureDisposed) return;
+          if (!r.ok) {
+            setCaptureStopSent(false);
+            setCaptureStatus(uiError("stop the recording", r.error));
+          }
+        },
+        (e) => {
+          if (captureDisposed) return;
+          setCaptureStopSent(false);
+          setCaptureStatus(uiError("stop the recording", e));
+        },
+      );
+  };
+
+  /** What the status line reads while a take runs: the bar counter
+   * until the last bar is in, then the model's "turning it into…"
+   * step. On a track other than the take's own the name tags along
+   * ("Recording bar 2 of 4 on Lead…") so the docked Stop stays
+   * honest. */
+  const captureRunningText = (): string | null => {
+    const job = captureTake();
+    if (job === null) return null;
+    const on = job.trackId !== trackId() ? ` on ${job.trackName}` : "";
+    if (job.barsDone >= job.barsTotal) {
+      return job.kind === "hum"
+        ? `Turning it into notes${on}…`
+        : `Turning it into a pattern${on}…`;
+    }
+    return `Recording bar ${Math.min(job.barsDone + 1, job.barsTotal)} of ${job.barsTotal}${on}…`;
+  };
+
+  /** The status line's text: a docked note (terminal state, cancel
+   * error, pending) wins over the live bar count. */
+  const captureStatusText = (): string | null =>
+    captureStatus()?.text ?? captureRunningText();
 
   const pickPreset = (preset: string) => {
     const tid = trackId();
@@ -1048,7 +1302,7 @@ export default function InstrumentPanel(props: {
               </Show>
               <button
                 data-testid="capture-start"
-                disabled={capturePending()}
+                disabled={capturePending() || captureTake() !== null}
                 title={
                   captureKind() === "hum"
                     ? `Record ${captureBars()} bars of humming from the input — the model turns it into notes that land as a new alternative on this track (undoable).`
@@ -1058,14 +1312,27 @@ export default function InstrumentPanel(props: {
               >
                 {captureKind() === "hum" ? "Hum" : "Beatbox"}
               </button>
-              <Show when={captureStatus() !== null}>
+              <Show when={captureStatusText() !== null}>
                 <p
                   class="icapture-status"
                   data-testid="capture-status"
-                  title={captureStatus()!.detail}
+                  title={captureStatus()?.detail}
                 >
-                  {captureStatus()!.text}
+                  {captureStatusText()}
                 </p>
+              </Show>
+              <Show when={captureTake() !== null}>
+                <button
+                  type="button"
+                  data-testid="capture-stop"
+                  aria-label={`Stop recording ${captureTake()!.kind}`}
+                  title="Stop the take — nothing is added."
+                  disabled={captureStopSent()}
+                  onClick={stopCapture}
+                >
+                  <Square />
+                  Stop
+                </button>
               </Show>
             </div>
           </Show>

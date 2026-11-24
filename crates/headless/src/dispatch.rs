@@ -11,7 +11,7 @@
 //! whose message names the tool, the bad or missing field (from serde), and
 //! the tool's `Example:` line, so an LLM can fix the call without guessing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rdaw_analysis::{spectrogram_png, SpectrogramOpts, XAxis};
 use rdaw_core::{
-    analyze_features, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, AuditionTarget,
+    analyze_features, media, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, AuditionTarget,
     CaptureSource, Clip, Command, Core, CoreError, DispatchOk, Instrument, Origin, PreviewSource,
     Project, Query, SamplerMode, SecRange, TickRange, TrackKind, TransportState, BAR_TICKS,
     DEFAULT_VELOCITY, PPQ,
@@ -203,6 +203,110 @@ enum RememberedInput {
     Loopback { delay_frames: u64 },
 }
 
+/// How many ended capture jobs `job_status`/`cancel_job` remember —
+/// older ones fall off and answer `invalid_args` like any unknown id.
+const CAPTURE_DONE_CAP: usize = 16;
+
+/// Where a `record_bars` capture job is — `job_status`/`cancel_job`
+/// report it as `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapturePhase {
+    /// The engine recorder is still filling the scratch WAV — or the
+    /// take is complete but no dispatch has run the harvest yet.
+    Running,
+    /// The take transcribed and landed (ONE commit = one undo step).
+    Done,
+    /// `cancel_job` or a transport `stop` ended it — nothing landed.
+    Cancelled,
+    /// The take stalled, a project/engine swap killed it, or the
+    /// trim/transcribe/landing failed — `error` says why and the fix.
+    Error,
+}
+
+impl CapturePhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            CapturePhase::Running => "running",
+            CapturePhase::Done => "done",
+            CapturePhase::Cancelled => "cancelled",
+            CapturePhase::Error => "error",
+        }
+    }
+}
+
+/// Which tool armed a `record_bars` take — decides the transcribe +
+/// landing calls and the `kind` `job_status` reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureJobKind {
+    /// `hum_to_notes` → Basic Pitch → [`Core::land_hum`].
+    Hum,
+    /// `beatbox_to_pattern` → onset detect + label →
+    /// [`Core::land_beatbox`].
+    Beatbox,
+}
+
+impl CaptureJobKind {
+    /// The tool name `job_status` reports as `kind` and errors name.
+    fn tool(self) -> &'static str {
+        match self {
+            CaptureJobKind::Hum => "hum_to_notes",
+            CaptureJobKind::Beatbox => "beatbox_to_pattern",
+        }
+    }
+}
+
+/// One `record_bars` take — the job half of `hum_to_notes`/
+/// `beatbox_to_pattern`. Armed in the arming call's dispatch (which
+/// returns `{"job_id","bars"}` at once), polled through `job_status`,
+/// and landed by the harvest on the next dispatch once
+/// `captured_frames` reaches `target` — or ended by `cancel_job`, a
+/// transport `stop`, a project swap or an engine swap.
+struct CaptureJob {
+    /// `job_status`/`cancel_job` → `state`.
+    phase: CapturePhase,
+    /// The running engine capture — `Some` only while `phase` is
+    /// Running; taken by the finish (`stop_recording`) or the abort.
+    recording: Option<Recording>,
+    /// Which landing the take feeds.
+    kind: CaptureJobKind,
+    /// The target track id — re-validated at the landing, so a
+    /// `remove_track` mid-take fails there (with the valid ids) and
+    /// never lands on the wrong track.
+    track: String,
+    /// `hum_to_notes`'s `key_snap` (ignored by beatbox).
+    key_snap: bool,
+    /// The landing commit's origin — the arming call's.
+    origin: Origin,
+    /// Frames the take must reach: `bars` bars at the armed tempo.
+    target: u64,
+    /// Whether the transport was already rolling at arm — C-261: a
+    /// finish/cancel returns to stopped + `start_tick` only when this
+    /// is false; when true the transport is left alone.
+    was_playing: bool,
+    /// The playhead the take rolled from — restored on end when
+    /// `was_playing` is false.
+    start_tick: u64,
+    /// Last read of the take's frame count — the Running progress
+    /// numerator, kept for the final `job_status` once the recorder
+    /// is gone.
+    captured: u64,
+    /// Stalled-output cutoff: the expected take length + slack, armed
+    /// with the recorder. A take that cannot reach `target` by then
+    /// dies `engine_busy` instead of hanging.
+    deadline: Instant,
+    /// Bars requested — `bars_total` in `job_status` replies.
+    bars: u32,
+    /// `capture-<n>` — the id `job_status`/`cancel_job` take.
+    job_id: String,
+    /// The scratch WAV — removed on every exit path.
+    wav: PathBuf,
+    /// Once `phase` is Done: `{"pattern_id"}` — beatbox adds
+    /// `"hits"`/`"labeler"`.
+    result: Option<Value>,
+    /// Once `phase` is Error: why, with the fix.
+    error: Option<String>,
+}
+
 /// A [`Core`] plus the shared tool list, behind a transport. One
 /// `Dispatcher` serves a whole transport; concurrent clients share it under
 /// a mutex.
@@ -244,6 +348,19 @@ pub struct Dispatcher {
     /// counters — filling its own scratch WAV. `stop_recording` joins
     /// the writer and lands the take; a swap/drop aborts it.
     recording: Option<Recording>,
+    /// The running `record_bars` take (`hum_to_notes`/
+    /// `beatbox_to_pattern`): armed like `recording` but served as a
+    /// background job — the arming call returns `{"job_id","bars"}` at
+    /// once and the take lands from a later dispatch's
+    /// [`harvest_capture`](Self::harvest_capture). Mutually exclusive
+    /// with `recording` — each refuses while the other runs.
+    capture: Option<CaptureJob>,
+    /// The last [`CAPTURE_DONE_CAP`] ended capture jobs, newest last —
+    /// `job_status`/`cancel_job` answer from here once `capture` has
+    /// moved on. Capped so the table never grows.
+    capture_done: VecDeque<CaptureJob>,
+    /// Capture job id counter — job ids are `capture-<n>`.
+    next_capture: u64,
     /// ML state: model downloads and per-folder index jobs running on
     /// worker threads. `download_model`/`ml_status` are served from
     /// here (never reaching the document core), and
@@ -328,6 +445,9 @@ impl Dispatcher {
             audio_buffers: HashMap::new(),
             audio_decode_failed: HashSet::new(),
             recording: None,
+            capture: None,
+            capture_done: VecDeque::new(),
+            next_capture: 0,
             ml,
             net: Net::default(),
             events: broadcast::channel(64).0,
@@ -359,8 +479,16 @@ impl Dispatcher {
     pub fn attach_engine(&mut self, handle: EngineHandle, sample_rate: u32) {
         // A capture belongs to the old channel's audio thread — it can
         // never drain a stop now. Abort it (the writer still finalizes
-        // its scratch file) before the fresh engine takes over.
+        // its scratch file) before the fresh engine takes over. A
+        // `record_bars` take ends the same way — it can never land on
+        // the new engine, so the job dies `error` and, when it had
+        // started playback, the core transport is handed back before
+        // the new engine is seeded from it.
         self.abort_recording();
+        self.abort_capture(
+            "the audio engine was restarted while the take was recording (an output device or \
+             config change) — nothing landed; retry the call",
+        );
         let project = self.compile_for_engine(sample_rate);
         // A fresh ring is never full; a send that still fails means the
         // renderer never ran, and the next dispatched call reports it as
@@ -1570,17 +1698,52 @@ impl Dispatcher {
         // Before every call the engine's live transport goes into the
         // core, so `get_transport` reports the real playhead and the
         // post-command diff measures exactly what this dispatch changed.
-        let before = self.sync_transport_from_engine();
+        let mut before = self.sync_transport_from_engine();
+        // A running take can end below — the doc-swap ending or the
+        // harvest's finish/deadline — and its restore already pushes
+        // stop+playhead to the engine. The served command's own diff
+        // must then measure from the POST-restore core state, never
+        // from the stale `before` (a `play` on the very call that ends
+        // the take would diff playing==playing, send nothing, and be
+        // lost) — and never re-synced from the engine either: its
+        // published playhead lags a rendered block.
+        let take_was_running = self.capture.is_some();
+        // A running take belongs to the project it armed on: a doc
+        // swap must end it BEFORE the harvest below could land it into
+        // the outgoing project (join swaps inside `net_join`, after the
+        // handshake). An engine swap is covered by `attach_engine`.
+        if self.tools[i].kind == ToolKind::Command
+            && matches!(
+                self.tools[i].name.as_str(),
+                "new_project" | "open_project" | "switch_branch"
+            )
+        {
+            self.end_capture(
+                CapturePhase::Error,
+                Some(
+                    "the project changed while the take was recording — nothing landed; \
+                     retry the call on the new project"
+                        .to_string(),
+                ),
+                before.clone(),
+            );
+        }
         // A split_stems worker that finished since the last call lands
         // its tracks now — one commit pushed to the engine like any
         // change — so the command being served already sees them (and
         // ws clients get the project_changed push through `changed`).
-        // The job_status query harvests inside its own arm below.
+        // A finished `record_bars` take lands the same way. The
+        // job_status query harvests inside its own arm below.
         let landed = if self.tools[i].kind == ToolKind::Command {
-            self.harvest_stem_jobs(before.clone())?
+            let stems = self.harvest_stem_jobs(before.clone())?;
+            let capture = self.harvest_capture(before.clone())?;
+            stems || capture
         } else {
             false
         };
+        if take_was_running && self.capture.is_none() && self.engine.is_some() {
+            before = Some(self.core.transport());
+        }
         let tool = &self.tools[i];
         match tool.kind {
             ToolKind::Command => {
@@ -1644,7 +1807,18 @@ impl Dispatcher {
                     });
                 }
                 if let Command::CancelJob { job_id } = &cmd {
-                    let value = ml::cancel_job(&self.ml, job_id)?;
+                    // Capture jobs are the dispatcher's own table —
+                    // checked first so a running take is aborted (its
+                    // cancel also hands the transport back). Then the
+                    // stems table; an id neither knows errors listing
+                    // the valid ids of both kinds.
+                    let value = if self.capture_job_status(job_id).is_some() {
+                        self.cancel_capture(job_id, before.clone())?
+                    } else if ml::job_ids(&self.ml).iter().any(|id| id == job_id) {
+                        ml::cancel_job(&self.ml, job_id)?
+                    } else {
+                        return Err(self.unknown_job(job_id));
+                    };
                     return Ok(DispatchOk {
                         value,
                         changed: landed,
@@ -1690,14 +1864,15 @@ impl Dispatcher {
                 }
                 // `hum_to_notes` is host work like `split_stems` —
                 // the document core answers `engine_required`.
-                // Validation is the shared `validate_hum_to_notes`;
-                // `audio` is the blob on disk, `record_bars` first runs
-                // the engine's recorder (N bars from the input while
-                // the transport rolls from the playhead) into a scratch
-                // WAV. Either way the host transcribes with Basic
-                // Pitch and lands the notes through `land_hum` — one
-                // commit, one undo step — pushed to the engine like a
-                // changed command.
+                // Validation is the shared `validate_hum_to_notes`.
+                // `audio` is the blob on disk and runs synchronously:
+                // transcribe with Basic Pitch and land through
+                // `land_hum` — one commit, one undo step — pushed to
+                // the engine like a changed command. `record_bars` is
+                // a background job instead: `arm_capture` starts the
+                // engine recorder and returns `{"job_id","bars"}` at
+                // once; the harvest on a later dispatch transcribes +
+                // lands it (same `land_hum`, still one undo step).
                 if let Command::HumToNotes {
                     track,
                     audio,
@@ -1708,16 +1883,29 @@ impl Dispatcher {
                     let source =
                         self.core
                             .validate_hum_to_notes(track, audio.as_deref(), *record_bars)?;
-                    let (source_path, scratch) = self.resolve_capture("hum_to_notes", source)?;
-                    let notes = ml::hum_to_notes(&self.ml, &source_path);
-                    // A record_bars scratch WAV is removed after the
-                    // transcribe — on success AND on error.
-                    if let Some(scratch) = &scratch {
-                        let _ = std::fs::remove_file(scratch);
-                    }
-                    let pattern_id =
-                        self.core
-                            .land_hum(track, &notes?, key_snap.unwrap_or(true), &origin)?;
+                    let source_path = match source {
+                        CaptureSource::Audio(source_path) => source_path,
+                        CaptureSource::RecordBars(bars) => {
+                            let job_id = self.arm_capture(
+                                CaptureJobKind::Hum,
+                                track,
+                                key_snap.unwrap_or(true),
+                                bars,
+                                &origin,
+                                before.clone(),
+                            )?;
+                            return Ok(DispatchOk {
+                                value: json!({ "job_id": job_id, "bars": bars }),
+                                changed: landed,
+                            });
+                        }
+                    };
+                    let pattern_id = self.core.land_hum(
+                        track,
+                        &ml::hum_to_notes(&self.ml, &source_path)?,
+                        key_snap.unwrap_or(true),
+                        &origin,
+                    )?;
                     // land_hum wrote the doc outside a Command
                     // dispatch — push the new project like the
                     // stems landing does.
@@ -1731,14 +1919,14 @@ impl Dispatcher {
                 // `beatbox_to_pattern` is host work like
                 // `hum_to_notes` — the document core answers
                 // `engine_required`. Validation is the shared
-                // `validate_beatbox_to_pattern`; `audio` is the blob on
-                // disk, `record_bars` first runs the engine's recorder
-                // into a scratch WAV (same path `hum_to_notes` uses).
-                // Either way the host detects + labels the hits (CLAP
-                // zero-shot when confident, spectral otherwise — the
-                // reply's `labeler` says which ran) and lands them
-                // through `land_beatbox` — one commit, one undo step —
-                // pushed to the engine like a changed command.
+                // `validate_beatbox_to_pattern`. `audio` is the blob
+                // on disk and runs synchronously: detect + label the
+                // hits (CLAP zero-shot when confident, spectral
+                // otherwise — the reply's `labeler` says which ran)
+                // and land through `land_beatbox` — one commit, one
+                // undo step — pushed to the engine like a changed
+                // command. `record_bars` is a background job instead
+                // — same arm/harvest as `hum_to_notes`.
                 if let Command::BeatboxToPattern {
                     track,
                     audio,
@@ -1750,15 +1938,24 @@ impl Dispatcher {
                         audio.as_deref(),
                         *record_bars,
                     )?;
-                    let (source_path, scratch) =
-                        self.resolve_capture("beatbox_to_pattern", source)?;
-                    let hits = ml::beatbox_hits(&self.ml, &source_path);
-                    // A record_bars scratch WAV is removed after the
-                    // detect + label — on success AND on error.
-                    if let Some(scratch) = &scratch {
-                        let _ = std::fs::remove_file(scratch);
-                    }
-                    let (hits, labeler) = hits?;
+                    let source_path = match source {
+                        CaptureSource::Audio(source_path) => source_path,
+                        CaptureSource::RecordBars(bars) => {
+                            let job_id = self.arm_capture(
+                                CaptureJobKind::Beatbox,
+                                track,
+                                false,
+                                bars,
+                                &origin,
+                                before.clone(),
+                            )?;
+                            return Ok(DispatchOk {
+                                value: json!({ "job_id": job_id, "bars": bars }),
+                                changed: landed,
+                            });
+                        }
+                    };
+                    let (hits, labeler) = ml::beatbox_hits(&self.ml, &source_path)?;
                     let pattern_id = self.core.land_beatbox(track, &hits, &origin)?;
                     // land_beatbox wrote the doc outside a
                     // Command dispatch — push the new project
@@ -1818,6 +2015,23 @@ impl Dispatcher {
                 if matches!(cmd, Command::NewProject {} | Command::OpenProject { .. }) {
                     self.net.end_sessions();
                 }
+                // `start_recording` is refused while a `record_bars`
+                // take runs — one recorder at a time, like the core's
+                // own second-take refusal but naming the job to poll
+                // or cancel.
+                if matches!(cmd, Command::StartRecording {}) {
+                    if let Some(running) = &self.capture {
+                        return Err(CoreError::new(
+                            "recording_in_progress",
+                            format!(
+                                "a record_bars take is already running as \"{}\": poll it with \
+                                 job_status or end it with cancel_job {{\"job_id\":\"{}\"}} or \
+                                 stop, then retry start_recording",
+                                running.job_id, running.job_id
+                            ),
+                        ));
+                    }
+                }
                 let device_switch = matches!(cmd, Command::SetAudioDevice { .. });
                 let config_switch = matches!(cmd, Command::SetAudioConfig { .. });
                 let ok = self.core.dispatch(cmd.clone(), origin.clone())?;
@@ -1827,6 +2041,22 @@ impl Dispatcher {
                 // lands the takes BEFORE push_to_engine swaps the
                 // recompiled project in.
                 let mut ok = self.drive_recorder(&cmd, ok, &origin)?;
+                // A `stop` ends a running `record_bars` take exactly
+                // like `cancel_job`: abort, nothing lands. The playhead
+                // restore rides the same push_to_engine diff as the
+                // stop below — no extra sends.
+                if matches!(cmd, Command::Stop {}) {
+                    if let Some(mut job) = self.capture.take() {
+                        if let Some(rec) = job.recording.take() {
+                            job.captured = rec.captured_frames();
+                            drop(rec); // aborts honestly — the file still finalizes
+                        }
+                        let _ = std::fs::remove_file(&job.wav);
+                        let _ = self.restore_capture_core(&job);
+                        job.phase = CapturePhase::Cancelled;
+                        self.push_capture_done(job);
+                    }
+                }
                 self.push_to_engine(&cmd, &ok, before)?;
                 // preview_sample/audition_note: feed the engine's
                 // preview voice (a no-op for every other command and
@@ -2007,10 +2237,21 @@ impl Dispatcher {
                     // reports done; landing new tracks counts as
                     // changed so ws clients get the push.
                     Query::JobStatus { ref job_id } => {
-                        let landed = self.harvest_stem_jobs(before.clone())?;
+                        let stems = self.harvest_stem_jobs(before.clone())?;
+                        let capture = self.harvest_capture(before.clone())?;
+                        // The dispatcher's capture table answers first;
+                        // the stems table answers what it knows; an id
+                        // neither knows errors listing both.
+                        let value = if let Some(v) = self.capture_job_status(job_id) {
+                            v
+                        } else if ml::job_ids(&self.ml).iter().any(|id| id == job_id) {
+                            ml::job_status(&self.ml, job_id)?
+                        } else {
+                            return Err(self.unknown_job(job_id));
+                        };
                         return Ok(DispatchOk {
-                            value: ml::job_status(&self.ml, job_id)?,
-                            changed: landed,
+                            value,
+                            changed: stems || capture,
                         });
                     }
                     // `search_samples` modes "vibe"/"both" rank the
@@ -2569,103 +2810,78 @@ impl Dispatcher {
         engine_start_tick
     }
 
-    /// Resolve a validated [`CaptureSource`] to the WAV path the
-    /// transcribe/label step reads: an `Audio` source is the blob's
-    /// on-disk path (`None` second — never removed), a `RecordBars`
-    /// source runs [`capture_bars`](Self::capture_bars) and comes back
-    /// with its scratch WAV flagged `Some` — the caller removes it on
-    /// success AND on error.
-    fn resolve_capture(
-        &mut self,
-        cmd: &str,
-        source: CaptureSource,
-    ) -> Result<(PathBuf, Option<PathBuf>), CoreError> {
-        match source {
-            CaptureSource::Audio(source_path) => Ok((source_path, None)),
-            CaptureSource::RecordBars(bars) => {
-                let path = self.capture_bars(cmd, bars)?;
-                Ok((path.clone(), Some(path)))
-            }
-        }
-    }
-
-    /// `record_bars` for `hum_to_notes`/`beatbox_to_pattern`: capture
-    /// `bars` bars of input through the engine's recorder — the
-    /// transport rolls FROM THE CURRENT PLAYHEAD so the user performs
-    /// along to the song — and hand back the scratch WAV's path. Take
-    /// time 0 is the slot start (`land_*` treat take time 0 as the
-    /// pattern start). The take is never landed as a clip; whatever
-    /// happens the transport is put back — stopped when it was not
-    /// playing, playhead back to its start — so the capture leaves no
-    /// trace but the landed alternative. Transport/playhead moves are
-    /// not doc history, so the landing stays ONE undo step.
+    /// Arm a `record_bars` take as a background job — the `record_bars`
+    /// half of `hum_to_notes`/`beatbox_to_pattern`. Same checks and arm
+    /// order as a `start_recording` dispatch: a user `recording` or a
+    /// running capture job is refused (the refusal names the job and
+    /// how to end it), no engine is `engine_required` naming
+    /// `import_audio`, the latency `skip` matches `start_recording`
+    /// (C-149), the arm lands BEFORE the play edge so captured frame 0
+    /// is the first rolling frame, and the meters drain before a
+    /// stopped→playing edge like any other play. Returns the job id
+    /// (`capture-<n>`) at once — [`harvest_capture`](Self::harvest_capture)
+    /// owns the landing.
     ///
-    /// shortcut: this blocks the dispatcher for up to
-    /// `CAPTURE_RECORD_BARS_MAX` bars (16 bars ≈ 32 s at 120 BPM) —
-    /// upgrade to a job (`cancel_job`) if the UI needs to stay live
-    /// during long takes.
-    fn capture_bars(&mut self, cmd: &str, bars: u32) -> Result<PathBuf, CoreError> {
+    /// The transport honestly rolls for the whole take: starting from
+    /// stopped goes through the core's own `play` dispatch (exactly
+    /// what a `play` command does), so `get_transport` reports
+    /// `playing:true` while the take rolls and push_engine_inner's
+    /// before/now diff keeps `link.playing` in step — the engine's
+    /// `play` send itself drains as a no-op behind the arm's `roll:true`.
+    ///
+    /// shortcut: nobody polls ⇒ the take still ends — at the next
+    /// command or `job_status`, whenever the harvest runs. The UI and
+    /// agents poll `job_status`, so in practice the landing rides the
+    /// next poll.
+    fn arm_capture(
+        &mut self,
+        kind: CaptureJobKind,
+        track: &str,
+        key_snap: bool,
+        bars: u32,
+        origin: &Origin,
+        before: Option<TransportState>,
+    ) -> Result<String, CoreError> {
         if self.recording.is_some() {
             return Err(CoreError::new(
                 "recording_in_progress",
                 "a recording is in progress — stop it with stop_recording, then retry the call",
             ));
         }
-        if self.engine.is_none() {
+        if let Some(running) = &self.capture {
             return Err(CoreError::new(
-                "engine_required",
+                "recording_in_progress",
                 format!(
-                    "{cmd} with record_bars records from the input, which needs the audio \
-                     engine — none is attached. Import the take instead with import_audio \
-                     {{\"path\":\"/path/to/take.wav\"}}, then call {cmd} again with \
-                     {{\"track\":\"<track>\",\"audio\":\"<audio id>\"}}"
+                    "a record_bars take is already running as \"{}\": poll it with job_status \
+                     or end it with cancel_job {{\"job_id\":\"{}\"}} or stop, then retry",
+                    running.job_id, running.job_id
                 ),
             ));
         }
-        let link = self.engine.as_ref().expect("checked above");
+        let Some(link) = self.engine.as_ref() else {
+            return Err(CoreError::new(
+                "engine_required",
+                format!(
+                    "{} with record_bars records from the input, which needs the audio \
+                     engine — none is attached. Import the take instead with import_audio \
+                     {{\"path\":\"/path/to/take.wav\"}}, then call {} again with \
+                     {{\"track\":\"{}\",\"audio\":\"<audio id>\"}}",
+                    kind.tool(),
+                    kind.tool(),
+                    track
+                ),
+            ));
+        };
         let was_playing = link.playing;
         // The engine-published playhead — where the capture rolls from.
         let start_tick = link.handle.playhead_ticks();
         // The tempo the transport plays at — the previewed moment's
         // while preview_moment is active, like every other engine read.
         let bpm = self.project_for_engine().tempo_bpm.max(1.0);
-        let result = self.capture_bars_take(cmd, bars, bpm, was_playing);
-        // Whatever happened, hand the transport back the way it was.
-        if let Some(link) = self.engine.as_mut() {
-            if !was_playing {
-                let _ = link.handle.stop();
-                link.playing = false;
-            }
-            let _ = link.handle.set_playhead(start_tick);
-        }
-        result
-    }
-
-    /// The capture half of [`capture_bars`](Self::capture_bars): arm
-    /// the recorder exactly like a `start_recording` dispatch — same
-    /// latency `skip`, arm BEFORE the play send so captured frame 0 is
-    /// always the first rolling frame — wait on `captured_frames` with
-    /// a deadline, then `stop_recording` and hand back the finished
-    /// scratch WAV. A stalled output fails `engine_busy` like the
-    /// calibration; the scratch file is removed on every error path.
-    fn capture_bars_take(
-        &mut self,
-        cmd: &str,
-        bars: u32,
-        bpm: f64,
-        was_playing: bool,
-    ) -> Result<PathBuf, CoreError> {
-        let (sample_rate, skip) = {
-            let link = self.engine.as_ref().expect("engine checked");
-            (
-                link.sample_rate,
-                // Same input-latency compensation `start_recording`
-                // arms with (C-149): the first `skip` pulled frames
-                // never reach the file.
-                (self.core.latency_offset_ms() * f64::from(link.sample_rate) / 1000.0).round()
-                    as u64,
-            )
-        };
+        let sample_rate = link.sample_rate;
+        // Same input-latency compensation `start_recording` arms with
+        // (C-149): the first `skip` pulled frames never reach the file.
+        let skip = (self.core.latency_offset_ms() * f64::from(sample_rate) / 1000.0).round() as u64;
         // Frames in `bars` bars at the project tempo — 4/4: the project
         // model has no time signature yet (the same assumption the
         // spectrogram's bars axis makes).
@@ -2675,15 +2891,9 @@ impl Dispatcher {
         // silence — the arm's `roll:true` is the real transport start
         // here, so the tap drains BEFORE it like any other play edge.
         if !was_playing {
-            self.engine.as_ref().expect("engine checked").drain_meters();
+            link.drain_meters();
         }
-        let rec = match self
-            .engine
-            .as_ref()
-            .expect("engine checked")
-            .handle
-            .start_recording(&wav, skip)
-        {
+        let rec = match link.handle.start_recording(&wav, skip) {
             Ok(rec) => rec,
             Err(e) => {
                 let _ = std::fs::remove_file(&wav);
@@ -2691,54 +2901,385 @@ impl Dispatcher {
             }
         };
         // Arm, then play — a take's dispatch order. The roll inside the
-        // arm already started the transport, so the play drains as a
-        // no-op; sending it only keeps the recorded intent honest while
-        // the capture blocks the dispatcher.
+        // arm already started the transport; the core dispatch +
+        // diff-send keep `get_transport` and `link.playing` honest
+        // (the `play` send itself drains as a no-op).
         if !was_playing {
-            if let Err(e) = self.engine.as_ref().expect("engine checked").handle.play() {
+            if let Err(e) = self.core.dispatch(Command::Play {}, origin.clone()) {
                 drop(rec); // aborts honestly — the file still finalizes
                 let _ = std::fs::remove_file(&wav);
-                return Err(engine_busy(e));
+                return Err(e);
             }
-            self.engine.as_mut().expect("engine checked").playing = true;
+            let edge = before.unwrap_or(TransportState {
+                playing: false,
+                playhead_ticks: start_tick,
+                recording: None,
+            });
+            if let Err(e) = self.push_engine_inner(false, false, None, Some(edge)) {
+                drop(rec);
+                let _ = std::fs::remove_file(&wav);
+                // Hand the core's playing flag back — the take never ran.
+                let _ = self.core.dispatch(Command::Stop {}, origin.clone());
+                return Err(e);
+            }
         }
         self.engine
             .as_ref()
             .expect("engine checked")
             .handle
             .collect_garbage();
-        // Wait for enough captured frames; a stalled output fails
-        // rather than hanging.
+        self.next_capture += 1;
+        let job_id = format!("capture-{}", self.next_capture);
+        // The stalled-output deadline: the expected take length plus
+        // slack — a take that cannot make `target` by then dies
+        // `engine_busy` at the next harvest instead of rolling forever.
         let expected = Duration::from_secs_f64(target as f64 / f64::from(sample_rate));
-        let deadline = Instant::now() + expected + Duration::from_secs(10);
-        while rec.captured_frames() < target {
-            if Instant::now() >= deadline {
-                drop(rec); // aborts honestly — the file still finalizes
-                let _ = std::fs::remove_file(&wav);
-                return Err(CoreError::new(
-                    "engine_busy",
-                    format!(
-                        "the {cmd} record_bars capture stalled: the audio output is not \
-                         rendering — check the output device with list_audio_devices, then retry"
-                    ),
-                ));
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        match self
-            .engine
+        self.capture = Some(CaptureJob {
+            phase: CapturePhase::Running,
+            recording: Some(rec),
+            kind,
+            track: track.to_string(),
+            key_snap,
+            origin: origin.clone(),
+            target,
+            was_playing,
+            start_tick,
+            captured: 0,
+            deadline: Instant::now() + expected + Duration::from_secs(10),
+            bars,
+            job_id: job_id.clone(),
+            wav,
+            result: None,
+            error: None,
+        });
+        Ok(job_id)
+    }
+
+    /// The `record_bars` counterpart of
+    /// [`harvest_stem_jobs`](Self::harvest_stem_jobs): run at the top
+    /// of every command dispatch and inside `job_status`. Cheap when
+    /// no take is running. A take past `target` frames is finished
+    /// here — [`finish_capture`](Self::finish_capture) — and counts as
+    /// `changed` when its landing commits. A take that missed its
+    /// deadline dies `engine_busy` instead of hanging. Landing
+    /// failures live in the job's `error` — they never fail the
+    /// command being served.
+    fn harvest_capture(&mut self, before: Option<TransportState>) -> Result<bool, CoreError> {
+        let Some(job) = &self.capture else {
+            return Ok(false);
+        };
+        let captured = job
+            .recording
             .as_ref()
-            .expect("engine checked")
-            .handle
-            .stop_recording(rec)
-        {
-            Ok(_) => Ok(wav),
+            .map(|r| r.captured_frames())
+            .unwrap_or(0);
+        if captured < job.target {
+            if Instant::now() >= job.deadline {
+                let message = format!(
+                    "the {} record_bars capture stalled: the audio output is not \
+                     rendering — check the output device with list_audio_devices, then retry",
+                    job.kind.tool()
+                );
+                self.end_capture(CapturePhase::Error, Some(message), before);
+            }
+            return Ok(false);
+        }
+        self.finish_capture(before)
+    }
+
+    /// The take-complete half of [`harvest_capture`](Self::harvest_capture):
+    /// `captured_frames` reached `target`. `stop_recording` joins the
+    /// writer, the transport goes back the way the arm found it, the
+    /// scratch WAV trims to exactly `target` frames (the harvest can
+    /// run late and the tail must not add notes), the take
+    /// transcribes/labels and lands through the stored origin — ONE
+    /// commit, one undo step — then the project pushes like the stems
+    /// landing. Every failure lands in the job's `error`; the scratch
+    /// WAV is removed on success AND on error. Returns whether the
+    /// landing happened.
+    fn finish_capture(&mut self, before: Option<TransportState>) -> Result<bool, CoreError> {
+        let Some(mut job) = self.capture.take() else {
+            return Ok(false);
+        };
+        let result = self.finish_capture_take(&mut job, before);
+        // The scratch is dispatcher-owned — gone whichever way the
+        // landing went.
+        let _ = std::fs::remove_file(&job.wav);
+        match result {
+            Ok(value) => {
+                job.phase = CapturePhase::Done;
+                job.result = Some(value);
+            }
             Err(e) => {
-                // The partial take is still finalized at `wav` — drop it.
-                let _ = std::fs::remove_file(&wav);
-                Err(e)
+                job.phase = CapturePhase::Error;
+                job.error = Some(e.message);
             }
         }
+        let landed = job.phase == CapturePhase::Done;
+        self.push_capture_done(job);
+        if !landed {
+            return Ok(false);
+        }
+        // The landing wrote the doc outside a Command — push it like
+        // the stems landing. The transport was already restored, so
+        // the diff baseline is the post-restore core state (no replay
+        // of the stop/playhead sends).
+        let now = self.core.transport();
+        self.push_project_change(Some(now))?;
+        Ok(true)
+    }
+
+    /// [`finish_capture`](Self::finish_capture)'s fallible body, kept
+    /// separate so every error path funnels into the job's `error`.
+    /// The transport restore runs BEFORE the (possibly seconds-long)
+    /// transcribe so a take that started playback stops the moment it
+    /// is complete.
+    fn finish_capture_take(
+        &mut self,
+        job: &mut CaptureJob,
+        before: Option<TransportState>,
+    ) -> Result<Value, CoreError> {
+        let rec = job
+            .recording
+            .take()
+            .expect("a running take has its recorder");
+        job.captured = rec.captured_frames();
+        let stopped = match self.engine.as_ref() {
+            Some(link) => link.handle.stop_recording(rec),
+            // Dropping `rec` still finalizes the scratch file.
+            None => Err(CoreError::new(
+                "engine_required",
+                "the audio engine went away mid-take — the take cannot be transcribed; retry the call",
+            )),
+        };
+        // Whatever happened, hand the transport back — C-261: only a
+        // take that started playback returns to stopped + start_tick.
+        let restored = self.restore_capture_transport(job, before);
+        stopped.and(restored)?;
+        // The harvest can run late — trim the take to exactly `target`
+        // frames so the tail never adds notes.
+        trim_wav(&job.wav, job.target)?;
+        // Re-validate the target: a remove_track mid-take fails here
+        // naming the valid tracks, never lands on the wrong one.
+        match job.kind {
+            CaptureJobKind::Hum => {
+                self.core
+                    .validate_hum_to_notes(&job.track, None, Some(job.bars))?;
+                let notes = ml::hum_to_notes(&self.ml, &job.wav)?;
+                let pattern_id =
+                    self.core
+                        .land_hum(&job.track, &notes, job.key_snap, &job.origin)?;
+                Ok(json!({ "pattern_id": pattern_id }))
+            }
+            CaptureJobKind::Beatbox => {
+                self.core
+                    .validate_beatbox_to_pattern(&job.track, None, Some(job.bars))?;
+                let (hits, labeler) = ml::beatbox_hits(&self.ml, &job.wav)?;
+                let pattern_id = self.core.land_beatbox(&job.track, &hits, &job.origin)?;
+                Ok(json!({
+                    "pattern_id": pattern_id,
+                    "hits": hits.len(),
+                    "labeler": labeler,
+                }))
+            }
+        }
+    }
+
+    /// The core-half of the post-take transport restore — C-261: a
+    /// take that rolled from stopped goes back through the core's own
+    /// `stop`/`set_playhead` dispatches (not doc history — the landing
+    /// stays ONE undo step); a take that was already playing leaves
+    /// the transport alone.
+    fn restore_capture_core(&mut self, job: &CaptureJob) -> Result<(), CoreError> {
+        if job.was_playing {
+            return Ok(());
+        }
+        let origin = job.origin.clone();
+        self.core.dispatch(Command::Stop {}, origin.clone())?;
+        self.core.dispatch(
+            Command::SetPlayhead {
+                ticks: job.start_tick,
+            },
+            origin,
+        )?;
+        Ok(())
+    }
+
+    /// [`restore_capture_core`](Self::restore_capture_core) plus the
+    /// engine push: the before/now diff sends the playhead + stop
+    /// exactly like a `stop` command's `push_to_engine` does.
+    fn restore_capture_transport(
+        &mut self,
+        job: &CaptureJob,
+        before: Option<TransportState>,
+    ) -> Result<(), CoreError> {
+        if job.was_playing {
+            return Ok(());
+        }
+        self.restore_capture_core(job)?;
+        self.push_engine_inner(false, false, None, Some(before.unwrap_or_default()))
+    }
+
+    /// End a running take without landing — abort the recorder (the
+    /// scratch WAV still finalizes, then is removed), restore the
+    /// transport like a finish (best effort: a dead engine must not
+    /// keep the end from happening, and the next transport sync
+    /// reconciles the core anyway), and park the job with `phase`/
+    /// `error` for `job_status`. Used by `cancel_job` (Cancelled), the
+    /// harvest's stalled deadline, and project swaps (Error). No-op
+    /// when no take is running.
+    fn end_capture(
+        &mut self,
+        phase: CapturePhase,
+        error: Option<String>,
+        before: Option<TransportState>,
+    ) {
+        let Some(mut job) = self.capture.take() else {
+            return;
+        };
+        if let Some(rec) = job.recording.take() {
+            job.captured = rec.captured_frames();
+            drop(rec); // aborts honestly — the file still finalizes
+        }
+        let _ = std::fs::remove_file(&job.wav);
+        let _ = self.restore_capture_transport(&job, before);
+        job.phase = phase;
+        job.error = error;
+        self.push_capture_done(job);
+    }
+
+    /// The engine-swap half of ending a take — called by
+    /// [`attach_engine`](Self::attach_engine) while the old channel is
+    /// being torn down, so there is nothing to push a restore to: the
+    /// recorder dies with the old audio thread and the job ends
+    /// `error`. The core transport is still handed back when the take
+    /// had started playback — attach_engine seeds the new engine from
+    /// it right after.
+    fn abort_capture(&mut self, error: &str) {
+        let Some(mut job) = self.capture.take() else {
+            return;
+        };
+        if let Some(rec) = job.recording.take() {
+            job.captured = rec.captured_frames();
+            drop(rec);
+        }
+        let _ = std::fs::remove_file(&job.wav);
+        let _ = self.restore_capture_core(&job);
+        job.phase = CapturePhase::Error;
+        job.error = Some(error.to_string());
+        self.push_capture_done(job);
+    }
+
+    /// `cancel_job` on a capture id — the caller checked the id is a
+    /// capture's. A running take aborts and reports `cancelled` (its
+    /// transport goes back like a finish); an ended one reports its
+    /// final state — cancelling never undoes a landing (`undo` does).
+    fn cancel_capture(
+        &mut self,
+        job_id: &str,
+        before: Option<TransportState>,
+    ) -> Result<Value, CoreError> {
+        if self.capture.as_ref().is_some_and(|j| j.job_id == job_id) {
+            self.end_capture(CapturePhase::Cancelled, None, before);
+            return Ok(json!({
+                "job_id": job_id,
+                "state": "cancelled",
+            }));
+        }
+        let job = self
+            .capture_done
+            .iter()
+            .find(|j| j.job_id == job_id)
+            .expect("caller checked the id is a capture's");
+        Ok(json!({
+            "job_id": job_id,
+            "state": job.phase.as_str(),
+        }))
+    }
+
+    /// `job_status` for a capture id — `None` when the id belongs to
+    /// another job table (`split_stems`). An instant snapshot, never
+    /// waits on the take: `bars_done` counts whole bars captured
+    /// (0..=`bars_total`), `progress` the captured fraction of the
+    /// take, `error`/`result` appear once the job ends.
+    fn capture_job_status(&self, job_id: &str) -> Option<Value> {
+        let job = self.find_capture(job_id)?;
+        let captured = match job.phase {
+            CapturePhase::Running => job
+                .recording
+                .as_ref()
+                .map(|r| r.captured_frames())
+                .unwrap_or(job.captured),
+            _ => job.captured,
+        };
+        let progress = if job.phase == CapturePhase::Done {
+            1.0
+        } else {
+            (captured as f64 / job.target.max(1) as f64).min(1.0)
+        };
+        let bars_done = (captured.saturating_mul(u64::from(job.bars)) / job.target.max(1))
+            .min(u64::from(job.bars)) as u32;
+        let mut v = json!({
+            "job_id": job_id,
+            "kind": job.kind.tool(),
+            "state": job.phase.as_str(),
+            "progress": progress,
+            "bars_done": bars_done,
+            "bars_total": job.bars,
+        });
+        if let Some(error) = &job.error {
+            v["error"] = json!(error);
+        }
+        if let Some(result) = &job.result {
+            v["result"] = result.clone();
+        }
+        Some(v)
+    }
+
+    /// The capture job `job_id` names — the running take or a parked
+    /// one. `None` → the id is not a capture's (the stems table may
+    /// know it).
+    fn find_capture(&self, job_id: &str) -> Option<&CaptureJob> {
+        if let Some(job) = &self.capture {
+            if job.job_id == job_id {
+                return Some(job);
+            }
+        }
+        self.capture_done.iter().find(|j| j.job_id == job_id)
+    }
+
+    /// Park an ended job in `capture_done`, capped at the last
+    /// [`CAPTURE_DONE_CAP`] — `job_status`/`cancel_job` read it.
+    fn push_capture_done(&mut self, job: CaptureJob) {
+        self.capture_done.push_back(job);
+        while self.capture_done.len() > CAPTURE_DONE_CAP {
+            self.capture_done.pop_front();
+        }
+    }
+
+    /// `job_status`/`cancel_job` on an id no job table knows — lists
+    /// the valid ids of BOTH kinds (captures + stems), like
+    /// `ml::unknown_job` does for stems alone.
+    fn unknown_job(&self, job_id: &str) -> CoreError {
+        let mut known: Vec<String> = self
+            .capture
+            .iter()
+            .chain(self.capture_done.iter())
+            .map(|j| j.job_id.clone())
+            .collect();
+        known.extend(ml::job_ids(&self.ml));
+        let message = if known.is_empty() {
+            format!(
+                "unknown job \"{job_id}\" — no jobs yet; start one with split_stems or a \
+                 record_bars call (hum_to_notes/beatbox_to_pattern), which return a job_id"
+            )
+        } else {
+            format!(
+                "unknown job \"{job_id}\". Known job ids: {}",
+                known.join(", ")
+            )
+        };
+        CoreError::new("invalid_args", message)
     }
 
     /// `run_latency_calibration` with an attached engine: measure the
@@ -2755,6 +3296,17 @@ impl Dispatcher {
             return Err(CoreError::new(
                 "recording_in_progress",
                 "a recording is in progress — stop it with stop_recording, then run_latency_calibration",
+            ));
+        }
+        if let Some(running) = &self.capture {
+            return Err(CoreError::new(
+                "recording_in_progress",
+                format!(
+                    "a record_bars take is already running as \"{}\": poll it with job_status or \
+                     end it with cancel_job {{\"job_id\":\"{}\"}} or stop, then \
+                     run_latency_calibration",
+                    running.job_id, running.job_id
+                ),
             ));
         }
         let Some(link) = self.engine.as_ref() else {
@@ -2864,6 +3416,21 @@ impl Dispatcher {
     }
 }
 
+impl Drop for Dispatcher {
+    /// A take's scratch WAV is dispatcher-owned: the writer still
+    /// finalizes the file when its [`Recording`] drops, so a drop
+    /// mid-take must remove it here — never leave `rdaw-rec-*.wav`.
+    fn drop(&mut self) {
+        if let Some(mut job) = self.capture.take() {
+            if let Some(rec) = job.recording.take() {
+                drop(rec);
+            }
+            let _ = std::fs::remove_file(&job.wav);
+        }
+        self.abort_recording();
+    }
+}
+
 /// The dispatcher-side half of multiplayer: the command arms
 /// `run()` intercepts and the side effects a remote import/blob
 /// triggers. State and the lock discipline live in [`crate::net`].
@@ -2950,6 +3517,19 @@ impl Dispatcher {
         // The handshake never touches the doc — safe under the lock.
         let conn = net::block_on(self.net.connect(&ticket))?;
         let peer = conn.peer().node_id.to_string();
+        // Handshake passed and the live project is about to swap for
+        // the empty doc — a running take belongs to the outgoing
+        // project and can never land, so it ends first like the other
+        // project swaps.
+        self.end_capture(
+            CapturePhase::Error,
+            Some(
+                "the node joined a session while the take was recording — nothing landed; \
+                 retry the call"
+                    .to_string(),
+            ),
+            before.clone(),
+        );
         // Handshake passed: now the live project swaps for the empty
         // doc the host's history will fill.
         self.core.reset_for_join()?;
@@ -3349,6 +3929,43 @@ fn scratch_recording_path() -> PathBuf {
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+/// Cut a finished `record_bars` scratch WAV to exactly `frames`
+/// frames — the capture harvest runs on the next dispatch, so a take
+/// always over-captures a little and the tail must not add notes to
+/// the landing. Decodes with the same `media::decode` the transcribe
+/// uses and rewrites as a 32-bit float WAV (the recorder's own
+/// format); a file already short enough is left alone.
+fn trim_wav(path: &Path, frames: u64) -> Result<(), CoreError> {
+    let (rate, channels, mut samples) = media::decode(path).map_err(|e| {
+        CoreError::new(
+            "io",
+            format!("cannot read the recorded take \"{}\": {e}", path.display()),
+        )
+    })?;
+    let keep = frames as usize * usize::from(channels).max(1);
+    if samples.len() <= keep {
+        return Ok(());
+    }
+    samples.truncate(keep);
+    let spec = hound::WavSpec {
+        channels,
+        sample_rate: rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let write_err = |e: hound::Error| {
+        CoreError::new(
+            "io",
+            format!("cannot trim the recorded take \"{}\": {e}", path.display()),
+        )
+    };
+    let mut w = hound::WavWriter::create(path, spec).map_err(write_err)?;
+    for s in &samples {
+        w.write_sample(*s).map_err(write_err)?;
+    }
+    w.finalize().map_err(write_err)
 }
 
 /// A clip's exclusive timeline end (`start + len`) — both clip kinds
@@ -5705,22 +6322,40 @@ mod tests {
             .clone()
     }
 
-    /// This process's scratch recording WAVs (`rdaw-rec-<pid>-*` in the
-    /// temp dir) — the record_bars tests diff the set around a call.
+    /// Poll `job_status` every ~10 ms until a capture job leaves
+    /// `"running"` (bounded — a take that never ends fails, never
+    /// hangs); returns the final reply. The finishing poll is the one
+    /// whose harvest lands the take — it can take seconds (the
+    /// transcribe runs inside it).
     #[cfg(feature = "ml")]
-    fn scratch_wavs() -> Vec<PathBuf> {
-        let prefix = format!("rdaw-rec-{}-", std::process::id());
-        std::fs::read_dir(std::env::temp_dir())
-            .map(|rd| {
-                rd.filter_map(|e| e.ok())
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+    fn wait_capture(d: &mut Dispatcher, job_id: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let v = d
+                .call("job_status", json!({"job_id": job_id}))
+                .unwrap()
+                .value;
+            if v["state"] != json!("running") {
+                return v;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "capture {job_id} never ended: {v:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The scratch WAV a capture job writes/wrote — this test's OWN
+    /// recording path, so checks never scan the shared
+    /// `/tmp/rdaw-rec-<pid>-*` namespace (parallel tests share the
+    /// pid and made that glob flaky).
+    #[cfg(feature = "ml")]
+    fn capture_wav(d: &Dispatcher, job_id: &str) -> PathBuf {
+        d.find_capture(job_id)
+            .unwrap_or_else(|| panic!("no capture job {job_id}"))
+            .wav
+            .clone()
     }
 
     /// Assert no `Clip::AudioClip` exists on any track of `project`.
@@ -5886,16 +6521,34 @@ mod tests {
         let slot0 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
         let stack0 = slot0["variants"].as_array().unwrap().len();
         // The capture rolls from the playhead — bar 2 — and leaves it
-        // back exactly there.
+        // back exactly there. The arm reads the engine-published
+        // playhead, so the locate must publish first (it lands a
+        // rendered block behind the control).
         d.call("set_playhead", json!({"ticks": 3_840})).unwrap();
+        wait_transport(
+            &mut d,
+            "the locate did not publish",
+            Duration::from_secs(3),
+            |t| t["playhead_ticks"] == json!(3_840),
+        );
         let audio0 = d.core.project().audio.len();
-        let scratch0 = scratch_wavs();
 
+        // record_bars is a background job now (C-260): the call
+        // returns the job id at once and the take lands from a
+        // job_status poll.
         let v = d
             .call("hum_to_notes", json!({"track": track, "record_bars": 5}))
             .unwrap()
             .value;
-        let pattern_id = v["pattern_id"].as_str().expect("pattern_id").to_string();
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        assert_eq!(v["bars"], json!(5), "{v:?}");
+        let st = wait_capture(&mut d, &job_id);
+        assert_eq!(st["state"], json!("done"), "{st:?}");
+        assert_eq!(st["kind"], json!("hum_to_notes"), "{st:?}");
+        let pattern_id = st["result"]["pattern_id"]
+            .as_str()
+            .expect("pattern_id")
+            .to_string();
 
         // The stack gained exactly one alternative and it is active.
         let slot1 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
@@ -5948,20 +6601,10 @@ mod tests {
         assert_no_audio_clips(&project);
         assert_eq!(project.audio.len(), audio0, "the take landed no blob");
 
-        // The scratch WAV is gone — and nothing a parallel test's own
-        // capture left behind counts (those vanish too, just later).
-        let created: Vec<PathBuf> = scratch_wavs()
-            .into_iter()
-            .filter(|p| !scratch0.contains(p))
-            .collect();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while created.iter().any(|p| p.exists()) {
-            assert!(
-                Instant::now() < deadline,
-                "a scratch recording file was left behind: {created:?}"
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
+        // The take's own scratch WAV is gone — checked by its path,
+        // never by a shared /tmp pattern (parallel tests share the pid).
+        let scratch = capture_wav(&d, &job_id);
+        assert!(!scratch.exists(), "scratch WAV left behind: {scratch:?}");
 
         quit.store(true, Ordering::Relaxed);
         render.join().expect("render thread");
@@ -6280,11 +6923,21 @@ mod tests {
         let slot0 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
         let stack0 = slot0["variants"].as_array().unwrap().len();
         // The capture rolls from the playhead — bar 2 — and leaves it
-        // back exactly there.
+        // back exactly there. The arm reads the engine-published
+        // playhead, so the locate must publish first (it lands a
+        // rendered block behind the control).
         d.call("set_playhead", json!({"ticks": 3_840})).unwrap();
+        wait_transport(
+            &mut d,
+            "the locate did not publish",
+            Duration::from_secs(3),
+            |t| t["playhead_ticks"] == json!(3_840),
+        );
         let audio0 = d.core.project().audio.len();
-        let scratch0 = scratch_wavs();
 
+        // record_bars is a background job now (C-260): the call
+        // returns the job id at once and the take lands from a
+        // job_status poll.
         let v = d
             .call(
                 "beatbox_to_pattern",
@@ -6292,8 +6945,20 @@ mod tests {
             )
             .unwrap()
             .value;
-        let pattern_id = v["pattern_id"].as_str().expect("pattern_id").to_string();
-        let labeler = v["labeler"].as_str().expect("labeler").to_string();
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        assert_eq!(v["bars"], json!(5), "{v:?}");
+        let st = wait_capture(&mut d, &job_id);
+        assert_eq!(st["state"], json!("done"), "{st:?}");
+        assert_eq!(st["kind"], json!("beatbox_to_pattern"), "{st:?}");
+        let pattern_id = st["result"]["pattern_id"]
+            .as_str()
+            .expect("pattern_id")
+            .to_string();
+        let labeler = st["result"]["labeler"]
+            .as_str()
+            .expect("labeler")
+            .to_string();
+        assert!(st["result"]["hits"].as_u64().unwrap_or(0) > 0, "{st:?}");
 
         // The stack gained exactly one alternative and it is active.
         let slot1 = d.call("get_slot", json!({"slot": slot})).unwrap().value;
@@ -6347,23 +7012,714 @@ mod tests {
         assert_no_audio_clips(&project);
         assert_eq!(project.audio.len(), audio0, "the take landed no blob");
 
-        // The scratch WAV is gone — and nothing a parallel test's own
-        // capture left behind counts (those vanish too, just later).
-        let created: Vec<PathBuf> = scratch_wavs()
-            .into_iter()
-            .filter(|p| !scratch0.contains(p))
-            .collect();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while created.iter().any(|p| p.exists()) {
+        // The take's own scratch WAV is gone — checked by its path,
+        // never by a shared /tmp pattern (parallel tests share the pid).
+        let scratch = capture_wav(&d, &job_id);
+        assert!(!scratch.exists(), "scratch WAV left behind: {scratch:?}");
+
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+    }
+
+    // -----------------------------------------------------------------
+    // C-260/C-261: record_bars as a dispatcher job. None of these need
+    // a model — the beatbox path labels spectrally when CLAP is absent
+    // (empty tempdir models_dir) — so they exercise the job machinery,
+    // the transport honesty and the endings, not the labeler.
+    // -----------------------------------------------------------------
+
+    /// The shared job-test rig: a dispatcher (empty tempdir models_dir
+    /// → spectral beatbox, no model), an attached 48 kHz engine whose
+    /// renderer the CALLER drives (spawn it with `spawn_renderer` for a
+    /// free-running take, or step `render` by hand for deterministic
+    /// mid-take checks), the beatbox fixture as the `Buffer` input, and
+    /// a seeded starter-kit track at 120 BPM. Returns
+    /// `(d, renderer, track, slot)` — `slot` is the track's stack so
+    /// "nothing landed" asserts can count its variants.
+    #[cfg(feature = "ml")]
+    fn capture_rig(tmp: &tempfile::TempDir) -> (Dispatcher, AudioRenderer, String, String) {
+        let wav = tmp.path().join("beatbox.wav");
+        beatbox_wav(&wav);
+        let (handle, renderer) = rdaw_engine::channel(48_000);
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: tmp.path().join("models"),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        d.attach_engine(handle, 48_000);
+        // Padded well past the longest take these tests arm (16 bars ≈
+        // 32 s — the Buffer replays from frame 0 each capture).
+        let mut input = decode_mono(&wav, 48_000).unwrap();
+        input.resize(40 * 48_000 + 512, 0.0);
+        d.set_input(InputSource::Buffer(Arc::from(input.as_slice())))
+            .unwrap();
+        let (track, slot, _seeded) = seed_track(&mut d, "starter_kit");
+        (d, renderer, track, slot)
+    }
+
+    /// The engine publishes `playhead_ticks` once per rendered block —
+    /// a `set_playhead` control only lands there when the renderer
+    /// runs, so tests stepping the renderer by hand (or not at all)
+    /// prime a few blocks after locating, then assert the readout.
+    #[cfg(feature = "ml")]
+    fn prime_playhead(d: &mut Dispatcher, renderer: &mut AudioRenderer, ticks: u64) {
+        d.call("set_playhead", json!({"ticks": ticks})).unwrap();
+        let mut buf = vec![0.0f32; 512];
+        for _ in 0..16 {
+            renderer.render(&mut buf, 2);
+        }
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(
+            t["playhead_ticks"],
+            json!(ticks),
+            "set_playhead did not publish: {t:?}"
+        );
+    }
+
+    /// C-260: the arming call returns `{"job_id","bars"}` well before
+    /// the take's length — nothing holds the dispatcher any more.
+    /// While the take rolls, `get_transport` honestly says `playing`,
+    /// `bars_done` grows, and an unrelated command (`add_track`, no
+    /// tempo touch) is served mid-take. The renderer is stepped by
+    /// hand for every mid-take check — a free-running take at CPU
+    /// speed would be over before the first assert — and the render
+    /// thread only starts for the finish (a `stop_recording` inside a
+    /// finishing poll needs the live audio thread's ack).
+    #[cfg(feature = "ml")]
+    #[test]
+    fn capture_returns_a_job_at_once_and_reports_bars() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, mut renderer, track, _slot) = capture_rig(&tmp);
+        prime_playhead(&mut d, &mut renderer, 3_840);
+
+        // 4 bars at 120 BPM ≈ 8 s of take — the call must come back
+        // far sooner.
+        let t0 = Instant::now();
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 4}),
+            )
+            .unwrap()
+            .value;
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "record_bars held the dispatcher: {:?}",
+            t0.elapsed()
+        );
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        assert_eq!(v["bars"], json!(4), "{v:?}");
+
+        // The transport honestly rolls for the whole take.
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(t["playing"], json!(true), "{t:?}");
+
+        // Job progress is reportable mid-take.
+        let st = d
+            .call("job_status", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(st["kind"], json!("beatbox_to_pattern"), "{st:?}");
+        assert_eq!(st["state"], json!("running"), "{st:?}");
+        assert_eq!(st["bars_done"], json!(0), "{st:?}");
+        assert_eq!(st["bars_total"], json!(4), "{st:?}");
+
+        // An unrelated command is served while the take rolls.
+        let other = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "synth_basic"}),
+            )
+            .unwrap()
+            .value;
+        assert!(other["track_id"].is_string(), "{other:?}");
+        let st = d
+            .call("job_status", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(st["state"], json!("running"), "{st:?}");
+
+        // bars_done grows as frames land — step the renderer by hand.
+        // The hand-stepped total stays well under the 4-bar target
+        // (384 k frames), so no poll here can run the finishing
+        // harvest: its `stop_recording` ack needs a render this loop
+        // is not making. The render thread starts once growth is seen.
+        let mut buf = vec![0.0f32; 512];
+        let mut rendered = 0u64;
+        loop {
+            for _ in 0..64 {
+                renderer.render(&mut buf, 2);
+            }
+            rendered += 64 * 256;
+            thread::sleep(Duration::from_millis(10));
+            let st = d
+                .call("job_status", json!({"job_id": job_id}))
+                .unwrap()
+                .value;
+            if st["bars_done"].as_u64().unwrap_or(0) >= 1 {
+                break;
+            }
             assert!(
-                Instant::now() < deadline,
-                "a scratch recording file was left behind: {created:?}"
+                rendered < 300_000,
+                "bars_done never grew: {st:?} (rendered {rendered})"
             );
-            thread::sleep(Duration::from_millis(50));
+        }
+
+        // Finish on a live render thread, then poll the take out.
+        let (quit, render) = spawn_renderer(renderer);
+        let st = wait_capture(&mut d, &job_id);
+        assert_eq!(st["state"], json!("done"), "{st:?}");
+        assert_eq!(st["bars_done"], json!(4), "{st:?}");
+        assert_eq!(st["progress"], json!(1.0), "{st:?}");
+        assert!(st["result"]["pattern_id"].is_string(), "{st:?}");
+        assert!(st["result"]["hits"].as_u64().unwrap_or(0) > 0, "{st:?}");
+        assert!(st["result"]["labeler"].is_string(), "{st:?}");
+
+        // Armed from stopped: transport back to stopped at bar 2.
+        wait_transport(
+            &mut d,
+            "capture left the transport stopped at bar 2",
+            Duration::from_secs(3),
+            |t| t["playing"] == json!(false) && t["playhead_ticks"] == json!(3_840),
+        );
+
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+    }
+
+    /// C-260: `cancel_job` on a running take aborts it — state
+    /// `cancelled`, nothing lands (no stack variant, no undo step),
+    /// the transport goes back to stopped at the take's start, and
+    /// cancelling the ended job reports its final state again.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn cancel_job_ends_a_take_and_lands_nothing() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, mut renderer, track, slot) = capture_rig(&tmp);
+        prime_playhead(&mut d, &mut renderer, 3_840);
+        let stack0 = d.call("get_slot", json!({"slot": slot})).unwrap().value["variants"]
+            .as_array()
+            .unwrap()
+            .len();
+        let undo0 = undo_depth(&mut d);
+
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 2}),
+            )
+            .unwrap()
+            .value;
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        let scratch = capture_wav(&d, &job_id);
+
+        // Roll a little so the cancel's restore provably sends the
+        // playhead back (48 blocks ≈ 12 k frames — far under target).
+        let mut buf = vec![0.0f32; 512];
+        for _ in 0..48 {
+            renderer.render(&mut buf, 2);
+        }
+
+        let v = d
+            .call("cancel_job", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(v["state"], json!("cancelled"), "{v:?}");
+
+        // Cancel again — the ended job reports its final state.
+        let v = d
+            .call("cancel_job", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(v["state"], json!("cancelled"), "{v:?}");
+
+        let st = d
+            .call("job_status", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(st["state"], json!("cancelled"), "{st:?}");
+        assert_eq!(st["kind"], json!("beatbox_to_pattern"), "{st:?}");
+        assert!(st.get("result").is_none(), "{st:?}");
+
+        // The restore's controls publish on the next blocks.
+        for _ in 0..16 {
+            renderer.render(&mut buf, 2);
+        }
+
+        // Nothing landed: stack and undo are exactly as armed, the
+        // transport is back to stopped at the take's start tick.
+        let stack1 = d.call("get_slot", json!({"slot": slot})).unwrap().value["variants"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(stack0, stack1, "a cancelled take landed a variant");
+        assert_eq!(undo_depth(&mut d), undo0, "a cancelled take pushed undo");
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(t["playing"], json!(false), "{t:?}");
+        assert_eq!(t["playhead_ticks"], json!(3_840), "{t:?}");
+        assert!(!scratch.exists(), "scratch WAV left behind: {scratch:?}");
+
+        // Nothing lands later either — the take is dead.
+        for _ in 0..64 {
+            renderer.render(&mut buf, 2);
+        }
+        let stack2 = d.call("get_slot", json!({"slot": slot})).unwrap().value["variants"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(stack0, stack2, "a cancelled take landed late");
+    }
+
+    /// C-260: the transport `stop` command ends a running take exactly
+    /// like `cancel_job` — state `cancelled`, nothing lands — and stops
+    /// the transport the take had started, playhead back at the take's
+    /// start tick.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn stop_cancels_a_running_take() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, mut renderer, track, _slot) = capture_rig(&tmp);
+        prime_playhead(&mut d, &mut renderer, 3_840);
+        let undo0 = undo_depth(&mut d);
+
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 2}),
+            )
+            .unwrap()
+            .value;
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        let scratch = capture_wav(&d, &job_id);
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(t["playing"], json!(true), "{t:?}");
+
+        // Roll a little so the playhead provably moved off the take's
+        // start before the stop restores it.
+        let mut buf = vec![0.0f32; 512];
+        for _ in 0..48 {
+            renderer.render(&mut buf, 2);
+        }
+
+        d.call("stop", json!({})).unwrap();
+
+        let st = d
+            .call("job_status", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(st["state"], json!("cancelled"), "{st:?}");
+        assert_eq!(undo_depth(&mut d), undo0, "a stopped take pushed undo");
+
+        // The restore's controls publish on the next blocks.
+        for _ in 0..16 {
+            renderer.render(&mut buf, 2);
+        }
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(t["playing"], json!(false), "{t:?}");
+        assert_eq!(t["playhead_ticks"], json!(3_840), "{t:?}");
+        assert!(!scratch.exists(), "scratch WAV left behind: {scratch:?}");
+    }
+
+    /// C-261: a take armed while the transport was already playing
+    /// leaves the rolling transport alone when it lands — playing
+    /// stays true and the playhead keeps rolling past the take's
+    /// start (never snapped back).
+    #[cfg(feature = "ml")]
+    #[test]
+    fn capture_while_playing_leaves_the_playhead_rolling() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, renderer, track, _slot) = capture_rig(&tmp);
+        let (quit, render) = spawn_renderer(renderer);
+        d.call("set_playhead", json!({"ticks": 3_840})).unwrap();
+        d.call("play", json!({})).unwrap();
+        // The arm's start_tick is the engine-published playhead — wait
+        // for the locate to publish before the take reads it.
+        wait_playhead(&mut d, 3_840);
+        let start_tick = d.call("get_transport", json!({})).unwrap().value["playhead_ticks"]
+            .as_u64()
+            .unwrap();
+
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 1}),
+            )
+            .unwrap()
+            .value;
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        let st = wait_capture(&mut d, &job_id);
+        assert_eq!(st["state"], json!("done"), "{st:?}");
+
+        // Still playing, playhead past the take's start — a restore to
+        // `start_tick` (the old blocking behaviour) would also have
+        // sent `stop`, so `playing` alone settles it.
+        let t = wait_transport(
+            &mut d,
+            "the take left the transport rolling",
+            Duration::from_secs(3),
+            |t| {
+                t["playing"] == json!(true)
+                    && t["playhead_ticks"].as_u64().unwrap_or(0) > start_tick
+            },
+        );
+        assert_eq!(t["playing"], json!(true), "{t:?}");
+        assert!(t["playhead_ticks"].as_u64().unwrap() > start_tick, "{t:?}");
+
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+    }
+
+    /// C-261: a take armed while stopped returns the transport to
+    /// stopped at the take's start tick once it lands.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn capture_from_stopped_restores_the_playhead() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, renderer, track, _slot) = capture_rig(&tmp);
+        let (quit, render) = spawn_renderer(renderer);
+        d.call("set_playhead", json!({"ticks": 3_840})).unwrap();
+        // The arm's start_tick is the engine-published playhead — wait
+        // for the locate to publish before the take reads it (the
+        // publish lands a block behind the control).
+        wait_transport(
+            &mut d,
+            "the locate did not publish",
+            Duration::from_secs(3),
+            |t| t["playhead_ticks"] == json!(3_840),
+        );
+
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 1}),
+            )
+            .unwrap()
+            .value;
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        let st = wait_capture(&mut d, &job_id);
+        assert_eq!(st["state"], json!("done"), "{st:?}");
+
+        wait_transport(
+            &mut d,
+            "the take restored stopped at bar 2",
+            Duration::from_secs(3),
+            |t| t["playing"] == json!(false) && t["playhead_ticks"] == json!(3_840),
+        );
+
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+    }
+
+    /// C-260: one take at a time — a second `record_bars` and a
+    /// `start_recording` are refused `recording_in_progress` naming the
+    /// running job and how to end it; `run_latency_calibration` refuses
+    /// the same way.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn second_take_and_start_recording_are_refused_while_one_runs() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, _renderer, track, _slot) = capture_rig(&tmp);
+        let synth = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "synth_basic"}),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 4}),
+            )
+            .unwrap()
+            .value;
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+
+        // A second take — either kind — is refused naming the job and
+        // its cancel.
+        for call in [
+            (
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 2}),
+            ),
+            ("hum_to_notes", json!({"track": synth, "record_bars": 2})),
+        ] {
+            let e = d.call(call.0, call.1).unwrap_err();
+            assert_eq!(e.code, "recording_in_progress", "{e:?}");
+            assert!(e.message.contains(&job_id), "{}", e.message);
+            assert!(e.message.contains("cancel_job"), "{}", e.message);
+        }
+
+        // start_recording and the calibration refuse the same way.
+        let e = d.call("start_recording", json!({})).unwrap_err();
+        assert_eq!(e.code, "recording_in_progress", "{e:?}");
+        assert!(e.message.contains(&job_id), "{}", e.message);
+        let e = d.call("run_latency_calibration", json!({})).unwrap_err();
+        assert_eq!(e.code, "recording_in_progress", "{e:?}");
+        assert!(e.message.contains(&job_id), "{}", e.message);
+
+        // The running take is still the same job afterwards.
+        let st = d
+            .call("job_status", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(st["state"], json!("running"), "{st:?}");
+        d.call("cancel_job", json!({"job_id": job_id})).unwrap();
+    }
+
+    /// C-260: swapping the project (`new_project`) or the engine
+    /// (`attach_engine`, what `set_audio_device`/`set_audio_config`
+    /// ride) ends a running take with `error` — it can never land into
+    /// the wrong project or engine.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn project_or_engine_swap_ends_the_take() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, _renderer, track, _slot) = capture_rig(&tmp);
+
+        // Project swap: the take ends error before it can land into
+        // the outgoing project.
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 4}),
+            )
+            .unwrap()
+            .value;
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        let scratch = capture_wav(&d, &job_id);
+        d.call("new_project", json!({})).unwrap();
+        let st = d
+            .call("job_status", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(st["state"], json!("error"), "{st:?}");
+        assert!(st["error"].as_str().unwrap().contains("retry"), "{st:?}");
+        assert!(!scratch.exists(), "scratch WAV left behind: {scratch:?}");
+        // The take had started playback — the restore handed it back.
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(t["playing"], json!(false), "{t:?}");
+
+        // Engine swap: same ending.
+        let (track, _slot, _seeded) = seed_track(&mut d, "starter_kit");
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 4}),
+            )
+            .unwrap()
+            .value;
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        let scratch = capture_wav(&d, &job_id);
+        let (handle2, _renderer2) = rdaw_engine::channel(48_000);
+        d.attach_engine(handle2, 48_000);
+        let st = d
+            .call("job_status", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(st["state"], json!("error"), "{st:?}");
+        assert!(st["error"].as_str().unwrap().contains("retry"), "{st:?}");
+        assert!(!scratch.exists(), "scratch WAV left behind: {scratch:?}");
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(t["playing"], json!(false), "{t:?}");
+    }
+
+    /// C-260: the harvest runs on the next dispatch — a take always
+    /// over-captures a little before `stop_recording` lands, so the
+    /// scratch WAV is trimmed to exactly `bars` bars and the tail can
+    /// never add notes to the landing.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn late_harvest_trims_the_take() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, renderer, track, _slot) = capture_rig(&tmp);
+        let (quit, render) = spawn_renderer(renderer);
+
+        // One bar at 120 BPM = 2.0 s — the fixture's hits continue well
+        // past it (0.5 s spacing), so the over-captured tail is full of
+        // hits a missing trim would land past tick 3840.
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 1}),
+            )
+            .unwrap()
+            .value;
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        // Let the take run well past its bar before anyone polls.
+        thread::sleep(Duration::from_millis(500));
+        let st = wait_capture(&mut d, &job_id);
+        assert_eq!(st["state"], json!("done"), "{st:?}");
+
+        let pattern_id = st["result"]["pattern_id"].as_str().unwrap();
+        let notes = pattern_notes(&mut d, pattern_id);
+        assert!(!notes.is_empty(), "the take landed no notes: {st:?}");
+        for n in &notes {
+            assert!(
+                n["start"].as_u64().unwrap() <= 3_840,
+                "a tail hit landed past bar 1: {n:?}"
+            );
         }
 
         quit.store(true, Ordering::Relaxed);
         render.join().expect("render thread");
+    }
+
+    /// C-260 FIX 1: a `play` arriving on the very call whose harvest
+    /// lands a finished take must still reach the engine. The harvest's
+    /// restore stopped the engine; if the served command diffs against
+    /// the pre-harvest `before` (playing==playing → nothing sent), the
+    /// next sync flips `playing` back to false and the Play is lost.
+    /// Nobody polls `job_status` here — the take's own frame counter
+    /// (read in-module, no dispatch) proves it crossed `target` first.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn play_on_the_call_that_harvests_a_take_still_plays() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, renderer, track, _slot) = capture_rig(&tmp);
+        let (quit, render) = spawn_renderer(renderer);
+        d.call("set_playhead", json!({"ticks": 3_840})).unwrap();
+        wait_transport(
+            &mut d,
+            "the locate did not publish",
+            Duration::from_secs(3),
+            |t| t["playhead_ticks"] == json!(3_840),
+        );
+
+        let v = d
+            .call(
+                "beatbox_to_pattern",
+                json!({"track": track, "record_bars": 1}),
+            )
+            .unwrap()
+            .value;
+        let job_id = v["job_id"].as_str().expect("job_id").to_string();
+        let start_tick = d.call("get_transport", json!({})).unwrap().value["playhead_ticks"]
+            .as_u64()
+            .unwrap();
+
+        // Let the take cross its target WITHOUT any dispatch — a poll
+        // would run the harvest early and this test needs the `play`
+        // call itself to be the harvesting call.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let done = d.capture.as_ref().is_some_and(|j| {
+                j.recording
+                    .as_ref()
+                    .is_some_and(|r| r.captured_frames() >= j.target)
+            });
+            if done {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the take never reached its target"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // The call that harvests the take: the restore inside stops the
+        // engine, then Play must still be sent.
+        d.call("play", json!({})).unwrap();
+
+        // The take's job parked `done` through that same call...
+        let st = d
+            .call("job_status", json!({"job_id": job_id}))
+            .unwrap()
+            .value;
+        assert_eq!(st["state"], json!("done"), "{st:?}");
+
+        // ...and the engine is really rolling again — playing stays
+        // true and the playhead advances past the take's start (the
+        // post-restore position), not just the core's intent flag.
+        let t = wait_transport(
+            &mut d,
+            "play on the harvesting call was lost",
+            Duration::from_secs(3),
+            |t| {
+                t["playing"] == json!(true)
+                    && t["playhead_ticks"].as_u64().unwrap_or(0) > start_tick
+            },
+        );
+        assert_eq!(t["playing"], json!(true), "{t:?}");
+        assert!(t["playhead_ticks"].as_u64().unwrap() > start_tick, "{t:?}");
+
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+    }
+
+    /// C-260: the scratch WAV is removed on EVERY exit path — cancel,
+    /// `stop`, a project swap, a finished take, and a dispatcher drop
+    /// mid-take — checked by each take's own path (parallel tests
+    /// share the pid; a /tmp glob was flaky).
+    #[cfg(feature = "ml")]
+    #[test]
+    fn every_exit_path_removes_the_scratch_wav() {
+        fn arm(d: &mut Dispatcher, track: &str) -> (String, PathBuf) {
+            let v = d
+                .call(
+                    "beatbox_to_pattern",
+                    json!({"track": track, "record_bars": 4}),
+                )
+                .unwrap()
+                .value;
+            let job_id = v["job_id"].as_str().expect("job_id").to_string();
+            let wav = capture_wav(d, &job_id);
+            (job_id, wav)
+        }
+        fn assert_gone(wav: &PathBuf) {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while wav.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "scratch WAV left behind: {wav:?}"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, renderer, track, _slot) = capture_rig(&tmp);
+
+        // cancel_job.
+        let (job_id, wav) = arm(&mut d, &track);
+        d.call("cancel_job", json!({"job_id": job_id})).unwrap();
+        assert_gone(&wav);
+
+        // transport stop.
+        let (_job_id, wav) = arm(&mut d, &track);
+        d.call("stop", json!({})).unwrap();
+        assert_gone(&wav);
+
+        // project swap.
+        let (_job_id, wav) = arm(&mut d, &track);
+        d.call("new_project", json!({})).unwrap();
+        assert_gone(&wav);
+
+        // A finished take (reseed the kit track on the new project).
+        let (track, _slot, _seeded) = seed_track(&mut d, "starter_kit");
+        let (job_id, wav) = arm(&mut d, &track);
+        let (quit, render) = spawn_renderer(renderer);
+        let st = wait_capture(&mut d, &job_id);
+        assert_eq!(st["state"], json!("done"), "{st:?}");
+        assert_gone(&wav);
+        quit.store(true, Ordering::Relaxed);
+        render.join().expect("render thread");
+
+        // A dispatcher dropped mid-take.
+        let (mut d2, _renderer2, track2, _slot2) = capture_rig(&tmp);
+        let (_job_id, wav) = arm(&mut d2, &track2);
+        drop(d2);
+        assert_gone(&wav);
     }
 
     /// C-256 b): every failure mode teaches the fix (no model needed —

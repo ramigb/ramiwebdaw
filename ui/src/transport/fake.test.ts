@@ -4129,8 +4129,33 @@ describe("FakeTransport hum_to_notes / beatbox_to_pattern", () => {
       .then((v) =>
         (v as { undo: { label: string }[] }).undo.map((e) => e.label),
       );
+  interface JobStatus {
+    job_id: string;
+    kind: string;
+    state: string;
+    progress: number;
+    bars_done?: number;
+    bars_total?: number;
+    error?: string;
+    result?: { pattern_id?: string; hits?: number; labeler?: string };
+  }
+  const jobStatus = (t: FakeTransport, job_id: string) =>
+    t.query({ query: "job_status", args: { job_id } }) as Promise<JobStatus>;
+  /** A running `record_bars` take's job id — the dispatch's reply. */
+  const startTake = async (
+    t: FakeTransport,
+    name: "hum_to_notes" | "beatbox_to_pattern",
+    args: Record<string, unknown>,
+  ) => {
+    const r = await cmd(t, name, args);
+    expect(r.ok).toBe(true);
+    if (!r.ok) throw new Error(r.error.message);
+    const v = r.value as { job_id: string; bars: number };
+    expect(v.job_id).toMatch(/^capture-/);
+    return v;
+  };
 
-  it("hum_to_notes lands a new active alternative in the earliest clip's slot — one undo step", async () => {
+  it("record_bars returns a job: one bar per poll, the poll after lands a new active alternative — one undo step", async () => {
     const t = new FakeTransport();
     const track = await addTrack(t, "synth_basic");
     const { slot_id } = await addPattern(t, track);
@@ -4141,10 +4166,31 @@ describe("FakeTransport hum_to_notes / beatbox_to_pattern", () => {
     });
     expect(clip.ok).toBe(true);
 
-    const r = await cmd(t, "hum_to_notes", { track, record_bars: 4 });
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    const pid = (r.value as { pattern_id: string }).pattern_id;
+    const { job_id, bars } = await startTake(t, "hum_to_notes", {
+      track,
+      record_bars: 4,
+    });
+    expect(bars).toBe(4);
+    // The dispatch only started the job — nothing landed yet.
+    expect((await getSlot(t, slot_id)).variants).toHaveLength(1);
+
+    // One bar per poll; the take is still running on the last bar.
+    for (let i = 1; i <= 4; i++) {
+      const st = await jobStatus(t, job_id);
+      expect(st).toMatchObject({
+        job_id,
+        kind: "hum_to_notes",
+        state: "running",
+        bars_done: i,
+        bars_total: 4,
+      });
+    }
+    // The poll after the last bar runs the model and lands the take.
+    const done = await jobStatus(t, job_id);
+    expect(done.state).toBe("done");
+    expect(done.bars_done).toBe(4);
+    const pid = done.result?.pattern_id as string;
+    expect(typeof pid).toBe("string");
 
     const slot = await getSlot(t, slot_id);
     expect(slot.variants).toHaveLength(2);
@@ -4174,10 +4220,16 @@ describe("FakeTransport hum_to_notes / beatbox_to_pattern", () => {
     const track = await addTrack(t, "synth_basic");
     await addPattern(t, track); // a slot exists but nothing is on the timeline
 
-    const r = await cmd(t, "hum_to_notes", { track, record_bars: 2 });
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    const pid = (r.value as { pattern_id: string }).pattern_id;
+    const { job_id } = await startTake(t, "hum_to_notes", {
+      track,
+      record_bars: 2,
+    });
+    // bars 1, 2, then the landing poll.
+    await jobStatus(t, job_id);
+    await jobStatus(t, job_id);
+    const done = await jobStatus(t, job_id);
+    expect(done.state).toBe("done");
+    const pid = done.result?.pattern_id as string;
 
     const { track: tr, slots } = await getTrack(t, track);
     expect(slots).toHaveLength(2);
@@ -4325,13 +4377,24 @@ describe("FakeTransport hum_to_notes / beatbox_to_pattern", () => {
     const { slot_id } = await addPattern(t, track);
     await cmd(t, "add_pattern_clip", { track, slot: slot_id, start: 0 });
 
-    const r = await cmd(t, "beatbox_to_pattern", {
+    const { job_id } = await startTake(t, "beatbox_to_pattern", {
       track,
       record_bars: 1,
     });
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    const pid = (r.value as { pattern_id: string }).pattern_id;
+    // One bar, then the landing poll — its result counts the hits and
+    // names the labeler.
+    const running = await jobStatus(t, job_id);
+    expect(running).toMatchObject({
+      kind: "beatbox_to_pattern",
+      state: "running",
+      bars_done: 1,
+      bars_total: 1,
+    });
+    const done = await jobStatus(t, job_id);
+    expect(done.state).toBe("done");
+    const pid = done.result?.pattern_id as string;
+    expect(done.result?.hits).toBe(12);
+    expect(done.result?.labeler).toBe("clap+spectral");
 
     const slot = await getSlot(t, slot_id);
     expect(slot.active).toBe(1);
@@ -4389,6 +4452,154 @@ describe("FakeTransport hum_to_notes / beatbox_to_pattern", () => {
     }
     // Nothing landed: the slot still has its single variant.
     expect((await getSlot(t, slot_id)).variants).toHaveLength(1);
+  });
+
+  it("cancel_job stops a running take — nothing lands, no undo step", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "synth_basic");
+    const { slot_id } = await addPattern(t, track);
+    await cmd(t, "add_pattern_clip", { track, slot: slot_id, start: 0 });
+    const undoBefore = (await undoLabels(t)).length;
+
+    const { job_id } = await startTake(t, "hum_to_notes", {
+      track,
+      record_bars: 8,
+    });
+    const running = await jobStatus(t, job_id);
+    expect(running.state).toBe("running");
+    expect(running.bars_done).toBe(1);
+
+    const c = await cmd(t, "cancel_job", { job_id });
+    expect(c).toEqual({
+      ok: true,
+      value: { job_id, state: "cancelled" },
+      changed: false,
+    });
+    // The cancelled record is what job_status keeps reporting.
+    const st = await jobStatus(t, job_id);
+    expect(st.state).toBe("cancelled");
+    expect(st.bars_done).toBe(1);
+    // The slot and the undo stack are untouched.
+    expect((await getSlot(t, slot_id)).variants).toHaveLength(1);
+    expect((await undoLabels(t)).length).toBe(undoBefore);
+  });
+
+  it("transport stop cancels a running take like cancel_job", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "starter_kit");
+    const { slot_id } = await addPattern(t, track);
+    await cmd(t, "add_pattern_clip", { track, slot: slot_id, start: 0 });
+
+    const { job_id } = await startTake(t, "beatbox_to_pattern", {
+      track,
+      record_bars: 4,
+    });
+    await jobStatus(t, job_id);
+    const s = await cmd(t, "stop", {});
+    expect(s.ok).toBe(true);
+    expect((await jobStatus(t, job_id)).state).toBe("cancelled");
+    expect((await getSlot(t, slot_id)).variants).toHaveLength(1);
+  });
+
+  it("a second take and start_recording are refused while a take runs", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "synth_basic");
+    const kit = await addTrack(t, "starter_kit");
+    const { job_id } = await startTake(t, "hum_to_notes", {
+      track,
+      record_bars: 4,
+    });
+
+    const second = await cmd(t, "beatbox_to_pattern", {
+      track: kit,
+      record_bars: 2,
+    });
+    expect(second.ok).toBe(false);
+    if (!second.ok) {
+      expect(second.error.code).toBe("recording_in_progress");
+      expect(second.error.message).toContain(job_id);
+    }
+    const sameTrack = await cmd(t, "hum_to_notes", {
+      track,
+      record_bars: 2,
+    });
+    expect(sameTrack.ok).toBe(false);
+    const rec = await cmd(t, "start_recording", {});
+    expect(rec.ok).toBe(false);
+    if (!rec.ok) {
+      expect(rec.error.code).toBe("recording_in_progress");
+      expect(rec.error.message).toContain(job_id);
+    }
+
+    // After the take is cancelled both commands work again.
+    await cmd(t, "cancel_job", { job_id });
+    const retry = await cmd(t, "hum_to_notes", { track, record_bars: 1 });
+    expect(retry.ok).toBe(true);
+  });
+
+  it("a doc swap ends a running take with error — the parked record is what job_status reports", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "synth_basic");
+    const { job_id } = await startTake(t, "hum_to_notes", {
+      track,
+      record_bars: 8,
+    });
+    const br = await cmd(t, "create_branch", { name: "alt" });
+    expect(br.ok).toBe(true);
+    const branch = (br as { value?: { branch_id?: string } }).value
+      ?.branch_id as string;
+    const sw = await cmd(t, "switch_branch", { branch });
+    expect(sw.ok).toBe(true);
+    // The take belonged to the project it armed on — the swap ends it
+    // with error and job_status keeps reporting the parked record.
+    const st = await jobStatus(t, job_id);
+    expect(st.state).toBe("error");
+    expect(st.error).toContain("the project changed");
+
+    const { job_id: job2 } = await startTake(t, "hum_to_notes", {
+      track,
+      record_bars: 4,
+    });
+    const np = await cmd(t, "new_project", {});
+    expect(np.ok).toBe(true);
+    // Same ending through new_project: error, never landed.
+    const st2 = await jobStatus(t, job2);
+    expect(st2.state).toBe("error");
+    await expect(jobStatus(t, "nope")).rejects.toThrow(/unknown job/);
+  });
+
+  it("a take rolls the transport and hands it back when it ends", async () => {
+    const t = new FakeTransport();
+    const track = await addTrack(t, "synth_basic");
+    const { slot_id } = await addPattern(t, track);
+    await cmd(t, "add_pattern_clip", { track, slot: slot_id, start: 0 });
+    const transport = () =>
+      t.query({ query: "get_transport", args: {} }) as Promise<{
+        playing: boolean;
+      }>;
+
+    // Armed from stopped, the take plays; the landing hands the
+    // transport back stopped + rewound.
+    const { job_id } = await startTake(t, "hum_to_notes", {
+      track,
+      record_bars: 1,
+    });
+    expect((await transport()).playing).toBe(true);
+    await jobStatus(t, job_id); // bar 1
+    expect((await jobStatus(t, job_id)).state).toBe("done");
+    expect((await transport()).playing).toBe(false);
+
+    // Armed mid-play, the take leaves the transport alone: cancel it
+    // and playback still rolls.
+    await cmd(t, "play", {});
+    const { job_id: job2 } = await startTake(t, "hum_to_notes", {
+      track,
+      record_bars: 8,
+    });
+    await jobStatus(t, job2);
+    await cmd(t, "cancel_job", { job_id: job2 });
+    expect((await transport()).playing).toBe(true);
+    await cmd(t, "stop", {});
   });
 });
 
