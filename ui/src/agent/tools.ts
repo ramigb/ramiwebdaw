@@ -31,9 +31,11 @@ export interface ToolDef {
 /**
  * Tools the model never sees: the turn loop owns transactions
  * (`begin_tx`/`end_tx`), undo lives behind one transaction per turn
- * (`undo`/`redo`), and project/chat lifecycle commands are UI gestures,
- * not agent actions. Names that do not exist in tools.json yet are
- * skipped silently.
+ * (`undo`/`redo`), project/chat lifecycle commands are UI gestures,
+ * not agent actions, and `get_mcp_server`/`set_mcp_server` stay a
+ * Settings-page switch — the MCP bearer token must never reach an LLM
+ * provider. Names that do not exist in tools.json yet are skipped
+ * silently.
  */
 const HIDDEN_TOOLS = new Set([
   "begin_tx",
@@ -43,6 +45,8 @@ const HIDDEN_TOOLS = new Set([
   "new_project",
   "open_project",
   "add_chat_message",
+  "get_mcp_server",
+  "set_mcp_server",
 ]);
 
 export interface ToolCallInfo {

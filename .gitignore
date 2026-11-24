@@ -8,3 +8,4 @@ dist/
 ui/test-results/
 ui/playwright-report/
 ui/qa-*.log
+.env

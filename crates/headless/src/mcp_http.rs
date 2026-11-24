@@ -16,8 +16,9 @@
 //!
 //! Tool calls reach the project through the host-supplied
 //! [`McpBackend`] closure — never a dispatcher type — so a host that
-//! holds its dispatcher differently (src-tauri's `std::Mutex` over
-//! `spawn_blocking`) plugs in without this module changing.
+//! holds its dispatcher differently plugs in without this module
+//! changing (every built-in host shares `Arc<tokio::Mutex<Dispatcher>>`
+//! through `attach_net`).
 //!
 //! Stateless by config: `legacy_session_mode` off + `json_response`
 //! on — every POST is self-contained (the bearer token authenticates

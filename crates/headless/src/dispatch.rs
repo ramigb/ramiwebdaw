@@ -392,8 +392,8 @@ pub struct Dispatcher {
     /// serves — a `name + args → Result<Value, CoreError>` closure.
     /// `attach_net` installs one over the shared tokio Mutex;
     /// `attach_mcp_backend` lets a host holding the dispatcher
-    /// differently (src-tauri's `std::Mutex` via `spawn_blocking`)
-    /// supply its own. `None` → `set_mcp_server` answers `unavailable`.
+    /// differently supply its own (every built-in host shares the
+    /// tokio Mutex). `None` → `set_mcp_server` answers `unavailable`.
     mcp_backend: Option<McpBackend>,
     /// The runtime the MCP HTTP server spawns its listener on —
     /// captured alongside `mcp_backend` because the dispatch that runs
@@ -1584,10 +1584,9 @@ impl Dispatcher {
 
     /// Attach the dispatch handle the MCP HTTP server serves through,
     /// plus the runtime its listener spawns on — for hosts that do not
-    /// hold `Arc<tokio::Mutex<Dispatcher>>` (src-tauri: a `std::Mutex`,
-    /// so the closure wraps `call` in `tokio::task::spawn_blocking`
-    /// and the runtime is `tokio::runtime::Handle::current()` from
-    /// setup). The shared-handle transports never call this —
+    /// hold `Arc<tokio::Mutex<Dispatcher>>` (none of the built-in ones
+    /// do: src-tauri shares the same handle via `host::start_host`).
+    /// The shared-handle transports never call this —
     /// [`Dispatcher::attach_net`] does it for them.
     pub fn attach_mcp_backend(&mut self, backend: McpBackend, runtime: tokio::runtime::Handle) {
         self.mcp_backend = Some(backend);

@@ -28,11 +28,12 @@ use crate::dispatch::{Dispatcher, ToolDef};
 /// The host-supplied dispatch handle both MCP transports serve
 /// through: a tool name plus its args object in, the tool's JSON
 /// result (or the [`CoreError`] an `isError` result reports) out.
-/// rdaw-headless wraps its shared `Arc<tokio::Mutex<Dispatcher>>`
-/// ([`tokio_backend`]); a host that holds the dispatcher differently —
-/// src-tauri's `std::Mutex`, via `spawn_blocking` — supplies its own
-/// closure. The streamable-HTTP server (`set_mcp_server`) takes this
-/// exact handle, never the dispatcher itself.
+/// Every built-in host wraps the same shared
+/// `Arc<tokio::Mutex<Dispatcher>>` ([`tokio_backend`]); a host holding
+/// the dispatcher differently supplies its own closure through
+/// `attach_mcp_backend`. The streamable-HTTP server
+/// (`set_mcp_server`) takes this exact handle, never the dispatcher
+/// itself.
 pub type McpBackend =
     Arc<dyn Fn(String, Value) -> BoxFuture<'static, Result<Value, CoreError>> + Send + Sync>;
 
@@ -50,8 +51,20 @@ pub(crate) fn tokio_backend(this: Weak<Mutex<Dispatcher>>) -> McpBackend {
                     "the MCP backend's dispatcher is gone — the host dropped it",
                 ));
             };
-            let result = d.lock().await.call(&name, args).map(|ok| ok.value);
-            result
+            let mut d = d.lock().await;
+            match d.call(&name, args) {
+                Ok(ok) => {
+                    // A changed edit must reach the clients exactly
+                    // like a ws frame does: `change_events` is what
+                    // `ws::serve` fans out as `project_changed` and
+                    // `host::forward_changes` emits in the app.
+                    if ok.changed {
+                        let _ = d.change_events().send(());
+                    }
+                    Ok(ok.value)
+                }
+                Err(e) => Err(e),
+            }
         })
     })
 }

@@ -11,6 +11,16 @@
 //     not pick up the plugin fetch (see AgentPanel.tsx `buildModel`).
 //  3. Unknown provider ids must be refused with the valid list; no key
 //     material may appear in any error or log.
+//  4. Settings survive a restart: set a display name, an audio config and
+//     a library folder → quit → relaunch → Settings shows all three
+//     (settings.json under %APPDATA%\ramiwebdaw).
+//  5. Invite a friend: create_invite → ticket; a friend joins → both
+//     sides see each other in the peer list and each other's edits land
+//     live (the shared-handle `attach_net` from `host::start_host` wires
+//     it — `net_unattached` means the host path was bypassed).
+//  6. MCP switch on + an agent edit shows up live: Settings → MCP server
+//     on → url + token print; point an MCP client at it → its edits
+//     refresh the UI without a click (change_events → "project_changed").
 // ---------------------------------------------------------------------------
 
 //! Tauri host for the Rust core: the UI talks to the shared
@@ -31,65 +41,70 @@
 //! agent uses (`"user"` or `"agent"`; absent = the transport default
 //! `user`, anything else = `bad_request`).
 //!
-//! After a dispatch with `changed:true` the app emits `"project_changed"`.
-//! Requests are untrusted: malformed shapes get an `ok:false` reply that
-//! shows the correct shape, and core errors are never returned as `Err`.
+//! `"project_changed"` fires two ways: directly after a `changed:true`
+//! dispatch/query, and through `host::forward_changes` for every edit
+//! that lands off the IPC path — remote sync imports and MCP clients
+//! (`set_mcp_server`'s HTTP server and any future transport that sends
+//! on `change_events`). Requests are untrusted: malformed shapes get an
+//! `ok:false` reply that shows the correct shape, and core errors are
+//! never returned as `Err` — the reply is always `Ok`, so the JS side
+//! never sees a rejected promise for a domain error.
 
-use std::sync::Mutex;
-
-use rdaw_core::Core;
-use rdaw_headless::dispatch::{Dispatcher, OriginKind};
+use rdaw_headless::dispatch::OriginKind;
+use rdaw_headless::host::{self, SharedDispatcher};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State};
 
 struct AppState {
-    dispatcher: Mutex<Dispatcher>,
+    dispatcher: SharedDispatcher,
 }
 
 #[tauri::command]
-fn dispatch(state: State<'_, AppState>, app: AppHandle, request: Value) -> Value {
+async fn dispatch(state: State<'_, AppState>, app: AppHandle, request: Value) -> Result<Value, ()> {
     let (name, args) = match extract(&request, "cmd") {
         Ok(ok) => ok,
-        Err(reply) => return reply,
+        Err(reply) => return Ok(reply),
     };
     let origin = match parse_origin(&request) {
         Ok(origin) => origin,
-        Err(reply) => return reply,
+        Err(reply) => return Ok(reply),
     };
     let reply = {
-        let mut dispatcher = lock(&state);
+        // The async lock is held across the whole `call`, exactly like
+        // ws.rs: dispatches serialize on the shared dispatcher.
+        let mut dispatcher = state.dispatcher.lock().await;
         match dispatcher.call_tagged_as("cmd", name, args, origin) {
             Ok(ok) => json!({"ok": true, "value": ok.value, "changed": ok.changed}),
-            Err(e) => return err(&e.code, e.message),
+            Err(e) => return Ok(err(&e.code, e.message)),
         }
     };
     if reply["changed"].as_bool() == Some(true) {
         let _ = app.emit("project_changed", ());
     }
-    reply
+    Ok(reply)
 }
 
 #[tauri::command]
-fn query(state: State<'_, AppState>, app: AppHandle, request: Value) -> Value {
+async fn query(state: State<'_, AppState>, app: AppHandle, request: Value) -> Result<Value, ()> {
     let (name, args) = match extract(&request, "query") {
         Ok(ok) => ok,
-        Err(reply) => return reply,
+        Err(reply) => return Ok(reply),
     };
     if let Err(reply) = parse_origin(&request) {
-        return reply;
+        return Ok(reply);
     }
     let (reply, changed) = {
-        let mut dispatcher = lock(&state);
+        let mut dispatcher = state.dispatcher.lock().await;
         match dispatcher.call_tagged("query", name, args) {
             Ok(ok) => (json!({"ok": true, "value": ok.value}), ok.changed),
-            Err(e) => return err(&e.code, e.message),
+            Err(e) => return Ok(err(&e.code, e.message)),
         }
     };
     // A query can land a finished background job (job_status).
     if changed {
         let _ = app.emit("project_changed", ());
     }
-    reply
+    Ok(reply)
 }
 
 /// Pulls the optional `"origin":"user"|"agent"` override out of a
@@ -169,7 +184,9 @@ fn get_api_key(provider: String) -> Result<Option<String>, String> {
     match key_entry(&provider)?.get_password() {
         Ok(key) => Ok(Some(key)),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(format!("keychain read failed for provider \"{provider}\": {e}")),
+        Err(e) => Err(format!(
+            "keychain read failed for provider \"{provider}\": {e}"
+        )),
     }
 }
 
@@ -182,7 +199,9 @@ fn set_api_key(provider: String, key: String) -> Result<(), String> {
         return Err("\"key\" must be a non-empty API key string.".to_string());
     }
     if key.chars().count() > MAX_KEY_CHARS {
-        return Err(format!("\"key\" exceeds the {MAX_KEY_CHARS}-character limit."));
+        return Err(format!(
+            "\"key\" exceeds the {MAX_KEY_CHARS}-character limit."
+        ));
     }
     entry
         .set_password(&key)
@@ -194,35 +213,32 @@ fn set_api_key(provider: String, key: String) -> Result<(), String> {
 fn delete_api_key(provider: String) -> Result<(), String> {
     match key_entry(&provider)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(format!("keychain delete failed for provider \"{provider}\": {e}")),
+        Err(e) => Err(format!(
+            "keychain delete failed for provider \"{provider}\": {e}"
+        )),
     }
-}
-
-/// Poisoned mutexes still yield the dispatcher: a panicking IPC call must
-/// not wedge the whole UI.
-fn lock<'a>(state: &'a State<'_, AppState>) -> std::sync::MutexGuard<'a, Dispatcher> {
-    state
-        .dispatcher
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Same live engine as the headless servers: `audio-out` is enabled
-    // for this crate, so `start_audio` opens the default device and
-    // falls back to the silent output when none can be opened.
-    let mut core = Core::new();
-    rdaw_headless::open_taste_dir(&mut core);
-    let mut dispatcher = Dispatcher::new(core, None, OriginKind::User);
-    rdaw_headless::audio::start_audio(&mut dispatcher);
-    let state = AppState {
-        dispatcher: Mutex::new(dispatcher),
-    };
+    // The same live engine as the headless servers: `audio-out` is
+    // enabled for this crate, so `start_host` opens the default device
+    // and falls back to the silent output when none can be opened.
+    // `start_host` runs the `--ws` startup order — saved settings load
+    // BEFORE `start_audio`, `attach_net` wires multiplayer + the MCP
+    // backend to the shared handle — and must run inside tauri's
+    // (multi-thread) async runtime so `attach_net` and the net paths'
+    // `block_in_place` see the runtime the dispatch commands later run
+    // on.
+    let (dispatcher, changes) = tauri::async_runtime::block_on(async {
+        let dispatcher = host::start_host(rdaw_headless::settings::settings_dir()).await;
+        let changes = dispatcher.lock().await.change_events().subscribe();
+        (dispatcher, changes)
+    });
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(state)
+        .manage(AppState { dispatcher })
         .invoke_handler(tauri::generate_handler![
             dispatch,
             query,
@@ -230,6 +246,18 @@ pub fn run() {
             set_api_key,
             delete_api_key
         ])
+        .setup(|app| {
+            // Remote sync imports and MCP-client edits send on
+            // `change_events`; forward each tick (and a lagged receive —
+            // state still moved) as the "project_changed" the UI listens
+            // for. `forward_changes` exists so this crate needs no tokio
+            // dependency.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(host::forward_changes(changes, move || {
+                let _ = handle.emit("project_changed", ());
+            }));
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

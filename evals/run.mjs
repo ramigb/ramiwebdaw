@@ -6,7 +6,8 @@
  * runner (resolved from ui/node_modules; no new dependencies).
  *
  *   node evals/run.mjs --eval <id|all> --provider <id> [--model <m>]
- *                      [--trials <n>] [--ws <url>] [--dry-run]
+ *                      [--base-url <url>] [--trials <n>] [--max-usd <usd>]
+ *                      [--ws <url>] [--dry-run]
  *
  * `--provider scripted` needs no network and runs freely (tests use this).
  * Every other provider calls a real LLM: the runner prints the call
@@ -18,7 +19,10 @@ import path from "node:path";
 import {
   connectWs,
   evalsDir,
+  isBatchStopper,
+  isOpenRouterUrl,
   killHeadless,
+  openRouterUsageUsd,
   root,
   startHeadless,
   startLoader,
@@ -30,11 +34,14 @@ const KEY_ENV = {
   anthropic: "ANTHROPIC_API_KEY",
   openai: "OPENAI_API_KEY",
   google: "GOOGLE_GENERATIVE_AI_API_KEY",
+  // Read only when --base-url is *.openrouter.ai — never sent elsewhere.
+  openai_compatible: "OPENROUTER_API_KEY",
 };
 
 const USAGE =
   "usage: run.mjs --eval <id|all> --provider <id> [--model <m>] " +
-  "[--trials <n>] [--ws <url>] [--dry-run]";
+  "[--base-url <url>] [--trials <n>] [--max-usd <usd>] [--ws <url>] " +
+  "[--dry-run]";
 
 const die = (msg, code = 1) => {
   console.error(`error: ${msg}`);
@@ -46,7 +53,9 @@ function parseArgs(argv) {
     eval: null,
     provider: null,
     model: null,
+    baseUrl: null,
     trials: 1,
+    maxUsd: 1,
     ws: null,
     dryRun: false,
   };
@@ -66,6 +75,16 @@ function parseArgs(argv) {
       case "--model":
         args.model = take();
         break;
+      case "--base-url":
+        args.baseUrl = take();
+        break;
+      case "--max-usd": {
+        const n = Number(take());
+        if (!Number.isFinite(n) || n <= 0)
+          die("--max-usd must be a positive number");
+        args.maxUsd = n;
+        break;
+      }
       case "--trials": {
         const n = Number(take());
         if (!Number.isInteger(n) || n < 1)
@@ -90,6 +109,13 @@ function parseArgs(argv) {
   }
   if (args.eval === null) die(`missing --eval <id|all>\n${USAGE}`);
   if (args.provider === null) die(`missing --provider <id>\n${USAGE}`);
+  if (args.provider === "openai_compatible" && args.baseUrl === null) {
+    die(
+      'provider "openai_compatible" needs --base-url <url> — e.g. ' +
+        "--base-url http://localhost:1234/v1 (LM Studio/Ollama) or " +
+        "--base-url https://openrouter.ai/api/v1 (OpenRouter)",
+    );
+  }
   return args;
 }
 
@@ -137,10 +163,23 @@ try {
 
   const modelId = args.model ?? evals[0].plan;
 
+  // The provider host, for the estimate line: the --base-url hostname
+  // when one is configured (LM Studio, OpenRouter, …), never userinfo.
+  let providerHost = null;
+  if (args.baseUrl !== null) {
+    try {
+      providerHost = new URL(args.baseUrl).hostname;
+    } catch {
+      providerHost = args.baseUrl; // createModel will report the bad URL
+    }
+  }
+
   if (args.provider !== "scripted") {
     console.log(
       `${evals.length} evals × ${args.trials} trials × ≤${MAX_TOOL_CALLS} ` +
-        `tool calls, model ${modelId ?? "(provider default)"}`,
+        `tool calls, provider ${args.provider}` +
+        (providerHost !== null ? ` @ ${providerHost}` : "") +
+        `, model ${modelId ?? "(provider default)"}`,
     );
     if (process.env.RDAW_EVAL_OK !== "1") {
       console.error(
@@ -157,7 +196,12 @@ try {
     process.exit(0);
   }
 
-  const keyEnv = KEY_ENV[args.provider];
+  let keyEnv = KEY_ENV[args.provider];
+  if (args.provider === "openai_compatible" && !isOpenRouterUrl(args.baseUrl)) {
+    // A local openai-compatible server (LM Studio, Ollama, …) takes no
+    // key — and the OpenRouter key must never be sent to another host.
+    keyEnv = undefined;
+  }
   const apiKey = keyEnv === undefined ? undefined : process.env[keyEnv];
   if (keyEnv !== undefined && (apiKey === undefined || apiKey === "")) {
     die(`provider "${args.provider}" needs a key: set ${keyEnv} in the env`);
@@ -186,15 +230,39 @@ try {
   const transport = await connectWs(load, wsUrl);
   let allPass = true;
 
+  const stop3 = async (why) => {
+    console.log(`stop: ${why}`);
+    killHeadless(headless);
+    await server.close();
+    process.exit(3);
+  };
+
+  // OpenRouter spend tracking: GET <base-url>/key before and after each
+  // eval (the first eval doubles as the smoke run), usd_spent per JSON
+  // line, exit 3 once the run's total passes --max-usd. A failed or
+  // oddly-shaped read prints "usd: unknown" and the run goes on.
+  const trackSpend =
+    args.provider === "openai_compatible" &&
+    isOpenRouterUrl(args.baseUrl) &&
+    apiKey !== undefined;
+  let spendBaseline = null; // first successful /key reading, USD
+  const readUsage = () => openRouterUsageUsd(args.baseUrl, apiKey);
+
   for (const evalDef of evals) {
     const model = createModel({
       provider: args.provider,
       model: args.model ?? evalDef.plan,
       apiKey,
+      baseURL: args.baseUrl ?? undefined,
     });
     for (let t = 0; t < args.trials; t++) {
       const failures = [];
       let toolCalls = 0;
+      let stopWhy = null;
+      const spendBefore = trackSpend ? await readUsage() : null;
+      if (spendBefore !== null && spendBaseline === null) {
+        spendBaseline = spendBefore;
+      }
       try {
         await evalDef.setup(transport);
         await runTurn({
@@ -204,8 +272,12 @@ try {
           prompt: evalDef.prompt,
           onEvent: (ev) => {
             if (ev.type === "tool") toolCalls++;
-            if (ev.type === "error")
+            if (ev.type === "error") {
               failures.push(`agent error: ${ev.message}`);
+              if (isBatchStopper(ev.message)) {
+                stopWhy ??= `usage-limit/auth failure: ${ev.message}`;
+              }
+            }
           },
         });
         const context = await transport.query({
@@ -226,10 +298,20 @@ try {
           failures.push(...(await evalDef.afterTurn(transport)));
         }
       } catch (e) {
-        failures.push(
-          `eval error: ${e instanceof Error ? e.message : String(e)}`,
-        );
+        const msg = e instanceof Error ? e.message : String(e);
+        failures.push(`eval error: ${msg}`);
+        if (isBatchStopper(msg)) {
+          stopWhy ??= `usage-limit/auth failure: ${msg}`;
+        }
       }
+      const spendAfter = trackSpend ? await readUsage() : null;
+      if (spendAfter !== null && spendBaseline === null) {
+        spendBaseline = spendAfter; // latch the first reading we can get
+      }
+      const usdSpent =
+        spendBefore !== null && spendAfter !== null
+          ? Number((spendAfter - spendBefore).toFixed(6))
+          : null;
       const pass = failures.length === 0;
       if (!pass) allPass = false;
       console.log(
@@ -239,8 +321,25 @@ try {
           pass,
           failures,
           tool_calls: toolCalls,
+          ...(trackSpend ? { usd_spent: usdSpent ?? "unknown" } : {}),
         }),
       );
+      if (trackSpend && usdSpent === null) {
+        console.log("usd: unknown");
+      }
+      if (stopWhy !== null) {
+        await stop3(stopWhy);
+      }
+      if (
+        spendAfter !== null &&
+        spendBaseline !== null &&
+        spendAfter - spendBaseline > args.maxUsd
+      ) {
+        await stop3(
+          `spend cap: $${(spendAfter - spendBaseline).toFixed(4)} used ` +
+            `this run exceeds --max-usd ${args.maxUsd}`,
+        );
+      }
     }
   }
   kill();

@@ -81,6 +81,62 @@ export function startHeadless() {
   });
 }
 
+/**
+ * True when `baseUrl` points at OpenRouter: hostname `openrouter.ai` or
+ * a subdomain (`api.openrouter.ai`, …). OPENROUTER_API_KEY may only
+ * ever be sent to such a host — false here means no key is read.
+ */
+export const isOpenRouterUrl = (baseUrl) => {
+  try {
+    const host = new URL(String(baseUrl)).hostname;
+    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+  } catch {
+    return false;
+  }
+};
+
+const BATCH_STOP_RE =
+  /\b(401|402|403|429)\b|unauthorized|forbidden|authentication|invalid api key|incorrect api key|insufficient.?credits?|insufficient.?quota|rate.?limit|quota|payment required|too many requests/i;
+
+/**
+ * Whether an eval-run error means the whole batch must stop now: an
+ * auth failure or a usage/credit limit (HTTP 401, 402, 403 or 429, or
+ * the usual provider phrasings). Every further call would fail the same
+ * way while burning spend on retries, so run.mjs exits 3 on the first
+ * hit. Pure — tests exercise it without any network.
+ */
+export const isBatchStopper = (message) =>
+  BATCH_STOP_RE.test(String(message ?? ""));
+
+/**
+ * OpenRouter's running spend on this API key, in USD — `GET
+ * <baseUrl>/key` with the key as a bearer token (never logged; callers
+ * gate on isOpenRouterUrl so it only ever goes to OpenRouter). Returns
+ * null on any failure or unexpected shape: the response field names
+ * are unverified, so a surprise just means "usd: unknown" and the run
+ * goes on.
+ */
+export const openRouterUsageUsd = async (baseUrl, apiKey) => {
+  try {
+    const base = String(baseUrl);
+    const url = new URL("key", base.endsWith("/") ? base : `${base}/`);
+    const res = await fetch(url, {
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    const usage =
+      typeof body?.data?.usage === "number"
+        ? body.data.usage
+        : typeof body?.usage === "number"
+          ? body.usage
+          : null;
+    return usage !== null && Number.isFinite(usage) ? usage : null;
+  } catch {
+    return null;
+  }
+};
+
 /** SIGTERM the spawned headless if it is still running. */
 export function killHeadless(headless) {
   if (headless !== null && !headless.child.killed) {

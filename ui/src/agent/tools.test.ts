@@ -138,6 +138,10 @@ describe("buildTools", () => {
             "new_project",
             "open_project",
             "add_chat_message",
+            // Settings-page switch: the MCP bearer token must never
+            // reach an LLM provider.
+            "get_mcp_server",
+            "set_mcp_server",
           ].includes(n),
       );
     expect(names.sort()).toEqual(expected.sort());
@@ -148,6 +152,9 @@ describe("buildTools", () => {
       "redo",
       "new_project",
       "open_project",
+      "add_chat_message",
+      "get_mcp_server",
+      "set_mcp_server",
     ]) {
       expect(tools[hidden]).toBeUndefined();
     }

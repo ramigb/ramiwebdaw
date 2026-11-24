@@ -19,6 +19,11 @@
 //! - [`settings`] is app-level settings persistence
 //!   (`<app data>/ramiwebdaw/settings.json`): devices, engine
 //!   rate/buffer, latency offset and library folders survive a restart.
+//! - [`host`] is the desktop-app startup path src-tauri uses:
+//!   [`host::start_host`] builds the shared dispatcher in `--ws`
+//!   order (settings before audio, `attach_net` under the lock) and
+//!   [`host::forward_changes`] turns `change_events` ticks into a
+//!   plain callback, so the app needs no tokio dependency.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -27,6 +32,7 @@ use rdaw_core::Core;
 
 pub mod audio;
 pub mod dispatch;
+pub mod host;
 pub mod mcp;
 pub(crate) mod mcp_http;
 #[cfg(feature = "ml")]
