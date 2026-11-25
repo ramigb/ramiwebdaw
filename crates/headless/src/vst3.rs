@@ -30,8 +30,11 @@ const PROBE_ARG: &str = "--vst3-probe";
 const PROBE_MARK: &str = "RDAW-VST3:";
 /// One plugin's share of a scan.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a control call waits for the plugin thread.
-const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a load waits for the plugin thread.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long any other call waits. Short: a plugin showing its own file
+/// dialog holds the thread, and the caller holds the dispatcher.
+const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Window and host-request service interval.
 const TICK: Duration = Duration::from_millis(15);
 
@@ -119,8 +122,10 @@ fn plugin_thread() -> &'static Sender<Job> {
     })
 }
 
-/// Run `f` on the plugin thread and wait for its answer.
+/// Run `f` on the plugin thread and wait up to `timeout` for its answer
+/// (it still runs later when the wait gives up).
 fn on_plugin_thread<R: Send + 'static>(
+    timeout: Duration,
     f: impl FnOnce() -> R + Send + 'static,
 ) -> Result<R, String> {
     let (tx, rx) = channel();
@@ -130,7 +135,7 @@ fn on_plugin_thread<R: Send + 'static>(
     plugin_thread()
         .send(job)
         .map_err(|_| "the plugin thread stopped".to_string())?;
-    rx.recv_timeout(CALL_TIMEOUT)
+    rx.recv_timeout(timeout)
         .map_err(|_| "the plugin did not answer".to_string())
 }
 
@@ -404,7 +409,7 @@ impl HostedPlugin for Vst3Plugin {
             .collect();
         let total = hits.len();
         let shared = self.shared();
-        let list = on_plugin_thread(move || {
+        let list = on_plugin_thread(CALL_TIMEOUT, move || {
             hits.into_iter()
                 .take(max)
                 .map(|(id, name, default)| {
@@ -439,7 +444,7 @@ impl HostedPlugin for Vst3Plugin {
             return;
         }
         let shared = self.shared();
-        let _ = on_plugin_thread(move || {
+        let _ = on_plugin_thread(CALL_TIMEOUT, move || {
             let mut p = shared.lock();
             for (id, v) in values {
                 let _ = p.set_parameter(id, v);
@@ -449,12 +454,21 @@ impl HostedPlugin for Vst3Plugin {
 
     fn save_state(&self) -> Result<Vec<u8>, String> {
         let shared = self.shared();
-        on_plugin_thread(move || shared.lock().save_state().map_err(|e| e.to_string()))?
+        let saved = on_plugin_thread(CALL_TIMEOUT, move || {
+            shared.lock().save_state().map_err(|e| e.to_string())
+        });
+        if saved.is_err() {
+            // Busy, not broken: the edit is still unsaved, so try again.
+            self.shared().edited.store(true, Ordering::Release);
+        }
+        saved?
     }
 
     fn load_state(&self, state: &[u8]) -> Result<(), String> {
         let (shared, state) = (self.shared(), state.to_vec());
-        on_plugin_thread(move || shared.lock().load_state(&state).map_err(|e| e.to_string()))?
+        on_plugin_thread(CALL_TIMEOUT, move || {
+            shared.lock().load_state(&state).map_err(|e| e.to_string())
+        })?
     }
 
     fn take_edited(&self) -> bool {
@@ -467,7 +481,7 @@ impl HostedPlugin for Vst3Plugin {
 
     fn open_window(&self) -> Result<(), String> {
         let shared = self.shared();
-        on_plugin_thread(move || {
+        on_plugin_thread(CALL_TIMEOUT, move || {
             let open = LIVE.with(|l| {
                 l.borrow().iter().any(|(w, win)| {
                     w.as_ptr() == Arc::as_ptr(&shared)
@@ -508,8 +522,10 @@ impl PluginBackend for Vst3Backend {
         offline: bool,
     ) -> Result<Arc<dyn HostedPlugin>, String> {
         let (path, uid) = (path.to_path_buf(), uid.to_string());
-        on_plugin_thread(move || load(&path, &uid, sample_rate, offline))?
-            .map(|p| Arc::new(p) as Arc<dyn HostedPlugin>)
+        on_plugin_thread(LOAD_TIMEOUT, move || {
+            load(&path, &uid, sample_rate, offline)
+        })?
+        .map(|p| Arc::new(p) as Arc<dyn HostedPlugin>)
     }
 
     fn files(&self) -> Vec<PathBuf> {
