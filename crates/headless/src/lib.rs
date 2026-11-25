@@ -52,8 +52,11 @@ pub(crate) mod ml;
 #[cfg(not(feature = "net"))]
 #[path = "net_stub.rs"]
 pub(crate) mod net;
+pub mod plugins;
 pub mod schema;
 pub mod settings;
+#[cfg(feature = "vst3")]
+pub mod vst3;
 pub mod ws;
 
 /// Returns this crate's package name.

@@ -225,6 +225,8 @@ fn delete_api_key(provider: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // This executable doubles as the crash-safe plugin scanner.
+    rdaw_headless::vst3::run_probe_if_requested();
     // The same live engine as the headless servers: `audio-out` is
     // enabled for this crate, so `start_host` opens the default device
     // and falls back to the silent output when none can be opened.

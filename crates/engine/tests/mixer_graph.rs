@@ -333,6 +333,7 @@ fn insert_chain_is_iterated_but_passthrough() {
         params: BTreeMap::from([("mix".to_string(), 1.0)]),
         bypass: false,
         sidechain: None,
+        plugin: None,
     });
     let out = render(&project);
     assert!(out.iter().all(|s| s.is_finite()));

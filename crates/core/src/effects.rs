@@ -340,6 +340,8 @@ pub fn effect_params(kind: EffectKind) -> &'static [ParamDesc] {
         EffectKind::Delay => DELAY_PARAMS,
         EffectKind::Compressor => COMPRESSOR_PARAMS,
         EffectKind::Limiter => LIMITER_PARAMS,
+        // Plugin params are dynamic — the host knows them, not core.
+        EffectKind::Plugin => &[],
     }
 }
 
@@ -358,6 +360,7 @@ pub fn default_effect(kind: EffectKind, id: impl Into<String>) -> Effect {
             .collect(),
         bypass: false,
         sidechain: None,
+        plugin: None,
     }
 }
 

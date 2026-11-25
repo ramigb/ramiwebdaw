@@ -12,7 +12,11 @@ use rdaw_core::{
     STRIP_VOLUME_MIN_DB,
 };
 
+use crate::plugin::PluginProcessor;
 use crate::{click, kit};
+
+/// [`SynthEvent::patch`] of a plugin instrument note.
+const PLUGIN_PATCH: u32 = u32::MAX;
 
 /// `bus` tag for voices that bypass the mixer graph entirely —
 /// metronome clicks and preview/audition voices sum straight into the
@@ -299,6 +303,9 @@ pub struct FxSlot {
     /// `project.tracks` position); `None` when the effect has no
     /// sidechain or its id does not resolve to a track.
     pub sidechain: Option<u32>,
+    /// The hosted processor when `kind` is `Plugin` — set by
+    /// [`EngineProject::attach_plugins`]; `None` passes audio through.
+    pub plugin: Option<Arc<dyn PluginProcessor>>,
 }
 
 /// One compiled mixer strip: fader/pan gains, sends and the insert
@@ -619,6 +626,11 @@ pub struct EngineProject {
     /// Synth note events sorted by `frame` — a separate list because the
     /// synth pool, not the sampler, consumes them.
     pub synth_events: Vec<SynthEvent>,
+    /// Notes for hosted plugin instruments, sorted by `frame`. `patch`
+    /// is unused; `bus` picks the instrument.
+    pub plugin_events: Vec<SynthEvent>,
+    /// `(track bus, processor)` per plugin instrument that is loaded.
+    pub plugin_instruments: Vec<(u32, Arc<dyn PluginProcessor>)>,
     /// Audio-clip events sorted by `frame` — a separate list so the
     /// chase scan on a seek or loop wrap walks only clips, not every
     /// note. They trigger sampler voices (a reserved slot range) like
@@ -655,6 +667,35 @@ pub struct EngineProject {
 }
 
 impl EngineProject {
+    /// Wire loaded plugins into the compiled graph: `plugins` maps an
+    /// effect id, or the track id of a plugin instrument, to its
+    /// processor. Ids with no entry stay passthrough / silent.
+    pub fn attach_plugins(
+        &mut self,
+        project: &Project,
+        plugins: &HashMap<String, Arc<dyn PluginProcessor>>,
+    ) {
+        for slot in self.mixer.buses.iter_mut().flat_map(|b| &mut b.fx) {
+            if slot.kind == EffectKind::Plugin {
+                slot.plugin = plugins.get(&slot.effect_id).cloned();
+            }
+        }
+        self.plugin_instruments = project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                matches!(
+                    t.kind,
+                    TrackKind::Instrument {
+                        instrument: Instrument::Plugin { .. }
+                    }
+                )
+            })
+            .filter_map(|(i, t)| Some((i as u32, plugins.get(&t.id)?.clone())))
+            .collect();
+    }
+
     /// Absolute tick → output frame, rounded. The basis of sample-accurate
     /// scheduling: positions derive from absolute ticks, so the 960th tick
     /// is always `round(960 * spt)` regardless of block boundaries.
@@ -956,6 +997,7 @@ fn compile_strip(
                     .sidechain
                     .as_deref()
                     .and_then(|id| track_ids.get(id).copied()),
+                plugin: None,
             }
         })
         .collect();
@@ -1173,6 +1215,8 @@ pub fn compile_with_audio(
         samples_per_tick,
         events: Vec::new(),
         synth_events: Vec::new(),
+        plugin_events: Vec::new(),
+        plugin_instruments: Vec::new(),
         audio_events: Vec::new(),
         synth_patches: Vec::new(),
         samples: Vec::new(),
@@ -1510,12 +1554,17 @@ pub fn compile_with_audio(
         let TrackKind::Instrument { instrument } = &track.kind else {
             continue;
         };
-        let Instrument::Synth { params } = instrument else {
-            continue;
+        let patch = match instrument {
+            Instrument::Synth { params } => {
+                let patch = ep.synth_patches.len() as u32;
+                ep.synth_patches.push(synth_patch(params, sample_rate));
+                synth_patch_of.insert(track_index as u32, patch);
+                patch
+            }
+            // Same notes, delivered to the hosted plugin instead.
+            Instrument::Plugin { .. } => PLUGIN_PATCH,
+            _ => continue,
         };
-        let patch = ep.synth_patches.len() as u32;
-        ep.synth_patches.push(synth_patch(params, sample_rate));
-        synth_patch_of.insert(track_index as u32, patch);
 
         for clip in &track.clips {
             // Audio clips produce no sound on an instrument track —
@@ -1584,7 +1633,12 @@ pub fn compile_with_audio(
                         Some(l) if frame < l.end => off.min(l.end),
                         _ => off,
                     };
-                    ep.synth_events.push(SynthEvent {
+                    let events = if patch == PLUGIN_PATCH {
+                        &mut ep.plugin_events
+                    } else {
+                        &mut ep.synth_events
+                    };
+                    events.push(SynthEvent {
                         tick: tick_f.round() as u64,
                         frame,
                         off_frame,
@@ -1809,6 +1863,7 @@ pub fn compile_with_audio(
 
     ep.events.sort_by_key(|e| e.frame);
     ep.synth_events.sort_by_key(|e| e.frame);
+    ep.plugin_events.sort_by_key(|e| e.frame);
     ep.audio_events.sort_by_key(|e| e.frame);
     ep
 }

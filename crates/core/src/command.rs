@@ -1968,6 +1968,100 @@ pub enum Command {
         value: f64,
     },
 
+    /// Insert a VST3 effect plugin into a mixer strip's FX chain.
+    ///
+    /// `track`: a track id, a return-bus id, or `"master"`. `plugin`:
+    /// an effect `uid` from `list_plugins` (an unknown one errors and
+    /// lists valid uids; run `scan_plugins` when the list is empty).
+    /// `index`: position, default the chain end. Returns
+    /// `{"track":"<arg>","effect_id":"<id>","index":<pos>}`; use the
+    /// effect id with `get_plugin`, `set_plugin_param` and
+    /// `open_plugin`. Undoable.
+    ///
+    /// Example: `{"cmd":"add_plugin_effect","args":{"track":"master","plugin":"56535443424D36736F6C696420627573"}}`
+    AddPluginEffect {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Effect uid from `list_plugins`.
+        plugin: String,
+        /// Optional insert position; default is the end of the chain.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u64>,
+    },
+
+    /// Replace a track's instrument with a VST3 instrument plugin.
+    ///
+    /// `track`: id of an instrument track. `plugin`: an instrument
+    /// `uid` from `list_plugins` (an unknown one errors and lists valid
+    /// uids). Patterns and clips stay. Returns
+    /// `{"track_id":"<id>","plugin":"<uid>","name":"<name>"}`; use the
+    /// track id with `get_plugin`, `set_plugin_param` and
+    /// `open_plugin`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_plugin_instrument","args":{"track":"t3f9k1","plugin":"56535458667358736572756D00000000"}}`
+    SetPluginInstrument {
+        /// Id of an instrument track.
+        track: String,
+        /// Instrument uid from `list_plugins`.
+        plugin: String,
+    },
+
+    /// Set one param of a hosted plugin.
+    ///
+    /// `id`: an effect id, or a track id for a plugin instrument.
+    /// `param`: a numeric param id from `get_plugin` (an unknown one
+    /// errors and lists ids). `value`: normalized 0–1; `get_plugin`
+    /// shows what each value means in the plugin's own units. Setting
+    /// the stored value is a no-op. Returns
+    /// `{"id":"<id>","param":"<id>","value":<v>}`. Undoable.
+    ///
+    /// Example: `{"cmd":"set_plugin_param","args":{"id":"e4k2n9","param":"12","value":0.5}}`
+    SetPluginParam {
+        /// Effect id, or track id for an instrument.
+        id: String,
+        /// Plugin param id, as a string.
+        param: String,
+        /// Normalized value 0–1.
+        value: f64,
+    },
+
+    /// Open a plugin's own window on this machine's screen.
+    ///
+    /// `id`: an effect id, or a track id for a plugin instrument.
+    /// Edits made in the window are stored with the next command, and
+    /// undo like any edit. Errors when the plugin is not installed, not
+    /// allowed yet, or has no window. NOT undoable. Returns
+    /// `{"id":"<id>","opened":true}`.
+    ///
+    /// Example: `{"cmd":"open_plugin","args":{"id":"e4k2n9"}}`
+    OpenPlugin {
+        /// Effect id, or track id for an instrument.
+        id: String,
+    },
+
+    /// Let a plugin that another person added run on this machine.
+    ///
+    /// Plugins and plugin settings that arrive from a peer stay silent
+    /// until the user allows them, because a plugin is native code.
+    /// `id`: an effect id, or a track id for an instrument. NOT
+    /// undoable, never synced. Returns `{"id":"<id>","allowed":true}`.
+    ///
+    /// Example: `{"cmd":"allow_plugin","args":{"id":"e4k2n9"}}`
+    AllowPlugin {
+        /// Effect id, or track id for an instrument.
+        id: String,
+    },
+
+    /// Look for VST3 plugins installed on this machine.
+    ///
+    /// Scans the standard VST3 folders in the background, each plugin
+    /// in its own process so a broken one cannot crash the app. Poll
+    /// `list_plugins` until `scanning` is false. NOT undoable. Returns
+    /// `{"scanning":true}`.
+    ///
+    /// Example: `{"cmd":"scan_plugins","args":{}}`
+    ScanPlugins {},
+
     /// Set or clear a compressor's sidechain source track — the track
     /// whose level drives the compressor instead of the strip's own
     /// signal.
@@ -3110,6 +3204,12 @@ impl Command {
             Command::MoveEffect { .. } => "move_effect",
             Command::SetEffectBypass { .. } => "set_effect_bypass",
             Command::SetEffectParam { .. } => "set_effect_param",
+            Command::AddPluginEffect { .. } => "add_plugin_effect",
+            Command::SetPluginInstrument { .. } => "set_plugin_instrument",
+            Command::SetPluginParam { .. } => "set_plugin_param",
+            Command::OpenPlugin { .. } => "open_plugin",
+            Command::AllowPlugin { .. } => "allow_plugin",
+            Command::ScanPlugins {} => "scan_plugins",
             Command::SetCompressorSidechain { .. } => "set_compressor_sidechain",
             Command::AddAutomationLane { .. } => "add_automation_lane",
             Command::SetAutomationPoints { .. } => "set_automation_points",
@@ -3231,6 +3331,9 @@ impl Command {
                 | Command::MoveEffect { .. }
                 | Command::SetEffectBypass { .. }
                 | Command::SetEffectParam { .. }
+                | Command::AddPluginEffect { .. }
+                | Command::SetPluginInstrument { .. }
+                | Command::SetPluginParam { .. }
                 | Command::SetCompressorSidechain { .. }
                 | Command::AddAutomationLane { .. }
                 | Command::SetAutomationPoints { .. }
@@ -3736,6 +3839,36 @@ pub enum Query {
     /// Example: `{"query":"list_effect_kinds","args":{}}`
     ListEffectKinds {},
 
+    /// List the VST3 plugins installed on this machine.
+    ///
+    /// Returns `{"plugins":[{"uid","name","vendor","instrument"}],
+    /// "scanning":bool,"scanned":n,"total":n,"failed":["<name>"]}`.
+    /// Pass a `uid` to `add_plugin_effect` (`instrument:false`) or
+    /// `set_plugin_instrument` (`instrument:true`). Empty until
+    /// `scan_plugins` ran once on this machine.
+    ///
+    /// Example: `{"query":"list_plugins","args":{}}`
+    ListPlugins {},
+
+    /// Describe one plugin in the project and its params.
+    ///
+    /// `id`: an effect id, or a track id for a plugin instrument.
+    /// `filter`: only params whose name contains this text. Returns
+    /// `{"id","name","status":"ready"|"missing"|"blocked"|"failed",
+    /// "message","has_window":bool,"params":[{"id","name","value",
+    /// "display","default"}],"total_params":n}` — at most 64 params;
+    /// use `filter` for the rest. `missing`: not installed here.
+    /// `blocked`: came from a peer, the user must allow it.
+    ///
+    /// Example: `{"query":"get_plugin","args":{"id":"e4k2n9","filter":"cutoff"}}`
+    GetPlugin {
+        /// Effect id, or track id for an instrument.
+        id: String,
+        /// Only params whose name contains this text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<String>,
+    },
+
     /// Waveform peaks of an imported audio file — what a waveform view
     /// draws.
     ///
@@ -4090,6 +4223,8 @@ impl Query {
             Query::ListInstrumentsAndPresets {} => "list_instruments_and_presets",
             Query::ListParamDescriptors { .. } => "list_param_descriptors",
             Query::ListEffectKinds {} => "list_effect_kinds",
+            Query::ListPlugins {} => "list_plugins",
+            Query::GetPlugin { .. } => "get_plugin",
             Query::AudioPeaks { .. } => "audio_peaks",
             Query::AnalyzeAudio { .. } => "analyze_audio",
             Query::RenderAndAnalyze { .. } => "render_and_analyze",

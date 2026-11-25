@@ -947,6 +947,14 @@ fn write_instrument(im: &LoroMap, instrument: &Instrument) -> LoroResult<()> {
             mode.insert("sample", sample.clone())?;
             mode.insert("root", i64::from(*root))?;
         }
+        Instrument::Plugin { plugin, params } => {
+            im.insert("type", "plugin")?;
+            crate::core::write_plugin_ref(im, plugin)?;
+            let pm = im.insert_container("params", LoroMap::new())?;
+            for (id, v) in params {
+                pm.insert(id, *v)?;
+            }
+        }
         Instrument::Slicer {
             audio,
             markers_sec,

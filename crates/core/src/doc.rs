@@ -192,8 +192,8 @@ use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
     slicer_max_markers, AudioDerivation, AudioFile, AutomationLane, AutomationPoint,
     AutomationTarget, ChatMsg, ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument,
-    KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, Project,
-    ReturnBus, SamplerMode, Section, Slot, Strip, Take, Track, TrackKind, TrackRole,
+    KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, PluginRef,
+    Project, ReturnBus, SamplerMode, Section, Slot, Strip, Take, Track, TrackKind, TrackRole,
     AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
     CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT,
     DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY,
@@ -2229,6 +2229,16 @@ fn read_effect(
     // against [`effect_params`]: unknown ids drop, non-numbers and
     // non-finite values fall back to the default, out-of-range values
     // clamp, `int` params round — never a panic on untrusted data.
+    if kind == EffectKind::Plugin {
+        return Some(Effect {
+            id,
+            kind,
+            plugin: Some(read_plugin_ref(m, &ectx, warnings)?),
+            params: read_plugin_params(m, &ectx, warnings),
+            bypass: opt_bool(m, "bypass", &ectx, warnings).unwrap_or(false),
+            sidechain: None,
+        });
+    }
     let table = effect_params(kind);
     let mut params: BTreeMap<String, f64> = table
         .iter()
@@ -2297,7 +2307,60 @@ fn read_effect(
         params,
         bypass,
         sidechain,
+        plugin: None,
     })
+}
+
+/// Most plugin params one slot may store, and the largest base64 state:
+/// both come from peers.
+const PLUGIN_PARAMS_MAX: usize = 4096;
+/// See [`PLUGIN_PARAMS_MAX`].
+pub(crate) const PLUGIN_STATE_MAX: usize = 32 * 1024 * 1024;
+
+/// `uid`/`name`/`state` on a plugin effect or instrument map. A bad uid
+/// drops the slot; an oversized state drops only the state.
+fn read_plugin_ref(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> Option<PluginRef> {
+    let uid = opt_str(m, "uid", ctx, warnings)
+        .unwrap_or_default()
+        .to_uppercase();
+    if uid.len() != 32 || !uid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        warnings.push(format!("{ctx}.uid is not a 32-hex VST3 class id; dropped"));
+        return None;
+    }
+    let name: String = opt_str(m, "name", ctx, warnings)
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect();
+    let state = opt_str(m, "state", ctx, warnings).filter(|s| {
+        let ok = s.len() <= PLUGIN_STATE_MAX;
+        if !ok {
+            warnings.push(format!("{ctx}.state is too large; dropped"));
+        }
+        ok
+    });
+    Some(PluginRef { uid, name, state })
+}
+
+/// `params` on a plugin map: u32 ids with finite values clamped to 0–1.
+fn read_plugin_params(m: &LoroMap, ctx: &str, warnings: &mut Vec<String>) -> BTreeMap<String, f64> {
+    let mut params = BTreeMap::new();
+    if let Some(ValueOrContainer::Container(Container::Map(pm))) = m.get("params") {
+        pm.for_each(|k, voc| {
+            let v = match voc {
+                ValueOrContainer::Value(LoroValue::I64(v)) => v as f64,
+                ValueOrContainer::Value(LoroValue::Double(v)) => v,
+                _ => f64::NAN,
+            };
+            if k.parse::<u32>().is_err() || !v.is_finite() || params.len() >= PLUGIN_PARAMS_MAX {
+                warnings.push(format!("{ctx}.params has an invalid entry; dropped"));
+                return;
+            }
+            params.insert(k.to_string(), v.clamp(0.0, 1.0));
+        });
+    }
+    params
 }
 
 /// The `automation` list inside a track map → lanes. Entries that are
@@ -2876,6 +2939,10 @@ fn read_instrument(
             params: read_synth_params(&im, &ictx, warnings),
         }),
         Some("slicer") => Some(read_slicer(&im, &ictx, warnings, media)),
+        Some("plugin") => Some(Instrument::Plugin {
+            plugin: read_plugin_ref(&im, &ictx, warnings)?,
+            params: read_plugin_params(&im, &ictx, warnings),
+        }),
         Some(other) => {
             warnings.push(format!(
                 "{ictx}.type is \"{other}\", expected \"sampler\", \"synth\" or \"slicer\"; dropped"

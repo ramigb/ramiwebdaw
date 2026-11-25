@@ -66,6 +66,8 @@ fn clip_project(buf: Arc<[f32]>) -> EngineProject {
         samples_per_tick: 25.0,
         events: Vec::new(),
         synth_events: Vec::new(),
+        plugin_events: Vec::new(),
+        plugin_instruments: Vec::new(),
         audio_events: vec![Event {
             tick: 0,
             frame: 0,

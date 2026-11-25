@@ -20,6 +20,7 @@ use crate::compile::{
 };
 use crate::fx::{process_fx, FxStates};
 use crate::meters::SharedMeters;
+use crate::plugin::{PluginClock, PluginNote};
 use crate::preview::Preview;
 use crate::synth::SynthPool;
 
@@ -446,6 +447,11 @@ impl LiveGraph {
     }
 }
 
+/// Most plugin notes one block queues, over all plugin instruments.
+const PLUGIN_BLOCK_NOTES: usize = 1024;
+/// Most notes one plugin instrument receives per mix sub-chunk.
+const PLUGIN_CHUNK_NOTES: usize = 128;
+
 /// Segment-map capacity: `(output offset, timeline frame)` pairs
 /// recorded per `process` block. 32 covers a block wrapping ~30
 /// loops or holding several mid-block swaps; a pathological block
@@ -525,6 +531,13 @@ pub struct Engine {
     cursor: usize,
     /// Same as `cursor`, for `project.synth_events`.
     synth_cursor: usize,
+    /// Same as `cursor`, for `project.plugin_events`.
+    plugin_cursor: usize,
+    /// This block's `(bus, note)` pairs for plugin instruments —
+    /// preallocated, offsets in output frames.
+    plugin_notes: Vec<(u32, PluginNote)>,
+    /// Set by stop/seek: the next chunk silences plugin instruments.
+    plugin_panic: bool,
     /// Same as `cursor`, for `project.audio_events`.
     audio_cursor: usize,
     voices: [Voice; MAX_VOICES],
@@ -611,6 +624,9 @@ impl Engine {
             playhead_tick: 0,
             cursor: 0,
             synth_cursor: 0,
+            plugin_cursor: 0,
+            plugin_notes: Vec::with_capacity(PLUGIN_BLOCK_NOTES),
+            plugin_panic: false,
             audio_cursor: 0,
             voices: std::array::from_fn(|_| Voice::default()),
             synth: SynthPool::new(),
@@ -1102,6 +1118,7 @@ impl Engine {
             return;
         }
         self.segs.len = 0;
+        self.plugin_notes.clear();
         if self.playing {
             if let Some(project) = self.project.as_ref().map(Arc::clone) {
                 // `project` tracks the sounding snapshot — a pending
@@ -1149,6 +1166,7 @@ impl Engine {
                     }
                     self.schedule_events(&project, pos, seg_end, written);
                     self.schedule_synth_events(&project, pos, seg_end, written);
+                    self.schedule_plugin_events(&project, pos, seg_end, written);
                     self.schedule_audio_events(&project, pos, seg_end, written);
                     if project.metronome_enabled {
                         self.schedule_clicks(&project, pos, seg_end, written);
@@ -1199,7 +1217,7 @@ impl Engine {
             let n = (frames - done).min(MIX_CHUNK_FRAMES);
             let tl0 = self.segs.timeline(done as u64);
             let tl1 = self.segs.timeline((done + n) as u64);
-            self.mix_chunk(&mut out[done * 2..(done + n) * 2], n, tl0, tl1);
+            self.mix_chunk(&mut out[done * 2..(done + n) * 2], n, done, tl0, tl1);
             done += n;
         }
     }
@@ -1283,7 +1301,7 @@ impl Engine {
     /// into a smaller graph) renders into silence, never panics and
     /// never leaks into master. `tl0`/`tl1` are this sub-chunk's
     /// timeline bounds for [`Self::apply_lanes`].
-    fn mix_chunk(&mut self, out: &mut [f32], frames: usize, tl0: u64, tl1: u64) {
+    fn mix_chunk(&mut self, out: &mut [f32], frames: usize, done: usize, tl0: u64, tl1: u64) {
         if self.playing {
             self.apply_lanes(tl0, tl1);
         }
@@ -1333,6 +1351,38 @@ impl Engine {
         }
         self.synth.render_into(scratch, stride, frames, out);
         if let Some(project) = &self.project {
+            let clock = PluginClock {
+                tempo_bpm: project.tempo_bpm,
+                frame: if self.playing {
+                    tl0
+                } else {
+                    self.playhead_frame
+                },
+                playing: self.playing,
+            };
+            for (bus, plugin) in &project.plugin_instruments {
+                let base = *bus as usize * stride;
+                if base + stride > scratch.len() {
+                    continue;
+                }
+                let mut notes = [PluginNote::default(); PLUGIN_CHUNK_NOTES];
+                let mut n = 0;
+                for (b, note) in &self.plugin_notes {
+                    let at = note.offset as usize;
+                    if b == bus && (done..done + frames).contains(&at) && n < notes.len() {
+                        notes[n] = PluginNote {
+                            offset: (at - done) as u32,
+                            ..*note
+                        };
+                        n += 1;
+                    }
+                }
+                let buf = &mut scratch[base..base + stride];
+                plugin.process(buf, &notes[..n], self.plugin_panic, clock);
+            }
+        }
+        self.plugin_panic = false;
+        if let Some(project) = &self.project {
             run_mixer(
                 &self.live.mixer,
                 &mut self.fx_states,
@@ -1340,7 +1390,15 @@ impl Engine {
                 stride,
                 out,
                 self.sample_rate,
-                project.tempo_bpm,
+                PluginClock {
+                    tempo_bpm: project.tempo_bpm,
+                    frame: if self.playing {
+                        tl0
+                    } else {
+                        self.playhead_frame
+                    },
+                    playing: self.playing,
+                },
                 &self.meters,
             );
         }
@@ -1417,6 +1475,31 @@ impl Engine {
                 }
             }
             self.synth_cursor += 1;
+        }
+    }
+
+    /// Queue every plugin note in `[seg_start, seg_end)` for this block's
+    /// mix pass. Notes past the fixed capacity drop.
+    fn schedule_plugin_events(
+        &mut self,
+        project: &EngineProject,
+        seg_start: u64,
+        seg_end: u64,
+        written: u64,
+    ) {
+        let events = &project.plugin_events[..];
+        while self.plugin_cursor < events.len() && events[self.plugin_cursor].frame < seg_end {
+            let e = &events[self.plugin_cursor];
+            if e.frame >= seg_start && self.plugin_notes.len() < self.plugin_notes.capacity() {
+                let note = PluginNote {
+                    offset: (written + (e.frame - seg_start)) as u32,
+                    len: e.off_frame.saturating_sub(e.frame).max(1),
+                    key: e.key,
+                    vel: e.vel,
+                };
+                self.plugin_notes.push((e.bus, note));
+            }
+            self.plugin_cursor += 1;
         }
     }
 
@@ -1756,11 +1839,13 @@ impl Engine {
             Some(project) => {
                 self.cursor = project.events.partition_point(|e| e.frame < frame);
                 self.synth_cursor = project.synth_events.partition_point(|e| e.frame < frame);
+                self.plugin_cursor = project.plugin_events.partition_point(|e| e.frame < frame);
                 self.audio_cursor = project.audio_events.partition_point(|e| e.frame < frame);
             }
             None => {
                 self.cursor = 0;
                 self.synth_cursor = 0;
+                self.plugin_cursor = 0;
                 self.audio_cursor = 0;
             }
         }
@@ -1771,6 +1856,7 @@ impl Engine {
             voice.active = false;
         }
         self.synth.kill_all();
+        self.plugin_panic = true;
     }
 }
 
@@ -1810,7 +1896,7 @@ fn run_mixer(
     stride: usize,
     out: &mut [f32],
     sample_rate: u32,
-    tempo_bpm: f64,
+    clock: PluginClock,
     meters: &SharedMeters,
 ) {
     let n_buses = mixer.buses.len().min(scratch.len() / stride.max(1));
@@ -1845,7 +1931,7 @@ fn run_mixer(
                 Some(&order[..pos]),
                 &mut rendered,
                 sample_rate,
-                tempo_bpm,
+                clock,
                 meters,
             );
         }
@@ -1861,7 +1947,7 @@ fn run_mixer(
                 None,
                 &mut rendered,
                 sample_rate,
-                tempo_bpm,
+                clock,
                 meters,
             );
         }
@@ -1878,7 +1964,7 @@ fn run_mixer(
             None,
             &mut rendered,
             sample_rate,
-            tempo_bpm,
+            clock,
             meters,
         );
     }
@@ -1894,7 +1980,7 @@ fn run_mixer(
         None,
         rendered,
         sample_rate,
-        tempo_bpm,
+        clock,
     );
     if strip.mute {
         return;
@@ -1954,7 +2040,7 @@ fn run_bus(
     prefix: Option<&[u32]>,
     rendered: &mut u64,
     sample_rate: u32,
-    tempo_bpm: f64,
+    clock: PluginClock,
     meters: &SharedMeters,
 ) {
     let strip = &mixer.buses[bus];
@@ -1969,7 +2055,7 @@ fn run_bus(
         prefix,
         *rendered,
         sample_rate,
-        tempo_bpm,
+        clock,
     );
     if bus < 64 {
         *rendered |= 1 << bus;
@@ -2041,7 +2127,7 @@ fn run_bus(
 /// matching preallocated [`crate::fx::FxState`] list (a short or
 /// absent list — untrusted — leaves those slots passthrough). Every
 /// slot is iterated, bypassed ones included — DSP lives in
-/// [`crate::fx`]. `tempo_bpm` feeds the synced delay's time
+/// [`crate::fx`]. `clock` feeds the synced delay's time
 /// resolution.
 ///
 /// A compressor's `sidechain` names its detector bus: the key is
@@ -2063,7 +2149,7 @@ fn run_fx_slots(
     prefix: Option<&[u32]>,
     rendered: u64,
     sample_rate: u32,
-    tempo_bpm: f64,
+    clock: PluginClock,
 ) {
     let mut states = states;
     for (s, slot) in strip.fx.iter().enumerate() {
@@ -2105,7 +2191,13 @@ fn run_fx_slots(
             }
             None => (None, &mut scratch[bus * stride..bus * stride + stride]),
         };
-        process_fx(slot, state, buf, key, sample_rate, tempo_bpm);
+        if let Some(plugin) = &slot.plugin {
+            if !slot.bypass {
+                plugin.process(buf, &[], false, clock);
+            }
+            continue;
+        }
+        process_fx(slot, state, buf, key, sample_rate, clock.tempo_bpm);
     }
 }
 

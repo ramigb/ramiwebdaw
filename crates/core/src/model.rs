@@ -571,6 +571,75 @@ pub enum Instrument {
         /// envelope, … params can land without a schema change.
         params: BTreeMap<String, f64>,
     },
+    /// A hosted VST3 instrument — `set_plugin_instrument`.
+    Plugin {
+        /// Which plugin.
+        plugin: PluginRef,
+        /// Normalized 0–1 values by plugin param id.
+        params: BTreeMap<String, f64>,
+    },
+}
+
+/// A hosted VST3 plugin, named by class id only — never by a path: a
+/// path in the doc would let a peer pick which native code loads.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PluginRef {
+    /// VST3 class id, 32 uppercase hex characters.
+    pub uid: String,
+    /// Display name, kept so a machine without the plugin can name it.
+    pub name: String,
+    /// The plugin's own saved state, base64. Never serialized to UI or
+    /// tool replies — it can be megabytes.
+    #[serde(skip)]
+    pub state: Option<String>,
+}
+
+/// One hosted plugin in a [`Project`] — see [`Project::plugins`].
+#[derive(Debug, Clone, Copy)]
+pub struct PluginSlot<'a> {
+    /// The effect id, or the track id for an instrument.
+    pub id: &'a str,
+    /// The strip an effect sits on (track id, return id or `"master"`);
+    /// `None` for a track's instrument.
+    pub strip: Option<&'a str>,
+    /// Which plugin.
+    pub plugin: &'a PluginRef,
+    /// Normalized 0–1 values by param id, applied after `plugin.state`.
+    pub params: &'a BTreeMap<String, f64>,
+}
+
+impl Project {
+    /// Every hosted plugin: instruments and inserts, all strips.
+    pub fn plugins(&self) -> Vec<PluginSlot<'_>> {
+        let instruments = self.tracks.iter().filter_map(|t| match &t.kind {
+            TrackKind::Instrument {
+                instrument: Instrument::Plugin { plugin, params },
+            } => Some(PluginSlot {
+                id: &t.id,
+                strip: None,
+                plugin,
+                params,
+            }),
+            _ => None,
+        });
+        let strips = self
+            .tracks
+            .iter()
+            .map(|t| (t.id.as_str(), &t.strip))
+            .chain(self.returns.iter().map(|r| (r.id.as_str(), &r.strip)))
+            .chain(std::iter::once(("master", &self.master)));
+        let effects = strips.flat_map(|(sid, strip)| {
+            strip.fx.iter().filter_map(move |e| {
+                Some(PluginSlot {
+                    id: &e.id,
+                    strip: Some(sid),
+                    plugin: e.plugin.as_ref()?,
+                    params: &e.params,
+                })
+            })
+        });
+        instruments.chain(effects).collect()
+    }
 }
 
 /// A sampler's playback mode. Serde-tagged by `"type"`.
@@ -963,6 +1032,9 @@ pub struct Effect {
     /// Compressor sidechain source: a `project.tracks[].id`; `None`
     /// when the effect has no sidechain input.
     pub sidechain: Option<String>,
+    /// The hosted plugin when `kind` is `plugin`; `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginRef>,
 }
 
 /// The effect kinds a strip slot can hold. Serializes snake_case
@@ -980,6 +1052,9 @@ pub enum EffectKind {
     Compressor,
     /// Brickwall limiter.
     Limiter,
+    /// A hosted VST3 plugin — added with `add_plugin_effect`, so it is
+    /// not in [`EffectKind::ALL`].
+    Plugin,
 }
 
 impl EffectKind {
@@ -1001,6 +1076,7 @@ impl EffectKind {
             EffectKind::Delay => "delay",
             EffectKind::Compressor => "compressor",
             EffectKind::Limiter => "limiter",
+            EffectKind::Plugin => "plugin",
         }
     }
 
@@ -1008,7 +1084,11 @@ impl EffectKind {
     /// drops the effect, commands turn it into an `invalid_args`
     /// listing [`EffectKind::ALL`].
     pub fn parse(s: &str) -> Option<EffectKind> {
-        EffectKind::ALL.iter().copied().find(|k| k.as_str() == s)
+        EffectKind::ALL
+            .iter()
+            .chain(&[EffectKind::Plugin])
+            .copied()
+            .find(|k| k.as_str() == s)
     }
 
     /// The human display name (`"EQ"`, `"Compressor"`, …) —
@@ -1020,6 +1100,7 @@ impl EffectKind {
             EffectKind::Delay => "Delay",
             EffectKind::Compressor => "Compressor",
             EffectKind::Limiter => "Limiter",
+            EffectKind::Plugin => "Plugin",
         }
     }
 }

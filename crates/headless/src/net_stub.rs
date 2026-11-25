@@ -29,6 +29,8 @@ use crate::dispatch::Dispatcher;
 /// signature across feature sets.
 #[derive(Default)]
 pub(crate) struct Net {
+    /// Never set without multiplayer.
+    pub(crate) remote_dirty: bool,
     /// `--net-local-only` — accepted, never read: nothing ever binds.
     #[allow(dead_code)]
     pub(crate) local_only: bool,

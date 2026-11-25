@@ -85,6 +85,8 @@ fn project_with(n_tracks: u32, sounding: &[u32], order: Option<Vec<u32>>) -> Eng
             .map(|&bus| dc_event(bus, len as u32))
             .collect(),
         synth_events: Vec::new(),
+        plugin_events: Vec::new(),
+        plugin_instruments: Vec::new(),
         audio_events: Vec::new(),
         synth_patches: Vec::new(),
         samples: vec![dc_buffer(len)],

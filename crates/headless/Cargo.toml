@@ -38,7 +38,12 @@ rmcp = { version = "3.11", default-features = false, features = [
     "server-side-http",
 ] }
 schemars = "1"
+serde = { version = "1", features = ["derive"] }
+base64 = "0.23"
 serde_json = "1.0.154"
+# VST3 hosting (MIT, pure Rust over the MIT VST3 SDK headers).
+# Pinned: the crate is young and moves fast.
+vst3-host = { version = "=0.11.1", default-features = false, optional = true }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
 tokio-tungstenite = "0.30"
 # MCP streamable-HTTP server behind `set_mcp_server` (docs §10): hyper
@@ -70,8 +75,12 @@ tempfile = "3"
 tokio = { version = "1", features = ["io-util", "process", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["connect"] }
 
+[target.'cfg(windows)'.dependencies]
+# The plugin thread's message loop and OLE (drag-and-drop in plugins).
+winapi = { version = "0.3", features = ["ole2", "winuser"], optional = true }
+
 [features]
-default = ["ml", "net", "mp3"]
+default = ["ml", "net", "mp3", "vst3"]
 # Local AI: model download + embedding index behind download_model /
 # ml_status. Off under --no-default-features (the WSL msvc type check)
 # because rdaw-ml's ring/ureq C build needs lib.exe/cl.exe.
@@ -80,6 +89,8 @@ ml = ["dep:rdaw-ml"]
 # list_peers / revoke_invites. Off under --no-default-features (the WSL
 # msvc type check) because rdaw-net's iroh → ring build needs lib.exe.
 net = ["dep:rdaw-net"]
+# Plugins: the VST3 host behind scan_plugins / add_plugin_effect.
+vst3 = ["dep:vst3-host", "dep:winapi"]
 # MP3 export: LAME encoder behind export_mix's `.mp3` output. Off under
 # --no-default-features (the WSL msvc type check) because mp3lame-sys's
 # LAME C build needs a C toolchain.

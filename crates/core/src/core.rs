@@ -42,16 +42,16 @@ use crate::media;
 use crate::model::{
     mean_energy, slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget,
     ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument, Note, Pad, PadMode, Pattern,
-    PatternOrigin, Project, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole,
-    AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, BAR_TICKS, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
-    CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY,
-    ENERGY_POINTS_MAX, FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
-    PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN,
-    PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX,
-    PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS,
-    SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX,
-    STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN,
-    TRACK_COLOR_COUNT,
+    PatternOrigin, PluginRef, PluginSlot, Project, ReturnBus, SamplerMode, Slot, Strip, Take,
+    Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, BAR_TICKS,
+    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
+    DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, ENERGY_POINTS_MAX, FADE_CURVES, MELODIC_ROOT_DEFAULT,
+    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
+    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
+    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
+    PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT,
+    STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB,
+    STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::taste::{self, TasteStore, TASTE_NOTES_MAX, TASTE_NOTE_MAX_CHARS};
@@ -225,6 +225,52 @@ const DEFAULT_VIEW: &str = "playlist";
 /// agent calling `play` there hears nothing; the fix is the offline
 /// render path.
 const NOT_AUDIBLE_HINT: &str = "No audio output device is open (silent output), so nothing is heard here. To hear-check the song, call render_and_analyze (loudness, peaks, per-band energy) or export the mix.";
+
+/// One installed plugin, as `list_plugins` reports it. No path: where
+/// a plugin lives is the host's business.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct PluginInfo {
+    /// VST3 class id, 32 uppercase hex characters.
+    pub uid: String,
+    /// Display name.
+    pub name: String,
+    /// Maker.
+    pub vendor: String,
+    /// Instrument (plays notes) or effect.
+    pub instrument: bool,
+}
+
+impl PluginInfo {
+    fn plugin_ref(&self) -> PluginRef {
+        PluginRef {
+            uid: self.uid.clone(),
+            name: self.name.clone(),
+            state: None,
+        }
+    }
+}
+
+/// The slot `id` names, or an error listing the project's plugin ids.
+fn find_plugin<'a>(project: &'a Project, id: &str) -> Result<PluginSlot<'a>, CoreError> {
+    let slots = project.plugins();
+    slots.iter().find(|s| s.id == id).copied().ok_or_else(|| {
+        let ids: Vec<String> = slots
+            .iter()
+            .map(|s| format!("{} ({})", s.id, s.plugin.name))
+            .collect();
+        invalid_args(format!(
+            "no plugin at \"{id}\". Pass an effect id, or a track id for an instrument. Plugins in this project: {}",
+            if ids.is_empty() { "none — add one with add_plugin_effect or set_plugin_instrument".to_string() } else { ids.join(", ") }
+        ))
+    })
+}
+
+fn plugin_host_required(tool: &str) -> CoreError {
+    CoreError::new(
+        "engine_required",
+        format!("{tool} needs the plugin host — run it in the app or rdaw-headless"),
+    )
+}
 
 /// Successful result of [`Core::dispatch`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -590,6 +636,8 @@ pub struct Core {
     /// Local sample library folders (canonical paths); runtime only,
     /// never in the doc.
     library_folders: Vec<String>,
+    /// Plugins installed on this machine — host-injected, never in the doc.
+    plugins: Vec<PluginInfo>,
     /// Labels mirroring the `UndoManager`'s undo stack, newest last —
     /// what `undo_history` reports. Pushed by [`Core::commit`] (the
     /// command's history message) or by `end_tx` (the `begin_tx` label),
@@ -716,6 +764,7 @@ impl Core {
             latency_offset_ms: 0.0,
             display_name: None,
             library_folders: Vec::new(),
+            plugins: Vec::new(),
             undo_labels: Vec::new(),
             redo_labels: Vec::new(),
             tx_undo_start: 0,
@@ -1272,6 +1321,8 @@ impl Core {
                 self.list_param_descriptors(&track, pad.as_deref())
             }
             Query::ListEffectKinds {} => Ok(list_effect_kinds()),
+            Query::ListPlugins {} => Ok(json!({ "plugins": self.plugins })),
+            Query::GetPlugin { .. } => Err(plugin_host_required("get_plugin")),
             Query::AudioPeaks { audio, buckets } => self.audio_peaks(&audio, buckets),
             Query::AnalyzeAudio {
                 source,
@@ -1653,6 +1704,20 @@ impl Core {
                 effect,
                 bypass,
             } => self.set_effect_bypass(&track, &effect, bypass, &origin),
+            Command::AddPluginEffect {
+                track,
+                plugin,
+                index,
+            } => self.add_plugin_effect(&track, &plugin, index, &origin),
+            Command::SetPluginInstrument { track, plugin } => {
+                self.set_plugin_instrument(&track, &plugin, &origin)
+            }
+            Command::SetPluginParam { id, param, value } => {
+                self.set_plugin_param(&id, &param, value, &origin)
+            }
+            Command::OpenPlugin { .. } => Err(plugin_host_required("open_plugin")),
+            Command::AllowPlugin { .. } => Err(plugin_host_required("allow_plugin")),
+            Command::ScanPlugins {} => Err(plugin_host_required("scan_plugins")),
             Command::SetEffectParam {
                 track,
                 effect,
@@ -2110,6 +2175,7 @@ impl Core {
         self.latency_offset_ms = from.latency_offset_ms;
         self.display_name = from.display_name.take();
         self.library_folders = std::mem::take(&mut from.library_folders);
+        self.plugins = std::mem::take(&mut from.plugins);
     }
 
     fn new_project(&mut self) -> Result<DispatchOk, CoreError> {
@@ -4714,7 +4780,22 @@ impl Core {
         index: Option<u64>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
-        let kind = EffectKind::parse(kind).ok_or_else(|| unknown_effect_kind_err(kind))?;
+        let kind = EffectKind::parse(kind)
+            .filter(|k| *k != EffectKind::Plugin)
+            .ok_or_else(|| unknown_effect_kind_err(kind))?;
+        let fx = default_effect(kind, self.next_id());
+        self.insert_effect(track, fx, index, origin)
+    }
+
+    /// The shared body of `add_effect` and `add_plugin_effect`.
+    fn insert_effect(
+        &mut self,
+        track: &str,
+        fx_new: Effect,
+        index: Option<u64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let kind = fx_new.kind;
         let project = self.doc.materialize().project;
         let target = resolve_strip_target(&project, track)?;
         let strip = strip_of(&project, &target);
@@ -4732,11 +4813,13 @@ impl Core {
                 kind.as_str()
             )));
         }
-        let fx_new = default_effect(kind, self.next_id());
         let label = strip_label(&project, &target);
         let master_seed = project.master.clone();
         let effect_id = fx_new.id.clone();
-        let kname = kind.as_str();
+        let kname = match &fx_new.plugin {
+            Some(p) => p.name.clone(),
+            None => kind.as_str().to_string(),
+        };
         self.commit(
             origin.clone(),
             &format!("Add {kname} to {label}"),
@@ -4757,6 +4840,174 @@ impl Core {
             value: json!({ "track": track, "effect_id": effect_id, "index": index }),
             changed: true,
         })
+    }
+
+    /// The catalog entry for `uid`, or an error listing valid uids of
+    /// the wanted kind.
+    fn plugin_entry(&self, uid: &str, instrument: bool) -> Result<PluginInfo, CoreError> {
+        let hit = self
+            .plugins
+            .iter()
+            .find(|p| p.uid.eq_ignore_ascii_case(uid) && p.instrument == instrument);
+        hit.cloned().ok_or_else(|| {
+            let kind = if instrument { "instrument" } else { "effect" };
+            let valid: Vec<String> = self
+                .plugins
+                .iter()
+                .filter(|p| p.instrument == instrument)
+                .take(40)
+                .map(|p| format!("{} ({})", p.uid, p.name))
+                .collect();
+            invalid_args(if valid.is_empty() {
+                format!("no {kind} plugins are known on this machine. Run scan_plugins first, then list_plugins")
+            } else {
+                format!("unknown {kind} plugin \"{uid}\". Valid uids: {}", valid.join(", "))
+            })
+        })
+    }
+
+    /// `add_plugin_effect`: an [`EffectKind::Plugin`] slot by catalog uid.
+    fn add_plugin_effect(
+        &mut self,
+        track: &str,
+        uid: &str,
+        index: Option<u64>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let info = self.plugin_entry(uid, false)?;
+        let mut fx = default_effect(EffectKind::Plugin, self.next_id());
+        fx.plugin = Some(info.plugin_ref());
+        self.insert_effect(track, fx, index, origin)
+    }
+
+    /// `set_plugin_instrument`: swaps the track's instrument map.
+    fn set_plugin_instrument(
+        &mut self,
+        track: &str,
+        uid: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let info = self.plugin_entry(uid, true)?;
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        if let TrackKind::Audio { .. } = tr.kind {
+            return Err(not_instrument_track_err(&project, tr));
+        }
+        let plugin = info.plugin_ref();
+        let tid = track.to_string();
+        self.commit(
+            origin.clone(),
+            &format!("Set instrument on \"{}\" to {}", tr.name, info.name),
+            move |root| {
+                let tm = track_map(root, &tid)?;
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                im.insert("type", "plugin")?;
+                write_plugin_ref(&im, &plugin)?;
+                im.ensure_mergeable_map("params")?;
+                drop_automation_lanes_where(&tm, &|f| {
+                    f.get("kind").is_some_and(|k| k == "instrument_param")
+                })
+                .map(|_| ())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "plugin": info.uid, "name": info.name }),
+            changed: true,
+        })
+    }
+
+    /// `set_plugin_param`. Whether `param` exists is the host's check —
+    /// core only knows the slot and the 0–1 range.
+    fn set_plugin_param(
+        &mut self,
+        id: &str,
+        param: &str,
+        value: f64,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let slot = find_plugin(&project, id)?;
+        if param.parse::<u32>().is_err() {
+            return Err(invalid_args(format!(
+                "param must be a numeric plugin param id from get_plugin (got \"{param}\")"
+            )));
+        }
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return Err(invalid_args(format!(
+                "value must be between 0 and 1 — plugin params are normalized (got {value})"
+            )));
+        }
+        let changed = slot.params.get(param) != Some(&value);
+        if changed {
+            let label = format!("Set a param of {}", slot.plugin.name);
+            let target = slot
+                .strip
+                .map(|s| resolve_strip_target(&project, s))
+                .transpose()?;
+            let (seed, sid, pid) = (project.master.clone(), id.to_string(), param.to_string());
+            self.commit(origin.clone(), &label, move |root| {
+                plugin_map(root, &sid, target.as_ref(), &seed)?
+                    .ensure_mergeable_map("params")?
+                    .insert(&pid, value)
+            })?;
+        }
+        Ok(DispatchOk {
+            value: json!({ "id": id, "param": param, "value": value }),
+            changed,
+        })
+    }
+
+    /// Host-only: land the state a plugin's own window produced, one
+    /// undo step. The state covers every param, so overrides clear.
+    pub fn store_plugin_state(
+        &mut self,
+        id: &str,
+        state: &str,
+        origin: &Origin,
+    ) -> Result<(), CoreError> {
+        let project = self.doc.materialize().project;
+        let slot = find_plugin(&project, id)?;
+        if state.len() > crate::doc::PLUGIN_STATE_MAX {
+            return Err(CoreError::new(
+                "too_large",
+                format!(
+                    "{} saved more state than a project can hold",
+                    slot.plugin.name
+                ),
+            ));
+        }
+        let label = format!("Edit {}", slot.plugin.name);
+        let target = slot
+            .strip
+            .map(|s| resolve_strip_target(&project, s))
+            .transpose()?;
+        let (seed, sid, state) = (project.master.clone(), id.to_string(), state.to_string());
+        let params: Vec<String> = slot.params.keys().cloned().collect();
+        self.commit(origin.clone(), &label, move |root| {
+            let m = plugin_map(root, &sid, target.as_ref(), &seed)?;
+            m.insert("state", state)?;
+            let pm = m.ensure_mergeable_map("params")?;
+            for p in params {
+                pm.delete(&p)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Replaces the plugin catalog. Host-only runtime state, like
+    /// [`Core::set_library_folders`].
+    pub fn set_plugins(&mut self, plugins: Vec<PluginInfo>) {
+        self.plugins = plugins;
+    }
+
+    /// The plugins installed on this machine.
+    pub fn plugin_catalog(&self) -> &[PluginInfo] {
+        &self.plugins
     }
 
     /// `remove_effect`: resolves the strip and the effect id (an
@@ -4937,6 +5188,11 @@ impl Core {
         let Some(fx) = strip.fx.iter().find(|e| e.id == effect) else {
             return Err(unknown_effect_err(track, strip, effect));
         };
+        if fx.kind == EffectKind::Plugin {
+            return Err(invalid_args(format!(
+                "effect \"{effect}\" is a plugin. Use set_plugin_param: {{\"id\":\"{effect}\",\"param\":\"<param id>\",\"value\":0.5}}; get_plugin lists its params"
+            )));
+        }
         let Some(d) = effect_params(fx.kind).iter().find(|d| d.id == param) else {
             return Err(invalid_args(format!(
                 "unknown param \"{param}\" on a {}. Its params: {}. Example: {{\"track\":\"{track}\",\"effect\":\"{effect}\",\"param\":\"{}\",\"value\":{}}}",
@@ -9075,6 +9331,9 @@ impl Core {
             Instrument::Sampler {
                 mode: SamplerMode::Kit { .. },
             } => Err(kit_track_param_err(&project, tr)),
+            Instrument::Plugin { .. } => Err(invalid_args(format!(
+                "track \"{track}\" (\"{name}\") plays a plugin. Use set_plugin_param: {{\"id\":\"{track}\",\"param\":\"<param id>\",\"value\":0.5}}; get_plugin lists its params"
+            ))),
             Instrument::Slicer { .. } => Err(invalid_args(format!(
                 "track \"{track}\" (\"{name}\") is a slicer — it has no set_instrument_param params yet. Its slices are set with set_slice_markers: {{\"track\":\"{track}\",\"markers_sec\":[0.0, 0.5]}}"
             ))),
@@ -10535,6 +10794,11 @@ impl Core {
                 reject_pad_arg(tr, instrument, pad)?;
                 melodic_param_descriptors()
             }
+            Instrument::Plugin { .. } => {
+                reject_pad_arg(tr, instrument, pad)?;
+                // The host knows plugin params: `get_plugin`.
+                json!([])
+            }
             Instrument::Slicer { .. } => {
                 reject_pad_arg(tr, instrument, pad)?;
                 // No registered params yet — the model field is a
@@ -11541,6 +11805,7 @@ fn instrument_desc(instrument: &Instrument) -> &'static str {
         } => "melodic sampler",
         Instrument::Synth { .. } => "synth",
         Instrument::Slicer { .. } => "slicer",
+        Instrument::Plugin { .. } => "plugin",
     }
 }
 
@@ -12388,6 +12653,9 @@ fn write_effect(em: &LoroMap, fx: &Effect) -> LoroResult<()> {
     for (k, v) in &fx.params {
         pm.insert(k, *v)?;
     }
+    if let Some(p) = &fx.plugin {
+        write_plugin_ref(em, p)?;
+    }
     em.insert("bypass", fx.bypass)?;
     em.insert(
         "sidechain",
@@ -12395,6 +12663,30 @@ fn write_effect(em: &LoroMap, fx: &Effect) -> LoroResult<()> {
             .clone()
             .map_or(LoroValue::Null, |s| LoroValue::String(s.into())),
     )
+}
+
+/// Writes a [`PluginRef`]'s `uid`/`name`/`state` keys.
+pub(crate) fn write_plugin_ref(m: &LoroMap, p: &PluginRef) -> LoroResult<()> {
+    m.insert("uid", p.uid.clone())?;
+    m.insert("name", p.name.clone())?;
+    match &p.state {
+        Some(s) => m.insert("state", s.clone()),
+        None => Ok(()),
+    }
+}
+
+/// The doc map of a plugin slot inside a commit: the effect's map, or
+/// the track's `instrument` map.
+fn plugin_map(
+    root: &LoroMap,
+    id: &str,
+    target: Option<&StripTarget>,
+    master_seed: &Strip,
+) -> LoroResult<LoroMap> {
+    match target {
+        Some(t) => effect_map(&fx_list(root, t, master_seed)?, id),
+        None => instrument_map(root, id),
+    }
 }
 
 /// Appends one return-bus map `{id, name, strip}` to the `returns`
@@ -12639,7 +12931,17 @@ fn fx_element_materializes(el: &ValueOrContainer) -> bool {
         Some(ValueOrContainer::Value(LoroValue::String(ref k)))
             if EffectKind::parse(k.as_str()).is_some()
     );
-    has_id && kind_ok
+    let plugin_ok = match m.get("kind") {
+        Some(ValueOrContainer::Value(LoroValue::String(ref k))) if k.as_str() == "plugin" => {
+            matches!(
+                m.get("uid"),
+                Some(ValueOrContainer::Value(LoroValue::String(ref u)))
+                    if u.len() == 32 && u.bytes().all(|b| b.is_ascii_hexdigit())
+            )
+        }
+        _ => true,
+    };
+    has_id && kind_ok && plugin_ok
 }
 
 /// The doc positions of an `fx` list's materializable elements, in

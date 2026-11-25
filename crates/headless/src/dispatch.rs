@@ -28,7 +28,7 @@ use rdaw_core::{
 use rdaw_engine::{
     audition, audition_instrument, channel, compile_with_audio, decode_mono, kit_sample, wav_file,
     AudioBuffers, AudioRenderer, ControlSendError, Engine, EngineHandle, EngineProject,
-    InputSource, LoopbackLine, NullOutput, Preview, Recording, METER_BUS_CAP,
+    InputSource, LoopbackLine, NullOutput, PluginNote, Preview, Recording, METER_BUS_CAP,
 };
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -40,6 +40,7 @@ use crate::ml;
 #[cfg(feature = "net")]
 use crate::net;
 use crate::net::Net;
+use crate::plugins::Rack;
 use crate::schema::tools_json;
 
 /// Whether a tool mutates state (a `Command`) or only reads (a `Query`).
@@ -319,6 +320,8 @@ struct CaptureJob {
 /// a mutex.
 pub struct Dispatcher {
     core: Core,
+    /// Live plugin instances, one per plugin slot in the project.
+    rack: Rack,
     tools: Vec<ToolDef>,
     by_name: HashMap<String, usize>,
     /// Fallback `path` for `save_project {}` while the project has no saved
@@ -441,6 +444,7 @@ impl Dispatcher {
         ml::sync_folders(&ml, core.library_folders());
         Dispatcher {
             core,
+            rack: Rack::new(crate::plugins::default_backend()),
             tools,
             by_name,
             save_dir,
@@ -525,7 +529,84 @@ impl Dispatcher {
     fn compile_for_engine(&mut self, sample_rate: u32) -> EngineProject {
         let project = self.project_for_engine();
         let audio = self.engine_audio(&project, sample_rate);
-        compile_with_audio(&project, sample_rate, &audio)
+        let mut ep = compile_with_audio(&project, sample_rate, &audio);
+        if self.net.remote_dirty {
+            // A peer's ops are in the doc but their follow-up has not
+            // run: nothing of theirs may load through this push.
+            self.rack.block_foreign(&project);
+        }
+        ep.attach_plugins(&project, &self.rack.sync(&project, sample_rate));
+        ep
+    }
+
+    /// Store what plugin windows changed since the last command — one
+    /// undo step per plugin, before the command being served. Skipped
+    /// while a history moment is previewed (the rack plays that moment).
+    fn harvest_plugins(&mut self) -> bool {
+        if self.core.preview_id().is_some() {
+            return false;
+        }
+        let origin = OriginKind::User.origin(self.core.peer_id());
+        let mut landed = false;
+        for (id, state) in self.rack.harvest() {
+            match self.core.store_plugin_state(&id, &state, &origin) {
+                Ok(()) => landed = true,
+                Err(e) => eprintln!("warning: plugin edit not stored: {}", e.message),
+            }
+        }
+        landed
+    }
+
+    /// Test-only: load plugins through a fake.
+    #[cfg(test)]
+    pub(crate) fn set_plugin_backend(
+        &mut self,
+        backend: std::sync::Arc<dyn crate::plugins::PluginBackend>,
+    ) {
+        self.rack = Rack::new(backend);
+    }
+
+    /// Test-only: the live rack.
+    #[cfg(test)]
+    pub(crate) fn rack_for_test(&mut self) -> &mut Rack {
+        &mut self.rack
+    }
+
+    /// Open, allow and scan are machine-local: no doc write, no undo.
+    fn plugin_command(&mut self, cmd: &Command) -> Option<Result<Value, CoreError>> {
+        Some(match cmd {
+            Command::ScanPlugins {} => {
+                self.rack.start_scan();
+                Ok(json!({ "scanning": true }))
+            }
+            Command::AllowPlugin { id } => {
+                self.rack.allow(id);
+                self.load_plugins();
+                self.rack
+                    .get(id)
+                    .map(|_| json!({ "id": id, "allowed": true }))
+            }
+            Command::OpenPlugin { id } => {
+                self.load_plugins();
+                self.rack.get(id).and_then(|p| {
+                    p.open_window().map_err(|m| {
+                        CoreError::new("plugin_window", format!("the window did not open: {m}"))
+                    })?;
+                    Ok(json!({ "id": id, "opened": true }))
+                })
+            }
+            _ => return None,
+        })
+    }
+
+    /// Load the project's plugins even with no engine attached.
+    fn load_plugins(&mut self) {
+        let rate = self.engine.as_ref().map_or(48_000, |l| l.sample_rate);
+        let project = self.project_for_engine();
+        if self.net.remote_dirty {
+            self.rack.block_foreign(&project);
+        }
+        self.rack.sync(&project, rate);
     }
 
     /// Decode every `project.audio` blob not already in the cache at
@@ -880,7 +961,9 @@ impl Dispatcher {
         }
 
         let audio = self.engine_audio(&render, rate);
-        let ep = Arc::new(compile_with_audio(&render, rate, &audio));
+        let mut ep = compile_with_audio(&render, rate, &audio);
+        ep.attach_plugins(&render, &self.rack.offline(&render, rate));
+        let ep = Arc::new(ep);
         let start_frame = ep.tick_to_frame(start);
         let end_frame = ep.tick_to_frame(end);
         if end_frame <= start_frame {
@@ -1213,6 +1296,8 @@ impl Dispatcher {
         let Some(dir) = self.settings_dir.clone() else {
             return;
         };
+        self.rack.load_catalog(&dir);
+        self.core.set_plugins(self.rack.catalog());
         let settings = crate::settings::load(&dir);
         crate::settings::apply(&mut self.core, &settings);
     }
@@ -1750,7 +1835,8 @@ impl Dispatcher {
         let landed = if self.tools[i].kind == ToolKind::Command {
             let stems = self.harvest_stem_jobs(before.clone())?;
             let capture = self.harvest_capture(before.clone())?;
-            stems || capture
+            let plugins = self.harvest_plugins();
+            stems || capture || plugins
         } else {
             false
         };
@@ -1984,6 +2070,26 @@ impl Dispatcher {
                     self.push_project_change(before)?;
                     return Ok(ok);
                 }
+                if let Some(res) = self.plugin_command(&cmd) {
+                    // Allowing a plugin makes it sound: recompile.
+                    if matches!(cmd, Command::AllowPlugin { .. }) {
+                        self.push_project_change(before)?;
+                    }
+                    return res.map(|value| DispatchOk {
+                        value,
+                        changed: landed || matches!(cmd, Command::AllowPlugin { .. }),
+                    });
+                }
+                if let Command::SetPluginParam { id, param, .. } = &cmd {
+                    self.rack.check_param(id, param)?;
+                }
+                if matches!(
+                    cmd,
+                    Command::AddPluginEffect { .. } | Command::SetPluginInstrument { .. }
+                ) && self.rack.poll_scan()
+                {
+                    self.core.set_plugins(self.rack.catalog());
+                }
                 // Multiplayer commands are host work — the document
                 // core answers `engine_required` (a bare core stays
                 // that way). The iroh endpoint binds lazily inside —
@@ -2186,6 +2292,34 @@ impl Dispatcher {
                 // the host that serves it, on values only: never the
                 // live engine, never the doc.
                 let value = match q {
+                    Query::ListPlugins {} => {
+                        if self.rack.poll_scan() {
+                            self.core.set_plugins(self.rack.catalog());
+                            // A plugin that was missing may load now.
+                            let _ = self.push_engine_inner(true, false, None, None);
+                        }
+                        self.rack.list()
+                    }
+                    Query::GetPlugin { id, filter } => {
+                        self.load_plugins();
+                        let project = self.project_for_engine();
+                        let slots = project.plugins();
+                        let Some(slot) = slots.iter().find(|s| s.id == id) else {
+                            let ids: Vec<&str> = slots.iter().map(|s| s.id).collect();
+                            return Err(CoreError::new(
+                                "invalid_args",
+                                format!(
+                                    "no plugin at \"{id}\". Plugin ids in this project: {}",
+                                    if ids.is_empty() {
+                                        "none".into()
+                                    } else {
+                                        ids.join(", ")
+                                    }
+                                ),
+                            ));
+                        };
+                        self.rack.describe(slot, filter.as_deref().unwrap_or(""))
+                    }
                     Query::RenderAndAnalyze {
                         range,
                         tracks,
@@ -2665,6 +2799,15 @@ impl Dispatcher {
                 let vel = velocity.unwrap_or(DEFAULT_VELOCITY);
                 match self.core.audition_target(track, *key)? {
                     AuditionTarget::Pad(pad) => audition(&pad, vel, sample_rate),
+                    AuditionTarget::Instrument(Instrument::Plugin { .. }) => {
+                        self.rack.get(track)?.audition(PluginNote {
+                            offset: 0,
+                            len: u64::from(sample_rate) / 2,
+                            key: *key,
+                            vel: vel as f32,
+                        });
+                        None
+                    }
                     AuditionTarget::Instrument(instrument) => {
                         let audio = self.instrument_audio(&instrument, sample_rate);
                         audition_instrument(&instrument, *key, vel, sample_rate, audio)
@@ -3874,6 +4017,8 @@ impl Dispatcher {
             // and pick up the fresh recent_edits rows.
             let _ = self.peer_events.send(());
         }
+        let project = self.core.project();
+        self.rack.block_foreign(&project);
         if let Err(e) = self.push_remote_change() {
             eprintln!(
                 "warning: synced changes could not reach the engine: {}",
@@ -4344,6 +4489,12 @@ mod tests {
                 "move_effect",
                 "set_effect_bypass",
                 "set_effect_param",
+                "add_plugin_effect",
+                "set_plugin_instrument",
+                "set_plugin_param",
+                "open_plugin",
+                "allow_plugin",
+                "scan_plugins",
                 "set_compressor_sidechain",
                 "add_automation_lane",
                 "set_automation_points",
@@ -4404,6 +4555,8 @@ mod tests {
                 "list_instruments_and_presets",
                 "list_param_descriptors",
                 "list_effect_kinds",
+                "list_plugins",
+                "get_plugin",
                 "audio_peaks",
                 "analyze_audio",
                 "render_and_analyze",

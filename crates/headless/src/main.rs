@@ -43,6 +43,8 @@ enum Mode {
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> ExitCode {
+    #[cfg(feature = "vst3")]
+    rdaw_headless::vst3::run_probe_if_requested();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         println!("{}", rdaw_headless::crate_name());

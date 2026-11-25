@@ -1149,6 +1149,8 @@ pub enum FxState {
     Compressor(CompressorState),
     /// [`LimiterState`] for `EffectKind::Limiter` — zero-latency.
     Limiter(LimiterState),
+    /// A hosted plugin keeps its own state — the engine holds none.
+    Plugin,
 }
 
 impl FxState {
@@ -1162,6 +1164,7 @@ impl FxState {
                 Self::Compressor(CompressorState::new(&slot.params, sample_rate))
             }
             EffectKind::Limiter => Self::Limiter(LimiterState::new(&slot.params, sample_rate)),
+            EffectKind::Plugin => Self::Plugin,
         }
     }
 

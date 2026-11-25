@@ -15,6 +15,7 @@ mod fx;
 mod host;
 mod kit;
 mod meters;
+mod plugin;
 mod preview;
 mod stream_err;
 mod synth;
@@ -37,6 +38,7 @@ pub use host::{
     Recording, RecordingReport,
 };
 pub use meters::{SharedMeters, METER_BUS_CAP};
+pub use plugin::{PluginClock, PluginNote, PluginProcessor};
 pub use preview::{audition, audition_instrument, kit_sample, wav_file, Preview};
 pub use stream_err::{StreamErrorKind, StreamErrorLog, REPORT_INTERVAL};
 

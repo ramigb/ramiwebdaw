@@ -3304,6 +3304,183 @@
         "type": "object"
       },
       {
+        "description": "Insert a VST3 effect plugin into a mixer strip's FX chain.\n\n`track`: a track id, a return-bus id, or `\"master\"`. `plugin`:\nan effect `uid` from `list_plugins` (an unknown one errors and\nlists valid uids; run `scan_plugins` when the list is empty).\n`index`: position, default the chain end. Returns\n`{\"track\":\"<arg>\",\"effect_id\":\"<id>\",\"index\":<pos>}`; use the\neffect id with `get_plugin`, `set_plugin_param` and\n`open_plugin`. Undoable.\n\nExample: `{\"cmd\":\"add_plugin_effect\",\"args\":{\"track\":\"master\",\"plugin\":\"56535443424D36736F6C696420627573\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "index": {
+                "description": "Optional insert position; default is the end of the chain.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "plugin": {
+                "description": "Effect uid from `list_plugins`.",
+                "type": "string"
+              },
+              "track": {
+                "description": "A track id, a return-bus id, or `\"master\"`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "plugin"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "add_plugin_effect",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Replace a track's instrument with a VST3 instrument plugin.\n\n`track`: id of an instrument track. `plugin`: an instrument\n`uid` from `list_plugins` (an unknown one errors and lists valid\nuids). Patterns and clips stay. Returns\n`{\"track_id\":\"<id>\",\"plugin\":\"<uid>\",\"name\":\"<name>\"}`; use the\ntrack id with `get_plugin`, `set_plugin_param` and\n`open_plugin`. Undoable.\n\nExample: `{\"cmd\":\"set_plugin_instrument\",\"args\":{\"track\":\"t3f9k1\",\"plugin\":\"56535458667358736572756D00000000\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "plugin": {
+                "description": "Instrument uid from `list_plugins`.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of an instrument track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "plugin"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_plugin_instrument",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Set one param of a hosted plugin.\n\n`id`: an effect id, or a track id for a plugin instrument.\n`param`: a numeric param id from `get_plugin` (an unknown one\nerrors and lists ids). `value`: normalized 0–1; `get_plugin`\nshows what each value means in the plugin's own units. Setting\nthe stored value is a no-op. Returns\n`{\"id\":\"<id>\",\"param\":\"<id>\",\"value\":<v>}`. Undoable.\n\nExample: `{\"cmd\":\"set_plugin_param\",\"args\":{\"id\":\"e4k2n9\",\"param\":\"12\",\"value\":0.5}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "id": {
+                "description": "Effect id, or track id for an instrument.",
+                "type": "string"
+              },
+              "param": {
+                "description": "Plugin param id, as a string.",
+                "type": "string"
+              },
+              "value": {
+                "description": "Normalized value 0–1.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "param",
+              "value"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_plugin_param",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Open a plugin's own window on this machine's screen.\n\n`id`: an effect id, or a track id for a plugin instrument.\nEdits made in the window are stored with the next command, and\nundo like any edit. Errors when the plugin is not installed, not\nallowed yet, or has no window. NOT undoable. Returns\n`{\"id\":\"<id>\",\"opened\":true}`.\n\nExample: `{\"cmd\":\"open_plugin\",\"args\":{\"id\":\"e4k2n9\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "id": {
+                "description": "Effect id, or track id for an instrument.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "open_plugin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Let a plugin that another person added run on this machine.\n\nPlugins and plugin settings that arrive from a peer stay silent\nuntil the user allows them, because a plugin is native code.\n`id`: an effect id, or a track id for an instrument. NOT\nundoable, never synced. Returns `{\"id\":\"<id>\",\"allowed\":true}`.\n\nExample: `{\"cmd\":\"allow_plugin\",\"args\":{\"id\":\"e4k2n9\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "id": {
+                "description": "Effect id, or track id for an instrument.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "allow_plugin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Look for VST3 plugins installed on this machine.\n\nScans the standard VST3 folders in the background, each plugin\nin its own process so a broken one cannot crash the app. Poll\n`list_plugins` until `scanning` is false. NOT undoable. Returns\n`{\"scanning\":true}`.\n\nExample: `{\"cmd\":\"scan_plugins\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "cmd": {
+            "const": "scan_plugins",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Set or clear a compressor's sidechain source track — the track\nwhose level drives the compressor instead of the strip's own\nsignal.\n\n`track`: which strip — same addressing as `add_effect`.\n`effect`: id of a COMPRESSOR on that strip — another kind\nerrors naming it. `source`: a track id\n(`project.tracks[].id`; returns and `\"master\"` are not valid\nsources) or `null` to clear the sidechain. A source that would\nclose a dependency cycle — including the strip's own track —\nerrors `sidechain_cycle` naming the cycle path and the\nsources that stay cycle-free. Setting the current source is a\nno-op: `changed:false`, no undo step. Returns\n`{\"track\":\"<arg>\",\"effect\":\"<id>\",\"source\":\"<id>|null\"}`.\nUndoable.\n\nExample: `{\"cmd\":\"set_compressor_sidechain\",\"args\":{\"track\":\"t3f9k1\",\"effect\":\"e4k2n9\",\"source\":\"b7x2k1\"}}`",
         "properties": {
           "args": {
@@ -5150,6 +5327,56 @@
           },
           "query": {
             "const": "list_effect_kinds",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "List the VST3 plugins installed on this machine.\n\nReturns `{\"plugins\":[{\"uid\",\"name\",\"vendor\",\"instrument\"}],\n\"scanning\":bool,\"scanned\":n,\"total\":n,\"failed\":[\"<name>\"]}`.\nPass a `uid` to `add_plugin_effect` (`instrument:false`) or\n`set_plugin_instrument` (`instrument:true`). Empty until\n`scan_plugins` ran once on this machine.\n\nExample: `{\"query\":\"list_plugins\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "query": {
+            "const": "list_plugins",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Describe one plugin in the project and its params.\n\n`id`: an effect id, or a track id for a plugin instrument.\n`filter`: only params whose name contains this text. Returns\n`{\"id\",\"name\",\"status\":\"ready\"|\"missing\"|\"blocked\"|\"failed\",\n\"message\",\"has_window\":bool,\"params\":[{\"id\",\"name\",\"value\",\n\"display\",\"default\"}],\"total_params\":n}` — at most 64 params;\nuse `filter` for the rest. `missing`: not installed here.\n`blocked`: came from a peer, the user must allow it.\n\nExample: `{\"query\":\"get_plugin\",\"args\":{\"id\":\"e4k2n9\",\"filter\":\"cutoff\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "filter": {
+                "description": "Only params whose name contains this text.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Effect id, or track id for an instrument.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "query": {
+            "const": "get_plugin",
             "type": "string"
           }
         },
