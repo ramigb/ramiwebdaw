@@ -47,6 +47,8 @@ const HIDDEN_TOOLS = new Set([
   "add_chat_message",
   "get_mcp_server",
   "set_mcp_server",
+  // Letting a peer's native code run is the user's decision.
+  "allow_plugin",
 ]);
 
 export interface ToolCallInfo {

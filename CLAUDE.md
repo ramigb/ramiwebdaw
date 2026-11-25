@@ -10,7 +10,7 @@ Read before working: `docs/product.md` (what), `docs/architecture.md` (how), `do
 - Exported taste profiles must never contain paths, file names, or peer IDs.
 - **Audio thread:** no allocation, locks, I/O, or logging.
 - **Non-destructive audio:** never modify source audio files.
-- **No floating windows.** Docked panels only. Dark, flat, calm, compact (4 px grid, `theme.css` tokens, Inter, `lucide-solid` icons).
+- **No floating windows**, with one exception (Rami, 2026-11-25): a VST plugin's own window. Docked panels only. Dark, flat, calm, compact (4 px grid, `theme.css` tokens, Inter, `lucide-solid` icons).
 - **A first-time user must be able to use it** (product.md §4.11): every feature reachable through visible controls from the default project, a visible next step, never a tool/JSON error on screen. Menus and popovers must not be clipped by a panel (portal + `position: fixed`; hit-test them in Playwright).
 - Tool errors must tell an LLM how to fix the call (list valid IDs/ranges).
 

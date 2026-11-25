@@ -2944,6 +2944,18 @@ export class FakeTransport implements Transport {
     if (name === "list_param_descriptors") {
       return Promise.resolve().then(() => this.paramDescriptors(args));
     }
+    if (name === "list_plugins") {
+      return Promise.resolve({
+        plugins: [],
+        scanning: false,
+        scanned: 0,
+        total: 0,
+        failed: [],
+      });
+    }
+    if (name === "get_plugin") {
+      return Promise.reject(new Error("no plugin at that id"));
+    }
     if (name === "list_effect_kinds") {
       // `list_effect_kinds` in core.rs: `kind` (the add_effect value),
       // `name` (the display name) and the kind's whole descriptor
@@ -8896,6 +8908,15 @@ export class FakeTransport implements Transport {
         this.tasteProfiles.set(p.id, p);
         return ok({ profile_id: p.id, name: p.name }, false);
       }
+      // Plugins: the fake has none installed.
+      case "add_plugin_effect":
+      case "set_plugin_instrument":
+      case "set_plugin_param":
+      case "open_plugin":
+      case "allow_plugin":
+        return err("invalid_args", "no plugins are known on this machine");
+      case "scan_plugins":
+        return ok({ scanning: true }, false);
       // Multiplayer (M15): host-side commands — the fake stands in
       // for the running host, so no `engine_required` and no real
       // endpoint; the flags model `Net::hosting`/`Net::joined` and

@@ -58,3 +58,24 @@ without the agent, use dice + history + a branch, invite a friend, export, share
 2. Share > invite: a second PC joins, edits show on both sides.
 3. Settings > MCP server on: an edit from an MCP client shows up live.
 4. Close the app while a model downloads: it closes within seconds, no crash.
+
+## VST3 plugins (branch `vst3`, open)
+
+Nothing below has run on Windows yet. Save your own work first: a plugin
+that crashes takes the app with it.
+
+    git fetch
+    git checkout vst3
+    npm install
+    npm run tauri dev
+
+1. Browser > VST plugins > **Find my plugins**. It counts up and ends with a list (the first scan can take minutes). Note every name under "Could not read".
+2. Effect: select Drums, click **Raum** (or Supercharger). The Mixer opens; you hear it on the beat. Move a slider under the effect: the sound changes, Ctrl+Z puts it back.
+3. Click the window icon on that effect. Its real window opens; turn a knob, close the window, Ctrl+Z: the knob is undone.
+4. Instrument: click **Serum** or **Massive**. A track appears. Open its window, pick a preset, draw notes in Piano, press play. Stop mid-note: no note hangs. Loop one bar: no note hangs.
+5. Save, close the app, reopen the project: the same preset and knobs come back.
+6. Export a WAV: the plugins are in it.
+7. Hard ones, one at a time: **Kontakt 7** (load a library), **Battery 4**, one **WaveShell** plugin, **Guitar Rig 6**. Does it load, does its window draw, does typing in it work?
+8. Keep a plugin window open and play at buffer 256 for a minute: any dropouts?
+9. Close the app with a plugin window open: it quits without a crash.
+10. Multiplayer: the other person adds a plugin; yours shows **Allow** and is silent until you click it.

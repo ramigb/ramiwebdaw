@@ -1,0 +1,37 @@
+.plugin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.plugin-note {
+  margin: 0;
+  font-size: 12px;
+}
+.plugin-params {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 200px;
+  overflow-y: auto;
+}
+.plugin-param {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: var(--space-1);
+  font-size: 12px;
+}
+.plugin-param input {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  width: 100%;
+  min-width: 0;
+}
+.plugin-param-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugin-param-value {
+  font-variant-numeric: tabular-nums;
+}

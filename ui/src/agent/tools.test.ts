@@ -142,6 +142,8 @@ describe("buildTools", () => {
             // reach an LLM provider.
             "get_mcp_server",
             "set_mcp_server",
+            // The user decides whether a peer's plugin runs.
+            "allow_plugin",
           ].includes(n),
       );
     expect(names.sort()).toEqual(expected.sort());
@@ -155,6 +157,7 @@ describe("buildTools", () => {
       "add_chat_message",
       "get_mcp_server",
       "set_mcp_server",
+      "allow_plugin",
     ]) {
       expect(tools[hidden]).toBeUndefined();
     }

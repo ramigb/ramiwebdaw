@@ -61,6 +61,9 @@ const NEXT_STEP: Record<string, string> = {
   invalid_version: "The project was made by another version — update the app.",
   invalid_updates: "Those changes couldn't be merged — reload the project.",
   loro: "Something inside the project document failed — try again.",
+  plugin_unavailable: "Check the plugin is installed, then use Find my plugins in the Browser.",
+  plugin_blocked: "Click Allow on the plugin first.",
+  plugin_window: "Close and reopen the project, then try again.",
   sidechain_cycle:
     "That source would feed the strip back into itself — pick a different one.",
   recording_in_progress: "A recording is already running — stop it first.",

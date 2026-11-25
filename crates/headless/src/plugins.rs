@@ -309,11 +309,11 @@ impl Rack {
                 "missing",
                 format!("{} is not installed on this computer.", slot.plugin.name),
             ),
-            Some(Err(m)) => (
+            // The plugin's own reason reaches agents through `get`'s error.
+            _ => (
                 "failed",
-                format!("{} could not start: {m}", slot.plugin.name),
+                format!("{} could not start on this computer.", slot.plugin.name),
             ),
-            None => ("failed", format!("{} is not loaded.", slot.plugin.name)),
         };
         let plugin = self.get(slot.id).ok();
         let (params, total) = plugin.map_or((Vec::new(), 0), |p| p.params(filter, PARAMS_MAX));

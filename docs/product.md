@@ -47,7 +47,7 @@ Consequences:
 3. **The agent's ears are analysis tools.** The LLM can't hear. Rust analysis turns audio into facts it can read (silences, onsets, loudness, pitch, key, BPM, spectrum bands). It can also render its own work offline and analyze the result.
 4. **Live edits, one undo.** Agent edits apply live and you watch them happen. One agent turn = one undo step. After each turn the agent writes a short summary of what it changed.
 5. **Non-destructive audio.** Source audio files are never modified. Cut, trim, fade, normalize, and gain are all clip settings.
-6. **Calm, compact UI.** Dark, flat, one accent color. Compact, consistent spacing on a 4 px grid: a creative tool, not a web page (FL Studio-ish density). Icons where they help, with the name in the tooltip. Docked panels only: **no floating windows, ever.** No hidden right-click-only features (a right-click menu can only be a shortcut for a visible control).
+6. **Calm, compact UI.** Dark, flat, one accent color. Compact, consistent spacing on a 4 px grid: a creative tool, not a web page (FL Studio-ish density). Icons where they help, with the name in the tooltip. Docked panels only: **no floating windows**, except a VST plugin's own window (Rami, 2026-11-25). No hidden right-click-only features (a right-click menu can only be a shortcut for a visible control).
 7. **Track = instrument + mixer strip.** No separate channel-to-mixer-insert wiring (Rami's FL pain point).
 8. **Simple piano roll.** Draw, select, move, resize, delete, velocity. No tool bloat in Phase 0.
 9. **Explore, don't edit.** Nothing is ever really lost: alternatives stack, history scrubs, branches fork. Prefer "add an alternative" over "overwrite" wherever it's natural (the agent's rewrites of an existing pattern go into the stack as a new alternative by default).
@@ -238,8 +238,8 @@ Consequences:
 
 ## 8. Not in Phase 0
 
-MIDI keyboard/controller input · VST/CLAP plugins (Phase 1) · AI mastering (Phase 1) · stems and MIDI export · tempo changes and other time signatures · time-stretching audio · slide notes · piano roll quick tools (chord stamp, strum, arp, humanize) · hi-hat rolls/ratchets · audio-input LLMs · audio generation · light theme · Mac/Linux builds · accounts · a sync server (P2P only) · voice commands / jam mode by voice · parallel agent variations · "evolve from favorites" · per-person permissions in multiplayer.
+MIDI keyboard/controller input · CLAP plugins · AI mastering (Phase 1) · stems and MIDI export · tempo changes and other time signatures · time-stretching audio · slide notes · piano roll quick tools (chord stamp, strum, arp, humanize) · hi-hat rolls/ratchets · audio-input LLMs · audio generation · light theme · Mac/Linux builds · accounts · a sync server (P2P only) · voice commands / jam mode by voice · parallel agent variations · "evolve from favorites" · per-person permissions in multiplayer.
 
 ## 9. Later phases (from idea.md)
-- **Phase 1:** VST3 + CLAP hosting (VST3 SDK is MIT since v3.8, Oct 2025; Rust hosting: `clack-host` for CLAP, VST3 via the SDK over FFI), AI mastering, MIDI keyboard, Mac build.
+- **Phase 1:** VST3 hosting (first version built 2026-11-25, see architecture.md Deviations) + CLAP hosting (VST3 SDK is MIT since v3.8, Oct 2025; Rust hosting: `clack-host` for CLAP, VST3 via the SDK over FFI), AI mastering, MIDI keyboard, Mac build.
 - **Someday:** audio generation (cloud or local), audio-to-audio.

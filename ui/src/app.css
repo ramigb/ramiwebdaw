@@ -2173,6 +2173,7 @@ input[type="password"]:focus {
    the slot controls (edit-params/bypass/up/down/remove) take a second
    row so even long names like "Compressor" never clip behind them. */
 .fx-name {
+  display: block;
   flex: none;
   width: 100%;
   min-height: 20px;

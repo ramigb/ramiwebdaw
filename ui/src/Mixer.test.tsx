@@ -404,6 +404,7 @@ describe("mixer insert chains", () => {
         "delay",
         "compressor",
         "limiter",
+        "scan-plugins",
       ]),
     );
     fireEvent.change(picker, { target: { value: "eq" } });

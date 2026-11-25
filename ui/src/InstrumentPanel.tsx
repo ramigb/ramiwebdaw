@@ -32,6 +32,7 @@ import {
   type PatternView,
 } from "./openPattern";
 import SlicerView from "./SlicerView";
+import PluginControls from "./PluginControls";
 import { baseName, SAMPLE_DRAG_MIME } from "./Browser";
 import { kindOf, type InstrumentKind } from "./trackActions";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
@@ -257,6 +258,7 @@ const KIND_LABELS: Record<InstrumentKind, string> = {
   synth: "Synth",
   melodic: "Melodic sampler",
   slicer: "Slicer",
+  plugin: "Plugin",
   none: "Instrument",
 };
 
@@ -544,7 +546,14 @@ export default function InstrumentPanel(props: {
   const showSlicerPick = () =>
     kind() !== "slicer" && slicerPickFor() === trackId();
 
-  const instrumentLabel = () => KIND_LABELS[kind()];
+  const pluginName = (): string => {
+    const i = track()?.kind?.instrument as
+      { plugin?: { name?: unknown } } | undefined;
+    return typeof i?.plugin?.name === "string" ? i.plugin.name : "Plugin";
+  };
+
+  const instrumentLabel = () =>
+    kind() === "plugin" ? pluginName() : KIND_LABELS[kind()];
 
   onMount(() => {
     props.transport
@@ -1169,6 +1178,8 @@ export default function InstrumentPanel(props: {
         return "Click steps in Steps (F6) to make a beat. Drag a Browser sample onto a row to swap that pad.";
       case "synth":
         return "Draw notes in Piano (F7), or play them on your computer keys (Z, X, C…).";
+      case "plugin":
+        return "Open its window to pick a sound, then draw notes in Piano (F7).";
       case "melodic":
         return melodicSample() && enumValue(melodicSample()!) === ""
           ? "1. Pick a sample below, or drag one from the Browser onto this panel.  2. Draw notes in Piano (F7)."
@@ -1249,6 +1260,15 @@ export default function InstrumentPanel(props: {
             <p class="iparam-hint inext" data-testid="instrument-next">
               {nextStep()}
             </p>
+          </Show>
+          <Show when={kind() === "plugin" && trackId() !== undefined}>
+            <PluginControls
+              transport={props.transport}
+              id={trackId()!}
+              name={pluginName()}
+              readOnly={props.context()?.previewing != null}
+              version={props.context()}
+            />
           </Show>
           {/* A pending Slicer pick shows ONLY the Source/Import… row
               and its hint: the track's own controls (kit pads, capture,

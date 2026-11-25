@@ -18,6 +18,10 @@ date when adding dependencies or pinned model downloads.
 | iroh | 1.5 | MIT OR Apache-2.0 | crates/net (P2P QUIC endpoint, ALPN rdaw/sync/1, invite handshake) |
 | postcard | 1.1 | MIT OR Apache-2.0 | crates/net (binary wire encoding for frames and tickets) |
 | base64 | 0.22 | MIT OR Apache-2.0 | crates/net (rdaw1 ticket text, base64url) |
+| base64 | 0.23 | MIT OR Apache-2.0 | crates/headless (plugin state in the project) |
+| vst3-host | 0.11.1 | MIT | crates/headless (VST3 plugin hosting) |
+| vst3 | 0.3 | MIT OR Apache-2.0 | via vst3-host (bindings over the MIT VST3 SDK headers) |
+| winapi | 0.3 | MIT OR Apache-2.0 | crates/headless (Windows only: plugin thread message loop) |
 | getrandom | 0.3 | MIT OR Apache-2.0 | crates/net (32-byte invite secrets) |
 | log | 0.4 | MIT OR Apache-2.0 | crates/net (warnings for dropped untrusted sync frames) |
 | tokio-tungstenite | 0.30 | MIT | crates/headless (WebSocket server for --ws, dev-only client for tests) |

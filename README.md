@@ -106,7 +106,8 @@ bash scripts/fetch-models.sh
 - The in-app agent can't read or change the MCP server settings (so the token stays out of the chat). MCP clients can.
 - Exporting to an existing file path overwrites it without asking.
 - Audio uses WASAPI only (no ASIO), and local AI runs on the CPU only.
-- No MIDI controllers, plugins (VST/CLAP), tempo changes or meters other than 4/4. Mac and Linux desktop builds are untested.
+- VST3 plugins run inside the app (a crashing plugin takes the app with it), without delay compensation or automation of their controls. Only a Linux test plugin was run so far; **Windows is not yet checked**.
+- No MIDI controllers, VST2/CLAP plugins, tempo changes or meters other than 4/4. Mac and Linux desktop builds are untested.
 - An invite gives full edit rights. Share it only with people you trust.
 
 ## How it works

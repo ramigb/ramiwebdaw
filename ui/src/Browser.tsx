@@ -38,6 +38,7 @@ import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import {
   addInstrumentTrack as addTrackWith,
+  addPluginTrack,
   addSlicerTrack,
   focusTrack,
   freePadKey,
@@ -53,6 +54,7 @@ import {
   Plus,
   Scissors,
 } from "lucide-solid";
+import { createPluginList, type InstalledPlugin } from "./PluginControls";
 import { dropAudioFiles } from "./audioDrop";
 import { pickPaths } from "./pickPath";
 import { latestAudioId } from "./latestAudio";
@@ -661,6 +663,34 @@ export default function Browser(props: {
       );
   };
 
+  const plugins = createPluginList(() => props.transport);
+
+  // An instrument becomes a new track; an effect goes on the selected
+  // track (the master when none is), and the Mixer opens to show it.
+  const addPlugin = (p: InstalledPlugin) => {
+    const ctx = props.context?.();
+    const strip = openPatternTarget(ctx).trackId ?? "master";
+    const done = p.instrument
+      ? addPluginTrack(props.transport, p).then((id) =>
+          focusTrack(props.transport, ctx, id),
+        )
+      : props.transport
+          .dispatch({
+            cmd: "add_plugin_effect",
+            args: { track: strip, plugin: p.uid },
+          })
+          .then((r) => {
+            if (!r.ok) throw new DispatchError(r.error.code, r.error.message);
+            return props.transport.dispatch({
+              cmd: "show",
+              args: { view: "mixer" },
+            });
+          });
+    done
+      .then(() => setTrackError(null))
+      .catch((e: unknown) => setTrackError(uiError(`add ${p.name}`, e)));
+  };
+
   // ---- Right-click menus: what you can do with this item, given the
   // selected track. Items that don't fit are disabled with a reason.
   const [menu, setMenu] = createSignal<MenuState | null>(null);
@@ -1141,6 +1171,71 @@ export default function Browser(props: {
             {trackError()!.text}
           </p>
         </Show>
+      </section>
+
+      <section
+        class="browser-section"
+        data-testid="browser-plugins"
+        aria-label="VST plugins"
+      >
+        <h2 class="browser-heading">VST plugins</h2>
+        <button
+          type="button"
+          class="browser-action"
+          data-testid="browser-plugins-scan"
+          title="Look for VST3 plugins in this computer's standard plugin folders."
+          disabled={plugins.list().scanning}
+          onClick={plugins.scan}
+        >
+          {plugins.list().scanning
+            ? `Looking… ${plugins.list().scanned} of ${plugins.list().total}`
+            : "Find my plugins"}
+        </button>
+        <Show
+          when={
+            !plugins.list().scanning && plugins.list().plugins.length === 0
+          }
+        >
+          <p class="browser-note" data-testid="browser-plugins-empty">
+            No plugins yet. Click Find my plugins to look for VST3 plugins on
+            this computer.
+          </p>
+        </Show>
+        <Show when={plugins.list().failed.length > 0}>
+          <p class="browser-note" title={plugins.list().failed.join(", ")}>
+            Could not read: {plugins.list().failed.join(", ")}
+          </p>
+        </Show>
+        <Show when={plugins.error() !== null}>
+          <p
+            class="field-error"
+            role="alert"
+            title={plugins.error()!.detail}
+          >
+            {plugins.error()!.text}
+          </p>
+        </Show>
+        <ul class="browser-list">
+          <For each={plugins.list().plugins}>
+            {(p) => (
+              <li
+                class="browser-item browser-instrument"
+                data-testid={`browser-plugin-${p.uid}`}
+                title={
+                  p.instrument
+                    ? `${p.name} (${p.vendor}): click adds a track that plays it.`
+                    : `${p.name} (${p.vendor}): click adds it to the selected track, or to the master when none is selected.`
+                }
+                onClick={() => addPlugin(p)}
+              >
+                <span class="browser-item-name">{p.name}</span>
+                <span class="browser-note">
+                  {p.instrument ? "instrument" : "effect"}
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
       </section>
 
       <Show

@@ -9,7 +9,7 @@ import type { Command, Transport } from "./transport";
 import { viewState } from "./openPattern";
 import { DispatchError } from "./uiError";
 
-export type InstrumentKind = "kit" | "synth" | "melodic" | "slicer" | "none";
+export type InstrumentKind = "kit" | "synth" | "melodic" | "slicer" | "plugin" | "none";
 
 /** What a track's instrument is, from the (untrusted) mirror. */
 export const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
@@ -18,6 +18,7 @@ export const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
   if (i?.type === "sampler" && i.mode?.type === "melodic") return "melodic";
   if (i?.type === "sampler" && i.mode?.type === "kit") return "kit";
   if (i?.type === "slicer") return "slicer";
+  if (i?.type === "plugin") return "plugin";
   return "none";
 };
 
@@ -151,6 +152,33 @@ export function addSlicerTrack(
     await send({
       cmd: "set_instrument",
       args: { track: t.track_id, preset: "slicer", audio },
+    });
+    await addPatternWithClip(send, t.track_id);
+    return t.track_id;
+  });
+}
+
+/** An instrument track playing a VST plugin, ready to play: one undo
+ * step. */
+export function addPluginTrack(
+  transport: Transport,
+  plugin: { uid: string; name: string },
+): Promise<string> {
+  return inTx(transport, `Add ${plugin.name}`, async (send) => {
+    const t = await send({
+      cmd: "add_track",
+      args: { kind: "instrument", name: plugin.name },
+    });
+    if (typeof t.track_id !== "string") {
+      throw new Error("add_track returned no track_id");
+    }
+    await send({
+      cmd: "set_plugin_instrument",
+      args: { track: t.track_id, plugin: plugin.uid },
+    });
+    await send({
+      cmd: "set_track_role",
+      args: { track: t.track_id, role: "lead" },
     });
     await addPatternWithClip(send, t.track_id);
     return t.track_id;

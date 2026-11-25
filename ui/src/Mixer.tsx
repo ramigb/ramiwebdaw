@@ -32,9 +32,10 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
-import { ArrowDown, ArrowUp, Power, SlidersHorizontal, X } from "lucide-solid";
+import { AppWindow, ArrowDown, ArrowUp, Power, SlidersHorizontal, X } from "lucide-solid";
 import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
+import PluginControls, { createPluginList } from "./PluginControls";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import {
   flashStatus,
@@ -63,6 +64,8 @@ interface StripView {
     params: Record<string, number>;
     bypass: boolean;
     sidechain: string | null;
+    /** The hosted plugin's name on a `plugin` insert. */
+    plugin: string | null;
   }[];
   mute: boolean;
   solo: boolean;
@@ -145,6 +148,11 @@ function parseStrip(raw: unknown): StripView {
             params,
             bypass: f.bypass === true,
             sidechain: typeof f.sidechain === "string" ? f.sidechain : null,
+            plugin:
+              typeof (f.plugin as { name?: unknown } | undefined)?.name ===
+              "string"
+                ? (f.plugin as { name: string }).name
+                : null,
           },
         ];
       })
@@ -555,6 +563,12 @@ export default function Mixer(props: {
   const kindName = (kind: string): string =>
     effectKinds().find((k) => k.kind === kind)?.name ?? kind;
 
+  /** An insert's display name: the plugin's own name on a VST slot. */
+  const fxName = (f: { kind: string; plugin: string | null }): string =>
+    f.plugin ?? kindName(f.kind);
+
+  const plugins = createPluginList(() => props.transport);
+
   /** The param descriptor table of an insert kind ([] for a kind the
    * registry doesn't know — e.g. an effect added before the query
    * landed or a kind from a newer core). */
@@ -770,14 +784,31 @@ export default function Mixer(props: {
                               bypassed: f.bypass,
                               expanded: expanded(),
                             }}
-                            title={`${kindName(f.kind)} on "${s.name}" — click to ${expanded() ? "collapse" : "expand"} its parameters.`}
+                            title={`${fxName(f)} on "${s.name}" — click to ${expanded() ? "collapse" : "expand"} its parameters.`}
                             onClick={() =>
                               setExpandedFx(expanded() ? null : key())
                             }
                           >
-                            {kindName(f.kind)}
+                            {fxName(f)}
                           </button>
                           <div class="fx-ctls">
+                            <Show when={f.kind === "plugin"}>
+                              <button
+                                type="button"
+                                class="fx-ctl"
+                                data-testid={`fx-window-${f.id}`}
+                                aria-label={`Open ${fxName(f)}'s window`}
+                                title={`Open ${fxName(f)}'s own window.`}
+                                onClick={() =>
+                                  run(
+                                    { cmd: "open_plugin", args: { id: f.id } },
+                                    s.id,
+                                  )
+                                }
+                              >
+                                <AppWindow />
+                              </button>
+                            </Show>
                             {/* C-320: a dedicated expand/collapse button
                                 so the params are findable by sight — the
                                 .fx-name button above does the same local
@@ -787,8 +818,8 @@ export default function Mixer(props: {
                               class="fx-ctl"
                               data-testid={`fx-edit-${f.id}`}
                               aria-expanded={expanded()}
-                              aria-label={`${expanded() ? "Hide" : "Edit"} ${kindName(f.kind)} parameters`}
-                              title={`${expanded() ? "Hide" : "Edit"} ${kindName(f.kind)} parameters`}
+                              aria-label={`${expanded() ? "Hide" : "Edit"} ${fxName(f)} parameters`}
+                              title={`${expanded() ? "Hide" : "Edit"} ${fxName(f)} parameters`}
                               onClick={() =>
                                 setExpandedFx(expanded() ? null : key())
                               }
@@ -800,9 +831,9 @@ export default function Mixer(props: {
                               class="fx-ctl"
                               data-testid={`fx-bypass-${f.id}`}
                               aria-pressed={f.bypass}
-                              aria-label={`${f.bypass ? "Un-bypass" : "Bypass"} ${kindName(f.kind)}`}
+                              aria-label={`${f.bypass ? "Un-bypass" : "Bypass"} ${fxName(f)}`}
                               disabled={readOnly()}
-                              title={`${f.bypass ? "Un-bypass" : "Bypass"} this ${kindName(f.kind)} — a bypassed slot passes audio through untouched (undoable).`}
+                              title={`${f.bypass ? "Un-bypass" : "Bypass"} this ${fxName(f)} — a bypassed slot passes audio through untouched (undoable).`}
                               onClick={() =>
                                 run(
                                   {
@@ -823,7 +854,7 @@ export default function Mixer(props: {
                               type="button"
                               class="fx-ctl"
                               data-testid={`fx-up-${f.id}`}
-                              aria-label={`Move ${kindName(f.kind)} earlier`}
+                              aria-label={`Move ${fxName(f)} earlier`}
                               disabled={readOnly() || i() === 0}
                               title="Move this effect one slot earlier in the chain (undoable)."
                               onClick={() =>
@@ -846,7 +877,7 @@ export default function Mixer(props: {
                               type="button"
                               class="fx-ctl"
                               data-testid={`fx-down-${f.id}`}
-                              aria-label={`Move ${kindName(f.kind)} later`}
+                              aria-label={`Move ${fxName(f)} later`}
                               disabled={
                                 readOnly() || i() === s.strip.fx.length - 1
                               }
@@ -871,9 +902,9 @@ export default function Mixer(props: {
                               type="button"
                               class="fx-ctl"
                               data-testid={`fx-remove-${f.id}`}
-                              aria-label={`Remove ${kindName(f.kind)}`}
+                              aria-label={`Remove ${fxName(f)}`}
                               disabled={readOnly()}
-                              title={`Remove this ${kindName(f.kind)} from the chain (undoable).`}
+                              title={`Remove this ${fxName(f)} from the chain (undoable).`}
                               onClick={() =>
                                 run(
                                   {
@@ -889,12 +920,21 @@ export default function Mixer(props: {
                           </div>
                           <Show when={expanded()}>
                             <div class="fx-params">
+                              <Show when={f.kind === "plugin"}>
+                                <PluginControls
+                                  transport={props.transport}
+                                  id={f.id}
+                                  name={fxName(f)}
+                                  readOnly={readOnly()}
+                                  version={props.context()}
+                                />
+                              </Show>
                               <For each={paramsFor(f.kind)}>
                                 {(d) => (
                                   <div class="fx-param">
                                     <span
                                       class="fx-param-name"
-                                      title={`${d.name} on this ${kindName(f.kind)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
+                                      title={`${d.name} on this ${fxName(f)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
                                     >
                                       {d.name}
                                     </span>
@@ -908,7 +948,7 @@ export default function Mixer(props: {
                                         f.params[d.name] ?? d.default
                                       }
                                       format={(v) => paramLabel(v, d)}
-                                      title={`${d.name} on this ${kindName(f.kind)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
+                                      title={`${d.name} on this ${fxName(f)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
                                       disabled={readOnly()}
                                       onCommit={(v) =>
                                         run(
@@ -1003,7 +1043,17 @@ export default function Mixer(props: {
                   onChange={(e) => {
                     const kind = e.currentTarget.value;
                     e.currentTarget.value = "";
-                    if (kind !== "") {
+                    if (kind === "scan-plugins") {
+                      plugins.scan();
+                    } else if (kind.startsWith("vst:")) {
+                      run(
+                        {
+                          cmd: "add_plugin_effect",
+                          args: { track: s.id, plugin: kind.slice(4) },
+                        },
+                        s.id,
+                      );
+                    } else if (kind !== "") {
                       run(
                         { cmd: "add_effect", args: { track: s.id, kind } },
                         s.id,
@@ -1015,6 +1065,21 @@ export default function Mixer(props: {
                   <For each={effectKinds()}>
                     {(k) => <option value={k.kind}>{k.name}</option>}
                   </For>
+                  <optgroup label="VST plugins">
+                    <For
+                      each={plugins.list().plugins.filter((p) => !p.instrument)}
+                    >
+                      {(p) => <option value={`vst:${p.uid}`}>{p.name}</option>}
+                    </For>
+                    <option
+                      value="scan-plugins"
+                      disabled={plugins.list().scanning}
+                    >
+                      {plugins.list().scanning
+                        ? `Looking… ${plugins.list().scanned}/${plugins.list().total}`
+                        : "Find my plugins…"}
+                    </option>
+                  </optgroup>
                 </select>
                 <Show when={stripErrors()[s.id] !== undefined}>
                   <p
