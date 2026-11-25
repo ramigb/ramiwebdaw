@@ -106,7 +106,16 @@ bash scripts/fetch-models.sh
 - The in-app agent can't read or change the MCP server settings (so the token stays out of the chat). MCP clients can.
 - Exporting to an existing file path overwrites it without asking.
 - Audio uses WASAPI only (no ASIO), and local AI runs on the CPU only.
-- VST3 plugins run inside the app (a crashing plugin takes the app with it), without delay compensation or automation of their controls. Only a Linux test plugin was run so far; **Windows is not yet checked**.
+- VST3 plugins (branch `vst3`): only a Linux test plugin has run so far; **Windows is not yet checked**. Known limits:
+  - A plugin runs inside the app: if it crashes, the app crashes (the scan is safe, it runs each plugin apart).
+  - Loading a heavy plugin (Kontakt) freezes the app until it is loaded.
+  - No delay compensation: plugins with look-ahead or linear-phase sound slightly late.
+  - Plugin knobs can't be automated. No sidechain into plugins, only the main stereo output, no per-note pitch (detune) into instruments.
+  - What you change in a plugin's own window is stored when you do the next thing in the app. Changes the plugin doesn't announce (like picking a Kontakt library) are only caught when you close its window.
+  - While the plugin's thread is busy (a plugin's own file dialog), its sliders and saving wait up to 3 s, then give up and retry later.
+  - In a shared session, a plugin someone else adds stays silent until you click Allow. Opening a project file loads its plugins without asking.
+  - Waves shells (and other files with several plugins and no `moduleinfo.json`) may list some instruments as effects.
+  - VST2 and CLAP are not supported.
 - No MIDI controllers, VST2/CLAP plugins, tempo changes or meters other than 4/4. Mac and Linux desktop builds are untested.
 - An invite gives full edit rights. Share it only with people you trust.
 
