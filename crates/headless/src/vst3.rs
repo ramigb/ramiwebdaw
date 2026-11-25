@@ -35,6 +35,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long any other call waits. Short: a plugin showing its own file
 /// dialog holds the thread, and the caller holds the dispatcher.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// The wait gave up; the call itself still runs later.
+const NO_ANSWER: &str = "the plugin did not answer";
 /// Window and host-request service interval.
 const TICK: Duration = Duration::from_millis(15);
 
@@ -135,8 +137,7 @@ fn on_plugin_thread<R: Send + 'static>(
     plugin_thread()
         .send(job)
         .map_err(|_| "the plugin thread stopped".to_string())?;
-    rx.recv_timeout(timeout)
-        .map_err(|_| "the plugin did not answer".to_string())
+    rx.recv_timeout(timeout).map_err(|_| NO_ANSWER.to_string())
 }
 
 #[cfg(windows)]
@@ -481,7 +482,9 @@ impl HostedPlugin for Vst3Plugin {
 
     fn open_window(&self) -> Result<(), String> {
         let shared = self.shared();
-        on_plugin_thread(CALL_TIMEOUT, move || {
+        // Big plugins (FM8, Kontakt) take seconds to draw their window.
+        // A slow window is still coming: only a real failure is an error.
+        let opened = on_plugin_thread(CALL_TIMEOUT, move || {
             let open = LIVE.with(|l| {
                 l.borrow().iter().any(|(w, win)| {
                     w.as_ptr() == Arc::as_ptr(&shared)
@@ -502,7 +505,11 @@ impl HostedPlugin for Vst3Plugin {
                 }
             });
             Ok(())
-        })?
+        });
+        match opened {
+            Err(e) if e == NO_ANSWER => Ok(()),
+            other => other?,
+        }
     }
 
     fn audition(&self, note: PluginNote) {
