@@ -33,6 +33,7 @@ import {
 } from "./openPattern";
 import SlicerView from "./SlicerView";
 import PluginControls from "./PluginControls";
+import Knob, { knobColor } from "./Knob";
 import { baseName, SAMPLE_DRAG_MIME } from "./Browser";
 import { kindOf, type InstrumentKind } from "./trackActions";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
@@ -292,8 +293,7 @@ function ParamSlider(props: {
   let committed = Number.NaN;
   const shown = () => draft() ?? props.value();
 
-  const commit = (el: HTMLInputElement) => {
-    const raw = Number(el.value);
+  const commitValue = (raw: number) => {
     const v = props.desc.kind === "int" ? Math.round(raw) : raw;
     setDraft(null);
     if (!Number.isFinite(v) || v === props.value() || v === committed) {
@@ -319,31 +319,33 @@ function ParamSlider(props: {
         ),
       );
   };
+  const commit = (el: HTMLInputElement) => commitValue(Number(el.value));
 
   const label = () =>
     `${displayName(props.desc.name)}${props.desc.unit !== null ? ` (${props.desc.unit})` : ""}`;
   return (
-    <label class="iparam">
-      <span class="iparam-name">{label()}</span>
-      <input
-        type="range"
-        data-testid={`param-${props.desc.name}`}
-        min={props.desc.min ?? 0}
-        max={props.desc.max ?? 1}
-        step={props.desc.kind === "int" ? 1 : "any"}
-        value={shown()}
-        title={`${label()}: drag previews the value; releasing commits it to the instrument.`}
-        onInput={(e) => {
-          // First move of a new gesture: re-arm the commit dedupe so a
-          // repeated target value isn't swallowed by the last gesture.
-          if (draft() === null) committed = Number.NaN;
-          setDraft(Number(e.currentTarget.value));
-        }}
-        onChange={(e) => commit(e.currentTarget)}
-        onPointerUp={(e) => commit(e.currentTarget)}
-      />
-      <span class="iparam-value">{valueText(shown(), props.desc)}</span>
-    </label>
+    <Knob
+      testId={`param-${props.desc.name}`}
+      label={displayName(props.desc.name)}
+      valueText={valueText(shown(), props.desc)}
+      value={shown()}
+      min={props.desc.min ?? 0}
+      max={props.desc.max ?? 1}
+      step={props.desc.kind === "int" ? 1 : "any"}
+      color={knobColor(props.desc.name)}
+      title={`${label()}: drag up/down to preview; releasing commits it to the instrument.`}
+      onPreview={(v) => {
+        if (draft() === null) committed = Number.NaN;
+        setDraft(v);
+      }}
+      onCommit={commitValue}
+      onRangeInput={(e) => {
+        if (draft() === null) committed = Number.NaN;
+        setDraft(Number(e.currentTarget.value));
+      }}
+      onRangeChange={(e) => commit(e.currentTarget)}
+      onRangePointerUp={(e) => commit(e.currentTarget)}
+    />
   );
 }
 
@@ -419,8 +421,7 @@ function PadSlider(props: {
   let committed = Number.NaN;
   const shown = () => draft() ?? props.value();
 
-  const commit = (el: HTMLInputElement) => {
-    const raw = Number(el.value);
+  const commitValue = (raw: number) => {
     const v = props.desc.kind === "int" ? Math.round(raw) : raw;
     setDraft(null);
     if (props.readOnly()) return;
@@ -444,31 +445,34 @@ function PadSlider(props: {
         ),
       );
   };
+  const commit = (el: HTMLInputElement) => commitValue(Number(el.value));
 
   const label = () =>
     `${props.label}${props.unit !== "" ? ` (${props.unit})` : ""}`;
   return (
-    <label class="iparam">
-      <span class="iparam-name">{label()}</span>
-      <input
-        type="range"
-        data-testid={`pad-param-${props.desc.name}`}
-        min={props.desc.min ?? 0}
-        max={props.desc.max ?? 1}
-        step={props.desc.kind === "int" ? 1 : "any"}
-        value={shown()}
-        title={`${label()}: drag previews the value; releasing commits it to the pad.`}
-        onInput={(e) => {
-          // First move of a new gesture: re-arm the commit dedupe so a
-          // repeated target value isn't swallowed by the last gesture.
-          if (draft() === null) committed = Number.NaN;
-          setDraft(Number(e.currentTarget.value));
-        }}
-        onChange={(e) => commit(e.currentTarget)}
-        onPointerUp={(e) => commit(e.currentTarget)}
-      />
-      <span class="iparam-value">{fmt(shown(), props.desc)}</span>
-    </label>
+    <Knob
+      testId={`pad-param-${props.desc.name}`}
+      label={props.label}
+      valueText={fmt(shown(), props.desc)}
+      value={shown()}
+      min={props.desc.min ?? 0}
+      max={props.desc.max ?? 1}
+      step={props.desc.kind === "int" ? 1 : "any"}
+      color={knobColor(props.desc.name)}
+      disabled={props.readOnly()}
+      title={`${label()}: drag up/down to preview; releasing commits it to the pad.`}
+      onPreview={(v) => {
+        if (draft() === null) committed = Number.NaN;
+        setDraft(v);
+      }}
+      onCommit={commitValue}
+      onRangeInput={(e) => {
+        if (draft() === null) committed = Number.NaN;
+        setDraft(Number(e.currentTarget.value));
+      }}
+      onRangeChange={(e) => commit(e.currentTarget)}
+      onRangePointerUp={(e) => commit(e.currentTarget)}
+    />
   );
 }
 
@@ -1357,6 +1361,25 @@ export default function InstrumentPanel(props: {
             </div>
           </Show>
           <Show when={kind() === "kit" && pad() !== null && !showSlicerPick()}>
+            <div class="quick-pads" data-testid="quick-pads" aria-label="Quick pads">
+              <span class="quick-pads-label">QUICK PADS:</span>
+              <For each={pads().slice(0, 8)}>
+                {(p) => (
+                  <button
+                    type="button"
+                    class="quick-pad-btn"
+                    aria-pressed={p.id === padId()}
+                    title={`Select ${p.label} pad`}
+                    onClick={() => {
+                      const tid = trackId();
+                      if (tid !== undefined) setPadPick({ track: tid, pad: p.id });
+                    }}
+                  >
+                    {p.label.slice(0, 3).toUpperCase()}
+                  </button>
+                )}
+              </For>
+            </div>
             <div class="pad-strip" data-testid="pad-strip">
               <label class="iparam">
                 <span class="iparam-name">Pad</span>

@@ -172,6 +172,7 @@ export interface ProjectContext {
   project: {
     name: string;
     tempo_bpm: number;
+    key?: { root: string; scale: string };
     schema_version: number;
     tracks?: ContextTrack[];
     patterns?: Record<string, ContextPattern>;

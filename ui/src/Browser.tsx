@@ -1075,6 +1075,23 @@ export default function Browser(props: {
     );
   };
 
+  const isPresetLoaded = (presetId: string): boolean => {
+    const ctx = props.context?.();
+    const id = openPatternTarget(ctx).trackId;
+    const t = ctx?.project.tracks?.find((tr) => tr.id === id);
+    const inst = t?.kind?.instrument;
+    if (!inst) return false;
+    if (inst.type === "sampler") {
+      if (inst.mode?.type === "kit") return presetId === "starter_kit";
+      if (inst.mode?.type === "melodic") return presetId === "melodic_sampler";
+    }
+    if (inst.type === "slicer") return presetId === "slicer";
+    if (inst.type === "synth") {
+      return presetId === "808" || presetId === "synth";
+    }
+    return false;
+  };
+
   return (
     <div
       class="browser"
@@ -1163,14 +1180,19 @@ export default function Browser(props: {
         <Show when={isOpen("audio")}>
           <button
             type="button"
-            class="browser-action"
+            class="browser-dropzone"
             data-testid="browser-import-audio"
             aria-label="Import audio"
             title="Import a WAV or MP3 file from your computer onto a new audio track in the Playlist."
             onClick={onImportClick}
           >
-            <FileUp />
-            Import audio
+            <span class="browser-dropzone-title">
+              <FileUp />
+              Import Audio File
+            </span>
+            <span class="browser-dropzone-sub">
+              WAV or MP3, or drop one on the timeline
+            </span>
           </button>
           <Show when={importFieldOpen()}>
             <div class="browser-field" data-testid="browser-import-row">
@@ -1247,6 +1269,7 @@ export default function Browser(props: {
                 <>
                   <li
                     class="browser-item browser-instrument"
+                    classList={{ "is-loaded": isPresetLoaded(p.id) }}
                     data-testid={`browser-instrument-${p.id}`}
                     title={`${p.name}: click adds a track with this instrument; right-click for more.`}
                     onClick={() => addInstrumentTrack(p.id, p.name)}
@@ -1254,6 +1277,9 @@ export default function Browser(props: {
                   >
                     <InstrumentIcon preset={p.id} />
                     <span class="browser-item-name">{p.name}</span>
+                    <Show when={isPresetLoaded(p.id)}>
+                      <span class="browser-loaded-pill">LOADED</span>
+                    </Show>
                   </li>
                   {/* With nothing imported to chop, the Slicer entry
                       opens its own docked "pick a file" step right
@@ -1446,8 +1472,14 @@ export default function Browser(props: {
                   onClick={() => addPlugin(p)}
                 >
                   <span class="browser-item-name">{p.name}</span>
-                  <span class="browser-tag">
-                    {p.instrument ? "inst" : "fx"}
+                  <span
+                    class="browser-plugin-badge"
+                    classList={{
+                      "is-inst": p.instrument,
+                      "is-fx": !p.instrument,
+                    }}
+                  >
+                    {p.instrument ? "Inst" : "Effect"}
                   </span>
                 </li>
               )}

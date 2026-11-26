@@ -1,33 +1,47 @@
 /*
- * RamiWebDAW theme tokens. The single source of truth for look and feel:
- * dark only, flat (no gradients, no shadows), one accent color, a compact
- * 4 px grid (a creative tool, not a web page), text never below 12 px. Components must use these custom properties only.
+ * RamiWebDAW theme tokens. Single source of truth for look and feel:
+ * obsidian dark studio palette with luminous cyan, violet (AI), emerald,
+ * amber, and crimson accents on a compact 4 px grid, text never below 12 px.
  */
 :root {
   color-scheme: dark;
 
   /* Background layers, deepest first. */
-  --bg-0: #101114; /* app background */
-  --bg-1: #17191e; /* docked panels */
-  --bg-2: #20242b; /* raised surfaces: inputs, hovered rows */
+  --bg-0: #090b10; /* canvas, timeline, waveform wells */
+  --bg-1: #0f121a; /* docked panels */
+  --bg-2: #161b28; /* raised surfaces: buttons, inputs, cards */
+  --bg-3: #1e2436; /* hovered / elevated surfaces, knob bodies */
 
   /* Text. */
-  --text-primary: #e7e9ee;
-  --text-secondary: #a9aeba;
-  --text-muted: #6d7280;
+  --text-primary: #edf1fc;
+  --text-secondary: #98a3c2;
+  --text-muted: #5d6785;
 
-  /* The one accent color (selection, focus, active controls). */
-  --accent: #4f8cff;
+  /* Primary cyan accent (transport play, active view, playhead, selection). */
+  --accent: #22d3ee;
+  --accent-dim: rgba(34, 211, 238, 0.14);
+  --accent-glow: rgba(34, 211, 238, 0.28);
 
-  /* Rejected commands and other errors. */
-  --danger: #e5484d;
+  /* AI / Copilot & Energy curve violet accent. */
+  --accent-ai: #9333ea;
+  --accent-ai-bright: #c084fc;
+  --accent-ai-dim: rgba(147, 51, 234, 0.18);
+  --accent-ai-glow: rgba(168, 85, 247, 0.32);
 
-  /* A caution that isn't an error ("the mix is silent") — the
-   * --track-3 yellow, the palette's only warning hue. */
-  --warning: var(--track-3);
+  /* Semantic studio accents. */
+  --accent-emerald: #10b981;
+  --accent-amber: #f59e0b;
+
+  /* Rejected commands, record arm, end markers. */
+  --danger: #f43f5e;
+  --danger-dim: rgba(244, 63, 94, 0.16);
+
+  /* A caution that isn't an error ("the mix is silent"). */
+  --warning: var(--accent-amber);
 
   /* Borders between docked regions and inside panels. */
-  --border: #2a2e36;
+  --border: #22283a;
+  --border-strong: #323b56;
 
   /* Spacing on a compact 4 px grid. */
   --space-1: 4px;
@@ -47,29 +61,31 @@
   --font-sans:
     "Inter Variable", "Segoe UI", system-ui, -apple-system, Roboto, Arial,
     sans-serif;
+  --font-mono:
+    ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   --text-xs: 12px;
   --text-sm: 12.5px;
   --text-md: 13px;
   --text-lg: 16px;
   --text-xl: 20px;
 
-  /* Radii: flat UI, so small and sparing. */
-  --radius-1: 3px;
-  --radius-2: 6px;
+  /* Radii. */
+  --radius-1: 4px;
+  --radius-2: 8px;
 
-  /* The 12 track colors. */
-  --track-1: #e5484d;
-  --track-2: #f76b15;
-  --track-3: #ffc53d;
-  --track-4: #a9c72c;
-  --track-5: #46a758;
-  --track-6: #12a594;
-  --track-7: #00a2c7;
-  --track-8: #5b9bd5;
-  --track-9: #6e56cf;
-  --track-10: #a365e0;
-  --track-11: #d6409f;
-  --track-12: #e93d82;
+  /* The 12 track colors — tuned for dark obsidian contrast. */
+  --track-1: #f43f5e;
+  --track-2: #f97316;
+  --track-3: #f59e0b;
+  --track-4: #a3e635;
+  --track-5: #10b981;
+  --track-6: #14b8a6;
+  --track-7: #22d3ee;
+  --track-8: #3b82f6;
+  --track-9: #8b5cf6;
+  --track-10: #c084fc;
+  --track-11: #e879f9;
+  --track-12: #ec4899;
 
   /* Remote-edit flash (multiplayer): how long a peer's edit rings the
    * element in their color, and the fill strength under the 2 px ring. */
@@ -92,7 +108,7 @@
 /* Settings → MCP server: the url and token read out in monospace so
  * the address and key are easy to check while copying. */
 .settings-mono {
-  font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   text-overflow: ellipsis;
 }
 

@@ -256,8 +256,13 @@ test(
       await page.getByTestId("browser-search").fill("");
       const tVibe = Date.now();
       await page.getByTestId("browser-search").fill("kick drum");
+      // An empty hits list has no height, so accept the "no match" note too.
       await expect(
-        foldersSection.getByTestId("browser-folder-hits"),
+        foldersSection
+          .getByTestId("browser-folder-hits")
+          .locator("li")
+          .or(foldersSection.getByText("No matching folder samples."))
+          .first(),
       ).toBeVisible({ timeout: 3_000 });
       expect(Date.now() - tVibe, "vibe search latency").toBeLessThan(3_000);
       await expect(page.getByTestId("browser-search-error")).toHaveCount(0);

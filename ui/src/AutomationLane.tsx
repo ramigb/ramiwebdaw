@@ -257,11 +257,24 @@ export default function AutomationLane(props: {
     commit(base().filter((_, j) => j !== i));
   };
 
+  /** Closed polygon under the curve for the subtle gradient area fill. */
+  const areaPolygon = createMemo(() => {
+    const line = polyline();
+    if (!line) return "";
+    const right = props.widthTicks() / props.ticksPerPx;
+    return `0,${AUTOMATION_LANE_H_PX} ${line} ${right},${AUTOMATION_LANE_H_PX}`;
+  });
+
+  const gradId = () => `auto-grad-${props.laneId}`;
+
   return (
     <svg
       ref={svgEl}
       class="pl-auto-svg"
-      classList={{ readonly: props.readOnly() }}
+      classList={{
+        readonly: props.readOnly(),
+        "is-energy": props.laneId === "energy",
+      }}
       data-testid={`auto-lane-${props.laneId}`}
       width={props.widthTicks() / props.ticksPerPx}
       height={AUTOMATION_LANE_H_PX}
@@ -270,6 +283,35 @@ export default function AutomationLane(props: {
       onPointerDown={onLanePointerDown}
     >
       <title>{`${props.label} automation — click to add a point, drag one to move it, double-click or Delete to remove it.`}</title>
+      <defs>
+        <linearGradient id={gradId()} x1="0" y1="0" x2="0" y2="1">
+          <stop
+            offset="0%"
+            stop-color={
+              props.laneId === "energy"
+                ? "var(--accent-ai-bright)"
+                : "var(--accent)"
+            }
+            stop-opacity="0.32"
+          />
+          <stop
+            offset="100%"
+            stop-color={
+              props.laneId === "energy"
+                ? "var(--accent-ai)"
+                : "var(--accent)"
+            }
+            stop-opacity="0.02"
+          />
+        </linearGradient>
+      </defs>
+      {areaPolygon() && (
+        <polygon
+          class="pl-auto-area-fill"
+          points={areaPolygon()}
+          fill={`url(#${gradId()})`}
+        />
+      )}
       <polyline class="pl-auto-curve" points={polyline()} />
       <For each={shown()}>
         {(p, i) => (
