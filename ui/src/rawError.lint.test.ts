@@ -54,7 +54,7 @@ interface Violation {
 const ALLOWED: Array<{ file: string; line: number; rule: Rule; why: string }> = [
   {
     file: "HistoryScrubber.tsx",
-    line: 113,
+    line: 134,
     rule: "setter-message",
     // `v.message` is the preview_moment reply's human-written moment
     // label ("Restore: add track"), not an error — it renders as the

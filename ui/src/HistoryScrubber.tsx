@@ -32,7 +32,11 @@ const HISTORY_LIMIT = 1000;
 /** Right-edge gutter reserved for "now" — the live project. */
 const NOW_GUTTER_PX = 32;
 // Canvas colors: theme.css tokens can't be read cheaply from a 2d context.
+const COLOR_TRACK = "#20242b"; // --bg-2
+const COLOR_TRACK_FILL = "rgba(79, 140, 255, 0.35)";
 const COLOR_TICK = "#6d7280"; // --text-muted
+const COLOR_TICK_AGENT = "#a365e0"; // --track-10
+const COLOR_TICK_RESTORE = "#ffc53d"; // --track-3
 const COLOR_PREVIEWED = "#4f8cff"; // --accent
 const COLOR_HOVERED = "#e7e9ee"; // --text-primary
 const COLOR_TEXT = "#a9aeba"; // --text-secondary
@@ -45,7 +49,24 @@ const isHistoryEntry = (e: unknown): e is HistoryEntry =>
   typeof (e as HistoryEntry).message === "string" &&
   typeof (e as HistoryEntry).timestamp === "number";
 
-const formatTime = (ts: number): string => new Date(ts * 1000).toLocaleString();
+/** Compact human-friendly timestamp so the action message stays visible. */
+const formatTime = (ts: number): string => {
+  const diffSec = Math.round(Date.now() / 1000 - ts);
+  if (diffSec >= 0 && diffSec < 60) return "just now";
+  if (diffSec >= 60 && diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec >= 3600 && diffSec < 86400)
+    return `${Math.floor(diffSec / 3600)}h ago`;
+  return new Date(ts * 1000).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
+
+const entryKind = (e: HistoryEntry): "agent" | "restore" | "user" => {
+  if (e.origin?.startsWith("agent:")) return "agent";
+  if (e.message.startsWith("Restore:")) return "restore";
+  return "user";
+};
 
 export default function HistoryScrubber(props: {
   transport: Transport;
@@ -205,7 +226,9 @@ export default function HistoryScrubber(props: {
     if (h === null) return "";
     if (h === "now") return "Now — the live project";
     const e = entries()[h];
-    return e === undefined ? "" : `${e.message} — ${formatTime(e.timestamp)}`;
+    if (e === undefined) return "";
+    const prefix = entryKind(e) === "agent" ? "Agent · " : "";
+    return `${prefix}${e.message} · ${formatTime(e.timestamp)}`;
   };
 
   // One canvas draw per entries/preview/hover/resize change. jsdom has
@@ -224,33 +247,79 @@ export default function HistoryScrubber(props: {
     if (canvas.height !== h) canvas.height = h;
     const n = list.length;
     const dw = drawWidth();
+    const midY = Math.floor(h / 2);
     g.clearRect(0, 0, w, h);
-    g.fillStyle = COLOR_LINE;
-    g.fillRect(0, h - 1, w, 1);
-    const tickW = Math.max(1, Math.min(3, Math.floor(dw / Math.max(1, n))));
-    const tickH = Math.round(h * 0.55);
-    const tickY = Math.floor((h - 1 - tickH) / 2);
+
+    // Subtle rail track across the timeline.
+    const railH = 4;
+    const railY = midY - railH / 2;
+    g.fillStyle = COLOR_TRACK;
+    g.fillRect(0, railY, dw, railH);
+
+    // Progress fill up to the active moment (or full rail when live).
+    let activeX = dw;
+    if (pv !== null && n > 0) {
+      const idx = list.findIndex((e) => e.id === pv);
+      if (idx !== -1) {
+        activeX = Math.floor(((n - 1 - idx) * dw) / n);
+      }
+    }
+    if (n > 0) {
+      g.fillStyle = COLOR_TRACK_FILL;
+      g.fillRect(0, railY, Math.max(2, activeX), railH);
+    }
+
+    const tickW = Math.max(2, Math.min(3, Math.floor(dw / Math.max(1, n))));
+    const baseTickH = Math.round(h * 0.44);
+    const specialTickH = Math.round(h * 0.62);
     for (let i = 0; i < n; i++) {
       // Pixel bucket per moment: x is the bucket's left edge — when
       // moments outnumber pixels, several land in one column.
       const x = Math.floor(((n - 1 - i) * dw) / n);
-      g.fillStyle =
-        list[i].id === pv
-          ? COLOR_PREVIEWED
-          : hov === i
-            ? COLOR_HOVERED
-            : COLOR_TICK;
-      g.fillRect(x, tickY, tickW, tickH);
+      const kind = entryKind(list[i]);
+      const isPv = list[i].id === pv;
+      const isHov = hov === i;
+      const th =
+        isPv || isHov
+          ? Math.round(h * 0.72)
+          : kind !== "user"
+            ? specialTickH
+            : baseTickH;
+      const ty = Math.floor(midY - th / 2);
+      g.fillStyle = isPv
+        ? COLOR_PREVIEWED
+        : isHov
+          ? COLOR_HOVERED
+          : kind === "agent"
+            ? COLOR_TICK_AGENT
+            : kind === "restore"
+              ? COLOR_TICK_RESTORE
+              : COLOR_TICK;
+      g.fillRect(x, ty, tickW, th);
+
+      if (isPv || isHov) {
+        g.beginPath();
+        g.arc(x + tickW / 2, midY, isPv ? 4 : 3, 0, Math.PI * 2);
+        g.fillStyle = isPv ? COLOR_PREVIEWED : COLOR_HOVERED;
+        g.fill();
+      }
     }
+
     // "now" gutter: divider, label (accent while the live project is
-    // showing), and a marker the newest edge points at.
+    // showing), and a small live indicator dot.
     g.fillStyle = COLOR_LINE;
-    g.fillRect(dw, 0, 1, h);
-    g.fillStyle = pv === null ? COLOR_PREVIEWED : COLOR_TEXT;
-    g.font = "12px system-ui, sans-serif";
+    g.fillRect(dw, 4, 1, h - 8);
+    if (pv === null) {
+      g.beginPath();
+      g.arc(dw + 6, midY, 2.5, 0, Math.PI * 2);
+      g.fillStyle = COLOR_PREVIEWED;
+      g.fill();
+    }
+    g.fillStyle = pv === null ? COLOR_PREVIEWED : hov === "now" ? COLOR_HOVERED : COLOR_TEXT;
+    g.font = "12px 'Inter Variable', system-ui, sans-serif";
     g.textAlign = "center";
     g.textBaseline = "middle";
-    g.fillText("now", dw + NOW_GUTTER_PX / 2, h / 2, NOW_GUTTER_PX - 4);
+    g.fillText("now", dw + NOW_GUTTER_PX / 2 + (pv === null ? 3 : 0), midY, NOW_GUTTER_PX - 6);
   });
 
   return (
