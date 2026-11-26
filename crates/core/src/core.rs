@@ -10788,9 +10788,9 @@ impl Core {
                 }
                 pad_param_descriptors()
             }
-            Instrument::Synth { .. } => {
+            Instrument::Synth { params } => {
                 reject_pad_arg(tr, instrument, pad)?;
-                synth_param_descriptors()
+                synth_param_descriptors(params)
             }
             Instrument::Sampler {
                 mode: SamplerMode::Melodic { .. },
@@ -11588,6 +11588,127 @@ const BASS_808_PARAMS: &[(&str, f64)] = &[
     ("drive", 0.3),
 ];
 
+/// DVN-1 "Osmium"'s signature poly patch: two slightly drifting saws
+/// with a sub octave, nonlinear drive into the resonant ladder, slow
+/// modulation of cutoff and pulse width, and deterministic stereo
+/// voice spread. Staged like `synth_basic` because three oscillators
+/// sum hot by design.
+const OSMIUM_PARAMS: &[(&str, f64)] = &[
+    ("synth_model", 1.0),
+    ("wave", 1.0),
+    ("gain_db", -15.0),
+    ("cutoff_hz", 1_800.0),
+    ("resonance", 0.28),
+    ("filter_env_oct", 2.5),
+    ("amp_attack_ms", 4.0),
+    ("amp_decay_ms", 420.0),
+    ("amp_sustain", 0.75),
+    ("amp_release_ms", 240.0),
+    ("filt_attack_ms", 5.0),
+    ("filt_decay_ms", 350.0),
+    ("filt_sustain", 0.25),
+    ("filt_release_ms", 250.0),
+    ("drive", 0.28),
+    ("os_osc1_level", 0.8),
+    ("os_osc2_wave", 1.0),
+    ("os_osc2_detune", 9.0),
+    ("os_osc2_level", 0.45),
+    ("os_sub_level", 0.2),
+    ("os_noise_level", 0.03),
+    ("os_filter_keytrack", 0.45),
+    ("os_lfo1_rate_hz", 0.8),
+    ("os_lfo1_shape", 1.0),
+    ("os_lfo2_rate_hz", 0.22),
+    ("os_mod1_src", 1.0),
+    ("os_mod1_dst", 4.0),
+    ("os_mod1_amt", 0.08),
+    ("os_mod2_src", 2.0),
+    ("os_mod2_dst", 3.0),
+    ("os_mod2_amt", 0.12),
+    ("os_spread", 0.35),
+];
+
+/// Osmium as a mono bass voice: legato glide, sync'd second oscillator,
+/// a strong sub and a closed resonant ladder. Staged conservatively —
+/// the ladder and sub carry serious low-frequency energy.
+const OSMIUM_BASS_PARAMS: &[(&str, f64)] = &[
+    ("synth_model", 1.0),
+    ("wave", 1.0),
+    ("gain_db", -13.0),
+    ("cutoff_hz", 750.0),
+    ("resonance", 0.34),
+    ("filter_env_oct", 1.8),
+    ("amp_attack_ms", 2.0),
+    ("amp_decay_ms", 260.0),
+    ("amp_sustain", 0.82),
+    ("amp_release_ms", 130.0),
+    ("filt_attack_ms", 3.0),
+    ("filt_decay_ms", 180.0),
+    ("filt_sustain", 0.18),
+    ("filt_release_ms", 160.0),
+    ("drive", 0.42),
+    ("mono", 1.0),
+    ("glide_ms", 65.0),
+    ("os_osc1_octave", -1.0),
+    ("os_osc1_level", 0.85),
+    ("os_osc2_wave", 2.0),
+    ("os_osc2_octave", -1.0),
+    ("os_osc2_detune", 5.0),
+    ("os_osc2_level", 0.35),
+    ("os_osc2_sync", 1.0),
+    ("os_sub_level", 0.55),
+    ("os_filter_keytrack", 0.3),
+    ("os_lfo1_rate_hz", 0.5),
+    ("os_mod1_src", 1.0),
+    ("os_mod1_dst", 4.0),
+    ("os_mod1_amt", 0.04),
+    ("os_spread", 0.0),
+];
+
+/// A slower Osmium pad: triangle/saw blend, long envelopes, noise air,
+/// wide voice spread and independent slow LFOs. Meant to show that the
+/// engine is not only a bass synth.
+const OSMIUM_PAD_PARAMS: &[(&str, f64)] = &[
+    ("synth_model", 1.0),
+    ("wave", 3.0),
+    ("gain_db", -16.0),
+    ("cutoff_hz", 2_600.0),
+    ("resonance", 0.18),
+    ("filter_env_oct", 1.2),
+    ("amp_attack_ms", 450.0),
+    ("amp_decay_ms", 1_200.0),
+    ("amp_sustain", 0.85),
+    ("amp_release_ms", 900.0),
+    ("filt_attack_ms", 600.0),
+    ("filt_decay_ms", 1_400.0),
+    ("filt_sustain", 0.55),
+    ("filt_release_ms", 1_000.0),
+    ("drive", 0.18),
+    ("os_osc1_pw", 0.5),
+    ("os_osc1_level", 0.65),
+    ("os_osc2_wave", 1.0),
+    ("os_osc2_detune", 11.0),
+    ("os_osc2_level", 0.42),
+    ("os_sub_level", 0.12),
+    ("os_noise_level", 0.025),
+    ("os_noise_color", 0.65),
+    ("os_filter_keytrack", 0.5),
+    ("os_lfo1_rate_hz", 0.16),
+    ("os_lfo1_shape", 0.0),
+    ("os_lfo2_rate_hz", 0.31),
+    ("os_lfo2_shape", 1.0),
+    ("os_mod1_src", 1.0),
+    ("os_mod1_dst", 4.0),
+    ("os_mod1_amt", 0.16),
+    ("os_mod2_src", 2.0),
+    ("os_mod2_dst", 7.0),
+    ("os_mod2_amt", 0.35),
+    ("os_mod3_src", 3.0),
+    ("os_mod3_dst", 5.0),
+    ("os_mod3_amt", 0.18),
+    ("os_spread", 0.72),
+];
+
 /// The preset table `add_track`'s `instrument_preset` chooses from and
 /// `list_instruments_and_presets` reports. `"starter_kit"` stays the
 /// default (`add_track` with no `instrument_preset`).
@@ -11615,6 +11736,30 @@ const INSTRUMENT_PRESETS: &[InstrumentPreset] = &[
         track_name: "808",
         role: "bass",
         body: PresetBody::Synth(BASS_808_PARAMS),
+    },
+    InstrumentPreset {
+        id: "osmium",
+        name: "DVN-1 Osmium",
+        kind: "synth",
+        track_name: "Osmium",
+        role: "lead",
+        body: PresetBody::Synth(OSMIUM_PARAMS),
+    },
+    InstrumentPreset {
+        id: "osmium_bass",
+        name: "Osmium Bass",
+        kind: "synth",
+        track_name: "Osmium Bass",
+        role: "bass",
+        body: PresetBody::Synth(OSMIUM_BASS_PARAMS),
+    },
+    InstrumentPreset {
+        id: "osmium_pad",
+        name: "Osmium Pad",
+        kind: "synth",
+        track_name: "Osmium Pad",
+        role: "chords",
+        body: PresetBody::Synth(OSMIUM_PAD_PARAMS),
     },
     InstrumentPreset {
         id: "sampler_melodic",
@@ -11747,10 +11892,19 @@ fn param_desc_json(d: &ParamDesc) -> Value {
     v
 }
 
-/// `list_param_descriptors` for a synth track: every [`SYNTH_PARAMS`]
-/// entry as a descriptor.
-fn synth_param_descriptors() -> Value {
-    Value::Array(SYNTH_PARAMS.iter().map(param_desc_json).collect())
+/// `list_param_descriptors` for a synth track. The Basic model lists
+/// its original compact control set; Osmium lists the shared controls
+/// plus every `os_*` control. `synth_model` itself is structural — it
+/// is chosen by the preset picker, not presented as a slider.
+fn synth_param_descriptors(params: &BTreeMap<String, f64>) -> Value {
+    let osmium = params.get("synth_model").copied().unwrap_or(0.0) >= 0.5;
+    Value::Array(
+        SYNTH_PARAMS
+            .iter()
+            .filter(|d| d.id != "synth_model" && (osmium || !d.id.starts_with("os_")))
+            .map(param_desc_json)
+            .collect(),
+    )
 }
 
 /// `list_effect_kinds`: one entry per [`EffectKind`] — `kind` (the
@@ -13325,7 +13479,7 @@ fn write_instrument_body(
 
 /// Every synth param id with its range, joined for
 /// `set_instrument_param` error messages:
-/// `wave 0–2 (int), gain_db -60–12, …`.
+/// `wave 0–3 (int), gain_db -60–12, …`.
 fn synth_param_list() -> String {
     SYNTH_PARAMS
         .iter()

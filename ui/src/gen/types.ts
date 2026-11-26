@@ -217,7 +217,8 @@ export type Command =
         index?: number | null;
         /**
          * Instrument preset id: `"starter_kit"` (default),
-         * `"synth_basic"`, `"808"`, or `"sampler_melodic"`. Instrument
+         * `"synth_basic"`, `"808"`, `"osmium"`, `"osmium_bass"`,
+         * `"osmium_pad"`, or `"sampler_melodic"`. Instrument
          * tracks only — omit for `"audio"`.
          */
         instrument_preset?: string | null;
@@ -228,7 +229,8 @@ export type Command =
         /**
          * Display name, 1–100 characters after trimming. Defaults to
          * the preset's name (`"Drums"`, `"Synth"`, `"808"`,
-         * `"Sampler"`) or `"Audio"` for an audio track, then `" 2"`,
+         * `"Osmium"`, `"Osmium Bass"`, `"Osmium Pad"`, `"Sampler"`)
+         * or `"Audio"` for an audio track, then `" 2"`,
          * `" 3"`, … when taken.
          */
         name?: string | null;
@@ -1149,8 +1151,9 @@ export type Command =
         audio?: string | null;
         /**
          * Instrument preset id from `list_instruments_and_presets`:
-         * `"starter_kit"`, `"synth_basic"`, `"808"`,
-         * `"sampler_melodic"` or `"slicer"`.
+         * `"starter_kit"`, `"synth_basic"`, `"808"`, `"osmium"`,
+         * `"osmium_bass"`, `"osmium_pad"`, `"sampler_melodic"` or
+         * `"slicer"`.
          */
         preset: string;
         /**

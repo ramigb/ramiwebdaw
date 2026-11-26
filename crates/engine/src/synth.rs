@@ -22,6 +22,7 @@
 //! allocation, locks, I/O or logging.
 
 use crate::compile::{SynthField, SynthPatch, DIRECT_BUS};
+use crate::osmium::OsmiumState;
 
 /// Fixed synth voice pool size. On overflow the oldest voice (lowest
 /// `seq`) is stolen — same policy as the sampler pool.
@@ -293,6 +294,10 @@ pub(crate) struct SynthVoice {
     /// [`Pending`]); `pending_len` entries are live.
     pending: [Pending; MAX_PENDING],
     pending_len: u8,
+    /// DVN-1 oscillator/filter/modulation state. Kept in the voice so
+    /// mono legato handoffs preserve analog state instead of resetting
+    /// it; reinitialized only on a real trigger.
+    osmium: OsmiumState,
     /// The mixer bus this voice renders into — its track's bus index
     /// ([`crate::compile::Mixer::buses`]); [`DIRECT_BUS`] bypasses the
     /// graph.
@@ -351,6 +356,7 @@ impl SynthVoice {
             patch.filt_sustain,
             patch.filt_release,
         );
+        self.osmium = OsmiumState::seeded(seq, patch_id, key);
     }
 
     /// A new note-on for this voice's mono patch, `delay` frames into
@@ -480,11 +486,11 @@ impl SynthVoice {
         step
     }
 
-    /// Emit one output frame (mono, pre-pan). Handles the note-off
+    /// Emit one output frame as stereo gain pair. Handles the note-off
     /// countdown and the in-block delay before sounding — same ordering
     /// as the sampler voice (off counts down even during the delay, so
     /// a note fully inside one block still plays and releases).
-    fn render(&mut self) -> f32 {
+    fn render(&mut self) -> (f32, f32) {
         if self.off == Some(0) {
             self.off = None;
             self.amp.release();
@@ -514,7 +520,7 @@ impl SynthVoice {
         }
         if self.delay > 0 {
             self.delay -= 1;
-            return 0.0;
+            return (0.0, 0.0);
         }
 
         // Pitch: pitch_env_semis × exponentially decaying penv, in
@@ -533,11 +539,31 @@ impl SynthVoice {
             step
         };
 
+        let fenv = self.filt.next();
+        if self.patch.model == 1 {
+            let amp = self.amp.next();
+            let out = self.osmium.render(
+                &self.patch,
+                self.key,
+                self.vel,
+                self.gain,
+                step,
+                fenv,
+                amp,
+                self.sample_rate,
+            );
+            if self.amp.is_done() {
+                self.active = false;
+            }
+            return out;
+        }
+
         // Oscillator: f64 phase, PolyBLEP on the discontinuous waves.
         let dt = step;
         let osc = match self.patch.wave {
             0 => (self.phase * std::f64::consts::TAU).sin() as f32,
             1 => (2.0 * self.phase - 1.0 - poly_blep(self.phase, dt)) as f32,
+            3 => (1.0 - 4.0 * (self.phase - 0.5).abs()) as f32,
             _ => {
                 let naive = if self.phase < 0.5 { 1.0 } else { -1.0 };
                 (naive + poly_blep(self.phase, dt) - poly_blep((self.phase + 0.5).fract(), dt))
@@ -549,7 +575,6 @@ impl SynthVoice {
         // Filter env → instantaneous cutoff in Hz, clamped to
         // 0.45·sample_rate (the "below Nyquist" margin: at 48 kHz the
         // 20 kHz param ceiling stays fully usable at ≈21.6 kHz max).
-        let fenv = self.filt.next();
         let sr = self.sample_rate as f32;
         let fc = (self.patch.cutoff_hz * (self.patch.filter_env_oct * fenv).exp2())
             .clamp(10.0, sr * 0.45);
@@ -577,7 +602,7 @@ impl SynthVoice {
         if self.amp.is_done() {
             self.active = false;
         }
-        s
+        (s, s)
     }
 }
 
@@ -684,9 +709,9 @@ impl SynthPool {
             }
             if voice.bus == DIRECT_BUS {
                 for stereo in direct.chunks_exact_mut(2) {
-                    let s = voice.render();
-                    stereo[0] += s;
-                    stereo[1] += s;
+                    let (l, r) = voice.render();
+                    stereo[0] += l;
+                    stereo[1] += r;
                 }
                 continue;
             }
@@ -698,9 +723,9 @@ impl SynthPool {
                 continue;
             }
             for stereo in scratch[base..base + stride].chunks_exact_mut(2) {
-                let s = voice.render();
-                stereo[0] += s;
-                stereo[1] += s;
+                let (l, r) = voice.render();
+                stereo[0] += l;
+                stereo[1] += r;
             }
         }
     }

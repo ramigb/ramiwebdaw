@@ -35,6 +35,7 @@ date when adding dependencies or pinned model downloads.
 | rtrb | 0.4.1 | MIT OR Apache-2.0 | crates/engine (lock-free SPSC control + retired-project rings) |
 | cpal | 0.18.2 | Apache-2.0 | crates/engine (optional `audio-out`: live device output; ASIO not enabled) |
 | assert_no_alloc | 1.1.2 | BSD-1-Clause | crates/engine (dev-only: no-alloc test of process()) |
+| Faust `vaeffects.lib` `moogLadder` algorithm | 2.20.2 library reference | MIT-style STK-4.3 | crates/engine (DVN-1 Osmium's zero-delay-feedback ladder filter, hand-written Rust implementation of Eric Tarr's published topology) |
 | tauri | 2 | MIT OR Apache-2.0 | src-tauri (desktop shell, IPC) |
 | tauri-build | 2 | MIT OR Apache-2.0 | src-tauri (build script) |
 | tauri-plugin-http | 2.9 | MIT OR Apache-2.0 | src-tauri (CORS-free fetch for agent providers) |

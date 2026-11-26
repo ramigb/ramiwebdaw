@@ -1087,7 +1087,14 @@ export default function Browser(props: {
     }
     if (inst.type === "slicer") return presetId === "slicer";
     if (inst.type === "synth") {
-      return presetId === "808" || presetId === "synth";
+      // Basic and 808 share synth_model 0 (the exact patch differs,
+      // but both are compact-model synths); every Osmium preset uses
+      // synth_model 1, so its loaded marker can at least mean the
+      // right instrument family.
+      const osmium = (inst.params?.synth_model ?? 0) >= 0.5;
+      return osmium
+        ? presetId.startsWith("osmium")
+        : presetId === "808" || presetId === "synth_basic";
     }
     return false;
   };
@@ -1287,6 +1294,13 @@ export default function Browser(props: {
                       click happened. */}
                   <Show when={p.id === "slicer" && slicerRowOpen()}>
                     <li
+                      ref={(el) =>
+                        setTimeout(() => {
+                          if (typeof el.scrollIntoView === "function") {
+                            el.scrollIntoView({ block: "nearest" });
+                          }
+                        }, 0)
+                      }
                       class="browser-slicer-row"
                       data-testid="browser-slicer-row"
                     >

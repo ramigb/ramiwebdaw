@@ -181,6 +181,71 @@ pub struct SynthEvent {
     pub bus: u32,
 }
 
+/// One DVN-1 "Osmium" modulation-matrix slot. Source ids: 0 off,
+/// 1 LFO 1, 2 LFO 2, 3 filter envelope, 4 velocity, 5 key, 6 per-voice
+/// random. Destination ids: 0 none, 1 pitch, 2 osc 2 pitch,
+/// 3 pulse width, 4 cutoff, 5 resonance, 6 drive, 7 pan, 8 amp.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OsmiumModSlot {
+    /// Modulation source id (see type docs).
+    pub src: u8,
+    /// Modulation destination id (see type docs).
+    pub dst: u8,
+    /// Signed modulation depth −1..=1; the voice scales it by the
+    /// destination's musical range.
+    pub amt: f32,
+}
+
+/// The DVN-1 "Osmium" portion of a synth patch: three oscillator
+/// levels (two PolyBLEP oscillators plus a fixed sub), noise, a
+/// nonlinearly driven zero-delay-feedback ladder filter, two LFOs, a
+/// three-slot modulation matrix and deterministic stereo voice spread.
+/// Times/pitch/filter amounts shared with the basic synth stay in
+/// [`SynthPatch`]'s original fields.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OsmiumPatch {
+    /// Oscillator 1 octave offset −2..=2.
+    pub osc1_octave: i8,
+    /// Oscillator 1 fine detune in cents.
+    pub osc1_detune: f32,
+    /// Oscillator 1 pulse width 0.05..=0.95 (square wave only).
+    pub osc1_pw: f32,
+    /// Oscillator 1 mixer level.
+    pub osc1_level: f32,
+    /// Oscillator 2 wave id: 0 sine, 1 saw, 2 square, 3 triangle.
+    pub osc2_wave: u8,
+    /// Oscillator 2 octave offset −2..=2.
+    pub osc2_octave: i8,
+    /// Oscillator 2 fine detune in cents.
+    pub osc2_detune: f32,
+    /// Oscillator 2 pulse width 0.05..=0.95.
+    pub osc2_pw: f32,
+    /// Oscillator 2 mixer level.
+    pub osc2_level: f32,
+    /// Hard-sync oscillator 2's phase to oscillator 1's wrap.
+    pub osc2_sync: bool,
+    /// Fixed square sub oscillator level, one octave below osc 1.
+    pub sub_level: f32,
+    /// Noise mixer level.
+    pub noise_level: f32,
+    /// Noise color 0 white .. 1 dark/lowpassed.
+    pub noise_color: f32,
+    /// Cutoff key tracking 0..=1 (1 = one octave per octave).
+    pub filter_keytrack: f32,
+    /// LFO 1 rate in Hz.
+    pub lfo1_rate: f32,
+    /// LFO 1 shape: 0 sine, 1 triangle, 2 saw, 3 square, 4 random.
+    pub lfo1_shape: u8,
+    /// LFO 2 rate in Hz.
+    pub lfo2_rate: f32,
+    /// LFO 2 shape: 0 sine, 1 triangle, 2 saw, 3 square, 4 random.
+    pub lfo2_shape: u8,
+    /// Three modulation-matrix slots.
+    pub mods: [OsmiumModSlot; 3],
+    /// Deterministic per-voice stereo spread 0..=1.
+    pub spread: f32,
+}
+
 /// An `Instrument::Synth` param map resolved to plain numbers plus the
 /// per-sample coefficients the voice would otherwise have to derive on
 /// the audio thread. Every param was read by its
@@ -235,6 +300,11 @@ pub struct SynthPatch {
     /// `glide_ms` → output frames: legato pitch-slide length
     /// (exponential — linear in semitones); 0 jumps.
     pub glide_frames: u32,
+    /// Synth engine model: 0 = the original basic subtractive voice,
+    /// 1 = DVN-1 "Osmium". Shared fields keep their meaning in both.
+    pub model: u8,
+    /// Osmium-only oscillator/mixer/filter/modulation controls.
+    pub osmium: OsmiumPatch,
 }
 
 /// One audio track's input-monitor route — the live input mixed into
@@ -443,6 +513,110 @@ pub enum AutoTarget {
     },
 }
 
+/// An Osmium-only param id resolved to the [`OsmiumPatch`] field (or
+/// the model selector) an automation lane drives.
+#[derive(Debug, Clone, Copy)]
+pub enum OsmiumField {
+    /// `synth_model` → `patch.model`.
+    SynthModel,
+    /// `os_osc1_octave` → `patch.osmium.osc1_octave`.
+    Osc1Octave,
+    /// `os_osc1_detune` → `patch.osmium.osc1_detune`.
+    Osc1Detune,
+    /// `os_osc1_pw` → `patch.osmium.osc1_pw`.
+    Osc1Pw,
+    /// `os_osc1_level` → `patch.osmium.osc1_level`.
+    Osc1Level,
+    /// `os_osc2_wave` → `patch.osmium.osc2_wave`.
+    Osc2Wave,
+    /// `os_osc2_octave` → `patch.osmium.osc2_octave`.
+    Osc2Octave,
+    /// `os_osc2_detune` → `patch.osmium.osc2_detune`.
+    Osc2Detune,
+    /// `os_osc2_pw` → `patch.osmium.osc2_pw`.
+    Osc2Pw,
+    /// `os_osc2_level` → `patch.osmium.osc2_level`.
+    Osc2Level,
+    /// `os_osc2_sync` → `patch.osmium.osc2_sync`.
+    Osc2Sync,
+    /// `os_sub_level` → `patch.osmium.sub_level`.
+    SubLevel,
+    /// `os_noise_level` → `patch.osmium.noise_level`.
+    NoiseLevel,
+    /// `os_noise_color` → `patch.osmium.noise_color`.
+    NoiseColor,
+    /// `os_filter_keytrack` → `patch.osmium.filter_keytrack`.
+    FilterKeytrack,
+    /// `os_lfo1_rate_hz` → `patch.osmium.lfo1_rate`.
+    Lfo1RateHz,
+    /// `os_lfo1_shape` → `patch.osmium.lfo1_shape`.
+    Lfo1Shape,
+    /// `os_lfo2_rate_hz` → `patch.osmium.lfo2_rate`.
+    Lfo2RateHz,
+    /// `os_lfo2_shape` → `patch.osmium.lfo2_shape`.
+    Lfo2Shape,
+    /// `os_mod1_src` → `patch.osmium.mods[0].src`.
+    Mod1Src,
+    /// `os_mod1_dst` → `patch.osmium.mods[0].dst`.
+    Mod1Dst,
+    /// `os_mod1_amt` → `patch.osmium.mods[0].amt`.
+    Mod1Amt,
+    /// `os_mod2_src` → `patch.osmium.mods[1].src`.
+    Mod2Src,
+    /// `os_mod2_dst` → `patch.osmium.mods[1].dst`.
+    Mod2Dst,
+    /// `os_mod2_amt` → `patch.osmium.mods[1].amt`.
+    Mod2Amt,
+    /// `os_mod3_src` → `patch.osmium.mods[2].src`.
+    Mod3Src,
+    /// `os_mod3_dst` → `patch.osmium.mods[2].dst`.
+    Mod3Dst,
+    /// `os_mod3_amt` → `patch.osmium.mods[2].amt`.
+    Mod3Amt,
+    /// `os_spread` → `patch.osmium.spread`.
+    Spread,
+}
+
+impl OsmiumField {
+    /// Write one lane value (already descriptor-clamped) into an
+    /// Osmium patch, applying the same int/bool conversions as
+    /// [`synth_patch`].
+    fn apply(&self, patch: &mut SynthPatch, v: f64) {
+        let o = &mut patch.osmium;
+        match self {
+            Self::SynthModel => patch.model = v.round().clamp(0.0, 1.0) as u8,
+            Self::Osc1Octave => o.osc1_octave = v.round().clamp(-2.0, 2.0) as i8,
+            Self::Osc1Detune => o.osc1_detune = v as f32,
+            Self::Osc1Pw => o.osc1_pw = v as f32,
+            Self::Osc1Level => o.osc1_level = v as f32,
+            Self::Osc2Wave => o.osc2_wave = v.round().clamp(0.0, 3.0) as u8,
+            Self::Osc2Octave => o.osc2_octave = v.round().clamp(-2.0, 2.0) as i8,
+            Self::Osc2Detune => o.osc2_detune = v as f32,
+            Self::Osc2Pw => o.osc2_pw = v as f32,
+            Self::Osc2Level => o.osc2_level = v as f32,
+            Self::Osc2Sync => o.osc2_sync = v >= 0.5,
+            Self::SubLevel => o.sub_level = v as f32,
+            Self::NoiseLevel => o.noise_level = v as f32,
+            Self::NoiseColor => o.noise_color = v as f32,
+            Self::FilterKeytrack => o.filter_keytrack = v as f32,
+            Self::Lfo1RateHz => o.lfo1_rate = v as f32,
+            Self::Lfo1Shape => o.lfo1_shape = v.round().clamp(0.0, 4.0) as u8,
+            Self::Lfo2RateHz => o.lfo2_rate = v as f32,
+            Self::Lfo2Shape => o.lfo2_shape = v.round().clamp(0.0, 4.0) as u8,
+            Self::Mod1Src => o.mods[0].src = v.round().clamp(0.0, 6.0) as u8,
+            Self::Mod1Dst => o.mods[0].dst = v.round().clamp(0.0, 8.0) as u8,
+            Self::Mod1Amt => o.mods[0].amt = v as f32,
+            Self::Mod2Src => o.mods[1].src = v.round().clamp(0.0, 6.0) as u8,
+            Self::Mod2Dst => o.mods[1].dst = v.round().clamp(0.0, 8.0) as u8,
+            Self::Mod2Amt => o.mods[1].amt = v as f32,
+            Self::Mod3Src => o.mods[2].src = v.round().clamp(0.0, 6.0) as u8,
+            Self::Mod3Dst => o.mods[2].dst = v.round().clamp(0.0, 8.0) as u8,
+            Self::Mod3Amt => o.mods[2].amt = v as f32,
+            Self::Spread => o.spread = v as f32,
+        }
+    }
+}
+
 /// A [`SYNTH_PARAMS`](rdaw_core::SYNTH_PARAMS) id resolved to the
 /// [`SynthPatch`] field `synth_patch` would derive from it, so an
 /// instrument-param lane writes numbers, not string lookups.
@@ -484,6 +658,8 @@ pub enum SynthField {
     Mono,
     /// `glide_ms` → `patch.glide_frames`.
     GlideMs,
+    /// An Osmium-only parameter.
+    Osmium(OsmiumField),
 }
 
 impl SynthField {
@@ -514,6 +690,7 @@ impl SynthField {
             Self::Drive => patch.drive = v as f32,
             Self::Mono => patch.mono = v >= 0.5,
             Self::GlideMs => patch.glide_frames = ms_to_frames(v, 2_000.0, sample_rate),
+            Self::Osmium(field) => field.apply(patch, v),
         }
     }
 }
@@ -541,6 +718,35 @@ fn synth_field(param: &str) -> Option<SynthField> {
         "drive" => SynthField::Drive,
         "mono" => SynthField::Mono,
         "glide_ms" => SynthField::GlideMs,
+        "synth_model" => SynthField::Osmium(OsmiumField::SynthModel),
+        "os_osc1_octave" => SynthField::Osmium(OsmiumField::Osc1Octave),
+        "os_osc1_detune" => SynthField::Osmium(OsmiumField::Osc1Detune),
+        "os_osc1_pw" => SynthField::Osmium(OsmiumField::Osc1Pw),
+        "os_osc1_level" => SynthField::Osmium(OsmiumField::Osc1Level),
+        "os_osc2_wave" => SynthField::Osmium(OsmiumField::Osc2Wave),
+        "os_osc2_octave" => SynthField::Osmium(OsmiumField::Osc2Octave),
+        "os_osc2_detune" => SynthField::Osmium(OsmiumField::Osc2Detune),
+        "os_osc2_pw" => SynthField::Osmium(OsmiumField::Osc2Pw),
+        "os_osc2_level" => SynthField::Osmium(OsmiumField::Osc2Level),
+        "os_osc2_sync" => SynthField::Osmium(OsmiumField::Osc2Sync),
+        "os_sub_level" => SynthField::Osmium(OsmiumField::SubLevel),
+        "os_noise_level" => SynthField::Osmium(OsmiumField::NoiseLevel),
+        "os_noise_color" => SynthField::Osmium(OsmiumField::NoiseColor),
+        "os_filter_keytrack" => SynthField::Osmium(OsmiumField::FilterKeytrack),
+        "os_lfo1_rate_hz" => SynthField::Osmium(OsmiumField::Lfo1RateHz),
+        "os_lfo1_shape" => SynthField::Osmium(OsmiumField::Lfo1Shape),
+        "os_lfo2_rate_hz" => SynthField::Osmium(OsmiumField::Lfo2RateHz),
+        "os_lfo2_shape" => SynthField::Osmium(OsmiumField::Lfo2Shape),
+        "os_mod1_src" => SynthField::Osmium(OsmiumField::Mod1Src),
+        "os_mod1_dst" => SynthField::Osmium(OsmiumField::Mod1Dst),
+        "os_mod1_amt" => SynthField::Osmium(OsmiumField::Mod1Amt),
+        "os_mod2_src" => SynthField::Osmium(OsmiumField::Mod2Src),
+        "os_mod2_dst" => SynthField::Osmium(OsmiumField::Mod2Dst),
+        "os_mod2_amt" => SynthField::Osmium(OsmiumField::Mod2Amt),
+        "os_mod3_src" => SynthField::Osmium(OsmiumField::Mod3Src),
+        "os_mod3_dst" => SynthField::Osmium(OsmiumField::Mod3Dst),
+        "os_mod3_amt" => SynthField::Osmium(OsmiumField::Mod3Amt),
+        "os_spread" => SynthField::Osmium(OsmiumField::Spread),
         _ => return None,
     })
 }
@@ -778,6 +984,45 @@ pub(crate) fn synth_patch(params: &BTreeMap<String, f64>, sample_rate: u32) -> S
         drive: get("drive") as f32,
         mono: get("mono") >= 0.5,
         glide_frames: ms_to_frames(get("glide_ms"), 2_000.0, sample_rate),
+        model: get("synth_model").round().clamp(0.0, 1.0) as u8,
+        osmium: OsmiumPatch {
+            osc1_octave: get("os_osc1_octave").round().clamp(-2.0, 2.0) as i8,
+            osc1_detune: get("os_osc1_detune") as f32,
+            osc1_pw: get("os_osc1_pw") as f32,
+            osc1_level: get("os_osc1_level") as f32,
+            osc2_wave: get("os_osc2_wave").round().clamp(0.0, 3.0) as u8,
+            osc2_octave: get("os_osc2_octave").round().clamp(-2.0, 2.0) as i8,
+            osc2_detune: get("os_osc2_detune") as f32,
+            osc2_pw: get("os_osc2_pw") as f32,
+            osc2_level: get("os_osc2_level") as f32,
+            osc2_sync: get("os_osc2_sync") >= 0.5,
+            sub_level: get("os_sub_level") as f32,
+            noise_level: get("os_noise_level") as f32,
+            noise_color: get("os_noise_color") as f32,
+            filter_keytrack: get("os_filter_keytrack") as f32,
+            lfo1_rate: get("os_lfo1_rate_hz") as f32,
+            lfo1_shape: get("os_lfo1_shape").round().clamp(0.0, 4.0) as u8,
+            lfo2_rate: get("os_lfo2_rate_hz") as f32,
+            lfo2_shape: get("os_lfo2_shape").round().clamp(0.0, 4.0) as u8,
+            mods: [
+                OsmiumModSlot {
+                    src: get("os_mod1_src").round().clamp(0.0, 6.0) as u8,
+                    dst: get("os_mod1_dst").round().clamp(0.0, 8.0) as u8,
+                    amt: get("os_mod1_amt") as f32,
+                },
+                OsmiumModSlot {
+                    src: get("os_mod2_src").round().clamp(0.0, 6.0) as u8,
+                    dst: get("os_mod2_dst").round().clamp(0.0, 8.0) as u8,
+                    amt: get("os_mod2_amt") as f32,
+                },
+                OsmiumModSlot {
+                    src: get("os_mod3_src").round().clamp(0.0, 6.0) as u8,
+                    dst: get("os_mod3_dst").round().clamp(0.0, 8.0) as u8,
+                    amt: get("os_mod3_amt") as f32,
+                },
+            ],
+            spread: get("os_spread") as f32,
+        },
     }
 }
 

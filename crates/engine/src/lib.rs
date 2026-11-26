@@ -15,6 +15,7 @@ mod fx;
 mod host;
 mod kit;
 mod meters;
+mod osmium;
 mod plugin;
 mod preview;
 mod stream_err;

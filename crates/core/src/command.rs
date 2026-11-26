@@ -362,13 +362,16 @@ pub enum Command {
     /// drum kit on GM keys: kick, 808 kick, snare, clap, rim,
     /// closed/open hat, shaker, tom, two percs, crash), `"synth_basic"`
     /// (a saw-wave subtractive synth), `"808"` (a mono gliding sine
-    /// bass synth), or `"sampler_melodic"` (one sample pitched across
+    /// bass synth), `"osmium"` / `"osmium_bass"` / `"osmium_pad"`
+    /// (DVN-1 Osmium, a virtual-analog multi-oscillator synth), or
+    /// `"sampler_melodic"` (one sample pitched across
     /// the keyboard); instrument tracks only — passing it for an audio
     /// track errors. `"slicer"` is NOT accepted here — it needs an
     /// imported audio file; add a plain instrument track, then
     /// `set_instrument` with `{"preset":"slicer","audio":"<audio_id>"}`.
     /// `name`: display name, 1–100 characters; defaults
-    /// per preset to `"Drums"`, `"Synth"`, `"808"`, `"Sampler"`, or
+    /// per preset to `"Drums"`, `"Synth"`, `"808"`, `"Osmium"`,
+    /// `"Osmium Bass"`, `"Osmium Pad"`, `"Sampler"`, or
     /// `"Audio"` for an audio track (then `" 2"`, …). `index`:
     /// insertion position in the track list, 0 = first; defaults to
     /// appending at the end and is clamped to the end if larger.
@@ -379,13 +382,15 @@ pub enum Command {
         /// Track kind: `"instrument"` or `"audio"`.
         kind: String,
         /// Instrument preset id: `"starter_kit"` (default),
-        /// `"synth_basic"`, `"808"`, or `"sampler_melodic"`. Instrument
+        /// `"synth_basic"`, `"808"`, `"osmium"`, `"osmium_bass"`,
+        /// `"osmium_pad"`, or `"sampler_melodic"`. Instrument
         /// tracks only — omit for `"audio"`.
         #[serde(default)]
         instrument_preset: Option<String>,
         /// Display name, 1–100 characters after trimming. Defaults to
         /// the preset's name (`"Drums"`, `"Synth"`, `"808"`,
-        /// `"Sampler"`) or `"Audio"` for an audio track, then `" 2"`,
+        /// `"Osmium"`, `"Osmium Bass"`, `"Osmium Pad"`, `"Sampler"`)
+        /// or `"Audio"` for an audio track, then `" 2"`,
         /// `" 3"`, … when taken.
         #[serde(default)]
         name: Option<String>,
@@ -1586,8 +1591,10 @@ pub enum Command {
     /// `preset`: a preset id from `list_instruments_and_presets` —
     /// `"starter_kit"` (a 12-pad drum kit on GM keys), `"synth_basic"`
     /// (a saw-wave subtractive synth), `"808"` (a mono gliding sine
-    /// bass synth), `"sampler_melodic"` (one sample pitched across
-    /// the keyboard), or `"slicer"` (an imported audio file chopped at
+    /// bass synth), `"osmium"` / `"osmium_bass"` / `"osmium_pad"`
+    /// (DVN-1 Osmium virtual-analog synths), `"sampler_melodic"` (one
+    /// sample pitched across the keyboard), or `"slicer"` (an imported
+    /// audio file chopped at
     /// slice markers; slice i plays at key root + i); an unknown id
     /// errors and lists the valid presets. `audio`: required for
     /// `"slicer"` — an audio id from `import_audio` or
@@ -1606,8 +1613,9 @@ pub enum Command {
         /// Id of an existing track.
         track: String,
         /// Instrument preset id from `list_instruments_and_presets`:
-        /// `"starter_kit"`, `"synth_basic"`, `"808"`,
-        /// `"sampler_melodic"` or `"slicer"`.
+        /// `"starter_kit"`, `"synth_basic"`, `"808"`, `"osmium"`,
+        /// `"osmium_bass"`, `"osmium_pad"`, `"sampler_melodic"` or
+        /// `"slicer"`.
         preset: String,
         /// Audio id the `"slicer"` preset chops — an
         /// `import_audio`/`get_context` → `project.audio` id. Required
@@ -3792,8 +3800,9 @@ pub enum Query {
     /// name (kit presets also report their pad count). Pass a preset
     /// `id` as `add_track`'s `instrument_preset` arg. Presets today:
     /// `"starter_kit"` (kind `"kit"`, 12 pads on GM keys),
-    /// `"synth_basic"` and `"808"` (kind `"synth"`), and
-    /// `"sampler_melodic"` (kind `"sampler_melodic"`).
+    /// `"synth_basic"`, `"808"`, `"osmium"`, `"osmium_bass"` and
+    /// `"osmium_pad"` (kind `"synth"`), and `"sampler_melodic"`
+    /// (kind `"sampler_melodic"`).
     ///
     /// Example: `{"query":"list_instruments_and_presets","args":{}}`
     ListInstrumentsAndPresets {},
@@ -3811,9 +3820,12 @@ pub enum Query {
     /// on a kit, one entry per `update_pad` field (`key`, `sample`,
     /// `gain_db`, `pan`, `pitch`, `start`, `end`, `attack_ms`,
     /// `decay_ms`, `sustain`, `release_ms`, `choke`, `mode`); on a
-    /// synth, the 18-param registry (`wave`, `gain_db`, `cutoff_hz`,
+    /// synth, the current model's registry view: Basic lists the
+    /// original 18 controls (`wave`, `gain_db`, `cutoff_hz`,
     /// `resonance`, `filter_env_oct`, `amp_*`, `filt_*`,
-    /// `pitch_env_*`, `drive`, `mono`, `glide_ms`); on a melodic
+    /// `pitch_env_*`, `drive`, `mono`, `glide_ms`); DVN-1 Osmium
+    /// additionally lists its `os_*` oscillator, noise, LFO,
+    /// modulation-matrix and stereo-spread controls; on a melodic
     /// sampler, `sample` and `root`.
     ///
     /// Example: `{"query":"list_param_descriptors","args":{"track":"t3f9k1"}}`

@@ -545,7 +545,9 @@ pub enum Instrument {
     /// A subtractive synth. `params` maps a param id from
     /// [`crate::params::SYNTH_PARAMS`] to its value — materialize fills
     /// every id the doc did not store with the descriptor's default, so
-    /// a materialized map always carries all 18 params.
+    /// a materialized map always carries the whole registry. `synth_model`
+    /// selects the basic voice or the DVN-1 "Osmium" voice inside the
+    /// same portable instrument schema.
     Synth {
         /// Synth params by id (`"wave"`, `"cutoff_hz"`, …), each inside
         /// its descriptor's range. See [`crate::params::SYNTH_PARAMS`].

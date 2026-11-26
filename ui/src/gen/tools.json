@@ -317,7 +317,7 @@
       "name": "resolve_conflict"
     },
     {
-      "description": "Add a track to the project.\n\n`kind`: `\"instrument\"` or `\"audio\"`. `instrument_preset`: which\ninstrument the track loads — `\"starter_kit\"` (default; a 12-pad\ndrum kit on GM keys: kick, 808 kick, snare, clap, rim,\nclosed/open hat, shaker, tom, two percs, crash), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), or `\"sampler_melodic\"` (one sample pitched across\nthe keyboard); instrument tracks only — passing it for an audio\ntrack errors. `\"slicer\"` is NOT accepted here — it needs an\nimported audio file; add a plain instrument track, then\n`set_instrument` with `{\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}`.\n`name`: display name, 1–100 characters; defaults\nper preset to `\"Drums\"`, `\"Synth\"`, `\"808\"`, `\"Sampler\"`, or\n`\"Audio\"` for an audio track (then `\" 2\"`, …). `index`:\ninsertion position in the track list, 0 = first; defaults to\nappending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",
+      "description": "Add a track to the project.\n\n`kind`: `\"instrument\"` or `\"audio\"`. `instrument_preset`: which\ninstrument the track loads — `\"starter_kit\"` (default; a 12-pad\ndrum kit on GM keys: kick, 808 kick, snare, clap, rim,\nclosed/open hat, shaker, tom, two percs, crash), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), `\"osmium\"` / `\"osmium_bass\"` / `\"osmium_pad\"`\n(DVN-1 Osmium, a virtual-analog multi-oscillator synth), or\n`\"sampler_melodic\"` (one sample pitched across\nthe keyboard); instrument tracks only — passing it for an audio\ntrack errors. `\"slicer\"` is NOT accepted here — it needs an\nimported audio file; add a plain instrument track, then\n`set_instrument` with `{\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}`.\n`name`: display name, 1–100 characters; defaults\nper preset to `\"Drums\"`, `\"Synth\"`, `\"808\"`, `\"Osmium\"`,\n`\"Osmium Bass\"`, `\"Osmium Pad\"`, `\"Sampler\"`, or\n`\"Audio\"` for an audio track (then `\" 2\"`, …). `index`:\ninsertion position in the track list, 0 = first; defaults to\nappending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -333,7 +333,7 @@
           },
           "instrument_preset": {
             "default": null,
-            "description": "Instrument preset id: `\"starter_kit\"` (default),\n`\"synth_basic\"`, `\"808\"`, or `\"sampler_melodic\"`. Instrument\ntracks only — omit for `\"audio\"`.",
+            "description": "Instrument preset id: `\"starter_kit\"` (default),\n`\"synth_basic\"`, `\"808\"`, `\"osmium\"`, `\"osmium_bass\"`,\n`\"osmium_pad\"`, or `\"sampler_melodic\"`. Instrument\ntracks only — omit for `\"audio\"`.",
             "type": [
               "string",
               "null"
@@ -345,7 +345,7 @@
           },
           "name": {
             "default": null,
-            "description": "Display name, 1–100 characters after trimming. Defaults to\nthe preset's name (`\"Drums\"`, `\"Synth\"`, `\"808\"`,\n`\"Sampler\"`) or `\"Audio\"` for an audio track, then `\" 2\"`,\n`\" 3\"`, … when taken.",
+            "description": "Display name, 1–100 characters after trimming. Defaults to\nthe preset's name (`\"Drums\"`, `\"Synth\"`, `\"808\"`,\n`\"Osmium\"`, `\"Osmium Bass\"`, `\"Osmium Pad\"`, `\"Sampler\"`)\nor `\"Audio\"` for an audio track, then `\" 2\"`,\n`\" 3\"`, … when taken.",
             "type": [
               "string",
               "null"
@@ -3431,7 +3431,7 @@
       "name": "remove_pad"
     },
     {
-      "description": "Replace a track's instrument with an instrument preset.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`preset`: a preset id from `list_instruments_and_presets` —\n`\"starter_kit\"` (a 12-pad drum kit on GM keys), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), `\"sampler_melodic\"` (one sample pitched across\nthe keyboard), or `\"slicer\"` (an imported audio file chopped at\nslice markers; slice i plays at key root + i); an unknown id\nerrors and lists the valid presets. `audio`: required for\n`\"slicer\"` — an audio id from `import_audio` or\n`get_context` → `project.audio` (a missing or unknown id\nerrors listing the valid ids); it does not apply to other\npresets — passing it errors. A new slicer starts with markers\n`[0.0]` — one slice playing the whole file at root key 36 —\nedit them with `set_slice_markers`. The track keeps its name,\nrole, patterns, slots and clips — only the instrument is\nswapped (a kit swap rebuilds the pads with fresh pad ids).\nReturns `{\"track_id\":\"<id>\",\"instrument\":{...}}` — the new\nmaterialized instrument. Undoable, one undo step.\n\nExample: `{\"cmd\":\"set_instrument\",\"args\":{\"track\":\"t3f9k1\",\"preset\":\"slicer\",\"audio\":\"a4f2c1\"}}`",
+      "description": "Replace a track's instrument with an instrument preset.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`preset`: a preset id from `list_instruments_and_presets` —\n`\"starter_kit\"` (a 12-pad drum kit on GM keys), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), `\"osmium\"` / `\"osmium_bass\"` / `\"osmium_pad\"`\n(DVN-1 Osmium virtual-analog synths), `\"sampler_melodic\"` (one\nsample pitched across the keyboard), or `\"slicer\"` (an imported\naudio file chopped at\nslice markers; slice i plays at key root + i); an unknown id\nerrors and lists the valid presets. `audio`: required for\n`\"slicer\"` — an audio id from `import_audio` or\n`get_context` → `project.audio` (a missing or unknown id\nerrors listing the valid ids); it does not apply to other\npresets — passing it errors. A new slicer starts with markers\n`[0.0]` — one slice playing the whole file at root key 36 —\nedit them with `set_slice_markers`. The track keeps its name,\nrole, patterns, slots and clips — only the instrument is\nswapped (a kit swap rebuilds the pads with fresh pad ids).\nReturns `{\"track_id\":\"<id>\",\"instrument\":{...}}` — the new\nmaterialized instrument. Undoable, one undo step.\n\nExample: `{\"cmd\":\"set_instrument\",\"args\":{\"track\":\"t3f9k1\",\"preset\":\"slicer\",\"audio\":\"a4f2c1\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -3444,7 +3444,7 @@
             ]
           },
           "preset": {
-            "description": "Instrument preset id from `list_instruments_and_presets`:\n`\"starter_kit\"`, `\"synth_basic\"`, `\"808\"`,\n`\"sampler_melodic\"` or `\"slicer\"`.",
+            "description": "Instrument preset id from `list_instruments_and_presets`:\n`\"starter_kit\"`, `\"synth_basic\"`, `\"808\"`, `\"osmium\"`,\n`\"osmium_bass\"`, `\"osmium_pad\"`, `\"sampler_melodic\"` or\n`\"slicer\"`.",
             "type": "string"
           },
           "track": {
@@ -6737,7 +6737,7 @@
       "name": "get_chat"
     },
     {
-      "description": "List the instruments and presets `add_track` can load.\n\nReturns `{\"instruments\":[{kind,presets:[{id,name,pads?}]}]}` —\none entry per instrument kind, each preset carrying its display\nname (kit presets also report their pad count). Pass a preset\n`id` as `add_track`'s `instrument_preset` arg. Presets today:\n`\"starter_kit\"` (kind `\"kit\"`, 12 pads on GM keys),\n`\"synth_basic\"` and `\"808\"` (kind `\"synth\"`), and\n`\"sampler_melodic\"` (kind `\"sampler_melodic\"`).\n\nExample: `{\"query\":\"list_instruments_and_presets\",\"args\":{}}`",
+      "description": "List the instruments and presets `add_track` can load.\n\nReturns `{\"instruments\":[{kind,presets:[{id,name,pads?}]}]}` —\none entry per instrument kind, each preset carrying its display\nname (kit presets also report their pad count). Pass a preset\n`id` as `add_track`'s `instrument_preset` arg. Presets today:\n`\"starter_kit\"` (kind `\"kit\"`, 12 pads on GM keys),\n`\"synth_basic\"`, `\"808\"`, `\"osmium\"`, `\"osmium_bass\"` and\n`\"osmium_pad\"` (kind `\"synth\"`), and `\"sampler_melodic\"`\n(kind `\"sampler_melodic\"`).\n\nExample: `{\"query\":\"list_instruments_and_presets\",\"args\":{}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {},
@@ -6747,7 +6747,7 @@
       "name": "list_instruments_and_presets"
     },
     {
-      "description": "Describe the parameters a track's instrument exposes — the\nvalid field names, value kinds, ranges and defaults, so you\nnever guess.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`pad`: optional id of a pad on that track — kit tracks only;\npassing it for a synth or melodic-sampler track errors (omit\n`pad`). An unknown pad on a kit errors and lists the kit's pads.\nReturns `{\"params\":[{name,kind,min?,max?,default,unit?,values?}...]}`:\non a kit, one entry per `update_pad` field (`key`, `sample`,\n`gain_db`, `pan`, `pitch`, `start`, `end`, `attack_ms`,\n`decay_ms`, `sustain`, `release_ms`, `choke`, `mode`); on a\nsynth, the 18-param registry (`wave`, `gain_db`, `cutoff_hz`,\n`resonance`, `filter_env_oct`, `amp_*`, `filt_*`,\n`pitch_env_*`, `drive`, `mono`, `glide_ms`); on a melodic\nsampler, `sample` and `root`.\n\nExample: `{\"query\":\"list_param_descriptors\",\"args\":{\"track\":\"t3f9k1\"}}`",
+      "description": "Describe the parameters a track's instrument exposes — the\nvalid field names, value kinds, ranges and defaults, so you\nnever guess.\n\n`track`: id of an existing track (a `project.tracks[].id` from\n`get_context`; an unknown id errors and lists the valid ones).\n`pad`: optional id of a pad on that track — kit tracks only;\npassing it for a synth or melodic-sampler track errors (omit\n`pad`). An unknown pad on a kit errors and lists the kit's pads.\nReturns `{\"params\":[{name,kind,min?,max?,default,unit?,values?}...]}`:\non a kit, one entry per `update_pad` field (`key`, `sample`,\n`gain_db`, `pan`, `pitch`, `start`, `end`, `attack_ms`,\n`decay_ms`, `sustain`, `release_ms`, `choke`, `mode`); on a\nsynth, the current model's registry view: Basic lists the\noriginal 18 controls (`wave`, `gain_db`, `cutoff_hz`,\n`resonance`, `filter_env_oct`, `amp_*`, `filt_*`,\n`pitch_env_*`, `drive`, `mono`, `glide_ms`); DVN-1 Osmium\nadditionally lists its `os_*` oscillator, noise, LFO,\nmodulation-matrix and stereo-spread controls; on a melodic\nsampler, `sample` and `root`.\n\nExample: `{\"query\":\"list_param_descriptors\",\"args\":{\"track\":\"t3f9k1\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

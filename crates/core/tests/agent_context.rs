@@ -50,7 +50,10 @@ fn list_instruments_and_presets_lists_every_kind() {
 
     let presets = instruments[1]["presets"].as_array().unwrap();
     let ids: Vec<&str> = presets.iter().map(|p| p["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["synth_basic", "808"]);
+    assert_eq!(
+        ids,
+        ["synth_basic", "808", "osmium", "osmium_bass", "osmium_pad"]
+    );
     for p in presets {
         assert!(!p["name"].as_str().unwrap().is_empty());
         assert!(p.get("pads").is_none(), "synth presets report no pads");

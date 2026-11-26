@@ -253,11 +253,13 @@ select:focus {
 .browser-panel {
   grid-area: browser;
   display: flex;
+  min-height: 0;
 }
 
 /* Browser panel (left dock): search box, instruments, kit, folders. */
 .browser {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -287,6 +289,7 @@ select:focus {
 
 .browser-section {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: var(--space-1);
 }
@@ -3857,4 +3860,52 @@ button[aria-pressed="true"] {
   background: var(--bg-1);
   border-color: var(--border-strong);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+}
+
+/* DVN-1 Osmium: grouped modulation-depth controls. Closed sections
+ * stay as compact chips in the strip; the open section claims a row so
+ * its knobs wrap inside a clear boundary instead of scattering across
+ * the instrument panel. */
+.osmium-params {
+  align-items: flex-start;
+}
+
+.osmium-section {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: color-mix(in srgb, var(--bg-1) 82%, transparent);
+}
+
+.osmium-section[open] {
+  flex-basis: 100%;
+  padding-bottom: 6px;
+}
+
+.osmium-section summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 4px 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.osmium-section summary::before {
+  content: "▸ ";
+  color: var(--accent);
+}
+
+.osmium-section[open] summary::before {
+  content: "▾ ";
+}
+
+.osmium-section-params {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: 2px 8px 0;
 }

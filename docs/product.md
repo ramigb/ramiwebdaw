@@ -72,7 +72,7 @@ Consequences:
 | Agent hearing | Analysis tools only (no audio-input models in Phase 0) |
 | MCP | **Phase 0.** Same tools exposed over MCP (stdio headless + local HTTP in the app). |
 | Input | Audio recording, PC keyboard as piano, drag-and-drop files. **No MIDI keyboard in Phase 0.** |
-| Instruments | Sampler (kit + melodic), Slicer, Synth, 808 (a dedicated synth preset with glide) |
+| Instruments | Sampler (kit + melodic), Slicer, Synth, 808 (a dedicated synth preset with glide), DVN-1 Osmium (advanced virtual-analog synth) |
 | Effects | EQ, Reverb, Delay, Compressor (with sidechain), Limiter |
 | Export | WAV + MP3 mixdown. No stems or MIDI export in Phase 0. |
 | Starter kit | **Synthesized in code** with our own engine (license-clean). Replaced by a better CC0 kit later. |
@@ -141,6 +141,7 @@ Consequences:
 - **Slicer:** an audio file + slice markers. Slice *i* plays at key `root + i`. It has a waveform view with markers you can add, move, or delete, plus **auto-slice** (by transients with a sensitivity setting, or by an even grid). "Convert to kit" turns slices into Sampler pads.
 - **Synth:** 2 oscillators (sine, saw, square, triangle) + noise, detune, low-pass/high-pass/band-pass filter with resonance, amp ADSR, filter ADSR, pitch envelope, drive, poly (16 voices) or mono with legato and glide.
 - **808:** a curated Synth preset (sine, pitch envelope, drive, mono, glide), shown in the browser as its own instrument. Glide happens when notes overlap (legato). There are no special "slide notes" in Phase 0.
+- **DVN-1 Osmium:** a virtual-analog synth engine inspired by classic Moog signal flow rather than a clone: two PolyBLEP oscillators with octave/detune/pulse width/sync, a sub oscillator and noise, a nonlinear mixer into a resonant four-pole ladder, amp/filter envelopes, two key-synced LFOs, a three-slot modulation matrix, poly/mono legato glide, deterministic analog drift and stereo voice spread. Ships as DVN-1 Osmium, Osmium Bass and Osmium Pad presets.
 - Each instrument ships with 3–8 presets.
 
 ### 6.6 Mixer

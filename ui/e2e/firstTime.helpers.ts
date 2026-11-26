@@ -122,7 +122,7 @@ export async function expectMenuInViewport(
       vw: window.innerWidth,
       vh: window.innerHeight,
       inside: hit !== null && (hit === el || el.contains(hit)),
-      hit: hit === null ? "nothing" : hit.tagName.toLowerCase(),
+      hit: hit === null ? "nothing" : hit.tagName.toLowerCase() + ":" + String(hit.textContent).slice(0, 50) + ":" + String(hit.className),
     };
   });
   const inView =

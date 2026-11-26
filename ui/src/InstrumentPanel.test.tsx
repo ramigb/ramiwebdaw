@@ -127,6 +127,30 @@ describe("instrument panel", () => {
     });
   });
 
+  it("DVN-1 Osmium appears as a preset with grouped controls that commit normally", async () => {
+    const { transport, trackId, getByTestId } = await renderProject("osmium");
+    const params = await waitFor(() => getByTestId("instrument-params"));
+
+    expect(getByTestId("instrument-preset").textContent).toContain(
+      "DVN-1 Osmium",
+    );
+    expect(params.querySelectorAll("details.osmium-section").length).toBe(5);
+    expect(getByTestId("osmium-section-voice").textContent).toContain("Voice");
+    expect(getByTestId("osmium-section-modulation").textContent).toContain(
+      "Modulation",
+    );
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.change(getByTestId("param-os_mod1_amt"), {
+      target: { value: "0.5" },
+    });
+    await waitFor(() => expect(paramCalls(spy)).toHaveLength(1));
+    expect(paramCalls(spy)[0][0]).toEqual({
+      cmd: "set_instrument_param",
+      args: { track: trackId, param: "os_mod1_amt", value: 0.5 },
+    });
+  });
+
   it("a melodic sampler shows capitalized labels and its root as a note name", async () => {
     const { transport, trackId, getByTestId } =
       await renderProject("sampler_melodic");

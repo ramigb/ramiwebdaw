@@ -2,7 +2,10 @@
 //! through the polyphonic synth voice in the engine — live and in
 //! `render_offline` (docs/milestones.md:88: "synth A4 → 440 Hz ±1").
 
-use rdaw_core::{Command, Core, Instrument, NewNote, Origin, Project, TrackKind, BAR_TICKS};
+use rdaw_core::{
+    AutomationLane, AutomationPoint, AutomationTarget, Command, Core, Instrument, NewNote, Origin,
+    Project, TrackKind, BAR_TICKS,
+};
 use rdaw_engine::{compile, render_offline};
 
 const SR: u32 = 48_000;
@@ -445,4 +448,231 @@ fn poly_synth_overlap_still_two_voices() {
     let e5 = magnitude_at(overlap, SR, 659.255);
     assert!(a4 > 0.15, "overlap lost the held note: A4 {a4}");
     assert!(e5 > 0.15, "overlap lost the new note: E5 {e5}");
+}
+
+/// Index of the Osmium synth track in a `synth_project` project — the
+/// default project already owns tracks, so it is not necessarily 0.
+fn osmium_track_index(project: &Project) -> usize {
+    project
+        .tracks
+        .iter()
+        .position(|t| {
+            matches!(
+                &t.kind,
+                TrackKind::Instrument {
+                    instrument: Instrument::Synth { params }
+                } if params.get("synth_model") == Some(&1.0)
+            )
+        })
+        .expect("osmium synth track")
+}
+
+/// DVN-1 Osmium in its cleanest single-sine configuration keeps the
+/// same tuning contract as the basic synth: A4 is 440 Hz ±1. This
+/// specifically exercises the shared key/glide pitch path feeding the
+/// multi-oscillator voice.
+#[test]
+fn osmium_sine_a4_is_440_hz() {
+    let project = synth_project(
+        "osmium",
+        &[
+            ("gain_db", 0.0),
+            ("wave", 0.0),
+            ("cutoff_hz", 20_000.0),
+            ("resonance", 0.0),
+            ("filter_env_oct", 0.0),
+            ("pitch_env_semis", 0.0),
+            ("drive", 0.0),
+            ("os_osc1_level", 1.0),
+            ("os_osc2_level", 0.0),
+            ("os_sub_level", 0.0),
+            ("os_noise_level", 0.0),
+            ("os_mod1_amt", 0.0),
+            ("os_mod2_amt", 0.0),
+            ("os_mod3_amt", 0.0),
+            ("os_spread", 0.0),
+        ],
+        &[(69, 0, BAR_TICKS * 2)],
+        BAR_TICKS * 2,
+    );
+    let ep = compile(&project, SR);
+    assert_eq!(ep.synth_patches[0].model, 1);
+    let audio = render_offline(&ep, SR, SR as usize * 4, 333);
+    let x = mono(&audio);
+    let f = freq_from_zero_crossings(&x[SR as usize..SR as usize * 2], SR);
+    assert!((f - 440.0).abs() <= 1.0, "measured {f} Hz, want 440 ±1");
+}
+
+/// Osmium voices obey the same gate/release contract as the basic
+/// engine even though the ladder, noise and modulation state is richer.
+#[test]
+fn osmium_note_off_releases_to_silence() {
+    let project = synth_project(
+        "osmium",
+        &[
+            ("gain_db", 0.0),
+            ("amp_release_ms", 200.0),
+            ("os_mod1_amt", 0.0),
+            ("os_mod2_amt", 0.0),
+            ("os_mod3_amt", 0.0),
+        ],
+        &[(69, 0, 960)],
+        BAR_TICKS,
+    );
+    let ep = compile(&project, SR);
+    let audio = render_offline(&ep, SR, SR as usize * 2, 333);
+    let x = mono(&audio);
+    let tail = peak_from(&x, 24_000 + 9_600 + 960);
+    assert!(tail < 1e-4, "tail peak {tail} should be < 1e-4 (−80 dBFS)");
+    assert!(
+        x[..24_000].iter().any(|&s| s.abs() > 0.1),
+        "the Osmium note never sounded"
+    );
+}
+
+/// The zero-delay-feedback ladder stays finite and bounded through a
+/// hostile hot patch: maximum resonance, wide-open cutoff, heavy drive,
+/// noise and fast audio-rate modulation. This is the stability case
+/// the old one-sample-delay Moog approximations usually fail first.
+#[test]
+fn osmium_ladder_extremes_stay_finite() {
+    let project = synth_project(
+        "osmium",
+        &[
+            ("gain_db", -6.0),
+            ("cutoff_hz", 18_000.0),
+            ("resonance", 1.0),
+            ("filter_env_oct", 4.0),
+            ("drive", 1.0),
+            ("os_noise_level", 0.5),
+            ("os_lfo1_rate_hz", 30.0),
+            ("os_mod1_amt", 1.0),
+            ("os_mod2_amt", 1.0),
+            ("os_mod3_amt", 1.0),
+        ],
+        &[(69, 0, BAR_TICKS)],
+        BAR_TICKS,
+    );
+    let ep = compile(&project, SR);
+    let audio = render_offline(&ep, SR, SR as usize, 333);
+    assert!(
+        audio.iter().all(|s| s.is_finite()),
+        "Osmium rendered a non-finite sample"
+    );
+    let peak = audio.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+    assert!(peak < 8.0, "hot Osmium patch peak {peak} is unreasonable");
+}
+
+/// Deterministic per-voice spread is real stereo, not a cosmetic
+/// control: one polyphonic Osmium chord places different voices at
+/// different pans, so the channels are not sample-identical.
+#[test]
+fn osmium_poly_spread_is_stereo() {
+    let project = synth_project(
+        "osmium",
+        &[
+            ("gain_db", -6.0),
+            ("os_spread", 1.0),
+            ("os_mod1_amt", 0.0),
+            ("os_mod2_amt", 0.0),
+            ("os_mod3_amt", 0.0),
+        ],
+        &[(57, 0, BAR_TICKS), (64, 0, BAR_TICKS), (69, 0, BAR_TICKS)],
+        BAR_TICKS,
+    );
+    let ep = compile(&project, SR);
+    let audio = render_offline(&ep, SR, SR as usize, 333);
+    let diff = audio
+        .chunks_exact(2)
+        .fold(0.0f32, |a, frame| a.max((frame[0] - frame[1]).abs()));
+    assert!(diff > 1e-3, "stereo spread difference only {diff}");
+}
+
+/// Osmium-only params compile into instrument-param automation lanes
+/// like every other synth control. The lane target must resolve to the
+/// patch + field indices, not stay as a string lookup.
+#[test]
+fn osmium_params_compile_as_automation_targets() {
+    let mut project = synth_project(
+        "osmium",
+        &[("os_mod1_amt", 0.0)],
+        &[(69, 0, BAR_TICKS)],
+        BAR_TICKS,
+    );
+    let track_index = osmium_track_index(&project);
+    project.tracks[track_index].automation.push(AutomationLane {
+        id: "lane-os".to_string(),
+        target: AutomationTarget::InstrumentParam {
+            param: "os_mod1_amt".to_string(),
+        },
+        points: vec![AutomationPoint {
+            ticks: 0,
+            value: 0.2,
+        }],
+    });
+    let ep = compile(&project, SR);
+    let lanes = &ep.mixer.buses[track_index].lanes;
+    assert_eq!(lanes.len(), 1, "the Osmium lane must resolve at compile");
+    assert!(matches!(
+        lanes[0].target,
+        rdaw_engine::AutoTarget::SynthParam {
+            field: rdaw_engine::SynthField::Osmium(_),
+            ..
+        }
+    ));
+}
+
+/// A lane reaches voices already on the clock: osc 2 starts at level
+/// zero, then the lane opens it over the first bar. This is the
+/// sounding-voice half of automation, not just new-note patch reads.
+#[test]
+fn osmium_automation_moves_a_sounding_voice() {
+    let mut project = synth_project(
+        "osmium",
+        &[
+            ("gain_db", 0.0),
+            ("wave", 0.0),
+            ("cutoff_hz", 20_000.0),
+            ("resonance", 0.0),
+            ("filter_env_oct", 0.0),
+            ("drive", 0.0),
+            ("os_osc1_level", 0.0),
+            ("os_osc2_wave", 0.0),
+            ("os_osc2_level", 0.0),
+            ("os_sub_level", 0.0),
+            ("os_noise_level", 0.0),
+            ("os_mod1_amt", 0.0),
+            ("os_mod2_amt", 0.0),
+            ("os_mod3_amt", 0.0),
+            ("os_spread", 0.0),
+        ],
+        &[(69, 0, BAR_TICKS * 2)],
+        BAR_TICKS * 2,
+    );
+    let track_index = osmium_track_index(&project);
+    project.tracks[track_index].automation.push(AutomationLane {
+        id: "lane-os2".to_string(),
+        target: AutomationTarget::InstrumentParam {
+            param: "os_osc2_level".to_string(),
+        },
+        points: vec![
+            AutomationPoint {
+                ticks: 0,
+                value: 0.0,
+            },
+            AutomationPoint {
+                ticks: BAR_TICKS,
+                value: 1.0,
+            },
+        ],
+    });
+    let ep = compile(&project, SR);
+    let audio = render_offline(&ep, SR, SR as usize * 4, 333);
+    let x = mono(&audio);
+    let early = rms_db(&x[SR as usize / 4..SR as usize / 2]);
+    let late = rms_db(&x[SR as usize * 3..SR as usize * 7 / 2]);
+    assert!(
+        late - early > 12.0,
+        "automation rise only {late:.1} - {early:.1} dB"
+    );
 }

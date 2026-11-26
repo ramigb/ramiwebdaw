@@ -116,7 +116,7 @@ fn add_track_per_preset_default_names_suffix() {
 }
 
 #[test]
-fn synth_params_are_default_filled_to_all_18() {
+fn synth_params_are_default_filled_to_the_registry() {
     let mut core = Core::new_empty();
     let tid = add_track(&mut core, "synth_basic");
     let p = core.project();
@@ -156,7 +156,7 @@ fn synth_params_are_default_filled_to_all_18() {
 }
 
 #[test]
-fn list_param_descriptors_on_synth_lists_all_18() {
+fn list_param_descriptors_on_basic_synth_lists_the_compact_controls() {
     let mut core = Core::new_empty();
     let tid = add_track(&mut core, "synth_basic");
     let v = core
@@ -168,17 +168,49 @@ fn list_param_descriptors_on_synth_lists_all_18() {
     let params = v["params"].as_array().unwrap();
     assert_eq!(params.len(), 18, "{params:?}");
     let names: Vec<&str> = params.iter().map(|p| p["name"].as_str().unwrap()).collect();
-    let want: Vec<&str> = SYNTH_PARAMS.iter().map(|d| d.id).collect();
+    let want: Vec<&str> = SYNTH_PARAMS
+        .iter()
+        .filter(|d| d.id != "synth_model" && !d.id.starts_with("os_"))
+        .map(|d| d.id)
+        .collect();
     assert_eq!(names, want);
     let by = |n: &str| params.iter().find(|p| p["name"] == n).unwrap();
     assert_eq!(by("wave")["kind"], json!("int"));
     assert_eq!(by("wave")["min"], json!(0.0));
-    assert_eq!(by("wave")["max"], json!(2.0));
+    assert_eq!(by("wave")["max"], json!(3.0));
     assert_eq!(by("wave")["default"], json!(1.0));
     assert_eq!(by("cutoff_hz")["min"], json!(20.0));
     assert_eq!(by("cutoff_hz")["max"], json!(20_000.0));
     assert_eq!(by("cutoff_hz")["unit"], json!("Hz"));
     assert_eq!(by("glide_ms")["default"], json!(0.0));
+}
+
+#[test]
+fn osmium_preset_materializes_model_and_lists_osmium_controls() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "osmium");
+    let p = core.project();
+    let Instrument::Synth { params } = track_instrument(&p, &tid) else {
+        panic!("expected a synth")
+    };
+    assert_eq!(params["synth_model"], 1.0);
+    assert_eq!(params["os_osc2_detune"], 9.0);
+    assert_eq!(params.len(), SYNTH_PARAMS.len());
+
+    let v = core
+        .query(Query::ListParamDescriptors {
+            track: tid,
+            pad: None,
+        })
+        .unwrap();
+    let listed = v["params"].as_array().unwrap();
+    assert!(
+        listed.len() > 30,
+        "Osmium exposes its full panel: {listed:?}"
+    );
+    assert!(listed.iter().all(|p| p["name"] != "synth_model"));
+    assert!(listed.iter().any(|p| p["name"] == "os_osc1_level"));
+    assert!(listed.iter().any(|p| p["name"] == "os_mod3_amt"));
 }
 
 #[test]
@@ -497,7 +529,15 @@ fn set_instrument_unknown_preset_lists_presets() {
         )
         .unwrap_err();
     assert_eq!(e.code, "invalid_args");
-    for preset in ["starter_kit", "synth_basic", "808", "sampler_melodic"] {
+    for preset in [
+        "starter_kit",
+        "synth_basic",
+        "808",
+        "osmium",
+        "osmium_bass",
+        "osmium_pad",
+        "sampler_melodic",
+    ] {
         assert!(
             e.message.contains(preset),
             "the error must list preset {preset}: {}",

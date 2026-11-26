@@ -709,9 +709,9 @@ interface FakeParamDesc {
 const SYNTH_PARAMS: FakeParamDesc[] = [
   {
     id: "wave",
-    name: "Wave (0 sine, 1 saw, 2 square)",
+    name: "Wave (0 sine, 1 saw, 2 square, 3 triangle)",
     min: 0,
-    max: 2,
+    max: 3,
     default: 1,
     kind: "int",
   },
@@ -856,6 +856,42 @@ const SYNTH_PARAMS: FakeParamDesc[] = [
     unit: "ms",
     kind: "float",
   },
+  {
+    id: "synth_model",
+    name: "Synth model (0 Basic, 1 DVN-1 Osmium)",
+    min: 0,
+    max: 1,
+    default: 0,
+    kind: "int",
+  },
+  { id: "os_osc1_octave", name: "Osmium osc 1 octave", min: -2, max: 2, default: 0, unit: "octaves", kind: "int" },
+  { id: "os_osc1_detune", name: "Osmium osc 1 detune", min: -100, max: 100, default: 0, unit: "cents", kind: "float" },
+  { id: "os_osc1_pw", name: "Osmium osc 1 pulse width", min: 0.05, max: 0.95, default: 0.5, kind: "float" },
+  { id: "os_osc1_level", name: "Osmium osc 1 level", min: 0, max: 1, default: 0.8, kind: "float" },
+  { id: "os_osc2_wave", name: "Osmium osc 2 wave (0 sine, 1 saw, 2 square, 3 triangle)", min: 0, max: 3, default: 1, kind: "int" },
+  { id: "os_osc2_octave", name: "Osmium osc 2 octave", min: -2, max: 2, default: 0, unit: "octaves", kind: "int" },
+  { id: "os_osc2_detune", name: "Osmium osc 2 detune", min: -100, max: 100, default: 7, unit: "cents", kind: "float" },
+  { id: "os_osc2_pw", name: "Osmium osc 2 pulse width", min: 0.05, max: 0.95, default: 0.5, kind: "float" },
+  { id: "os_osc2_level", name: "Osmium osc 2 level", min: 0, max: 1, default: 0.45, kind: "float" },
+  { id: "os_osc2_sync", name: "Osmium osc 2 sync", min: 0, max: 1, default: 0, kind: "int" },
+  { id: "os_sub_level", name: "Osmium sub oscillator level", min: 0, max: 1, default: 0, kind: "float" },
+  { id: "os_noise_level", name: "Osmium noise level", min: 0, max: 1, default: 0, kind: "float" },
+  { id: "os_noise_color", name: "Osmium noise color", min: 0, max: 1, default: 0.35, kind: "float" },
+  { id: "os_filter_keytrack", name: "Osmium filter key tracking", min: 0, max: 1, default: 0.3, kind: "float" },
+  { id: "os_lfo1_rate_hz", name: "Osmium LFO 1 rate", min: 0.01, max: 30, default: 1, unit: "Hz", kind: "float" },
+  { id: "os_lfo1_shape", name: "Osmium LFO 1 shape (0 sine, 1 triangle, 2 saw, 3 square, 4 random)", min: 0, max: 4, default: 1, kind: "int" },
+  { id: "os_lfo2_rate_hz", name: "Osmium LFO 2 rate", min: 0.01, max: 30, default: 0.25, unit: "Hz", kind: "float" },
+  { id: "os_lfo2_shape", name: "Osmium LFO 2 shape (0 sine, 1 triangle, 2 saw, 3 square, 4 random)", min: 0, max: 4, default: 0, kind: "int" },
+  { id: "os_mod1_src", name: "Osmium mod 1 source (0 off, 1 LFO1, 2 LFO2, 3 filter env, 4 velocity, 5 key, 6 random)", min: 0, max: 6, default: 1, kind: "int" },
+  { id: "os_mod1_dst", name: "Osmium mod 1 destination (0 none, 1 pitch, 2 osc2 pitch, 3 pulse width, 4 cutoff, 5 resonance, 6 drive, 7 pan, 8 amp)", min: 0, max: 8, default: 4, kind: "int" },
+  { id: "os_mod1_amt", name: "Osmium mod 1 amount", min: -1, max: 1, default: 0.15, kind: "float" },
+  { id: "os_mod2_src", name: "Osmium mod 2 source (0 off, 1 LFO1, 2 LFO2, 3 filter env, 4 velocity, 5 key, 6 random)", min: 0, max: 6, default: 2, kind: "int" },
+  { id: "os_mod2_dst", name: "Osmium mod 2 destination (0 none, 1 pitch, 2 osc2 pitch, 3 pulse width, 4 cutoff, 5 resonance, 6 drive, 7 pan, 8 amp)", min: 0, max: 8, default: 3, kind: "int" },
+  { id: "os_mod2_amt", name: "Osmium mod 2 amount", min: -1, max: 1, default: 0.1, kind: "float" },
+  { id: "os_mod3_src", name: "Osmium mod 3 source (0 off, 1 LFO1, 2 LFO2, 3 filter env, 4 velocity, 5 key, 6 random)", min: 0, max: 6, default: 0, kind: "int" },
+  { id: "os_mod3_dst", name: "Osmium mod 3 destination (0 none, 1 pitch, 2 osc2 pitch, 3 pulse width, 4 cutoff, 5 resonance, 6 drive, 7 pan, 8 amp)", min: 0, max: 8, default: 0, kind: "int" },
+  { id: "os_mod3_amt", name: "Osmium mod 3 amount", min: -1, max: 1, default: 0, kind: "float" },
+  { id: "os_spread", name: "Osmium stereo voice spread", min: 0, max: 1, default: 0.25, kind: "float" },
 ];
 
 /** `synth_basic`'s overrides on the descriptor defaults (core.rs). */
@@ -878,6 +914,53 @@ const BASS_808_PARAMS: ReadonlyArray<readonly [string, number]> = [
   ["amp_sustain", 0.5],
   ["amp_release_ms", 150],
   ["drive", 0.3],
+];
+
+/** DVN-1 Osmium preset overrides (core.rs). The fake stores the same
+ * param shape even though it never renders audio. */
+const OSMIUM_PARAMS: ReadonlyArray<readonly [string, number]> = [
+  ["synth_model", 1], ["wave", 1], ["gain_db", -15], ["cutoff_hz", 1800],
+  ["resonance", 0.28], ["filter_env_oct", 2.5], ["amp_attack_ms", 4],
+  ["amp_decay_ms", 420], ["amp_sustain", 0.75], ["amp_release_ms", 240],
+  ["filt_attack_ms", 5], ["filt_decay_ms", 350], ["filt_sustain", 0.25],
+  ["filt_release_ms", 250], ["drive", 0.28], ["os_osc1_level", 0.8],
+  ["os_osc2_wave", 1], ["os_osc2_detune", 9], ["os_osc2_level", 0.45],
+  ["os_sub_level", 0.2], ["os_noise_level", 0.03], ["os_filter_keytrack", 0.45],
+  ["os_lfo1_rate_hz", 0.8], ["os_lfo1_shape", 1], ["os_lfo2_rate_hz", 0.22],
+  ["os_mod1_src", 1], ["os_mod1_dst", 4], ["os_mod1_amt", 0.08],
+  ["os_mod2_src", 2], ["os_mod2_dst", 3], ["os_mod2_amt", 0.12],
+  ["os_spread", 0.35],
+];
+
+/** Osmium Bass preset overrides (core.rs). */
+const OSMIUM_BASS_PARAMS: ReadonlyArray<readonly [string, number]> = [
+  ["synth_model", 1], ["wave", 1], ["gain_db", -13], ["cutoff_hz", 750],
+  ["resonance", 0.34], ["filter_env_oct", 1.8], ["amp_attack_ms", 2],
+  ["amp_decay_ms", 260], ["amp_sustain", 0.82], ["amp_release_ms", 130],
+  ["filt_attack_ms", 3], ["filt_decay_ms", 180], ["filt_sustain", 0.18],
+  ["filt_release_ms", 160], ["drive", 0.42], ["mono", 1], ["glide_ms", 65],
+  ["os_osc1_octave", -1], ["os_osc1_level", 0.85], ["os_osc2_wave", 2],
+  ["os_osc2_octave", -1], ["os_osc2_detune", 5], ["os_osc2_level", 0.35],
+  ["os_osc2_sync", 1], ["os_sub_level", 0.55], ["os_filter_keytrack", 0.3],
+  ["os_lfo1_rate_hz", 0.5], ["os_mod1_src", 1], ["os_mod1_dst", 4],
+  ["os_mod1_amt", 0.04], ["os_spread", 0],
+];
+
+/** Osmium Pad preset overrides (core.rs). */
+const OSMIUM_PAD_PARAMS: ReadonlyArray<readonly [string, number]> = [
+  ["synth_model", 1], ["wave", 3], ["gain_db", -16], ["cutoff_hz", 2600],
+  ["resonance", 0.18], ["filter_env_oct", 1.2], ["amp_attack_ms", 450],
+  ["amp_decay_ms", 1200], ["amp_sustain", 0.85], ["amp_release_ms", 900],
+  ["filt_attack_ms", 600], ["filt_decay_ms", 1400], ["filt_sustain", 0.55],
+  ["filt_release_ms", 1000], ["drive", 0.18], ["os_osc1_pw", 0.5],
+  ["os_osc1_level", 0.65], ["os_osc2_wave", 1], ["os_osc2_detune", 11],
+  ["os_osc2_level", 0.42], ["os_sub_level", 0.12], ["os_noise_level", 0.025],
+  ["os_noise_color", 0.65], ["os_filter_keytrack", 0.5], ["os_lfo1_rate_hz", 0.16],
+  ["os_lfo1_shape", 0], ["os_lfo2_rate_hz", 0.31], ["os_lfo2_shape", 1],
+  ["os_mod1_src", 1], ["os_mod1_dst", 4], ["os_mod1_amt", 0.16],
+  ["os_mod2_src", 2], ["os_mod2_dst", 7], ["os_mod2_amt", 0.35],
+  ["os_mod3_src", 3], ["os_mod3_dst", 5], ["os_mod3_amt", 0.18],
+  ["os_spread", 0.72],
 ];
 
 /** What a preset builds on a track, like `PresetBody` in core.rs. */
@@ -923,6 +1006,30 @@ const INSTRUMENT_PRESETS: FakePreset[] = [
     trackName: "808",
     role: "bass",
     body: { type: "synth", params: BASS_808_PARAMS },
+  },
+  {
+    id: "osmium",
+    name: "DVN-1 Osmium",
+    kind: "synth",
+    trackName: "Osmium",
+    role: "lead",
+    body: { type: "synth", params: OSMIUM_PARAMS },
+  },
+  {
+    id: "osmium_bass",
+    name: "Osmium Bass",
+    kind: "synth",
+    trackName: "Osmium Bass",
+    role: "bass",
+    body: { type: "synth", params: OSMIUM_BASS_PARAMS },
+  },
+  {
+    id: "osmium_pad",
+    name: "Osmium Pad",
+    kind: "synth",
+    trackName: "Osmium Pad",
+    role: "chords",
+    body: { type: "synth", params: OSMIUM_PAD_PARAMS },
   },
   {
     id: "sampler_melodic",
@@ -1652,7 +1759,7 @@ const presetIdList = () =>
   INSTRUMENT_PRESETS.map((p) => `"${p.id}"`).join(", ");
 
 /** Every synth param id with its range, joined for `set_instrument_param`
- * errors — like `synth_param_list`: `wave 0–2 (int), gain_db -60–12, …`. */
+ * errors — like `synth_param_list`: `wave 0–3 (int), gain_db -60–12, …`. */
 const synthParamList = () =>
   SYNTH_PARAMS.map(
     (d) => `${d.id} ${d.min}–${d.max}${d.kind === "int" ? " (int)" : ""}`,
@@ -1817,9 +1924,16 @@ const padParamDescriptors = (): Record<string, unknown>[] => [
   },
 ];
 
-/** `list_param_descriptors` for a synth track: every SYNTH_PARAMS entry. */
-const synthParamDescriptors = (): Record<string, unknown>[] =>
-  SYNTH_PARAMS.map((d) => ({
+/** `list_param_descriptors` for a synth track: the Basic model lists
+ * its compact control set, Osmium its full `os_*` panel; `synth_model`
+ * itself is structural and chosen by preset, not a knob. */
+const synthParamDescriptors = (
+  params?: Record<string, number>,
+): Record<string, unknown>[] => {
+  const osmium = (params?.synth_model ?? 0) >= 0.5;
+  return SYNTH_PARAMS.filter(
+    (d) => d.id !== "synth_model" && (osmium || !d.id.startsWith("os_")),
+  ).map((d) => ({
     name: d.id,
     kind: d.kind,
     min: d.min,
@@ -1827,6 +1941,7 @@ const synthParamDescriptors = (): Record<string, unknown>[] =>
     default: d.default,
     ...(d.unit !== undefined ? { unit: d.unit } : {}),
   }));
+};
 
 /** `list_param_descriptors` for a melodic-sampler track: `sample` + `root`. */
 const melodicParamDescriptors = (): Record<string, unknown>[] => [
@@ -4310,7 +4425,7 @@ export class FakeTransport implements Transport {
     return {
       params:
         instrument.type === "synth"
-          ? synthParamDescriptors()
+          ? synthParamDescriptors(instrument.params)
           : // No registered slicer params yet — slices are set with
             // set_slice_markers, like core's empty list.
             instrument.type === "slicer"

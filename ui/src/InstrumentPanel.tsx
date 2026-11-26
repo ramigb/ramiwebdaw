@@ -269,14 +269,167 @@ const fmt = (v: number, d: ParamDesc): string =>
 
 /** The visible label for a wire param name: first letter upper case.
  * Ids, data-testids and dispatched args keep the wire name itself. */
-const displayName = (name: string): string =>
-  name === "" ? name : name.charAt(0).toUpperCase() + name.slice(1);
+/** Short panel labels for params whose registry ids are written for
+ * commands, not humans (`os_osc1_octave` → "Osc1 oct"). Everything not
+ * listed still becomes "Cutoff hz" → sentence case without underscores. */
+const PARAM_LABELS: Record<string, string> = {
+  wave: "Wave",
+  gain_db: "Gain",
+  cutoff_hz: "Cutoff",
+  resonance: "Resonance",
+  filter_env_oct: "Filter env",
+  amp_attack_ms: "Amp attack",
+  amp_decay_ms: "Amp decay",
+  amp_sustain: "Amp sustain",
+  amp_release_ms: "Amp release",
+  filt_attack_ms: "Filt attack",
+  filt_decay_ms: "Filt decay",
+  filt_sustain: "Filt sustain",
+  filt_release_ms: "Filt release",
+  pitch_env_semis: "Pitch env",
+  pitch_env_decay_ms: "Pitch env decay",
+  drive: "Drive",
+  mono: "Mono",
+  glide_ms: "Glide",
+  os_osc1_octave: "Osc1 oct",
+  os_osc1_detune: "Osc1 detune",
+  os_osc1_pw: "Osc1 width",
+  os_osc1_level: "Osc1 level",
+  os_osc2_wave: "Osc2 wave",
+  os_osc2_octave: "Osc2 oct",
+  os_osc2_detune: "Osc2 detune",
+  os_osc2_pw: "Osc2 width",
+  os_osc2_level: "Osc2 level",
+  os_osc2_sync: "Osc2 sync",
+  os_sub_level: "Sub level",
+  os_noise_level: "Noise level",
+  os_noise_color: "Noise color",
+  os_filter_keytrack: "Key track",
+  os_lfo1_rate_hz: "LFO1 rate",
+  os_lfo1_shape: "LFO1 shape",
+  os_lfo2_rate_hz: "LFO2 rate",
+  os_lfo2_shape: "LFO2 shape",
+  os_mod1_src: "Mod1 source",
+  os_mod1_dst: "Mod1 dest",
+  os_mod1_amt: "Mod1 amount",
+  os_mod2_src: "Mod2 source",
+  os_mod2_dst: "Mod2 dest",
+  os_mod2_amt: "Mod2 amount",
+  os_mod3_src: "Mod3 source",
+  os_mod3_dst: "Mod3 dest",
+  os_mod3_amt: "Mod3 amount",
+  os_spread: "Spread",
+};
+
+const displayName = (name: string): string => {
+  if (PARAM_LABELS[name]) return PARAM_LABELS[name];
+  if (name === "") return name;
+  const words = name.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+/** DVN-1 Osmium's knob sections. The first stays open; the deeper
+ * sections are visible one click away instead of overwhelming the
+ * first-time user with fifty knobs at once. */
+const OSMIUM_SECTIONS: { label: string; open: boolean; ids: string[] }[] = [
+  {
+    label: "Voice",
+    open: true,
+    ids: ["wave", "gain_db", "drive", "mono", "glide_ms", "os_spread"],
+  },
+  {
+    label: "Oscillators",
+    open: false,
+    ids: [
+      "os_osc1_octave",
+      "os_osc1_detune",
+      "os_osc1_pw",
+      "os_osc1_level",
+      "os_osc2_wave",
+      "os_osc2_octave",
+      "os_osc2_detune",
+      "os_osc2_pw",
+      "os_osc2_level",
+      "os_osc2_sync",
+      "os_sub_level",
+      "os_noise_level",
+      "os_noise_color",
+    ],
+  },
+  {
+    label: "Filter",
+    open: false,
+    ids: [
+      "cutoff_hz",
+      "resonance",
+      "filter_env_oct",
+      "os_filter_keytrack",
+      "filt_attack_ms",
+      "filt_decay_ms",
+      "filt_sustain",
+      "filt_release_ms",
+    ],
+  },
+  {
+    label: "Envelopes",
+    open: false,
+    ids: [
+      "amp_attack_ms",
+      "amp_decay_ms",
+      "amp_sustain",
+      "amp_release_ms",
+      "pitch_env_semis",
+      "pitch_env_decay_ms",
+    ],
+  },
+  {
+    label: "Modulation",
+    open: false,
+    ids: [
+      "os_lfo1_rate_hz",
+      "os_lfo1_shape",
+      "os_lfo2_rate_hz",
+      "os_lfo2_shape",
+      "os_mod1_src",
+      "os_mod1_dst",
+      "os_mod1_amt",
+      "os_mod2_src",
+      "os_mod2_dst",
+      "os_mod2_amt",
+      "os_mod3_src",
+      "os_mod3_dst",
+      "os_mod3_amt",
+    ],
+  },
+];
+
+/** Symbolic readouts for integer params that are really small enums —
+ * the command value stays numeric, but nobody should have to memorize
+ * that mod source 2 means LFO 2. */
+const INT_VALUE_LABELS: Record<string, string[]> = {
+  wave: ["Sine", "Saw", "Square", "Triangle"],
+  os_osc2_wave: ["Sine", "Saw", "Square", "Triangle"],
+  mono: ["Poly", "Mono"],
+  os_osc2_sync: ["Off", "On"],
+  os_lfo1_shape: ["Sine", "Triangle", "Saw", "Square", "Random"],
+  os_lfo2_shape: ["Sine", "Triangle", "Saw", "Square", "Random"],
+  os_mod1_src: ["Off", "LFO1", "LFO2", "Filter env", "Velocity", "Key", "Random"],
+  os_mod2_src: ["Off", "LFO1", "LFO2", "Filter env", "Velocity", "Key", "Random"],
+  os_mod3_src: ["Off", "LFO1", "LFO2", "Filter env", "Velocity", "Key", "Random"],
+  os_mod1_dst: ["None", "Pitch", "Osc2 pitch", "Pulse width", "Cutoff", "Resonance", "Drive", "Pan", "Amp"],
+  os_mod2_dst: ["None", "Pitch", "Osc2 pitch", "Pulse width", "Cutoff", "Resonance", "Drive", "Pan", "Amp"],
+  os_mod3_dst: ["None", "Pitch", "Osc2 pitch", "Pulse width", "Cutoff", "Resonance", "Drive", "Pan", "Amp"],
+};
 
 /** Readout text for a numeric param: the melodic sampler's `root` is a
  * MIDI note, so it reads as a note name (35 → "B1") — the value the
  * slider dispatches stays a MIDI number. */
-const valueText = (v: number, d: ParamDesc): string =>
-  d.name === "root" ? noteName(Math.round(v)) : fmt(v, d);
+const valueText = (v: number, d: ParamDesc): string => {
+  if (d.name === "root") return noteName(Math.round(v));
+  const labels = INT_VALUE_LABELS[d.name];
+  if (labels) return labels[Math.round(v)] ?? fmt(v, d);
+  return fmt(v, d);
+};
 
 /** One numeric param: a slider that previews on `input` and dispatches
  * ONE `set_instrument_param` on release (`change`/`pointerup`). */
@@ -1208,6 +1361,39 @@ export default function InstrumentPanel(props: {
     return typeof d.default === "string" ? d.default : "";
   };
 
+  const renderParam = (d: ParamDesc) =>
+    d.kind === "enum" ? (
+      <ParamEnum
+        transport={props.transport}
+        trackId={trackId}
+        desc={d}
+        value={() => enumValue(d)}
+        onError={setError}
+      />
+    ) : (
+      <ParamSlider
+        transport={props.transport}
+        trackId={trackId}
+        desc={d}
+        value={() => numericValue(d)}
+        onError={setError}
+      />
+    );
+
+  const isOsmium = createMemo(
+    () => kind() === "synth" && params().some((d) => d.name.startsWith("os_")),
+  );
+  const paramByName = createMemo(() => {
+    const map = new Map<string, ParamDesc>();
+    for (const d of params()) map.set(d.name, d);
+    return map;
+  });
+  const sectionParams = (ids: string[]): ParamDesc[] =>
+    ids.flatMap((id) => {
+      const d = paramByName().get(id);
+      return d ? [d] : [];
+    });
+
   return (
     <div
       class="instrument-panel"
@@ -1559,29 +1745,36 @@ export default function InstrumentPanel(props: {
               (kind() === "synth" || kind() === "melodic") && !showSlicerPick()
             }
           >
-            <div class="instrument-params" data-testid="instrument-params">
-              <For each={params()}>
-                {(d) =>
-                  d.kind === "enum" ? (
-                    <ParamEnum
-                      transport={props.transport}
-                      trackId={trackId}
-                      desc={d}
-                      value={() => enumValue(d)}
-                      onError={setError}
-                    />
-                  ) : (
-                    <ParamSlider
-                      transport={props.transport}
-                      trackId={trackId}
-                      desc={d}
-                      value={() => numericValue(d)}
-                      onError={setError}
-                    />
-                  )
-                }
-              </For>
-            </div>
+            <Show
+              when={isOsmium()}
+              fallback={
+                <div class="instrument-params" data-testid="instrument-params">
+                  <For each={params()}>{(d) => renderParam(d)}</For>
+                </div>
+              }
+            >
+              <div
+                class="instrument-params osmium-params"
+                data-testid="instrument-params"
+              >
+                <For each={OSMIUM_SECTIONS}>
+                  {(section) => (
+                    <details
+                      class="osmium-section"
+                      data-testid={`osmium-section-${section.label.toLowerCase()}`}
+                      open={section.open}
+                    >
+                      <summary>{section.label}</summary>
+                      <div class="osmium-section-params">
+                        <For each={sectionParams(section.ids)}>
+                          {(d) => renderParam(d)}
+                        </For>
+                      </div>
+                    </details>
+                  )}
+                </For>
+              </div>
+            </Show>
           </Show>
         </Show>
       </Show>
