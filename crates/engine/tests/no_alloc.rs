@@ -259,61 +259,64 @@ fn busy_project() -> (Project, AudioBuffers) {
 
     // C-85: a mono 808 track — dense overlapping note-ons route through
     // the legato/glide path (pending queue, mid-glide retargets) under
-    // the guard.
-    let r = core
-        .dispatch(
-            Command::AddTrack {
-                kind: "instrument".to_string(),
-                instrument_preset: Some("808".to_string()),
-                name: None,
-                index: None,
+    // the guard. The same dense notes also drive both Osmium models
+    // (mono glide bass, and poly with voice stealing: 20 notes > 16 voices).
+    for preset in ["808", "osmium_bass", "osmium"] {
+        let r = core
+            .dispatch(
+                Command::AddTrack {
+                    kind: "instrument".to_string(),
+                    instrument_preset: Some(preset.to_string()),
+                    name: None,
+                    index: None,
+                },
+                user(),
+            )
+            .expect("add_track 808");
+        let bass_track = r.value["track_id"].as_str().expect("track_id").to_string();
+        let r = core
+            .dispatch(
+                Command::CreatePattern {
+                    track: bass_track.clone(),
+                    name: None,
+                    length_ticks: None,
+                },
+                user(),
+            )
+            .expect("create_pattern 808");
+        let bass_pattern = r.value["pattern_id"]
+            .as_str()
+            .expect("pattern_id")
+            .to_string();
+        let bass_slot = r.value["slot_id"].as_str().expect("slot_id").to_string();
+        core.dispatch(
+            Command::AddNotes {
+                pattern: bass_pattern,
+                notes: (0..20)
+                    .map(|i| NewNote {
+                        key: 33 + i % 12,
+                        start: i * 12,
+                        len: 240,
+                        vel: None,
+                        detune: None,
+                    })
+                    .collect(),
             },
             user(),
         )
-        .expect("add_track 808");
-    let bass_track = r.value["track_id"].as_str().expect("track_id").to_string();
-    let r = core
-        .dispatch(
-            Command::CreatePattern {
-                track: bass_track.clone(),
-                name: None,
-                length_ticks: None,
+        .expect("add_notes 808");
+        core.dispatch(
+            Command::AddPatternClip {
+                track: bass_track,
+                slot: Some(bass_slot),
+                pattern: None,
+                start: 0,
+                len: None,
             },
             user(),
         )
-        .expect("create_pattern 808");
-    let bass_pattern = r.value["pattern_id"]
-        .as_str()
-        .expect("pattern_id")
-        .to_string();
-    let bass_slot = r.value["slot_id"].as_str().expect("slot_id").to_string();
-    core.dispatch(
-        Command::AddNotes {
-            pattern: bass_pattern,
-            notes: (0..20)
-                .map(|i| NewNote {
-                    key: 33 + i % 12,
-                    start: i * 12,
-                    len: 240,
-                    vel: None,
-                    detune: None,
-                })
-                .collect(),
-        },
-        user(),
-    )
-    .expect("add_notes 808");
-    core.dispatch(
-        Command::AddPatternClip {
-            track: bass_track,
-            slot: Some(bass_slot),
-            pattern: None,
-            start: 0,
-            len: None,
-        },
-        user(),
-    )
-    .expect("add_pattern_clip 808");
+        .expect("add_pattern_clip 808");
+    }
 
     // C-86: a melodic sampler track — pitched voices sharing one
     // buffer through the same pool, gated note-offs (one with detune)

@@ -588,6 +588,25 @@ fn osmium_poly_spread_is_stereo() {
     assert!(diff > 1e-3, "stereo spread difference only {diff}");
 }
 
+/// Osmium's noise, random LFOs and per-voice drift come from seeded
+/// hashes, never OS randomness: the pad (noise + random LFO + spread)
+/// renders the exact same samples twice, and with another block size.
+#[test]
+fn osmium_render_is_deterministic() {
+    let project = synth_project(
+        "osmium_pad",
+        &[("os_lfo1_shape", 4.0), ("os_noise_level", 0.2)],
+        &[(57, 0, BAR_TICKS), (64, 0, BAR_TICKS), (69, 0, BAR_TICKS)],
+        BAR_TICKS,
+    );
+    let a = render_offline(&compile(&project, SR), SR, SR as usize, 333);
+    let b = render_offline(&compile(&project, SR), SR, SR as usize, 333);
+    let c = render_offline(&compile(&project, SR), SR, SR as usize, 512);
+    assert!(a.iter().any(|&s| s.abs() > 1e-3), "the pad never sounded");
+    assert!(a == b, "two identical renders differ");
+    assert!(a == c, "block size changed the samples");
+}
+
 /// Osmium-only params compile into instrument-param automation lanes
 /// like every other synth control. The lane target must resolve to the
 /// patch + field indices, not stay as a string lookup.
