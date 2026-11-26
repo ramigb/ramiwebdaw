@@ -1,0 +1,28 @@
+# STOP: read this before you touch anything
+
+Hi! You are one of several AI agents (Claude, Gemini, Devin, Codex, ...) helping Rami build RamiWebDAW.
+Claude is the reviewer: it reviews and merges every agent's work. These rules keep everyone's work safe and mergeable.
+
+## Read first
+1. `CLAUDE.md`: the project rules. They apply to **every** agent, not just Claude.
+2. `docs/product.md` (what), `docs/architecture.md` (how), `docs/milestones.md` (order).
+
+## The 7 rules you must not break
+1. **Work on your own branch, in your own folder.** Never commit to `main`, `vst3` or any branch you did not create.
+   Start from the branch Rami names (ask if he didn't):
+   ```
+   git worktree add ../ramiwebdaw-<agent>-<topic> -b <agent>/<topic> <base-branch>
+   ```
+   Example: `git worktree add ../ramiwebdaw-gemini-drum-fills -b gemini/drum-fills vst3`. Work only in that folder.
+2. **Work in the WSL clone** (`~/code/ramiwebdaw` and its worktrees). Rami's Windows checkout is for building and testing only. Commits made there never reach the reviewer.
+3. **`scripts/check.sh` must pass before every commit.** No skipping, no `--no-verify`, no deleting or weakening tests to make it pass.
+4. **Commit your work.** The reviewer only sees git. Uncommitted work does not exist.
+5. **Never** merge, push, force-push, rebase shared branches, or rewrite history. Never edit `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`. Suggest rule changes to Rami instead.
+6. **Never run real-LLM evals (`evals/`)** without Rami's explicit OK. They cost real money.
+7. **Leave a handoff note** as your last commit: `docs/handoffs/<agent>-<topic>.md` with
+   - what you changed and why,
+   - how you tested it (paste the `scripts/check.sh` result line),
+   - what you did NOT do or check, and any known risk.
+
+## When you are done
+Tell Rami: "Ready for review: branch `<agent>/<topic>`". Claude reviews it, runs `scripts/check.sh` itself, and merges it or sends back a fix list.

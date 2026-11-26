@@ -207,7 +207,7 @@ Agent results are compact JSON: rounded numbers, lists capped at ~200, summary f
 Fixtures are generated in test code. The only binary assets in the repo are the starter kit WAVs (regenerable).
 
 ## 12. Dev environment
-- **Two clones, git as the bridge.** The autonomous runs work in a WSL-native clone (e.g. `~/code/ramiwebdaw`), because `/mnt/d` is slow and `node_modules`/native binaries can't be shared across OSes. Rami's Windows checkout (`D:\web\ramiwebdaw`) pulls for milestone checks and runs `npm run tauri build`.
+- **Two clones, git as the bridge.** Agents work in a WSL-native clone (`~/code/ramiwebdaw`), because `/mnt/d` is slow and `node_modules`/native binaries can't be shared across OSes. Rami's Windows checkout (`D:\web\ramiwebdaw`) has the WSL repo as its `origin`: it pulls straight from WSL (no GitHub round trip) for checks and runs `npm run tauri build`. Multi-agent workflow: `AGENTS.md`.
 - WSL runs don't build `src-tauri` (it needs webkit2gtk). Everything else builds and tests on Linux. Windows breakage is caught by Rami's per-milestone check. (Optional later: a GitHub Actions Windows job.)
 - ONNX Runtime on Linux CPU for tests. DirectML is checked on Windows only.
 - License: AGPL-3.0 `LICENSE`. Third-party + model licenses in `THIRD_PARTY.md`.
