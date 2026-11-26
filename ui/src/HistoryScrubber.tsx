@@ -32,11 +32,11 @@ const HISTORY_LIMIT = 1000;
 /** Right-edge gutter reserved for "now" — the live project. */
 const NOW_GUTTER_PX = 32;
 // Canvas colors: theme.css tokens can't be read cheaply from a 2d context.
-const COLOR_TICK = "#6d7280"; // --text-muted
-const COLOR_PREVIEWED = "#4f8cff"; // --accent
-const COLOR_HOVERED = "#e7e9ee"; // --text-primary
-const COLOR_TEXT = "#a9aeba"; // --text-secondary
-const COLOR_LINE = "#2a2e36"; // --border
+const COLOR_TICK = "#5d6785"; // --text-muted
+const COLOR_PREVIEWED = "#22d3ee"; // --accent
+const COLOR_HOVERED = "#edf1fc"; // --text-primary
+const COLOR_TEXT = "#98a3c2"; // --text-secondary
+const COLOR_LINE = "#22283a"; // --border
 
 const isHistoryEntry = (e: unknown): e is HistoryEntry =>
   typeof e === "object" &&

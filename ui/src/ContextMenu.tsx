@@ -45,28 +45,39 @@ function MenuBody(props: { menu: MenuState; onClose: () => void }) {
     if (el && !el.contains(e.target as Node)) props.onClose();
   };
   const close = () => props.onClose();
+  let scrollBound = false;
+  let rafId = 0;
   onMount(() => {
-    // Keep it on screen: flip left/up when it would overflow.
+    // Keep it on screen: clamp inside the viewport so it never clips.
     if (el) {
       const r = el.getBoundingClientRect();
       if (r.right > window.innerWidth) {
-        el.style.left = `${Math.max(0, props.menu.x - r.width)}px`;
+        el.style.left = `${Math.max(4, window.innerWidth - r.width - 4)}px`;
       }
       if (r.bottom > window.innerHeight) {
-        el.style.top = `${Math.max(0, props.menu.y - r.height)}px`;
+        el.style.top = `${Math.max(4, window.innerHeight - r.height - 4)}px`;
       }
-      el.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+      el.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({
+        preventScroll: true,
+      });
     }
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
+    // Defer the scroll-to-close listener by one frame so a trailing
+    // scroll event from scrolling the clicked item into view doesn't
+    // immediately dismiss the menu that just opened.
+    rafId = requestAnimationFrame(() => {
+      scrollBound = true;
+      window.addEventListener("scroll", close, true);
+    });
   });
   onCleanup(() => {
+    cancelAnimationFrame(rafId);
     window.removeEventListener("keydown", onKey, true);
     window.removeEventListener("mousedown", onDown, true);
     window.removeEventListener("resize", close);
-    window.removeEventListener("scroll", close, true);
+    if (scrollBound) window.removeEventListener("scroll", close, true);
   });
   return (
     <Portal>

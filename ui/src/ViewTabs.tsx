@@ -41,13 +41,15 @@ export default function ViewTabs(props: {
         {(tab) => (
           <button
             type="button"
+            class="view-tab"
             data-testid={`view-tab-${tab.view}`}
             aria-pressed={active() === tab.view}
             title={`${tab.label} (${tab.keyHint})`}
             onClick={() => props.onActivate(tab.view, tab.focus)}
           >
             {tab.icon()}
-            {tab.label}
+            <span class="view-tab-key" aria-hidden="true">{tab.keyHint}</span>
+            <span>{tab.label}</span>
           </button>
         )}
       </For>

@@ -10,7 +10,7 @@ import {
   Undo2,
   X,
 } from "lucide-solid";
-import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createMirror, createTransportMirror } from "./store";
 import { pickTransport } from "./transport";
 import type { Command, Transport } from "./transport";
@@ -198,6 +198,43 @@ export default function App(props: { transport?: Transport }) {
     if (!Number.isFinite(bpm) || bpm === context()?.project.tempo_bpm) return;
     transport.dispatch({ cmd: "set_tempo", args: { bpm } }).then((r) => {
       setCommandError(r.ok ? null : uiError("set the tempo", r.error));
+    });
+  };
+
+  const KEY_ROOTS = [
+    "C",
+    "C#",
+    "D",
+    "D#",
+    "E",
+    "F",
+    "F#",
+    "G",
+    "G#",
+    "A",
+    "A#",
+    "B",
+  ] as const;
+  const KEY_SCALES = [
+    ["minor", "min"],
+    ["major", "maj"],
+    ["dorian", "dor"],
+    ["phrygian", "phr"],
+    ["lydian", "lyd"],
+    ["mixolydian", "mix"],
+    ["harmonic_minor", "hmin"],
+    ["melodic_minor", "mmin"],
+    ["minor_pentatonic", "mpent"],
+    ["major_pentatonic", "Mpent"],
+    ["blues", "blues"],
+    ["chromatic", "chrom"],
+  ] as const;
+
+  const keyRoot = () => context()?.project.key?.root ?? "C";
+  const keyScale = () => context()?.project.key?.scale ?? "minor";
+  const setProjectKey = (root: string, scale: string) => {
+    transport.dispatch({ cmd: "set_key", args: { root, scale } }).then((r) => {
+      setCommandError(r.ok ? null : uiError("set the project key", r.error));
     });
   };
 
@@ -440,101 +477,155 @@ export default function App(props: { transport?: Transport }) {
         data-testid="transport-bar"
         aria-label="Transport"
       >
-        <h1 class="transport-title">RamiWebDAW</h1>
+        <div class="transport-brand">
+          <span class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+              <rect x="2" y="10" width="3" height="8" rx="1.5" fill="#22d3ee" />
+              <rect x="7" y="5" width="3" height="14" rx="1.5" fill="#818cf8" />
+              <rect x="12" y="2" width="3" height="20" rx="1.5" fill="#c084fc" />
+              <rect x="17" y="7" width="3" height="10" rx="1.5" fill="#22d3ee" />
+            </svg>
+          </span>
+          <h1 class="transport-title">RamiWebDAW</h1>
+        </div>
         <ProjectMenu
           transport={transport}
           context={context}
           register={(api) => (projectMenu = api)}
         />
-        <button
-          type="button"
-          class="icon-btn transport-play"
-          aria-label={playing() ? "Stop" : "Play"}
-          title="Start or stop playback (Space). Stop returns to where play began."
-          onClick={togglePlay}
-        >
-          {playing() ? <Square /> : <Play />}
-        </button>
-        <span
-          class="position-readout"
-          data-testid="position"
-          title="Playhead position as bars.beats.sixteenths."
-        >
-          {formatPosition(playheadTicks())}
-        </span>
-        <div
-          class="playhead-lane"
-          data-testid="playhead-lane"
-          title="Playhead position across the loop region, or the first bar when no loop is set."
-        >
+        <div class="transport-lcd">
+          <div class="transport-lcd-top">
+            <span
+              class="position-readout"
+              data-testid="position"
+              title="Playhead position as bars.beats.sixteenths."
+            >
+              {formatPosition(playheadTicks())}
+            </span>
+            <span class="transport-unit">BAR</span>
+          </div>
           <div
-            class="playhead-marker"
-            data-testid="playhead"
-            style={{ left: `${playheadPct()}%` }}
-          />
+            class="playhead-lane"
+            data-testid="playhead-lane"
+            title="Playhead position across the loop region, or the first bar when no loop is set."
+          >
+            <div
+              class="playhead-marker"
+              data-testid="playhead"
+              style={{ left: `${playheadPct()}%` }}
+            />
+          </div>
         </div>
-        <label class="tempo-field">
-          Tempo
-          <input
-            data-testid="tempo-input"
-            type="number"
-            min={40}
-            max={300}
-            step={1}
-            value={tempoDisplay()}
-            title="Project tempo in beats per minute (40–300); press Enter to apply."
-            onInput={(e) => {
-              setDraft(e.currentTarget.value);
-              setCommandError(null);
-            }}
-            onKeyDown={(e) => {
-              // Blur commits (focusout) and hands Ctrl+Z back to the app-level undo.
-              if (e.key === "Enter") {
-                commitTempo();
-                e.currentTarget.blur();
-              }
-            }}
-            onFocusOut={commitTempo}
-          />
-        </label>
-        <button
-          type="button"
-          aria-label="Loop"
-          aria-pressed={loopRegion() !== null}
-          title="Loop (on/off). Turning it on with no loop set loops one bar; drag on the Playlist ruler to set the range."
-          class="icon-btn"
-          onClick={toggleLoop}
-        >
-          <Repeat />
-        </button>
-        <button
-          type="button"
-          aria-label="Metronome"
-          aria-pressed={metronomeOn()}
-          title="Metronome click during playback (on/off)."
-          class="icon-btn"
-          onClick={toggleMetronome}
-        >
-          <Metronome />
-        </button>
-        <button
-          type="button"
-          aria-label="Record"
-          aria-pressed={anyAudioArmed() ? recordingNow() : recordArmed()}
-          data-testid="record-toggle"
-          title="Record: with an armed audio track it starts and stops audio recording (R does the same); otherwise it arms piano-key recording, writing a note at the playhead while playing."
-          class="icon-btn transport-rec"
-          onClick={onRecordClick}
-        >
-          <Circle />
-        </button>
-        <span
-          class="octave-readout"
-          data-testid="octave-readout"
-          title="PC-keyboard piano octave: the bottom letter row (Z…) plays from this note; - and = shift it."
-        >
-          Octave {noteName(octaveBase())}
-        </span>
+        <div class="transport-controls">
+          <button
+            type="button"
+            class="icon-btn transport-play"
+            aria-label={playing() ? "Stop" : "Play"}
+            aria-pressed={playing()}
+            title="Start or stop playback (Space). Stop returns to where play began."
+            onClick={togglePlay}
+          >
+            {playing() ? <Square /> : <Play />}
+          </button>
+          <button
+            type="button"
+            aria-label="Record"
+            aria-pressed={anyAudioArmed() ? recordingNow() : recordArmed()}
+            data-testid="record-toggle"
+            title="Record: with an armed audio track it starts and stops audio recording (R does the same); otherwise it arms piano-key recording, writing a note at the playhead while playing."
+            class="icon-btn transport-rec"
+            onClick={onRecordClick}
+          >
+            <Circle />
+          </button>
+          <button
+            type="button"
+            aria-label="Loop"
+            aria-pressed={loopRegion() !== null}
+            title="Loop (on/off). Turning it on with no loop set loops one bar; drag on the Playlist ruler to set the range."
+            class="icon-btn"
+            onClick={toggleLoop}
+          >
+            <Repeat />
+          </button>
+          <button
+            type="button"
+            aria-label="Metronome"
+            aria-pressed={metronomeOn()}
+            title="Metronome click during playback (on/off)."
+            class="icon-btn"
+            onClick={toggleMetronome}
+          >
+            <Metronome />
+          </button>
+        </div>
+        <div class="transport-meter-group">
+          <label class="tempo-field">
+            <span class="transport-micro">Tempo</span>
+            <span class="tempo-value-row">
+              <input
+                data-testid="tempo-input"
+                type="number"
+                min={40}
+                max={300}
+                step={1}
+                value={tempoDisplay()}
+                title="Project tempo in beats per minute (40–300); press Enter to apply."
+                onInput={(e) => {
+                  setDraft(e.currentTarget.value);
+                  setCommandError(null);
+                }}
+                onKeyDown={(e) => {
+                  // Blur commits (focusout) and hands Ctrl+Z back to the app-level undo.
+                  if (e.key === "Enter") {
+                    commitTempo();
+                    e.currentTarget.blur();
+                  }
+                }}
+                onFocusOut={commitTempo}
+              />
+              <span class="transport-unit">BPM</span>
+            </span>
+          </label>
+          <div class="key-field" title="Project musical key and scale.">
+            <span class="transport-micro">Key</span>
+            <span class="key-selects">
+              <select
+                data-testid="key-root"
+                aria-label="Key root"
+                title="Project key root note."
+                value={keyRoot()}
+                onChange={(e) =>
+                  setProjectKey(e.currentTarget.value, keyScale())
+                }
+              >
+                <For each={KEY_ROOTS}>
+                  {(r) => <option value={r}>{r}</option>}
+                </For>
+              </select>
+              <select
+                data-testid="key-scale"
+                aria-label="Key scale"
+                title="Project musical scale."
+                value={keyScale()}
+                onChange={(e) =>
+                  setProjectKey(keyRoot(), e.currentTarget.value)
+                }
+              >
+                <For each={KEY_SCALES}>
+                  {([id, short]) => <option value={id}>{short}</option>}
+                </For>
+              </select>
+            </span>
+          </div>
+          <span
+            class="octave-readout"
+            data-testid="octave-readout"
+            title="PC-keyboard piano octave: the bottom letter row (Z…) plays from this note; - and = shift it."
+          >
+            Octave {noteName(octaveBase())}
+          </span>
+        </div>
         {commandError() && (
           <p
             class="field-error"
@@ -549,42 +640,45 @@ export default function App(props: { transport?: Transport }) {
         <BranchPicker transport={transport} context={context} />
         <SharePanel transport={transport} />
         <ExportPanel transport={transport} context={context} />
+        <div class="transport-history-btns">
+          <button
+            type="button"
+            data-testid="undo-button"
+            class="icon-btn"
+            aria-label="Undo"
+            disabled={!context()?.can_undo}
+            title="Undo the last change (Ctrl+Z)."
+            onClick={() => runHistory("undo")}
+          >
+            <Undo2 />
+          </button>
+          <button
+            type="button"
+            data-testid="redo-button"
+            class="icon-btn"
+            aria-label="Redo"
+            disabled={!context()?.can_redo}
+            title="Redo the last undone change (Ctrl+Y or Ctrl+Shift+Z)."
+            onClick={() => runHistory("redo")}
+          >
+            <Redo2 />
+          </button>
+          <button
+            type="button"
+            ref={(el) => (settingsButton = el)}
+            aria-label="Settings"
+            aria-expanded={settingsOpen()}
+            aria-controls="settings-panel"
+            title="Open or close the Settings panel."
+            class="icon-btn"
+            onClick={toggleSettings}
+          >
+            <Settings />
+          </button>
+        </div>
         <button
           type="button"
-          ref={(el) => (settingsButton = el)}
-          aria-label="Settings"
-          aria-expanded={settingsOpen()}
-          aria-controls="settings-panel"
-          title="Open or close the Settings panel."
-          class="icon-btn"
-          onClick={toggleSettings}
-        >
-          <Settings />
-        </button>
-        <button
-          type="button"
-          data-testid="undo-button"
-          class="icon-btn"
-          aria-label="Undo"
-          disabled={!context()?.can_undo}
-          title="Undo the last change (Ctrl+Z)."
-          onClick={() => runHistory("undo")}
-        >
-          <Undo2 />
-        </button>
-        <button
-          type="button"
-          data-testid="redo-button"
-          class="icon-btn"
-          aria-label="Redo"
-          disabled={!context()?.can_redo}
-          title="Redo the last undone change (Ctrl+Y or Ctrl+Shift+Z)."
-          onClick={() => runHistory("redo")}
-        >
-          <Redo2 />
-        </button>
-        <button
-          type="button"
+          class="agent-toggle-btn"
           aria-expanded={agentOpen()}
           aria-controls="agent-panel"
           title="Open or close the agent panel (Ctrl+K)."

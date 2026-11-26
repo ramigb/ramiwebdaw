@@ -2798,14 +2798,15 @@ export default function Playlist(props: {
           <div class="pl-auto-row pl-energy" data-testid="energy-lane">
             <div class="pl-auto-head">
               <span
-                class="pl-auto-name"
+                class="pl-auto-name pl-energy-name"
                 title="Energy curve 0–1: draw where the song should be intense. Used by Fill from curve."
               >
+                <span class="pl-energy-dot" aria-hidden="true" />
                 energy
               </span>
               <button
                 type="button"
-                class="pl-auto-fill"
+                class="pl-auto-fill pl-energy-fill-btn"
                 data-testid="energy-fill"
                 disabled={fillUnavailableReason() !== null}
                 title={
@@ -2814,7 +2815,7 @@ export default function Playlist(props: {
                 }
                 onClick={fillFromCurve}
               >
-                Fill
+                + Fill Branch
               </button>
             </div>
             <div class="pl-auto-area">
@@ -2962,6 +2963,7 @@ export default function Playlist(props: {
                     data-selected={focusedTrack() === track.id ? "" : undefined}
                     title="Click to select this track: the Instrument panel, Steps and Piano follow it."
                     style={{
+                      "--track-accent": `var(--track-${track.color + 1})`,
                       position:
                         (peerTagAt().get(track.id) ?? []).length > 0 ||
                         hostFlash([track.id]) !== undefined
@@ -2971,7 +2973,7 @@ export default function Playlist(props: {
                         (peerSels().get(track.id) ?? []).length > 0
                           ? [
                               focusedTrack() === track.id
-                                ? "inset 3px 0 0 var(--accent)"
+                                ? `inset 3px 0 0 var(--track-${track.color + 1})`
                                 : undefined,
                               peerRings(peerSels().get(track.id) ?? []),
                             ]
@@ -3327,6 +3329,7 @@ export default function Playlist(props: {
                             }
                             aria-selected={selected().has(clip.id)}
                             style={{
+                              "--clip-color": `var(--track-${track.color + 1})`,
                               left: px(shown().start),
                               width: px(shown().len),
                               "box-shadow":
@@ -3376,6 +3379,19 @@ export default function Playlist(props: {
                                 )
                               }
                             </For>
+                            <Show
+                              when={
+                                clip.kind === "pattern" &&
+                                clip.slot !== undefined
+                              }
+                            >
+                              <ClipNotes
+                                context={props.context}
+                                slotId={clip.slot ?? ""}
+                                lenTicks={() => shown().len}
+                                offsetTicks={clip.offset ?? 0}
+                              />
+                            </Show>
                             <Show
                               when={
                                 clip.kind === "audio" &&
@@ -3662,6 +3678,73 @@ function ClipMenu(props: {
  * still renders. No canvas in jsdom: getContext returns null and the
  * draw bails, leaving only the data attributes tests assert on.
  */
+/** Lightweight mini piano-roll preview drawn inside a pattern clip. */
+function ClipNotes(props: {
+  context: Accessor<ProjectContext | undefined>;
+  slotId: string;
+  lenTicks: Accessor<number>;
+  offsetTicks: number;
+}) {
+  const rects = createMemo(() => {
+    const proj = props.context()?.project;
+    const slot = proj?.slots?.[props.slotId];
+    const pid = slot?.variants?.[slot.active ?? 0];
+    const pat = pid ? proj?.patterns?.[pid] : undefined;
+    const notes = pat?.notes;
+    const patLen = pat?.length_ticks ?? 0;
+    const clipLen = props.lenTicks();
+    if (!notes || notes.length === 0 || patLen <= 0 || clipLen <= 0) {
+      return [];
+    }
+    let minKey = 127;
+    let maxKey = 0;
+    for (const n of notes) {
+      if (n.key < minKey) minKey = n.key;
+      if (n.key > maxKey) maxKey = n.key;
+    }
+    const span = Math.max(6, maxKey - minKey + 1);
+    const out: Array<{ x: number; y: number; w: number; h: number }> = [];
+    const offset = ((props.offsetTicks % patLen) + patLen) % patLen;
+    for (let pass = 0; pass * patLen - offset < clipLen && out.length < 180; pass++) {
+      const base = pass * patLen - offset;
+      for (const n of notes) {
+        const s = base + n.start;
+        const e = Math.min(clipLen, s + Math.max(120, n.len));
+        if (e <= 0 || s >= clipLen) continue;
+        const x = (Math.max(0, s) / clipLen) * 100;
+        const w = Math.max(1.2, ((e - Math.max(0, s)) / clipLen) * 100);
+        const y = 8 + ((maxKey - n.key) / span) * 76;
+        const h = Math.max(5, Math.min(12, 72 / span));
+        out.push({ x, y, w, h });
+      }
+    }
+    return out;
+  });
+
+  return (
+    <Show when={rects().length > 0}>
+      <svg
+        class="pl-clip-notes"
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <For each={rects()}>
+          {(r) => (
+            <rect
+              x={r.x}
+              y={r.y}
+              width={r.w}
+              height={r.h}
+              rx="1.5"
+            />
+          )}
+        </For>
+      </svg>
+    </Show>
+  );
+}
+
 function ClipWave(props: {
   transport: Transport;
   clipId: string;
