@@ -21,7 +21,17 @@
  * re-queried after every dispatch — the core is truth, never a
  * UI-local copy.
  */
-import { Copy, X } from "lucide-solid";
+import {
+  Copy,
+  Cpu,
+  FolderOpen,
+  Plug,
+  RefreshCw,
+  SlidersHorizontal,
+  Terminal,
+  Volume2,
+  X,
+} from "lucide-solid";
 import {
   createEffect,
   createSignal,
@@ -32,6 +42,7 @@ import {
 } from "solid-js";
 import type { Transport } from "./transport";
 import PathText from "./PathText";
+import { createPluginList } from "./PluginControls";
 import TasteSection from "./TasteSection";
 import { uiError, type UiError } from "./uiError";
 
@@ -184,6 +195,7 @@ export default function SettingsPanel(props: {
   const [runtimeAvailable, setRuntimeAvailable] = createSignal(true);
   // In-flight guard so one click dispatches `download_model` once.
   const [downloadPending, setDownloadPending] = createSignal(false);
+  const plugins = createPluginList(() => props.transport);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   const refresh = () => {
@@ -295,6 +307,7 @@ export default function SettingsPanel(props: {
       refreshFolders();
       refreshMcp();
       refreshMl();
+      plugins.refresh();
     }
   });
   onCleanup(
@@ -532,10 +545,36 @@ export default function SettingsPanel(props: {
     return "Not downloaded";
   };
 
+  const pluginInstrumentCount = () =>
+    plugins.list().plugins.filter((p) => p.instrument).length;
+  const pluginEffectCount = () =>
+    plugins.list().plugins.filter((p) => !p.instrument).length;
+
+  const commitLatencySlider = (ms: number) => {
+    const rounded = Math.round(ms * 10) / 10;
+    setLatencyDraft(null);
+    if (!Number.isFinite(rounded) || rounded === latencyMs()) return;
+    props.transport
+      .dispatch({ cmd: "set_latency_offset", args: { ms: rounded } })
+      .then((r) => {
+        if (r.ok) {
+          setError(null);
+          refresh();
+        } else {
+          setError(uiError("set the latency offset", r.error));
+        }
+      });
+  };
+
   return (
-    <>
+    <div class="settings-shell">
       <div class="settings-head">
-        <p class="region-label">Settings</p>
+        <div class="settings-head-title">
+          <h2 class="settings-title">Settings</h2>
+          <span class="settings-subtitle">
+            Audio engine, plugins, sample folders, AI models, and preferences
+          </span>
+        </div>
         <button
           type="button"
           class="icon-btn"
@@ -547,347 +586,452 @@ export default function SettingsPanel(props: {
           <X />
         </button>
       </div>
-      <label class="settings-field">
-        Output device
-        <select
-          data-testid="audio-device-select"
-          aria-label="Output device"
-          title="Audio output device; “System default” follows the OS."
-          onChange={(e) =>
-            pick(e.currentTarget.value === "" ? null : e.currentTarget.value)
-          }
-        >
-          <option value="" selected={current() === null}>
-            System default
-          </option>
-          <For each={devices()}>
-            {(d) => (
-              <option value={d.id} selected={current() === d.id}>
-                {d.name}
-                {d.is_default ? " (default)" : ""}
-              </option>
-            )}
-          </For>
-        </select>
-      </label>
-      {devices().length === 0 && (
-        <p class="settings-note" data-testid="audio-devices-empty">
-          No output devices reported
-        </p>
-      )}
-      <label class="settings-field">
-        Input device
-        <select
-          data-testid="input-device-select"
-          aria-label="Input device"
-          title="Audio input device recordings capture from; “System default” follows the OS."
-          onChange={(e) =>
-            pickInput(
-              e.currentTarget.value === "" ? null : e.currentTarget.value,
-            )
-          }
-        >
-          <option value="" selected={currentInput() === null}>
-            System default
-          </option>
-          <For each={inputs()}>
-            {(d) => (
-              <option value={d.id} selected={currentInput() === d.id}>
-                {d.name}
-                {d.is_default ? " (default)" : ""}
-              </option>
-            )}
-          </For>
-        </select>
-      </label>
-      {inputs().length === 0 && (
-        <p class="settings-note" data-testid="input-devices-empty">
-          No input devices reported
-        </p>
-      )}
-      <label class="settings-field">
-        Sample rate
-        <select
-          data-testid="sample-rate-select"
-          aria-label="Sample rate"
-          title="The audio engine's sample rate in Hz."
-          onChange={(e) =>
-            applyAudioConfig({ sample_rate: Number(e.currentTarget.value) })
-          }
-        >
-          <For each={SAMPLE_RATES}>
-            {(hz) => (
-              <option value={hz} selected={sampleRate() === hz}>
-                {hz} Hz
-              </option>
-            )}
-          </For>
-        </select>
-      </label>
-      <label class="settings-field">
-        Buffer size
-        <select
-          data-testid="buffer-size-select"
-          aria-label="Buffer size"
-          title="Frames per audio block — smaller means lower latency, more CPU."
-          onChange={(e) =>
-            applyAudioConfig({ buffer_size: Number(e.currentTarget.value) })
-          }
-        >
-          <For each={BUFFER_SIZES}>
-            {(n) => (
-              <option value={n} selected={bufferSize() === n}>
-                {bufferLabel(n, sampleRate())}
-              </option>
-            )}
-          </For>
-        </select>
-      </label>
-      {configDeferred() && (
-        <p class="settings-note" data-testid="audio-config-saved">
-          Saved — applies when an audio output is running
-        </p>
-      )}
-      <label class="settings-field">
-        Latency offset (ms)
-        <input
-          data-testid="latency-offset-input"
-          aria-label="Latency offset"
-          type="number"
-          min={0}
-          max={500}
-          step={0.1}
-          value={latencyDisplay()}
-          title="Input-latency compensation applied to recordings, in milliseconds (0–500); press Enter to apply."
-          onInput={(e) => setLatencyDraft(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              commitLatency();
-              e.currentTarget.blur();
-            }
-          }}
-          onFocusOut={commitLatency}
-        />
-      </label>
-      <button
-        type="button"
-        data-testid="calibrate-latency"
-        title="Measure the latency offset by playing a click and recording it back — loop the output into the input first."
-        disabled={calibrating()}
-        onClick={calibrate}
-      >
-        {calibrating() ? "Calibrating…" : "Calibrate"}
-      </button>
-      <span class="settings-field" data-testid="sample-folders">
-        Sample folders
-        <For each={folders()}>
-          {(path) => (
-            <span class="settings-row">
-              <PathText path={path} class="settings-ellipsis" />
-              <button
-                type="button"
-                class="icon-btn"
-                aria-label={`Remove folder ${path}`}
-                title={`Remove ${path} from the sample library.`}
-                onClick={() => removeFolder(path)}
-              >
-                <X />
-              </button>
-            </span>
-          )}
-        </For>
-        {folders().length === 0 && (
-          <p class="settings-note" data-testid="sample-folders-empty">
-            No sample folders yet
-          </p>
-        )}
-        <span class="settings-row">
-          <input
-            type="text"
-            data-testid="sample-folder-input"
-            aria-label="New sample folder"
-            placeholder="/home/me/Samples"
-            title="Full path to a folder of samples on this computer; Enter adds it."
-            value={folderDraft()}
-            onInput={(e) => setFolderDraft(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") addFolder();
-            }}
-          />
-          <button
-            type="button"
-            data-testid="sample-folder-add"
-            aria-label="Add folder"
-            title="Index this folder's audio files so search and pads can use them."
-            onClick={addFolder}
-          >
-            Add folder
-          </button>
-        </span>
-      </span>
-      <span class="settings-field" data-testid="mcp-server">
-        MCP server
-        {mcp().state === "unavailable" ? (
-          <p class="settings-note" data-testid="mcp-unavailable">
-            Not available in this build
-          </p>
-        ) : (
-          <>
-            <label
-              class="settings-row settings-check"
-              title="Let Claude Code or another MCP client control this project over a local HTTP server (off by default)."
-            >
-              <input
-                type="checkbox"
-                data-testid="mcp-toggle"
-                aria-label="MCP server (for external agents)"
-                title="Let Claude Code or another MCP client control this project over a local HTTP server (off by default)."
-                checked={mcpReady()?.enabled === true}
-                disabled={mcpReady() === null}
-                onChange={(e) => toggleMcp(e.currentTarget.checked)}
-              />
-              MCP server (for external agents)
-            </label>
-            <Show when={mcpOn()}>
-              {(m) => (
-                <>
-                  <span class="settings-field">
-                    <label class="settings-sublabel" for="mcp-url">
-                      Server URL
-                    </label>
-                    <span class="settings-row">
-                      <input
-                        id="mcp-url"
-                        type="text"
-                        readOnly
-                        class="settings-mono"
-                        data-testid="mcp-url"
-                        aria-label="MCP url"
-                        title={m().url ?? ""}
-                        value={m().url ?? ""}
-                      />
-                      <button
-                        type="button"
-                        class="icon-btn"
-                        aria-label="Copy MCP url"
-                        title="Copy the MCP server url."
-                        onClick={() => copyField("url", m().url ?? "")}
-                      >
-                        <Copy />
-                      </button>
-                    </span>
-                  </span>
-                  <span
-                    class="settings-field"
-                    ref={(el) => {
-                      // The token row mounts at the panel's bottom edge
-                      // when MCP turns on — scroll it into view so it
-                      // isn't sliced (jsdom has no scrollIntoView).
-                      requestAnimationFrame(() =>
-                        el.scrollIntoView?.({ block: "nearest" }),
-                      );
-                    }}
-                  >
-                    <label class="settings-sublabel" for="mcp-token">
-                      Access token
-                    </label>
-                    <span class="settings-row">
-                      <input
-                        id="mcp-token"
-                        type="text"
-                        readOnly
-                        class="settings-mono"
-                        data-testid="mcp-token"
-                        aria-label="MCP token"
-                        title={
-                          showToken()
-                            ? (m().token ?? "")
-                            : "Hidden — press Show to reveal the token."
-                        }
-                        value={showToken() ? (m().token ?? "") : TOKEN_MASK}
-                      />
-                      <button
-                        type="button"
-                        class="icon-btn"
-                        aria-label="Copy MCP token"
-                        title="Copy the bearer token an MCP client sends."
-                        onClick={() => copyField("token", m().token ?? "")}
-                      >
-                        <Copy />
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="mcp-token-visibility"
-                        aria-label={
-                          showToken() ? "Hide MCP token" : "Show MCP token"
-                        }
-                        title={
-                          showToken()
-                            ? "Mask the token again."
-                            : "Reveal the token on screen."
-                        }
-                        onClick={() => setShowToken((v) => !v)}
-                      >
-                        {showToken() ? "Hide" : "Show"}
-                      </button>
-                    </span>
-                  </span>
-                </>
-              )}
-            </Show>
-            {copied() !== null && (
-              <p class="settings-note" data-testid="mcp-copied">
-                Copied
-              </p>
-            )}
-            <Show when={mcpReady() !== null && !mcpReady()!.enabled}>
-              <p class="settings-note" data-testid="mcp-off">
-                Off — turn on to let Claude Code or another MCP client control
-                this project
-              </p>
-            </Show>
-          </>
-        )}
-      </span>
-      <span class="settings-field" data-testid="ai-models">
-        AI models
-        <For each={models()}>
-          {(m) => (
-            <span
-              class="settings-note"
-              data-testid={`model-status-${m.name}`}
-              title={m.error ?? undefined}
-            >
-              {modelLabel(m.name)}: {modelStatusText(m)}
-            </span>
-          )}
-        </For>
-        <button
-          type="button"
-          data-testid="download-models"
-          title="Download the local AI models (e.g. CLAP, which powers vibe search) onto this machine."
-          disabled={downloadDisabled()}
-          onClick={downloadModels}
-        >
-          Download AI models
-        </button>
-      </span>
-      <TasteSection transport={props.transport} open={props.open} />
-      {!runtimeAvailable() && (
-        <p class="settings-note" data-testid="ml-runtime-missing">
-          ONNX runtime missing: run scripts/fetch-models.sh
-        </p>
-      )}
-      {measured() !== null && (
-        <p class="settings-note" data-testid="latency-measured">
-          {measured()}
-        </p>
-      )}
+
       {error() && (
-        <p class="field-error" role="alert" title={error()!.detail}>
+        <p class="field-error settings-banner-error" role="alert" title={error()!.detail}>
           {error()!.text}
         </p>
       )}
-    </>
+
+      <div class="settings-grid">
+        <section class="settings-card" aria-label="Audio engine">
+          <header class="settings-card-head">
+            <Volume2 class="icon" />
+            <h3>Audio &amp; Latency</h3>
+          </header>
+          <label class="settings-field">
+            Output device
+            <select
+              data-testid="audio-device-select"
+              aria-label="Output device"
+              title="Audio output device; “System default” follows the OS."
+              onChange={(e) =>
+                pick(e.currentTarget.value === "" ? null : e.currentTarget.value)
+              }
+            >
+              <option value="" selected={current() === null}>
+                System default
+              </option>
+              <For each={devices()}>
+                {(d) => (
+                  <option value={d.id} selected={current() === d.id}>
+                    {d.name}
+                    {d.is_default ? " (default)" : ""}
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
+          {devices().length === 0 && (
+            <p class="settings-note" data-testid="audio-devices-empty">
+              No output devices reported
+            </p>
+          )}
+          <label class="settings-field">
+            Input device
+            <select
+              data-testid="input-device-select"
+              aria-label="Input device"
+              title="Audio input device recordings capture from; “System default” follows the OS."
+              onChange={(e) =>
+                pickInput(
+                  e.currentTarget.value === "" ? null : e.currentTarget.value,
+                )
+              }
+            >
+              <option value="" selected={currentInput() === null}>
+                System default
+              </option>
+              <For each={inputs()}>
+                {(d) => (
+                  <option value={d.id} selected={currentInput() === d.id}>
+                    {d.name}
+                    {d.is_default ? " (default)" : ""}
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
+          {inputs().length === 0 && (
+            <p class="settings-note" data-testid="input-devices-empty">
+              No input devices reported
+            </p>
+          )}
+          <div class="settings-two-col">
+            <label class="settings-field">
+              Sample rate
+              <select
+                data-testid="sample-rate-select"
+                aria-label="Sample rate"
+                title="The audio engine's sample rate in Hz."
+                onChange={(e) =>
+                  applyAudioConfig({ sample_rate: Number(e.currentTarget.value) })
+                }
+              >
+                <For each={SAMPLE_RATES}>
+                  {(hz) => (
+                    <option value={hz} selected={sampleRate() === hz}>
+                      {hz} Hz
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+            <label class="settings-field">
+              Buffer size
+              <select
+                data-testid="buffer-size-select"
+                aria-label="Buffer size"
+                title="Frames per audio block — smaller means lower latency, more CPU."
+                onChange={(e) =>
+                  applyAudioConfig({ buffer_size: Number(e.currentTarget.value) })
+                }
+              >
+                <For each={BUFFER_SIZES}>
+                  {(n) => (
+                    <option value={n} selected={bufferSize() === n}>
+                      {bufferLabel(n, sampleRate())}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+          </div>
+          {configDeferred() && (
+            <p class="settings-note" data-testid="audio-config-saved">
+              Saved — applies when an audio output is running
+            </p>
+          )}
+          <label class="settings-field">
+            Latency offset (ms)
+            <span class="settings-row settings-latency-row">
+              <input
+                type="range"
+                class="settings-slider"
+                aria-label="Latency offset slider"
+                min={0}
+                max={200}
+                step={0.5}
+                value={Math.min(200, Math.max(0, Number(latencyDisplay()) || 0))}
+                title="Drag to tweak recording latency compensation (0–200 ms); use the number box for up to 500 ms."
+                onInput={(e) => setLatencyDraft(e.currentTarget.value)}
+                onChange={(e) => commitLatencySlider(Number(e.currentTarget.value))}
+                onPointerUp={(e) =>
+                  commitLatencySlider(Number(e.currentTarget.value))
+                }
+              />
+              <input
+                data-testid="latency-offset-input"
+                aria-label="Latency offset"
+                type="number"
+                min={0}
+                max={500}
+                step={0.1}
+                value={latencyDisplay()}
+                title="Input-latency compensation applied to recordings, in milliseconds (0–500); press Enter to apply."
+                onInput={(e) => setLatencyDraft(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    commitLatency();
+                    e.currentTarget.blur();
+                  }
+                }}
+                onFocusOut={commitLatency}
+              />
+              <button
+                type="button"
+                data-testid="calibrate-latency"
+                title="Measure the latency offset by playing a click and recording it back — loop the output into the input first."
+                disabled={calibrating()}
+                onClick={calibrate}
+              >
+                {calibrating() ? "Calibrating…" : "Calibrate"}
+              </button>
+            </span>
+          </label>
+          {measured() !== null && (
+            <p class="settings-note" data-testid="latency-measured">
+              {measured()}
+            </p>
+          )}
+        </section>
+
+        <section
+          class="settings-card"
+          data-testid="settings-plugins"
+          aria-label="VST3 plugins"
+        >
+          <header class="settings-card-head">
+            <Plug class="icon" />
+            <h3>VST3 Plugins</h3>
+          </header>
+          <p class="settings-note">
+            {plugins.list().plugins.length === 0
+              ? "No VST3 plugins scanned yet. Scan your standard plugin folders to use them in the Browser and Mixer."
+              : `${plugins.list().plugins.length} plugin${plugins.list().plugins.length === 1 ? "" : "s"} installed (${pluginInstrumentCount()} instrument${pluginInstrumentCount() === 1 ? "" : "s"}, ${pluginEffectCount()} effect${pluginEffectCount() === 1 ? "" : "s"}).`}
+          </p>
+          <div class="settings-row">
+            <button
+              type="button"
+              data-testid="settings-plugins-scan"
+              title="Scan this computer's standard VST3 plugin folders."
+              disabled={plugins.list().scanning}
+              onClick={plugins.scan}
+            >
+              <RefreshCw class="icon" />
+              {plugins.list().scanning
+                ? `Looking… ${plugins.list().scanned} of ${plugins.list().total}`
+                : plugins.list().plugins.length > 0
+                  ? "Rescan plugins"
+                  : "Find my plugins"}
+            </button>
+          </div>
+          <Show when={plugins.list().failed.length > 0}>
+            <p
+              class="settings-note"
+              title={plugins.list().failed.join(", ")}
+            >
+              Could not read: {plugins.list().failed.join(", ")}
+            </p>
+          </Show>
+          <Show when={plugins.error() !== null}>
+            <p
+              class="field-error"
+              role="alert"
+              title={plugins.error()!.detail}
+            >
+              {plugins.error()!.text}
+            </p>
+          </Show>
+        </section>
+
+        <section class="settings-card" aria-label="Sample folders">
+          <header class="settings-card-head">
+            <FolderOpen class="icon" />
+            <h3>Sample Library</h3>
+          </header>
+          <span class="settings-field" data-testid="sample-folders">
+            Sample folders
+            <For each={folders()}>
+              {(path) => (
+                <span class="settings-row settings-folder-row">
+                  <PathText path={path} class="settings-ellipsis" />
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    aria-label={`Remove folder ${path}`}
+                    title={`Remove ${path} from the sample library.`}
+                    onClick={() => removeFolder(path)}
+                  >
+                    <X />
+                  </button>
+                </span>
+              )}
+            </For>
+            {folders().length === 0 && (
+              <p class="settings-note" data-testid="sample-folders-empty">
+                No sample folders yet
+              </p>
+            )}
+            <span class="settings-row">
+              <input
+                type="text"
+                data-testid="sample-folder-input"
+                aria-label="New sample folder"
+                placeholder="/home/me/Samples"
+                title="Full path to a folder of samples on this computer; Enter adds it."
+                value={folderDraft()}
+                onInput={(e) => setFolderDraft(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") addFolder();
+                }}
+              />
+              <button
+                type="button"
+                data-testid="sample-folder-add"
+                aria-label="Add folder"
+                title="Index this folder's audio files so search and pads can use them."
+                onClick={addFolder}
+              >
+                Add folder
+              </button>
+            </span>
+          </span>
+        </section>
+
+        <section class="settings-card" aria-label="AI models">
+          <header class="settings-card-head">
+            <Cpu class="icon" />
+            <h3>Local AI Models</h3>
+          </header>
+          <span class="settings-field" data-testid="ai-models">
+            <div class="settings-model-list">
+              <For each={models()}>
+                {(m) => (
+                  <span
+                    class="settings-model-row"
+                    classList={{ ready: m.ready }}
+                    data-testid={`model-status-${m.name}`}
+                    title={m.error ?? undefined}
+                  >
+                    {modelLabel(m.name)}: {modelStatusText(m)}
+                  </span>
+                )}
+              </For>
+            </div>
+            <button
+              type="button"
+              data-testid="download-models"
+              title="Download the local AI models (e.g. CLAP, which powers vibe search) onto this machine."
+              disabled={downloadDisabled()}
+              onClick={downloadModels}
+            >
+              Download AI models
+            </button>
+          </span>
+          {!runtimeAvailable() && (
+            <p class="settings-note" data-testid="ml-runtime-missing">
+              ONNX runtime missing: run scripts/fetch-models.sh
+            </p>
+          )}
+        </section>
+
+        <section class="settings-card" aria-label="MCP server">
+          <header class="settings-card-head">
+            <Terminal class="icon" />
+            <h3>MCP Server</h3>
+          </header>
+          <span class="settings-field" data-testid="mcp-server">
+            {mcp().state === "unavailable" ? (
+              <p class="settings-note" data-testid="mcp-unavailable">
+                Not available in this build
+              </p>
+            ) : (
+              <>
+                <label
+                  class="settings-row settings-check"
+                  title="Let Claude Code or another MCP client control this project over a local HTTP server (off by default)."
+                >
+                  <input
+                    type="checkbox"
+                    class="toggle-switch"
+                    data-testid="mcp-toggle"
+                    aria-label="MCP server (for external agents)"
+                    title="Let Claude Code or another MCP client control this project over a local HTTP server (off by default)."
+                    checked={mcpReady()?.enabled === true}
+                    disabled={mcpReady() === null}
+                    onChange={(e) => toggleMcp(e.currentTarget.checked)}
+                  />
+                  MCP server (for external agents)
+                </label>
+                <Show when={mcpOn()}>
+                  {(m) => (
+                    <>
+                      <span class="settings-field">
+                        <label class="settings-sublabel" for="mcp-url">
+                          Server URL
+                        </label>
+                        <span class="settings-row">
+                          <input
+                            id="mcp-url"
+                            type="text"
+                            readOnly
+                            class="settings-mono"
+                            data-testid="mcp-url"
+                            aria-label="MCP url"
+                            title={m().url ?? ""}
+                            value={m().url ?? ""}
+                          />
+                          <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label="Copy MCP url"
+                            title="Copy the MCP server url."
+                            onClick={() => copyField("url", m().url ?? "")}
+                          >
+                            <Copy />
+                          </button>
+                        </span>
+                      </span>
+                      <span
+                        class="settings-field"
+                        ref={(el) => {
+                          requestAnimationFrame(() =>
+                            el.scrollIntoView?.({ block: "nearest" }),
+                          );
+                        }}
+                      >
+                        <label class="settings-sublabel" for="mcp-token">
+                          Access token
+                        </label>
+                        <span class="settings-row">
+                          <input
+                            id="mcp-token"
+                            type="text"
+                            readOnly
+                            class="settings-mono"
+                            data-testid="mcp-token"
+                            aria-label="MCP token"
+                            title={
+                              showToken()
+                                ? (m().token ?? "")
+                                : "Hidden — press Show to reveal the token."
+                            }
+                            value={showToken() ? (m().token ?? "") : TOKEN_MASK}
+                          />
+                          <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label="Copy MCP token"
+                            title="Copy the bearer token an MCP client sends."
+                            onClick={() => copyField("token", m().token ?? "")}
+                          >
+                            <Copy />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="mcp-token-visibility"
+                            aria-label={
+                              showToken() ? "Hide MCP token" : "Show MCP token"
+                            }
+                            title={
+                              showToken()
+                                ? "Mask the token again."
+                                : "Reveal the token on screen."
+                            }
+                            onClick={() => setShowToken((v) => !v)}
+                          >
+                            {showToken() ? "Hide" : "Show"}
+                          </button>
+                        </span>
+                      </span>
+                    </>
+                  )}
+                </Show>
+                {copied() !== null && (
+                  <p class="settings-note" data-testid="mcp-copied">
+                    Copied
+                  </p>
+                )}
+                <Show when={mcpReady() !== null && !mcpReady()!.enabled}>
+                  <p class="settings-note" data-testid="mcp-off">
+                    Off — turn on to let Claude Code or another MCP client control
+                    this project
+                  </p>
+                </Show>
+              </>
+            )}
+          </span>
+        </section>
+
+        <section class="settings-card" aria-label="Taste profile">
+          <header class="settings-card-head">
+            <SlidersHorizontal class="icon" />
+            <h3>Taste Profile</h3>
+          </header>
+          <TasteSection transport={props.transport} open={props.open} />
+        </section>
+      </div>
+    </div>
   );
 }

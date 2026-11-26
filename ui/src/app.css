@@ -21,6 +21,22 @@ body {
   line-height: 1.35;
   font-feature-settings: "tnum", "cv11";
   -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+img,
+svg {
+  -webkit-user-drag: none;
+}
+
+input,
+textarea,
+[contenteditable="true"],
+.agent-message-text,
+.settings-mono {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 button {
@@ -279,9 +295,73 @@ select:focus {
   margin: 0;
   color: var(--text-muted);
   font-size: var(--text-xs);
-  font-weight: 400;
+  font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.08em;
+}
+
+.browser-heading-btn {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 22px;
+  padding: 2px 2px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-1);
+  color: var(--text-muted);
+  text-align: left;
+}
+
+.browser-heading-btn:hover:not(:disabled) {
+  background: var(--bg-2);
+  color: var(--text-secondary);
+}
+
+.browser-heading-btn[aria-expanded="true"] {
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.browser-chevron {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.browser-count {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.browser-filter-bar {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+}
+
+.browser-filter-btn {
+  flex: 1;
+  min-height: 22px;
+  padding: 0 var(--space-1);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-1);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.browser-filter-btn[aria-pressed="true"] {
+  background: var(--bg-2);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .browser-list {
@@ -1400,7 +1480,25 @@ input[type="range"] {
 
 .piano-scroll canvas {
   display: block;
-  cursor: crosshair;
+}
+
+.piano-scroll canvas.cursor-draw {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%23e7e9ee' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z' fill='%2317191e'/%3E%3Cpath d='m15 5 4 4'/%3E%3C/svg%3E")
+      2 18,
+    crosshair;
+}
+
+.piano-scroll canvas.cursor-move {
+  cursor: grab;
+}
+
+.piano-scroll canvas.cursor-dragging {
+  cursor: grabbing;
+}
+
+.piano-scroll canvas.cursor-resize {
+  cursor: ew-resize;
 }
 
 .piano-vel-label {
@@ -1576,8 +1674,8 @@ input[type="range"] {
 .hist-canvas {
   flex: 1;
   min-width: 0;
-  height: 40px;
-  cursor: crosshair;
+  height: 36px;
+  cursor: pointer;
 }
 
 .hist-canvas:focus {
@@ -1585,12 +1683,16 @@ input[type="range"] {
   outline-offset: -1px;
 }
 
+/* Fixed width so hovering a long moment label never shrinks .hist-canvas
+ * and shifts the notches under the pointer. */
 .hist-status {
+  flex: none;
+  width: 280px;
   margin: 0;
-  min-width: 24ch;
-  max-width: 40ch;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: var(--text-xs);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1901,23 +2003,18 @@ input[type="password"]:focus {
   border-color: var(--accent);
 }
 
-/* Settings (right dock, same column as the agent panel): a 320 px
- * column of stacked sections, scrolling internally. The main view's
- * height never changes when it opens. */
+/* Settings (docked full-center view inside .main-view): spacious
+ * 2-column card layout with custom toggle switches and sliders. */
 .settings-panel {
-  grid-area: side;
-  width: 320px;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-2);
-  /* Always a thin scrollbar gutter — the sections below the fold
-   * (AI models, Taste) stay discoverable. */
-  overflow-y: scroll;
+  overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--text-muted) transparent;
-  /* Room under the last row so nothing reads as sliced off. */
-  padding-bottom: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-5);
+  background: var(--bg-1);
 }
 
 .settings-panel::-webkit-scrollbar {
@@ -1937,49 +2034,205 @@ input[type="password"]:focus {
   display: none;
 }
 
-/* Panel chrome: the title on the left, the close button on the right. */
+.settings-shell {
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
 .settings-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
 }
 
-/* A labelled control: the label sits above the control so nothing
- * overflows the 320 px column. */
+.settings-head-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-subtitle {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.settings-banner-error {
+  padding: var(--space-2);
+  background: var(--bg-0);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-1);
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+}
+
+.settings-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-primary);
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-card-head .icon {
+  color: var(--accent);
+}
+
+.settings-card-head h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.settings-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
 .settings-field {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: var(--space-1);
   color: var(--text-secondary);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
 }
 
-/* An input + button pair kept on one row — the input takes the spare
- * width and never pushes the button out of the panel. */
 .settings-row {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
-.settings-row input {
+.settings-row input[type="text"] {
   flex: 1;
   min-width: 0;
 }
 
-/* Settings → MCP server: the checkbox hugs the left edge, 8 px before
- * its label — the shared ".settings-row input { flex:1 }" rule would
- * otherwise stretch it to mid-row. */
+.settings-latency-row .settings-slider {
+  flex: 1;
+  min-width: 80px;
+}
+
+.settings-folder-row {
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+}
+
+.settings-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.settings-model-row {
+  display: flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--text-muted);
+  border-radius: var(--radius-1);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.settings-model-row.ready {
+  border-left-color: var(--track-5);
+  color: var(--text-primary);
+}
+
+/* Custom flat toggle switch over a native checkbox (accessibility preserved). */
+input[type="checkbox"].toggle-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 34px;
+  height: 18px;
+  margin: 0;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  position: relative;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+input[type="checkbox"].toggle-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  transition:
+    transform 120ms ease,
+    background-color 120ms ease;
+}
+
+input[type="checkbox"].toggle-switch:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input[type="checkbox"].toggle-switch:checked::after {
+  transform: translateX(16px);
+  background: var(--bg-0);
+}
+
+input[type="checkbox"].toggle-switch:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .settings-row.settings-check {
   gap: var(--space-2);
+  cursor: pointer;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
 }
 
 .settings-row.settings-check input[type="checkbox"] {
   flex: none;
 }
 
-/* The small label over a revealed field (the MCP url/token rows). */
 .settings-sublabel {
   color: var(--text-muted);
   font-size: var(--text-xs);
@@ -1988,7 +2241,7 @@ input[type="password"]:focus {
 .settings-note {
   margin: 0;
   color: var(--text-muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
 }
 
 /* Settings → Taste (M14): a column of rows inside the settings dock —

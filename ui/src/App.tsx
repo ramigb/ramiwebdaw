@@ -56,22 +56,17 @@ export default function App(props: { transport?: Transport }) {
   const context = createMirror(transport);
   const transportView = createTransportMirror(transport);
 
-  // One right-hand dock, one panel at a time: opening Settings closes
-  // the Agent panel and vice versa. Both toggles flip the same signal.
-  const [sidePanel, setSidePanel] = createSignal<"agent" | "settings" | null>(
-    null,
-  );
-  const agentOpen = () => sidePanel() === "agent";
-  const settingsOpen = () => sidePanel() === "settings";
-  const toggleAgent = () =>
-    setSidePanel((open) => (open === "agent" ? null : "agent"));
-  const toggleSettings = () =>
-    setSidePanel((open) => (open === "settings" ? null : "settings"));
+  // Right-hand dock holds the Agent panel; Settings docks as a full
+  // center view inside the main workspace when open.
+  const [agentOpen, setAgentOpen] = createSignal(false);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const toggleAgent = () => setAgentOpen((open) => !open);
+  const toggleSettings = () => setSettingsOpen((open) => !open);
   let settingsButton: HTMLButtonElement | undefined;
   // ProjectMenu registers its Save here — Ctrl+S/Cmd+S runs it.
   let projectMenu: ProjectMenuApi | undefined;
   const closeSettings = () => {
-    setSidePanel(null);
+    setSettingsOpen(false);
     settingsButton?.focus();
   };
 
@@ -299,12 +294,12 @@ export default function App(props: { transport?: Transport }) {
   };
 
   // The F-keys and the docked view tabs share one path: `show` flips the
-  // core view state, then the view's root grabs focus — deferred too,
-  // since the view may still be re-rendering after the dispatch lands.
+  // core view state, closes Settings if open, then grabs focus on the view.
   const showAndFocus = (
     view: "playlist" | "steps" | "piano" | "mixer",
     testid: string,
   ) => {
+    setSettingsOpen(false);
     showView(view);
     focusTestId(testid);
     setTimeout(() => focusTestId(testid), 0);
@@ -409,6 +404,15 @@ export default function App(props: { transport?: Transport }) {
         return;
       }
     }
+    // Ctrl+A/Cmd+A must not select the whole DAW chrome outside text fields.
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === "a" &&
+      !editableTarget(event.target)
+    ) {
+      event.preventDefault();
+      return;
+    }
     if (!(event.ctrlKey || event.metaKey) || editableTarget(event.target))
       return;
     const key = event.key.toLowerCase();
@@ -434,7 +438,17 @@ export default function App(props: { transport?: Transport }) {
   });
 
   return (
-    <div class="app">
+    <div
+      class="app"
+      onDragStart={(e) => {
+        if (
+          !(e.target instanceof Element) ||
+          e.target.closest('[draggable="true"]') === null
+        ) {
+          e.preventDefault();
+        }
+      }}
+    >
       <header
         class="region transport-bar"
         data-testid="transport-bar"
@@ -639,29 +653,52 @@ export default function App(props: { transport?: Transport }) {
           </div>
         </Show>
         <ViewTabs context={context} onActivate={showAndFocus} />
-        {viewState(context())?.view === "piano" ? (
-          <PianoRoll
+        <section
+          id="settings-panel"
+          class="settings-panel"
+          data-testid="settings-panel"
+          data-dock="main"
+          data-collapsed={settingsOpen() ? undefined : ""}
+          aria-label="Settings"
+          onKeyDown={(e) => {
+            // Esc closes Settings while focus is inside it.
+            if (e.key !== "Escape") return;
+            e.preventDefault();
+            e.stopPropagation();
+            closeSettings();
+          }}
+        >
+          <SettingsPanel
             transport={transport}
-            context={context}
-            onAudition={auditionKey}
+            open={settingsOpen}
+            onClose={closeSettings}
           />
-        ) : viewState(context())?.view === "playlist" ? (
-          <Playlist
-            transport={transport}
-            context={context}
-            playhead={playheadTicks}
-            seek={(ticks) =>
-              runTransport(
-                { cmd: "set_playhead", args: { ticks } },
-                "move the playhead",
-              )
-            }
-          />
-        ) : viewState(context())?.view === "mixer" ? (
-          <Mixer transport={transport} context={context} playing={playing} />
-        ) : (
-          <StepSequencer transport={transport} context={context} />
-        )}
+        </section>
+        <Show when={!settingsOpen()}>
+          {viewState(context())?.view === "piano" ? (
+            <PianoRoll
+              transport={transport}
+              context={context}
+              onAudition={auditionKey}
+            />
+          ) : viewState(context())?.view === "playlist" ? (
+            <Playlist
+              transport={transport}
+              context={context}
+              playhead={playheadTicks}
+              seek={(ticks) =>
+                runTransport(
+                  { cmd: "set_playhead", args: { ticks } },
+                  "move the playhead",
+                )
+              }
+            />
+          ) : viewState(context())?.view === "mixer" ? (
+            <Mixer transport={transport} context={context} playing={playing} />
+          ) : (
+            <StepSequencer transport={transport} context={context} />
+          )}
+        </Show>
       </main>
 
       <section
@@ -694,28 +731,6 @@ export default function App(props: { transport?: Transport }) {
       >
         <AgentPanel transport={transport} open={agentOpen} />
       </aside>
-
-      <section
-        id="settings-panel"
-        class="region settings-panel"
-        data-testid="settings-panel"
-        data-dock="side"
-        data-collapsed={settingsOpen() ? undefined : ""}
-        aria-label="Settings"
-        onKeyDown={(e) => {
-          // Esc closes the panel while focus is inside it.
-          if (e.key !== "Escape") return;
-          e.preventDefault();
-          e.stopPropagation();
-          closeSettings();
-        }}
-      >
-        <SettingsPanel
-          transport={transport}
-          open={settingsOpen}
-          onClose={closeSettings}
-        />
-      </section>
     </div>
   );
 }

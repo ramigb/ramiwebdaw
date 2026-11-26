@@ -28,32 +28,28 @@ const gridRows = () => {
   return [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1].split(/\s+/));
 };
 
-describe("settings side dock", () => {
-  it("settings opens as a side panel and the main view keeps its height region", () => {
+describe("settings center dock", () => {
+  it("settings opens as a docked center view inside main-view", () => {
     const { getByTestId, getByRole } = renderApp();
     const panel = getByTestId("settings-panel");
 
     fireEvent.click(getByRole("button", { name: "Settings" }));
     expect(collapsed(panel)).toBe(false);
 
-    // It docks in the right `side` column — the same dock as the agent
-    // panel — not a full-width bottom strip.
-    expect(panel.dataset.dock).toBe("side");
+    // Settings docks inside the center main-view (never a floating window).
+    expect(panel.dataset.dock).toBe("main");
     expect(getByTestId("agent-panel").dataset.dock).toBe("side");
-    expect(appCss).toMatch(/\.settings-panel\s*\{[^}]*grid-area:\s*side/);
-    expect(appCss).toMatch(/\.settings-panel\s*\{[^}]*width:\s*320px/);
+    expect(getByTestId("main-view").contains(panel)).toBe(true);
 
-    // The grid has no `settings` row at all: the main view's 1fr row is
-    // untouched, so it keeps its full height.
+    // The grid keeps its standard docked layout (no separate settings row).
     const rows = gridRows();
     const mainRow = rows.find((r) => r.includes("main"));
     expect(mainRow).toBeTruthy();
     expect(mainRow).toContain("side");
     expect(rows.flat()).not.toContain("settings");
-    expect(getByTestId("main-view")).toBeTruthy();
   });
 
-  it("opening settings closes the agent panel and vice versa", () => {
+  it("settings and agent panel can toggle independently and view tabs close settings", () => {
     const { getByTestId, getByRole } = renderApp();
     const agentPanel = getByTestId("agent-panel");
     const settingsPanel = getByTestId("settings-panel");
@@ -65,13 +61,13 @@ describe("settings side dock", () => {
     expect(agentToggle.getAttribute("aria-expanded")).toBe("true");
 
     fireEvent.click(settingsToggle);
-    expect(collapsed(agentPanel)).toBe(true);
     expect(collapsed(settingsPanel)).toBe(false);
-    expect(agentToggle.getAttribute("aria-expanded")).toBe("false");
     expect(settingsToggle.getAttribute("aria-expanded")).toBe("true");
-
-    fireEvent.click(agentToggle);
+    // Agent lives in the right side dock, so it stays open.
     expect(collapsed(agentPanel)).toBe(false);
+
+    // Pressing F6 / clicking a view tab closes Settings and shows the view.
+    fireEvent.keyDown(window, { key: "F6" });
     expect(collapsed(settingsPanel)).toBe(true);
     expect(settingsToggle.getAttribute("aria-expanded")).toBe("false");
   });
