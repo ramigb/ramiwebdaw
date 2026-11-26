@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import Browser from "./Browser";
+import Browser, { fuzzyScore } from "./Browser";
 import { FakeTransport } from "./transport/fake";
 import type { Transport } from "./transport/transport";
 import type { DispatchResult } from "./transport";
@@ -14,7 +14,7 @@ const LIBRARY = {
 };
 
 describe("browser", () => {
-  it("search dispatches search_samples mode name and renders kit results first", async () => {
+  it("search filters kit and folders in place without a separate results section", async () => {
     const transport = new FakeTransport({ library: LIBRARY });
     const utils = render(() => <Browser transport={transport} />);
     // The starter kit fills from broad search probes on mount.
@@ -25,7 +25,7 @@ describe("browser", () => {
       target: { value: "kick" },
     });
 
-    const results = await waitFor(() => utils.getByTestId("browser-results"));
+    await waitFor(() => utils.getByTestId("result-folder-deep_kick_01"));
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({
         query: "search_samples",
@@ -33,13 +33,86 @@ describe("browser", () => {
       }),
     );
 
-    // Kit hits rank before folder hits; the kit row is draggable.
-    const items = results.querySelectorAll("[data-source]");
-    expect(items[0].getAttribute("data-source")).toBe("kit");
-    expect(utils.getByTestId("result-kit-kick")).toBeTruthy();
+    // No separate Search results section — sections filter in place.
+    expect(utils.queryByTestId("browser-results")).toBeNull();
+    expect(utils.getByTestId("kit-sample-kick")).toBeTruthy();
+    expect(utils.queryByTestId("kit-sample-snare")).toBeNull();
     expect(utils.getByTestId("result-folder-deep_kick_01")).toBeTruthy();
     // Non-audio files are not indexed.
-    expect(results.textContent).not.toContain("notes");
+    expect(utils.getByTestId("browser-folders").textContent).not.toContain(
+      "notes",
+    );
+  });
+
+  it("fuzzy search matches instruments, VST plugins, and kit samples; plugin filter separates instruments and effects", async () => {
+    const transport = new FakeTransport({ library: LIBRARY });
+    const realQuery = transport.query.bind(transport);
+    vi.spyOn(transport, "query").mockImplementation((q) => {
+      if ((q as { query?: string }).query === "list_plugins") {
+        return Promise.resolve({
+          plugins: [
+            { uid: "p1", name: "Serum", vendor: "Xfer", instrument: true },
+            {
+              uid: "p2",
+              name: "Valhalla VintageVerb",
+              vendor: "Valhalla",
+              instrument: false,
+            },
+          ],
+          scanning: false,
+          scanned: 0,
+          total: 0,
+          failed: [],
+        });
+      }
+      return realQuery(q);
+    });
+    const utils = render(() => <Browser transport={transport} />);
+    await waitFor(() => utils.getByTestId("browser-plugin-p1"));
+    await waitFor(() => utils.getByTestId("browser-plugin-p2"));
+
+    // Once plugins exist, the Browser hides the initial "Find my plugins" button.
+    expect(utils.queryByTestId("browser-plugins-scan")).toBeNull();
+
+    // Filter plugins: Instruments only, then Effects only, then All.
+    fireEvent.click(utils.getByTestId("browser-plugin-filter-instruments"));
+    expect(utils.queryByTestId("browser-plugin-p1")).toBeTruthy();
+    expect(utils.queryByTestId("browser-plugin-p2")).toBeNull();
+
+    fireEvent.click(utils.getByTestId("browser-plugin-filter-effects"));
+    expect(utils.queryByTestId("browser-plugin-p1")).toBeNull();
+    expect(utils.queryByTestId("browser-plugin-p2")).toBeTruthy();
+
+    fireEvent.click(utils.getByTestId("browser-plugin-filter-all"));
+    expect(utils.queryByTestId("browser-plugin-p1")).toBeTruthy();
+    expect(utils.queryByTestId("browser-plugin-p2")).toBeTruthy();
+
+    // Fuzzy search matches "srm" → "Serum" and hides non-matching plugins.
+    expect(fuzzyScore("srm", "Serum")).not.toBeNull();
+    expect(fuzzyScore("zzz", "Serum")).toBeNull();
+    fireEvent.input(utils.getByTestId("browser-search"), {
+      target: { value: "srm" },
+    });
+    await waitFor(() => {
+      expect(utils.queryByTestId("browser-plugin-p1")).toBeTruthy();
+      expect(utils.queryByTestId("browser-plugin-p2")).toBeNull();
+    });
+  });
+
+  it("browser sections are collapsible", async () => {
+    const transport = new FakeTransport({ library: LIBRARY });
+    const utils = render(() => <Browser transport={transport} />);
+    await waitFor(() => utils.getByTestId("kit-sample-kick"));
+
+    const toggle = utils.getByTestId("browser-toggle-kit");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(utils.queryByTestId("kit-sample-kick")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(utils.getByTestId("kit-sample-kick")).toBeTruthy();
   });
 
   it("lists library folders and dispatches add_library_folder", async () => {
@@ -110,7 +183,7 @@ describe("browser", () => {
     ).toBe("Add deep_kick_01 to the Playlist");
 
     // The kit hit on the same search IS draggable.
-    const kitItem = utils.getByTestId("result-kit-kick");
+    const kitItem = utils.getByTestId("kit-sample-kick");
     expect(kitItem.getAttribute("draggable")).toBe("true");
   });
 
@@ -503,14 +576,15 @@ describe("browser search mode + indexing", () => {
     fireEvent.input(utils.getByTestId("browser-search"), {
       target: { value: "kick" },
     });
-    const results = await waitFor(() => utils.getByTestId("browser-results"));
-    expect(spy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: "search_samples",
-        args: expect.objectContaining({ query: "kick", mode: "both" }),
-      }),
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: "search_samples",
+          args: expect.objectContaining({ query: "kick", mode: "both" }),
+        }),
+      ),
     );
-    expect(results.textContent).toContain("kick");
+    expect(utils.getByTestId("browser-kit").textContent).toContain("kick");
   });
 
   it("shows the model-missing error inline for a vibe search", async () => {

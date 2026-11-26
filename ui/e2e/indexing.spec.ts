@@ -210,14 +210,15 @@ test(
         page.getByRole("status", { name: "Indexing progress" }),
       ).toBeVisible();
 
-      const results = page.getByTestId("browser-results");
+      const kitSection = page.getByTestId("browser-kit");
+      const foldersSection = page.getByTestId("browser-folders");
 
       // 1. Name search answers fast: the core re-walks the folder on
       // every query, it never blocks on the index job.
       const tSearch = Date.now();
       await page.getByTestId("browser-search").fill("kick");
       await expect(
-        results.locator("li", { hasText: /kick/i }).first(),
+        kitSection.locator("li", { hasText: /kick/i }).first(),
       ).toBeVisible({ timeout: 2_000 });
       expect(Date.now() - tSearch, "name search latency").toBeLessThan(2_000);
 
@@ -246,18 +247,18 @@ test(
 
       // 4. Vibe search answers without an error: the reply's
       // vibe_status says "indexing" and results cover the ready
-      // indexes (none of ours yet → "No samples match" is a fine
-      // landing). Clearing the box first makes the fresh reply the
-      // only thing that can re-show the results section.
+      // indexes (none of ours yet → "No matching folder samples." is a
+      // fine landing).
       await page
         .getByRole("radiogroup", { name: "Search mode" })
         .getByRole("radio", { name: "Vibe", exact: true })
         .click();
       await page.getByTestId("browser-search").fill("");
-      await expect(results).toBeHidden();
       const tVibe = Date.now();
       await page.getByTestId("browser-search").fill("kick drum");
-      await expect(results).toBeVisible({ timeout: 3_000 });
+      await expect(
+        foldersSection.getByTestId("browser-folder-hits"),
+      ).toBeVisible({ timeout: 3_000 });
       expect(Date.now() - tVibe, "vibe search latency").toBeLessThan(3_000);
       await expect(page.getByTestId("browser-search-error")).toHaveCount(0);
 

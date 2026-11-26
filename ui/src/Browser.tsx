@@ -27,6 +27,8 @@
  * paths are never stored in the doc.
  */
 import {
+  createEffect,
+  createMemo,
   createSignal,
   For,
   onCleanup,
@@ -47,6 +49,8 @@ import {
 import { openPatternTarget } from "./openPattern";
 import {
   AudioWaveform,
+  ChevronDown,
+  ChevronRight,
   Drum,
   FileUp,
   FolderPlus,
@@ -249,6 +253,47 @@ function vibeStatus(reply: unknown): string | null {
   return typeof s === "string" ? s : null;
 }
 
+/** Case-insensitive fuzzy match score (higher is better, null = no match).
+ * Supports multi-word queries, substring matches, and ordered subsequences. */
+export function fuzzyScore(query: string, target: string): number | null {
+  const q = query.trim().toLowerCase();
+  if (q === "") return 0;
+  const t = target.toLowerCase();
+  const terms = q.split(/\s+/).filter(Boolean);
+  let total = 0;
+  for (const term of terms) {
+    const idx = t.indexOf(term);
+    if (idx !== -1) {
+      // Exact substring match: reward start-of-string and word boundaries.
+      const boundary =
+        idx === 0 || /[\s_\-/]/.test(t[idx - 1]) ? 20 : 0;
+      total += 100 + boundary - idx * 0.5;
+      continue;
+    }
+    // Ordered subsequence fallback.
+    let qi = 0;
+    let run = 0;
+    let score = 0;
+    for (let ti = 0; ti < t.length && qi < term.length; ti++) {
+      if (t[ti] === term[qi]) {
+        run++;
+        const boundary =
+          ti === 0 || /[\s_\-/]/.test(t[ti - 1]) ? 8 : 0;
+        score += 5 + run * 3 + boundary;
+        qi++;
+      } else {
+        run = 0;
+      }
+    }
+    if (qi < term.length) return null;
+    total += score;
+  }
+  return total;
+}
+
+const PLUGINS_SWEPT_KEY = "rdaw.plugins.swept";
+type PluginFilter = "all" | "instruments" | "effects";
+
 /** A path's last segment — a folder's name in the indexing readout,
  * a file's name in the import status/error lines. */
 export function baseName(path: string): string {
@@ -307,6 +352,29 @@ export default function Browser(props: {
     { kind: string; presets: PresetRow[] }[]
   >([]);
   const [trackError, setTrackError] = createSignal<UiError | null>(null);
+  const [pluginFilter, setPluginFilter] = createSignal<PluginFilter>("all");
+  const [collapsed, setCollapsed] = createSignal<Record<string, boolean>>({});
+  const [pluginsSwept, setPluginsSwept] = createSignal(
+    (() => {
+      try {
+        return localStorage.getItem(PLUGINS_SWEPT_KEY) === "1";
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const markPluginsSwept = () => {
+    setPluginsSwept(true);
+    try {
+      localStorage.setItem(PLUGINS_SWEPT_KEY, "1");
+    } catch {
+      // Storage unavailable — stays hidden for this session.
+    }
+  };
+  const toggleSection = (id: string) =>
+    setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
+  const isOpen = (id: string) =>
+    searchText().trim() !== "" || !collapsed()[id];
 
   // A broad name search stands in for a list-kit query: one query per
   // vowel reaches every bundled sample name. Results are deduplicated
@@ -664,6 +732,80 @@ export default function Browser(props: {
   };
 
   const plugins = createPluginList(() => props.transport);
+  let scanStartedHere = false;
+  createEffect(() => {
+    const l = plugins.list();
+    if (l.plugins.length > 0) {
+      markPluginsSwept();
+    } else if (scanStartedHere && !l.scanning) {
+      scanStartedHere = false;
+      markPluginsSwept();
+    }
+  });
+  const onBrowserPluginScan = () => {
+    scanStartedHere = true;
+    plugins.scan();
+  };
+  const showBrowserPluginScan = () =>
+    !pluginsSwept() && plugins.list().plugins.length === 0;
+
+  const trimmedQuery = () => searchText().trim();
+  const useFuzzy = () => trimmedQuery() !== "" && mode() !== "vibe";
+
+  const filteredPresets = createMemo<PresetRow[]>(() => {
+    const all = instruments().flatMap((g) => g.presets);
+    if (!useFuzzy()) return all;
+    const q = trimmedQuery();
+    return all
+      .map((p) => ({ p, s: fuzzyScore(q, p.name) }))
+      .filter((x): x is { p: PresetRow; s: number } => x.s !== null)
+      .sort((a, b) => b.s - a.s)
+      .map((x) => x.p);
+  });
+
+  const filteredPlugins = createMemo<InstalledPlugin[]>(() => {
+    const f = pluginFilter();
+    const byType = plugins.list().plugins.filter((p) =>
+      f === "all" ? true : f === "instruments" ? p.instrument : !p.instrument,
+    );
+    if (!useFuzzy()) return byType;
+    const q = trimmedQuery();
+    return byType
+      .map((p) => ({ p, s: fuzzyScore(q, `${p.name} ${p.vendor}`) }))
+      .filter((x): x is { p: InstalledPlugin; s: number } => x.s !== null)
+      .sort((a, b) => b.s - a.s)
+      .map((x) => x.p);
+  });
+
+  const filteredKit = createMemo<SampleHit[]>(() => {
+    const q = trimmedQuery();
+    if (q === "") return kit();
+    const backendKit = (hits() ?? []).filter((h) => kitRef(h) !== null);
+    if (mode() === "vibe") return backendKit;
+    const fuzzyKit = kit()
+      .map((h) => ({ h, s: fuzzyScore(q, h.name) }))
+      .filter((x): x is { h: SampleHit; s: number } => x.s !== null)
+      .sort((a, b) => b.s - a.s)
+      .map((x) => x.h);
+    if (mode() === "name") return fuzzyKit;
+    // "both": merge fuzzy kit matches + backend vibe/name kit hits, deduplicated.
+    const seen = new Set(fuzzyKit.map((h) => h.sample ?? h.name));
+    const merged = [...fuzzyKit];
+    for (const h of backendKit) {
+      const k = h.sample ?? h.name;
+      if (!seen.has(k)) {
+        seen.add(k);
+        merged.push(h);
+      }
+    }
+    return merged;
+  });
+
+  const folderHits = createMemo<SampleHit[]>(() =>
+    trimmedQuery() === ""
+      ? []
+      : (hits() ?? []).filter((h) => h.source === "folder"),
+  );
 
   // An instrument becomes a new track; an effect goes on the selected
   // track (the master when none is), and the Mixer opens to show it.
@@ -944,8 +1086,8 @@ export default function Browser(props: {
         class="browser-search"
         data-testid="browser-search"
         type="text"
-        placeholder="Search samples…"
-        title="Search the starter kit and your folders — by name, vibe, or both."
+        placeholder="Search instruments, plugins, samples…"
+        title="Fuzzy-filter instruments, VST plugins, the starter kit, and your folders — by name, vibe, or both."
         onInput={(e) => onSearchInput(e.currentTarget.value)}
       />
       <div
@@ -1004,62 +1146,77 @@ export default function Browser(props: {
         data-testid="browser-audio"
         aria-label="Audio"
       >
-        <h2 class="browser-heading">Audio</h2>
         <button
           type="button"
-          class="browser-action"
-          data-testid="browser-import-audio"
-          aria-label="Import audio"
-          title="Import a WAV or MP3 file from your computer onto a new audio track in the Playlist."
-          onClick={onImportClick}
+          class="browser-heading-btn"
+          data-testid="browser-toggle-audio"
+          aria-expanded={isOpen("audio")}
+          onClick={() => toggleSection("audio")}
         >
-          <FileUp />
-          Import audio
+          {isOpen("audio") ? (
+            <ChevronDown class="browser-chevron" />
+          ) : (
+            <ChevronRight class="browser-chevron" />
+          )}
+          <span class="browser-heading">Audio</span>
         </button>
-        <Show when={importFieldOpen()}>
-          <div class="browser-field" data-testid="browser-import-row">
-            <input
-              data-testid="browser-import-input"
-              type="text"
-              placeholder="/path/to/file.wav"
-              title="The full path of a WAV or MP3 file on this computer."
-              value={importPath()}
-              onInput={(e) => {
-                setImportPath(e.currentTarget.value);
-                setImportError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") importAudio([importPath().trim()]);
-              }}
-            />
-            <button
-              type="button"
-              data-testid="browser-import-submit"
-              title="Import this file onto a new audio track in the Playlist."
-              onClick={() => importAudio([importPath().trim()])}
+        <Show when={isOpen("audio")}>
+          <button
+            type="button"
+            class="browser-action"
+            data-testid="browser-import-audio"
+            aria-label="Import audio"
+            title="Import a WAV or MP3 file from your computer onto a new audio track in the Playlist."
+            onClick={onImportClick}
+          >
+            <FileUp />
+            Import audio
+          </button>
+          <Show when={importFieldOpen()}>
+            <div class="browser-field" data-testid="browser-import-row">
+              <input
+                data-testid="browser-import-input"
+                type="text"
+                placeholder="/path/to/file.wav"
+                title="The full path of a WAV or MP3 file on this computer."
+                value={importPath()}
+                onInput={(e) => {
+                  setImportPath(e.currentTarget.value);
+                  setImportError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") importAudio([importPath().trim()]);
+                }}
+              />
+              <button
+                type="button"
+                data-testid="browser-import-submit"
+                title="Import this file onto a new audio track in the Playlist."
+                onClick={() => importAudio([importPath().trim()])}
+              >
+                Import
+              </button>
+            </div>
+          </Show>
+          <Show when={importStatus() !== null}>
+            <p
+              class="browser-note"
+              role="status"
+              data-testid="browser-import-status"
             >
-              Import
-            </button>
-          </div>
-        </Show>
-        <Show when={importStatus() !== null}>
-          <p
-            class="browser-note"
-            role="status"
-            data-testid="browser-import-status"
-          >
-            {importStatus()}
-          </p>
-        </Show>
-        <Show when={importError() !== null}>
-          <p
-            class="field-error"
-            data-testid="browser-import-error"
-            role="alert"
-            title={importError()!.detail}
-          >
-            {importError()!.text}
-          </p>
+              {importStatus()}
+            </p>
+          </Show>
+          <Show when={importError() !== null}>
+            <p
+              class="field-error"
+              data-testid="browser-import-error"
+              role="alert"
+              title={importError()!.detail}
+            >
+              {importError()!.text}
+            </p>
+          </Show>
         </Show>
       </section>
 
@@ -1068,108 +1225,124 @@ export default function Browser(props: {
         data-testid="browser-instruments"
         aria-label="Instruments"
       >
-        <h2 class="browser-heading">Instruments</h2>
-        <ul class="browser-list">
-          <For each={instruments()}>
-            {(group) => (
-              <For each={group.presets}>
-                {(p) => (
-                  <>
+        <button
+          type="button"
+          class="browser-heading-btn"
+          data-testid="browser-toggle-instruments"
+          aria-expanded={isOpen("instruments")}
+          onClick={() => toggleSection("instruments")}
+        >
+          {isOpen("instruments") ? (
+            <ChevronDown class="browser-chevron" />
+          ) : (
+            <ChevronRight class="browser-chevron" />
+          )}
+          <span class="browser-heading">Instruments</span>
+          <span class="browser-count">{filteredPresets().length}</span>
+        </button>
+        <Show when={isOpen("instruments")}>
+          <ul class="browser-list">
+            <For each={filteredPresets()}>
+              {(p) => (
+                <>
+                  <li
+                    class="browser-item browser-instrument"
+                    data-testid={`browser-instrument-${p.id}`}
+                    title={`${p.name}: click adds a track with this instrument; right-click for more.`}
+                    onClick={() => addInstrumentTrack(p.id, p.name)}
+                    onContextMenu={(e) => instrumentMenu(e, p.id, p.name)}
+                  >
+                    <InstrumentIcon preset={p.id} />
+                    <span class="browser-item-name">{p.name}</span>
+                  </li>
+                  {/* With nothing imported to chop, the Slicer entry
+                      opens its own docked "pick a file" step right
+                      here: the next step stays visible where the
+                      click happened. */}
+                  <Show when={p.id === "slicer" && slicerRowOpen()}>
                     <li
-                      class="browser-item browser-instrument"
-                      data-testid={`browser-instrument-${p.id}`}
-                      title={`${p.name}: click adds a track with this instrument; right-click for more.`}
-                      onClick={() => addInstrumentTrack(p.id, p.name)}
-                      onContextMenu={(e) => instrumentMenu(e, p.id, p.name)}
+                      class="browser-slicer-row"
+                      data-testid="browser-slicer-row"
                     >
-                      <InstrumentIcon preset={p.id} />
-                      <span class="browser-item-name">{p.name}</span>
-                    </li>
-                    {/* With nothing imported to chop, the Slicer entry
-                        opens its own docked "pick a file" step right
-                        here: the next step stays visible where the
-                        click happened. */}
-                    <Show when={p.id === "slicer" && slicerRowOpen()}>
-                      <li
-                        class="browser-slicer-row"
-                        data-testid="browser-slicer-row"
+                      <span class="browser-note">
+                        The Slicer chops an audio file. Pick one:
+                      </span>
+                      <button
+                        type="button"
+                        class="browser-action"
+                        data-testid="browser-slicer-import"
+                        title="Pick a WAV or MP3 file — it imports and a new Slicer track opens on it in one undo step."
+                        onClick={onSlicerImportClick}
                       >
-                        <span class="browser-note">
-                          The Slicer chops an audio file. Pick one:
-                        </span>
-                        <button
-                          type="button"
-                          class="browser-action"
-                          data-testid="browser-slicer-import"
-                          title="Pick a WAV or MP3 file — it imports and a new Slicer track opens on it in one undo step."
-                          onClick={onSlicerImportClick}
+                        <FileUp />
+                        Import…
+                      </button>
+                      <Show when={slicerImportFieldOpen()}>
+                        <div
+                          class="browser-field"
+                          data-testid="browser-slicer-import-field"
                         >
-                          <FileUp />
-                          Import…
-                        </button>
-                        <Show when={slicerImportFieldOpen()}>
-                          <div
-                            class="browser-field"
-                            data-testid="browser-slicer-import-field"
-                          >
-                            <input
-                              data-testid="browser-slicer-import-input"
-                              type="text"
-                              placeholder="/path/to/file.wav"
-                              title="The full path of a WAV or MP3 file on this computer."
-                              value={slicerImportPath()}
-                              onInput={(e) => {
-                                setSlicerImportPath(e.currentTarget.value);
-                                setSlicerError(null);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  importForSlicer(slicerImportPath());
-                                }
-                              }}
-                            />
-                            <button
-                              type="button"
-                              data-testid="browser-slicer-import-submit"
-                              title="Import this file and open a new Slicer track on it."
-                              onClick={() =>
-                                importForSlicer(slicerImportPath())
+                          <input
+                            data-testid="browser-slicer-import-input"
+                            type="text"
+                            placeholder="/path/to/file.wav"
+                            title="The full path of a WAV or MP3 file on this computer."
+                            value={slicerImportPath()}
+                            onInput={(e) => {
+                              setSlicerImportPath(e.currentTarget.value);
+                              setSlicerError(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                importForSlicer(slicerImportPath());
                               }
-                            >
-                              Import
-                            </button>
-                          </div>
-                        </Show>
-                        <Show when={slicerError() !== null}>
-                          <p
-                            class="field-error"
-                            data-testid="browser-slicer-error"
-                            role="alert"
-                            title={slicerError()!.detail}
+                            }}
+                          />
+                          <button
+                            type="button"
+                            data-testid="browser-slicer-import-submit"
+                            title="Import this file and open a new Slicer track on it."
+                            onClick={() =>
+                              importForSlicer(slicerImportPath())
+                            }
                           >
-                            {slicerError()!.text}
-                          </p>
-                        </Show>
-                      </li>
-                    </Show>
-                  </>
-                )}
-              </For>
-            )}
-          </For>
-        </ul>
-        <Show when={instruments().length === 0}>
-          <p class="browser-note">No instruments found.</p>
-        </Show>
-        <Show when={trackError() !== null}>
-          <p
-            class="field-error"
-            data-testid="browser-track-error"
-            role="alert"
-            title={trackError()!.detail}
-          >
-            {trackError()!.text}
-          </p>
+                            Import
+                          </button>
+                        </div>
+                      </Show>
+                      <Show when={slicerError() !== null}>
+                        <p
+                          class="field-error"
+                          data-testid="browser-slicer-error"
+                          role="alert"
+                          title={slicerError()!.detail}
+                        >
+                          {slicerError()!.text}
+                        </p>
+                      </Show>
+                    </li>
+                  </Show>
+                </>
+              )}
+            </For>
+          </ul>
+          <Show when={filteredPresets().length === 0}>
+            <p class="browser-note">
+              {trimmedQuery() !== ""
+                ? "No matching instruments."
+                : "No instruments found."}
+            </p>
+          </Show>
+          <Show when={trackError() !== null}>
+            <p
+              class="field-error"
+              data-testid="browser-track-error"
+              role="alert"
+              title={trackError()!.detail}
+            >
+              {trackError()!.text}
+            </p>
+          </Show>
         </Show>
       </section>
 
@@ -1178,165 +1351,245 @@ export default function Browser(props: {
         data-testid="browser-plugins"
         aria-label="VST plugins"
       >
-        <h2 class="browser-heading">VST plugins</h2>
         <button
           type="button"
-          class="browser-action"
-          data-testid="browser-plugins-scan"
-          title="Look for VST3 plugins in this computer's standard plugin folders."
-          disabled={plugins.list().scanning}
-          onClick={plugins.scan}
+          class="browser-heading-btn"
+          data-testid="browser-toggle-plugins"
+          aria-expanded={isOpen("plugins")}
+          onClick={() => toggleSection("plugins")}
         >
-          {plugins.list().scanning
-            ? `Looking… ${plugins.list().scanned} of ${plugins.list().total}`
-            : "Find my plugins"}
+          {isOpen("plugins") ? (
+            <ChevronDown class="browser-chevron" />
+          ) : (
+            <ChevronRight class="browser-chevron" />
+          )}
+          <span class="browser-heading">VST plugins</span>
+          <span class="browser-count">{filteredPlugins().length}</span>
         </button>
-        <Show
-          when={
-            !plugins.list().scanning && plugins.list().plugins.length === 0
-          }
-        >
-          <p class="browser-note" data-testid="browser-plugins-empty">
-            No plugins yet. Click Find my plugins to look for VST3 plugins on
-            this computer.
-          </p>
-        </Show>
-        <Show when={plugins.list().failed.length > 0}>
-          <p class="browser-note" title={plugins.list().failed.join(", ")}>
-            Could not read: {plugins.list().failed.join(", ")}
-          </p>
-        </Show>
-        <Show when={plugins.error() !== null}>
-          <p
-            class="field-error"
-            role="alert"
-            title={plugins.error()!.detail}
+        <Show when={isOpen("plugins")}>
+          <Show when={plugins.list().plugins.length > 0}>
+            <div
+              class="browser-filter-bar"
+              role="group"
+              aria-label="Filter VST plugins"
+              data-testid="browser-plugin-filter"
+            >
+              {(
+                [
+                  ["all", "All"],
+                  ["instruments", "Instruments"],
+                  ["effects", "Effects"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  type="button"
+                  class="browser-filter-btn"
+                  data-testid={`browser-plugin-filter-${id}`}
+                  aria-pressed={pluginFilter() === id}
+                  onClick={() => setPluginFilter(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </Show>
+          <Show when={showBrowserPluginScan()}>
+            <button
+              type="button"
+              class="browser-action"
+              data-testid="browser-plugins-scan"
+              title="Look for VST3 plugins in this computer's standard plugin folders."
+              disabled={plugins.list().scanning}
+              onClick={onBrowserPluginScan}
+            >
+              {plugins.list().scanning
+                ? `Looking… ${plugins.list().scanned} of ${plugins.list().total}`
+                : "Find my plugins"}
+            </button>
+          </Show>
+          <Show
+            when={
+              !plugins.list().scanning && plugins.list().plugins.length === 0
+            }
           >
-            {plugins.error()!.text}
-          </p>
+            <p class="browser-note" data-testid="browser-plugins-empty">
+              {pluginsSwept()
+                ? "No VST3 plugins found. Rescan anytime in Settings."
+                : "No plugins yet. Click Find my plugins to look for VST3 plugins on this computer."}
+            </p>
+          </Show>
+          <Show when={plugins.list().failed.length > 0}>
+            <p class="browser-note" title={plugins.list().failed.join(", ")}>
+              Could not read: {plugins.list().failed.join(", ")}
+            </p>
+          </Show>
+          <Show when={plugins.error() !== null}>
+            <p
+              class="field-error"
+              role="alert"
+              title={plugins.error()!.detail}
+            >
+              {plugins.error()!.text}
+            </p>
+          </Show>
+          <ul class="browser-list">
+            <For each={filteredPlugins()}>
+              {(p) => (
+                <li
+                  class="browser-item browser-instrument"
+                  data-testid={`browser-plugin-${p.uid}`}
+                  title={
+                    p.instrument
+                      ? `${p.name} (${p.vendor}): click adds a track that plays it.`
+                      : `${p.name} (${p.vendor}): click adds it to the selected track, or to the master when none is selected.`
+                  }
+                  onClick={() => addPlugin(p)}
+                >
+                  <span class="browser-item-name">{p.name}</span>
+                  <span class="browser-tag">
+                    {p.instrument ? "inst" : "fx"}
+                  </span>
+                </li>
+              )}
+            </For>
+          </ul>
+          <Show
+            when={
+              plugins.list().plugins.length > 0 &&
+              filteredPlugins().length === 0
+            }
+          >
+            <p class="browser-note">No matching plugins.</p>
+          </Show>
         </Show>
-        <ul class="browser-list">
-          <For each={plugins.list().plugins}>
-            {(p) => (
-              <li
-                class="browser-item browser-instrument"
-                data-testid={`browser-plugin-${p.uid}`}
-                title={
-                  p.instrument
-                    ? `${p.name} (${p.vendor}): click adds a track that plays it.`
-                    : `${p.name} (${p.vendor}): click adds it to the selected track, or to the master when none is selected.`
-                }
-                onClick={() => addPlugin(p)}
-              >
-                <span class="browser-item-name">{p.name}</span>
-                <span class="browser-note">
-                  {p.instrument ? "instrument" : "effect"}
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
       </section>
 
-      <Show
-        when={hits() === null}
-        fallback={
-          <section
-            class="browser-section"
-            data-testid="browser-results"
-            aria-label="Search results"
-          >
-            <h2 class="browser-heading">Search results</h2>
-            <ul class="browser-list">
-              <For each={hits() ?? []}>{resultItem}</For>
-            </ul>
-            <Show when={(hits() ?? []).length === 0}>
-              <p class="browser-note">No samples match.</p>
-            </Show>
-          </section>
-        }
+      <section
+        class="browser-section"
+        data-testid="browser-kit"
+        aria-label="Starter kit"
       >
-        <section
-          class="browser-section"
-          data-testid="browser-kit"
-          aria-label="Starter kit"
+        <button
+          type="button"
+          class="browser-heading-btn"
+          data-testid="browser-toggle-kit"
+          aria-expanded={isOpen("kit")}
+          onClick={() => toggleSection("kit")}
         >
-          <h2 class="browser-heading">Starter kit</h2>
+          {isOpen("kit") ? (
+            <ChevronDown class="browser-chevron" />
+          ) : (
+            <ChevronRight class="browser-chevron" />
+          )}
+          <span class="browser-heading">Starter kit</span>
+          <span class="browser-count">{filteredKit().length}</span>
+        </button>
+        <Show when={isOpen("kit")}>
           <ul class="browser-list">
-            <For each={kit()}>{kitItem}</For>
+            <For each={filteredKit()}>{kitItem}</For>
           </ul>
-          <Show when={kitLoaded() && kit().length === 0}>
-            <p class="browser-note">No kit samples found.</p>
+          <Show when={kitLoaded() && filteredKit().length === 0}>
+            <p class="browser-note">
+              {trimmedQuery() !== ""
+                ? "No matching kit samples."
+                : "No kit samples found."}
+            </p>
           </Show>
-        </section>
-      </Show>
+        </Show>
+      </section>
 
       <section
         class="browser-section"
         data-testid="browser-folders"
         aria-label="Your folders"
       >
-        <h2 class="browser-heading">Your folders</h2>
-        <ul class="browser-list" data-testid="browser-folder-list">
-          <For each={folders()}>
-            {(folder) => (
-              <li class="browser-item browser-folder" title={folder}>
-                {folder}
-              </li>
-            )}
-          </For>
-        </ul>
-        <Show when={folders().length === 0}>
-          <p class="browser-note">
-            No folders yet — add one to index its audio files.
-          </p>
-        </Show>
         <button
           type="button"
-          class="browser-action"
-          data-testid="browser-add-folder"
-          aria-label="Add folder"
-          title="Pick a folder of audio files to index so its samples show up in search."
-          onClick={onAddFolderClick}
+          class="browser-heading-btn"
+          data-testid="browser-toggle-folders"
+          aria-expanded={isOpen("folders")}
+          onClick={() => toggleSection("folders")}
         >
-          <FolderPlus />
-          Add folder
+          {isOpen("folders") ? (
+            <ChevronDown class="browser-chevron" />
+          ) : (
+            <ChevronRight class="browser-chevron" />
+          )}
+          <span class="browser-heading">Your folders</span>
+          <Show when={trimmedQuery() !== ""}>
+            <span class="browser-count">{folderHits().length}</span>
+          </Show>
         </button>
-        <Show when={folderFieldOpen()}>
-          <div class="browser-field" data-testid="browser-folder-row">
-            <input
-              data-testid="browser-folder-input"
-              type="text"
-              placeholder="/path/to/samples"
-              title="Absolute path of a folder of audio files to index."
-              value={folderPath()}
-              onInput={(e) => {
-                setFolderPath(e.currentTarget.value);
-                setFolderError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") addFolder(folderPath());
-              }}
-            />
-            <button
-              type="button"
-              data-testid="browser-folder-submit"
-              title="Index this folder so its audio files show up in search."
-              onClick={() => addFolder(folderPath())}
-            >
-              Add
-            </button>
-          </div>
-        </Show>
-        <Show when={folderError() !== null}>
-          <p
-            class="field-error"
-            data-testid="browser-folder-error"
-            role="alert"
-            title={folderError()!.detail}
+        <Show when={isOpen("folders")}>
+          <Show when={trimmedQuery() !== ""}>
+            <ul class="browser-list" data-testid="browser-folder-hits">
+              <For each={folderHits()}>{resultItem}</For>
+            </ul>
+            <Show when={hits() !== null && folderHits().length === 0}>
+              <p class="browser-note">No matching folder samples.</p>
+            </Show>
+          </Show>
+          <ul class="browser-list" data-testid="browser-folder-list">
+            <For each={folders()}>
+              {(folder) => (
+                <li class="browser-item browser-folder" title={folder}>
+                  {folder}
+                </li>
+              )}
+            </For>
+          </ul>
+          <Show when={folders().length === 0}>
+            <p class="browser-note">
+              No folders yet — add one to index its audio files.
+            </p>
+          </Show>
+          <button
+            type="button"
+            class="browser-action"
+            data-testid="browser-add-folder"
+            aria-label="Add folder"
+            title="Pick a folder of audio files to index so its samples show up in search."
+            onClick={onAddFolderClick}
           >
-            {folderError()!.text}
-          </p>
+            <FolderPlus />
+            Add folder
+          </button>
+          <Show when={folderFieldOpen()}>
+            <div class="browser-field" data-testid="browser-folder-row">
+              <input
+                data-testid="browser-folder-input"
+                type="text"
+                placeholder="/path/to/samples"
+                title="Absolute path of a folder of audio files to index."
+                value={folderPath()}
+                onInput={(e) => {
+                  setFolderPath(e.currentTarget.value);
+                  setFolderError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") addFolder(folderPath());
+                }}
+              />
+              <button
+                type="button"
+                data-testid="browser-folder-submit"
+                title="Index this folder so its audio files show up in search."
+                onClick={() => addFolder(folderPath())}
+              >
+                Add
+              </button>
+            </div>
+          </Show>
+          <Show when={folderError() !== null}>
+            <p
+              class="field-error"
+              data-testid="browser-folder-error"
+              role="alert"
+              title={folderError()!.detail}
+            >
+              {folderError()!.text}
+            </p>
+          </Show>
         </Show>
       </section>
     </div>
