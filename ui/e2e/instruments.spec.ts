@@ -8,7 +8,7 @@ import { join } from "node:path";
 // it already has a pattern + clip (Piano opens a grid, not an empty
 // state), Slicer never surfaces a raw tool error, and clicking a track
 // header switches the panel. Must match playwright.config.ts.
-const WS_URL = "ws://127.0.0.1:8766";
+const WS_URL = process.env.RDAW_E2E_WS_URL ?? "ws://127.0.0.1:8766";
 
 function engine(
   page: Page,

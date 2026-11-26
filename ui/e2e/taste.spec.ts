@@ -22,12 +22,15 @@ declare module "node:fs" {
 //
 // Card C-271. The headless ws URL must match playwright.config.ts's
 // VITE_RDAW_WS — the app's own transport resolves the same value.
-const WS_URL = "ws://127.0.0.1:8766";
+const WS_URL = process.env.RDAW_E2E_WS_URL ?? "ws://127.0.0.1:8766";
 
 // The .taste must live under the repo's target/ so the run's scratch
 // stays out of the tree; absolute, because the headless resolves it.
 const EXPORT_PATH = decodeURIComponent(
-  new URL("../../target/e2e-taste-export.taste", import.meta.url).pathname,
+  new URL(
+    `../../target/e2e-taste-export${process.env.RDAW_E2E_SCRATCH_SUFFIX ?? ""}.taste`,
+    import.meta.url,
+  ).pathname,
 );
 
 interface EngineFrame {

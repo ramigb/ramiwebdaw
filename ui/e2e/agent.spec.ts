@@ -11,7 +11,7 @@ import type { ScriptedStepContext } from "../src/agent/scripted";
 //
 // The headless ws URL must match playwright.config.ts's VITE_RDAW_WS —
 // the app's own transport resolves the same value.
-const WS_URL = "ws://127.0.0.1:8766";
+const WS_URL = process.env.RDAW_E2E_WS_URL ?? "ws://127.0.0.1:8766";
 const STEP_TICKS = 240;
 
 const PROMPT = "Give me a dusty boom-bap drum pattern at 90 BPM with swing.";

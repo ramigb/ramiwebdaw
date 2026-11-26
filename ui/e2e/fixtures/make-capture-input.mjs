@@ -21,7 +21,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const REPO_ROOT = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -29,7 +29,9 @@ const REPO_ROOT = join(
   "..",
   "..",
 );
-const OUT = join(REPO_ROOT, "target", "e2e-capture-input.wav");
+const OUT = process.argv[2]
+  ? resolve(process.cwd(), process.argv[2])
+  : join(REPO_ROOT, "target", "e2e-capture-input.wav");
 
 const SR = 44_100;
 const SECONDS = 9.2;

@@ -11,7 +11,8 @@ import { findUnlabeledIconButtons } from "../src/test/iconButtonScan";
 //
 // The headless ws URL must match playwright.config.ts's VITE_RDAW_WS —
 // the app's own transport resolves the same value.
-export const WS_URL = "ws://127.0.0.1:8766";
+export const WS_URL =
+  process.env.RDAW_E2E_WS_URL ?? "ws://127.0.0.1:8766";
 
 /** Screenshot drop for the milestone's review: ui/test-results/screens/M14.5/. */
 export const SCREEN_DIR = "test-results/screens/M14.5";

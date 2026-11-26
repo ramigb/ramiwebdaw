@@ -38,7 +38,10 @@ async function shotM16(page: Page, name: string): Promise<void> {
 
 test("first-time story: export my beat as WAV", async ({ page }) => {
   const projectDir = decodeURIComponent(
-    new URL("../../target/e2e-export-proj", import.meta.url).pathname,
+    new URL(
+      `../../target/e2e-export-proj${process.env.RDAW_E2E_SCRATCH_SUFFIX ?? ""}`,
+      import.meta.url,
+    ).pathname,
   );
   try {
     // Clean slate: a fresh default project, unsaved — the state every
@@ -134,7 +137,10 @@ test("first-time story: export my beat as WAV", async ({ page }) => {
 
 test("first-time story: export my beat as MP3", async ({ page }) => {
   const projectDir = decodeURIComponent(
-    new URL("../../target/e2e-export-proj-mp3", import.meta.url).pathname,
+    new URL(
+      `../../target/e2e-export-proj-mp3${process.env.RDAW_E2E_SCRATCH_SUFFIX ?? ""}`,
+      import.meta.url,
+    ).pathname,
   );
   try {
     // Same clean slate as the WAV story: a fresh default project.

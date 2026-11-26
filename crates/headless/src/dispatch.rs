@@ -2305,12 +2305,13 @@ impl Dispatcher {
                 // live engine, never the doc.
                 let value = match q {
                     Query::ListPlugins {} => {
-                        if self.rack.poll_scan() {
+                        let (value, adopted) = self.rack.list();
+                        if adopted {
                             self.core.set_plugins(self.rack.catalog());
                             // A plugin that was missing may load now.
                             let _ = self.push_engine_inner(true, false, None, None);
                         }
-                        self.rack.list()
+                        value
                     }
                     Query::GetPlugin {
                         id,

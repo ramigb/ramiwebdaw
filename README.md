@@ -140,9 +140,13 @@ More in [docs/product.md](docs/product.md), [docs/architecture.md](docs/architec
 
 ```sh
 (cd ui && npx playwright install chromium)   # once
-bash scripts/check.sh                        # format, lint, all tests
+bash scripts/check.sh --quick                # small iterations: fmt + compile + typecheck (seconds warm)
+bash scripts/check.sh --fast                 # everything except Playwright; not a commit gate
+bash scripts/check.sh                        # full commit gate: format, lint, all tests
 bash scripts/milestones-check.sh [M<n>]      # each milestone's done-when tests (all, or one)
 ```
+
+The full check runs independent Rust/UI/agent checks in parallel and shards Playwright across isolated headless+Vite instances (`RDAW_E2E_SHARDS`, default 3). Use `--serial` when debugging ordering or timing-sensitive failures.
 
 Both need Linux or WSL, and neither builds `src-tauri`: the manual Windows steps are in [docs/windows-check.md](docs/windows-check.md).
 

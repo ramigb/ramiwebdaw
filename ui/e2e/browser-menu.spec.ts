@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 // The Browser's right-click menu: context-aware items (disabled ones say
 // why), drawn above every panel (hit-tested, like the branch menu), and
 // its actions work against the live engine. Must match playwright.config.ts.
-const WS_URL = "ws://127.0.0.1:8766";
+const WS_URL = process.env.RDAW_E2E_WS_URL ?? "ws://127.0.0.1:8766";
 
 function engine(
   page: Page,

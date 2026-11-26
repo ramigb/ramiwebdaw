@@ -58,7 +58,10 @@ interface CtxReply {
 
 /** The generated WAV story 3 imports, absolute for the inline field. */
 const SLICE_WAV = decodeURIComponent(
-  new URL("../../target/e2e-slice-input.wav", import.meta.url).pathname,
+  new URL(
+    `../../target/e2e-slice-input${process.env.RDAW_E2E_SCRATCH_SUFFIX ?? ""}.wav`,
+    import.meta.url,
+  ).pathname,
 );
 /** The deterministic WAV writer, run once per file in beforeAll. */
 const SLICE_FIXTURE = decodeURIComponent(
@@ -71,7 +74,7 @@ test.beforeAll(async () => {
   const { execFileSync } = (await import("node:child_process" as string)) as {
     execFileSync: (file: string, args?: string[]) => unknown;
   };
-  execFileSync("node", [SLICE_FIXTURE]);
+  execFileSync("node", [SLICE_FIXTURE, SLICE_WAV]);
 });
 
 /** Resolve a Steps row's pad key from its rendered label. */

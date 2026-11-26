@@ -190,7 +190,7 @@ Agent results are compact JSON: rounded numbers, lists capped at ~200, summary f
 `rmcp`. The same tools + dispatch. `rdaw-headless --mcp-stdio --project <dir>` for Claude Code/build sessions. In the app: streamable HTTP on `127.0.0.1`, **off by default**, bearer token shown in Settings. Spectrograms are returned as MCP image content.
 
 ## 11. Testing (autonomous runs depend on this)
-`scripts/check.sh` = fmt + clippy + `cargo test --workspace --exclude rdaw-app` + schema freshness + typecheck + vitest + Playwright. **Must pass before every commit.** ML tests that need model files are skipped (with a printed warning) when the models are missing. `scripts/fetch-models.sh` downloads them, and the overnight runs do this once.
+`scripts/check.sh` (full mode, the default) = fmt + clippy + `cargo test --workspace` + schema freshness + typecheck + vitest + agent-vs-headless turns + Playwright. **Must pass before every commit.** For iteration there are two cheaper modes: `--quick` (fmt + `cargo check --workspace --all-targets` + UI typecheck) and `--fast` (everything except Playwright); neither is a commit gate. Full/fast mode parallelizes the independent Rust, UI and scripted-agent checks. Full mode shards Playwright (default `RDAW_E2E_SHARDS=3`) across isolated headless+Vite instances with per-shard ports and scratch dirs; `--serial` returns to one-step-at-a-time execution for debugging. ML tests that need model files are skipped (with a printed warning) when the models are missing. `scripts/fetch-models.sh` downloads them, and the overnight runs do this once.
 
 | Layer | How |
 |---|---|

@@ -21,7 +21,8 @@ const REPO_ROOT = join(
   "..",
   "..",
 );
-const OUT = join(REPO_ROOT, "target", "e2e-slice-input.wav");
+const OUT =
+  process.argv[2] ?? join(REPO_ROOT, "target", "e2e-slice-input.wav");
 
 const SR = 48_000;
 const SECONDS = 2.0;

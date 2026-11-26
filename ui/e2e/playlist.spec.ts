@@ -15,7 +15,7 @@ import { TICKS_PER_BAR } from "../src/position";
 //
 // The headless ws URL must match playwright.config.ts's VITE_RDAW_WS —
 // the app's own transport resolves the same value.
-const WS_URL = "ws://127.0.0.1:8766";
+const WS_URL = process.env.RDAW_E2E_WS_URL ?? "ws://127.0.0.1:8766";
 
 /** Screenshot drop for this milestone: ui/test-results/screens/M5/. */
 const M5_SCREEN_DIR = "test-results/screens/M5";

@@ -3,6 +3,7 @@ import {
   engine,
   expectMenuInViewport,
   expectNoRawError,
+  WS_URL,
 } from "./firstTime.helpers";
 
 // M15-9 story (done-when): two first-time users, each on their own
@@ -19,7 +20,8 @@ import {
 // Both headless run --net-local-only (playwright.config.ts): nothing
 // leaves the machine. Peer B's engine() calls take the 8767 URL — the
 // helper's optional third arg defaults to the shared WS_URL.
-const WS_B_URL = "ws://127.0.0.1:8767";
+const WS_B_URL =
+  process.env.RDAW_E2E_WS_B_URL ?? "ws://127.0.0.1:8767";
 
 /** Screenshot drop for this milestone: ui/test-results/screens/M15/. */
 const M15_SCREEN_DIR = "test-results/screens/M15";
@@ -79,7 +81,7 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
     // session or an open tx behind.
     await a.goto("/");
     await b.goto(`/?ws=${WS_B_URL}`);
-    await resetPeer(a, "ws://127.0.0.1:8766");
+    await resetPeer(a, WS_URL);
     await resetPeer(b, WS_B_URL);
     await a.goto("/");
     await b.goto(`/?ws=${WS_B_URL}`);
@@ -296,7 +298,7 @@ test("two people jam: an edit in one browser shows up in the other within 500 ms
   } finally {
     // Leave both headless as found — no session, no tx, a fresh
     // default project — even when the story failed halfway.
-    await resetPeer(a, "ws://127.0.0.1:8766");
+    await resetPeer(a, WS_URL);
     await resetPeer(b, WS_B_URL);
     await ctxA.close().catch(() => {});
     await ctxB.close().catch(() => {});

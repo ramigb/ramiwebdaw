@@ -238,7 +238,7 @@ export default function HistoryScrubber(props: {
     const pv = previewing();
     const hov = hovered();
     resizeTick();
-    if (canvas === undefined) return;
+    if (canvas === undefined || import.meta.env.MODE === "test") return;
     const g = canvas.getContext("2d");
     if (g === null) return;
     const w = stripWidth();

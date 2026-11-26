@@ -438,15 +438,7 @@ impl Rack {
         });
     }
 
-    /// Adopt a finished scan; `true` when the catalog changed.
-    pub fn poll_scan(&mut self) -> bool {
-        let found = {
-            let mut s = self.scan.lock().unwrap_or_else(|p| p.into_inner());
-            if !std::mem::take(&mut s.ready) {
-                return false;
-            }
-            std::mem::take(&mut s.found)
-        };
+    fn adopt_scan(&mut self, found: Vec<Installed>) {
         self.installed = found;
         // A plugin that was missing may be there now.
         self.entries.retain(|_, e| e.plugin.is_ok());
@@ -458,19 +450,48 @@ impl Rack {
                 serde_json::to_vec(&self.installed).unwrap_or_default(),
             );
         }
+    }
+
+    /// Adopt a finished scan; `true` when the catalog changed.
+    pub fn poll_scan(&mut self) -> bool {
+        let found = {
+            let mut s = self.scan.lock().unwrap_or_else(|p| p.into_inner());
+            if !std::mem::take(&mut s.ready) {
+                return false;
+            }
+            std::mem::take(&mut s.found)
+        };
+        self.adopt_scan(found);
         true
     }
 
-    /// `list_plugins`' reply.
-    pub fn list(&self) -> Value {
-        let s = self.scan.lock().unwrap_or_else(|p| p.into_inner());
-        json!({
-            "plugins": self.catalog(),
-            "scanning": s.running,
-            "scanned": s.scanned,
-            "total": s.total,
-            "failed": s.failed,
-        })
+    /// `list_plugins`' reply, plus whether it adopted a finished scan. The
+    /// scan state is adopted and sampled under one lock acquisition: a scan
+    /// finishing halfway through the reply must not pair `scanning: false`
+    /// with the pre-scan catalog.
+    pub fn list(&mut self) -> (Value, bool) {
+        let mut found = None;
+        let (scanning, scanned, total, failed) = {
+            let mut s = self.scan.lock().unwrap_or_else(|p| p.into_inner());
+            if std::mem::take(&mut s.ready) {
+                found = Some(std::mem::take(&mut s.found));
+            }
+            (s.running, s.scanned, s.total, s.failed.clone())
+        };
+        let adopted = found.is_some();
+        if let Some(found) = found {
+            self.adopt_scan(found);
+        }
+        (
+            json!({
+                "plugins": self.catalog(),
+                "scanning": scanning,
+                "scanned": scanned,
+                "total": total,
+                "failed": failed,
+            }),
+            adopted,
+        )
     }
 }
 
