@@ -131,6 +131,74 @@ describe("Piano view", () => {
     );
   });
 
+  it("drawing past halfway in a step snaps to the start of that hovered step", async () => {
+    const { transport, getByTestId } = await renderRoll();
+    const spy = vi.spyOn(transport, "dispatch");
+    const canvas = getByTestId("piano-canvas");
+
+    // Step 0 is x ∈ [0, 40); clicking at x=32 (80% across step 0) must
+    // snap to tick 0, not tick 240.
+    pointer(canvas, "pointerdown", { clientX: 32, clientY: yForKey(60) });
+    pointer(canvas, "pointerup", { clientX: 32, clientY: yForKey(60) });
+
+    await waitFor(() => expect(calls(spy, "add_notes")).toHaveLength(1));
+    expect(calls(spy, "add_notes")[0].args).toMatchObject({
+      notes: [{ key: 60, start: 0, len: 240, vel: 0.8 }],
+    });
+  });
+
+  it("right-clicking a note removes it via remove_notes", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240 }],
+      },
+    });
+    const noteId = (ar.ok ? ar.value : {}) as { note_ids: string[] };
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(1),
+    );
+    const spy = vi.spyOn(transport, "dispatch");
+    const canvas = getByTestId("piano-canvas");
+
+    fireEvent.contextMenu(canvas, { clientX: 10, clientY: yForKey(60) });
+    await waitFor(() => expect(calls(spy, "remove_notes")).toHaveLength(1));
+    expect(calls(spy, "remove_notes")[0].args).toEqual({
+      pattern: patternId,
+      note_ids: [noteId.note_ids[0]],
+    });
+  });
+
+  it("canvas cursor switches between draw, move, and resize on hover", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240 }],
+      },
+    });
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(1),
+    );
+    const canvas = getByTestId("piano-canvas");
+    const y = yForKey(60);
+
+    // Empty space → draw (pen)
+    pointer(canvas, "pointermove", { clientX: 100, clientY: y });
+    expect(canvas.getAttribute("data-cursor")).toBe("draw");
+
+    // Note body → move
+    pointer(canvas, "pointermove", { clientX: 10, clientY: y });
+    expect(canvas.getAttribute("data-cursor")).toBe("move");
+
+    // Note right edge (x=38 of 0..40) → resize
+    pointer(canvas, "pointermove", { clientX: 38, clientY: y });
+    expect(canvas.getAttribute("data-cursor")).toBe("resize");
+  });
+
   it("Alt-click adds a note at the unsnapped tick", async () => {
     const { transport, getByTestId } = await renderRoll();
     const spy = vi.spyOn(transport, "dispatch");

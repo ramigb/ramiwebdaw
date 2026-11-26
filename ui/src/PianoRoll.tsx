@@ -16,7 +16,6 @@ import {
   createSignal,
   For,
   onCleanup,
-  onMount,
   Show,
   type Accessor,
 } from "solid-js";
@@ -56,7 +55,7 @@ const ROW_H = 16;
 const PX_PER_STEP = 40;
 const PX_PER_TICK = PX_PER_STEP / STEP_TICKS;
 const GRID_H = KEY_COUNT * ROW_H;
-const RESIZE_PX = 6;
+const RESIZE_PX = 7;
 const DRAG_PX = 4;
 const VEL_H = 72;
 const VEL_PAD = 4;
@@ -82,6 +81,10 @@ const C_BEAT_LINE = "#2a2e36";
 const C_BAR_LINE = "#4a5160";
 const C_NOTE = "#4f8cff";
 const C_NOTE_SEL = "#8fb6ff";
+const C_NOTE_HOV_EDGE = "rgba(231, 233, 238, 0.45)";
+const C_RESIZE_EDGE = "#e7e9ee";
+const C_HOVER_CELL = "rgba(79, 140, 255, 0.14)";
+const C_HOVER_CELL_EDGE = "rgba(79, 140, 255, 0.4)";
 const C_MARQUEE = "rgba(79, 140, 255, 0.15)";
 const C_MARQUEE_EDGE = "#4f8cff";
 const C_GHOST_FILL = "rgba(79, 140, 255, 0.10)";
@@ -185,6 +188,14 @@ export default function PianoRoll(props: {
   // The key under the pointer (grid or key column): its name shows in
   // the toolbar and highlights on the keyboard column.
   const [hoverKey, setHoverKey] = createSignal<number | null>(null);
+  // Pointer hover feedback on the grid: hovered note body, hovered
+  // resize handle, cursor mode, and snapped step cell for pen drawing.
+  const [hoverNoteId, setHoverNoteId] = createSignal<string | null>(null);
+  const [hoverResizeId, setHoverResizeId] = createSignal<string | null>(null);
+  const [hoverDrawTick, setHoverDrawTick] = createSignal<number | null>(null);
+  const [cursorMode, setCursorMode] = createSignal<
+    "draw" | "move" | "dragging" | "resize"
+  >("draw");
   // The scroll viewport's width — the canvas always fills it, so the
   // grid never leaves dead space past the pattern's end.
   const [viewW, setViewW] = createSignal(0);
@@ -486,12 +497,23 @@ export default function PianoRoll(props: {
 
   const snapTicks = () => SNAPS[snapIdx()].ticks;
 
-  /** Snap a tick position/delta to the grid; Alt (`bypass`) skips it. */
+  /** Snap a tick position/delta to the nearest grid line; Alt (`bypass`) skips it. */
   const snap = (ticks: number, bypass: boolean) => {
     const s = snapTicks();
     const v = bypass || s === 0 ? Math.round(ticks) : Math.round(ticks / s) * s;
     return v;
   };
+
+  /** Snap a drawing click to the start of the step cell under the pointer. */
+  const snapFloor = (ticks: number, bypass: boolean) => {
+    const s = snapTicks();
+    if (bypass || s === 0) return Math.round(ticks);
+    return Math.floor(ticks / s) * s;
+  };
+
+  /** Whether grid-x `x` sits on a note's right-edge resize handle. */
+  const onResizeEdge = (note: NoteView, x: number) =>
+    (note.start + note.len) * PX_PER_TICK - x <= RESIZE_PX;
 
   /** Smallest note length under the current snap (1 tick when off). */
   const minLen = () => Math.max(1, snapTicks());
@@ -561,7 +583,7 @@ export default function PianoRoll(props: {
     if (x >= patternW()) return;
     let noteLen = snapTicks() || STEP_TICKS;
     const key = keyAtY(y);
-    let start = snap(x / PX_PER_TICK, bypass);
+    let start = snapFloor(x / PX_PER_TICK, bypass);
     start = Math.max(0, Math.min(start, len - 1));
     noteLen = Math.max(1, Math.min(noteLen, len - start));
     run(
@@ -659,8 +681,9 @@ export default function PianoRoll(props: {
     const { x, y } = eventPos(e);
     const note = hitNote(x, y);
     if (note !== null) {
-      const rightEdge = (note.start + note.len) * PX_PER_TICK - x;
-      if (rightEdge <= RESIZE_PX && !e.shiftKey) {
+      if (onResizeEdge(note, x) && !e.shiftKey) {
+        setHoverResizeId(note.id);
+        setCursorMode("resize");
         drag = {
           kind: "resize",
           orig: { ...note },
@@ -670,6 +693,8 @@ export default function PianoRoll(props: {
         };
         return;
       }
+      setHoverResizeId(null);
+      setCursorMode("dragging");
       const sel = new Set(selected());
       let pendingDeselect: string | null = null;
       if (e.shiftKey) {
@@ -706,7 +731,29 @@ export default function PianoRoll(props: {
   const onPointerMove = (e: PointerEvent) => {
     const { x, y } = eventPos(e);
     setHoverKey(keyAtY(y));
-    if (drag === null) return;
+    if (drag === null) {
+      const note = hitNote(x, y);
+      if (note !== null) {
+        const resizing = onResizeEdge(note, x) && !e.shiftKey;
+        setHoverNoteId(note.id);
+        setHoverResizeId(resizing ? note.id : null);
+        setHoverDrawTick(null);
+        setCursorMode(resizing ? "resize" : "move");
+      } else {
+        setHoverNoteId(null);
+        setHoverResizeId(null);
+        setCursorMode("draw");
+        const len = patternLen();
+        if (x >= 0 && x < patternW() && len > 0 && !hitGhost(x, y)) {
+          const t = snapFloor(x / PX_PER_TICK, e.altKey);
+          setHoverDrawTick(Math.max(0, Math.min(t, len - 1)));
+        } else {
+          setHoverDrawTick(null);
+        }
+      }
+      return;
+    }
+    setHoverDrawTick(null);
     const dx = x - drag.startX;
     const dy = y - drag.startY;
     if (!drag.moved && Math.abs(dx) < DRAG_PX && Math.abs(dy) < DRAG_PX) {
@@ -827,8 +874,30 @@ export default function PianoRoll(props: {
     commitUpdates(updates);
   };
 
-  const onPointerUp = (e: PointerEvent) => finishGesture(e, true);
-  const onPointerCancel = (e: PointerEvent) => finishGesture(e, false);
+  const onPointerUp = (e: PointerEvent) => {
+    finishGesture(e, true);
+    onPointerMove(e);
+  };
+  const onPointerCancel = (e: PointerEvent) => {
+    finishGesture(e, false);
+    setHoverNoteId(null);
+    setHoverResizeId(null);
+    setHoverDrawTick(null);
+    setCursorMode("draw");
+  };
+
+  /** Right-clicking a note removes it via `remove_notes`. */
+  const onContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    if (pattern() === null || readOnly()) return;
+    const rect = canvasEl?.getBoundingClientRect();
+    const x = e.clientX - (rect?.left ?? 0);
+    const y = e.clientY - (rect?.top ?? 0);
+    const note = hitNote(x, y);
+    const pid = patternId();
+    if (note === null || pid === undefined) return;
+    run({ cmd: "remove_notes", args: { pattern: pid, note_ids: [note.id] } });
+  };
 
   // The keyboard column auditions through the same path the PC keys
   // use — one `audition_note`, no doc write; its rows share the grid's
@@ -1021,12 +1090,39 @@ export default function PianoRoll(props: {
         g.strokeRect(x + 0.5, y + 1.5, nw - 1, ROW_H - 3);
       }
     }
+    // Subtle hover cell under the pen cursor so snapping is visually clear.
+    const drawTick = hoverDrawTick();
+    const hovKey = hoverKey();
+    if (drawTick !== null && hovKey !== null && !readOnly()) {
+      const cellLen = Math.min(snapTicks() || STEP_TICKS, len - drawTick);
+      if (cellLen > 0) {
+        const cx = drawTick * PX_PER_TICK;
+        const cy = yForKey(hovKey);
+        const cw = Math.max(2, cellLen * PX_PER_TICK);
+        g.fillStyle = C_HOVER_CELL;
+        g.fillRect(cx, cy + 1, cw, ROW_H - 2);
+        g.strokeStyle = C_HOVER_CELL_EDGE;
+        g.strokeRect(cx + 0.5, cy + 1.5, cw - 1, ROW_H - 3);
+      }
+    }
+    const hovNote = hoverNoteId();
+    const hovResize = hoverResizeId();
     for (const n of notes()) {
       const x = n.start * PX_PER_TICK;
       const y = yForKey(n.key);
       const nw = Math.max(2, n.len * PX_PER_TICK);
       g.fillStyle = sel.has(n.id) ? C_NOTE_SEL : C_NOTE;
       g.fillRect(x, y + 1, nw, ROW_H - 2);
+      if (n.id === hovResize) {
+        g.strokeStyle = C_RESIZE_EDGE;
+        g.strokeRect(x + 0.5, y + 1.5, Math.max(1, nw - 1), ROW_H - 3);
+        const handleW = Math.min(3, nw);
+        g.fillStyle = C_RESIZE_EDGE;
+        g.fillRect(x + nw - handleW, y + 1, handleW, ROW_H - 2);
+      } else if (n.id === hovNote) {
+        g.strokeStyle = C_NOTE_HOV_EDGE;
+        g.strokeRect(x + 0.5, y + 1.5, Math.max(1, nw - 1), ROW_H - 3);
+      }
     }
     const m = marquee();
     if (m !== null) {
@@ -1144,6 +1240,9 @@ export default function PianoRoll(props: {
     scalePcs();
     scaleRootPc();
     hoverKey();
+    hoverNoteId();
+    hoverResizeId();
+    hoverDrawTick();
     gridW();
     draw();
     drawVel();
@@ -1153,17 +1252,43 @@ export default function PianoRoll(props: {
 
   // Start the key axis scrolled to around C4 (middle of the C3–C5 band),
   // and keep the canvas covering the scroll viewport as it resizes.
-  onMount(() => {
-    if (scrollEl === undefined) return;
-    scrollEl.scrollTop = Math.max(0, yForKey(60) - scrollEl.clientHeight / 2);
-    setViewW(scrollEl.clientWidth);
+  // Because `scrollEl` mounts only once `view() === "grid"`, run this
+  // in an effect keyed on `view()` rather than only `onMount`.
+  let scrolledToC4 = false;
+  createEffect(() => {
+    if (view() !== "grid") return;
+    const el = scrollEl;
+    if (el === undefined) return;
+    const centerC4 = () => {
+      if (scrolledToC4) return;
+      const h = el.clientHeight;
+      if (h <= 0) return;
+      const top = Math.max(0, yForKey(60) - h / 2);
+      el.scrollTop = top;
+      setScrollY(top);
+      if (keysWrapEl !== undefined) keysWrapEl.scrollTop = top;
+      scrolledToC4 = true;
+    };
+    setViewW(el.clientWidth);
+    centerC4();
+    const raf =
+      typeof requestAnimationFrame !== "undefined"
+        ? requestAnimationFrame(centerC4)
+        : undefined;
+    let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
-      const ro = new ResizeObserver(() => {
-        if (scrollEl !== undefined) setViewW(scrollEl.clientWidth);
+      ro = new ResizeObserver(() => {
+        setViewW(el.clientWidth);
+        centerC4();
       });
-      ro.observe(scrollEl);
-      onCleanup(() => ro.disconnect());
+      ro.observe(el);
     }
+    onCleanup(() => {
+      if (raf !== undefined && typeof cancelAnimationFrame !== "undefined") {
+        cancelAnimationFrame(raf);
+      }
+      ro?.disconnect();
+    });
   });
 
   const view = createMemo<"loading" | "empty" | "grid">(() => {
@@ -1317,7 +1442,7 @@ export default function PianoRoll(props: {
             ref={scrollEl}
             class="piano-scroll"
             data-testid="piano-scroll"
-            title="Click empty space to draw a note; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
+            title="Click empty space to draw a note; right-click a note to remove it; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
             style={{
               position: peerMarks().length > 0 ? "relative" : undefined,
             }}
@@ -1340,7 +1465,9 @@ export default function PianoRoll(props: {
           >
             <canvas
               ref={canvasEl}
+              class={`cursor-${cursorMode()}`}
               data-testid="piano-canvas"
+              data-cursor={cursorMode()}
               width={gridW()}
               height={GRID_H}
               data-row-h={ROW_H}
@@ -1354,7 +1481,14 @@ export default function PianoRoll(props: {
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerCancel}
-              onPointerLeave={() => setHoverKey(null)}
+              onContextMenu={onContextMenu}
+              onPointerLeave={() => {
+                setHoverKey(null);
+                setHoverNoteId(null);
+                setHoverResizeId(null);
+                setHoverDrawTick(null);
+                if (drag === null) setCursorMode("draw");
+              }}
             />
             {/* Peer selections: one ring per peer over each note they
              * hold, the first per peer carrying its initials tag. */}
