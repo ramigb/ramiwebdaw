@@ -47,7 +47,7 @@ Consequences:
 3. **The agent's ears are analysis tools.** The LLM can't hear. Rust analysis turns audio into facts it can read (silences, onsets, loudness, pitch, key, BPM, spectrum bands). It can also render its own work offline and analyze the result.
 4. **Live edits, one undo.** Agent edits apply live and you watch them happen. One agent turn = one undo step. After each turn the agent writes a short summary of what it changed.
 5. **Non-destructive audio.** Source audio files are never modified. Cut, trim, fade, normalize, and gain are all clip settings.
-6. **Calm, compact UI.** Dark, flat, one accent color. Compact, consistent spacing on a 4 px grid: a creative tool, not a web page (FL Studio-ish density). Icons where they help, with the name in the tooltip. Docked panels only: **no floating windows**, except a VST plugin's own window (Rami, 2026-11-25). No hidden right-click-only features (a right-click menu can only be a shortcut for a visible control).
+6. **Calm, compact UI.** Dark obsidian look: cyan main accent, violet for AI, amber/emerald/crimson for status; subtle glows and gradients only where they show state (Rami, 2026-11-26). Compact, consistent spacing on a 4 px grid: a creative tool, not a web page (FL Studio-ish density). Icons where they help, with the name in the tooltip. Docked panels only: **no floating windows**, except a VST plugin's own window (Rami, 2026-11-25). No hidden right-click-only features (a right-click menu can only be a shortcut for a visible control).
 7. **Track = instrument + mixer strip.** No separate channel-to-mixer-insert wiring (Rami's FL pain point).
 8. **Simple piano roll.** Draw, select, move, resize, delete, velocity. No tool bloat in Phase 0.
 9. **Explore, don't edit.** Nothing is ever really lost: alternatives stack, history scrubs, branches fork. Prefer "add an alternative" over "overwrite" wherever it's natural (the agent's rewrites of an existing pattern go into the stack as a new alternative by default).
@@ -79,7 +79,7 @@ Consequences:
 | Tempo / meter | One fixed tempo per project, 4/4 only, in Phase 0 |
 | Note numbering | Tools use MIDI numbers. UI shows names with **C4 = 60**. |
 | Build mode | Autonomous overnight runs in WSL + Rami's manual Windows check per milestone |
-| Look | Dark, flat, calm, **compact** (FL Studio-ish density): Inter font, Lucide icons, 4 px grid (2026-11-22) |
+| Look | Dark obsidian, calm, **compact** (FL Studio-ish density): Inter font, Lucide icons, 4 px grid (2026-11-22); cyan + violet-for-AI accents (2026-11-26) |
 | Selection | Click a track header to select the track. The Instrument panel, Steps and Piano follow the selected track (2026-11-22) |
 | Transport | **Stop returns to where Play began.** Click the Playlist ruler to move the playhead; drag it to set the loop (2026-11-22) |
 | **North star** | **Explore, don't edit.** Ambition: **all in**, so every item below is in Phase 0. |
