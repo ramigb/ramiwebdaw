@@ -49,8 +49,30 @@ import {
 /** `STRIP_*`/`SEND_*` ranges in crates/core/src/model.rs. */
 const DB_MIN = -120;
 const DB_MAX = 6;
+/** Bottom of the fader's active audible window; 0 on the slider snaps to
+ * `DB_MIN` (−inf) so the lower half of the travel isn't wasted on inaudible dB. */
+const FADER_MIN_DB = -60;
+const FADER_SPAN_DB = DB_MAX - FADER_MIN_DB; // 66 dB
 const PAN_MIN = -1;
 const PAN_MAX = 1;
+
+/** Map normalized fader position [0, 1] → dB in [DB_MIN, DB_MAX].
+ * Uses a square-root taper over −60…+6 dB so 0 dB sits at ~83% travel
+ * and −12…+6 dB gets nearly half the fader's physical range; 0 = −inf. */
+export function faderToDb(pos: number): number {
+  if (!Number.isFinite(pos) || pos <= 0) return DB_MIN;
+  const clamped = Math.min(1, pos);
+  const db = FADER_MIN_DB + FADER_SPAN_DB * Math.sqrt(clamped);
+  return Math.round(db * 10) / 10;
+}
+
+/** Inverse of `faderToDb`: dB in [DB_MIN, DB_MAX] → normalized position [0, 1]. */
+export function dbToFader(db: number): number {
+  if (!Number.isFinite(db) || db <= FADER_MIN_DB) return 0;
+  if (db >= DB_MAX) return 1;
+  const norm = (db - FADER_MIN_DB) / FADER_SPAN_DB;
+  return norm * norm;
+}
 
 /** The mirrored `Strip` (model.rs) — parsed defensively: every reply
  * is untrusted data. */
@@ -334,6 +356,9 @@ function CommitSlider(props: {
   max: number;
   step?: string;
   value: () => number;
+  /** Optional nonlinear mapping between domain value and slider position. */
+  toSlider?: (v: number) => number;
+  fromSlider?: (s: number) => number;
   /** Rendered next to the control; the drag preview shows live. */
   format: (v: number) => string;
   title: string;
@@ -343,11 +368,15 @@ function CommitSlider(props: {
 }) {
   const [draft, setDraft] = createSignal<number | null>(null);
   let committed = Number.NaN;
+  const toPos = (v: number) => (props.toSlider ? props.toSlider(v) : v);
+  const fromPos = (s: number) => (props.fromSlider ? props.fromSlider(s) : s);
   const shown = () => draft() ?? props.value();
 
   const commit = (el: HTMLInputElement) => {
-    const v = Number(el.value);
+    const raw = Number(el.value);
     setDraft(null);
+    if (!Number.isFinite(raw)) return;
+    const v = fromPos(raw);
     if (!Number.isFinite(v) || v === props.value() || v === committed) {
       return;
     }
@@ -365,12 +394,12 @@ function CommitSlider(props: {
         min={props.min}
         max={props.max}
         step={props.step ?? "any"}
-        value={shown()}
+        value={toPos(shown())}
         title={props.title}
         disabled={props.disabled}
         onInput={(e) => {
           if (draft() === null) committed = Number.NaN;
-          setDraft(Number(e.currentTarget.value));
+          setDraft(fromPos(Number(e.currentTarget.value)));
         }}
         onChange={(e) => commit(e.currentTarget)}
         onPointerUp={(e) => commit(e.currentTarget)}
@@ -1116,15 +1145,18 @@ export default function Mixer(props: {
                               <CommitSlider
                                 testid={`send-${s.id}-${r.id}`}
                                 class="send-slider"
-                                min={DB_MIN}
-                                max={DB_MAX}
+                                min={0}
+                                max={1}
+                                step="0.001"
                                 value={() => level() ?? DB_MIN}
+                                toSlider={dbToFader}
+                                fromSlider={faderToDb}
                                 format={(v) =>
-                                  level() === null && v === DB_MIN
+                                  level() === null && v <= DB_MIN
                                     ? "off"
                                     : dbLabel(v)
                                 }
-                                title={`Send level to "${r.name}" in dB; drag previews, release commits; double-click removes the send.`}
+                                title={`Send level to "${r.name}" in dB (−inf, −60 … +6); drag previews, release commits; double-click removes the send.`}
                                 disabled={readOnly()}
                                 onCommit={(v) =>
                                   run({
@@ -1223,11 +1255,14 @@ export default function Mixer(props: {
                   <CommitSlider
                     testid={`strip-volume-${s.id}`}
                     class="volume-fader"
-                    min={DB_MIN}
-                    max={DB_MAX}
+                    min={0}
+                    max={1}
+                    step="0.001"
                     value={() => s.strip.volume_db}
+                    toSlider={dbToFader}
+                    fromSlider={faderToDb}
                     format={dbLabel}
-                    title="Channel volume in dB (−120 … +6); drag previews, release commits; double-click resets to 0 dB."
+                    title="Channel volume in dB (−inf, −60 … +6); drag previews, release commits; double-click resets to 0 dB."
                     disabled={readOnly()}
                     onCommit={(v) =>
                       run({

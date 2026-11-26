@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import Mixer from "./Mixer";
+import Mixer, { dbToFader, faderToDb } from "./Mixer";
 import { bindPeers, inSession, peerColor, pollPeers } from "./peers";
 import { createMirror } from "./store";
 import { FakeTransport } from "./transport/fake";
@@ -118,8 +118,8 @@ describe("mixer view", () => {
       );
 
     const fader = getByTestId(`strip-volume-${track}`) as HTMLInputElement;
-    fireEvent.input(fader, { target: { value: "-6" } });
-    fireEvent.input(fader, { target: { value: "-12" } });
+    fireEvent.input(fader, { target: { value: String(dbToFader(-6)) } });
+    fireEvent.input(fader, { target: { value: String(dbToFader(-12)) } });
     // Preview only — nothing committed mid-gesture.
     expect(volumes()).toHaveLength(0);
 
@@ -133,6 +133,22 @@ describe("mixer view", () => {
     await waitFor(() =>
       expect(getByTestId(`strip-${track}`).textContent).toContain("-12.0 dB"),
     );
+  });
+
+  it("tapered fader curve maps 0 to -inf and concentrates travel in -60..+6 dB", () => {
+    expect(faderToDb(0)).toBe(-120);
+    expect(faderToDb(1)).toBe(6);
+    expect(dbToFader(-120)).toBe(0);
+    expect(dbToFader(6)).toBe(1);
+    // 0 dB sits comfortably in the upper quarter (~83%), and -12..+6 dB
+    // uses almost half the physical fader travel.
+    const pos0 = dbToFader(0);
+    const posNeg12 = dbToFader(-12);
+    expect(pos0).toBeGreaterThan(0.75);
+    expect(pos0).toBeLessThan(0.9);
+    expect(1 - posNeg12).toBeGreaterThan(0.4);
+    expect(faderToDb(pos0)).toBe(0);
+    expect(faderToDb(posNeg12)).toBe(-12);
   });
 
   it("double-clicking a fader resets to 0 dB as one command", async () => {
@@ -198,7 +214,7 @@ describe("mixer view", () => {
       );
 
     const slider = getByTestId(`send-${track}-${reverb}`) as HTMLInputElement;
-    fireEvent.input(slider, { target: { value: "-12" } });
+    fireEvent.input(slider, { target: { value: String(dbToFader(-12)) } });
     expect(sends()).toHaveLength(0);
     fireEvent.pointerUp(slider);
     expect(sends()).toHaveLength(1);
@@ -214,8 +230,10 @@ describe("mixer view", () => {
     // Double-click removes the send through level_db:null.
     await waitFor(() =>
       expect(
-        (getByTestId(`send-${track}-${reverb}`) as HTMLInputElement).value,
-      ).toBe("-12"),
+        Number(
+          (getByTestId(`send-${track}-${reverb}`) as HTMLInputElement).value,
+        ),
+      ).toBeCloseTo(dbToFader(-12), 2),
     );
     fireEvent.dblClick(getByTestId(`send-${track}-${reverb}`));
     expect(sends()).toHaveLength(2);
@@ -226,7 +244,7 @@ describe("mixer view", () => {
     await waitFor(() => {
       const ctx = (getByTestId(`send-${track}-${reverb}`) as HTMLInputElement)
         .value;
-      expect(ctx).toBe("-120");
+      expect(ctx).toBe("0");
     });
   });
 
@@ -324,7 +342,7 @@ describe("mixer view", () => {
     const reverb = returns[0].id;
 
     fireEvent.input(getByTestId(`strip-volume-${track}`), {
-      target: { value: "-6" },
+      target: { value: String(dbToFader(-6)) },
     });
     fireEvent.pointerUp(getByTestId(`strip-volume-${track}`));
     await waitFor(() =>
