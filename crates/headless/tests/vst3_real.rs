@@ -32,7 +32,7 @@ fn real_plugin_probes_loads_processes_and_restores() {
         assert!(buf.iter().all(|s| s.is_finite()));
         println!("{frames}: {}", buf[frames]);
     }
-    let (params, total) = p.params("", 64);
+    let (params, total) = p.params("", &[], 0, 64);
     println!("{total} params: {params:?}");
     let state = p.save_state().unwrap();
     if let Some(first) = params.first() {
@@ -41,7 +41,7 @@ fn real_plugin_probes_loads_processes_and_restores() {
         p.process(&mut buf, &[], false, clock);
         println!("after param: {}", buf[1000]);
         p.load_state(&state).unwrap();
-        let back = p.params("", 64).0[0].value;
+        let back = p.params("", &[], 0, 64).0[0].value;
         assert!((back - first.value).abs() < 1e-6, "{back}");
     }
 }

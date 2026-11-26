@@ -1384,6 +1384,10 @@ impl Core {
                 "engine_required",
                 "get_mcp_server needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            Query::DescribeTool { .. } => Err(CoreError::new(
+                "engine_required",
+                "describe_tool is served by the host's tool surface (the app or rdaw-headless), not the bare core",
+            )),
         }
     }
 

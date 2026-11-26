@@ -1724,9 +1724,21 @@ impl Dispatcher {
     /// Dispatch a tool call by name (the MCP `tools/call` path): `args` is
     /// the tool's arguments object — `{}` for tools without parameters.
     pub fn call(&mut self, name: &str, args: Value) -> Result<DispatchOk, CoreError> {
+        self.call_as(name, args, self.origin)
+    }
+
+    /// Like [`Dispatcher::call`], but tagged with `origin` instead of
+    /// the transport's default — MCP always acts as an agent, even on
+    /// the app's user-origin dispatcher.
+    pub fn call_as(
+        &mut self,
+        name: &str,
+        args: Value,
+        origin: OriginKind,
+    ) -> Result<DispatchOk, CoreError> {
         let _h = crate::net::d_hold_at(self.hold_key(), format!("call:{name}"));
         let i = self.lookup(name)?;
-        let ok = self.run(i, args, self.origin)?;
+        let ok = self.run(i, args, origin)?;
         self.net.update_presence(&self.core);
         self.net.sync_media_dir(self.core.media_dir());
         self.net.notify_changed(ok.changed);
@@ -2300,7 +2312,12 @@ impl Dispatcher {
                         }
                         self.rack.list()
                     }
-                    Query::GetPlugin { id, filter } => {
+                    Query::GetPlugin {
+                        id,
+                        filter,
+                        ids,
+                        offset,
+                    } => {
                         self.load_plugins();
                         let project = self.project_for_engine();
                         let slots = project.plugins();
@@ -2318,7 +2335,12 @@ impl Dispatcher {
                                 ),
                             ));
                         };
-                        self.rack.describe(slot, filter.as_deref().unwrap_or(""))
+                        self.rack.describe(
+                            slot,
+                            filter.as_deref().unwrap_or(""),
+                            ids.as_deref().unwrap_or_default(),
+                            offset.unwrap_or(0) as usize,
+                        )?
                     }
                     Query::RenderAndAnalyze {
                         range,
@@ -2432,6 +2454,14 @@ impl Dispatcher {
                     // `get_mcp_server` is host state too — the server's
                     // url/token live on the dispatcher, never the doc.
                     Query::GetMcpServer {} => self.mcp_server_info(),
+                    Query::DescribeTool { name } => {
+                        let t = &self.tools[self.lookup(&name)?];
+                        json!({
+                            "name": t.name,
+                            "kind": if matches!(t.kind, ToolKind::Command) { "command" } else { "query" },
+                            "description": t.description,
+                        })
+                    }
                     other => self.core.query(other)?,
                 };
                 Ok(DispatchOk {
@@ -4565,6 +4595,7 @@ mod tests {
                 "job_status",
                 "list_peers",
                 "get_mcp_server",
+                "describe_tool",
             ]
         );
         assert_eq!(tools[0].kind, ToolKind::Command);

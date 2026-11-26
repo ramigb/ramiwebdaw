@@ -400,18 +400,27 @@ impl PluginProcessor for Vst3Plugin {
 }
 
 impl HostedPlugin for Vst3Plugin {
-    fn params(&self, filter: &str, max: usize) -> (Vec<HostParam>, usize) {
+    fn params(
+        &self,
+        filter: &str,
+        ids: &[u32],
+        offset: usize,
+        max: usize,
+    ) -> (Vec<HostParam>, usize) {
         let filter = filter.to_lowercase();
         let hits: Vec<_> = self
             .params
             .iter()
-            .filter(|(_, name, _)| name.to_lowercase().contains(&filter))
+            .filter(|(id, name, _)| {
+                (ids.is_empty() || ids.contains(id)) && name.to_lowercase().contains(&filter)
+            })
             .cloned()
             .collect();
         let total = hits.len();
         let shared = self.shared();
         let list = on_plugin_thread(CALL_TIMEOUT, move || {
             hits.into_iter()
+                .skip(offset)
                 .take(max)
                 .map(|(id, name, default)| {
                     // Locked per param, so audio gets in between.

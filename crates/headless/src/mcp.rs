@@ -23,7 +23,7 @@ use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use crate::dispatch::{Dispatcher, ToolDef};
+use crate::dispatch::{Dispatcher, OriginKind, ToolDef};
 
 /// The host-supplied dispatch handle both MCP transports serve
 /// through: a tool name plus its args object in, the tool's JSON
@@ -52,7 +52,7 @@ pub(crate) fn tokio_backend(this: Weak<Mutex<Dispatcher>>) -> McpBackend {
                 ));
             };
             let mut d = d.lock().await;
-            match d.call(&name, args) {
+            match d.call_as(&name, args, OriginKind::Agent) {
                 Ok(ok) => {
                     // A changed edit must reach the clients exactly
                     // like a ws frame does: `change_events` is what
@@ -91,13 +91,55 @@ pub async fn serve(dispatcher: Arc<Mutex<Dispatcher>>) -> Result<(), String> {
     Ok(())
 }
 
+/// The MCP view of a tool, kept small (every fresh agent loads all of
+/// them): the description's first paragraph plus its example — the
+/// rest is one `describe_tool` call away — and only the `$defs` this
+/// schema actually reaches.
 fn mcp_tool(def: &ToolDef) -> Tool {
-    let schema = match &def.input_schema {
+    let mut schema = match &def.input_schema {
         Value::Object(map) => map.clone(),
         // The schema generator guarantees objects; keep a safe fallback.
         _ => serde_json::Map::new(),
     };
-    Tool::new(def.name.clone(), def.description.clone(), schema)
+    if let Some(Value::Object(defs)) = schema.remove("$defs") {
+        let mut used = std::collections::BTreeSet::new();
+        let mut todo = vec![Value::Object(schema.clone())];
+        while let Some(v) = todo.pop() {
+            refs(&v, &mut |name| {
+                if used.insert(name.to_owned()) {
+                    if let Some(d) = defs.get(name) {
+                        todo.push(d.clone());
+                    }
+                }
+            });
+        }
+        let kept: serde_json::Map<_, _> =
+            defs.into_iter().filter(|(k, _)| used.contains(k)).collect();
+        if !kept.is_empty() {
+            schema.insert("$defs".into(), Value::Object(kept));
+        }
+    }
+    let summary = def.description.split("\n\n").next().unwrap_or_default();
+    let description = if def.example.is_empty() {
+        summary.to_owned()
+    } else {
+        format!("{summary}\n\nExample: `{}`", def.example)
+    };
+    Tool::new(def.name.clone(), description, schema)
+}
+
+/// Calls `f` with the def name of every `"$ref":"#/$defs/<name>"` in `v`.
+fn refs(v: &Value, f: &mut impl FnMut(&str)) {
+    match v {
+        Value::Object(m) => {
+            if let Some(name) = m.get("$ref").and_then(Value::as_str) {
+                f(name.trim_start_matches("#/$defs/"));
+            }
+            m.values().for_each(|x| refs(x, f));
+        }
+        Value::Array(a) => a.iter().for_each(|x| refs(x, f)),
+        _ => {}
+    }
 }
 
 /// `view_spectrogram` answers `{mime, png_base64, ...}` — for MCP the
@@ -147,8 +189,9 @@ impl ServerHandler for RdawMcp {
             .with_server_info(Implementation::new("rdaw", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "RamiWebDAW headless project. Every tool is a command or query on the \
-                 project document; each description ends with an Example call. Call \
-                 get_context for a compact state snapshot.",
+                 project document; each description is a short summary ending with an \
+                 Example call. Call describe_tool {\"name\":\"<tool>\"} for a tool's full \
+                 rules and return shape. Call get_context for a compact state snapshot.",
             )
     }
 
@@ -180,5 +223,92 @@ impl ServerHandler for RdawMcp {
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.message)]),
         };
         Ok(CallToolResponse::Complete(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rdaw_core::Core;
+    use serde_json::json;
+
+    use super::*;
+
+    /// The app's dispatcher defaults to `user:` (the UI's transport);
+    /// an MCP edit through it must still be credited to the agent, and
+    /// plain `undo` must still revert it.
+    #[tokio::test]
+    async fn mcp_edits_are_agent_origin_on_a_user_dispatcher() {
+        let d = Arc::new(Mutex::new(Dispatcher::new(
+            Core::new(),
+            None,
+            OriginKind::User,
+        )));
+        let mcp = tokio_backend(Arc::downgrade(&d));
+        let added = mcp("add_track".into(), json!({"kind": "audio"}))
+            .await
+            .unwrap();
+        let track = added["track_id"].as_str().unwrap().to_owned();
+
+        let history = mcp("list_history".into(), json!({})).await.unwrap();
+        let last = &history["entries"][0];
+        assert_eq!(last["message"], json!("Add track \"Audio\""), "{history}");
+        assert!(
+            last["origin"].as_str().unwrap().starts_with("agent:"),
+            "{history}"
+        );
+
+        d.lock().await.call("undo", json!({})).unwrap();
+        let ctx = d.lock().await.call("get_context", json!({})).unwrap().value;
+        assert!(
+            !ctx.to_string().contains(&track),
+            "undo kept the agent's track: {ctx}"
+        );
+    }
+
+    /// `tools/list` stays small for a fresh agent, every `$ref` still
+    /// resolves, and the full text stays reachable via `describe_tool`.
+    #[test]
+    fn mcp_tool_list_is_small_and_self_contained() {
+        let tools = crate::dispatch::tool_list();
+        let mcp: Vec<Tool> = tools.iter().map(mcp_tool).collect();
+        let bytes = serde_json::to_string(&mcp).unwrap().len();
+        assert!(bytes < 110 * 1024, "MCP tools/list grew to {bytes} bytes");
+        for t in &mcp {
+            let schema = Value::Object((*t.input_schema).clone());
+            refs(&schema, &mut |name| {
+                assert!(
+                    schema["$defs"].get(name).is_some(),
+                    "{}: dangling $ref {name}",
+                    t.name
+                )
+            });
+            assert!(
+                t.description.as_deref().unwrap_or("").contains("Example:"),
+                "{}",
+                t.name
+            );
+        }
+        assert!(mcp.iter().any(|t| t.name == "describe_tool"));
+    }
+
+    #[tokio::test]
+    async fn describe_tool_returns_the_full_description() {
+        let d = Arc::new(Mutex::new(Dispatcher::new(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+        )));
+        let mcp = tokio_backend(Arc::downgrade(&d));
+        let v = mcp("describe_tool".into(), json!({"name": "begin_tx"}))
+            .await
+            .unwrap();
+        assert!(
+            v["description"].as_str().unwrap().contains("tx_open"),
+            "{v}"
+        );
+        let e = mcp("describe_tool".into(), json!({"name": "nope"}))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("add_notes"), "{}", e.message);
     }
 }

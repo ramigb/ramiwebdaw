@@ -3853,11 +3853,13 @@ pub enum Query {
     /// Describe one plugin in the project and its params.
     ///
     /// `id`: an effect id, or a track id for a plugin instrument.
-    /// `filter`: only params whose name contains this text. Returns
-    /// `{"id","name","status":"ready"|"missing"|"blocked"|"failed",
+    /// `filter`: only params whose name contains this text. `ids`: only
+    /// these exact param ids. `offset`: skip this many matches (paging).
+    /// Returns `{"id","name","status":"ready"|"missing"|"blocked"|"failed",
     /// "message","has_window":bool,"params":[{"id","name","value",
-    /// "display","default"}],"total_params":n}` — at most 64 params;
-    /// use `filter` for the rest. `missing`: not installed here.
+    /// "display","default"}],"total_params":n,"offset":n,
+    /// "next_offset":n|null}` — at most 64 params per call; pass
+    /// `next_offset` as `offset` for the next page. `missing`: not installed here.
     /// `blocked`: came from a peer, the user must allow it.
     ///
     /// Example: `{"query":"get_plugin","args":{"id":"e4k2n9","filter":"cutoff"}}`
@@ -3867,6 +3869,12 @@ pub enum Query {
         /// Only params whose name contains this text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<String>,
+        /// Only these exact param ids (as `get_plugin` lists them).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ids: Option<Vec<String>>,
+        /// Skip this many matching params; default 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
     },
 
     /// Waveform peaks of an imported audio file — what a waveform view
@@ -4200,6 +4208,18 @@ pub enum Query {
     ///
     /// Example: `{"query":"get_mcp_server","args":{}}`
     GetMcpServer {},
+
+    /// The full help for one tool: every rule, the return shape and
+    /// its example. MCP tool lists carry only a short summary.
+    ///
+    /// `name`: a tool name (an unknown one errors and lists them all).
+    /// Returns `{"name","kind":"command"|"query","description"}`.
+    ///
+    /// Example: `{"query":"describe_tool","args":{"name":"get_plugin"}}`
+    DescribeTool {
+        /// The tool to describe, e.g. `"add_notes"`.
+        name: String,
+    },
 }
 
 impl Query {
@@ -4233,6 +4253,7 @@ impl Query {
             Query::JobStatus { .. } => "job_status",
             Query::ListPeers {} => "list_peers",
             Query::GetMcpServer {} => "get_mcp_server",
+            Query::DescribeTool { .. } => "describe_tool",
         }
     }
 }

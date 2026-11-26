@@ -35,9 +35,16 @@ pub struct HostParam {
 /// A loaded plugin: the engine's audio half plus the control half. Every
 /// control call may block; none runs on the audio thread.
 pub trait HostedPlugin: PluginProcessor {
-    /// Writable params whose name contains `filter`, first `max`, and
-    /// how many matched.
-    fn params(&self, filter: &str, max: usize) -> (Vec<HostParam>, usize);
+    /// Writable params whose name contains `filter` (and whose id is in
+    /// `ids`, when not empty): `max` of them from `offset`, and how many
+    /// matched in all.
+    fn params(
+        &self,
+        filter: &str,
+        ids: &[u32],
+        offset: usize,
+        max: usize,
+    ) -> (Vec<HostParam>, usize);
     /// Whether `id` is a writable param.
     fn has_param(&self, id: u32) -> bool;
     /// Set normalized param values.
@@ -298,7 +305,13 @@ impl Rack {
     }
 
     /// `get_plugin`'s reply for `slot`.
-    pub fn describe(&self, slot: &PluginSlot, filter: &str) -> Value {
+    pub fn describe(
+        &self,
+        slot: &PluginSlot,
+        filter: &str,
+        ids: &[String],
+        offset: usize,
+    ) -> Result<Value, CoreError> {
         let (status, message) = match self.entries.get(slot.id).map(|e| &e.plugin) {
             Some(Ok(_)) => ("ready", String::new()),
             _ if self.blocked.contains(slot.id) => (
@@ -316,8 +329,40 @@ impl Rack {
             ),
         };
         let plugin = self.get(slot.id).ok();
-        let (params, total) = plugin.map_or((Vec::new(), 0), |p| p.params(filter, PARAMS_MAX));
-        json!({
+        let mut want = Vec::with_capacity(ids.len());
+        if let Some(p) = plugin {
+            let bad: Vec<&str> = ids
+                .iter()
+                .filter(|i| !i.parse().is_ok_and(|n| p.has_param(n)))
+                .map(String::as_str)
+                .collect();
+            if !bad.is_empty() {
+                return Err(CoreError::new(
+                    "invalid_args",
+                    format!(
+                        "unknown param ids for \"{}\": {}. Find ids with get_plugin {{\"id\":\"{}\",\"filter\":\"<name text>\"}}",
+                        slot.id,
+                        bad.join(", "),
+                        slot.id
+                    ),
+                ));
+            }
+            want.extend(ids.iter().filter_map(|i| i.parse::<u32>().ok()));
+        }
+        let (params, total) = plugin.map_or((Vec::new(), 0), |p| {
+            p.params(filter, &want, offset, PARAMS_MAX)
+        });
+        if offset > 0 && offset >= total {
+            return Err(CoreError::new(
+                "invalid_args",
+                format!(
+                    "offset {offset} is past the end: {total} params match. Use offset 0–{}",
+                    total.saturating_sub(1)
+                ),
+            ));
+        }
+        let next = offset + params.len();
+        Ok(json!({
             "id": slot.id,
             "name": slot.plugin.name,
             "status": status,
@@ -325,7 +370,9 @@ impl Rack {
             "has_window": plugin.is_some_and(|p| p.has_window()),
             "params": params,
             "total_params": total,
-        })
+            "offset": offset,
+            "next_offset": (next < total).then_some(next),
+        }))
     }
 
     /// `set_plugin_param`'s check that `param` exists, when the plugin
@@ -335,7 +382,7 @@ impl Rack {
         if param.parse().is_ok_and(|n| p.has_param(n)) {
             return Ok(());
         }
-        let (some, total) = p.params("", 20);
+        let (some, total) = p.params("", &[], 0, 20);
         let list: Vec<String> = some
             .iter()
             .map(|p| format!("{} ({})", p.id, p.name))

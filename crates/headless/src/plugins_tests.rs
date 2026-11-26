@@ -32,27 +32,47 @@ impl PluginProcessor for Fake {
 }
 
 impl HostedPlugin for Fake {
-    fn params(&self, filter: &str, max: usize) -> (Vec<HostParam>, usize) {
-        if !"gain".contains(filter) || max == 0 {
-            return (Vec::new(), 0);
-        }
+    /// "Gain" (id 7, live) then 99 "Band N" params (ids 100–198), so
+    /// get_plugin pages past its 64-param cap.
+    fn params(
+        &self,
+        filter: &str,
+        ids: &[u32],
+        offset: usize,
+        max: usize,
+    ) -> (Vec<HostParam>, usize) {
         let value = *self.value.lock().unwrap();
-        let p = HostParam {
-            id: "7".into(),
-            name: "Gain".into(),
-            value,
-            display: format!("{value:.2}"),
-            default: 1.0,
-        };
-        (vec![p], 1)
+        let all = std::iter::once((7, "Gain".to_string(), value, 1.0))
+            .chain((0..99).map(|n| (100 + n, format!("Band {n}"), 0.5, 0.5)));
+        let hits: Vec<_> = all
+            .filter(|(id, name, ..)| {
+                (ids.is_empty() || ids.contains(id))
+                    && name.to_lowercase().contains(&filter.to_lowercase())
+            })
+            .collect();
+        let total = hits.len();
+        let list = hits
+            .into_iter()
+            .skip(offset)
+            .take(max)
+            .map(|(id, name, value, default)| HostParam {
+                id: id.to_string(),
+                name,
+                value,
+                display: format!("{value:.2}"),
+                default,
+            })
+            .collect();
+        (list, total)
     }
     fn has_param(&self, id: u32) -> bool {
-        id == 7
+        id == 7 || (100..199).contains(&id)
     }
     fn set_params(&self, values: &[(u32, f64)]) {
         for (id, v) in values {
-            assert_eq!(*id, 7);
-            *self.value.lock().unwrap() = *v;
+            if *id == 7 {
+                *self.value.lock().unwrap() = *v;
+            }
         }
     }
     fn save_state(&self) -> Result<Vec<u8>, String> {
@@ -320,4 +340,47 @@ fn garbage_plugin_docs_never_panic_or_load() {
     .unwrap();
     let _ = core.dispatch(cmd, Origin::User("t".into()));
     assert!(core.project().plugins().is_empty());
+}
+
+#[test]
+fn get_plugin_pages_past_64_and_looks_up_exact_ids() {
+    let (mut d, _b, track) = setup();
+    let id = add_fx(&mut d, &track);
+    let v = d.call("get_plugin", json!({"id":id})).unwrap().value;
+    assert_eq!(v["total_params"], json!(100));
+    assert_eq!(v["params"].as_array().unwrap().len(), 64);
+    assert_eq!(v["next_offset"], json!(64));
+
+    let v = d
+        .call("get_plugin", json!({"id":id,"offset":64}))
+        .unwrap()
+        .value;
+    assert_eq!(v["params"].as_array().unwrap().len(), 36);
+    assert_eq!(v["params"][35]["name"], json!("Band 98"));
+    assert_eq!(v["next_offset"], json!(null));
+
+    let v = d
+        .call("get_plugin", json!({"id":id,"ids":["150","7"]}))
+        .unwrap()
+        .value;
+    let names: Vec<&str> = v["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Gain", "Band 50"]);
+
+    let e = d
+        .call("get_plugin", json!({"id":id,"ids":["7","9999","x"]}))
+        .unwrap_err();
+    assert!(
+        e.message.contains("9999, x") && e.message.contains("filter"),
+        "{}",
+        e.message
+    );
+    let e = d
+        .call("get_plugin", json!({"id":id,"offset":100}))
+        .unwrap_err();
+    assert!(e.message.contains("0–99"), "{}", e.message);
 }

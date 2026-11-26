@@ -313,6 +313,7 @@ mod tests {
                 "job_status",
                 "list_peers",
                 "get_mcp_server",
+                "describe_tool",
             ]
         );
         for t in &tools {

@@ -6792,7 +6792,7 @@
       "name": "list_plugins"
     },
     {
-      "description": "Describe one plugin in the project and its params.\n\n`id`: an effect id, or a track id for a plugin instrument.\n`filter`: only params whose name contains this text. Returns\n`{\"id\",\"name\",\"status\":\"ready\"|\"missing\"|\"blocked\"|\"failed\",\n\"message\",\"has_window\":bool,\"params\":[{\"id\",\"name\",\"value\",\n\"display\",\"default\"}],\"total_params\":n}` — at most 64 params;\nuse `filter` for the rest. `missing`: not installed here.\n`blocked`: came from a peer, the user must allow it.\n\nExample: `{\"query\":\"get_plugin\",\"args\":{\"id\":\"e4k2n9\",\"filter\":\"cutoff\"}}`",
+      "description": "Describe one plugin in the project and its params.\n\n`id`: an effect id, or a track id for a plugin instrument.\n`filter`: only params whose name contains this text. `ids`: only\nthese exact param ids. `offset`: skip this many matches (paging).\nReturns `{\"id\",\"name\",\"status\":\"ready\"|\"missing\"|\"blocked\"|\"failed\",\n\"message\",\"has_window\":bool,\"params\":[{\"id\",\"name\",\"value\",\n\"display\",\"default\"}],\"total_params\":n,\"offset\":n,\n\"next_offset\":n|null}` — at most 64 params per call; pass\n`next_offset` as `offset` for the next page. `missing`: not installed here.\n`blocked`: came from a peer, the user must allow it.\n\nExample: `{\"query\":\"get_plugin\",\"args\":{\"id\":\"e4k2n9\",\"filter\":\"cutoff\"}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -6806,6 +6806,25 @@
           "id": {
             "description": "Effect id, or track id for an instrument.",
             "type": "string"
+          },
+          "ids": {
+            "description": "Only these exact param ids (as `get_plugin` lists them).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "offset": {
+            "description": "Skip this many matching params; default 0.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -7228,6 +7247,24 @@
       },
       "kind": "query",
       "name": "get_mcp_server"
+    },
+    {
+      "description": "The full help for one tool: every rule, the return shape and\nits example. MCP tool lists carry only a short summary.\n\n`name`: a tool name (an unknown one errors and lists them all).\nReturns `{\"name\",\"kind\":\"command\"|\"query\",\"description\"}`.\n\nExample: `{\"query\":\"describe_tool\",\"args\":{\"name\":\"get_plugin\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The tool to describe, e.g. `\"add_notes\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "describe_tool"
     }
   ],
   "version": 1
