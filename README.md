@@ -106,7 +106,7 @@ bash scripts/fetch-models.sh
 - The in-app agent can't read or change the MCP server settings (so the token stays out of the chat). MCP clients can.
 - Exporting to an existing file path overwrites it without asking.
 - Audio uses WASAPI only (no ASIO), and local AI runs on the CPU only.
-- VST3 plugins (branch `vst3`): only a Linux test plugin has run so far; **Windows is not yet checked**. Known limits:
+- VST3 plugins: an agent has driven FM8 on Windows over MCP (params, paging, undo); the full Windows checklist in `docs/windows-check.md` is not done yet. Known limits:
   - A plugin runs inside the app: if it crashes, the app crashes (the scan is safe, it runs each plugin apart).
   - Loading a heavy plugin (Kontakt) freezes the app until it is loaded.
   - No delay compensation: plugins with look-ahead or linear-phase sound slightly late.
