@@ -209,7 +209,7 @@ pub fn channel(sample_rate: u32) -> (EngineHandle, AudioRenderer) {
         pending_switch_tick: AtomicU64::new(u64::MAX),
         playing: AtomicBool::new(false),
     });
-    let engine = Engine::new(sample_rate);
+    let engine = Box::new(Engine::new(sample_rate));
     // The meter tap is created inside `Engine::new` — here, off the
     // audio thread — and shared: the renderer's engine publishes per
     // bus, the handle drains it.
@@ -926,7 +926,10 @@ fn drain_recording_ring(
 /// feature `audio-out`). `render` never allocates, locks, does I/O, or
 /// logs; it is safe to call from a real-time callback.
 pub struct AudioRenderer {
-    engine: Engine,
+    // Boxed: the renderer moves by value through startup (open, fallback,
+    // Result errors), and each debug-build move of an inline ~30 KB engine
+    // is a fresh stack copy, which overflowed Windows' 1 MB main stack.
+    engine: Box<Engine>,
     rx: rtrb::Consumer<Control>,
     retire: rtrb::Producer<Garbage>,
     shared: Arc<Shared>,

@@ -297,3 +297,30 @@ async fn forward_changes_survives_lag() {
     .expect("forward_changes returns on Closed");
     assert_eq!(hits.load(Ordering::SeqCst), 5);
 }
+
+/// Windows gives the main thread a 1 MB stack, and src-tauri runs
+/// `start_host` there through `block_on` (Linux's 8 MB hid this). The
+/// whole startup must fit 640 KB in a debug build, leaving headroom
+/// for tauri and cpal. It needed ~1 MB once the renderer moved an
+/// inline 30 KB `Engine` by value through the output-open path.
+#[test]
+fn host_startup_fits_a_small_main_stack() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let handle = rt.handle().clone();
+    let joined = std::thread::Builder::new()
+        .stack_size(640 * 1024)
+        .spawn(move || {
+            let dir = TempDir::new().unwrap();
+            let taste = TempDir::new().unwrap();
+            handle.block_on(async {
+                let d = host(&dir, &taste).await;
+                assert!(shutdown_bounded(&d, TIMEOUT));
+            });
+        })
+        .unwrap()
+        .join();
+    assert!(joined.is_ok(), "host startup overflowed a 640 KB stack");
+}
