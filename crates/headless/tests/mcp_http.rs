@@ -124,7 +124,14 @@ async fn http_post(port: u16, path: &str, headers: &[(&str, String)], body: &[u8
         stream.write_all(request.as_bytes()).await.unwrap();
         stream.write_all(body).await.unwrap();
         let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).await.expect("read response");
+        // macOS resets the socket when the server rejects (401) before reading the body,
+        // after the response is already received; keep what arrived.
+        if let Err(e) = stream.read_to_end(&mut raw).await {
+            assert!(
+                e.kind() == std::io::ErrorKind::ConnectionReset && !raw.is_empty(),
+                "read response: {e:?}"
+            );
+        }
         parse_response(&raw)
     })
     .await
