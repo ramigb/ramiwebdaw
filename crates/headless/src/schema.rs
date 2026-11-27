@@ -199,6 +199,7 @@ mod tests {
                 "trim_clip",
                 "split_clip",
                 "duplicate_clips",
+                "duplicate_range",
                 "delete_clips",
                 "set_clip_muted",
                 "set_clip_gain",

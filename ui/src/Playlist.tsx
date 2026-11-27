@@ -2457,6 +2457,26 @@ export default function Playlist(props: {
             Make unique
           </button>
         </span>
+        <Show when={loopRegion() !== null}>
+          <button
+            type="button"
+            data-testid="duplicate-loop-range"
+            disabled={readOnly()}
+            title="Copy every clip inside the loop region right after it (linked to the same pattern stacks)."
+            onClick={() => {
+              const loop = loopRegion();
+              if (loop !== null) {
+                run({
+                  cmd: "duplicate_range",
+                  args: { start: loop.start, end: loop.end, to: loop.end },
+                });
+              }
+            }}
+          >
+            <Copy />
+            Duplicate loop range
+          </button>
+        </Show>
         <Show when={selAudioClip()}>
           {(clip) => (
             <span class="pl-clip-props" data-testid="clip-props">

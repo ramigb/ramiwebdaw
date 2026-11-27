@@ -916,6 +916,40 @@ pub enum Command {
         delta: Option<u64>,
     },
 
+    /// Copy every clip that overlaps `[start, end)` to `to` (ticks,
+    /// PPQ 960, 4/4: 1 bar = 3840, 1 beat = 960, 1 step = 240).
+    ///
+    /// `start`, `end`: source range `[start, end)` in ticks (`end > start`).
+    /// `to`: destination start tick for the copied range — each copied
+    /// clip keeps its offset from `start`, so content at `start + d`
+    /// lands at `to + d`. A clip that crosses `start` or `end` is copied
+    /// trimmed to the range while keeping its content at the same
+    /// relative position (pattern offsets wrap into the pattern loop;
+    /// audio take `src_offset_sec` advances by the trimmed head at the
+    /// current tempo, and cut edges clear their fade). Pattern copies
+    /// stay linked to the same slot, like `duplicate_clips`; audio clips
+    /// keep their takes, gain and kept fades.
+    /// `tracks`: optional list of track ids to include; omitted or
+    /// `null` copies across all tracks (unknown track ids error and list
+    /// the valid ones).
+    /// Clips already at the target are left alone — copies are added on
+    /// top. An empty range (no overlapping clips) copies nothing:
+    /// `changed:false`, no undo step. Returns `{"clip_ids":[...]}`.
+    /// Undoable — one call is one undo step.
+    ///
+    /// Example: `{"cmd":"duplicate_range","args":{"start":15360,"end":46080,"to":92160}}`
+    DuplicateRange {
+        /// Source range start in ticks (inclusive).
+        start: u64,
+        /// Source range end in ticks (exclusive; must be > `start`).
+        end: u64,
+        /// Destination start tick for the copied range.
+        to: u64,
+        /// Optional track ids to copy from; omitted or `null` = all tracks.
+        #[serde(default)]
+        tracks: Option<Vec<String>>,
+    },
+
     /// Delete clips from their tracks.
     ///
     /// `clips`: ids of existing clips (clip ids are unique across
@@ -3167,6 +3201,7 @@ impl Command {
             Command::TrimClip { .. } => "trim_clip",
             Command::SplitClip { .. } => "split_clip",
             Command::DuplicateClips { .. } => "duplicate_clips",
+            Command::DuplicateRange { .. } => "duplicate_range",
             Command::DeleteClips { .. } => "delete_clips",
             Command::SetClipMuted { .. } => "set_clip_muted",
             Command::SetClipGain { .. } => "set_clip_gain",
@@ -3295,6 +3330,7 @@ impl Command {
                 | Command::TrimClip { .. }
                 | Command::SplitClip { .. }
                 | Command::DuplicateClips { .. }
+                | Command::DuplicateRange { .. }
                 | Command::DeleteClips { .. }
                 | Command::SetClipMuted { .. }
                 | Command::SetClipGain { .. }
@@ -4517,6 +4553,15 @@ mod tests {
                 },
                 "duplicate_clips",
             ),
+            (
+                Command::DuplicateRange {
+                    start: 0,
+                    end: 0,
+                    to: 0,
+                    tracks: None,
+                },
+                "duplicate_range",
+            ),
             (Command::DeleteClips { clips: vec![] }, "delete_clips"),
             (
                 Command::SetClipMuted {
@@ -4970,6 +5015,12 @@ mod tests {
             Command::DuplicateClips {
                 clips: vec![],
                 delta: None,
+            },
+            Command::DuplicateRange {
+                start: 0,
+                end: 0,
+                to: 0,
+                tracks: None,
             },
             Command::DeleteClips { clips: vec![] },
             Command::SetClipMuted {
