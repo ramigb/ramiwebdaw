@@ -163,12 +163,70 @@ describe("Piano view", () => {
     const spy = vi.spyOn(transport, "dispatch");
     const canvas = getByTestId("piano-canvas");
 
+    pointer(canvas, "pointerdown", {
+      button: 2,
+      clientX: 10,
+      clientY: yForKey(60),
+    });
     fireEvent.contextMenu(canvas, { clientX: 10, clientY: yForKey(60) });
+    pointer(canvas, "pointerup", {
+      button: 2,
+      clientX: 10,
+      clientY: yForKey(60),
+    });
     await waitFor(() => expect(calls(spy, "remove_notes")).toHaveLength(1));
     expect(calls(spy, "remove_notes")[0].args).toEqual({
       pattern: patternId,
       note_ids: [noteId.note_ids[0]],
     });
+  });
+
+  it("holding right-click and dragging down over notes erases them in one remove_notes commit", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [
+          { key: 60, start: 0, len: 240 },
+          { key: 58, start: 0, len: 240 },
+        ],
+      },
+    });
+    const noteIds = (ar.ok ? ar.value : {}) as { note_ids: string[] };
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(2),
+    );
+    const spy = vi.spyOn(transport, "dispatch");
+    const canvas = getByTestId("piano-canvas");
+
+    pointer(canvas, "pointerdown", {
+      button: 2,
+      clientX: 10,
+      clientY: yForKey(60),
+    });
+    pointer(canvas, "pointermove", {
+      button: 2,
+      buttons: 2,
+      clientX: 10,
+      clientY: yForKey(58),
+    });
+    expect(calls(spy, "remove_notes")).toHaveLength(0);
+    pointer(canvas, "pointerup", {
+      button: 2,
+      clientX: 10,
+      clientY: yForKey(58),
+    });
+
+    await waitFor(() => expect(calls(spy, "remove_notes")).toHaveLength(1));
+    expect(calls(spy, "remove_notes")[0].args.pattern).toBe(patternId);
+    expect(calls(spy, "remove_notes")[0].args.note_ids).toEqual(
+      expect.arrayContaining(noteIds.note_ids),
+    );
+    expect(calls(spy, "remove_notes")[0].args.note_ids).toHaveLength(2);
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(0),
+    );
   });
 
   it("canvas cursor switches between draw, move, and resize on hover", async () => {
