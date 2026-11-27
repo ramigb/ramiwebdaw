@@ -947,6 +947,14 @@ fn write_instrument(im: &LoroMap, instrument: &Instrument) -> LoroResult<()> {
             mode.insert("sample", sample.clone())?;
             mode.insert("root", i64::from(*root))?;
         }
+        Instrument::Gm {
+            program,
+            percussion,
+        } => {
+            im.insert("type", "gm")?;
+            im.insert("program", i64::from(*program))?;
+            im.insert("percussion", *percussion)?;
+        }
         Instrument::Plugin { plugin, params } => {
             im.insert("type", "plugin")?;
             crate::core::write_plugin_ref(im, plugin)?;

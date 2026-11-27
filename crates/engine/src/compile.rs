@@ -13,7 +13,7 @@ use rdaw_core::{
 };
 
 use crate::plugin::PluginProcessor;
-use crate::{click, kit};
+use crate::{click, gm, kit};
 
 /// [`SynthEvent::patch`] of a plugin instrument note.
 const PLUGIN_PATCH: u32 = u32::MAX;
@@ -1085,6 +1085,15 @@ pub(crate) fn slicer_pad_params(
 enum SamplerVoice {
     /// MIDI key → resolved pad params; first pad wins on shared keys.
     Kit(HashMap<u8, PadParams>),
+    /// A General MIDI instrument rendered note-by-note through the bundled
+    /// SoundFont backend. Program/percussion are identities only; render
+    /// implementation remains replaceable.
+    Gm {
+        /// GM melodic program 0–127.
+        program: u8,
+        /// Standard GM percussion key map when true.
+        percussion: bool,
+    },
     /// One buffer pitched across the keyboard, always gated.
     Melodic {
         /// Index into [`EngineProject::samples`].
@@ -1490,6 +1499,10 @@ pub fn compile_with_audio(
     // slicer slices and audio clips referencing the same file share
     // one buffer.
     let mut audio_indices: HashMap<&str, u32> = HashMap::new();
+    // GM render key → ep.samples index. The global renderer cache shares
+    // the underlying buffer across projects; this local table avoids
+    // duplicate entries in this compiled project.
+    let mut gm_indices: HashMap<(u8, bool, u8, u8, u32, u32), u32> = HashMap::new();
     // Track index → `synth_patches` index, filled in the synth pass:
     // what an instrument-param automation lane resolves its `patch`
     // index through.
@@ -1581,6 +1594,13 @@ pub fn compile_with_audio(
                         len: buf.len().min(u32::MAX as usize) as u32,
                     }
                 }
+            },
+            Instrument::Gm {
+                program,
+                percussion,
+            } => SamplerVoice::Gm {
+                program: *program,
+                percussion: *percussion,
             },
             Instrument::Slicer {
                 audio: audio_id,
@@ -1741,6 +1761,61 @@ pub fn compile_with_audio(
                                 choke: pad.choke,
                                 group_scope: track_index as u32,
                                 off_frame: if pad.gated { Some(off_frame) } else { None },
+                                chase: false,
+                                fade_in: 0,
+                                fade_out: 0,
+                                fade_curve: FadeCurve::Linear,
+                                bus: track_index as u32,
+                            }
+                        }
+                        SamplerVoice::Gm {
+                            program,
+                            percussion,
+                        } => {
+                            let note_frames = off_frame.saturating_sub(frame).max(1);
+                            let gate = gm::gate_frames(*percussion, note_frames, sample_rate);
+                            let parts = gm::key_for(
+                                *program,
+                                *percussion,
+                                note.key,
+                                note.vel,
+                                gate,
+                                sample_rate,
+                            );
+                            let index = match gm_indices.entry(parts) {
+                                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                                std::collections::hash_map::Entry::Vacant(e) => {
+                                    let Some(buf) = gm::render_note(parts) else {
+                                        continue;
+                                    };
+                                    ep.samples.push(buf);
+                                    let index = (ep.samples.len() - 1) as u32;
+                                    e.insert(index);
+                                    index
+                                }
+                            };
+                            let len =
+                                ep.samples[index as usize].len().min(u32::MAX as usize) as u32;
+                            Event {
+                                tick,
+                                frame,
+                                sample: index,
+                                // Velocity is already baked into the SoundFont render.
+                                gain: 1.0,
+                                pan_l: 1.0,
+                                pan_r: 1.0,
+                                rate: 2f64.powf(detune / 12.0) as f32,
+                                start: 0,
+                                end: len,
+                                attack: 0,
+                                decay: 0,
+                                sustain: 1.0,
+                                release: 0,
+                                choke: 0,
+                                group_scope: track_index as u32,
+                                // The render includes the SoundFont release tail;
+                                // play it as a one-shot so overlapping GM notes ring naturally.
+                                off_frame: None,
                                 chase: false,
                                 fade_in: 0,
                                 fade_out: 0,

@@ -134,6 +134,8 @@ export interface ContextTrack {
     type?: string;
     instrument?: {
       type?: string;
+      program?: number;
+      percussion?: boolean;
       params?: Record<string, number>;
       mode?: {
         type?: string;

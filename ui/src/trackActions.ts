@@ -9,7 +9,15 @@ import type { Command, Transport } from "./transport";
 import { viewState } from "./openPattern";
 import { DispatchError } from "./uiError";
 
-export type InstrumentKind = "kit" | "synth" | "melodic" | "slicer" | "plugin" | "none";
+export type InstrumentKind =
+  | "kit"
+  | "synth"
+  | "melodic"
+  | "gm"
+  | "gm_percussion"
+  | "slicer"
+  | "plugin"
+  | "none";
 
 /** What a track's instrument is, from the (untrusted) mirror. */
 export const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
@@ -18,6 +26,11 @@ export const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
   if (i?.type === "sampler" && i.mode?.type === "melodic") return "melodic";
   if (i?.type === "sampler" && i.mode?.type === "kit") return "kit";
   if (i?.type === "slicer") return "slicer";
+  if (i?.type === "gm") {
+    return (i as { percussion?: unknown }).percussion === true
+      ? "gm_percussion"
+      : "gm";
+  }
   if (i?.type === "plugin") return "plugin";
   return "none";
 };

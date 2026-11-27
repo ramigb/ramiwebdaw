@@ -258,6 +258,8 @@ const KIND_LABELS: Record<InstrumentKind, string> = {
   kit: "Kit sampler",
   synth: "Synth",
   melodic: "Melodic sampler",
+  gm: "GM instrument",
+  gm_percussion: "GM percussion",
   slicer: "Slicer",
   plugin: "Plugin",
   none: "Instrument",
@@ -654,8 +656,10 @@ export default function InstrumentPanel(props: {
   const captureKind = createMemo((): "hum" | "beatbox" | null =>
     kind() === "kit"
       ? "beatbox"
-      : kind() === "synth" || kind() === "melodic"
+      : kind() === "synth" || kind() === "melodic" || kind() === "gm"
         ? "hum"
+        : kind() === "gm_percussion"
+          ? "beatbox"
         : null,
   );
   const [captureBars, setCaptureBars] = createSignal(4);
@@ -1739,6 +1743,13 @@ export default function InstrumentPanel(props: {
             >
               {slicerSourceRow()}
             </SlicerView>
+          </Show>
+          <Show when={(kind() === "gm" || kind() === "gm_percussion") && !showSlicerPick()}>
+            <div class="instrument-gm" data-testid="instrument-gm">
+              {kind() === "gm"
+                ? "General MIDI melodic instrument — choose any of the 128 GM programs above. The song stores the GM identity, not this bundled sound backend."
+                : "General MIDI standard percussion — use MIDI keys 35–81 in the piano roll or step view. The song stores the GM identity, not this bundled sound backend."}
+            </div>
           </Show>
           <Show
             when={

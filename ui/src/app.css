@@ -1562,6 +1562,14 @@ input[type="range"] {
   max-width: 160px;
 }
 
+.instrument-gm {
+  max-width: 56ch;
+  margin: var(--space-2) 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .instrument-params {
   display: flex;
   align-items: center;

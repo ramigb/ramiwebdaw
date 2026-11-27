@@ -363,9 +363,12 @@ pub enum Command {
     /// closed/open hat, shaker, tom, two percs, crash), `"synth_basic"`
     /// (a saw-wave subtractive synth), `"808"` (a mono gliding sine
     /// bass synth), `"osmium"` / `"osmium_bass"` / `"osmium_pad"`
-    /// (DVN-1 Osmium, a virtual-analog multi-oscillator synth), or
+    /// (DVN-1 Osmium, a virtual-analog multi-oscillator synth),
     /// `"sampler_melodic"` (one sample pitched across
-    /// the keyboard); instrument tracks only — passing it for an audio
+    /// the keyboard), `"gm_000"` … `"gm_127"` (the 128 General MIDI
+    /// melodic programs, 0-based; `list_instruments_and_presets` names
+    /// them), or `"gm_percussion_standard"` (the standard GM drum key
+    /// map); instrument tracks only — passing it for an audio
     /// track errors. `"slicer"` is NOT accepted here — it needs an
     /// imported audio file; add a plain instrument track, then
     /// `set_instrument` with `{"preset":"slicer","audio":"<audio_id>"}`.
@@ -383,8 +386,10 @@ pub enum Command {
         kind: String,
         /// Instrument preset id: `"starter_kit"` (default),
         /// `"synth_basic"`, `"808"`, `"osmium"`, `"osmium_bass"`,
-        /// `"osmium_pad"`, or `"sampler_melodic"`. Instrument
-        /// tracks only — omit for `"audio"`.
+        /// `"osmium_pad"`, `"sampler_melodic"`, a General MIDI melodic
+        /// program `"gm_000"` … `"gm_127"`, or
+        /// `"gm_percussion_standard"`. Instrument tracks only — omit
+        /// for `"audio"`.
         #[serde(default)]
         instrument_preset: Option<String>,
         /// Display name, 1–100 characters after trimming. Defaults to
@@ -1614,8 +1619,9 @@ pub enum Command {
         track: String,
         /// Instrument preset id from `list_instruments_and_presets`:
         /// `"starter_kit"`, `"synth_basic"`, `"808"`, `"osmium"`,
-        /// `"osmium_bass"`, `"osmium_pad"`, `"sampler_melodic"` or
-        /// `"slicer"`.
+        /// `"osmium_bass"`, `"osmium_pad"`, `"sampler_melodic"`, a
+        /// General MIDI melodic program `"gm_000"` … `"gm_127"`,
+        /// `"gm_percussion_standard"`, or `"slicer"`.
         preset: String,
         /// Audio id the `"slicer"` preset chops — an
         /// `import_audio`/`get_context` → `project.audio` id. Required
@@ -3801,8 +3807,13 @@ pub enum Query {
     /// `id` as `add_track`'s `instrument_preset` arg. Presets today:
     /// `"starter_kit"` (kind `"kit"`, 12 pads on GM keys),
     /// `"synth_basic"`, `"808"`, `"osmium"`, `"osmium_bass"` and
-    /// `"osmium_pad"` (kind `"synth"`), and `"sampler_melodic"`
-    /// (kind `"sampler_melodic"`).
+    /// `"osmium_pad"` (kind `"synth"`), `"sampler_melodic"`
+    /// (kind `"sampler_melodic"`), every General MIDI melodic program
+    /// (kind `"gm"`, ids `"gm_000"` … `"gm_127"` plus the official GM
+    /// name and 0-based `program`), and `"gm_percussion_standard"`
+    /// (kind `"gm_percussion"`, with the standard MIDI key → drum-name
+    /// map in `keys`). GM ids are stable musical identities independent
+    /// of the sound implementation that renders them.
     ///
     /// Example: `{"query":"list_instruments_and_presets","args":{}}`
     ListInstrumentsAndPresets {},

@@ -753,7 +753,7 @@
         "type": "object"
       },
       {
-        "description": "Add a track to the project.\n\n`kind`: `\"instrument\"` or `\"audio\"`. `instrument_preset`: which\ninstrument the track loads — `\"starter_kit\"` (default; a 12-pad\ndrum kit on GM keys: kick, 808 kick, snare, clap, rim,\nclosed/open hat, shaker, tom, two percs, crash), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), `\"osmium\"` / `\"osmium_bass\"` / `\"osmium_pad\"`\n(DVN-1 Osmium, a virtual-analog multi-oscillator synth), or\n`\"sampler_melodic\"` (one sample pitched across\nthe keyboard); instrument tracks only — passing it for an audio\ntrack errors. `\"slicer\"` is NOT accepted here — it needs an\nimported audio file; add a plain instrument track, then\n`set_instrument` with `{\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}`.\n`name`: display name, 1–100 characters; defaults\nper preset to `\"Drums\"`, `\"Synth\"`, `\"808\"`, `\"Osmium\"`,\n`\"Osmium Bass\"`, `\"Osmium Pad\"`, `\"Sampler\"`, or\n`\"Audio\"` for an audio track (then `\" 2\"`, …). `index`:\ninsertion position in the track list, 0 = first; defaults to\nappending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",
+        "description": "Add a track to the project.\n\n`kind`: `\"instrument\"` or `\"audio\"`. `instrument_preset`: which\ninstrument the track loads — `\"starter_kit\"` (default; a 12-pad\ndrum kit on GM keys: kick, 808 kick, snare, clap, rim,\nclosed/open hat, shaker, tom, two percs, crash), `\"synth_basic\"`\n(a saw-wave subtractive synth), `\"808\"` (a mono gliding sine\nbass synth), `\"osmium\"` / `\"osmium_bass\"` / `\"osmium_pad\"`\n(DVN-1 Osmium, a virtual-analog multi-oscillator synth),\n`\"sampler_melodic\"` (one sample pitched across\nthe keyboard), `\"gm_000\"` … `\"gm_127\"` (the 128 General MIDI\nmelodic programs, 0-based; `list_instruments_and_presets` names\nthem), or `\"gm_percussion_standard\"` (the standard GM drum key\nmap); instrument tracks only — passing it for an audio\ntrack errors. `\"slicer\"` is NOT accepted here — it needs an\nimported audio file; add a plain instrument track, then\n`set_instrument` with `{\"preset\":\"slicer\",\"audio\":\"<audio_id>\"}`.\n`name`: display name, 1–100 characters; defaults\nper preset to `\"Drums\"`, `\"Synth\"`, `\"808\"`, `\"Osmium\"`,\n`\"Osmium Bass\"`, `\"Osmium Pad\"`, `\"Sampler\"`, or\n`\"Audio\"` for an audio track (then `\" 2\"`, …). `index`:\ninsertion position in the track list, 0 = first; defaults to\nappending at the end and is clamped to the end if larger.\nReturns `{\"track_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_track\",\"args\":{\"kind\":\"instrument\",\"instrument_preset\":\"synth_basic\"}}`",
         "properties": {
           "args": {
             "properties": {
@@ -769,7 +769,7 @@
               },
               "instrument_preset": {
                 "default": null,
-                "description": "Instrument preset id: `\"starter_kit\"` (default),\n`\"synth_basic\"`, `\"808\"`, `\"osmium\"`, `\"osmium_bass\"`,\n`\"osmium_pad\"`, or `\"sampler_melodic\"`. Instrument\ntracks only — omit for `\"audio\"`.",
+                "description": "Instrument preset id: `\"starter_kit\"` (default),\n`\"synth_basic\"`, `\"808\"`, `\"osmium\"`, `\"osmium_bass\"`,\n`\"osmium_pad\"`, `\"sampler_melodic\"`, a General MIDI melodic\nprogram `\"gm_000\"` … `\"gm_127\"`, or\n`\"gm_percussion_standard\"`. Instrument tracks only — omit\nfor `\"audio\"`.",
                 "type": [
                   "string",
                   "null"
@@ -2786,7 +2786,7 @@
                 ]
               },
               "preset": {
-                "description": "Instrument preset id from `list_instruments_and_presets`:\n`\"starter_kit\"`, `\"synth_basic\"`, `\"808\"`, `\"osmium\"`,\n`\"osmium_bass\"`, `\"osmium_pad\"`, `\"sampler_melodic\"` or\n`\"slicer\"`.",
+                "description": "Instrument preset id from `list_instruments_and_presets`:\n`\"starter_kit\"`, `\"synth_basic\"`, `\"808\"`, `\"osmium\"`,\n`\"osmium_bass\"`, `\"osmium_pad\"`, `\"sampler_melodic\"`, a\nGeneral MIDI melodic program `\"gm_000\"` … `\"gm_127\"`,\n`\"gm_percussion_standard\"`, or `\"slicer\"`.",
                 "type": "string"
               },
               "track": {
@@ -5270,7 +5270,7 @@
         "type": "object"
       },
       {
-        "description": "List the instruments and presets `add_track` can load.\n\nReturns `{\"instruments\":[{kind,presets:[{id,name,pads?}]}]}` —\none entry per instrument kind, each preset carrying its display\nname (kit presets also report their pad count). Pass a preset\n`id` as `add_track`'s `instrument_preset` arg. Presets today:\n`\"starter_kit\"` (kind `\"kit\"`, 12 pads on GM keys),\n`\"synth_basic\"`, `\"808\"`, `\"osmium\"`, `\"osmium_bass\"` and\n`\"osmium_pad\"` (kind `\"synth\"`), and `\"sampler_melodic\"`\n(kind `\"sampler_melodic\"`).\n\nExample: `{\"query\":\"list_instruments_and_presets\",\"args\":{}}`",
+        "description": "List the instruments and presets `add_track` can load.\n\nReturns `{\"instruments\":[{kind,presets:[{id,name,pads?}]}]}` —\none entry per instrument kind, each preset carrying its display\nname (kit presets also report their pad count). Pass a preset\n`id` as `add_track`'s `instrument_preset` arg. Presets today:\n`\"starter_kit\"` (kind `\"kit\"`, 12 pads on GM keys),\n`\"synth_basic\"`, `\"808\"`, `\"osmium\"`, `\"osmium_bass\"` and\n`\"osmium_pad\"` (kind `\"synth\"`), `\"sampler_melodic\"`\n(kind `\"sampler_melodic\"`), every General MIDI melodic program\n(kind `\"gm\"`, ids `\"gm_000\"` … `\"gm_127\"` plus the official GM\nname and 0-based `program`), and `\"gm_percussion_standard\"`\n(kind `\"gm_percussion\"`, with the standard MIDI key → drum-name\nmap in `keys`). GM ids are stable musical identities independent\nof the sound implementation that renders them.\n\nExample: `{\"query\":\"list_instruments_and_presets\",\"args\":{}}`",
         "properties": {
           "args": {
             "type": "object"

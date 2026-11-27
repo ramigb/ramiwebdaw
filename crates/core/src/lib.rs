@@ -8,6 +8,7 @@ pub mod core;
 pub mod dice;
 pub mod doc;
 pub mod effects;
+pub mod gm;
 pub mod media;
 pub mod model;
 pub mod params;
@@ -27,6 +28,10 @@ pub use doc::{
     DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc, RemoteEdit,
 };
 pub use effects::{default_effect, effect_params};
+pub use gm::{
+    gm_program_preset_id, gm_program_role, parse_gm_program_preset_id, GM_PERCUSSION,
+    GM_PERCUSSION_PRESET_ID, GM_PROGRAM_NAMES,
+};
 pub use model::{
     energy_at, mean_energy, slicer_max_markers, AudioDerivation, AudioFile, AutomationLane,
     AutomationPoint, AutomationTarget, ChatMsg, ChatRole, Clip, Effect, EffectKind, EnergyPoint,

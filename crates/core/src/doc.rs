@@ -102,6 +102,8 @@
 //! Instrument map — one of:
 //! - `{type:"sampler", mode:{type:"kit", pads:[pad…]}}`
 //! - `{type:"sampler", mode:{type:"melodic", sample:string, root:i64 0–127}}`
+//! - `{type:"gm", program:i64 0–127, percussion:bool}` — a portable
+//!   General MIDI instrument identity independent of its sound backend.
 //! - `{type:"synth", params:{<id>:f64}}` where `<id>` is a
 //!   [`crate::params::SYNTH_PARAMS`] id; ids the map does not store
 //!   materialize to their descriptor defaults.
@@ -2938,6 +2940,27 @@ fn read_instrument(
         Some("synth") => Some(Instrument::Synth {
             params: read_synth_params(&im, &ictx, warnings),
         }),
+        Some("gm") => {
+            let program = match opt_i64(&im, "program", &ictx, warnings) {
+                Some(v) if (0..=127).contains(&v) => v as u8,
+                Some(v) => {
+                    let clamped = v.clamp(0, 127) as u8;
+                    warnings.push(format!(
+                        "{ictx}.program is {v}, outside 0–127; clamped to {clamped}"
+                    ));
+                    clamped
+                }
+                None => {
+                    warnings.push(format!("{ictx}.program is missing; using 0"));
+                    0
+                }
+            };
+            let percussion = opt_bool(&im, "percussion", &ictx, warnings).unwrap_or(false);
+            Some(Instrument::Gm {
+                program,
+                percussion,
+            })
+        }
         Some("slicer") => Some(read_slicer(&im, &ictx, warnings, media)),
         Some("plugin") => Some(Instrument::Plugin {
             plugin: read_plugin_ref(&im, &ictx, warnings)?,
@@ -2945,13 +2968,13 @@ fn read_instrument(
         }),
         Some(other) => {
             warnings.push(format!(
-                "{ictx}.type is \"{other}\", expected \"sampler\", \"synth\" or \"slicer\"; dropped"
+                "{ictx}.type is \"{other}\", expected \"sampler\", \"synth\", \"gm\", \"slicer\" or \"plugin\"; dropped"
             ));
             None
         }
         None => {
             warnings.push(format!(
-                "{ictx}.type is missing, expected \"sampler\", \"synth\" or \"slicer\"; dropped"
+                "{ictx}.type is missing, expected \"sampler\", \"synth\", \"gm\", \"slicer\" or \"plugin\"; dropped"
             ));
             None
         }

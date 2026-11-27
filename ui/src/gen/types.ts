@@ -218,8 +218,10 @@ export type Command =
         /**
          * Instrument preset id: `"starter_kit"` (default),
          * `"synth_basic"`, `"808"`, `"osmium"`, `"osmium_bass"`,
-         * `"osmium_pad"`, or `"sampler_melodic"`. Instrument
-         * tracks only — omit for `"audio"`.
+         * `"osmium_pad"`, `"sampler_melodic"`, a General MIDI melodic
+         * program `"gm_000"` … `"gm_127"`, or
+         * `"gm_percussion_standard"`. Instrument tracks only — omit
+         * for `"audio"`.
          */
         instrument_preset?: string | null;
         /**
@@ -1152,8 +1154,9 @@ export type Command =
         /**
          * Instrument preset id from `list_instruments_and_presets`:
          * `"starter_kit"`, `"synth_basic"`, `"808"`, `"osmium"`,
-         * `"osmium_bass"`, `"osmium_pad"`, `"sampler_melodic"` or
-         * `"slicer"`.
+         * `"osmium_bass"`, `"osmium_pad"`, `"sampler_melodic"`, a
+         * General MIDI melodic program `"gm_000"` … `"gm_127"`,
+         * `"gm_percussion_standard"`, or `"slicer"`.
          */
         preset: string;
         /**
