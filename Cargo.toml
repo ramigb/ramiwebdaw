@@ -18,3 +18,10 @@ version = "0.1.0"
 
 [workspace.dependencies]
 assert_no_alloc = "1.1"
+
+# Smaller build caches: keep line numbers for backtraces, drop full debug info (deps get none).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

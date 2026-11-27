@@ -10,8 +10,7 @@ export RDAW_TASTE_DIR="${RDAW_TASTE_DIR:-$(mktemp -d)}"
 # Same for the app settings file (C-334): never the real settings.json.
 export RDAW_SETTINGS_DIR="${RDAW_SETTINGS_DIR:-$(mktemp -d)}"
 
-# Agent cycles pile up stale test binaries (hit 93 GB once); wipe the debug cache past 30 GB so WSL can't fill up.
-if [ -d target/debug ] && [ "$(du -s --block-size=1G target/debug | cut -f1)" -gt 30 ]; then rm -rf target/debug; fi
+. scripts/disk-guard.sh
 
 valid_ids="M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M12 M13 M14 M14.5 M15 M16"
 all_milestones=(
