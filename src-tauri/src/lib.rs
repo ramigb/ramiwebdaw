@@ -167,7 +167,7 @@ fn err(code: &str, message: String) -> Value {
 // never logged, and never appear in error strings.
 
 const KEYCHAIN_SERVICE: &str = "RamiWebDAW";
-const KEY_PROVIDERS: [&str; 3] = ["anthropic", "openai", "google"];
+const KEY_PROVIDERS: [&str; 4] = ["anthropic", "openai", "google", "openrouter"];
 const MAX_KEY_CHARS: usize = 4096;
 
 fn key_entry(provider: &str) -> Result<keyring::Entry, String> {
@@ -182,7 +182,7 @@ fn key_entry(provider: &str) -> Result<keyring::Entry, String> {
 }
 
 /// Returns the saved API key for `provider`, or null when none is saved.
-/// `provider` must be one of: anthropic, openai, google.
+/// `provider` must be one of: anthropic, openai, google, openrouter.
 #[tauri::command]
 fn get_api_key(provider: String) -> Result<Option<String>, String> {
     match key_entry(&provider)?.get_password() {
@@ -195,7 +195,7 @@ fn get_api_key(provider: String) -> Result<Option<String>, String> {
 }
 
 /// Saves `key` as the API key for `provider` (non-empty, ≤ 4096 chars).
-/// `provider` must be one of: anthropic, openai, google.
+/// `provider` must be one of: anthropic, openai, google, openrouter.
 #[tauri::command]
 fn set_api_key(provider: String, key: String) -> Result<(), String> {
     let entry = key_entry(&provider)?;

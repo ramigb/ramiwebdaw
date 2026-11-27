@@ -15,7 +15,8 @@ Claude plans and reviews; other agents build. Everything passes through git file
 | 4. Close | Claude | merge (Rami's OK), set brief Status: merged, remove worktree |
 
 ## 1. Write the brief
-Read the code it touches first, so the brief names real files and functions. Sections, in this order:
+Read the code it touches first, so the brief names real files and functions.
+Before marking anything out of scope, `grep -rn` the ids and names you change across the whole repo, `src-tauri/` too: WSL can't build it, so nothing catches drift there (the OpenRouter brief missed the Tauri key allowlist). Sections, in this order:
 - Header: agent, branch `<agent>/<topic>` and its base, folder `../ramiwebdaw-<agent>-<topic>`, `Status: open`, size.
 - **Why** (one or two lines, the user-facing reason).
 - **What to build**: exact files, functions, values. Say what to verify rather than assume.
