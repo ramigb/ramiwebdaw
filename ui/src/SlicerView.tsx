@@ -227,12 +227,10 @@ export default function SlicerView(props: {
     fetchedKey = key;
     setPeaks(null);
     if (aid === undefined) return;
-    let live = true;
+    // No onCleanup "live" flag: any context edit re-runs this effect and
+    // early-returns, which would drop the in-flight reply. fetchedKey guards staleness.
     void fetchPeaks(props.transport, aid, hash).then((v) => {
-      if (live && fetchedKey === key) setPeaks(v);
-    });
-    onCleanup(() => {
-      live = false;
+      if (fetchedKey === key) setPeaks(v);
     });
   });
 
