@@ -3909,3 +3909,13 @@ button[aria-pressed="true"] {
   gap: var(--space-2) var(--space-3);
   padding: 2px 8px 0;
 }
+
+/* The step sounding now (Steps view), a soft ring that never hides on/off. */
+.seq-cell.playing {
+  border-color: var(--accent);
+  filter: brightness(1.3);
+}
+
+.seq-cell.playing:not(.on) {
+  background: var(--accent-glow);
+}

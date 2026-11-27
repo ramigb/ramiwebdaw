@@ -90,6 +90,21 @@ describe("PC keyboard as piano", () => {
     });
   });
 
+  it("the PC keyboard toggle turns letter-key notes off and back on", async () => {
+    const { transport, getByTestId } = await renderProject();
+    const spy = vi.spyOn(transport, "dispatch");
+    const toggle = getByTestId("pc-keys-toggle");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.keyDown(window, { code: "KeyZ", key: "z" });
+    await flush();
+    expect(auditionCalls(spy)).toHaveLength(0);
+    fireEvent.click(toggle);
+    fireEvent.keyDown(window, { code: "KeyZ", key: "z" });
+    await waitFor(() => expect(auditionCalls(spy)).toHaveLength(1));
+  });
+
   it("Ctrl+Z still undoes and does not audition", async () => {
     const { transport } = await renderProject();
     const spy = vi.spyOn(transport, "dispatch");

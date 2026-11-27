@@ -31,6 +31,7 @@ import type { ProjectContext } from "./store";
 import {
   openPatternTarget,
   parsePattern,
+  patternPlayPos,
   type PatternView,
 } from "./openPattern";
 import { SAMPLE_DRAG_MIME } from "./Browser";
@@ -132,6 +133,9 @@ function parseRows(reply: unknown): { rows: RowView[]; slicer: boolean } {
 export default function StepSequencer(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
+  /** Transport mirror: playing flag and song playhead (ticks). */
+  playing?: Accessor<boolean>;
+  playhead?: Accessor<number>;
 }) {
   const [rows, setRows] = createSignal<RowView[]>([]);
   const [slicer, setSlicer] = createSignal(false);
@@ -209,6 +213,17 @@ export default function StepSequencer(props: {
 
   const rowLength = (key: number) =>
     pattern()?.row_lengths[String(key)] ?? patternSteps();
+
+  /** The pattern-wide step sounding now, or null when it isn't playing. */
+  const playStep = createMemo(() => {
+    if (props.playing?.() !== true) return null;
+    const pos = patternPlayPos(
+      props.context(),
+      patternId(),
+      props.playhead?.() ?? 0,
+    );
+    return pos === null ? null : Math.floor(pos / STEP_TICKS);
+  });
 
   const notesAt = (key: number, step: number) =>
     (pattern()?.notes ?? []).filter(
@@ -642,6 +657,10 @@ export default function StepSequencer(props: {
                             selected: sel(),
                             beat: step % 4 === 0,
                             "beat-alt": Math.floor(step / 4) % 2 === 1,
+                            // A row of length L repeats every L steps.
+                            playing:
+                              playStep() !== null &&
+                              playStep()! % rowLength(row.key) === step,
                           }}
                           data-testid={`step-${row.key}-${step}`}
                           aria-label={`${row.label} step ${step + 1}`}

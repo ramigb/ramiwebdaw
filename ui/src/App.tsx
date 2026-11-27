@@ -1,5 +1,6 @@
 import {
   Circle,
+  Keyboard,
   Metronome,
   Play,
   Redo2,
@@ -244,6 +245,39 @@ export default function App(props: { transport?: Transport }) {
   // through `add_notes`, so command parity holds.
   const [octaveBase, setOctaveBase] = createSignal(DEFAULT_BASE);
   const [recordArmed, setRecordArmed] = createSignal(false);
+  // "PC keyboard" toggle: whether letter keys play notes. A UI
+  // preference like the hint above — localStorage, never the doc.
+  const PC_KEYS_KEY = "rdaw.pcKeyboard.off";
+  const [pcKeys, setPcKeys] = createSignal(
+    (() => {
+      try {
+        return localStorage.getItem(PC_KEYS_KEY) !== "1";
+      } catch {
+        return true;
+      }
+    })(),
+  );
+  // Notes held on the PC keyboard (code → note at press time, so an
+  // octave shift mid-hold still releases the right key).
+  const [heldCodes, setHeldCodes] = createSignal<Record<string, number>>({});
+  const heldKeys = () => new Set(Object.values(heldCodes()));
+  const releaseCode = (code: string) =>
+    setHeldCodes((h) => {
+      if (!(code in h)) return h;
+      const rest = { ...h };
+      delete rest[code];
+      return rest;
+    });
+  const togglePcKeys = () => {
+    const on = !pcKeys();
+    setPcKeys(on);
+    setHeldCodes({});
+    try {
+      localStorage.setItem(PC_KEYS_KEY, on ? "0" : "1");
+    } catch {
+      // Storage unavailable — the choice lasts this session only.
+    }
+  };
 
   // The keys audition — and record into — the same target the pattern
   // editors show: `show`'s view.target when it names a pattern, else the
@@ -417,6 +451,22 @@ export default function App(props: { transport?: Transport }) {
       !event.repeat &&
       !editableTarget(event.target)
     ) {
+      // R is also a piano key (FL layout); while any audio track is
+      // armed it toggles audio recording instead and plays no note.
+      if (event.code === "KeyR" && anyAudioArmed()) {
+        event.preventDefault();
+        toggleAudioRecording();
+        return;
+      }
+    }
+    if (
+      pcKeys() &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.repeat &&
+      !editableTarget(event.target)
+    ) {
       if (event.code === OCTAVE_DOWN_CODE) {
         event.preventDefault();
         setOctaveBase((b) => shiftOctave(b, -1));
@@ -427,16 +477,10 @@ export default function App(props: { transport?: Transport }) {
         setOctaveBase((b) => shiftOctave(b, 1));
         return;
       }
-      // R is also a piano key (FL layout); while any audio track is
-      // armed it toggles audio recording instead and plays no note.
-      if (event.code === "KeyR" && anyAudioArmed()) {
-        event.preventDefault();
-        toggleAudioRecording();
-        return;
-      }
       const note = noteForCode(event.code, octaveBase());
       if (note !== null) {
         event.preventDefault();
+        setHeldCodes((h) => ({ ...h, [event.code]: note }));
         auditionKey(note);
         return;
       }
@@ -465,13 +509,20 @@ export default function App(props: { transport?: Transport }) {
     }
   };
 
+  const onKeyUp = (event: KeyboardEvent) => releaseCode(event.code);
+  const clearHeld = () => setHeldCodes({});
+
   onMount(() => {
     window.addEventListener("keydown", onViewKey, { capture: true });
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", clearHeld);
   });
   onCleanup(() => {
     window.removeEventListener("keydown", onViewKey, { capture: true });
     window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("keyup", onKeyUp);
+    window.removeEventListener("blur", clearHeld);
   });
 
   return (
@@ -496,8 +547,22 @@ export default function App(props: { transport?: Transport }) {
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
               <rect x="2" y="10" width="3" height="8" rx="1.5" fill="#22d3ee" />
               <rect x="7" y="5" width="3" height="14" rx="1.5" fill="#818cf8" />
-              <rect x="12" y="2" width="3" height="20" rx="1.5" fill="#c084fc" />
-              <rect x="17" y="7" width="3" height="10" rx="1.5" fill="#22d3ee" />
+              <rect
+                x="12"
+                y="2"
+                width="3"
+                height="20"
+                rx="1.5"
+                fill="#c084fc"
+              />
+              <rect
+                x="17"
+                y="7"
+                width="3"
+                height="10"
+                rx="1.5"
+                fill="#22d3ee"
+              />
             </svg>
           </span>
           <h1 class="transport-title">RamiWebDAW</h1>
@@ -571,6 +636,17 @@ export default function App(props: { transport?: Transport }) {
             onClick={toggleMetronome}
           >
             <Metronome />
+          </button>
+          <button
+            type="button"
+            aria-label="PC keyboard"
+            aria-pressed={pcKeys()}
+            data-testid="pc-keys-toggle"
+            title="PC keyboard as piano (on/off): letter keys Z–M and Q–U play notes, - and = shift the octave. Turn off to type shortcuts without playing notes."
+            class="icon-btn"
+            onClick={togglePcKeys}
+          >
+            <Keyboard />
           </button>
         </div>
         <div class="transport-meter-group">
@@ -774,6 +850,9 @@ export default function App(props: { transport?: Transport }) {
               transport={transport}
               context={context}
               onAudition={auditionKey}
+              heldKeys={heldKeys}
+              playing={playing}
+              playhead={playheadTicks}
             />
           ) : viewState(context())?.view === "playlist" ? (
             <Playlist
@@ -790,7 +869,12 @@ export default function App(props: { transport?: Transport }) {
           ) : viewState(context())?.view === "mixer" ? (
             <Mixer transport={transport} context={context} playing={playing} />
           ) : (
-            <StepSequencer transport={transport} context={context} />
+            <StepSequencer
+              transport={transport}
+              context={context}
+              playing={playing}
+              playhead={playheadTicks}
+            />
           )}
         </Show>
       </main>

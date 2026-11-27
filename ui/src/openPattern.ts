@@ -114,9 +114,7 @@ export function openPatternTarget(
       return {
         trackId: t.id,
         patternId:
-          t.kind?.type === "instrument"
-            ? activePatternOf(t.id)
-            : undefined,
+          t.kind?.type === "instrument" ? activePatternOf(t.id) : undefined,
       };
     }
   }
@@ -252,4 +250,38 @@ export function parsePattern(reply: unknown): PatternView | null {
     row_lengths,
     notes,
   };
+}
+
+/**
+ * Where inside pattern `pid` the song is playing at `playhead` ticks:
+ * the loop position (0 ≤ pos < length) of the first unmuted pattern
+ * clip under the playhead whose slot's active variant is `pid`, using
+ * the engine's mapping (compile.rs: `start + pos − offset`). `null`
+ * when no such clip is under the playhead — the pattern isn't sounding.
+ */
+export function patternPlayPos(
+  context: ProjectContext | undefined,
+  pid: string | undefined,
+  playhead: number,
+): number | null {
+  const project = context?.project;
+  const len =
+    pid === undefined ? undefined : project?.patterns?.[pid]?.length_ticks;
+  if (typeof len !== "number" || len <= 0) return null;
+  const slots = project?.slots ?? {};
+  for (const t of Array.isArray(project?.tracks) ? project.tracks : []) {
+    for (const c of Array.isArray(t?.clips) ? t.clips : []) {
+      if (c?.type !== "pattern_clip" || c.muted === true) continue;
+      if (typeof c.start !== "number" || typeof c.len !== "number") continue;
+      if (playhead < c.start || playhead >= c.start + c.len) continue;
+      const slot = slots[c.slot];
+      const active = typeof slot?.active === "number" ? slot.active : 0;
+      if (!Array.isArray(slot?.variants) || slot.variants[active] !== pid) {
+        continue;
+      }
+      const offset = typeof c.offset === "number" ? c.offset : 0;
+      return (playhead - c.start + offset) % len;
+    }
+  }
+  return null;
 }

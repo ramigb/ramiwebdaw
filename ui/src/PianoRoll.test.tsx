@@ -413,6 +413,30 @@ describe("Piano view", () => {
     );
   });
 
+  it("Ctrl+A selects every note, so Delete then removes them all", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [
+          { key: 36, start: 0, len: 240 },
+          { key: 60, start: 960, len: 240 },
+        ],
+      },
+    });
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(2),
+    );
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.keyDown(getByTestId("piano-roll"), { key: "a", ctrlKey: true });
+    fireEvent.keyDown(getByTestId("piano-roll"), { key: "Delete" });
+    await waitFor(() => expect(calls(spy, "remove_notes")).toHaveLength(1));
+    expect(
+      (calls(spy, "remove_notes")[0].args.note_ids as string[]).length,
+    ).toBe(2);
+  });
+
   it("dragging a velocity bar commits exactly one update_notes with the new vel", async () => {
     const { transport, patternId, getByTestId } = await renderRoll();
     const ar = await transport.dispatch({

@@ -25,6 +25,7 @@ import {
   ghostPatternIds,
   openPatternTarget,
   parsePattern,
+  patternPlayPos,
   projectKey,
   type NoteView,
   type PatternView,
@@ -162,6 +163,11 @@ export default function PianoRoll(props: {
   /** Key-column pointer-down: the same auditionKey path the PC keys
    * use — one `audition_note` dispatch, no doc write. */
   onAudition?: (key: number) => void;
+  /** MIDI keys held on the PC keyboard — lit on the key column. */
+  heldKeys?: Accessor<ReadonlySet<number>>;
+  /** Transport mirror: playing flag and song playhead (ticks). */
+  playing?: Accessor<boolean>;
+  playhead?: Accessor<number>;
 }) {
   const [pattern, setPattern] = createSignal<PatternView | null>(null);
   const [error, setError] = createSignal<UiError | null>(null);
@@ -215,6 +221,11 @@ export default function PianoRoll(props: {
 
   const openTarget = createMemo(() => openPatternTarget(props.context()));
   const patternId = () => openTarget().patternId;
+  /** Loop position the open pattern is sounding at, or null. */
+  const playPos = () =>
+    props.playing?.() === true
+      ? patternPlayPos(props.context(), patternId(), props.playhead?.() ?? 0)
+      : null;
   /** The focused instrument track when it has no pattern yet. */
   const emptyTrack = () =>
     props
@@ -1022,6 +1033,11 @@ export default function PianoRoll(props: {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
       e.preventDefault();
       duplicateSelected();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      setSelected(new Set(notes().map((n) => n.id)));
     }
   };
 
@@ -1179,16 +1195,24 @@ export default function PianoRoll(props: {
     const g = keysCanvasEl.getContext("2d");
     if (g === null) return;
     const hov = hoverKey();
+    const held = props.heldKeys?.() ?? new Set<number>();
     g.fillStyle = C_KEY_BG;
     g.fillRect(0, 0, KEY_COL_W, GRID_H);
     for (let key = 0; key < KEY_COUNT; key++) {
       const y = yForKey(key);
       const black = BLACK_KEYS.has(key % 12);
       const w = black ? KEY_COL_W - 16 : KEY_COL_W - 1;
-      g.fillStyle = key === hov ? C_NOTE : black ? C_KEY_BLACK : C_KEY_WHITE;
+      g.fillStyle = held.has(key)
+        ? C_NOTE_SEL
+        : key === hov
+          ? C_NOTE
+          : black
+            ? C_KEY_BLACK
+            : C_KEY_WHITE;
       g.fillRect(0, y, w, ROW_H - 1);
-      if (key % 12 === 0 || key === hov) {
-        g.fillStyle = key === hov ? C_KEY_LABEL_HOV : C_KEY_LABEL;
+      if (key % 12 === 0 || key === hov || held.has(key)) {
+        g.fillStyle =
+          key === hov || held.has(key) ? C_KEY_LABEL_HOV : C_KEY_LABEL;
         g.font = CANVAS_FONT;
         g.textAlign = "right";
         g.textBaseline = "middle";
@@ -1240,6 +1264,7 @@ export default function PianoRoll(props: {
     scalePcs();
     scaleRootPc();
     hoverKey();
+    props.heldKeys?.();
     hoverNoteId();
     hoverResizeId();
     hoverDrawTick();
@@ -1248,6 +1273,18 @@ export default function PianoRoll(props: {
     drawVel();
     drawKeys();
     drawRuler();
+  });
+
+  // Follow the playhead: once it leaves the visible grid (or wraps to
+  // the loop start), page the grid so the next notes are in view.
+  createEffect(() => {
+    const pos = playPos();
+    const el = scrollEl;
+    if (pos === null || el === undefined || drag !== null) return;
+    const x = pos * PX_PER_TICK;
+    if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth - PX_PER_STEP) {
+      el.scrollLeft = Math.max(0, x - PX_PER_STEP);
+    }
   });
 
   // Start the key axis scrolled to around C4 (middle of the C3–C5 band),
@@ -1443,9 +1480,7 @@ export default function PianoRoll(props: {
             class="piano-scroll"
             data-testid="piano-scroll"
             title="Click empty space to draw a note; right-click a note to remove it; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
-            style={{
-              position: peerMarks().length > 0 ? "relative" : undefined,
-            }}
+            style={{ position: "relative" }}
             onScroll={() => {
               // The ruler and velocity lane track the grid's horizontal
               // scroll, the keyboard column its vertical scroll.
@@ -1490,6 +1525,18 @@ export default function PianoRoll(props: {
                 if (drag === null) setCursorMode("draw");
               }}
             />
+            <Show when={playPos() !== null}>
+              <div
+                class="pl-playhead"
+                data-testid="piano-playhead"
+                aria-hidden="true"
+                style={{
+                  left: `${(playPos() ?? 0) * PX_PER_TICK}px`,
+                  height: `${GRID_H}px`,
+                  bottom: "auto",
+                }}
+              />
+            </Show>
             {/* Peer selections: one ring per peer over each note they
              * hold, the first per peer carrying its initials tag. */}
             <Show when={peerMarks().length > 0}>
