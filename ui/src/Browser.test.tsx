@@ -235,7 +235,7 @@ describe("browser", () => {
     const item = await waitFor(() =>
       utils.getByTestId("result-folder-deep_kick_01"),
     );
-    expect(item.getAttribute("draggable")).not.toBe("true");
+    expect(item.hasAttribute("data-sample-drag")).toBe(false);
     // A visible "+" adds it to the Playlist (the right-click menu's
     // "Add to the Playlist" is only a shortcut for it).
     expect(
@@ -246,7 +246,7 @@ describe("browser", () => {
 
     // The kit hit on the same search IS draggable.
     const kitItem = utils.getByTestId("kit-sample-kick");
-    expect(kitItem.getAttribute("draggable")).toBe("true");
+    expect(kitItem.hasAttribute("data-sample-drag")).toBe(true);
   });
 
   it("Import audio reveals a docked path field outside Tauri and imports in one undo step", async () => {

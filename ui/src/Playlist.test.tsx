@@ -827,6 +827,19 @@ describe("playlist clip gestures", () => {
     });
   });
 
+  it("Ctrl+A selects every clip", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedClip(transport);
+    const { getByTestId } = await renderPlaylist(transport);
+    expect(getByTestId(`playlist-clip-${clip}`).getAttribute("aria-selected")).toBe(
+      "false",
+    );
+    fireEvent.keyDown(getByTestId("playlist"), { key: "a", ctrlKey: true });
+    expect(getByTestId(`playlist-clip-${clip}`).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
   it("Del deletes the selection via one delete_clips", async () => {
     const transport = new FakeTransport();
     const { clip } = await seedClip(transport);

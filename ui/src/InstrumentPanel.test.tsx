@@ -128,7 +128,8 @@ describe("instrument panel", () => {
   });
 
   it("DVN-1 Osmium appears as a preset with grouped controls that commit normally", async () => {
-    const { transport, trackId, getByTestId } = await renderProject("osmium");
+    const { transport, trackId, getByTestId, queryByTestId } =
+      await renderProject("osmium");
     const params = await waitFor(() => getByTestId("instrument-params"));
 
     expect(getByTestId("instrument-preset").textContent).toContain(
@@ -149,6 +150,12 @@ describe("instrument panel", () => {
       cmd: "set_instrument_param",
       args: { track: trackId, param: "os_mod1_amt", value: 0.5 },
     });
+
+    // One click folds the whole knob block away, one brings it back.
+    fireEvent.click(getByTestId("instrument-params-toggle"));
+    expect(queryByTestId("instrument-params")).toBeNull();
+    fireEvent.click(getByTestId("instrument-params-toggle"));
+    expect(queryByTestId("instrument-params")).not.toBeNull();
   });
 
   it("a melodic sampler shows capitalized labels and its root as a note name", async () => {

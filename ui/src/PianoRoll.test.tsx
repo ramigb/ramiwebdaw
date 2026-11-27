@@ -1043,3 +1043,40 @@ describe("piano multiplayer presence", () => {
     );
   });
 });
+
+describe("piano ruler", () => {
+  it("a ruler click seeks into the pattern's first clip, or says to place it", async () => {
+    const transport = new FakeTransport();
+    const { trackId } = await seedProject(transport);
+    const seek = vi.fn();
+    const Harness = () => {
+      const context = createMirror(transport);
+      return <PianoRoll transport={transport} context={context} seek={seek} />;
+    };
+    const utils = render(() => <Harness />);
+    await waitFor(() => utils.getByTestId("piano-ruler"));
+
+    // jsdom's canvas rect is all zeros: clientX is the canvas x.
+    fireEvent.click(utils.getByTestId("piano-ruler"), { clientX: xForTick(960) });
+    await waitFor(() =>
+      expect(utils.getByTestId("piano-error").textContent).toContain(
+        "isn't playing anywhere in the Playlist yet",
+      ),
+    );
+    expect(seek).not.toHaveBeenCalled();
+
+    const ctx = (await transport.query({ query: "get_context", args: {} })) as {
+      project: { slots: Record<string, unknown> };
+    };
+    await transport.dispatch({
+      cmd: "add_pattern_clip",
+      args: { track: trackId, slot: Object.keys(ctx.project.slots)[0], start: 3840 },
+    });
+    await waitFor(() => {
+      fireEvent.click(utils.getByTestId("piano-ruler"), {
+        clientX: xForTick(960),
+      });
+      expect(seek).toHaveBeenCalledWith(3840 + 960);
+    });
+  });
+});

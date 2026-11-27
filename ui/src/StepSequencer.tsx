@@ -14,8 +14,11 @@
  * `toggle_step` on a cell click, `update_notes` from the docked
  * per-step strip, `set_swing`/`set_pattern_length` from the toolbar —
  * followed by a `get_pattern` re-query. Project state is never mutated
- * locally. Selecting an on-cell (right-click, Shift+click, or
- * Shift+Enter on the focused cell) opens the strip.
+ * locally. Selecting an on-cell (Shift+click, or Shift+Enter on the
+ * focused cell) opens the strip. A right-click
+ * tap or drag erases. Clicking a pad name plays it (`audition_note`);
+ * clicking a step number moves the playhead to that step of the
+ * pattern's first clip in the Playlist (`set_playhead` via `seek`).
  */
 import {
   createEffect,
@@ -32,9 +35,10 @@ import {
   openPatternTarget,
   parsePattern,
   patternPlayPos,
+  patternSongTick,
   type PatternView,
 } from "./openPattern";
-import { SAMPLE_DRAG_MIME } from "./Browser";
+import { sampleDropTarget } from "./sampleDrag";
 import { addInstrumentTrack, newPatternOnTrack } from "./trackActions";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
@@ -138,6 +142,8 @@ export default function StepSequencer(props: {
   /** Transport mirror: playing flag and song playhead (ticks). */
   playing?: Accessor<boolean>;
   playhead?: Accessor<number>;
+  /** Move the playhead (`set_playhead`); a step-number click calls it. */
+  seek?: (ticks: number) => void;
 }) {
   const [rows, setRows] = createSignal<RowView[]>([]);
   const [slicer, setSlicer] = createSignal(false);
@@ -323,6 +329,20 @@ export default function StepSequencer(props: {
     }
   };
 
+  /** FL-style: a step number plays from that step of the pattern's
+   * first clip in the Playlist. */
+  const seekStep = (step: number) => {
+    const tick = patternSongTick(props.context(), patternId(), step * STEP_TICKS);
+    if (tick === null) {
+      setError({
+        text: "This pattern isn't playing anywhere in the Playlist yet. Place it there (or unmute its clip, or make it the active alternative), then a step number plays from that spot.",
+      });
+      return;
+    }
+    setError(null);
+    props.seek?.(tick);
+  };
+
   const select = (key: number, step: number) => {
     setSelected(notesAt(key, step).length > 0 ? { key, step } : null);
   };
@@ -341,7 +361,6 @@ export default function StepSequencer(props: {
     captureEl: Element | null;
   };
   let eraseDrag: EraseDrag | null = null;
-  let eraseContextMenuUntil = 0;
 
   const eraseIdsForCell = (key: number, step: number) => {
     if (notesAt(key, step).length === 0) return [];
@@ -405,7 +424,11 @@ export default function StepSequencer(props: {
     } catch {
       // no capture support in this environment
     }
-    if (commit && d.active) eraseContextMenuUntil = Date.now() + 250;
+    if (commit && !d.active) {
+      // A right-click tap (no drag) erases just the cell it landed on.
+      d.active = true;
+      for (const id of eraseIdsForCell(d.startKey, d.startStep)) d.ids.add(id);
+    }
     const ids = [...d.ids];
     setErasePreview(new Set<string>());
     if (!commit || !d.active || ids.length === 0) return;
@@ -465,7 +488,6 @@ export default function StepSequencer(props: {
   const beginErase = (e: PointerEvent, key: number, step: number) => {
     if (e.button !== 2) return;
     e.preventDefault();
-    select(key, step);
     const pid = patternId();
     if (readOnly() || pid === undefined || eraseDrag !== null) return;
     const captureEl =
@@ -503,20 +525,9 @@ export default function StepSequencer(props: {
   // pad. Slicer rows take no drops — their audio is the slicer's file.
   const [dropRow, setDropRow] = createSignal<number | null>(null);
 
-  const onRowDragOver = (e: DragEvent, row: RowView) => {
-    if (row.pad === null) return;
-    if (!e.dataTransfer?.types?.includes(SAMPLE_DRAG_MIME)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
-    setDropRow(row.key);
-  };
-
-  const onRowDrop = (e: DragEvent, row: RowView) => {
+  const onRowDrop = (row: RowView, sample: string) => {
     setDropRow(null);
     if (row.pad === null) return;
-    const sample = e.dataTransfer?.getData(SAMPLE_DRAG_MIME);
-    if (typeof sample !== "string" || sample === "") return;
-    e.preventDefault();
     const tid = trackId();
     if (tid === undefined) return;
     run({
@@ -727,19 +738,23 @@ export default function StepSequencer(props: {
               />
             )}
           </Show>
-          <div class="step-row step-beats-row" aria-hidden="true">
+          <div class="step-row step-beats-row">
             <span class="step-row-label" />
             <div class="step-beats" data-testid="step-beats">
               <For each={Array.from({ length: patternSteps() }, (_, i) => i)}>
                 {(s) => (
-                  <span
+                  <button
+                    type="button"
                     class="step-beat"
                     data-testid={
-                      s % 4 === 0 ? `beat-num-${s / 4 + 1}` : undefined
+                      s % 4 === 0 ? `beat-num-${s / 4 + 1}` : `step-num-${s + 1}`
                     }
+                    aria-label={`Play from step ${s + 1}`}
+                    title={`Step ${s + 1}: click to move the playhead here, in the first place this pattern sits in the Playlist.`}
+                    onClick={() => seekStep(s)}
                   >
                     {s % 4 === 0 ? s / 4 + 1 : ""}
-                  </span>
+                  </button>
                 )}
               </For>
             </div>
@@ -759,9 +774,13 @@ export default function StepSequencer(props: {
                       ? "relative"
                       : undefined,
                 }}
-                onDragOver={(e) => onRowDragOver(e, row)}
-                onDragLeave={() => setDropRow(null)}
-                onDrop={(e) => onRowDrop(e, row)}
+                ref={(el) => {
+                  if (row.pad === null) return;
+                  sampleDropTarget(el, {
+                    drop: (sample) => onRowDrop(row, sample),
+                    hover: (on) => setDropRow(on ? row.key : null),
+                  });
+                }}
               >
                 <Show when={hostFlash(rowFlashIds(row))} keyed>
                   {(f) => (
@@ -799,11 +818,18 @@ export default function StepSequencer(props: {
                       classList={{ selected: pad.id === selPadId() }}
                       data-testid={`pad-name-${row.key}`}
                       aria-pressed={pad.id === selPadId()}
-                      title={`Pad ${row.label}, MIDI note ${row.key} — click to edit its settings in the Instrument panel; drop a kit sample here to change what it plays.`}
+                      title={`Pad ${row.label}, MIDI note ${row.key} — click to hear it and edit its settings in the Instrument panel; drop a kit sample here to change what it plays.`}
                       onClick={() => {
                         const tid = trackId();
                         if (tid !== undefined) {
                           setPadPick({ track: tid, pad: pad.id });
+                          // Hear the pad; a failed audition is never worth an error line.
+                          void props.transport
+                            .dispatch({
+                              cmd: "audition_note",
+                              args: { track: tid, key: row.key },
+                            })
+                            .catch(() => {});
                         }
                       }}
                     >
@@ -846,7 +872,7 @@ export default function StepSequencer(props: {
                           data-step-step={step}
                           aria-label={`${row.label} step ${step + 1}`}
                           aria-pressed={on()}
-                          title={`${row.label} step ${step + 1}: click toggles the note; right-click or Shift+click edits velocity and pitch; hold right-click and drag over cells to erase them.`}
+                          title={`${row.label} step ${step + 1}: click toggles the note; right-click erases it (drag to erase several); Shift+click edits velocity and pitch.`}
                           onClick={(e) => {
                             if (e.shiftKey) select(row.key, step);
                             else toggle(row.key, step);
@@ -854,13 +880,6 @@ export default function StepSequencer(props: {
                           onPointerDown={(e) => beginErase(e, row.key, step)}
                           onContextMenu={(e) => {
                             e.preventDefault();
-                            if (
-                              eraseDrag !== null ||
-                              Date.now() < eraseContextMenuUntil
-                            ) {
-                              return;
-                            }
-                            select(row.key, step);
                           }}
                           onKeyDown={(e) => {
                             if (

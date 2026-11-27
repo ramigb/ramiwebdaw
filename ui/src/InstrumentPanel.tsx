@@ -34,13 +34,14 @@ import {
 import SlicerView from "./SlicerView";
 import PluginControls from "./PluginControls";
 import Knob, { knobColor } from "./Knob";
-import { baseName, SAMPLE_DRAG_MIME } from "./Browser";
+import { baseName } from "./Browser";
+import { sampleDropTarget } from "./sampleDrag";
 import { kindOf, type InstrumentKind } from "./trackActions";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
 import { pickPaths } from "./pickPath";
 import { noteName } from "./keyboard";
 import { actionForCmd, DispatchError, uiError, type UiError } from "./uiError";
-import { FileUp, Square, Trash2 } from "lucide-solid";
+import { ChevronDown, ChevronRight, FileUp, Square, Trash2 } from "lucide-solid";
 import "./steps.css";
 
 /** One `list_instruments_and_presets` preset row. */
@@ -675,6 +676,9 @@ export default function InstrumentPanel(props: {
    * Local UI state — it travels in the one hum_to_notes dispatch,
    * never in the doc. */
   const [keySnap, setKeySnap] = createSignal(true);
+  /** View-local: the synth/melodic knob block folded away (one click
+   * instead of closing every Osmium section). */
+  const [paramsOpen, setParamsOpen] = createSignal(true);
 
   /** A "Slicer" preset pick waits here until the Source select names
    * an imported file — `set_instrument` "slicer" needs `audio`, so the
@@ -1068,8 +1072,8 @@ export default function InstrumentPanel(props: {
     const on = job.trackId !== trackId() ? ` on ${job.trackName}` : "";
     if (job.barsDone >= job.barsTotal) {
       return job.kind === "hum"
-        ? `Turning it into notes${on}…`
-        : `Turning it into a pattern${on}…`;
+        ? `Got it — turning it into notes${on}, this takes a few seconds…`
+        : `Got it — turning it into a pattern${on}, this takes a few seconds…`;
     }
     return `Recording bar ${Math.min(job.barsDone + 1, job.barsTotal)} of ${job.barsTotal}${on}…`;
   };
@@ -1306,12 +1310,10 @@ export default function InstrumentPanel(props: {
   /** A Browser kit sample dropped on a melodic sampler loads it. */
   const melodicSample = () =>
     params().find((d) => d.name === "sample" && d.kind === "enum");
-  const onSampleDrop = (e: DragEvent) => {
-    const ref = e.dataTransfer?.getData(SAMPLE_DRAG_MIME);
+  const onSampleDrop = (ref: string) => {
     const tid = trackId();
     const d = melodicSample();
-    if (kind() !== "melodic" || !ref || tid === undefined || !d) return;
-    e.preventDefault();
+    if (kind() !== "melodic" || tid === undefined || !d) return;
     if (!d.values?.includes(ref)) {
       setError({
         text: `Only starter-kit samples load here for now (got ${ref}).`,
@@ -1403,15 +1405,7 @@ export default function InstrumentPanel(props: {
       class="instrument-panel"
       data-testid="instrument-panel"
       aria-label="Instrument"
-      onDragOver={(e) => {
-        if (
-          kind() === "melodic" &&
-          e.dataTransfer?.types.includes(SAMPLE_DRAG_MIME)
-        ) {
-          e.preventDefault();
-        }
-      }}
-      onDrop={onSampleDrop}
+      ref={(el) => sampleDropTarget(el, { drop: onSampleDrop })}
     >
       <span class="region-label">Instrument</span>
       <Show
@@ -1429,6 +1423,19 @@ export default function InstrumentPanel(props: {
         >
           {track()!.name}
         </span>
+        <Show when={kind() === "synth" || kind() === "melodic"}>
+          <button
+            type="button"
+            class="icon-btn"
+            data-testid="instrument-params-toggle"
+            aria-expanded={paramsOpen()}
+            aria-label={paramsOpen() ? "Hide the sound settings" : "Show the sound settings"}
+            title={paramsOpen() ? "Hide the sound settings (knobs) to free up space." : "Show the sound settings (knobs)."}
+            onClick={() => setParamsOpen((v) => !v)}
+          >
+            {paramsOpen() ? <ChevronDown /> : <ChevronRight />}
+          </button>
+        </Show>
         <Show
           when={track()?.kind?.type !== "audio"}
           fallback={
@@ -1520,7 +1527,7 @@ export default function InstrumentPanel(props: {
                 title={
                   captureKind() === "hum"
                     ? `Record ${captureBars()} bars of humming from the input — the model turns it into notes that land as a new alternative on this track (undoable).`
-                    : `Record ${captureBars()} bars of beatboxing from the input — the model turns it into a drum pattern that lands as a new alternative on this track (undoable).`
+                    : `Record ${captureBars()} bars of beatboxing from the input — the model turns it into a drum pattern that lands as a new alternative on this track (undoable). Want a melody instead? Open a synth track and use Hum.`
                 }
                 onClick={startCapture}
               >
@@ -1529,6 +1536,12 @@ export default function InstrumentPanel(props: {
               <Show when={captureStatusText() !== null}>
                 <p
                   class="icapture-status"
+                  classList={{
+                    processing:
+                      captureStatus() === null &&
+                      captureTake() !== null &&
+                      captureTake()!.barsDone >= captureTake()!.barsTotal,
+                  }}
                   data-testid="capture-status"
                   title={captureStatus()?.detail}
                 >
@@ -1753,7 +1766,9 @@ export default function InstrumentPanel(props: {
           </Show>
           <Show
             when={
-              (kind() === "synth" || kind() === "melodic") && !showSlicerPick()
+              (kind() === "synth" || kind() === "melodic") &&
+              !showSlicerPick() &&
+              paramsOpen()
             }
           >
             <Show

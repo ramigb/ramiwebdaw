@@ -10,7 +10,8 @@
  * Clip gestures preview through local signals and commit ONE command
  * on release: a body drag → `move_clips`, an edge drag → `trim_clip`,
  * Alt+click → `split_clip`, Ctrl+D → `duplicate_clips`, Del →
- * `delete_clips`, M → `set_clip_muted`; selection itself is view-local.
+ * `delete_clips`, M → `set_clip_muted`; selection itself is view-local
+ * (click, Shift+click, a drag on empty lane space, Ctrl+A).
  * A clip whose slot holds any alternatives shows a stack badge — the
  * count for more than one, a dice icon for a single one — and clicking
  * it docks the StackPopover under the clip, `[`/`]`
@@ -2365,11 +2366,80 @@ export default function Playlist(props: {
     }
   };
 
-  /** Click on empty lane space clears the clip selection. */
+  // Ctrl+A with nothing focused yet (app just opened, or after a view
+  // switch) selects every clip too; a focused panel keeps its own.
+  const onWindowSelectAll = (e: KeyboardEvent) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== "a") {
+      return;
+    }
+    const a = document.activeElement;
+    if (a !== null && a !== document.body) return;
+    e.preventDefault();
+    setSelected(new Set(allClips().map((c) => c.id)));
+  };
+  window.addEventListener("keydown", onWindowSelectAll);
+  onCleanup(() => window.removeEventListener("keydown", onWindowSelectAll));
+
+  /** Drag-select (marquee) preview: the rectangle and the clips it
+   * covers. View-local; the selection itself commits on release. */
+  const [marquee, setMarquee] = createSignal<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
+  const [marqueeSel, setMarqueeSel] = createSignal<ReadonlySet<string>>(
+    new Set<string>(),
+  );
+
+  /** Click on empty lane space clears the clip selection (Shift keeps
+   * it); dragging from there draws a marquee that selects every clip it
+   * touches, across lanes — Shift adds to the selection. */
   const onLaneMouseDown = (e: MouseEvent) => {
-    if (e.button !== 0 || e.shiftKey) return;
+    if (e.button !== 0) return;
     rootEl?.focus();
-    if (selected().size > 0) setSelected(new Set<string>());
+    const base = e.shiftKey ? new Set(selected()) : new Set<string>();
+    if (!e.shiftKey && selected().size > 0) setSelected(new Set<string>());
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let active = false;
+    const covered = (ev: MouseEvent) => {
+      const l = Math.min(x0, ev.clientX);
+      const r = Math.max(x0, ev.clientX);
+      const t = Math.min(y0, ev.clientY);
+      const b = Math.max(y0, ev.clientY);
+      const ids = new Set(base);
+      rootEl?.querySelectorAll<HTMLElement>("[data-clip-id]").forEach((el) => {
+        const box = el.getBoundingClientRect();
+        if (box.left < r && box.right > l && box.top < b && box.bottom > t) {
+          ids.add(el.dataset.clipId!);
+        }
+      });
+      return { ids, rect: { x: l, y: t, w: r - l, h: b - t } };
+    };
+    const move = (ev: MouseEvent) => {
+      if (
+        !active &&
+        Math.max(Math.abs(ev.clientX - x0), Math.abs(ev.clientY - y0)) < DRAG_PX
+      ) {
+        return;
+      }
+      active = true;
+      ev.preventDefault();
+      const c = covered(ev);
+      setMarquee(c.rect);
+      setMarqueeSel(c.ids);
+    };
+    const up = (ev: MouseEvent) => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      if (!active) return;
+      setSelected(covered(ev).ids);
+      setMarquee(null);
+      setMarqueeSel(new Set<string>());
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
   };
 
   const editableTarget = (t: EventTarget | null) =>
@@ -2383,6 +2453,12 @@ export default function Playlist(props: {
   // global keys: handled keys stop here (M is a piano note up top).
   const onKeyDown = (e: KeyboardEvent) => {
     if (editableTarget(e.target)) return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      e.stopPropagation();
+      setSelected(new Set(allClips().map((c) => c.id)));
+      return;
+    }
     if (
       (e.key === "Delete" || e.key === "Backspace") &&
       !e.ctrlKey &&
@@ -2902,6 +2978,20 @@ export default function Playlist(props: {
           </p>
         </Show>
       </div>
+      <Show when={marquee()} keyed>
+        {(m) => (
+          <div
+            class="pl-marquee"
+            data-testid="playlist-marquee"
+            style={{
+              left: `${m.x}px`,
+              top: `${m.y}px`,
+              width: `${m.w}px`,
+              height: `${m.h}px`,
+            }}
+          />
+        )}
+      </Show>
       <div class="pl-scroll">
         <div
           class="pl-timeline"
@@ -3451,7 +3541,7 @@ export default function Playlist(props: {
                     class="pl-lane-clips"
                     title={
                       track.instrument
-                        ? "Double-click to place the track's latest pattern as a clip; click a clip to select it, drag it to move, drag an edge to trim."
+                        ? "Double-click to place the track's latest pattern as a clip; click a clip to select it, drag it to move, drag an edge to trim. Drag on empty space to select several clips; Ctrl+A selects all."
                         : undefined
                     }
                     onMouseDown={onLaneMouseDown}
@@ -3471,9 +3561,12 @@ export default function Playlist(props: {
                             class="pl-clip"
                             classList={{
                               muted: clip.muted,
-                              selected: selected().has(clip.id),
+                              selected:
+                                selected().has(clip.id) ||
+                                marqueeSel().has(clip.id),
                             }}
                             data-testid={`playlist-clip-${clip.id}`}
+                            data-clip-id={clip.id}
                             data-start={clip.start}
                             data-len={clip.len}
                             data-kind={clip.kind}

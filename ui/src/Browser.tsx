@@ -21,11 +21,12 @@
  * There is no list-kit query, so the Starter kit section is filled by a
  * broad name search (one query per vowel covers every bundled sample);
  * the hard-coded name list is deliberately not used. Kit hits are
- * draggable onto a step-sequencer row (`application/x-rdaw-sample`,
- * value `kit:<name>`); folder hits are listed "preview only" — they
+ * draggable onto a step-sequencer row or a melodic sampler (pointer
+ * drag in sampleDrag.ts, value `kit:<name>`); folder hits are listed "preview only" — they
  * reach pads through `import_audio` in a later milestone and local
  * paths are never stored in the doc.
  */
+import { startSampleDrag } from "./sampleDrag";
 import {
   createEffect,
   createMemo,
@@ -85,8 +86,6 @@ function InstrumentIcon(props: { preset: string }) {
   }
 }
 
-/** dataTransfer type a step-sequencer row accepts on drop. */
-export const SAMPLE_DRAG_MIME = "application/x-rdaw-sample";
 
 const SEARCH_DEBOUNCE_MS = 150;
 /** `ml_status` poll interval — the chain only runs while a model is
@@ -647,11 +646,6 @@ export default function Browser(props: {
     );
   };
 
-  const onDragStart = (e: DragEvent, sample: string) => {
-    e.dataTransfer?.setData(SAMPLE_DRAG_MIME, sample);
-    if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
-  };
-
   // Clicking a result plays it once through the engine's preview voice
   // (a kit ref or a folder path — the core validates which).
   const preview = (args: { sample?: string; path?: string }) => {
@@ -1033,9 +1027,9 @@ export default function Browser(props: {
         class="browser-item browser-sample"
         data-testid={`kit-sample-${hit.name}`}
         data-source="kit"
-        draggable="true"
+        data-sample-drag=""
         title={`${hit.name}: click previews it; drag onto a step-sequencer row to use this sample on that pad; right-click for more.`}
-        onDragStart={(e) => onDragStart(e, ref)}
+        onPointerDown={(e) => startSampleDrag(e, ref, hit.name)}
         onClick={() => preview({ sample: ref })}
         onContextMenu={(e) => kitMenu(e, ref, hit.name)}
       >
@@ -1052,9 +1046,9 @@ export default function Browser(props: {
           class="browser-item browser-sample"
           data-testid={`result-kit-${hit.name}`}
           data-source="kit"
-          draggable="true"
+          data-sample-drag=""
           title={`${hit.name}: click previews it; drag onto a step-sequencer row to use this sample on that pad; right-click for more.`}
-          onDragStart={(e) => onDragStart(e, ref)}
+          onPointerDown={(e) => startSampleDrag(e, ref, hit.name)}
           onClick={() => preview({ sample: ref })}
           onContextMenu={(e) => kitMenu(e, ref, hit.name)}
         >

@@ -313,6 +313,10 @@ struct CaptureJob {
     result: Option<Value>,
     /// Once `phase` is Error: why, with the fix.
     error: Option<String>,
+    /// A `job_status` poll already reported the take complete — the
+    /// next poll lands it, so one reply says `running` with every bar
+    /// in (the "processing" moment) before the transcribe blocks.
+    complete_seen: bool,
 }
 
 /// A [`Core`] plus the shared tool list, behind a transport. One
@@ -2408,7 +2412,26 @@ impl Dispatcher {
                     // changed so ws clients get the push.
                     Query::JobStatus { ref job_id } => {
                         let stems = self.harvest_stem_jobs(before.clone())?;
-                        let capture = self.harvest_capture(before.clone())?;
+                        // The first poll that sees a take complete reports
+                        // it `running` with every bar in (the "processing"
+                        // beat a UI can show) and the NEXT one lands it —
+                        // the transcribe blocks that call for seconds.
+                        // Commands still harvest at once (a `stop` right
+                        // after the last bar must not drop the take).
+                        let defer = self.capture.as_mut().is_some_and(|j| {
+                            let complete = j
+                                .recording
+                                .as_ref()
+                                .is_some_and(|r| r.captured_frames() >= j.target);
+                            let first = complete && !j.complete_seen;
+                            j.complete_seen |= complete;
+                            first
+                        });
+                        let capture = if defer {
+                            false
+                        } else {
+                            self.harvest_capture(before.clone())?
+                        };
                         // The dispatcher's capture table answers first;
                         // the stems table answers what it knows; an id
                         // neither knows errors listing both.
@@ -3147,6 +3170,7 @@ impl Dispatcher {
             wav,
             result: None,
             error: None,
+            complete_seen: false,
         });
         Ok(job_id)
     }
@@ -7428,6 +7452,19 @@ mod tests {
 
         // Finish on a live render thread, then poll the take out.
         let (quit, render) = spawn_renderer(renderer);
+        // The complete take reports `running` with every bar in for one
+        // poll (the UI's "turning it into a pattern…") before it lands.
+        let processing = loop {
+            let st = d
+                .call("job_status", json!({"job_id": job_id}))
+                .unwrap()
+                .value;
+            if st["state"] != json!("running") || st["bars_done"] == json!(4) {
+                break st;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(processing["state"], json!("running"), "{processing:?}");
         let st = wait_capture(&mut d, &job_id);
         assert_eq!(st["state"], json!("done"), "{st:?}");
         assert_eq!(st["bars_done"], json!(4), "{st:?}");

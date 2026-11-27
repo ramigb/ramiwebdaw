@@ -853,6 +853,12 @@ export default function App(props: { transport?: Transport }) {
               heldKeys={heldKeys}
               playing={playing}
               playhead={playheadTicks}
+              seek={(ticks) =>
+                runTransport(
+                  { cmd: "set_playhead", args: { ticks } },
+                  "move the playhead",
+                )
+              }
             />
           ) : viewState(context())?.view === "playlist" ? (
             <Playlist
@@ -874,6 +880,12 @@ export default function App(props: { transport?: Transport }) {
               context={context}
               playing={playing}
               playhead={playheadTicks}
+              seek={(ticks) =>
+                runTransport(
+                  { cmd: "set_playhead", args: { ticks } },
+                  "move the playhead",
+                )
+              }
             />
           )}
         </Show>

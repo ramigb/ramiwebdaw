@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { patternPlayPos } from "./openPattern";
+import { patternPlayPos, patternSongTick } from "./openPattern";
 import type { ProjectContext } from "./store";
 
 // One 1-bar pattern "p" in slot "s", clipped at bar 2 for 2 bars with a
@@ -38,5 +38,17 @@ describe("patternPlayPos", () => {
     expect(patternPlayPos(ctx(), "p", 3840 + 7680)).toBeNull();
     expect(patternPlayPos(ctx(true), "p", 4000)).toBeNull();
     expect(patternPlayPos(ctx(), "q", 4000)).toBeNull();
+  });
+});
+
+describe("patternSongTick", () => {
+  it("inverts patternPlayPos on the pattern's clip", () => {
+    const tick = patternSongTick(ctx(), "p", 240);
+    expect(tick).toBe(6000);
+    expect(patternPlayPos(ctx(), "p", tick!)).toBe(240);
+  });
+  it("is null with no unmuted clip of the pattern", () => {
+    expect(patternSongTick(ctx(true), "p", 0)).toBeNull();
+    expect(patternSongTick(ctx(), "q", 0)).toBeNull();
   });
 });

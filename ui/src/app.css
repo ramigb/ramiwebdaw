@@ -1740,11 +1740,22 @@ input[type="range"] {
   min-width: 0;
 }
 
+.icapture-status.processing {
+  color: var(--accent-ai-bright);
+  animation: icapture-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes icapture-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
 .icapture-status {
   margin: 0;
   color: var(--text-muted);
   font-size: var(--text-xs);
-  max-width: 48ch;
+  max-width: 60ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4011,4 +4022,28 @@ button[aria-pressed="true"] {
 
 .seq-cell.playing:not(.on) {
   background: var(--accent-glow);
+}
+
+/* Playlist drag-select rectangle (view-local gesture preview). */
+.pl-marquee {
+  position: fixed;
+  z-index: 20;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: var(--accent-dim);
+  border-radius: 2px;
+}
+
+/* Browser sample drag label (sampleDrag.ts) — follows the pointer. */
+.sample-drag-ghost {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  padding: 2px 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-2);
+  background: var(--bg-1);
+  color: var(--text-primary, #e6e8ee);
+  font-size: var(--text-xs);
+  box-shadow: 0 0 8px var(--accent-glow);
 }

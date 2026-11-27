@@ -253,6 +253,43 @@ export function parsePattern(reply: unknown): PatternView | null {
 }
 
 /**
+ * The song tick where pattern `pid` plays loop position `pos` — the
+ * inverse of {@link patternPlayPos}, on the EARLIEST unmuted pattern
+ * clip whose slot's active variant is `pid` (FL-style: clicking a
+ * step number plays from the pattern's first use in the Playlist).
+ * A position the clip never reaches lands on the clip's start.
+ * `null` when no clip plays the pattern.
+ */
+export function patternSongTick(
+  context: ProjectContext | undefined,
+  pid: string | undefined,
+  pos: number,
+): number | null {
+  const project = context?.project;
+  const len =
+    pid === undefined ? undefined : project?.patterns?.[pid]?.length_ticks;
+  if (typeof len !== "number" || len <= 0) return null;
+  const slots = project?.slots ?? {};
+  let best: number | null = null;
+  for (const t of Array.isArray(project?.tracks) ? project.tracks : []) {
+    for (const c of Array.isArray(t?.clips) ? t.clips : []) {
+      if (c?.type !== "pattern_clip" || c.muted === true) continue;
+      if (typeof c.start !== "number" || typeof c.len !== "number") continue;
+      const slot = slots[c.slot];
+      const active = typeof slot?.active === "number" ? slot.active : 0;
+      if (!Array.isArray(slot?.variants) || slot.variants[active] !== pid) {
+        continue;
+      }
+      const offset = typeof c.offset === "number" ? c.offset : 0;
+      const into = (((pos - offset) % len) + len) % len;
+      const tick = into < c.len ? c.start + into : c.start;
+      if (best === null || c.start < best) best = tick;
+    }
+  }
+  return best;
+}
+
+/**
  * Where inside pattern `pid` the song is playing at `playhead` ticks:
  * the loop position (0 ≤ pos < length) of the first unmuted pattern
  * clip under the playhead whose slot's active variant is `pid`, using

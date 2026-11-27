@@ -108,8 +108,11 @@ describe("instrument panel capture (hum / beatbox)", () => {
       );
       await vi.advanceTimersByTimeAsync(250);
       expect(utils.getByTestId("capture-status").textContent).toBe(
-        "Turning it into notes…",
+        "Got it — turning it into notes, this takes a few seconds…",
       );
+      expect(
+        utils.getByTestId("capture-status").classList.contains("processing"),
+      ).toBe(true);
       await vi.advanceTimersByTimeAsync(250);
       expect(utils.getByTestId("capture-status").textContent).toBe(
         "New alternative added",

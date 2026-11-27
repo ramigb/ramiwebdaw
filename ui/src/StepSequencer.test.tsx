@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { FakeTransport } from "./transport/fake";
 import { clearPadPick } from "./padSelection";
+import { SAMPLE_DROP } from "./sampleDrag";
 import { bindPeers, inSession, peerColor, pollPeers } from "./peers";
 
 afterEach(() => {
@@ -203,7 +204,7 @@ describe("step sequencer", () => {
     });
   });
 
-  it("a right-click without dragging still opens the step editor instead of erasing", async () => {
+  it("a right-click tap (no drag) erases that one step", async () => {
     const { transport, pattern, getByTestId } = await renderWithKit();
     await dispatch(transport, {
       cmd: "toggle_step",
@@ -217,15 +218,61 @@ describe("step sequencer", () => {
     const spy = vi.spyOn(transport, "dispatch");
     const pos = { button: 2, clientX: 10, clientY: 10 };
 
+    // An empty cell: nothing to erase, nothing dispatched.
+    pointer(getByTestId(`step-${SNARE}-0`), "pointerdown", pos);
+    windowPointer("pointerup", pos);
     pointer(getByTestId(`step-${KICK}-0`), "pointerdown", pos);
     windowPointer("pointerup", pos);
 
-    await waitFor(() => getByTestId("step-vel-input"));
-    expect(
-      spy.mock.calls.filter(
-        ([c]) => (c as { cmd?: string }).cmd === "remove_notes",
+    await waitFor(() =>
+      expect(getByTestId(`step-${KICK}-0`).getAttribute("aria-pressed")).toBe(
+        "false",
       ),
-    ).toHaveLength(0);
+    );
+    const removes = spy.mock.calls.filter(
+      ([c]) => (c as { cmd?: string }).cmd === "remove_notes",
+    );
+    expect(removes).toHaveLength(1);
+  });
+
+  it("clicking a pad name plays it through audition_note", async () => {
+    const { transport, getByTestId } = await renderWithKit();
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(getByTestId(`pad-name-${SNARE}`));
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cmd: "audition_note",
+        args: expect.objectContaining({ key: SNARE }),
+      }),
+    );
+  });
+
+  it("a step number moves the playhead into the pattern's first clip, or says to place it", async () => {
+    const { transport, getByTestId } = await renderWithKit();
+    fireEvent.click(getByTestId("beat-num-2"));
+    await waitFor(() =>
+      expect(getByTestId("step-error").textContent).toContain(
+        "isn't playing anywhere in the Playlist yet",
+      ),
+    );
+
+    const ctx = (await transport.query({ query: "get_context", args: {} })) as {
+      project: { tracks: { id: string }[]; slots: Record<string, unknown> };
+    };
+    const track = ctx.project.tracks[0].id;
+    const slot = Object.keys(ctx.project.slots)[0];
+    await dispatch(transport, {
+      cmd: "add_pattern_clip",
+      args: { track, slot, start: 7680 },
+    });
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(getByTestId("beat-num-2"));
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith({
+        cmd: "set_playhead",
+        args: { ticks: 7680 + 960 },
+      }),
+    );
   });
 
   it("the eraser removes every repetition represented by a polymeter cell", async () => {
@@ -377,7 +424,7 @@ describe("step sequencer", () => {
     );
     expect(queryByTestId("step-detail")).toBeNull();
 
-    fireEvent.contextMenu(getByTestId(`step-${KICK}-0`));
+    fireEvent.click(getByTestId(`step-${KICK}-0`), { shiftKey: true });
     await waitFor(() => getByTestId("step-vel-input"));
 
     const spy = vi.spyOn(transport, "dispatch");
@@ -463,15 +510,9 @@ describe("step sequencer", () => {
 
     const row = getByTestId(`step-row-${SNARE}`);
     expect(row.textContent).toContain("snare");
-    const event = new Event("drop", { bubbles: true });
-    Object.defineProperty(event, "dataTransfer", {
-      value: {
-        types: ["application/x-rdaw-sample"],
-        getData: (t: string) =>
-          t === "application/x-rdaw-sample" ? "kit:crash" : "",
-      },
-    });
-    row.dispatchEvent(event);
+    row.dispatchEvent(
+      new CustomEvent(SAMPLE_DROP, { detail: "kit:crash" }),
+    );
 
     expect(spy).toHaveBeenCalledWith({
       cmd: "update_pad",

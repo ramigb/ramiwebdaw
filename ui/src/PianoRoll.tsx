@@ -26,6 +26,7 @@ import {
   openPatternTarget,
   parsePattern,
   patternPlayPos,
+  patternSongTick,
   projectKey,
   type NoteView,
   type PatternView,
@@ -174,6 +175,8 @@ export default function PianoRoll(props: {
   /** Transport mirror: playing flag and song playhead (ticks). */
   playing?: Accessor<boolean>;
   playhead?: Accessor<number>;
+  /** Move the playhead (`set_playhead`); a ruler click calls it. */
+  seek?: (ticks: number) => void;
 }) {
   const [pattern, setPattern] = createSignal<PatternView | null>(null);
   const [error, setError] = createSignal<UiError | null>(null);
@@ -1560,7 +1563,25 @@ export default function PianoRoll(props: {
             ref={rulerWrapEl}
             class="piano-ruler-wrap"
             data-testid="piano-ruler"
-            title="Bar ruler — numbers mark bars, the small ticks mark beats."
+            title="Bar ruler — click to move the playhead to that step, in the first place this pattern sits in the Playlist."
+            onClick={(e) => {
+              const rect = rulerCanvasEl?.getBoundingClientRect();
+              const x = e.clientX - (rect?.left ?? 0);
+              const step = Math.max(0, Math.floor(x / PX_PER_STEP));
+              const tick = patternSongTick(
+                props.context(),
+                patternId(),
+                step * STEP_TICKS,
+              );
+              if (tick === null) {
+                setError({
+                  text: "This pattern isn't playing anywhere in the Playlist yet. Place it there (or unmute its clip, or make it the active alternative), then a ruler click plays from that spot.",
+                });
+                return;
+              }
+              setError(null);
+              props.seek?.(tick);
+            }}
           >
             <canvas
               ref={rulerCanvasEl}
