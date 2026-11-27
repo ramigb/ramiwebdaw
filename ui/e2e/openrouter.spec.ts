@@ -46,7 +46,13 @@ test("first-time user picks OpenRouter in the agent panel", async ({ page }) => 
     const model = page.getByTestId("agent-model");
     await expect(model).toBeVisible();
     await expect(model).toHaveValue("deepseek/deepseek-v4.1-flash");
-    expect(await model.locator("option").allTextContents()).toEqual([
+    // A free text box: any OpenRouter id can be pasted; suggestions are a hint list.
+    await expect(model).toHaveJSProperty("tagName", "INPUT");
+    expect(
+      await page
+        .locator("#agent-model-suggestions option")
+        .evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value)),
+    ).toEqual([
       "deepseek/deepseek-v4.1-flash",
       "openai/gpt-6-luna",
       "anthropic/claude-haiku-5.5",
@@ -66,9 +72,11 @@ test("switching from a local server to OpenRouter sends the key to OpenRouter, n
 }) => {
   test.setTimeout(30_000);
   const hits: string[] = [];
+  const bodies: string[] = [];
   // Fake both endpoints: nothing leaves the machine.
   await page.route(/openrouter\.ai|localhost:1234/, (route) => {
     hits.push(new URL(route.request().url()).host);
+    bodies.push(route.request().postData() ?? "");
     return route.fulfill({ status: 500, body: "fake" });
   });
   await freshDefaultProject(page);
@@ -83,11 +91,14 @@ test("switching from a local server to OpenRouter sends the key to OpenRouter, n
     await provider.selectOption("openrouter");
     await page.getByTestId("agent-key").fill("sk-or-fake");
     await page.getByTestId("agent-key-save").click();
+    await page.getByTestId("agent-model").fill("z-ai/glm-5.3");
     await page.getByTestId("agent-prompt").fill("make a beat");
     await page.getByTestId("agent-send").click();
 
     await expect.poll(() => hits.length).toBeGreaterThan(0);
     expect(hits.every((h) => h === "openrouter.ai")).toBe(true);
+    // The pasted model id is the one sent.
+    expect(bodies.some((b) => b.includes('"model":"z-ai/glm-5.3"'))).toBe(true);
   } finally {
     await cleanup(page);
   }

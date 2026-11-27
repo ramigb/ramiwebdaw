@@ -25,6 +25,8 @@ export interface ProviderInfo {
   suggestedModels: string[];
   /** Model id used when the caller does not pick one. */
   defaultModel?: string;
+  /** The model box takes any id (OpenRouter has hundreds); suggestions become a dropdown hint. */
+  freeModel?: boolean;
   /**
    * Whether the given model id can see images — `view_spectrogram` sends
    * its PNG as image content when this returns true, otherwise the model
@@ -87,6 +89,7 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
       "anthropic/claude-haiku-5.5",
     ],
     defaultModel: "deepseek/deepseek-v4.1-flash",
+    freeModel: true,
     vision: (model) => VISION_MODEL_HINT.test(model),
   },
   {

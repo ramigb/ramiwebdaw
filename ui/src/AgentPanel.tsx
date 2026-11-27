@@ -389,18 +389,24 @@ export default function AgentPanel(props: {
         <label class="agent-field">
           Model
           <Show
-            when={suggested().length > 0}
+            when={suggested().length > 0 && info()?.freeModel !== true}
             fallback={
-              <input
-                data-testid="agent-model"
-                type="text"
-                title="Model id to call (e.g. gpt-5, gemini-3-pro)."
-                value={model()}
-                onInput={(e) => {
-                  setModel(e.currentTarget.value);
-                  persist();
-                }}
-              />
+              <>
+                <input
+                  data-testid="agent-model"
+                  type="text"
+                  title="Model id to call (e.g. gpt-5, gemini-3-pro). Paste any id your provider offers."
+                  list={suggested().length > 0 ? "agent-model-suggestions" : undefined}
+                  value={model()}
+                  onInput={(e) => {
+                    setModel(e.currentTarget.value);
+                    persist();
+                  }}
+                />
+                <datalist id="agent-model-suggestions">
+                  <For each={suggested()}>{(m) => <option value={m} />}</For>
+                </datalist>
+              </>
             }
           >
             <select
