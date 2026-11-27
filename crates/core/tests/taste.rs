@@ -631,6 +631,7 @@ fn dice(core: &mut Core, slot: &str, seed: u64, focus: Option<&str>) -> String {
         core,
         Command::Dice {
             slot: slot.to_string(),
+            clip: None,
             strength: 0.6,
             seed: Some(seed),
             focus: focus.map(str::to_string),
@@ -707,6 +708,7 @@ fn naturally_high_swing_dice_result_shifts_swing_mean() {
             &mut core,
             Command::Dice {
                 slot: slot.clone(),
+                clip: None,
                 strength: 0.6,
                 seed: Some(seed),
                 focus: None,
@@ -924,6 +926,7 @@ fn dice_roll(core: &mut Core, slot: &str, seed: u64, use_taste: Option<bool>) ->
         core,
         Command::Dice {
             slot: slot.to_string(),
+            clip: None,
             strength: 0.5,
             seed: Some(seed),
             focus: Some("all".to_string()),

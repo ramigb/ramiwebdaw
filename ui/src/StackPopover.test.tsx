@@ -130,7 +130,7 @@ describe("stack popover dice", () => {
     expect(dice).toHaveLength(1);
     expect(dice[0][0]).toEqual({
       cmd: "dice",
-      args: { slot, strength: 0.8 },
+      args: { slot, clip, strength: 0.8 },
     });
     await waitFor(async () =>
       expect((await slotVariants(transport, slot)).variants).toHaveLength(3),

@@ -9,7 +9,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use crate::model::{Note, Pattern, PPQ, STEP_TICKS};
+use crate::model::{
+    swing_warp, Clip, Instrument, Note, Pattern, Project, SamplerMode, TrackKind, TrackRole, PPQ,
+    STEP_TICKS,
+};
 
 /// Which mutator family `dice` runs, resolved from the slot's track
 /// instrument: a kit sampler gets the drum mutators, everything else
@@ -279,6 +282,278 @@ pub fn mutate_full(
         swing,
         taste_used,
     }
+}
+
+/// Vary the phrase played by one placement, retaining its swing and opening hook.
+pub(crate) fn vary_clip(
+    pattern: &Pattern,
+    kind: &DiceKind,
+    strength: f64,
+    seed: u64,
+    pull: TastePull,
+    project: &Project,
+    clip: &Clip,
+) -> DiceOut {
+    let mut out = DiceOut {
+        notes: pattern.notes.clone(),
+        swing: pattern.swing,
+        taste_used: false,
+    };
+    let Clip::PatternClip {
+        slot,
+        start,
+        len,
+        offset,
+        ..
+    } = clip
+    else {
+        return out;
+    };
+    if strength == 0.0 {
+        return out;
+    }
+
+    let loop_len = pattern.length_ticks;
+    // One answer per pattern. The first audible pass sets its context on a looping clip.
+    let end = offset + (*len).min(loop_len);
+    let tail = end.saturating_sub(u64::from(PPQ)).max(*offset);
+    let step = STEP_TICKS / 2;
+    let positions = (tail.div_ceil(step) * step..end).step_by(step as usize);
+    let audible = |at: u64, duration: u64| {
+        let warp = |t| swing_warp(t, pattern.swing * 80.0);
+        let warped = warp(at);
+        let pass = if warped < *offset as f64 {
+            loop_len as f64
+        } else {
+            0.0
+        };
+        let on = warped + pass;
+        // The caller supplies a duration in pattern ticks.
+        let off = warp(at.saturating_add(duration)) + pass;
+        (at < loop_len && on < end as f64).then(|| {
+            let base = *start as f64 - *offset as f64;
+            (base + on, base + off.min(end as f64))
+        })
+    };
+    let mut rng = Rng::new(seed);
+    let first_new = out.notes.len();
+    let mut changed = first_new..first_new;
+    match kind {
+        DiceKind::Drums { pads } => {
+            let preferred = |p: &DrumPad| {
+                matches!(
+                    p.kind,
+                    DrumKind::Snare | DrumKind::Tom | DrumKind::Perc | DrumKind::Clap
+                )
+            };
+            let mut pads: Vec<_> = pads.iter().collect();
+            pads.sort_by_key(|p| (!preferred(p), p.key));
+            let hits = budget(strength, 3);
+            let mut fills = Vec::new();
+            for at in positions {
+                for pad in pads.iter().take(4) {
+                    let fill: Vec<_> = (0..hits)
+                        .map(|i| at + i as u64 * step)
+                        .take_while(|&pos| pos < end)
+                        .map(|pos| pos % loop_len)
+                        .take_while(|&pos| {
+                            audible(pos, step).is_some()
+                                && !pattern
+                                    .notes
+                                    .iter()
+                                    .any(|n| n.start.abs_diff(pos) < step && n.key == pad.key)
+                        })
+                        .map(|pos| Note {
+                            id: String::new(),
+                            key: pad.key,
+                            start: pos,
+                            len: step.min(loop_len - pos),
+                            vel: 0.32 + 0.12 * strength,
+                            detune: 0.0,
+                        })
+                        .collect();
+                    if !fill.is_empty() {
+                        fills.push((preferred(pad), fill));
+                    }
+                }
+            }
+            if let Some(best) = fills
+                .iter()
+                .map(|(preferred, hits)| (*preferred, hits.len()))
+                .max()
+            {
+                fills.retain(|(preferred, hits)| (*preferred, hits.len()) == best);
+                let (_, fill) = fills.swap_remove(rng.below(fills.len()));
+                out.notes.extend(fill);
+                changed = first_new..out.notes.len();
+            }
+        }
+        DiceKind::Melodic { root_pc, scale } => {
+            let mut phrase: Vec<_> = pattern
+                .notes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.vel > 0.0)
+                .filter_map(|(i, n)| audible(n.start, n.len).map(|(on, off)| (on, off, i, n)))
+                .collect();
+            phrase.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.3.key.cmp(&b.3.key)));
+            if let Some(&(last_on, _, last_i, last)) = phrase.last() {
+                let phrase_end = phrase.iter().map(|&(_, off, _, _)| off).fold(0.0, f64::max);
+                let radius = 2 + budget(strength, 4) as u8;
+                let scale = scale_keys(*root_pc, scale);
+                let mut answers = Vec::new();
+                let try_answer = |at, duration, replace: Option<usize>, answers: &mut Vec<_>| {
+                    let Some((on, off)) = audible(at, duration) else {
+                        return;
+                    };
+                    if off <= on || (replace.is_none() && on < phrase_end) {
+                        return;
+                    }
+                    let harmony = harmony_mask(project, slot, on, off);
+                    for &key in &scale {
+                        let distance = key.abs_diff(last.key);
+                        if distance == 0 || distance > radius || harmony & (1 << (key % 12)) == 0 {
+                            continue;
+                        }
+                        if pattern.notes.iter().enumerate().any(|(i, n)| {
+                            Some(i) != replace
+                                && n.key == key
+                                && n.start < at + duration
+                                && at < n.start + n.len
+                        }) {
+                            continue;
+                        }
+                        answers.push((
+                            replace,
+                            Note {
+                                id: String::new(),
+                                key,
+                                start: at,
+                                len: duration,
+                                vel: if replace.is_some() {
+                                    last.vel
+                                } else {
+                                    last.vel * 0.8
+                                },
+                                detune: 0.0,
+                            },
+                        ));
+                    }
+                };
+                for at in positions.map(|at| at % loop_len) {
+                    try_answer(at, STEP_TICKS.min(loop_len - at), None, &mut answers);
+                }
+                // A phrase with no tail rest can answer by changing its final pitch.
+                if answers.is_empty() && last_on > phrase[0].0 && last.len <= u64::from(PPQ) {
+                    try_answer(last.start, last.len, Some(last_i), &mut answers);
+                }
+                if !answers.is_empty() {
+                    let (index, answer) = answers.swap_remove(rng.below(answers.len()));
+                    let index = index.unwrap_or(first_new);
+                    if index == first_new {
+                        out.notes.push(answer);
+                    } else {
+                        out.notes[index] = answer;
+                    }
+                    changed = index..index + 1;
+                }
+            }
+        }
+    }
+    if let Some(target) = pull.vel.filter(|v| v.is_finite()) {
+        for index in changed {
+            let vel = &mut out.notes[index].vel;
+            *vel += (target.clamp(0.0, 1.0) - *vel) * 0.5;
+            out.taste_used = true;
+        }
+    }
+    out.notes.sort_by_key(|n| (n.start, n.key));
+    out
+}
+
+/// Pitch classes present throughout a proposed answer wherever backing MIDI sounds.
+fn harmony_mask(project: &Project, target_slot: &str, on: f64, off: f64) -> u16 {
+    let any_solo = project.tracks.iter().any(|track| track.solo);
+    let mut edges = Vec::new();
+    for track in &project.tracks {
+        let TrackKind::Instrument { instrument } = &track.kind else {
+            continue;
+        };
+        if track.mute
+            || (any_solo && !track.solo)
+            || matches!(
+                instrument,
+                Instrument::Slicer { .. }
+                    | Instrument::Sampler {
+                        mode: SamplerMode::Kit { .. }
+                    }
+            )
+            || track.role == TrackRole::Drums
+        {
+            continue;
+        }
+        for clip in &track.clips {
+            let Clip::PatternClip {
+                slot,
+                start,
+                len,
+                offset,
+                muted: false,
+                ..
+            } = clip
+            else {
+                continue;
+            };
+            let start = *start as f64;
+            let clip_end = start + *len as f64;
+            if slot == target_slot || start >= off || clip_end <= on {
+                continue;
+            }
+            let slot = &project.slots[slot];
+            let pattern = &project.patterns[&slot.variants[slot.active]];
+            let period = pattern.length_ticks as f64;
+            let base = start - *offset as f64;
+            let warp = |t| swing_warp(t, pattern.swing * 80.0);
+            for note in pattern
+                .notes
+                .iter()
+                .filter(|n| n.vel > 0.0 && n.start < pattern.length_ticks)
+            {
+                let note_on = base + warp(note.start);
+                let note_off = base + warp(note.start + note.len);
+                let first = (((on - note_off) / period).floor() + 1.0).max(0.0) as u64;
+                let end = ((off.min(clip_end) - note_on) / period).ceil().max(0.0) as u64;
+                let pc = (i32::from(note.key) + note.detune.round() as i32).rem_euclid(12) as usize;
+                for pass in first..end {
+                    let shift = pass as f64 * period;
+                    let hit = note_on + shift;
+                    let release = (note_off + shift).min(clip_end).min(off);
+                    if hit >= start && hit.max(on) < release {
+                        edges.push((hit.max(on), pc, 1_i32));
+                        edges.push((release, pc, -1_i32));
+                    }
+                }
+            }
+        }
+    }
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut allowed = 0x0fff;
+    let mut counts = [0; 12];
+    let mut edges = edges.into_iter().peekable();
+    while let Some((time, pc, delta)) = edges.next() {
+        counts[pc] += delta;
+        if edges.peek().is_some_and(|edge| edge.0 == time) {
+            continue;
+        }
+        let mask = counts
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (pc, &count)| mask | (u16::from(count > 0) << pc));
+        if mask != 0 {
+            allowed &= mask;
+        }
+    }
+    allowed
 }
 
 /// A note's musical identity for change counting: `(key, start, len,

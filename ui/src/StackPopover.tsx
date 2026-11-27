@@ -40,6 +40,7 @@ export default function StackPopover(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
   slotId: string;
+  clipId: string;
   /** px offset of the anchor clip's left edge inside the lane's clip
    * area — the popover docks under that edge. */
   leftPx: number;
@@ -125,7 +126,7 @@ export default function StackPopover(props: {
   const roll = () =>
     run({
       cmd: "dice",
-      args: { slot: props.slotId, strength: props.diceStrength() },
+      args: { slot: props.slotId, clip: props.clipId, strength: props.diceStrength() },
     });
 
   const duplicate = () =>

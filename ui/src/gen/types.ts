@@ -831,6 +831,10 @@ export type Command =
   | {
       args: {
         /**
+         * Id of a pattern clip using this slot, for arrangement context.
+         */
+        clip?: string | null;
+        /**
          * `"rhythm"` | `"pitch"` | `"velocity"` | `"all"`
          * (default `"all"`).
          */
@@ -849,9 +853,8 @@ export type Command =
          */
         strength: number;
         /**
-         * `false` ignores the active taste profile (default `true` —
-         * the roll leans on the profile's learned swing and role
-         * velocities).
+         * `false` ignores the active taste profile (default `true`).
+         * Clip-context rolls use its velocity mean on the new notes.
          */
         use_taste?: boolean | null;
         [k: string]: unknown;

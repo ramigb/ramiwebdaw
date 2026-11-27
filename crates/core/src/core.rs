@@ -1566,11 +1566,19 @@ impl Core {
             ),
             Command::Dice {
                 slot,
+                clip,
                 strength,
                 seed,
                 focus,
                 use_taste,
-            } => self.dice(&slot, strength, seed, focus.as_deref(), use_taste, &origin),
+            } => self.dice(
+                (&slot, clip.as_deref()),
+                strength,
+                seed,
+                focus.as_deref(),
+                use_taste,
+                &origin,
+            ),
             Command::SetKeeper { slot, index } => self.set_keeper(&slot, index, &origin),
             Command::CleanStack { slot } => self.clean_stack(&slot, &origin),
             Command::RemoveAlternative { slot, index } => {
@@ -7784,14 +7792,10 @@ impl Core {
         })
     }
 
-    /// `dice`: validates the args, runs the seeded mutator pipeline
-    /// (dice.rs — deterministic: same seed + same active pattern →
-    /// identical notes) on the slot's active pattern, then appends the
-    /// result as a new active variant with a `dice` origin, all inside
-    /// ONE commit (one undo step).
+    /// Roll the slot's active pattern and append one undoable alternative.
     fn dice(
         &mut self,
-        slot: &str,
+        (slot, clip): (&str, Option<&str>),
         strength: f64,
         seed: Option<u64>,
         focus: Option<&str>,
@@ -7823,6 +7827,29 @@ impl Core {
             .slots
             .get(slot)
             .ok_or_else(|| unknown_slot_err(&project, slot))?;
+        let clip = if let Some(id) = clip {
+            let (_, clip) = resolve_clip(&project, id)?;
+            if !matches!(clip, Clip::PatternClip { slot: linked, .. } if linked == slot) {
+                let valid = project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| &t.clips)
+                    .filter_map(|c| match c {
+                        Clip::PatternClip {
+                            id, slot: linked, ..
+                        } if linked == slot => Some(id.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(invalid_args(format!(
+                    "clip \"{id}\" must be a pattern clip linked to slot \"{slot}\". Use one of [{valid}] or omit clip."
+                )));
+            }
+            Some(clip)
+        } else {
+            None
+        };
         // Materialize guarantees a non-empty `variants`, an in-range
         // `active`, and that every variant id resolves to a pattern.
         let active_pid = sl.variants[sl.active].clone();
@@ -7882,7 +7909,12 @@ impl Core {
         } else {
             dice::TastePull::default()
         };
-        let out = dice::mutate_full(active, &kind, strength, seed, focus, pull);
+        let out = match clip {
+            Some(clip) if focus == dice::Focus::All => {
+                dice::vary_clip(active, &kind, strength, seed, pull, &project, clip)
+            }
+            _ => dice::mutate_full(active, &kind, strength, seed, focus, pull),
+        };
         let changed = dice::changed_notes(&active.notes, &out.notes);
         let mut notes = out.notes;
         for n in &mut notes {

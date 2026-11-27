@@ -248,6 +248,7 @@ fn command_dice_sig(
         core,
         Command::Dice {
             slot: slot.to_string(),
+            clip: None,
             strength,
             seed,
             focus: None,
@@ -369,6 +370,7 @@ fn dice_1000_seeds_in_key_inside_pattern_non_empty() {
             &mut core,
             Command::Dice {
                 slot: slot_id.to_string(),
+                clip: None,
                 strength: 0.9,
                 seed: Some(seed),
                 focus: None,
@@ -423,6 +425,7 @@ fn dice_adds_active_alternative_with_dice_origin() {
         &mut core,
         Command::Dice {
             slot: slot.clone(),
+            clip: None,
             strength: 0.7,
             seed: Some(99),
             focus: None,
@@ -472,6 +475,7 @@ fn dice_adds_active_alternative_with_dice_origin() {
         &mut core,
         Command::Dice {
             slot: slot.clone(),
+            clip: None,
             strength: 0.5,
             seed: None,
             focus: Some("rhythm".to_string()),
@@ -495,6 +499,7 @@ fn dice_errors_are_fixable() {
     let (_t, _p, slot) = make_slot(&mut core, None, &drum_new_notes());
     let dice = |slot: &str, strength: f64, focus: Option<&str>| Command::Dice {
         slot: slot.to_string(),
+        clip: None,
         strength,
         seed: None,
         focus: focus.map(str::to_string),
@@ -578,6 +583,7 @@ fn dice_rhythm_focus_varies_swing() {
             &mut core,
             Command::Dice {
                 slot: slot.clone(),
+                clip: None,
                 strength: 0.7,
                 seed: Some(seed),
                 focus: Some("rhythm".to_string()),
@@ -595,4 +601,157 @@ fn dice_rhythm_focus_varies_swing() {
         }
     }
     assert!(wrote_swing, "no command roll wrote a new swing");
+}
+
+fn place(core: &mut Core, track: &str, slot: &str, start: u64, len: u64) -> String {
+    dispatch(
+        core,
+        Command::AddPatternClip {
+            track: track.into(),
+            slot: Some(slot.into()),
+            pattern: None,
+            start,
+            len: Some(len),
+        },
+    )["clip_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn clip_roll(slot: &str, clip: &str, strength: f64, seed: u64) -> Command {
+    Command::Dice {
+        slot: slot.into(),
+        clip: Some(clip.into()),
+        strength,
+        seed: Some(seed),
+        focus: None,
+        use_taste: None,
+    }
+}
+
+#[test]
+fn clip_dice_answers_the_selected_linked_placement_and_undoes_once() {
+    use rdaw_core::BAR_TICKS;
+
+    let mut core = Core::new_empty();
+    dispatch(
+        &mut core,
+        Command::SetKey {
+            root: "C".into(),
+            scale: "major".into(),
+        },
+    );
+    let (lead, pattern, slot) = make_slot(
+        &mut core,
+        Some("synth_basic"),
+        &[new_note(60, 0), new_note(62, 960), new_note(64, 1920)],
+    );
+    let first = place(&mut core, &lead, &slot, 0, BAR_TICKS);
+    let second = place(&mut core, &lead, &slot, BAR_TICKS, BAR_TICKS);
+
+    let (backing, _, backing_slot) = make_slot(
+        &mut core,
+        Some("synth_basic"),
+        &[NewNote {
+            len: BAR_TICKS / 2,
+            ..new_note(55, 0)
+        }],
+    );
+    // The first clip's answer hears G from the repeated half-bar pattern.
+    let backing_pattern = core.project().slots[&backing_slot].variants[0].clone();
+    dispatch(
+        &mut core,
+        Command::SetPatternLength {
+            pattern: backing_pattern,
+            length_ticks: BAR_TICKS / 2,
+            resize_clips: None,
+        },
+    );
+    place(&mut core, &backing, &backing_slot, 0, BAR_TICKS);
+
+    let (backing, _, backing_slot) = make_slot(
+        &mut core,
+        Some("synth_basic"),
+        &[NewNote {
+            len: BAR_TICKS,
+            ..new_note(53, 0)
+        }],
+    );
+    place(&mut core, &backing, &backing_slot, BAR_TICKS, BAR_TICKS);
+    let (muted, _, muted_slot) = make_slot(
+        &mut core,
+        Some("synth_basic"),
+        &[NewNote {
+            len: BAR_TICKS,
+            ..new_note(55, 0)
+        }],
+    );
+    place(&mut core, &muted, &muted_slot, BAR_TICKS, BAR_TICKS);
+    dispatch(
+        &mut core,
+        Command::SetTrackMute {
+            track: muted,
+            mute: true,
+        },
+    );
+
+    let before = core.project().clone();
+    let source = sig(&before.patterns[&pattern].notes);
+    let mut second_answer = None;
+    for (clip, pc) in [(&first, 7), (&second, 5), (&second, 5)] {
+        let result = dispatch(&mut core, clip_roll(&slot, clip, 0.5, 42));
+        let pid = result["pattern_id"].as_str().unwrap();
+        let after = core.project();
+        let out = sig(&after.patterns[pid].notes);
+        assert_eq!(&out[..source.len()], source.as_slice());
+        assert_eq!(out.len(), source.len() + 1);
+        let answer = *out.last().unwrap();
+        assert_eq!(answer.0 % 12, pc);
+        if clip == &second {
+            assert_eq!(*second_answer.get_or_insert(answer), answer);
+        }
+        assert_eq!(after.slots[&slot].variants, [pattern.as_str(), pid]);
+        assert_eq!(after.slots[&slot].active, 1);
+        for clip in [&first, &second] {
+            let stack = core
+                .query(Query::GetSlot {
+                    slot: None,
+                    clip: Some(clip.clone()),
+                })
+                .unwrap();
+            assert_eq!(stack["active"], json!(1));
+        }
+        dispatch(&mut core, Command::Undo {});
+        assert_eq!(core.project().slots[&slot], before.slots[&slot]);
+        assert!(!core.project().patterns.contains_key(pid));
+    }
+}
+
+#[test]
+fn clip_dice_drums_keep_the_original_hits_and_swing() {
+    let mut core = Core::new_empty();
+    let (track, pattern, slot) = make_slot(&mut core, None, &drum_new_notes());
+    dispatch(
+        &mut core,
+        Command::SetSwing {
+            pattern: pattern.clone(),
+            amount: 0.4,
+        },
+    );
+    let clip = place(&mut core, &track, &slot, 0, rdaw_core::BAR_TICKS);
+    let source = core.project().patterns[&pattern].clone();
+    for (strength, count) in [(0.1, 1), (0.9, 3), (0.9, 3)] {
+        let result = dispatch(&mut core, clip_roll(&slot, &clip, strength, 19));
+        let after = core.project();
+        let out = &after.patterns[result["pattern_id"].as_str().unwrap()];
+        assert_invariants(&out.notes, out.length_ticks, "clip dice drum fill");
+        let before: HashSet<_> = sig(&source.notes).into_iter().collect();
+        let actual: HashSet<_> = sig(&out.notes).into_iter().collect();
+        assert!(before.is_subset(&actual));
+        assert_eq!(actual.len() - before.len(), count);
+        assert!(actual.difference(&before).all(|hit| hit.1 >= 2880));
+        assert_eq!(out.swing, source.swing);
+        dispatch(&mut core, Command::Undo {});
+    }
 }

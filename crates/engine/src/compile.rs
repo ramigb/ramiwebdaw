@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use rdaw_core::model::swing_warp;
 use rdaw_core::{
     effect_params, AutomationTarget, Clip, EffectKind, Instrument, Pad, PadMode, Project,
     SamplerMode, Strip, TrackKind, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, PPQ, SEND_MAX_DB,
@@ -1389,25 +1390,6 @@ fn track_render_order(buses: &[BusStrip], n_tracks: u32) -> Vec<u32> {
     // keep index order; the engine self-keys the backwards edge.
     order.extend((0..n as u32).filter(|&a| !placed[a as usize]));
     order
-}
-
-/// Warp a pattern-relative start `t` (ticks) by a pattern's swing:
-/// inside each 8th-note cell of 480 ticks (measured from the pattern
-/// start) the map is piecewise-linear — `[0,240]→[0,240+d]` and
-/// `[240,480]→[240+d,480]` with `d = swing × 80` ticks — so every 2nd
-/// 16th is delayed while even 16ths and the cell end never move (swing
-/// 1.0 = triplet feel: a 16th at 240 lands at 320; 0.5 lands at 280).
-/// Monotonic with fixed cell ends, so a warped start stays inside its
-/// cell and can never cross the clip or pattern end. Note lengths are
-/// unchanged; the document notes are never touched.
-fn swing_warp(t: u64, d: f64) -> f64 {
-    let tp = (t % 480) as f64;
-    let warped = if tp <= 240.0 {
-        tp * (240.0 + d) / 240.0
-    } else {
-        240.0 + d + (tp - 240.0) * (240.0 - d) / 240.0
-    };
-    (t - t % 480) as f64 + warped
 }
 
 /// Decoded user audio for [`compile_with_audio`]: `AudioFile::hash` →

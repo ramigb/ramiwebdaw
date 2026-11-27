@@ -9,8 +9,8 @@ use rdaw_engine::{compile, render_offline};
 use serde_json::Value;
 
 const SR: u32 = 48_000;
-/// One second of audio — several kit hits at 90 BPM.
-const FRAMES: usize = 48_000;
+/// Three seconds cover the full bar at both test tempos.
+const FRAMES: usize = 3 * SR as usize;
 const BLOCK: usize = 512;
 
 fn dispatch(core: &mut Core, cmd: Command) -> Value {
@@ -77,7 +77,7 @@ fn preview_moment_renders_like_then() {
             notes: vec![note(36, 0), note(38, 960), note(36, 1920), note(42, 2880)],
         },
     );
-    dispatch(
+    let placed = dispatch(
         &mut core,
         Command::AddPatternClip {
             track,
@@ -105,10 +105,12 @@ fn preview_moment_renders_like_then() {
             notes: vec![note(50, 480)],
         },
     );
+    let before_dice = render_offline(&compile(&core.project(), SR), SR, FRAMES, BLOCK);
     dispatch(
         &mut core,
         Command::Dice {
             slot,
+            clip: Some(placed["clip_id"].as_str().unwrap().to_owned()),
             strength: 0.5,
             seed: Some(7),
             focus: None,
@@ -117,6 +119,10 @@ fn preview_moment_renders_like_then() {
     );
     let live = core.project();
     let render_live = render_offline(&compile(&live, SR), SR, FRAMES, BLOCK);
+    assert!(
+        max_abs_diff(&before_dice, &render_live) > 1e-3,
+        "the Dice fill changes the render"
+    );
     assert!(
         max_abs_diff(&render_a, &render_live) > 1e-3,
         "sanity: the live project renders differently after the edits"

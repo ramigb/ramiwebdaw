@@ -6024,6 +6024,13 @@ export class FakeTransport implements Transport {
         if (slot === undefined) {
           return err("invalid_args", this.unknownSlotMessage(args.slot));
         }
+        if (args.clip != null) {
+          const hit = this.resolveClip(args.clip);
+          if (!("clip" in hit)) return hit;
+          if (hit.clip.type !== "pattern_clip" || hit.clip.slot !== slot.id) {
+            return err("invalid_args", "Choose a pattern clip linked to this slot or omit clip.");
+          }
+        }
         const strength = args.strength;
         if (
           typeof strength !== "number" ||

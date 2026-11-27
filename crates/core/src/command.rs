@@ -1185,34 +1185,22 @@ pub enum Command {
 
     /// Roll a seeded musical variation of a slot's active pattern.
     ///
-    /// `slot`: id of an existing slot (a key of `get_context` →
-    /// `project.slots`; an unknown id errors and lists the valid ones).
-    /// Builds a new alternative from the slot's ACTIVE pattern with
-    /// deterministic seeded mutators — same seed + same source →
-    /// identical notes, so a good roll is reproducible by its seed
-    /// alone. Drum kits get ghost notes, hat swaps, open-hat accents,
-    /// kick displacement, an end-of-pattern fill and velocity humanize
-    /// (only pads that exist on the kit are used); synths and melodic
-    /// samplers get rhythmic displacement, octave jumps, scale-neighbour
-    /// moves and length changes (every note stays in the project key).
-    /// `strength`: 0–1, scales how many mutators run and how many notes
-    /// each touches (0.1 = subtle, 0.9 = wild). `seed`: any integer; omit
-    /// to derive one — the used seed is always returned. `focus`:
-    /// `"rhythm"` | `"pitch"` | `"velocity"` | `"all"` (default `"all"`)
-    /// picks which mutators may run. Rhythm/all rolls also draw a new
-    /// swing for the pattern, and with an active taste profile
-    /// (`use_taste`, default `true`; `false` ignores it) the swing draw
-    /// and the velocities lean toward the profile's learned means — the
-    /// result reports `taste_used`. The active pattern must have at
-    /// least one note. The new pattern is appended to the stack and made
-    /// active — every linked clip plays it. Returns
-    /// `{"pattern_id","index","seed","changed_notes","taste_used"}`.
-    /// Undoable — pattern + slot update are one undo step.
+    /// Pass the slot id and, optionally, a pattern clip that uses it.
+    /// With a clip and default focus, pitched patterns get a short answer
+    /// fitted to nearby sounding notes, and drum kits get an accent or
+    /// fill that keeps the original groove. Slot-only and focused rolls
+    /// use the mutator pipeline, with taste steering swing and velocity.
+    /// The active pattern needs notes. The roll appends one active
+    /// alternative for all linked clips, in one undo step.
+    /// Returns `{"pattern_id","index","seed","changed_notes","taste_used"}`.
     ///
-    /// Example: `{"cmd":"dice","args":{"slot":"sl3f9k1","strength":0.5,"seed":42,"focus":"all"}}`
+    /// Example: `{"cmd":"dice","args":{"slot":"sl3f9k1","clip":"cl5j8","strength":0.5,"seed":42}}`
     Dice {
         /// Id of the slot to vary.
         slot: String,
+        /// Id of a pattern clip using this slot, for arrangement context.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
         /// Variation intensity, 0–1.
         strength: f64,
         /// Reproducibility seed; omitted → derived, returned in the
@@ -1223,9 +1211,8 @@ pub enum Command {
         /// (default `"all"`).
         #[serde(default)]
         focus: Option<String>,
-        /// `false` ignores the active taste profile (default `true` —
-        /// the roll leans on the profile's learned swing and role
-        /// velocities).
+        /// `false` ignores the active taste profile (default `true`).
+        /// Clip-context rolls use its velocity mean on the new notes.
         #[serde(default)]
         use_taste: Option<bool>,
     },
@@ -4605,6 +4592,7 @@ mod tests {
             (
                 Command::Dice {
                     slot: String::new(),
+                    clip: None,
                     strength: 0.0,
                     seed: None,
                     focus: None,
@@ -5030,6 +5018,7 @@ mod tests {
             },
             Command::Dice {
                 slot: String::new(),
+                clip: None,
                 strength: 0.0,
                 seed: None,
                 focus: None,

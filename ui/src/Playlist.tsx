@@ -2175,8 +2175,9 @@ export default function Playlist(props: {
   /** The slot [ ] and Ctrl+Shift+D act on: the first selected pattern
    * clip's slot (timeline order). Audio clips have no slot; an empty
    * or audio-only selection gives undefined → no dispatch. */
-  const selectedStackSlot = (): string | undefined =>
-    selClips().find((c) => c.kind === "pattern" && c.slot !== undefined)?.slot;
+  const selectedStackClip = () =>
+    selClips().find((c) => c.kind === "pattern" && c.slot !== undefined);
+  const selectedStackSlot = () => selectedStackClip()?.slot;
 
   /** [ / ]: flip the selected clip's slot to the previous / next
    * alternative, wrapping around; lands on the next bar while
@@ -2213,11 +2214,11 @@ export default function Playlist(props: {
    * the roll lands on top of the stack, made active; the popover's
    * strength slider sets how wild it is. */
   const diceStack = () => {
-    const slotId = selectedStackSlot();
-    if (slotId === undefined) return;
+    const clip = selectedStackClip();
+    if (clip?.slot === undefined) return;
     run({
       cmd: "dice",
-      args: { slot: slotId, strength: diceStrength() },
+      args: { slot: clip.slot, clip: clip.id, strength: diceStrength() },
     });
   };
 
@@ -3505,6 +3506,7 @@ export default function Playlist(props: {
                           transport={props.transport}
                           context={props.context}
                           slotId={clip().slot ?? ""}
+                          clipId={clip().id}
                           leftPx={clip().start / TICKS_PER_PX}
                           diceStrength={diceStrength}
                           onDiceStrength={setDiceStrength}

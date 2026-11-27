@@ -503,6 +503,7 @@ fn history_labels_never_empty() {
         &mut core,
         Command::Dice {
             slot: slot.clone(),
+            clip: None,
             strength: 0.5,
             seed: Some(7),
             focus: None,

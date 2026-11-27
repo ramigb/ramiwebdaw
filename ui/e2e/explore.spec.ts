@@ -180,7 +180,8 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
   expect(patternIds).toHaveLength(1);
   const beatPid = patternIds[0];
   const want = beat.map(([key, step]) => `${key}:${step * STEP_TICKS}`).sort();
-  expect(cellSig(await getPatternNotes(page, beatPid))).toEqual(want);
+  const originalBeat = await getPatternNotes(page, beatPid);
+  expect(cellSig(originalBeat)).toEqual(want);
 
   // The moment the scrub must land on: the newest history entry right
   // after the beat — the project as it was at the end of this step.
@@ -209,6 +210,12 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
       .poll(() => getContext(page).then(variants), { timeout: 10_000 })
       .toHaveLength(i + 2);
   }
+  const rolled = variants(await getContext(page))?.[3];
+  expect(rolled).toBeTruthy();
+  const filledBeat = await getPatternNotes(page, rolled!);
+  expect(filledBeat.length).toBeGreaterThan(originalBeat.length);
+  expect(noteSig(filledBeat)).toEqual(expect.arrayContaining(noteSig(originalBeat)));
+
   // Original + 3 rolls, each roll a single history entry, the newest
   // alternative active.
   expect((await getContext(page)).project.slots?.[slot]?.active).toBe(3);

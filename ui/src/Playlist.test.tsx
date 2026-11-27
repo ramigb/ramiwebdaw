@@ -2011,7 +2011,7 @@ describe("playlist stacks", () => {
     expect(dice).toHaveLength(1);
     expect(dice[0][0]).toEqual({
       cmd: "dice",
-      args: { slot, strength: 0.5 },
+      args: { slot, clip, strength: 0.5 },
     });
     expect(callsOf(spy, "add_alternative")).toHaveLength(0);
     expect(callsOf(spy, "duplicate_clips")).toHaveLength(0);
