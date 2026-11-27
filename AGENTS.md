@@ -7,6 +7,10 @@ Claude is the reviewer: it reviews and merges every agent's work. These rules ke
 1. `CLAUDE.md`: the project rules. They apply to **every** agent, not just Claude.
 2. `docs/product.md` (what), `docs/architecture.md` (how), `docs/milestones.md` (order).
 
+## Your task
+If Rami points you to a brief in `docs/tasks/<agent>-<topic>.md`, it is your spec: branch, folder, done-when and out-of-scope are all there.
+Set its `Status:` line to `review` in your handoff commit.
+
 ## The 7 rules you must not break
 1. **Work on your own branch, in your own folder.** Never commit to `main`, `vst3` or any branch you did not create.
    Start from the branch Rami names (ask if he didn't):
