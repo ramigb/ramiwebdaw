@@ -51,6 +51,23 @@ To build an installer (written to `src-tauri/target/release/bundle/nsis/`):
 npm run tauri build
 ```
 
+### macOS app
+
+Needs the Xcode command line tools (`xcode-select --install`).
+
+```sh
+npm install
+npm run tauri dev
+```
+
+To build the app and a disk image (written to `src-tauri/target/release/bundle/macos/` and `.../dmg/`):
+
+```sh
+npm run tauri build -- --bundles app,dmg
+```
+
+The build is unsigned: on first launch, right-click the app and choose Open.
+
 ### In a browser (development, Linux/WSL)
 
 ```sh

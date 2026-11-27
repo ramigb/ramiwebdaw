@@ -63,7 +63,7 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
-      command: `npx vite --port ${vitePort} --strictPort`,
+      command: `npx vite --host 127.0.0.1 --port ${vitePort} --strictPort`,
       env: { VITE_RDAW_WS: `ws://127.0.0.1:${wsPort}` },
       // No url probe here either: closed-loopback connects hang inside WSL.
       wait: { stdout: /ready in/ },
