@@ -197,6 +197,111 @@ test("piano draw shows in steps", async ({ page }) => {
   await engine(page, { cmd: "new_project", args: {} });
 });
 
+test("right-drag erases notes in piano and steps as one gesture each", async ({
+  page,
+}) => {
+  const KICK = 36;
+  await page.goto("/");
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+  await page.goto("/");
+
+  const ctx = (await engine(page, { query: "get_context", args: {} })) as {
+    project: { patterns: Record<string, unknown> };
+  };
+  const patternId = Object.keys(ctx.project.patterns ?? {})[0];
+  expect(patternId, "default project has a pattern").toBeTruthy();
+  const seedNotes = [
+    { key: SNARE, start: 0, len: 240 },
+    { key: KICK, start: 0, len: 240 },
+  ];
+  await engine(page, {
+    cmd: "add_notes",
+    args: { pattern: patternId, notes: seedNotes },
+  });
+  const histCount = async (): Promise<number> => {
+    const r = (await engine(page, {
+      cmd: "list_history",
+      args: { limit: 200 },
+    })) as { entries: unknown[] };
+    return r.entries.length;
+  };
+  let history = await histCount();
+
+  await page.keyboard.press("F7");
+  const canvas = page.getByTestId("piano-canvas");
+  await expect(canvas).toBeVisible();
+  const geo = await pianoGeo(page);
+  await expect(page.getByTestId("piano-notes").locator("li")).toHaveCount(2);
+  const scroll = page.getByTestId("piano-scroll");
+  await scroll.evaluate((el, y) => {
+    el.scrollTop = Math.max(0, y - el.clientHeight / 2);
+  }, geo.canvasY(37));
+  const box = await canvas.boundingBox();
+  expect(box, "piano canvas has a bounding box").not.toBeNull();
+  const x = box!.x + geo.canvasX(geo.stepTicks / 2);
+  const snareY = box!.y + geo.canvasY(SNARE);
+  const kickY = box!.y + geo.canvasY(KICK);
+  await page.mouse.move(x, snareY);
+  await page.mouse.down({ button: "right" });
+  for (const f of [0.25, 0.5, 0.75]) {
+    await page.mouse.move(x, snareY + (kickY - snareY) * f);
+  }
+  expect(await histCount()).toBe(history);
+  await page.mouse.move(x, kickY);
+  await page.mouse.up({ button: "right" });
+  await expect(page.getByTestId("piano-notes").locator("li")).toHaveCount(0);
+  history += 1;
+  expect(await histCount()).toBe(history);
+  const afterPiano = (await engine(page, {
+    query: "get_pattern",
+    args: { pattern: patternId },
+  })) as { pattern: { notes: unknown[] } };
+  expect(afterPiano.pattern.notes).toHaveLength(0);
+
+  await engine(page, {
+    cmd: "add_notes",
+    args: { pattern: patternId, notes: seedNotes },
+  });
+  history += 1;
+  await page.keyboard.press("F6");
+  await expect(page.getByTestId("step-grid")).toBeVisible();
+  const snareCell = page.getByTestId(`step-${SNARE}-0`);
+  const kickCell = page.getByTestId(`step-${KICK}-0`);
+  await expect(snareCell).toHaveAttribute("aria-pressed", "true");
+  await expect(kickCell).toHaveAttribute("aria-pressed", "true");
+  await snareCell.scrollIntoViewIfNeeded();
+  await kickCell.scrollIntoViewIfNeeded();
+  const snareBox = await snareCell.boundingBox();
+  const kickBox = await kickCell.boundingBox();
+  expect(snareBox, "snare cell has a bounding box").not.toBeNull();
+  expect(kickBox, "kick cell has a bounding box").not.toBeNull();
+  const sx = snareBox!.x + snareBox!.width / 2;
+  const sy = snareBox!.y + snareBox!.height / 2;
+  const kx = kickBox!.x + kickBox!.width / 2;
+  const ky = kickBox!.y + kickBox!.height / 2;
+  await page.mouse.move(sx, sy);
+  await page.mouse.down({ button: "right" });
+  for (const f of [0.25, 0.5, 0.75]) {
+    await page.mouse.move(sx + (kx - sx) * f, sy + (ky - sy) * f);
+  }
+  expect(await histCount()).toBe(history);
+  await page.mouse.move(kx, ky);
+  await page.mouse.up({ button: "right" });
+  await expect(snareCell).toHaveAttribute("aria-pressed", "false");
+  await expect(kickCell).toHaveAttribute("aria-pressed", "false");
+  history += 1;
+  expect(await histCount()).toBe(history);
+  const afterSteps = (await engine(page, {
+    query: "get_pattern",
+    args: { pattern: patternId },
+  })) as { pattern: { notes: unknown[] } };
+  expect(afterSteps.pattern.notes).toHaveLength(0);
+
+  await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
+  await engine(page, { cmd: "new_project", args: {} });
+});
+
 // The M4 drag + instrument story against the live engine (C-111):
 // add a Basic Synth through the Browser, draw a note in its Piano
 // pattern, drag it with real mouse steps to another key and another

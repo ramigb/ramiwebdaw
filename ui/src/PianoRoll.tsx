@@ -151,7 +151,13 @@ type Drag =
       pendingDeselect: string | null;
     })
   | (DragBase & { kind: "resize"; orig: NoteView })
-  | (DragBase & { kind: "vel"; orig: NoteView[] });
+  | (DragBase & { kind: "vel"; orig: NoteView[] })
+  | (DragBase & {
+      kind: "erase";
+      ids: Set<string>;
+      lastX: number;
+      lastY: number;
+    });
 
 /** Velocity 0–1 committed/drawn at millistep precision. */
 const velFor = (v: number) =>
@@ -178,6 +184,9 @@ export default function PianoRoll(props: {
   const [preview, setPreview] = createSignal<
     Record<string, { key?: number; start?: number; len?: number; vel?: number }>
   >({});
+  const [erasePreview, setErasePreview] = createSignal<ReadonlySet<string>>(
+    new Set(),
+  );
   const [marquee, setMarquee] = createSignal<{
     x: number;
     y: number;
@@ -357,7 +366,10 @@ export default function PianoRoll(props: {
     const p = pattern();
     if (p === null) return [];
     const pv = preview();
-    return p.notes.map((n) => ({ ...n, ...(pv[n.id] ?? {}) }));
+    const erased = erasePreview();
+    return p.notes
+      .filter((n) => !erased.has(n.id))
+      .map((n) => ({ ...n, ...(pv[n.id] ?? {}) }));
   });
 
   // Multiplayer presence (M15): note id → the connected peers holding
@@ -550,6 +562,78 @@ export default function PianoRoll(props: {
     return null;
   };
 
+  const segmentIntersectsRect = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    rx0: number,
+    ry0: number,
+    rx1: number,
+    ry1: number,
+  ) => {
+    let tMin = 0;
+    let tMax = 1;
+    const dx = x1 - x0;
+    if (dx === 0) {
+      if (x0 < rx0 || x0 > rx1) return false;
+    } else {
+      let ta = (rx0 - x0) / dx;
+      let tb = (rx1 - x0) / dx;
+      if (ta > tb) [ta, tb] = [tb, ta];
+      tMin = Math.max(tMin, ta);
+      tMax = Math.min(tMax, tb);
+      if (tMin > tMax) return false;
+    }
+    const dy = y1 - y0;
+    if (dy === 0) {
+      if (y0 < ry0 || y0 > ry1) return false;
+    } else {
+      let ta = (ry0 - y0) / dy;
+      let tb = (ry1 - y0) / dy;
+      if (ta > tb) [ta, tb] = [tb, ta];
+      tMin = Math.max(tMin, ta);
+      tMax = Math.min(tMax, tb);
+      if (tMin > tMax) return false;
+    }
+    return true;
+  };
+
+  const collectEraseSegment = (
+    d: Extract<Drag, { kind: "erase" }>,
+    x: number,
+    y: number,
+  ) => {
+    let changed = false;
+    for (const n of notes()) {
+      const rx0 = n.start * PX_PER_TICK;
+      const rx1 = (n.start + n.len) * PX_PER_TICK;
+      const ry0 = yForKey(n.key);
+      const ry1 = ry0 + ROW_H;
+      if (
+        !segmentIntersectsRect(
+          d.lastX,
+          d.lastY,
+          x,
+          y,
+          rx0,
+          ry0,
+          rx1,
+          ry1,
+        )
+      ) {
+        continue;
+      }
+      if (!d.ids.has(n.id)) {
+        d.ids.add(n.id);
+        changed = true;
+      }
+    }
+    if (changed) setErasePreview(new Set(d.ids));
+    d.lastX = x;
+    d.lastY = y;
+  };
+
   /** A ghost note covers a grid point — ghosts are not editable, so a
    * click that lands on one must not draw a real note. */
   const hitGhost = (x: number, y: number): boolean => {
@@ -679,7 +763,8 @@ export default function PianoRoll(props: {
   };
 
   const onPointerDown = (e: PointerEvent) => {
-    if (e.button !== 0 || pattern() === null) return;
+    if ((e.button !== 0 && e.button !== 2) || pattern() === null) return;
+    if (e.button === 2 && readOnly()) return;
     e.preventDefault();
     rootEl?.focus();
     // Pointer capture keeps move/up events flowing off-canvas; jsdom's
@@ -691,6 +776,24 @@ export default function PianoRoll(props: {
     }
     const { x, y } = eventPos(e);
     const note = hitNote(x, y);
+    if (e.button === 2) {
+      const ids = new Set(note === null ? [] : [note.id]);
+      drag = {
+        kind: "erase",
+        ids,
+        startX: x,
+        startY: y,
+        lastX: x,
+        lastY: y,
+        moved: false,
+      };
+      setErasePreview(new Set(ids));
+      setHoverNoteId(null);
+      setHoverResizeId(null);
+      setHoverDrawTick(null);
+      setCursorMode("dragging");
+      return;
+    }
     if (note !== null) {
       if (onResizeEdge(note, x) && !e.shiftKey) {
         setHoverResizeId(note.id);
@@ -764,6 +867,14 @@ export default function PianoRoll(props: {
       }
       return;
     }
+    if (drag.kind === "erase") {
+      collectEraseSegment(drag, x, y);
+      setHoverNoteId(null);
+      setHoverResizeId(null);
+      setHoverDrawTick(null);
+      setCursorMode("dragging");
+      return;
+    }
     setHoverDrawTick(null);
     const dx = x - drag.startX;
     const dy = y - drag.startY;
@@ -835,6 +946,15 @@ export default function PianoRoll(props: {
     } catch {
       // no capture support in this environment
     }
+    if (d.kind === "erase") {
+      const ids = [...d.ids];
+      setErasePreview(new Set<string>());
+      if (!commit || ids.length === 0) return;
+      const pid = patternId();
+      if (pid === undefined) return;
+      run({ cmd: "remove_notes", args: { pattern: pid, note_ids: ids } });
+      return;
+    }
     if (d.kind === "empty") {
       const hadMarquee = d.moved;
       const shift = d.shift;
@@ -897,17 +1017,9 @@ export default function PianoRoll(props: {
     setCursorMode("draw");
   };
 
-  /** Right-clicking a note removes it via `remove_notes`. */
+  /** Right-click erase gestures commit on pointerup; the native menu stays closed. */
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
-    if (pattern() === null || readOnly()) return;
-    const rect = canvasEl?.getBoundingClientRect();
-    const x = e.clientX - (rect?.left ?? 0);
-    const y = e.clientY - (rect?.top ?? 0);
-    const note = hitNote(x, y);
-    const pid = patternId();
-    if (note === null || pid === undefined) return;
-    run({ cmd: "remove_notes", args: { pattern: pid, note_ids: [note.id] } });
   };
 
   // The keyboard column auditions through the same path the PC keys
@@ -1479,7 +1591,7 @@ export default function PianoRoll(props: {
             ref={scrollEl}
             class="piano-scroll"
             data-testid="piano-scroll"
-            title="Click empty space to draw a note; right-click a note to remove it; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
+            title="Click empty space to draw a note; right-click a note to remove it, or hold right-click and drag over notes to erase them; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
             style={{ position: "relative" }}
             onScroll={() => {
               // The ruler and velocity lane track the grid's horizontal

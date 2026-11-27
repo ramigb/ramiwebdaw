@@ -49,6 +49,8 @@ import {
 import "./steps.css";
 
 const STEP_TICKS = 240;
+const ERASE_DRAG_PX = 4;
+const ERASE_SAMPLE_PX = 8;
 
 /** `SLICER_ROOT_DEFAULT` in model.rs — the root a slicer row parse
  * falls back to when the reply's root_key is unusable. */
@@ -144,6 +146,9 @@ export default function StepSequencer(props: {
     key: number;
     step: number;
   } | null>(null);
+  const [erasePreview, setErasePreview] = createSignal<ReadonlySet<string>>(
+    new Set(),
+  );
   const [error, setError] = createSignal<UiError | null>(null);
   const [creating, setCreating] = createSignal(false);
 
@@ -321,6 +326,177 @@ export default function StepSequencer(props: {
   const select = (key: number, step: number) => {
     setSelected(notesAt(key, step).length > 0 ? { key, step } : null);
   };
+
+  type EraseDrag = {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    startKey: number;
+    startStep: number;
+    active: boolean;
+    ids: Set<string>;
+    pattern: string;
+    captureEl: Element | null;
+  };
+  let eraseDrag: EraseDrag | null = null;
+  let eraseContextMenuUntil = 0;
+
+  const eraseIdsForCell = (key: number, step: number) => {
+    if (notesAt(key, step).length === 0) return [];
+    const len = rowLength(key);
+    return (pattern()?.notes ?? []).flatMap((n) => {
+      if (n.key !== key || n.start % STEP_TICKS !== 0) return [];
+      return Math.floor(n.start / STEP_TICKS) % len === step ? [n.id] : [];
+    });
+  };
+
+  const collectEraseCell = (key: number, step: number) => {
+    const d = eraseDrag;
+    if (d === null || !d.active) return;
+    let changed = false;
+    for (const id of eraseIdsForCell(key, step)) {
+      if (!d.ids.has(id)) {
+        d.ids.add(id);
+        changed = true;
+      }
+    }
+    if (changed) setErasePreview(new Set(d.ids));
+  };
+
+  const eraseCellFromElement = (target: Element | null) => {
+    const cell = target?.closest("[data-step-key]");
+    if (cell == null) return null;
+    const key = Number(cell.getAttribute("data-step-key"));
+    const step = Number(cell.getAttribute("data-step-step"));
+    if (!Number.isInteger(key) || !Number.isInteger(step)) return null;
+    return { key, step };
+  };
+
+  const eraseCellFromEvent = (e: PointerEvent) => {
+    const target = e.target;
+    return eraseCellFromElement(target instanceof Element ? target : null);
+  };
+
+  const eraseCellAtPoint = (x: number, y: number) => {
+    let hit: Element | null = null;
+    try {
+      hit = document.elementFromPoint(x, y);
+    } catch {
+      hit = null;
+    }
+    return eraseCellFromElement(hit);
+  };
+
+  const endEraseListeners = () => {
+    window.removeEventListener("pointermove", onEraseWindowMove);
+    window.removeEventListener("pointerup", onEraseWindowUp);
+    window.removeEventListener("pointercancel", onEraseWindowCancel);
+  };
+
+  const finishErase = (commit: boolean) => {
+    const d = eraseDrag;
+    if (d === null) return;
+    endEraseListeners();
+    eraseDrag = null;
+    try {
+      d.captureEl?.releasePointerCapture(d.pointerId);
+    } catch {
+      // no capture support in this environment
+    }
+    if (commit && d.active) eraseContextMenuUntil = Date.now() + 250;
+    const ids = [...d.ids];
+    setErasePreview(new Set<string>());
+    if (!commit || !d.active || ids.length === 0) return;
+    run({ cmd: "remove_notes", args: { pattern: d.pattern, note_ids: ids } });
+  };
+
+  const onEraseWindowMove = (e: PointerEvent) => {
+    const d = eraseDrag;
+    if (d === null) return;
+    if (typeof e.pointerId === "number" && e.pointerId !== d.pointerId) return;
+    const eventCell =
+      eraseCellAtPoint(e.clientX, e.clientY) ?? eraseCellFromEvent(e);
+    const crossedCell =
+      eventCell !== null &&
+      (eventCell.key !== d.startKey || eventCell.step !== d.startStep);
+    if (!d.active) {
+      const dx = e.clientX - d.startX;
+      const dy = e.clientY - d.startY;
+      if (
+        Math.max(Math.abs(dx), Math.abs(dy)) < ERASE_DRAG_PX &&
+        !crossedCell
+      ) {
+        return;
+      }
+      d.active = true;
+      collectEraseCell(d.startKey, d.startStep);
+    }
+    if (eventCell !== null) collectEraseCell(eventCell.key, eventCell.step);
+    const x1 = e.clientX;
+    const y1 = e.clientY;
+    const distance = Math.hypot(x1 - d.lastX, y1 - d.lastY);
+    const samples = Math.max(1, Math.ceil(distance / ERASE_SAMPLE_PX));
+    for (let i = 1; i <= samples; i++) {
+      const x = d.lastX + ((x1 - d.lastX) * i) / samples;
+      const y = d.lastY + ((y1 - d.lastY) * i) / samples;
+      const cell = eraseCellAtPoint(x, y);
+      if (cell !== null) collectEraseCell(cell.key, cell.step);
+    }
+    d.lastX = x1;
+    d.lastY = y1;
+  };
+
+  const onEraseWindowUp = (e: PointerEvent) => {
+    const d = eraseDrag;
+    if (d === null) return;
+    if (typeof e.pointerId === "number" && e.pointerId !== d.pointerId) return;
+    finishErase(true);
+  };
+
+  const onEraseWindowCancel = (e: PointerEvent) => {
+    const d = eraseDrag;
+    if (d === null) return;
+    if (typeof e.pointerId === "number" && e.pointerId !== d.pointerId) return;
+    finishErase(false);
+  };
+
+  const beginErase = (e: PointerEvent, key: number, step: number) => {
+    if (e.button !== 2) return;
+    e.preventDefault();
+    select(key, step);
+    const pid = patternId();
+    if (readOnly() || pid === undefined || eraseDrag !== null) return;
+    const captureEl =
+      e.currentTarget instanceof Element ? e.currentTarget : null;
+    eraseDrag = {
+      pointerId: typeof e.pointerId === "number" ? e.pointerId : 0,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      startKey: key,
+      startStep: step,
+      active: false,
+      ids: new Set(),
+      pattern: pid,
+      captureEl,
+    };
+    try {
+      captureEl?.setPointerCapture(eraseDrag.pointerId);
+    } catch {
+      // no capture support in this environment
+    }
+    window.addEventListener("pointermove", onEraseWindowMove);
+    window.addEventListener("pointerup", onEraseWindowUp);
+    window.addEventListener("pointercancel", onEraseWindowCancel);
+  };
+
+  onCleanup(() => {
+    endEraseListeners();
+    eraseDrag = null;
+  });
 
   // Kit rows are drop targets for browser samples: dropping a
   // `kit:<name>` ref on a row commits one `update_pad` for that row's
@@ -643,7 +819,10 @@ export default function StepSequencer(props: {
                     )}
                   >
                     {(step) => {
-                      const on = () => notesAt(row.key, step).length > 0;
+                      const cellNotes = () => notesAt(row.key, step);
+                      const erasing = () =>
+                        cellNotes().some((n) => erasePreview().has(n.id));
+                      const on = () => cellNotes().length > 0 && !erasing();
                       const sel = () => {
                         const s = selected();
                         return s?.key === row.key && s.step === step;
@@ -663,15 +842,24 @@ export default function StepSequencer(props: {
                               playStep()! % rowLength(row.key) === step,
                           }}
                           data-testid={`step-${row.key}-${step}`}
+                          data-step-key={row.key}
+                          data-step-step={step}
                           aria-label={`${row.label} step ${step + 1}`}
                           aria-pressed={on()}
-                          title={`${row.label} step ${step + 1}: click toggles the note; right-click or Shift+click edits velocity and pitch.`}
+                          title={`${row.label} step ${step + 1}: click toggles the note; right-click or Shift+click edits velocity and pitch; hold right-click and drag over cells to erase them.`}
                           onClick={(e) => {
                             if (e.shiftKey) select(row.key, step);
                             else toggle(row.key, step);
                           }}
+                          onPointerDown={(e) => beginErase(e, row.key, step)}
                           onContextMenu={(e) => {
                             e.preventDefault();
+                            if (
+                              eraseDrag !== null ||
+                              Date.now() < eraseContextMenuUntil
+                            ) {
+                              return;
+                            }
                             select(row.key, step);
                           }}
                           onKeyDown={(e) => {

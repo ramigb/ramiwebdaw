@@ -17,6 +17,15 @@ afterEach(() => {
 const KICK = 36; // starter-kit kick pad key
 const SNARE = 38;
 
+const pointer = (
+  el: Element,
+  type: string,
+  init: MouseEventInit,
+) => fireEvent(el, new MouseEvent(type, { bubbles: true, ...init }));
+
+const windowPointer = (type: string, init: MouseEventInit) =>
+  window.dispatchEvent(new MouseEvent(type, init));
+
 const dispatch = async (
   transport: FakeTransport,
   cmd: { cmd: string; args: Record<string, unknown> },
@@ -133,6 +142,129 @@ describe("step sequencer", () => {
     await waitFor(() =>
       expect(cell().getAttribute("aria-pressed")).toBe("false"),
     );
+  });
+
+  it("holding right-click and dragging down over on-cells erases them in one remove_notes commit", async () => {
+    const { transport, pattern, getByTestId } = await renderWithKit();
+    await dispatch(transport, {
+      cmd: "toggle_step",
+      args: { pattern, key: KICK, step: 0 },
+    });
+    await dispatch(transport, {
+      cmd: "toggle_step",
+      args: { pattern, key: SNARE, step: 0 },
+    });
+    await waitFor(() => {
+      expect(getByTestId(`step-${KICK}-0`).getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+      expect(getByTestId(`step-${SNARE}-0`).getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+    });
+    const seeded = (await getPattern(transport, pattern)).notes.map((n) => n.id);
+    expect(seeded).toHaveLength(2);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    pointer(getByTestId(`step-${KICK}-0`), "pointerdown", {
+      button: 2,
+      clientX: 10,
+      clientY: 10,
+    });
+    pointer(getByTestId(`step-${SNARE}-0`), "pointermove", {
+      button: 2,
+      buttons: 2,
+      clientX: 10,
+      clientY: 44,
+    });
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "remove_notes",
+      ),
+    ).toHaveLength(0);
+    windowPointer("pointerup", { button: 2, clientX: 10, clientY: 44 });
+
+    await waitFor(() => {
+      const removes = spy.mock.calls
+        .map(([c]) => c as { cmd: string; args: Record<string, unknown> })
+        .filter((c) => c.cmd === "remove_notes");
+      expect(removes).toHaveLength(1);
+      expect(removes[0].args.pattern).toBe(pattern);
+      expect(removes[0].args.note_ids).toEqual(expect.arrayContaining(seeded));
+      expect(removes[0].args.note_ids).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(getByTestId(`step-${KICK}-0`).getAttribute("aria-pressed")).toBe(
+        "false",
+      );
+      expect(getByTestId(`step-${SNARE}-0`).getAttribute("aria-pressed")).toBe(
+        "false",
+      );
+    });
+  });
+
+  it("a right-click without dragging still opens the step editor instead of erasing", async () => {
+    const { transport, pattern, getByTestId } = await renderWithKit();
+    await dispatch(transport, {
+      cmd: "toggle_step",
+      args: { pattern, key: KICK, step: 0 },
+    });
+    await waitFor(() =>
+      expect(getByTestId(`step-${KICK}-0`).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+    const spy = vi.spyOn(transport, "dispatch");
+    const pos = { button: 2, clientX: 10, clientY: 10 };
+
+    pointer(getByTestId(`step-${KICK}-0`), "pointerdown", pos);
+    windowPointer("pointerup", pos);
+
+    await waitFor(() => getByTestId("step-vel-input"));
+    expect(
+      spy.mock.calls.filter(
+        ([c]) => (c as { cmd?: string }).cmd === "remove_notes",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("the eraser removes every repetition represented by a polymeter cell", async () => {
+    const { transport, pattern, getByTestId } = await renderWithKit();
+    await dispatch(transport, {
+      cmd: "set_row_length",
+      args: { pattern, key: KICK, steps: 12 },
+    });
+    await dispatch(transport, {
+      cmd: "toggle_step",
+      args: { pattern, key: KICK, step: 0 },
+    });
+    await waitFor(() =>
+      expect(getByTestId(`step-${KICK}-0`).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+    const seeded = (await getPattern(transport, pattern)).notes.map((n) => n.id);
+    expect(seeded).toHaveLength(2);
+    const spy = vi.spyOn(transport, "dispatch");
+    const cell = () => getByTestId(`step-${KICK}-0`);
+
+    pointer(cell(), "pointerdown", { button: 2, clientX: 10, clientY: 10 });
+    pointer(cell(), "pointermove", {
+      button: 2,
+      buttons: 2,
+      clientX: 10,
+      clientY: 20,
+    });
+    windowPointer("pointerup", { button: 2, clientX: 10, clientY: 20 });
+
+    await waitFor(() => {
+      const removes = spy.mock.calls
+        .map(([c]) => c as { cmd: string; args: Record<string, unknown> })
+        .filter((c) => c.cmd === "remove_notes");
+      expect(removes).toHaveLength(1);
+      expect(removes[0].args.note_ids).toEqual(expect.arrayContaining(seeded));
+      expect(removes[0].args.note_ids).toHaveLength(2);
+    });
   });
 
   it("a 12-step row shows 12 cells and toggling step 0 writes every position ≡ 0 (mod 12)", async () => {
