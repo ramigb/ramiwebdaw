@@ -77,6 +77,19 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     vision: () => true, // Current Gemini models are multimodal.
   },
   {
+    id: "openrouter",
+    label: "OpenRouter",
+    needsKey: true,
+    needsBaseUrl: false,
+    suggestedModels: [
+      "openai/gpt-4o-mini",
+      "deepseek/deepseek-chat-v3.1",
+      "google/gemini-2.5-flash",
+    ],
+    defaultModel: "openai/gpt-4o-mini",
+    vision: (model) => VISION_MODEL_HINT.test(model),
+  },
+  {
     id: "openai_compatible",
     label: "OpenAI-compatible (LM Studio, Ollama, …)",
     needsKey: false,
@@ -146,6 +159,13 @@ export function createRealModel(options: CreateModelOptions): LanguageModel {
       return createOpenAI({ apiKey, baseURL, fetch })(modelId);
     case "google":
       return createGoogleGenerativeAI({ apiKey, baseURL, fetch })(modelId);
+    case "openrouter":
+      return createOpenAICompatible({
+        name: "openrouter",
+        baseURL: baseURL ?? "https://openrouter.ai/api/v1",
+        apiKey,
+        fetch,
+      })(modelId);
     case "openai_compatible":
       return createOpenAICompatible({
         name: "openai-compatible",

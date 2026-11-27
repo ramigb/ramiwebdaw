@@ -4,12 +4,30 @@ import { createModel, PROVIDERS, providerById } from "./providers";
 const asV4 = (m: unknown): { provider: string; modelId: string } =>
   m as { provider: string; modelId: string };
 
+const asOpenAICompatibleV4 = (
+  m: unknown,
+): {
+  provider: string;
+  modelId: string;
+  config: {
+    url: (args: { modelId: string; path: string }) => string;
+  };
+} =>
+  m as {
+    provider: string;
+    modelId: string;
+    config: {
+      url: (args: { modelId: string; path: string }) => string;
+    };
+  };
+
 describe("PROVIDERS", () => {
-  it("lists the five providers with key/baseURL requirements", () => {
+  it("lists the six providers with key/baseURL requirements", () => {
     expect(PROVIDERS.map((p) => p.id)).toEqual([
       "anthropic",
       "openai",
       "google",
+      "openrouter",
       "openai_compatible",
       "scripted",
     ]);
@@ -23,6 +41,17 @@ describe("PROVIDERS", () => {
       "claude-sonnet-5-5",
       "claude-haiku-5-5",
     ]);
+    expect(providerById("openrouter")).toMatchObject({
+      label: "OpenRouter",
+      needsKey: true,
+      needsBaseUrl: false,
+      defaultModel: "openai/gpt-4o-mini",
+    });
+    expect(providerById("openrouter")?.suggestedModels).toEqual([
+      "openai/gpt-4o-mini",
+      "deepseek/deepseek-chat-v3.1",
+      "google/gemini-2.5-flash",
+    ]);
     expect(providerById("openai_compatible")).toMatchObject({
       needsKey: false,
       needsBaseUrl: true,
@@ -35,19 +64,21 @@ describe("PROVIDERS", () => {
     expect(providerById("scripted")?.suggestedModels).toContain("demo");
   });
 
-  it("flags vision support: anthropic/openai/google true, openai-compatible and scripted by model id", () => {
+  it("flags vision support: anthropic/openai/google true, openrouter/openai-compatible and scripted by model id", () => {
     // The hosted providers' current models are all multimodal.
     expect(providerById("anthropic")?.vision?.("claude-sonnet-5-5")).toBe(true);
     expect(providerById("openai")?.vision?.("gpt-x")).toBe(true);
     expect(providerById("google")?.vision?.("gemini-x")).toBe(true);
-    // A local server cannot be probed: default text-only, obvious vision
-    // hints count.
-    const local = providerById("openai_compatible");
-    expect(local?.vision?.("llama-3")).toBe(false);
-    expect(local?.vision?.("qwen2.5-7b-instruct")).toBe(false);
-    expect(local?.vision?.("llava-v1.6-34b")).toBe(true);
-    expect(local?.vision?.("qwen2-vl-7b")).toBe(true);
-    expect(local?.vision?.("gemma-3-12b-it")).toBe(true);
+    // OpenRouter and local servers cannot be probed: default text-only,
+    // obvious vision hints count.
+    for (const provider of ["openrouter", "openai_compatible"]) {
+      const info = providerById(provider);
+      expect(info?.vision?.("llama-3")).toBe(false);
+      expect(info?.vision?.("qwen2.5-7b-instruct")).toBe(false);
+      expect(info?.vision?.("llava-v1.6-34b")).toBe(true);
+      expect(info?.vision?.("qwen2-vl-7b")).toBe(true);
+      expect(info?.vision?.("gemma-3-12b-it")).toBe(true);
+    }
     // Scripted plans are text-only unless the plan name hints otherwise.
     expect(providerById("scripted")?.vision?.("demo")).toBe(false);
     expect(providerById("scripted")?.vision?.("spectrogram-vision")).toBe(true);
@@ -82,6 +113,37 @@ describe("createModel", () => {
     expect(google.provider).toBe("google.generative-ai");
     expect(google.modelId).toBe("gemini-x");
 
+    const openrouter = asOpenAICompatibleV4(
+      createModel({
+        provider: "openrouter",
+        model: "openai/gpt-4o-mini",
+        apiKey: "fake-key",
+      }),
+    );
+    expect(openrouter.provider).toBe("openrouter.chat");
+    expect(openrouter.modelId).toBe("openai/gpt-4o-mini");
+    expect(
+      openrouter.config.url({
+        modelId: "openai/gpt-4o-mini",
+        path: "/chat/completions",
+      }),
+    ).toBe("https://openrouter.ai/api/v1/chat/completions");
+
+    const openrouterOverride = asOpenAICompatibleV4(
+      createModel({
+        provider: "openrouter",
+        model: "openai/gpt-4o-mini",
+        apiKey: "fake-key",
+        baseURL: "https://proxy.example.test/v1",
+      }),
+    );
+    expect(
+      openrouterOverride.config.url({
+        modelId: "openai/gpt-4o-mini",
+        path: "/chat/completions",
+      }),
+    ).toBe("https://proxy.example.test/v1/chat/completions");
+
     const local = asV4(
       createModel({
         provider: "openai_compatible",
@@ -105,6 +167,9 @@ describe("createModel", () => {
   it("names the missing field in its errors", () => {
     expect(() =>
       createModel({ provider: "anthropic", model: "claude-sonnet-5-5" }),
+    ).toThrow(/apiKey/);
+    expect(() =>
+      createModel({ provider: "openrouter", model: "openai/gpt-4o-mini" }),
     ).toThrow(/apiKey/);
     expect(() => createModel({ provider: "openai", apiKey: "fake" })).toThrow(
       /"model"/,

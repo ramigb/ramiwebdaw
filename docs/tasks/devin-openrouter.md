@@ -1,7 +1,7 @@
 # Task: OpenRouter as its own agent provider
 
 - **Agent:** Devin · **Branch:** `devin/openrouter` from `main` · **Folder:** `../ramiwebdaw-devin-openrouter`
-- **Status:** open
+- **Status:** review
 - **Size:** small (about 20 lines of code plus tests)
 
 ## Why
