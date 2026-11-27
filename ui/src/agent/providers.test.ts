@@ -45,12 +45,12 @@ describe("PROVIDERS", () => {
       label: "OpenRouter",
       needsKey: true,
       needsBaseUrl: false,
-      defaultModel: "openai/gpt-4o-mini",
+      defaultModel: "deepseek/deepseek-v4.1-flash",
     });
     expect(providerById("openrouter")?.suggestedModels).toEqual([
-      "openai/gpt-4o-mini",
-      "deepseek/deepseek-chat-v3.1",
-      "google/gemini-2.5-flash",
+      "deepseek/deepseek-v4.1-flash",
+      "openai/gpt-6-luna",
+      "anthropic/claude-haiku-5.5",
     ]);
     expect(providerById("openai_compatible")).toMatchObject({
       needsKey: false,
@@ -116,15 +116,15 @@ describe("createModel", () => {
     const openrouter = asOpenAICompatibleV4(
       createModel({
         provider: "openrouter",
-        model: "openai/gpt-4o-mini",
+        model: "deepseek/deepseek-v4.1-flash",
         apiKey: "fake-key",
       }),
     );
     expect(openrouter.provider).toBe("openrouter.chat");
-    expect(openrouter.modelId).toBe("openai/gpt-4o-mini");
+    expect(openrouter.modelId).toBe("deepseek/deepseek-v4.1-flash");
     expect(
       openrouter.config.url({
-        modelId: "openai/gpt-4o-mini",
+        modelId: "deepseek/deepseek-v4.1-flash",
         path: "/chat/completions",
       }),
     ).toBe("https://openrouter.ai/api/v1/chat/completions");
@@ -132,14 +132,14 @@ describe("createModel", () => {
     const openrouterOverride = asOpenAICompatibleV4(
       createModel({
         provider: "openrouter",
-        model: "openai/gpt-4o-mini",
+        model: "deepseek/deepseek-v4.1-flash",
         apiKey: "fake-key",
         baseURL: "https://proxy.example.test/v1",
       }),
     );
     expect(
       openrouterOverride.config.url({
-        modelId: "openai/gpt-4o-mini",
+        modelId: "deepseek/deepseek-v4.1-flash",
         path: "/chat/completions",
       }),
     ).toBe("https://proxy.example.test/v1/chat/completions");
@@ -169,7 +169,7 @@ describe("createModel", () => {
       createModel({ provider: "anthropic", model: "claude-sonnet-5-5" }),
     ).toThrow(/apiKey/);
     expect(() =>
-      createModel({ provider: "openrouter", model: "openai/gpt-4o-mini" }),
+      createModel({ provider: "openrouter", model: "deepseek/deepseek-v4.1-flash" }),
     ).toThrow(/apiKey/);
     expect(() => createModel({ provider: "openai", apiKey: "fake" })).toThrow(
       /"model"/,

@@ -272,7 +272,8 @@ export default function AgentPanel(props: {
       provider: i.id,
       model: model() === "" ? undefined : model(),
       apiKey,
-      baseURL: baseURL() === "" ? undefined : baseURL(),
+      // The URL field is shared and hidden for keyed providers: a stale local URL must never get their key.
+      baseURL: i.needsBaseUrl && baseURL() !== "" ? baseURL() : undefined,
       fetch: tauriFetch,
     });
   };

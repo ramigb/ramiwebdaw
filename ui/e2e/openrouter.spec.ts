@@ -45,17 +45,49 @@ test("first-time user picks OpenRouter in the agent panel", async ({ page }) => 
 
     const model = page.getByTestId("agent-model");
     await expect(model).toBeVisible();
-    await expect(model).toHaveValue("openai/gpt-4o-mini");
+    await expect(model).toHaveValue("deepseek/deepseek-v4.1-flash");
     expect(await model.locator("option").allTextContents()).toEqual([
-      "openai/gpt-4o-mini",
-      "deepseek/deepseek-chat-v3.1",
-      "google/gemini-2.5-flash",
+      "deepseek/deepseek-v4.1-flash",
+      "openai/gpt-6-luna",
+      "anthropic/claude-haiku-5.5",
     ]);
 
     await shot(page, "openrouter-provider");
     await expectNoRawError(page);
     await expectIconButtonsLabeled(page);
     expect(openRouterRequests).toEqual([]);
+  } finally {
+    await cleanup(page);
+  }
+});
+
+test("switching from a local server to OpenRouter sends the key to OpenRouter, not the old URL", async ({
+  page,
+}) => {
+  test.setTimeout(30_000);
+  const hits: string[] = [];
+  // Fake both endpoints: nothing leaves the machine.
+  await page.route(/openrouter\.ai|localhost:1234/, (route) => {
+    hits.push(new URL(route.request().url()).host);
+    return route.fulfill({ status: 500, body: "fake" });
+  });
+  await freshDefaultProject(page);
+
+  try {
+    await page.getByTestId("first-run-hint-dismiss").click();
+    await page.getByRole("button", { name: "Agent", exact: true }).click();
+    const provider = page.getByTestId("agent-provider");
+    await provider.selectOption("openai_compatible");
+    await page.getByTestId("agent-base-url").fill("http://localhost:1234/v1");
+
+    await provider.selectOption("openrouter");
+    await page.getByTestId("agent-key").fill("sk-or-fake");
+    await page.getByTestId("agent-key-save").click();
+    await page.getByTestId("agent-prompt").fill("make a beat");
+    await page.getByTestId("agent-send").click();
+
+    await expect.poll(() => hits.length).toBeGreaterThan(0);
+    expect(hits.every((h) => h === "openrouter.ai")).toBe(true);
   } finally {
     await cleanup(page);
   }

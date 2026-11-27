@@ -82,11 +82,11 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     needsKey: true,
     needsBaseUrl: false,
     suggestedModels: [
-      "openai/gpt-4o-mini",
-      "deepseek/deepseek-chat-v3.1",
-      "google/gemini-2.5-flash",
+      "deepseek/deepseek-v4.1-flash",
+      "openai/gpt-6-luna",
+      "anthropic/claude-haiku-5.5",
     ],
-    defaultModel: "openai/gpt-4o-mini",
+    defaultModel: "deepseek/deepseek-v4.1-flash",
     vision: (model) => VISION_MODEL_HINT.test(model),
   },
   {
