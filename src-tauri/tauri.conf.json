@@ -26,7 +26,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": ["nsis", "app", "dmg"],
     "publisher": "RamiWebDAW contributors",
     "copyright": "Copyright (C) 2026 RamiWebDAW contributors. AGPL-3.0-or-later.",
     "category": "Music",
