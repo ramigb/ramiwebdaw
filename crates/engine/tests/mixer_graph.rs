@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use rdaw_core::{
     Clip, Command, Core, Effect, EffectKind, Instrument, NewNote, Note, Origin, Pad, Pattern,
     PatternOrigin, Project, ReturnBus, SamplerMode, Slot, Strip, Track, TrackKind, TrackRole,
-    BAR_TICKS, STEP_TICKS,
+    BAR_TICKS, MASTER_LIMITER_CEILING_DB, STEP_TICKS,
 };
 use rdaw_engine::{compile, render_offline};
 
@@ -263,10 +263,14 @@ fn sends_are_post_fader() {
 }
 
 /// The master strip's fader scales the summed signal — tracks AND the
-/// buses their sends reached — by its `volume_db`.
+/// buses their sends reached — by its `volume_db`. The track runs
+/// −6 dB so the summed signal stays below the stock master limiter's
+/// −0.3 dBFS ceiling at unity master (the master fader runs BEFORE
+/// the master inserts, so a hotter mix would hit the limiter at 0 dB
+/// and compress the measured difference).
 #[test]
 fn master_volume_scales_everything() {
-    let mut project = send_project(0.0, Some(-6.0));
+    let mut project = send_project(-6.0, Some(-6.0));
     let flat = render(&project);
     project.master.volume_db = -6.0;
     let down = render(&project);
@@ -337,4 +341,62 @@ fn insert_chain_is_iterated_but_passthrough() {
     });
     let out = render(&project);
     assert!(out.iter().all(|s| s.is_finite()));
+}
+
+/// Master fader runs BEFORE master inserts, so pushing the default
+/// project's master volume to +12 dB still hits the stock master
+/// limiter (`MASTER_LIMITER_CEILING_DB`, −0.3 dBFS) and never clips
+/// past the ceiling.
+#[test]
+fn master_boost_is_clamped_by_stock_master_limiter() {
+    let mut project = seeded_kick_project();
+    // Drive the kick track hot (0 dB → +6 dB) and boost master to
+    // +12 dB (clamped to +6 dB by compile_strip) so the pre-limiter
+    // signal is well above 0 dBFS.
+    for track in &mut project.tracks {
+        track.strip.volume_db = 6.0;
+    }
+    project.master.volume_db = 12.0;
+
+    // Verify the test signal is genuinely loud enough to exceed the
+    // ceiling if the limiter were bypassed.
+    let mut bypassed = project.clone();
+    for fx in &mut bypassed.master.fx {
+        fx.bypass = true;
+    }
+    let raw_peak = render(&bypassed)
+        .into_iter()
+        .fold(0.0f32, |p, s| p.max(s.abs()));
+    let ceiling = 10.0f64.powf(MASTER_LIMITER_CEILING_DB / 20.0) as f32;
+    assert!(
+        raw_peak > ceiling * 1.25,
+        "test signal must drive well past the ceiling without the limiter (peak {raw_peak}, ceiling {ceiling})"
+    );
+
+    let limited_peak = render(&project)
+        .into_iter()
+        .fold(0.0f32, |p, s| p.max(s.abs()));
+    assert!(
+        limited_peak > ceiling * 0.5,
+        "limited output should still be audible (peak {limited_peak})"
+    );
+    assert!(
+        limited_peak <= ceiling + 1e-4,
+        "master +12 dB must stay at or below the stock master limiter ceiling ({MASTER_LIMITER_CEILING_DB} dBFS = {ceiling:.5}, got {limited_peak:.5})"
+    );
+}
+
+/// Master at the −120 dB fader floor with the stock master limiter
+/// still renders silence.
+#[test]
+fn master_minus_120db_with_limiter_is_silent() {
+    let mut project = seeded_kick_project();
+    project.master.volume_db = -120.0;
+    let peak = render(&project)
+        .into_iter()
+        .fold(0.0f32, |p, s| p.max(s.abs()));
+    assert!(
+        peak < 1e-6,
+        "master at -120 dB with stock limiter must be silent (peak {peak})"
+    );
 }

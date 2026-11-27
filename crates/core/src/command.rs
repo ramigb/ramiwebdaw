@@ -916,6 +916,40 @@ pub enum Command {
         delta: Option<u64>,
     },
 
+    /// Copy every clip that overlaps `[start, end)` to `to` (ticks,
+    /// PPQ 960, 4/4: 1 bar = 3840, 1 beat = 960, 1 step = 240).
+    ///
+    /// `start`, `end`: source range `[start, end)` in ticks (`end > start`).
+    /// `to`: destination start tick for the copied range — each copied
+    /// clip keeps its offset from `start`, so content at `start + d`
+    /// lands at `to + d`. A clip that crosses `start` or `end` is copied
+    /// trimmed to the range while keeping its content at the same
+    /// relative position (pattern offsets wrap into the pattern loop;
+    /// audio take `src_offset_sec` advances by the trimmed head at the
+    /// current tempo, and cut edges clear their fade). Pattern copies
+    /// stay linked to the same slot, like `duplicate_clips`; audio clips
+    /// keep their takes, gain and kept fades.
+    /// `tracks`: optional list of track ids to include; omitted or
+    /// `null` copies across all tracks (unknown track ids error and list
+    /// the valid ones).
+    /// Clips already at the target are left alone — copies are added on
+    /// top. An empty range (no overlapping clips) copies nothing:
+    /// `changed:false`, no undo step. Returns `{"clip_ids":[...]}`.
+    /// Undoable — one call is one undo step.
+    ///
+    /// Example: `{"cmd":"duplicate_range","args":{"start":15360,"end":46080,"to":92160}}`
+    DuplicateRange {
+        /// Source range start in ticks (inclusive).
+        start: u64,
+        /// Source range end in ticks (exclusive; must be > `start`).
+        end: u64,
+        /// Destination start tick for the copied range.
+        to: u64,
+        /// Optional track ids to copy from; omitted or `null` = all tracks.
+        #[serde(default)]
+        tracks: Option<Vec<String>>,
+    },
+
     /// Delete clips from their tracks.
     ///
     /// `clips`: ids of existing clips (clip ids are unique across
@@ -2523,6 +2557,35 @@ pub enum Command {
         path: String,
     },
 
+    /// Replace an imported audio file in place while keeping every clip
+    /// that references it.
+    ///
+    /// `audio`: id of an existing imported audio file (a key of
+    /// `get_context` → `project.audio`; an unknown id errors and lists
+    /// the valid audio ids with names). `path`: a `.wav` or `.mp3` file
+    /// on this machine; read-only, probed and hashed with BLAKE3 into
+    /// the project media dir just like `import_audio`. Updates the
+    /// existing `project.audio[<audio>]` entry in place (`hash`, `name`,
+    /// `sample_rate`, `channels`, `frames`) while keeping its `id` and
+    /// `order`, so every clip take pointing at that id follows
+    /// automatically. Clips keep their start, length, takes and fades —
+    /// if the new file is shorter than a clip, playback simply ends
+    /// early. Replacing with the exact same bytes (matching the current
+    /// hash) is a no-op (`changed:false`, no undo step); bytes matching
+    /// a different audio entry still replace this one. Returns
+    /// `{"audio_id":"<id>","hash":"<blake3>","frames":<u64>}`.
+    /// Undoable — undo restores the previous file metadata and hash in
+    /// one step.
+    ///
+    /// Example: `{"cmd":"replace_audio","args":{"audio":"a3f9k1","path":"/home/ada/samples/break_v2.wav"}}`
+    ReplaceAudio {
+        /// Existing audio id from `get_context` → `project.audio`.
+        audio: String,
+        /// Path to the replacement `.wav` or `.mp3` file on this machine;
+        /// read-only, never stored in the document.
+        path: String,
+    },
+
     /// Add a folder of audio samples to the local library.
     ///
     /// `path`: a directory on this machine; must exist (a missing or
@@ -3167,6 +3230,7 @@ impl Command {
             Command::TrimClip { .. } => "trim_clip",
             Command::SplitClip { .. } => "split_clip",
             Command::DuplicateClips { .. } => "duplicate_clips",
+            Command::DuplicateRange { .. } => "duplicate_range",
             Command::DeleteClips { .. } => "delete_clips",
             Command::SetClipMuted { .. } => "set_clip_muted",
             Command::SetClipGain { .. } => "set_clip_gain",
@@ -3231,6 +3295,7 @@ impl Command {
             Command::SetMcpServer { .. } => "set_mcp_server",
             Command::ExportMix { .. } => "export_mix",
             Command::ImportAudio { .. } => "import_audio",
+            Command::ReplaceAudio { .. } => "replace_audio",
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
             Command::AddTasteNote { .. } => "add_taste_note",
@@ -3295,6 +3360,7 @@ impl Command {
                 | Command::TrimClip { .. }
                 | Command::SplitClip { .. }
                 | Command::DuplicateClips { .. }
+                | Command::DuplicateRange { .. }
                 | Command::DeleteClips { .. }
                 | Command::SetClipMuted { .. }
                 | Command::SetClipGain { .. }
@@ -3340,6 +3406,7 @@ impl Command {
                 | Command::SetAutomationPoints { .. }
                 | Command::RemoveAutomationLane { .. }
                 | Command::ImportAudio { .. }
+                | Command::ReplaceAudio { .. }
         )
     }
 }
@@ -4517,6 +4584,15 @@ mod tests {
                 },
                 "duplicate_clips",
             ),
+            (
+                Command::DuplicateRange {
+                    start: 0,
+                    end: 0,
+                    to: 0,
+                    tracks: None,
+                },
+                "duplicate_range",
+            ),
             (Command::DeleteClips { clips: vec![] }, "delete_clips"),
             (
                 Command::SetClipMuted {
@@ -4738,6 +4814,13 @@ mod tests {
                     path: String::new(),
                 },
                 "import_audio",
+            ),
+            (
+                Command::ReplaceAudio {
+                    audio: String::new(),
+                    path: String::new(),
+                },
+                "replace_audio",
             ),
             (
                 Command::AddLibraryFolder {
@@ -4971,6 +5054,12 @@ mod tests {
                 clips: vec![],
                 delta: None,
             },
+            Command::DuplicateRange {
+                start: 0,
+                end: 0,
+                to: 0,
+                tracks: None,
+            },
             Command::DeleteClips { clips: vec![] },
             Command::SetClipMuted {
                 clips: vec![],
@@ -5051,6 +5140,10 @@ mod tests {
             },
             Command::SetEnergyPoints { points: vec![] },
             Command::ImportAudio {
+                path: String::new(),
+            },
+            Command::ReplaceAudio {
+                audio: String::new(),
                 path: String::new(),
             },
             Command::RestoreMoment {

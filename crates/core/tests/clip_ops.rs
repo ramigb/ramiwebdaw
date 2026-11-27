@@ -1525,3 +1525,179 @@ fn trim_clip_clamps_fades_into_the_new_len() {
     let (_, fi, fo, _) = audio_clip(&core, &track, &clip);
     assert_eq!((fi, fo), (1000, 900));
 }
+
+#[test]
+fn duplicate_range_copies_multi_track_trims_edges_and_undoes_in_one_step() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = write_wav(dir.path(), "loop", 192_000); // 4 s = 8 beats at 120 BPM
+    let mut core = Core::new_empty();
+    dispatch(&mut core, Command::SetTempo { bpm: 120.0 });
+
+    // Track 1: pattern clips — one crossing left edge, one inside, one crossing right edge,
+    // plus an existing clip at the destination that must be left untouched.
+    let t1 = add_track(&mut core);
+    let (_pat, slot) = create_pattern(&mut core, &t1);
+    let _c_left = add_clip(&mut core, &t1, &slot, 0, Some(BAR_TICKS)); // [0, 3840)
+    let _c_right = add_clip(&mut core, &t1, &slot, BAR_TICKS, Some(BAR_TICKS)); // [3840, 7680)
+    let c_dest = add_clip(&mut core, &t1, &slot, 4 * BAR_TICKS, Some(BAR_TICKS)); // existing at target
+
+    // Track 2: audio clip crossing both edges of [960, 4800) with fades on both ends.
+    let (t2, a_clip) = audio_fixture(&mut core, &wav);
+    dispatch(
+        &mut core,
+        Command::TrimClip {
+            clip: a_clip.clone(),
+            start: None,
+            len: Some(2 * BAR_TICKS),
+        },
+    );
+    dispatch(
+        &mut core,
+        Command::SetClipFades {
+            clip: a_clip.clone(),
+            fade_in: Some(120),
+            fade_out: Some(120),
+            curve: None,
+        },
+    );
+
+    // Copy [960, 4800) (1 bar = 3840 ticks) to bar 5 (4 * BAR_TICKS = 15360).
+    let range_start = 960;
+    let range_end = BAR_TICKS + 960;
+    let target = 4 * BAR_TICKS;
+    let v = dispatch(
+        &mut core,
+        Command::DuplicateRange {
+            start: range_start,
+            end: range_end,
+            to: target,
+            tracks: None,
+        },
+    );
+    let new_ids: Vec<String> = v["clip_ids"]
+        .as_array()
+        .expect("clip_ids")
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(new_ids.len(), 3, "2 pattern clips + 1 audio clip");
+
+    // Pattern clip 1 crossed left edge: [960, 3840) -> start=target, len=2880, offset=960, linked.
+    assert_eq!(
+        clip(&core, &t1, &new_ids[0]),
+        (target, 2880, 960, false, slot.clone())
+    );
+    // Pattern clip 2 crossed right edge: [3840, 4800) -> start=target+2880, len=960, offset=0, linked.
+    assert_eq!(
+        clip(&core, &t1, &new_ids[1]),
+        (target + 2880, 960, 0, false, slot.clone())
+    );
+    // Existing clip at target is untouched.
+    assert_eq!(
+        clip(&core, &t1, &c_dest),
+        (target, BAR_TICKS, 0, false, slot.clone())
+    );
+
+    // Audio clip crossed both edges: start=target, len=3840, src_offset_sec=0.5 (960 ticks @ 120 BPM),
+    // both cut-edge fades cleared to 0.
+    let project = core.project();
+    let t2_track = project.tracks.iter().find(|t| t.id == t2).unwrap();
+    let copied_audio = t2_track
+        .clips
+        .iter()
+        .find(|c| matches!(c, Clip::AudioClip { id, .. } if id == &new_ids[2]))
+        .expect("copied audio clip");
+    match copied_audio {
+        Clip::AudioClip {
+            start,
+            len,
+            takes,
+            fade_in,
+            fade_out,
+            ..
+        } => {
+            assert_eq!((*start, *len), (target, BAR_TICKS));
+            assert!((takes[0].src_offset_sec - 0.5).abs() < 1e-9);
+            assert_eq!((*fade_in, *fade_out), (0, 0));
+        }
+        _ => panic!("expected audio clip"),
+    }
+
+    // Undo removes all three copies in one step.
+    dispatch(&mut core, Command::Undo {});
+    assert_eq!(clip_count(&core, &t1), 3);
+    assert_eq!(clip_count(&core, &t2), 1);
+
+    // `tracks` filter copies only the requested track.
+    let v = dispatch(
+        &mut core,
+        Command::DuplicateRange {
+            start: range_start,
+            end: range_end,
+            to: target,
+            tracks: Some(vec![t2.clone()]),
+        },
+    );
+    assert_eq!(v["clip_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(clip_count(&core, &t1), 3);
+    assert_eq!(clip_count(&core, &t2), 2);
+
+    // Empty range is a no-op with changed: false.
+    let r = core
+        .dispatch(
+            Command::DuplicateRange {
+                start: 10 * BAR_TICKS,
+                end: 12 * BAR_TICKS,
+                to: 20 * BAR_TICKS,
+                tracks: None,
+            },
+            user(),
+        )
+        .expect("empty range");
+    assert!(!r.changed);
+    assert_eq!(r.value["clip_ids"], serde_json::json!([]));
+}
+
+#[test]
+fn duplicate_range_errors_teach_the_fix() {
+    let mut core = Core::new_empty();
+    let t1 = add_track(&mut core);
+    let (_pat, slot) = create_pattern(&mut core, &t1);
+    add_clip(&mut core, &t1, &slot, 0, Some(BAR_TICKS));
+
+    let e = err(
+        &mut core,
+        Command::DuplicateRange {
+            start: BAR_TICKS,
+            end: BAR_TICKS,
+            to: 2 * BAR_TICKS,
+            tracks: None,
+        },
+    );
+    assert!(e.contains("end must be greater than start"), "{e}");
+
+    let e = err(
+        &mut core,
+        Command::DuplicateRange {
+            start: 0,
+            end: BAR_TICKS,
+            to: 2 * BAR_TICKS,
+            tracks: Some(vec!["ghost".to_string()]),
+        },
+    );
+    assert!(e.contains(&t1), "unknown track should list valid id: {e}");
+
+    let e = err(
+        &mut core,
+        Command::DuplicateRange {
+            start: 0,
+            end: BAR_TICKS,
+            to: i64::MAX as u64,
+            tracks: None,
+        },
+    );
+    assert!(
+        e.contains("maximum allowed \"to\""),
+        "overflow should give allowed to: {e}"
+    );
+}

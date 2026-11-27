@@ -88,9 +88,9 @@ function parsePeaksReply(value: unknown): PeaksView | null {
   return { buckets, peaks: out };
 }
 
-/** One-promise-per-audio-id view cache of `audio_peaks` replies, like
- * Playlist's — peaks are immutable per id; failures are evicted once
- * settled so a later mount retries. */
+/** One-promise-per-(audio id, content hash) view cache of `audio_peaks`
+ * replies, like Playlist's — keying by hash ensures `replace_audio`
+ * refetches; failures are evicted once settled so a later mount retries. */
 const peaksCache = new WeakMap<
   Transport,
   Map<string, Promise<PeaksView | null>>
@@ -99,22 +99,24 @@ const peaksCache = new WeakMap<
 function fetchPeaks(
   transport: Transport,
   audio: string,
+  hash: string,
 ): Promise<PeaksView | null> {
-  let byAudio = peaksCache.get(transport);
-  if (byAudio === undefined) {
-    byAudio = new Map();
-    peaksCache.set(transport, byAudio);
+  let byKey = peaksCache.get(transport);
+  if (byKey === undefined) {
+    byKey = new Map();
+    peaksCache.set(transport, byKey);
   }
-  let p = byAudio.get(audio);
+  const key = `${audio}:${hash}`;
+  let p = byKey.get(key);
   if (p === undefined) {
     p = transport
       .query({ query: "audio_peaks", args: { audio, buckets: PEAK_BUCKETS } })
       .then(parsePeaksReply)
       .catch(() => null);
-    byAudio.set(audio, p);
-    const store = byAudio;
+    byKey.set(key, p);
+    const store = byKey;
     void p.then((v) => {
-      if (v === null && store.get(audio) === p) store.delete(audio);
+      if (v === null && store.get(key) === p) store.delete(key);
     });
   }
   return p;
@@ -208,21 +210,27 @@ export default function SlicerView(props: {
   const markers = () => slicer().markers;
   const duration = () => fileSeconds(props.context(), audioId());
 
-  // Fetch the file's peaks once per audio id (the cache dedupes
-  // re-mounts); a swapped slicer file refetches.
-  let fetchedAudio: string | undefined;
+  // Fetch the file's peaks once per (audio id, content hash); a
+  // swapped slicer file or `replace_audio` refetches.
+  const audioHash = () => {
+    const aid = audioId();
+    if (aid === undefined) return "";
+    const h = props.context()?.project.audio?.[aid]?.hash;
+    return typeof h === "string" ? h : "";
+  };
+  let fetchedKey: string | undefined;
   createEffect(() => {
     const aid = audioId();
-    if (aid === fetchedAudio) return;
-    fetchedAudio = aid;
+    const hash = audioHash();
+    const key = aid === undefined ? undefined : `${aid}:${hash}`;
+    if (key === fetchedKey) return;
+    fetchedKey = key;
     setPeaks(null);
     if (aid === undefined) return;
-    let live = true;
-    void fetchPeaks(props.transport, aid).then((v) => {
-      if (live && fetchedAudio === aid) setPeaks(v);
-    });
-    onCleanup(() => {
-      live = false;
+    // No onCleanup "live" flag: any context edit re-runs this effect and
+    // early-returns, which would drop the in-flight reply. fetchedKey guards staleness.
+    void fetchPeaks(props.transport, aid, hash).then((v) => {
+      if (fetchedKey === key) setPeaks(v);
     });
   });
 

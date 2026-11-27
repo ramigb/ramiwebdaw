@@ -355,7 +355,7 @@ const TICKET_PARSE_HINT =
 const FAKE_PEER_ID = "fakehost";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, duplicate_range, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, replace_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers, get_mcp_server, describe_tool";
 
@@ -5659,6 +5659,128 @@ export class FakeTransport implements Transport {
         for (const { track, copy } of copies) track.clips.push(copy);
         return ok({ clip_ids: copies.map((c) => c.copy.id) }, true);
       }
+      case "duplicate_range": {
+        const start = args.start;
+        const end = args.end;
+        const to = args.to;
+        if (
+          typeof start !== "number" ||
+          !Number.isInteger(start) ||
+          start < 0 ||
+          typeof end !== "number" ||
+          !Number.isInteger(end) ||
+          end <= start
+        ) {
+          return err(
+            "invalid_args",
+            `end must be greater than start (got start ${JSON.stringify(start)}, end ${JSON.stringify(end)})`,
+          );
+        }
+        if (
+          typeof to !== "number" ||
+          !Number.isInteger(to) ||
+          to < 0 ||
+          to > MAX_TICK
+        ) {
+          return err(
+            "invalid_args",
+            `to must be an integer between 0 and ${MAX_TICK} (got ${JSON.stringify(to)})`,
+          );
+        }
+        let allowed: Set<string> | null = null;
+        if (args.tracks !== undefined && args.tracks !== null) {
+          if (!Array.isArray(args.tracks)) {
+            return err("invalid_args", "tracks must be an array of track ids");
+          }
+          allowed = new Set<string>();
+          for (const id of args.tracks) {
+            if (
+              typeof id !== "string" ||
+              !this.project.tracks.some((t) => t.id === id)
+            ) {
+              return err(
+                "invalid_args",
+                `unknown track ${JSON.stringify(id)}. Valid tracks: ${this.project.tracks.map((t) => t.id).join(", ")}`,
+              );
+            }
+            allowed.add(id);
+          }
+        }
+        const copies: Array<{ track: FakeTrack; copy: FakeClip }> = [];
+        for (const track of this.project.tracks) {
+          if (allowed !== null && !allowed.has(track.id)) continue;
+          for (const clip of track.clips) {
+            const cEnd = clip.start + clip.len;
+            if (clip.start >= end || cEnd <= start) continue;
+            const subStart = Math.max(clip.start, start);
+            const subEnd = Math.min(cEnd, end);
+            const subLen = subEnd - subStart;
+            const rel = subStart - start;
+            if (to + rel + subLen > MAX_TICK) {
+              return err(
+                "invalid_args",
+                `to ${to} would place a copy of clip "${clip.id}" past the maximum tick ${MAX_TICK}; the maximum allowed "to" for this range is ${MAX_TICK - (rel + subLen)}`,
+              );
+            }
+            const headTrim = subStart - clip.start;
+            const tailTrimmed = subEnd < cEnd;
+            const newStart = to + rel;
+            if (clip.type === "pattern_clip") {
+              const slot = this.project.slots[clip.slot];
+              const pat = slot
+                ? this.project.patterns[slot.variants[slot.active] ?? ""]
+                : undefined;
+              const plen = pat?.length_ticks;
+              const newOffset =
+                headTrim > 0 && plen && plen > 0
+                  ? (clip.offset + headTrim) % plen
+                  : clip.offset + headTrim;
+              copies.push({
+                track,
+                copy: {
+                  type: "pattern_clip",
+                  id: this.nextId(),
+                  slot: clip.slot,
+                  start: newStart,
+                  len: subLen,
+                  offset: newOffset,
+                  muted: clip.muted,
+                },
+              });
+            } else {
+              const secs = (headTrim * 60) / (this.project.tempo_bpm * 960);
+              const newFadeIn =
+                headTrim > 0 ? 0 : Math.min(clip.fade_in, subLen);
+              const newFadeOut = tailTrimmed
+                ? 0
+                : Math.min(clip.fade_out, subLen - newFadeIn);
+              copies.push({
+                track,
+                copy: {
+                  type: "audio_clip",
+                  id: this.nextId(),
+                  takes: clip.takes.map((t) => ({
+                    audio: t.audio,
+                    src_offset_sec: Math.max(0, t.src_offset_sec + secs),
+                  })),
+                  active: clip.active,
+                  start: newStart,
+                  len: subLen,
+                  gain_db: clip.gain_db,
+                  fade_in: newFadeIn,
+                  fade_out: newFadeOut,
+                  fade_curve: clip.fade_curve,
+                  muted: clip.muted,
+                },
+              });
+            }
+          }
+        }
+        if (copies.length === 0) return ok({ clip_ids: [] }, false);
+        this.commit();
+        for (const { track, copy } of copies) track.clips.push(copy);
+        return ok({ clip_ids: copies.map((c) => c.copy.id) }, true);
+      }
       case "delete_clips": {
         const targets = this.resolveClips(args.clips, "clips");
         if (!Array.isArray(targets)) return targets;
@@ -6659,6 +6781,12 @@ export class FakeTransport implements Transport {
         return err(
           "invalid_args",
           "import_audio cannot read files in FakeTransport — the in-browser fake has no filesystem. Tests seed project.audio directly with FakeTransport.seedAudio({id?, name, sample_rate, channels, frames})",
+        );
+      }
+      case "replace_audio": {
+        return err(
+          "invalid_args",
+          "replace_audio cannot read files in FakeTransport — the in-browser fake has no filesystem.",
         );
       }
       case "add_pad": {

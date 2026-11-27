@@ -1663,6 +1663,59 @@
         "type": "object"
       },
       {
+        "description": "Copy every clip that overlaps `[start, end)` to `to` (ticks,\nPPQ 960, 4/4: 1 bar = 3840, 1 beat = 960, 1 step = 240).\n\n`start`, `end`: source range `[start, end)` in ticks (`end > start`).\n`to`: destination start tick for the copied range — each copied\nclip keeps its offset from `start`, so content at `start + d`\nlands at `to + d`. A clip that crosses `start` or `end` is copied\ntrimmed to the range while keeping its content at the same\nrelative position (pattern offsets wrap into the pattern loop;\naudio take `src_offset_sec` advances by the trimmed head at the\ncurrent tempo, and cut edges clear their fade). Pattern copies\nstay linked to the same slot, like `duplicate_clips`; audio clips\nkeep their takes, gain and kept fades.\n`tracks`: optional list of track ids to include; omitted or\n`null` copies across all tracks (unknown track ids error and list\nthe valid ones).\nClips already at the target are left alone — copies are added on\ntop. An empty range (no overlapping clips) copies nothing:\n`changed:false`, no undo step. Returns `{\"clip_ids\":[...]}`.\nUndoable — one call is one undo step.\n\nExample: `{\"cmd\":\"duplicate_range\",\"args\":{\"start\":15360,\"end\":46080,\"to\":92160}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "end": {
+                "description": "Source range end in ticks (exclusive; must be > `start`).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Source range start in ticks (inclusive).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "description": "Destination start tick for the copied range.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tracks": {
+                "default": null,
+                "description": "Optional track ids to copy from; omitted or `null` = all tracks.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "start",
+              "end",
+              "to"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "duplicate_range",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Delete clips from their tracks.\n\n`clips`: ids of existing clips (clip ids are unique across\ntracks; unknown ids error and list the valid clip ids grouped\nby track). Only the clips go — the slots and patterns they\nreferenced stay on the track. Returns `{\"removed\":<count>}`.\nUndoable — one call is one undo step.\n\nExample: `{\"cmd\":\"delete_clips\",\"args\":{\"clips\":[\"c3f9k1\",\"c9zz00\"]}}`",
         "properties": {
           "args": {
@@ -4091,6 +4144,37 @@
           },
           "cmd": {
             "const": "import_audio",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Replace an imported audio file in place while keeping every clip\nthat references it.\n\n`audio`: id of an existing imported audio file (a key of\n`get_context` → `project.audio`; an unknown id errors and lists\nthe valid audio ids with names). `path`: a `.wav` or `.mp3` file\non this machine; read-only, probed and hashed with BLAKE3 into\nthe project media dir just like `import_audio`. Updates the\nexisting `project.audio[<audio>]` entry in place (`hash`, `name`,\n`sample_rate`, `channels`, `frames`) while keeping its `id` and\n`order`, so every clip take pointing at that id follows\nautomatically. Clips keep their start, length, takes and fades —\nif the new file is shorter than a clip, playback simply ends\nearly. Replacing with the exact same bytes (matching the current\nhash) is a no-op (`changed:false`, no undo step); bytes matching\na different audio entry still replace this one. Returns\n`{\"audio_id\":\"<id>\",\"hash\":\"<blake3>\",\"frames\":<u64>}`.\nUndoable — undo restores the previous file metadata and hash in\none step.\n\nExample: `{\"cmd\":\"replace_audio\",\"args\":{\"audio\":\"a3f9k1\",\"path\":\"/home/ada/samples/break_v2.wav\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "audio": {
+                "description": "Existing audio id from `get_context` → `project.audio`.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Path to the replacement `.wav` or `.mp3` file on this machine;\nread-only, never stored in the document.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "audio",
+              "path"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "replace_audio",
             "type": "string"
           }
         },
