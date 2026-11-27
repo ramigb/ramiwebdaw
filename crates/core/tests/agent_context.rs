@@ -40,7 +40,17 @@ fn list_instruments_and_presets_lists_every_kind() {
         .iter()
         .map(|i| i["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(kinds, ["kit", "synth", "sampler_melodic", "slicer"]);
+    assert_eq!(
+        kinds,
+        [
+            "kit",
+            "synth",
+            "sampler_melodic",
+            "slicer",
+            "gm",
+            "gm_percussion"
+        ]
+    );
 
     let presets = instruments[0]["presets"].as_array().unwrap();
     assert_eq!(presets.len(), 1);

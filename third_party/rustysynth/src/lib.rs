@@ -1,3 +1,6 @@
+// Vendored upstream crate: keep its code as is, skip our lint rules.
+#![allow(clippy::all)]
+
 mod error;
 
 mod array_math;

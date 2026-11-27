@@ -37,5 +37,7 @@ repository = "https://github.com/sinshu/rustysynth"
 [lib]
 name = "rustysynth"
 path = "src/lib.rs"
+# Upstream tests need sample .sf2 files that are not vendored.
+test = false
 
 [dependencies]

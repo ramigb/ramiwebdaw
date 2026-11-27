@@ -142,7 +142,7 @@ mod tests {
     fn bundled_soundfont_has_every_gm_program_and_standard_percussion_key() {
         let sr = 48_000;
         let sf = sound_font().expect("soundfont loads");
-        let mut settings = SynthesizerSettings::new(sr as i32);
+        let mut settings = SynthesizerSettings::new(sr);
         settings.enable_reverb_and_chorus = false;
         let mut synth = Synthesizer::new(&sf, &settings).expect("synthesizer");
         let frames = (sr as usize) / 4;
