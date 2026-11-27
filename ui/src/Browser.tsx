@@ -1085,6 +1085,12 @@ export default function Browser(props: {
       if (inst.mode?.type === "kit") return presetId === "starter_kit";
       if (inst.mode?.type === "melodic") return presetId === "melodic_sampler";
     }
+    if (inst.type === "gm") {
+      const program = (inst as { program?: unknown }).program;
+      const percussion = (inst as { percussion?: unknown }).percussion === true;
+      if (percussion) return presetId === "gm_percussion_standard";
+      return typeof program === "number" && presetId === `gm_${String(program).padStart(3, "0")}`;
+    }
     if (inst.type === "slicer") return presetId === "slicer";
     if (inst.type === "synth") {
       // Basic and 808 share synth_model 0 (the exact patch differs,

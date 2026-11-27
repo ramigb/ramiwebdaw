@@ -553,6 +553,19 @@ pub enum Instrument {
         /// its descriptor's range. See [`crate::params::SYNTH_PARAMS`].
         params: BTreeMap<String, f64>,
     },
+    /// A General MIDI instrument identity. `program` is the MIDI-native
+    /// program number 0–127 (human GM lists often show 1–128). When
+    /// `percussion` is true the track uses the standard GM percussion key
+    /// map instead of a melodic program. This stores only the musical
+    /// identity — never a soundfont, sample library, synth or plugin —
+    /// so better sound implementations can replace the backend without
+    /// altering the composition.
+    Gm {
+        /// GM melodic program 0–127; ignored when `percussion` is true.
+        program: u8,
+        /// Use the standard GM percussion key map (MIDI channel 10 semantics).
+        percussion: bool,
+    },
     /// An imported audio file chopped at slice markers: slice i spans
     /// `[markers_sec[i], markers_sec[i+1])` (the last runs to the audio
     /// end) and plays at MIDI key `root_key + i` — N markers give N

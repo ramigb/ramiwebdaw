@@ -13,6 +13,7 @@ use std::sync::Arc;
 use rdaw_core::{Instrument, Pad, SamplerMode, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB};
 
 use crate::compile::{db_to_lin, pad_params, slicer_pad_params, synth_patch, DIRECT_BUS};
+use crate::gm;
 use crate::kit;
 use crate::synth::{SynthPool, MIN_FADE};
 
@@ -203,6 +204,18 @@ pub fn audition_instrument(
                 *s *= (fade - i) as f32 / fade.max(1) as f32;
             }
             Some(Preview::flat(Arc::from(mono.as_slice()), 0.0, 1.0))
+        }
+        Instrument::Gm {
+            program,
+            percussion,
+        } => {
+            // Auditions use the same note renderer as compiled playback. The
+            // note's velocity is part of the SoundFont render, so the preview
+            // itself plays at unity gain.
+            let gate = gm::gate_frames(*percussion, u64::from(gate), sr);
+            let parts = gm::key_for(*program, *percussion, key, velocity, gate, sr);
+            let buffer = gm::render_note(parts)?;
+            Some(Preview::flat(buffer, 0.0, 1.0))
         }
         Instrument::Sampler {
             mode: SamplerMode::Melodic { sample, root },

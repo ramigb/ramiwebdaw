@@ -12,6 +12,7 @@ rtrb = "0.4.1"
 hound = "3.5"
 # Optional: live audio output via cpal (feature `audio-out`).
 cpal = { version = "0.18.2", optional = true }
+rustysynth = { path = "../../third_party/rustysynth" }
 
 [dev-dependencies]
 # warn_debug: count violations instead of aborting, so tests can assert

@@ -813,3 +813,136 @@ fn set_instrument_param_same_value_is_changed_false_no_undo() {
         "a same-value set pushes no undo entry"
     );
 }
+
+// -------------------------------------------------------------------
+// General MIDI identity tests.
+// -------------------------------------------------------------------
+
+#[test]
+fn gm_presets_are_discoverable_and_materialize_stable_identities() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "gm_000");
+    let drums = add_track(&mut core, "gm_percussion_standard");
+
+    let p = core.project();
+    let t = p.tracks.iter().find(|t| t.id == tid).expect("gm track");
+    assert_eq!(t.name, "Acoustic Grand Piano");
+    let Instrument::Gm {
+        program,
+        percussion,
+    } = track_instrument(&p, &tid)
+    else {
+        panic!("gm_000 must materialize as a GM instrument")
+    };
+    assert_eq!(*program, 0);
+    assert!(!percussion);
+
+    let Instrument::Gm {
+        program,
+        percussion,
+    } = track_instrument(&p, &drums)
+    else {
+        panic!("gm_percussion_standard must materialize as GM percussion")
+    };
+    assert_eq!(*program, 0);
+    assert!(*percussion);
+
+    let listed = core.query(Query::ListInstrumentsAndPresets {}).unwrap();
+    let instruments = listed["instruments"].as_array().unwrap();
+    let gm = instruments
+        .iter()
+        .find(|g| g["kind"] == json!("gm"))
+        .expect("gm group");
+    let presets = gm["presets"].as_array().unwrap();
+    assert_eq!(presets.len(), 128);
+    assert_eq!(presets[0]["id"], json!("gm_000"));
+    assert_eq!(presets[0]["name"], json!("Acoustic Grand Piano"));
+    assert_eq!(presets[127]["id"], json!("gm_127"));
+    assert_eq!(presets[127]["name"], json!("Gunshot"));
+    let perc = instruments
+        .iter()
+        .find(|g| g["kind"] == json!("gm_percussion"))
+        .expect("gm percussion group");
+    assert_eq!(perc["presets"][0]["id"], json!("gm_percussion_standard"));
+    assert!(perc["presets"][0]["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| k["key"] == json!(36) && k["name"] == json!("Bass Drum 1")));
+}
+
+#[test]
+fn set_instrument_to_gm_and_doc_round_trip_preserve_program() {
+    let mut core = Core::new_empty();
+    let tid = add_track(&mut core, "starter_kit");
+    core.dispatch(
+        Command::SetInstrument {
+            track: tid.clone(),
+            preset: "gm_039".to_string(),
+            audio: None,
+        },
+        user(),
+    )
+    .expect("set gm instrument");
+    let project_now = core.project();
+    let Instrument::Gm { program, .. } = track_instrument(&project_now, &tid) else {
+        panic!("must become a GM instrument")
+    };
+    assert_eq!(*program, 39);
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("gm-song").to_string_lossy().into_owned();
+    core.dispatch(
+        Command::SaveProject {
+            path: Some(path.clone()),
+        },
+        user(),
+    )
+    .unwrap();
+    let mut loaded = Core::new_empty();
+    loaded
+        .dispatch(Command::OpenProject { path }, user())
+        .unwrap();
+    let loaded_project = loaded.project();
+    let Instrument::Gm {
+        program,
+        percussion,
+    } = track_instrument(&loaded_project, &tid)
+    else {
+        panic!("the reloaded track must remain a stable GM identity")
+    };
+    assert_eq!(*program, 39);
+    assert!(!percussion);
+}
+
+#[test]
+fn hostile_gm_program_is_clamped_without_dropping_the_track() {
+    let doc = ProjectDoc::new();
+    let root = doc.raw_doc().get_map("project");
+    let tracks = root.ensure_mergeable_movable_list("tracks").unwrap();
+    let tm = tracks.insert_container(0, LoroMap::new()).unwrap();
+    tm.insert("id", "t1").unwrap();
+    tm.insert("name", "GM").unwrap();
+    tm.insert("kind", "instrument").unwrap();
+    let im = tm.insert_container("instrument", LoroMap::new()).unwrap();
+    im.insert("type", "gm").unwrap();
+    im.insert("program", 999_i64).unwrap();
+    im.insert("percussion", false).unwrap();
+    doc.raw_doc().commit();
+
+    let m = doc.materialize();
+    assert_eq!(m.project.tracks.len(), 1);
+    let TrackKind::Instrument { instrument } = &m.project.tracks[0].kind else {
+        panic!("expected an instrument track")
+    };
+    let Instrument::Gm {
+        program,
+        percussion,
+    } = instrument
+    else {
+        panic!("expected a GM instrument")
+    };
+    assert_eq!(*program, 127);
+    assert!(!percussion);
+    assert!(m.warnings.iter().any(|w| w.contains("program")));
+}

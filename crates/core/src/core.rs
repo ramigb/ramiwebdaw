@@ -38,6 +38,10 @@ use crate::doc::{
 use crate::effects::{
     automation_target_range, default_effect, effect_params, sidechain_edges, sidechain_path,
 };
+use crate::gm::{
+    gm_program_preset_id, gm_program_role, parse_gm_program_preset_id, GM_PERCUSSION,
+    GM_PERCUSSION_PRESET_ID, GM_PROGRAM_NAMES,
+};
 use crate::media;
 use crate::model::{
     mean_energy, slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget,
@@ -3952,9 +3956,8 @@ impl Core {
         // An unknown preset resolves to the starter kit here but still
         // errors inside `add_track_with_instrument` (the kind check comes
         // first there, keeping the arg-error order unchanged).
-        let body = INSTRUMENT_PRESETS
-            .iter()
-            .find(|p| Some(p.id) == instrument_preset)
+        let body = instrument_preset
+            .and_then(resolve_preset)
             .map_or(PresetBody::Kit(STARTER_KIT), |p| p.body);
         self.add_track_with_instrument(
             kind,
@@ -4078,7 +4081,7 @@ impl Core {
             )));
         }
         let preset = instrument_preset.unwrap_or("starter_kit");
-        let Some(preset_row) = INSTRUMENT_PRESETS.iter().find(|p| p.id == preset) else {
+        let Some(preset_row) = resolve_preset(preset) else {
             return Err(invalid_args(format!(
                 "unknown instrument_preset \"{preset}\". Valid presets: {}. Example: {{\"kind\":\"instrument\",\"instrument_preset\":\"starter_kit\"}}",
                 preset_id_list()
@@ -4093,7 +4096,7 @@ impl Core {
         let existing: HashSet<&str> = project.tracks.iter().map(|t| t.name.as_str()).collect();
         let name = match name {
             Some(n) => check_name(n, "name")?,
-            None => unique_name(&existing, preset_row.track_name),
+            None => unique_name(&existing, &preset_row.track_name),
         };
         let color = i64::from(project.tracks.len() as u8 % TRACK_COLOR_COUNT);
         let track_id = self.next_id();
@@ -9141,7 +9144,7 @@ impl Core {
         if let TrackKind::Audio { .. } = tr.kind {
             return Err(not_instrument_track_err(&project, tr));
         }
-        let Some(preset_row) = INSTRUMENT_PRESETS.iter().find(|p| p.id == preset) else {
+        let Some(preset_row) = resolve_preset(preset) else {
             return Err(invalid_args(format!(
                 "unknown preset \"{preset}\". Valid presets: {} (see list_instruments_and_presets). Example: {{\"track\":\"{track}\",\"preset\":\"808\"}}",
                 preset_id_list()
@@ -9335,6 +9338,15 @@ impl Core {
             Instrument::Sampler {
                 mode: SamplerMode::Kit { .. },
             } => Err(kit_track_param_err(&project, tr)),
+            Instrument::Gm { percussion, .. } => Err(invalid_args(if *percussion {
+                format!(
+                    "track \"{track}\" (\"{name}\") is GM Standard Percussion. Its drum pieces are selected by MIDI key (35–81); change the instrument itself with set_instrument, not set_instrument_param"
+                )
+            } else {
+                format!(
+                    "track \"{track}\" (\"{name}\") is a General MIDI instrument. Change its program with set_instrument using a preset id like \"gm_000\" … \"gm_127\"; list_instruments_and_presets names every program"
+                )
+            })),
             Instrument::Plugin { .. } => Err(invalid_args(format!(
                 "track \"{track}\" (\"{name}\") plays a plugin. Use set_plugin_param: {{\"id\":\"{track}\",\"param\":\"<param id>\",\"value\":0.5}}; get_plugin lists its params"
             ))),
@@ -10753,6 +10765,22 @@ impl Core {
             }
             presets.entry(p.kind).or_default().push(row);
         }
+        kinds.push("gm");
+        for program in 0u8..128 {
+            presets.entry("gm").or_default().push(json!({
+                "id": gm_program_preset_id(program),
+                "name": GM_PROGRAM_NAMES[program as usize],
+                "program": program,
+                "gm": true,
+            }));
+        }
+        kinds.push("gm_percussion");
+        presets.entry("gm_percussion").or_default().push(json!({
+            "id": GM_PERCUSSION_PRESET_ID,
+            "name": "GM Standard Percussion",
+            "percussion": true,
+            "keys": GM_PERCUSSION.iter().map(|(key, name)| json!({"key": key, "name": name})).collect::<Vec<_>>(),
+        }));
         let instruments: Vec<Value> = kinds
             .into_iter()
             .map(|kind| json!({ "kind": kind, "presets": presets[kind] }))
@@ -10797,6 +10825,10 @@ impl Core {
             } => {
                 reject_pad_arg(tr, instrument, pad)?;
                 melodic_param_descriptors()
+            }
+            Instrument::Gm { .. } => {
+                reject_pad_arg(tr, instrument, pad)?;
+                json!([])
             }
             Instrument::Plugin { .. } => {
                 reject_pad_arg(tr, instrument, pad)?;
@@ -11533,6 +11565,14 @@ enum PresetBody<'a> {
     /// Synth param overrides on top of the [`SYNTH_PARAMS`] defaults:
     /// `(param id, value)` rows — only these are stored in the doc.
     Synth(&'a [(&'a str, f64)]),
+    /// A portable General MIDI instrument identity: melodic program 0–127,
+    /// or the standard percussion key map when `percussion` is true.
+    Gm {
+        /// GM melodic program number (0-based).
+        program: u8,
+        /// Standard GM percussion instead of a melodic program.
+        percussion: bool,
+    },
     /// One sample pitched across the keyboard, rooted at a MIDI note.
     Melodic {
         /// Sample ref (`"kit:<name>"`).
@@ -11782,13 +11822,68 @@ const INSTRUMENT_PRESETS: &[InstrumentPreset] = &[
     },
 ];
 
-/// The preset ids `add_track` accepts, joined for error messages.
-fn preset_id_list() -> String {
+/// A resolved instrument preset. Static presets reuse their table row;
+/// GM presets are generated from the General MIDI tables so all 128
+/// programs share one implementation and stay discoverable by name.
+struct ResolvedPreset {
+    /// Display name.
+    name: String,
+    /// Default track name.
+    track_name: String,
+    /// New track role.
+    role: &'static str,
+    /// Instrument body to write.
+    body: PresetBody<'static>,
+}
+
+/// Resolve a preset id, including the generated General MIDI vocabulary
+/// (`gm_000` … `gm_127` and `gm_percussion_standard`).
+fn resolve_preset(id: &str) -> Option<ResolvedPreset> {
+    if let Some(program) = parse_gm_program_preset_id(id) {
+        let name = GM_PROGRAM_NAMES[program as usize].to_string();
+        return Some(ResolvedPreset {
+            track_name: name.clone(),
+            name,
+            role: gm_program_role(program),
+            body: PresetBody::Gm {
+                program,
+                percussion: false,
+            },
+        });
+    }
+    if id == GM_PERCUSSION_PRESET_ID {
+        return Some(ResolvedPreset {
+            name: "GM Standard Percussion".to_string(),
+            track_name: "GM Drums".to_string(),
+            role: "drums",
+            body: PresetBody::Gm {
+                program: 0,
+                percussion: true,
+            },
+        });
+    }
     INSTRUMENT_PRESETS
         .iter()
+        .find(|p| p.id == id)
+        .map(|p| ResolvedPreset {
+            name: p.name.to_string(),
+            track_name: p.track_name.to_string(),
+            role: p.role,
+            body: p.body,
+        })
+}
+
+/// The preset ids `add_track` accepts, joined for error messages. The GM
+/// range is abbreviated instead of printing all 128 ids; the full names are
+/// in `list_instruments_and_presets`.
+fn preset_id_list() -> String {
+    let mut ids: Vec<String> = INSTRUMENT_PRESETS
+        .iter()
         .map(|p| format!("\"{}\"", p.id))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect();
+    ids.push("\"gm_000\" … \"gm_127\"".to_string());
+    ids.push(format!("\"{GM_PERCUSSION_PRESET_ID}\""));
+    ids.join(", ")
 }
 
 /// `get_context` size capping: when the serialized context exceeds
@@ -11962,6 +12057,13 @@ fn instrument_desc(instrument: &Instrument) -> &'static str {
             mode: SamplerMode::Melodic { .. },
         } => "melodic sampler",
         Instrument::Synth { .. } => "synth",
+        Instrument::Gm { percussion, .. } => {
+            if *percussion {
+                "GM percussion"
+            } else {
+                "GM instrument"
+            }
+        }
         Instrument::Slicer { .. } => "slicer",
         Instrument::Plugin { .. } => "plugin",
     }
@@ -13452,6 +13554,14 @@ fn write_instrument_body(
             for (id, v) in params {
                 pm.insert(id, *v)?;
             }
+        }
+        PresetBody::Gm {
+            program,
+            percussion,
+        } => {
+            im.insert("type", "gm")?;
+            im.insert("program", i64::from(program))?;
+            im.insert("percussion", percussion)?;
         }
         PresetBody::Melodic { sample, root } => {
             im.insert("type", "sampler")?;

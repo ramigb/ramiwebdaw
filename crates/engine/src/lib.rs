@@ -12,6 +12,7 @@ mod click;
 mod compile;
 mod engine;
 mod fx;
+mod gm;
 mod host;
 mod kit;
 mod meters;

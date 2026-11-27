@@ -72,7 +72,7 @@ Consequences:
 | Agent hearing | Analysis tools only (no audio-input models in Phase 0) |
 | MCP | **Phase 0.** Same tools exposed over MCP (stdio headless + local HTTP in the app). |
 | Input | Audio recording, PC keyboard as piano, drag-and-drop files. **No MIDI keyboard in Phase 0.** |
-| Instruments | Sampler (kit + melodic), Slicer, Synth, 808 (a dedicated synth preset with glide), DVN-1 Osmium (advanced virtual-analog synth) |
+| Instruments | Sampler (kit + melodic), Slicer, Synth, 808 (a dedicated synth preset with glide), DVN-1 Osmium (advanced virtual-analog synth), built-in General MIDI (all 128 melodic programs + standard percussion) |
 | Effects | EQ, Reverb, Delay, Compressor (with sidechain), Limiter |
 | Export | WAV + MP3 mixdown. No stems or MIDI export in Phase 0. |
 | Starter kit | **Synthesized in code** with our own engine (license-clean). Replaced by a better CC0 kit later. |
@@ -135,6 +135,9 @@ Consequences:
 - **Latency compensation:** a manual offset in Settings + a one-click **loopback calibration** (plays a click, records it, measures the delay). Needed so recordings line up on real hardware.
 
 ### 6.5 Instruments
+
+**General MIDI:** the browser includes the standard GM vocabulary — `gm_000`…`gm_127` for all 128 melodic programs (0-based MIDI numbering) plus `gm_percussion_standard` for the standard key map. A project stores only that portable musical identity, never the current sound backend; the first bundled backend uses the public-domain/CC0 JNS-GM 2.0 SoundFont so the instruments work offline and can be commercially redistributed. Better synths, VSTs or sample libraries can replace individual identities later without rewriting notes.
+
 - **Sampler**
   - *Kit mode:* pads mapped to keys. Each pad has a sample, gain, pan, pitch, start/end, ADSR (envelope), choke group, and one-shot vs gated.
   - *Melodic mode:* one sample pitched across the keyboard, with a root key.
