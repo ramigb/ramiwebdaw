@@ -1825,6 +1825,7 @@ impl Core {
                 "export_mix needs the engine's offline renderer — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
             Command::ImportAudio { path } => self.import_audio(&path, &origin),
+            Command::ReplaceAudio { audio, path } => self.replace_audio(&audio, &path, &origin),
             Command::AddLibraryFolder { path } => self.add_library_folder(&path),
             Command::RemoveLibraryFolder { path } => self.remove_library_folder(&path),
             Command::AddTasteNote { text } => self.add_taste_note(&text),
@@ -3069,6 +3070,83 @@ impl Core {
         )?;
         Ok(DispatchOk {
             value: json!({ "audio_id": audio_id }),
+            changed: true,
+        })
+    }
+
+    /// `replace_audio`: probes, hashes and copies `path` via
+    /// [`Core::prepare_audio`], then updates the existing
+    /// `project.audio[<audio>]` entry in place (`hash`, `name`,
+    /// `sample_rate`, `channels`, `frames`), keeping its `id` and
+    /// `order` so every clip take pointing at it follows automatically.
+    fn replace_audio(
+        &mut self,
+        audio: &str,
+        path: &str,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let existing = project
+            .audio
+            .get(audio)
+            .ok_or_else(|| unknown_audio_err(&project, audio))?;
+        let cur_hash = existing.hash.clone();
+        let cur_name = existing.name.clone();
+        let cur_frames = existing.frames;
+
+        let path = path.trim();
+        if path.is_empty() {
+            return Err(invalid_args(
+                "path must not be empty. Example: {\"audio\":\"a3f9k1\",\"path\":\"/home/me/samples/break_v2.wav\"}",
+            ));
+        }
+        let src = PathBuf::from(path);
+        if !src.is_file() {
+            return Err(invalid_args(format!(
+                "cannot replace \"{path}\": not an existing file. Pass the path of a .wav or .mp3 on this machine. Example: {{\"audio\":\"{audio}\",\"path\":\"/home/me/samples/break_v2.wav\"}}"
+            )));
+        }
+        let prepared = self.prepare_audio(&src, "replace")?;
+        if prepared.hash == cur_hash {
+            return Ok(DispatchOk {
+                value: json!({
+                    "audio_id": audio,
+                    "hash": cur_hash,
+                    "frames": cur_frames,
+                }),
+                changed: false,
+            });
+        }
+        let PreparedAudio {
+            hash, name, info, ..
+        } = prepared;
+        let aid = audio.to_string();
+        let new_hash = hash.clone();
+        let new_frames = info.frames;
+        self.commit(
+            origin.clone(),
+            &format!("Replace audio \"{cur_name}\" with \"{name}\""),
+            move |root| {
+                let map = root.ensure_mergeable_map(K_AUDIO)?;
+                let Some(ValueOrContainer::Container(Container::Map(am))) = map.get(&aid) else {
+                    return Err(LoroError::ArgErr(
+                        format!("audio \"{aid}\" is missing").into(),
+                    ));
+                };
+                am.insert("hash", hash.clone())?;
+                am.insert("name", name.clone())?;
+                am.insert("sample_rate", i64::from(info.sample_rate))?;
+                am.insert("channels", i64::from(info.channels))?;
+                am.insert("frames", i64::try_from(info.frames).unwrap_or(i64::MAX))?;
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({
+                "audio_id": audio,
+                "hash": new_hash,
+                "frames": new_frames,
+            }),
             changed: true,
         })
     }

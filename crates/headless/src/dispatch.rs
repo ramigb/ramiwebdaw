@@ -4546,6 +4546,7 @@ mod tests {
                 "set_mcp_server",
                 "export_mix",
                 "import_audio",
+                "replace_audio",
                 "add_library_folder",
                 "remove_library_folder",
                 "add_taste_note",

@@ -63,6 +63,7 @@ import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
 import { dropAudioFiles } from "./audioDrop";
+import { pickPaths } from "./pickPath";
 import {
   ChevronDown,
   ChevronUp,
@@ -578,11 +579,11 @@ function parsePeaksReply(value: unknown): PeaksView | null {
 
 /**
  * Module-level view cache of `audio_peaks` replies: one promise per
- * audio id, per transport (audio ids are only unique within a
- * project). Peaks are immutable per id — the file never changes — so
- * a success never refetches. An error reply (e.g. the blob has not
- * synced) resolves `null` and is evicted once settled, so a later
- * mount retries instead of refiring on every render in the meantime.
+ * `(audio id, content hash)` per transport. Keying by hash ensures
+ * `replace_audio` (and undoing it) immediately fetches the new
+ * waveform instead of serving stale peaks. An error reply (e.g. the
+ * blob has not synced) resolves `null` and is evicted once settled,
+ * so a later mount retries instead of refiring on every render.
  * This is a view cache, not project state: safe outside the store.
  */
 const peaksCache = new WeakMap<
@@ -593,24 +594,26 @@ const peaksCache = new WeakMap<
 function fetchPeaks(
   transport: Transport,
   audio: string,
+  hash: string,
 ): Promise<PeaksView | null> {
-  let byAudio = peaksCache.get(transport);
-  if (byAudio === undefined) {
-    byAudio = new Map();
-    peaksCache.set(transport, byAudio);
+  let byKey = peaksCache.get(transport);
+  if (byKey === undefined) {
+    byKey = new Map();
+    peaksCache.set(transport, byKey);
   }
-  let p = byAudio.get(audio);
+  const key = `${audio}:${hash}`;
+  let p = byKey.get(key);
   if (p === undefined) {
     p = transport
       .query({ query: "audio_peaks", args: { audio, buckets: PEAK_BUCKETS } })
       .then(parsePeaksReply)
       .catch(() => null);
-    byAudio.set(audio, p);
+    byKey.set(key, p);
     // Failures are not immutable — evict them so the next mount retries
-    // (e.g. once an unsynced blob arrives); successes cache forever.
-    const store = byAudio;
+    // (e.g. once an unsynced blob arrives); successes cache per hash.
+    const store = byKey;
     void p.then((v) => {
-      if (v === null && store.get(audio) === p) store.delete(audio);
+      if (v === null && store.get(key) === p) store.delete(key);
     });
   }
   return p;
@@ -666,6 +669,12 @@ export default function Playlist(props: {
   // clip's left edge, like the stack popover); null = closed. A
   // deleted clip un-renders it.
   const [clipMenuFor, setClipMenuFor] = createSignal<string | null>(null);
+  // Docked inline path row for "Replace file…" when pickPaths returns
+  // "no-dialog" (browser/headless outside Tauri).
+  const [replaceAudioFor, setReplaceAudioFor] = createSignal<string | null>(
+    null,
+  );
+  const [replacePath, setReplacePath] = createSignal("");
   // In-flight guard so the "Download stem model" click dispatches
   // `download_model` once; `stemModelDl` is the htdemucs entry's
   // ml_status readback while the fetch runs.
@@ -1633,6 +1642,38 @@ export default function Playlist(props: {
     if (stemJobTimer !== undefined) clearTimeout(stemJobTimer);
     if (stemMlTimer !== undefined) clearTimeout(stemMlTimer);
   });
+
+  const audioHash = (audioId: string | undefined): string => {
+    if (audioId === undefined) return "";
+    const h = props.context()?.project.audio?.[audioId]?.hash;
+    return typeof h === "string" ? h : "";
+  };
+
+  const submitReplaceAudio = (audioId: string, path: string) => {
+    const trimmed = path.trim();
+    if (trimmed === "") return;
+    run({ cmd: "replace_audio", args: { audio: audioId, path: trimmed } });
+    setReplaceAudioFor(null);
+    setReplacePath("");
+  };
+
+  const onReplaceAudioClick = (audioId: string | undefined) => {
+    if (audioId === undefined || readOnly()) return;
+    pickPaths("audio").then(
+      (r) => {
+        if (r === "no-dialog") {
+          setReplaceAudioFor((cur) => (cur === audioId ? null : audioId));
+          setReplacePath("");
+          return;
+        }
+        if (r.length > 0) submitReplaceAudio(audioId, r[0]);
+      },
+      () => {
+        setReplaceAudioFor(audioId);
+        setReplacePath("");
+      },
+    );
+  };
 
   /** The slot's active pattern id (what a linked clip plays). */
   const slotPattern = (slotId: string): string | undefined => {
@@ -2627,17 +2668,68 @@ export default function Playlist(props: {
             </label>
             <Show when={selAudioClip()}>
               {(clip) => (
-                <button
-                  type="button"
-                  data-testid="clip-split-stems"
-                  disabled={
-                    clip().audio === undefined || stemRow()?.kind === "running"
-                  }
-                  title="Split this clip's audio into drums, bass, vocals and other as new linked audio tracks — runs in the background with progress here."
-                  onClick={() => startStemSplit(clip())}
-                >
-                  Split stems
-                </button>
+                <>
+                  <button
+                    type="button"
+                    data-testid="clip-split-stems"
+                    disabled={
+                      clip().audio === undefined ||
+                      stemRow()?.kind === "running"
+                    }
+                    title="Split this clip's audio into drums, bass, vocals and other as new linked audio tracks — runs in the background with progress here."
+                    onClick={() => startStemSplit(clip())}
+                  >
+                    Split stems
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="clip-replace-audio"
+                    disabled={clip().audio === undefined || readOnly()}
+                    title="Replace this clip's audio file with another WAV or MP3 — keeps every clip, position, take and fade."
+                    onClick={() => onReplaceAudioClick(clip().audio)}
+                  >
+                    Replace file…
+                  </button>
+                  <Show
+                    when={
+                      clip().audio !== undefined &&
+                      replaceAudioFor() === clip().audio
+                    }
+                  >
+                    <span
+                      class="pl-field"
+                      data-testid="clip-replace-row"
+                    >
+                      <input
+                        type="text"
+                        data-testid="clip-replace-input"
+                        placeholder="/path/to/replacement.wav"
+                        title="Full path to the replacement WAV or MP3 file."
+                        value={replacePath()}
+                        onInput={(e) => setReplacePath(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && clip().audio !== undefined) {
+                            submitReplaceAudio(clip().audio!, replacePath());
+                          } else if (e.key === "Escape") {
+                            setReplaceAudioFor(null);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        data-testid="clip-replace-submit"
+                        title="Replace the audio file now."
+                        onClick={() => {
+                          if (clip().audio !== undefined) {
+                            submitReplaceAudio(clip().audio!, replacePath());
+                          }
+                        }}
+                      >
+                        Replace
+                      </button>
+                    </span>
+                  </Show>
+                </>
               )}
             </Show>
           </span>
@@ -3403,6 +3495,7 @@ export default function Playlist(props: {
                                 transport={props.transport}
                                 clipId={clip.id}
                                 audio={clip.audio ?? ""}
+                                audioHash={() => audioHash(clip.audio)}
                                 srcOffsetSec={clip.srcOffsetSec ?? 0}
                                 lenTicks={() => shown().len}
                                 tempoBpm={tempo}
@@ -3531,6 +3624,11 @@ export default function Playlist(props: {
                             setClipMenuFor(null);
                             startStemSplit(c);
                           }}
+                          onReplaceFile={() => {
+                            const aid = clip().audio;
+                            setClipMenuFor(null);
+                            onReplaceAudioClick(aid);
+                          }}
                           onClose={() => setClipMenuFor(null)}
                         />
                       )}
@@ -3618,6 +3716,7 @@ function ClipMenu(props: {
    * area — the menu docks under that edge. */
   leftPx: number;
   onSplitStems(): void;
+  onReplaceFile(): void;
   onClose(): void;
 }) {
   let rootEl: HTMLDivElement | undefined;
@@ -3665,6 +3764,16 @@ function ClipMenu(props: {
         onClick={() => props.onSplitStems()}
       >
         Split stems
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="clip-menu-item"
+        data-testid="clip-menu-replace-audio"
+        title="Replace this clip's audio file with another WAV or MP3 — keeps every clip, position, take and fade."
+        onClick={() => props.onReplaceFile()}
+      >
+        Replace file…
       </button>
     </div>
   );
@@ -3751,6 +3860,8 @@ function ClipWave(props: {
   transport: Transport;
   clipId: string;
   audio: string;
+  /** Content hash of the audio file — changes when `replace_audio` swaps it. */
+  audioHash: Accessor<string>;
   /** The active take's source offset into the file, in seconds. */
   srcOffsetSec: number;
   /** Live accessor for the clip's length in ticks (follows trims). */
@@ -3764,9 +3875,11 @@ function ClipWave(props: {
   const [reply, setReply] = createSignal<PeaksView | null>(null);
   let canvas: HTMLCanvasElement | undefined;
 
-  onMount(() => {
+  createEffect(() => {
+    const aid = props.audio;
+    const hash = props.audioHash();
     let live = true;
-    void fetchPeaks(props.transport, props.audio).then((v) => {
+    void fetchPeaks(props.transport, aid, hash).then((v) => {
       if (live) setReply(v);
     });
     onCleanup(() => {
