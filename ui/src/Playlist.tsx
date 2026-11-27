@@ -96,6 +96,7 @@ import {
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { flipIndex } from "./keyboard";
 import StackPopover from "./StackPopover";
+import ContextMenu, { type MenuState } from "./ContextMenu";
 import AutomationLane from "./AutomationLane";
 
 /** Timeline scale: one bar renders PX_PER_BAR wide (40 px per beat). */
@@ -1970,6 +1971,43 @@ export default function Playlist(props: {
 
   /** Two-click remove: the first click arms the button's confirm
    * state, the second dispatches ONE remove_track — no modal. */
+  // Right-click a track header: the header's own actions in one menu.
+  const [trackMenu, setTrackMenu] = createSignal<MenuState | null>(null);
+  const onTrackContextMenu = (e: MouseEvent, track: TrackView, i: number) => {
+    e.preventDefault();
+    const last = tracks().length - 1;
+    setTrackMenu({
+      x: e.clientX,
+      y: e.clientY,
+      title: track.name,
+      items: [
+        { label: "Rename", run: () => setRenaming(track.id) },
+        {
+          label: track.mute ? "Unmute" : "Mute",
+          run: () => run({ cmd: "set_track_mute", args: { track: track.id, mute: !track.mute } }),
+        },
+        {
+          label: track.solo ? "Unsolo" : "Solo",
+          run: () => run({ cmd: "set_track_solo", args: { track: track.id, solo: !track.solo } }),
+        },
+        {
+          label: "Move up",
+          disabled: i === 0 ? "Already the top track" : undefined,
+          run: () => run({ cmd: "move_track", args: { track: track.id, index: i - 1 } }),
+        },
+        {
+          label: "Move down",
+          disabled: i === last ? "Already the bottom track" : undefined,
+          run: () => run({ cmd: "move_track", args: { track: track.id, index: i + 1 } }),
+        },
+        {
+          label: "Remove track",
+          run: () => run({ cmd: "remove_track", args: { track: track.id } }),
+        },
+      ],
+    });
+  };
+
   const onRemoveClick = (track: TrackView) => {
     if (confirmRemove() === track.id) {
       setConfirmRemove(null);
@@ -3060,6 +3098,7 @@ export default function Playlist(props: {
               </For>
             </div>
           </div>
+          <ContextMenu menu={trackMenu} onClose={() => setTrackMenu(null)} />
           <For each={tracks()}>
             {(track, index) => (
               <div class="pl-track" data-testid={`playlist-track-${track.id}`}>
@@ -3094,6 +3133,10 @@ export default function Playlist(props: {
                               .join(", ")
                           : undefined,
                     }}
+                    onContextMenu={(e) =>
+                      renaming() !== track.id &&
+                      onTrackContextMenu(e, track, index())
+                    }
                     onClick={() =>
                       focusedTrack() !== track.id &&
                       void focusTrack(

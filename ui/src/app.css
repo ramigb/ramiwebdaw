@@ -23,6 +23,78 @@ body {
   -webkit-font-smoothing: antialiased;
   user-select: none;
   -webkit-user-select: none;
+  cursor: default;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Desktop app, not a page: the window itself never scrolls or bounces. */
+html,
+body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* Hairline scrollbars that only show a thumb. Chromium drops every
+ * ::-webkit-scrollbar rule once scrollbar-width/color is set, so the
+ * standard properties are only for engines without the pseudo. */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+::-webkit-scrollbar-button {
+  display: none;
+}
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+::selection {
+  background: var(--accent-dim);
+  color: var(--text-primary);
+}
+
+/* Focus rings for the keyboard only, never after a mouse click. */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+input,
+textarea {
+  cursor: text;
+  caret-color: var(--accent);
+  text-overflow: ellipsis;
+}
+
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] {
+  cursor: default;
+  accent-color: var(--accent);
+}
+
+/* No browser spinner arrows on number fields. */
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 img,
@@ -51,11 +123,23 @@ button {
   align-items: center;
   justify-content: center;
   gap: var(--space-1);
-  cursor: pointer;
+  cursor: default;
 }
 
 button:hover:not(:disabled) {
   border-color: var(--text-muted);
+}
+
+button,
+select {
+  transition:
+    border-color 90ms ease-out,
+    background-color 90ms ease-out,
+    color 90ms ease-out;
+}
+
+button:active:not(:disabled) {
+  filter: brightness(0.85);
 }
 
 /* Icons inside controls: one size, never shrink, inherit the text color. */
@@ -136,7 +220,22 @@ select {
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
   height: var(--control-h);
-  padding: 0 var(--space-1);
+  padding: 0 calc(var(--space-2) + 12px) 0 var(--space-2);
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%2398a3c2' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right var(--space-2) center;
+  cursor: default;
+}
+
+select:hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+
+select option {
+  background: var(--bg-2);
+  color: var(--text-primary);
 }
 
 select:focus {
@@ -399,7 +498,7 @@ select:focus {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  cursor: pointer;
+  cursor: default;
 }
 
 .browser-instrument:hover {
@@ -411,7 +510,7 @@ select:focus {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  cursor: pointer;
+  cursor: default;
 }
 
 .browser-folder-hit:hover {
@@ -581,7 +680,7 @@ select:focus {
   height: 24px;
   margin-left: 192px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
   border-bottom: 1px solid var(--border);
-  cursor: pointer;
+  cursor: default;
   user-select: none;
 }
 
@@ -653,7 +752,7 @@ select:focus {
   border-radius: var(--radius-1);
   color: var(--text-muted);
   font-size: var(--text-xs);
-  cursor: pointer;
+  cursor: default;
   user-select: none;
 }
 
@@ -723,7 +822,7 @@ select:focus {
 }
 
 .pl-lane-head {
-  cursor: pointer;
+  cursor: default;
   box-shadow: inset 3px 0 0 transparent;
 }
 
@@ -1083,7 +1182,7 @@ select:focus {
   line-height: 1;
   --icon: 12px;
   z-index: 3;
-  cursor: pointer;
+  cursor: default;
 }
 
 /* A clip carrying both badges (slot + take stack — not a combination
@@ -1145,7 +1244,7 @@ select:focus {
   font-size: var(--text-xs);
   text-align: left;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: default;
 }
 
 .clip-menu-item:hover {
@@ -1191,7 +1290,7 @@ select:focus {
   color: var(--text-secondary);
   font-size: var(--text-xs);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 
 .stack-flip[aria-pressed="true"] {
@@ -1465,7 +1564,7 @@ input[type="range"] {
 
 .piano-keys canvas {
   display: block;
-  cursor: pointer;
+  cursor: default;
 }
 
 .piano-scroll {
@@ -1679,7 +1778,7 @@ input[type="range"] {
   flex: 1;
   min-width: 0;
   height: 36px;
-  cursor: pointer;
+  cursor: default;
 }
 
 .hist-canvas:focus {
@@ -2015,24 +2114,10 @@ input[type="password"]:focus {
   display: flex;
   flex-direction: column;
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--text-muted) transparent;
   padding: var(--space-3) var(--space-4) var(--space-5);
   background: var(--bg-1);
 }
 
-.settings-panel::-webkit-scrollbar {
-  width: var(--space-2);
-}
-
-.settings-panel::-webkit-scrollbar-thumb {
-  background: var(--text-muted);
-  border-radius: var(--radius-1);
-}
-
-.settings-panel::-webkit-scrollbar-track {
-  background: transparent;
-}
 
 .settings-panel[data-collapsed] {
   display: none;
@@ -2191,7 +2276,7 @@ input[type="checkbox"].toggle-switch {
   border: 1px solid var(--border);
   border-radius: 9px;
   position: relative;
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color 120ms ease,
     border-color 120ms ease;
@@ -2228,7 +2313,7 @@ input[type="checkbox"].toggle-switch:focus-visible {
 
 .settings-row.settings-check {
   gap: var(--space-2);
-  cursor: pointer;
+  cursor: default;
   color: var(--text-primary);
   font-size: var(--text-sm);
 }
@@ -3891,7 +3976,7 @@ button[aria-pressed="true"] {
 }
 
 .osmium-section summary {
-  cursor: pointer;
+  cursor: default;
   list-style: none;
   padding: 4px 8px;
   color: var(--text-secondary);
