@@ -1,7 +1,7 @@
 # Task: `replace_audio` swaps a file and keeps every clip
 
 - **Agent:** Gemini · **Branch:** `gemini/replace-audio` from `main` · **Folder:** `../ramiwebdaw-gemini-replace-audio`
-- **Status:** open
+- **Status:** review
 - **Size:** medium (one command, one UI control, tests)
 
 ## Why
