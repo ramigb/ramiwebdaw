@@ -1623,6 +1623,51 @@
       "name": "duplicate_clips"
     },
     {
+      "description": "Copy every clip that overlaps `[start, end)` to `to` (ticks,\nPPQ 960, 4/4: 1 bar = 3840, 1 beat = 960, 1 step = 240).\n\n`start`, `end`: source range `[start, end)` in ticks (`end > start`).\n`to`: destination start tick for the copied range — each copied\nclip keeps its offset from `start`, so content at `start + d`\nlands at `to + d`. A clip that crosses `start` or `end` is copied\ntrimmed to the range while keeping its content at the same\nrelative position (pattern offsets wrap into the pattern loop;\naudio take `src_offset_sec` advances by the trimmed head at the\ncurrent tempo, and cut edges clear their fade). Pattern copies\nstay linked to the same slot, like `duplicate_clips`; audio clips\nkeep their takes, gain and kept fades.\n`tracks`: optional list of track ids to include; omitted or\n`null` copies across all tracks (unknown track ids error and list\nthe valid ones).\nClips already at the target are left alone — copies are added on\ntop. An empty range (no overlapping clips) copies nothing:\n`changed:false`, no undo step. Returns `{\"clip_ids\":[...]}`.\nUndoable — one call is one undo step.\n\nExample: `{\"cmd\":\"duplicate_range\",\"args\":{\"start\":15360,\"end\":46080,\"to\":92160}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "description": "Source range end in ticks (exclusive; must be > `start`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start": {
+            "description": "Source range start in ticks (inclusive).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to": {
+            "description": "Destination start tick for the copied range.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tracks": {
+            "default": null,
+            "description": "Optional track ids to copy from; omitted or `null` = all tracks.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "to"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "duplicate_range"
+    },
+    {
       "description": "Delete clips from their tracks.\n\n`clips`: ids of existing clips (clip ids are unique across\ntracks; unknown ids error and list the valid clip ids grouped\nby track). Only the clips go — the slots and patterns they\nreferenced stay on the track. Returns `{\"removed\":<count>}`.\nUndoable — one call is one undo step.\n\nExample: `{\"cmd\":\"delete_clips\",\"args\":{\"clips\":[\"c3f9k1\",\"c9zz00\"]}}`",
       "input_schema": {
         "additionalProperties": false,

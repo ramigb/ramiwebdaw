@@ -1524,6 +1524,12 @@ impl Core {
             Command::DuplicateClips { clips, delta } => {
                 self.duplicate_clips(&clips, delta, &origin)
             }
+            Command::DuplicateRange {
+                start,
+                end,
+                to,
+                tracks,
+            } => self.duplicate_range(start, end, to, tracks.as_deref(), &origin),
             Command::DeleteClips { clips } => self.delete_clips(&clips, &origin),
             Command::SetClipMuted { clips, muted } => self.set_clip_muted(&clips, muted, &origin),
             Command::SetClipGain { clip, gain_db } => self.set_clip_gain(&clip, gain_db, &origin),
@@ -6552,22 +6558,19 @@ impl Core {
         // rem_euclid wraps it into the pattern — a left extension rolls
         // the offset back through the loop, revealing earlier passes.
         let shift = new_start as i128 - cur_start as i128;
-        let new_offset = clip_pattern_len(&project, c)
-            .map(|plen| ((cur_offset as i128 + shift).rem_euclid(plen as i128)) as u64);
+        let new_offset = matches!(c, Clip::PatternClip { .. })
+            .then(|| shifted_pattern_offset(&project, c, cur_offset, shift));
         // An audio clip's takes advance by the trimmed ticks converted
         // to seconds at the current tempo, keeping the remaining audio
         // at its absolute position; a left extension clamps at 0 —
         // nothing exists before the file's start.
         let new_take_offsets: Option<Vec<f64>> = match c {
-            Clip::AudioClip { takes, .. } if shift != 0 => {
-                let secs = shift as f64 * 60.0 / (project.tempo_bpm * f64::from(PPQ));
-                Some(
-                    takes
-                        .iter()
-                        .map(|t| (t.src_offset_sec + secs).max(0.0))
-                        .collect(),
-                )
-            }
+            Clip::AudioClip { takes, .. } if shift != 0 => Some(
+                shifted_audio_takes(takes, shift, project.tempo_bpm)
+                    .into_iter()
+                    .map(|t| t.src_offset_sec)
+                    .collect(),
+            ),
             _ => None,
         };
         // An audio clip's fades must fit the new length: fade_in wins,
@@ -6677,11 +6680,7 @@ impl Core {
             } => {
                 // The tail starts `at - start` ticks deeper into the
                 // pattern loop — wrapped by materialize's convention too.
-                let tail_offset = clip_pattern_len(&project, c)
-                    .map(|plen| {
-                        ((*offset as u128 + (at - clip_start(c)) as u128) % plen as u128) as u64
-                    })
-                    .unwrap_or_else(|| offset.saturating_add(at - clip_start(c)));
+                let tail_offset = shifted_pattern_offset(&project, c, *offset, head_len as i128);
                 (
                     id.clone(),
                     *muted,
@@ -6704,18 +6703,11 @@ impl Core {
             } => {
                 // Every take shifts by the head's length in seconds,
                 // keeping the tail's audio at its absolute position.
-                let secs = ticks_to_secs(head_len, project.tempo_bpm);
                 (
                     id.clone(),
                     *muted,
                     Tail::Audio {
-                        takes: takes
-                            .iter()
-                            .map(|t| Take {
-                                audio: t.audio.clone(),
-                                src_offset_sec: t.src_offset_sec + secs,
-                            })
-                            .collect(),
+                        takes: shifted_audio_takes(takes, head_len as i128, project.tempo_bpm),
                         active: *active,
                         gain_db: *gain_db,
                         head_fade_in: (*fade_in).min(head_len),
@@ -6837,40 +6829,164 @@ impl Core {
             move |root| {
                 for (tid, c, nid) in &copies {
                     let list = clips_container(root, tid)?;
-                    let cm = list.push_container(LoroMap::new())?;
-                    cm.insert("id", nid.clone())?;
-                    cm.insert("start", (clip_start(c) + delta) as i64)?;
-                    cm.insert("len", clip_len(c) as i64)?;
-                    cm.insert("muted", clip_muted(c))?;
-                    match c {
-                        Clip::PatternClip { slot, offset, .. } => {
-                            cm.insert("type", "pattern_clip")?;
-                            cm.insert("slot", slot.clone())?;
-                            cm.insert("offset", *offset as i64)?;
-                        }
-                        Clip::AudioClip {
-                            takes,
-                            active,
-                            gain_db,
-                            fade_in,
-                            fade_out,
-                            fade_curve,
-                            ..
-                        } => {
-                            cm.insert("type", "audio_clip")?;
-                            cm.insert("gain_db", *gain_db as f64)?;
-                            cm.insert("fade_in", *fade_in as i64)?;
-                            cm.insert("fade_out", *fade_out as i64)?;
-                            cm.insert("fade_curve", fade_curve.clone())?;
-                            cm.insert("active", *active as i64)?;
-                            let tl = cm.insert_container("takes", LoroList::new())?;
-                            for t in takes {
-                                let tkm = tl.push_container(LoroMap::new())?;
-                                tkm.insert("audio", t.audio.clone())?;
-                                tkm.insert("src_offset_sec", t.src_offset_sec)?;
-                            }
+                    push_clip_to_list(&list, c, nid, clip_start(c) + delta)?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(DispatchOk {
+            value: json!({ "clip_ids": new_ids }),
+            changed: true,
+        })
+    }
+
+    /// `duplicate_range`: copies every clip overlapping `[start, end)`
+    /// on the selected tracks (default: all tracks) so content at
+    /// `start + d` lands at `to + d`, trimming clips that cross either
+    /// edge while preserving pattern loop offset and audio take
+    /// `src_offset_sec`. One commit, one undo step.
+    fn duplicate_range(
+        &mut self,
+        start: u64,
+        end: u64,
+        to: u64,
+        tracks: Option<&[String]>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if end <= start {
+            return Err(invalid_args(format!(
+                "end must be greater than start (got start {start}, end {end}). All positions are in ticks (1 bar = 3840, 1 beat = 960, 1 step = 240)"
+            )));
+        }
+        let project = self.doc.materialize().project;
+        let allowed_tracks: Option<HashSet<&str>> = match tracks {
+            Some(ids) => {
+                let mut set = HashSet::with_capacity(ids.len());
+                for id in ids {
+                    if !project.tracks.iter().any(|t| t.id == *id) {
+                        return Err(unknown_track_err(&project, id));
+                    }
+                    set.insert(id.as_str());
+                }
+                Some(set)
+            }
+            None => None,
+        };
+        let range_len = end - start;
+        let max_tick = i64::MAX as u64;
+        if to > max_tick {
+            let max_to = max_tick.saturating_sub(range_len);
+            return Err(invalid_args(format!(
+                "to {to} exceeds the maximum tick {max_tick}; the maximum allowed \"to\" for this range is {max_to}"
+            )));
+        }
+        // (track id, trimmed copy positioned at its target start, new clip id).
+        let mut copies: Vec<(String, Clip, String)> = Vec::new();
+        for track in &project.tracks {
+            if let Some(allowed) = &allowed_tracks {
+                if !allowed.contains(track.id.as_str()) {
+                    continue;
+                }
+            }
+            for c in &track.clips {
+                let c_start = clip_start(c);
+                let c_end = clip_end(c);
+                if c_start >= end || c_end <= start {
+                    continue;
+                }
+                let sub_start = c_start.max(start);
+                let sub_end = c_end.min(end);
+                let sub_len = sub_end - sub_start;
+                let rel = sub_start - start;
+                let needed = rel.saturating_add(sub_len);
+                if to > max_tick.saturating_sub(needed) {
+                    let max_to = max_tick.saturating_sub(needed);
+                    return Err(invalid_args(format!(
+                        "to {to} would place a copy of clip \"{}\" past the maximum tick {max_tick}; the maximum allowed \"to\" for this range is {max_to}",
+                        clip_id(c)
+                    )));
+                }
+                let new_start = to + rel;
+                let head_trim = sub_start - c_start;
+                let tail_trimmed = sub_end < c_end;
+                let new_id = self.next_id();
+                let copy = match c {
+                    Clip::PatternClip {
+                        slot,
+                        offset,
+                        muted,
+                        ..
+                    } => {
+                        let new_offset = if head_trim > 0 {
+                            shifted_pattern_offset(&project, c, *offset, head_trim as i128)
+                        } else {
+                            *offset
+                        };
+                        Clip::PatternClip {
+                            id: new_id.clone(),
+                            slot: slot.clone(),
+                            start: new_start,
+                            len: sub_len,
+                            offset: new_offset,
+                            muted: *muted,
                         }
                     }
+                    Clip::AudioClip {
+                        takes,
+                        active,
+                        gain_db,
+                        fade_in,
+                        fade_out,
+                        fade_curve,
+                        muted,
+                        ..
+                    } => {
+                        let new_takes = if head_trim > 0 {
+                            shifted_audio_takes(takes, head_trim as i128, project.tempo_bpm)
+                        } else {
+                            takes.clone()
+                        };
+                        let new_fade_in = if head_trim > 0 {
+                            0
+                        } else {
+                            (*fade_in).min(sub_len)
+                        };
+                        let new_fade_out = if tail_trimmed {
+                            0
+                        } else {
+                            (*fade_out).min(sub_len - new_fade_in)
+                        };
+                        Clip::AudioClip {
+                            id: new_id.clone(),
+                            takes: new_takes,
+                            active: *active,
+                            start: new_start,
+                            len: sub_len,
+                            gain_db: *gain_db,
+                            fade_in: new_fade_in,
+                            fade_out: new_fade_out,
+                            fade_curve: fade_curve.clone(),
+                            muted: *muted,
+                        }
+                    }
+                };
+                copies.push((track.id.clone(), copy, new_id));
+            }
+        }
+        if copies.is_empty() {
+            return Ok(DispatchOk {
+                value: json!({ "clip_ids": [] }),
+                changed: false,
+            });
+        }
+        let new_ids: Vec<String> = copies.iter().map(|(_, _, id)| id.clone()).collect();
+        self.commit(
+            origin.clone(),
+            &format!("Duplicate range {start}..{end} to {to}"),
+            move |root| {
+                for (tid, c, nid) in &copies {
+                    let list = clips_container(root, tid)?;
+                    push_clip_to_list(&list, c, nid, clip_start(c))?;
                 }
                 Ok(())
             },
@@ -15086,6 +15202,69 @@ fn clip_pattern_len(project: &Project, c: &Clip) -> Option<u64> {
         .and_then(|s| s.variants.get(s.active))
         .and_then(|pid| project.patterns.get(pid))
         .map(|p| p.length_ticks)
+}
+
+/// Shift a pattern clip's loop offset by `shift` ticks (positive trims
+/// the head; negative extends left), wrapping into the active pattern's
+/// length. Shared by `trim_clip`, `split_clip` and `duplicate_range`.
+fn shifted_pattern_offset(project: &Project, c: &Clip, cur_offset: u64, shift: i128) -> u64 {
+    clip_pattern_len(project, c)
+        .map(|plen| ((cur_offset as i128 + shift).rem_euclid(plen as i128)) as u64)
+        .unwrap_or_else(|| (cur_offset as i128 + shift).max(0) as u64)
+}
+
+/// Shift every audio take's `src_offset_sec` by `shift` ticks at
+/// `tempo_bpm`, clamping at 0.0. Shared by `trim_clip`, `split_clip`
+/// and `duplicate_range`.
+fn shifted_audio_takes(takes: &[Take], shift: i128, tempo_bpm: f64) -> Vec<Take> {
+    let secs = shift as f64 * 60.0 / (tempo_bpm * f64::from(PPQ));
+    takes
+        .iter()
+        .map(|t| Take {
+            audio: t.audio.clone(),
+            src_offset_sec: (t.src_offset_sec + secs).max(0.0),
+        })
+        .collect()
+}
+
+/// Append a materialized `Clip` into a track's Loro `clips` list under
+/// `id` and `start`. Shared by `duplicate_clips` and `duplicate_range`.
+fn push_clip_to_list(list: &LoroList, c: &Clip, id: &str, start: u64) -> Result<(), LoroError> {
+    let cm = list.push_container(LoroMap::new())?;
+    cm.insert("id", id)?;
+    cm.insert("start", start as i64)?;
+    cm.insert("len", clip_len(c) as i64)?;
+    cm.insert("muted", clip_muted(c))?;
+    match c {
+        Clip::PatternClip { slot, offset, .. } => {
+            cm.insert("type", "pattern_clip")?;
+            cm.insert("slot", slot.clone())?;
+            cm.insert("offset", *offset as i64)?;
+        }
+        Clip::AudioClip {
+            takes,
+            active,
+            gain_db,
+            fade_in,
+            fade_out,
+            fade_curve,
+            ..
+        } => {
+            cm.insert("type", "audio_clip")?;
+            cm.insert("gain_db", *gain_db as f64)?;
+            cm.insert("fade_in", *fade_in as i64)?;
+            cm.insert("fade_out", *fade_out as i64)?;
+            cm.insert("fade_curve", fade_curve.clone())?;
+            cm.insert("active", *active as i64)?;
+            let tl = cm.insert_container("takes", LoroList::new())?;
+            for t in takes {
+                let tkm = tl.push_container(LoroMap::new())?;
+                tkm.insert("audio", t.audio.clone())?;
+                tkm.insert("src_offset_sec", t.src_offset_sec)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `(track, clip)` for a clip id — clip ids are unique across tracks.

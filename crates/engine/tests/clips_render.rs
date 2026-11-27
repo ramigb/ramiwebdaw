@@ -261,3 +261,46 @@ fn split_clip_renders_identically() {
         "kept notes must stay in place"
     );
 }
+
+/// `duplicate_range` on a clip crossing both range edges preserves
+/// content at the exact same relative position — an offline render of
+/// the copied range matches the original range sample-for-sample.
+#[test]
+fn duplicate_range_edge_crossing_renders_identically() {
+    let notes = vec![note(36, 0), note(38, 960), note(36, 1920), note(38, 2880)];
+    let (mut core, track, _pattern, slot) = kit_project(&notes);
+    // One 2-bar clip spanning [0, 7680). Copy [960, 4800) — crosses
+    // both left and right edges — to bar 5 (15360).
+    add_clip(&mut core, &track, &slot, 0, Some(2 * BAR_TICKS));
+
+    let range_start = 960;
+    let range_end = BAR_TICKS + 960;
+    let target = 4 * BAR_TICKS;
+    dispatch(
+        &mut core,
+        Command::DuplicateRange {
+            start: range_start,
+            end: range_end,
+            to: target,
+            tracks: None,
+        },
+    );
+
+    // Render 6 bars (covers both the original and the copied range).
+    let out = render(&core, 6 * BAR_TICKS);
+    let f = |t: u64| (t as f64 * SPT).round() as usize;
+    // Compare after the initial pre-range kick tail (~864 ticks from
+    // tick 0) has died out — from offset 480 into the range through
+    // the end of the range, the copy must match the original exactly.
+    let orig = &out[f(range_start + 480)..f(range_end)];
+    let copy = &out[f(target + 480)..f(target + (range_end - range_start))];
+    assert_eq!(orig.len(), copy.len());
+    assert!(
+        orig.iter().any(|&s| s.abs() > 0.01),
+        "original slice must be audible"
+    );
+    assert_eq!(
+        orig, copy,
+        "duplicated edge-crossing range must render identically to the original section"
+    );
+}
