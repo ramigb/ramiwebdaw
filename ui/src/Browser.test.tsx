@@ -99,6 +99,68 @@ describe("browser", () => {
     });
   });
 
+  it("groups General MIDI instruments in their own collapsible section", async () => {
+    const transport = new FakeTransport({ library: LIBRARY });
+    const realQuery = transport.query.bind(transport);
+    vi.spyOn(transport, "query").mockImplementation((q) => {
+      if ((q as { query?: string }).query === "list_instruments_and_presets") {
+        return Promise.resolve({
+          instruments: [
+            {
+              kind: "synth",
+              presets: [{ id: "synth_basic", name: "Basic Synth" }],
+            },
+            {
+              kind: "gm",
+              presets: [
+                { id: "gm_000", name: "Acoustic Grand Piano", program: 0 },
+                { id: "gm_040", name: "Violin", program: 40 },
+              ],
+            },
+            {
+              kind: "gm_percussion",
+              presets: [
+                {
+                  id: "gm_percussion_standard",
+                  name: "GM Standard Percussion",
+                  percussion: true,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return realQuery(q);
+    });
+    const utils = render(() => <Browser transport={transport} />);
+    await waitFor(() => utils.getByTestId("browser-instrument-gm_000"));
+
+    const instruments = utils.getByTestId("browser-instruments");
+    const gm = utils.getByTestId("browser-gm");
+    expect(instruments.textContent).toContain("Basic Synth");
+    expect(instruments.textContent).not.toContain("Acoustic Grand Piano");
+    expect(gm.textContent).toContain("Acoustic Grand Piano");
+    expect(gm.textContent).toContain("Violin");
+    expect(gm.textContent).toContain("GM Standard Percussion");
+    expect(gm.textContent).not.toContain("Basic Synth");
+    expect(utils.getByTestId("browser-toggle-gm").textContent).toContain("3");
+
+    const toggle = utils.getByTestId("browser-toggle-gm");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(utils.queryByTestId("browser-instrument-gm_040")).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.input(utils.getByTestId("browser-search"), {
+      target: { value: "violin" },
+    });
+    await waitFor(() => {
+      expect(gm.textContent).toContain("Violin");
+      expect(gm.textContent).not.toContain("Acoustic Grand Piano");
+    });
+  });
+
   it("browser sections are collapsible", async () => {
     const transport = new FakeTransport({ library: LIBRARY });
     const utils = render(() => <Browser transport={transport} />);

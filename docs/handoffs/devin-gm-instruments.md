@@ -16,7 +16,7 @@ Status: review
   - MIT `rustysynth` 1.3.8 vendored in `third_party/rustysynth` with upstream license.
   - small local rustysynth robustness patch: malformed/out-of-range loop metadata disables looping instead of rejecting the whole SoundFont. This was necessary because upstream rustysynth rejects JNS-GM 2.0 with `sanity check failed`.
 - Playback/audition: GM notes are rendered through the SoundFont backend during compile/control-side preview, then played by the existing allocation-free sample voice path. Repeated identical notes share one compiled buffer.
-- Browser/Instrument panel expose the presets; GM tracks show a short explanatory panel and hum/beatbox capture chooses melodic/percussion appropriately.
+- Browser/Instrument panel expose the presets; GM instruments sit in their own collapsible "General MIDI" Browser group, and GM tracks show a short explanatory panel and hum/beatbox capture chooses melodic/percussion appropriately.
 - Regenerated `ui/src/gen/` after command-doc updates.
 - Updated `docs/product.md`, `docs/architecture.md` Deviations, and `THIRD_PARTY.md`.
 
@@ -32,6 +32,7 @@ Passed:
 - `cargo test -p rdaw-engine --test gm --quiet` — 4 passed: melodic playback, percussion playback, repeated-note buffer reuse, audition preview
 - `bash scripts/gen-schema.sh` — regenerated schema/types
 - `ui/node_modules/.bin/tsc --noEmit` — passed (using the main checkout's node_modules through a temporary symlink; symlink removed afterwards)
+- `ui/node_modules/.bin/vitest run src/Browser.test.tsx --reporter=dot` — 20 passed, including the GM Browser grouping test
 - `cargo fmt --check` — passed after formatting
 
 ## Not done / known risks

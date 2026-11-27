@@ -67,6 +67,12 @@ import { DispatchError, uiError, type UiError } from "./uiError";
 
 /** One icon per instrument, so the list reads at a glance. */
 function InstrumentIcon(props: { preset: string }) {
+  if (props.preset === "gm_percussion_standard") {
+    return <Drum class="icon browser-icon" />;
+  }
+  if (props.preset.startsWith("gm_")) {
+    return <KeyboardMusic class="icon browser-icon" />;
+  }
   switch (props.preset) {
     case "starter_kit":
       return <Drum class="icon browser-icon" />;
@@ -752,16 +758,35 @@ export default function Browser(props: {
   const trimmedQuery = () => searchText().trim();
   const useFuzzy = () => trimmedQuery() !== "" && mode() !== "vibe";
 
-  const filteredPresets = createMemo<PresetRow[]>(() => {
-    const all = instruments().flatMap((g) => g.presets);
-    if (!useFuzzy()) return all;
+  const isGmPreset = (p: PresetRow) => p.id.startsWith("gm_");
+  const filterPresets = (rows: PresetRow[]) => {
+    if (!useFuzzy()) return rows;
     const q = trimmedQuery();
-    return all
+    return rows
       .map((p) => ({ p, s: fuzzyScore(q, p.name) }))
       .filter((x): x is { p: PresetRow; s: number } => x.s !== null)
       .sort((a, b) => b.s - a.s)
       .map((x) => x.p);
-  });
+  };
+
+  /** Non-GM built-ins: the compact instrument picker row. */
+  const filteredPresets = createMemo<PresetRow[]>(() =>
+    filterPresets(
+      instruments()
+        .flatMap((g) => g.presets)
+        .filter((p) => !isGmPreset(p)),
+    ),
+  );
+
+  /** The full General MIDI vocabulary gets its own collapsible Browser
+   * section, like VST plugins, instead of burying the other instruments. */
+  const filteredGmPresets = createMemo<PresetRow[]>(() =>
+    filterPresets(
+      instruments()
+        .flatMap((g) => g.presets)
+        .filter((p) => isGmPreset(p)),
+    ),
+  );
 
   const filteredPlugins = createMemo<InstalledPlugin[]>(() => {
     const f = pluginFilter();
@@ -1387,6 +1412,57 @@ export default function Browser(props: {
               title={trackError()!.detail}
             >
               {trackError()!.text}
+            </p>
+          </Show>
+        </Show>
+      </section>
+
+      <section
+        class="browser-section"
+        data-testid="browser-gm"
+        aria-label="General MIDI"
+      >
+        <button
+          type="button"
+          class="browser-heading-btn"
+          data-testid="browser-toggle-gm"
+          aria-expanded={isOpen("gm")}
+          onClick={() => toggleSection("gm")}
+        >
+          {isOpen("gm") ? (
+            <ChevronDown class="browser-chevron" />
+          ) : (
+            <ChevronRight class="browser-chevron" />
+          )}
+          <span class="browser-heading">General MIDI</span>
+          <span class="browser-count">{filteredGmPresets().length}</span>
+        </button>
+        <Show when={isOpen("gm")}>
+          <ul class="browser-list">
+            <For each={filteredGmPresets()}>
+              {(p) => (
+                <li
+                  class="browser-item browser-instrument"
+                  classList={{ "is-loaded": isPresetLoaded(p.id) }}
+                  data-testid={`browser-instrument-${p.id}`}
+                  title={`${p.name}: click adds a track with this GM instrument; right-click for more.`}
+                  onClick={() => addInstrumentTrack(p.id, p.name)}
+                  onContextMenu={(e) => instrumentMenu(e, p.id, p.name)}
+                >
+                  <InstrumentIcon preset={p.id} />
+                  <span class="browser-item-name">{p.name}</span>
+                  <Show when={isPresetLoaded(p.id)}>
+                    <span class="browser-loaded-pill">LOADED</span>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+          <Show when={filteredGmPresets().length === 0}>
+            <p class="browser-note">
+              {trimmedQuery() !== ""
+                ? "No matching GM instruments."
+                : "No GM instruments found."}
             </p>
           </Show>
         </Show>
