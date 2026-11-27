@@ -1,7 +1,7 @@
 # Task: master fader before the master inserts (no clipping past the limiter)
 
 - **Agent:** Gemini · **Branch:** `gemini/master-fader-before-limiter` from `main` · **Folder:** `../ramiwebdaw-gemini-master-fader-before-limiter`
-- **Status:** review
+- **Status:** merged
 - **Size:** small (a reorder in one function, plus tests and docs)
 
 ## Why

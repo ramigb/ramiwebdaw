@@ -1,7 +1,7 @@
 # Task: `duplicate_range` copies a section of the song in one call
 
 - **Agent:** Gemini · **Branch:** `gemini/duplicate-range` from `main` · **Folder:** `../ramiwebdaw-gemini-duplicate-range`
-- **Status:** review
+- **Status:** merged
 - **Size:** medium (one command, one UI control, tests)
 
 ## Why
