@@ -714,3 +714,44 @@ fn clip_fades_no_alloc() {
         "process() allocated while rendering clip fades"
     );
 }
+
+/// Replacing an audio file updates what an existing clip renders —
+/// without touching the clip itself — and a shorter replacement simply
+/// ends early.
+#[test]
+fn replace_audio_renders_new_audio_on_existing_clip() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let v1 = write_wav(dir.path(), "v1.wav", SR, SR, |_| 0.25);
+    let v2 = write_wav(dir.path(), "v2.wav", SR, SR / 2, |_| 0.75);
+    let (mut core, _track, _clip) = audio_project(&v1, 0, Some(TICKS_PER_SEC));
+    let audio_id = core.project().audio.keys().next().unwrap().clone();
+
+    let frames = (TICKS_PER_SEC as usize) * SPT as usize;
+    let before = render(&core, frames);
+    assert!(
+        (before[2_000] - 0.25).abs() < 0.02,
+        "before replace: expected ~0.25, got {}",
+        before[2_000]
+    );
+
+    dispatch(
+        &mut core,
+        Command::ReplaceAudio {
+            audio: audio_id,
+            path: v2.to_string_lossy().into_owned(),
+        },
+    );
+
+    let after = render(&core, frames);
+    assert!(
+        (after[2_000] - 0.75).abs() < 0.02,
+        "after replace: expected ~0.75, got {}",
+        after[2_000]
+    );
+    // Replacement is half as long (0.5 s = 24 000 frames), so the tail
+    // of the 1-second clip ends early in silence.
+    assert!(
+        all_zero(&after[26_000..frames]),
+        "shorter replacement should end early in silence"
+    );
+}

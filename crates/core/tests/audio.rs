@@ -1620,3 +1620,112 @@ fn play_reports_not_audible_without_output() {
     assert_eq!(t["audible"], json!(true), "{t}");
     assert_eq!(t["hint"], Value::Null, "{t}");
 }
+
+#[test]
+fn replace_audio_updates_entry_keeps_clips_and_undoes() {
+    let dir = temp_dir("replace_audio");
+    let v1 = write_wav(&dir, "stem_v1", 96_000);
+    let v2 = write_wav(&dir, "stem_v2", 48_000);
+    let mut core = core_at_120();
+
+    let audio_id = import_wav(&mut core, &v1);
+    let track_id = add_audio_track(&mut core);
+    let clip_id = add_audio_clip(&mut core, &track_id, &audio_id, 3840);
+    let origin = || Origin::User("tester".to_string());
+
+    let before = core.project().audio.get(&audio_id).unwrap().clone();
+    assert_eq!(before.name, "stem_v1.wav");
+    assert_eq!(before.frames, 96_000);
+
+    // Replace with v2: keeps id, order, clip id and position; updates hash, name, frames.
+    let res = core
+        .dispatch(
+            Command::ReplaceAudio {
+                audio: audio_id.clone(),
+                path: v2.to_string_lossy().into_owned(),
+            },
+            origin(),
+        )
+        .expect("replace_audio");
+    assert!(res.changed);
+    assert_eq!(res.value["audio_id"], json!(audio_id));
+    assert_eq!(res.value["frames"], json!(48_000));
+
+    let after = core.project().audio.get(&audio_id).unwrap().clone();
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.order, before.order);
+    assert_ne!(after.hash, before.hash);
+    assert_eq!(after.name, "stem_v2.wav");
+    assert_eq!(after.frames, 48_000);
+    assert_eq!(
+        audio_clip(&core, &track_id, &clip_id),
+        (3840, 3840, 0.0),
+        "clip keeps its id, start and length"
+    );
+
+    // Replacing with the exact same bytes is a no-op (changed: false, no undo step).
+    let noop = core
+        .dispatch(
+            Command::ReplaceAudio {
+                audio: audio_id.clone(),
+                path: v2.to_string_lossy().into_owned(),
+            },
+            origin(),
+        )
+        .expect("replace_audio same bytes");
+    assert!(!noop.changed);
+
+    // Bytes matching ANOTHER imported audio entry still replace this entry (no dedup).
+    let other_id = import_wav(&mut core, &v1);
+    assert_ne!(other_id, audio_id);
+    let reuse = core
+        .dispatch(
+            Command::ReplaceAudio {
+                audio: audio_id.clone(),
+                path: v1.to_string_lossy().into_owned(),
+            },
+            origin(),
+        )
+        .expect("replace_audio with bytes matching another entry");
+    assert!(reuse.changed);
+    assert_eq!(
+        core.project().audio.get(&audio_id).unwrap().hash,
+        before.hash
+    );
+
+    // Undo restores v2, then another undo removes other_id, then undo restores v1.
+    cmd(&mut core, Command::Undo {}).unwrap();
+    assert_eq!(
+        core.project().audio.get(&audio_id).unwrap().hash,
+        after.hash
+    );
+    cmd(&mut core, Command::Undo {}).unwrap(); // undo import other_id
+    cmd(&mut core, Command::Undo {}).unwrap(); // undo first replace_audio
+    let restored = core.project().audio.get(&audio_id).unwrap().clone();
+    assert_eq!(restored.hash, before.hash);
+    assert_eq!(restored.name, before.name);
+    assert_eq!(restored.frames, before.frames);
+
+    // Unknown audio id lists valid ids with names.
+    let e = cmd_err(
+        &mut core,
+        Command::ReplaceAudio {
+            audio: "ghost".to_string(),
+            path: v2.to_string_lossy().into_owned(),
+        },
+    );
+    assert!(e.message.contains(&audio_id), "{}", e.message);
+    assert!(e.message.contains("stem_v1.wav"), "{}", e.message);
+
+    // Non-existent path errors clearly.
+    let e = cmd_err(
+        &mut core,
+        Command::ReplaceAudio {
+            audio: audio_id.clone(),
+            path: dir.join("missing.wav").to_string_lossy().into_owned(),
+        },
+    );
+    assert!(e.message.contains("not an existing file"), "{}", e.message);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

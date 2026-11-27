@@ -2557,6 +2557,35 @@ pub enum Command {
         path: String,
     },
 
+    /// Replace an imported audio file in place while keeping every clip
+    /// that references it.
+    ///
+    /// `audio`: id of an existing imported audio file (a key of
+    /// `get_context` → `project.audio`; an unknown id errors and lists
+    /// the valid audio ids with names). `path`: a `.wav` or `.mp3` file
+    /// on this machine; read-only, probed and hashed with BLAKE3 into
+    /// the project media dir just like `import_audio`. Updates the
+    /// existing `project.audio[<audio>]` entry in place (`hash`, `name`,
+    /// `sample_rate`, `channels`, `frames`) while keeping its `id` and
+    /// `order`, so every clip take pointing at that id follows
+    /// automatically. Clips keep their start, length, takes and fades —
+    /// if the new file is shorter than a clip, playback simply ends
+    /// early. Replacing with the exact same bytes (matching the current
+    /// hash) is a no-op (`changed:false`, no undo step); bytes matching
+    /// a different audio entry still replace this one. Returns
+    /// `{"audio_id":"<id>","hash":"<blake3>","frames":<u64>}`.
+    /// Undoable — undo restores the previous file metadata and hash in
+    /// one step.
+    ///
+    /// Example: `{"cmd":"replace_audio","args":{"audio":"a3f9k1","path":"/home/ada/samples/break_v2.wav"}}`
+    ReplaceAudio {
+        /// Existing audio id from `get_context` → `project.audio`.
+        audio: String,
+        /// Path to the replacement `.wav` or `.mp3` file on this machine;
+        /// read-only, never stored in the document.
+        path: String,
+    },
+
     /// Add a folder of audio samples to the local library.
     ///
     /// `path`: a directory on this machine; must exist (a missing or
@@ -3266,6 +3295,7 @@ impl Command {
             Command::SetMcpServer { .. } => "set_mcp_server",
             Command::ExportMix { .. } => "export_mix",
             Command::ImportAudio { .. } => "import_audio",
+            Command::ReplaceAudio { .. } => "replace_audio",
             Command::AddLibraryFolder { .. } => "add_library_folder",
             Command::RemoveLibraryFolder { .. } => "remove_library_folder",
             Command::AddTasteNote { .. } => "add_taste_note",
@@ -3376,6 +3406,7 @@ impl Command {
                 | Command::SetAutomationPoints { .. }
                 | Command::RemoveAutomationLane { .. }
                 | Command::ImportAudio { .. }
+                | Command::ReplaceAudio { .. }
         )
     }
 }
@@ -4785,6 +4816,13 @@ mod tests {
                 "import_audio",
             ),
             (
+                Command::ReplaceAudio {
+                    audio: String::new(),
+                    path: String::new(),
+                },
+                "replace_audio",
+            ),
+            (
                 Command::AddLibraryFolder {
                     path: String::new(),
                 },
@@ -5102,6 +5140,10 @@ mod tests {
             },
             Command::SetEnergyPoints { points: vec![] },
             Command::ImportAudio {
+                path: String::new(),
+            },
+            Command::ReplaceAudio {
+                audio: String::new(),
                 path: String::new(),
             },
             Command::RestoreMoment {
