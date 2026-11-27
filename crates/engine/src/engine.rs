@@ -1862,8 +1862,8 @@ impl Engine {
 
 /// Run one sub-chunk of the compiled strip graph — the
 /// docs/architecture.md §4 order: insert chain → post-fader sends →
-/// fader/pan into master → (master bus) master inserts → master
-/// fader/pan into `out`. Track buses run in the compiled
+/// fader/pan into master → (master bus) master fader/pan → master
+/// inserts into `out`. Track buses run in the compiled
 /// [`Mixer::track_order`] — a stable topological sort by compressor
 /// sidechain dependencies, so a keyed bus's source has already run
 /// its inserts when its signal is read as a key (sources render
@@ -1968,9 +1968,19 @@ fn run_mixer(
             meters,
         );
     }
-    // Master inserts on the summed signal, then the master fader/pan
-    // into `out` — unless master is muted.
+    // Master fader/pan on the summed signal, then master inserts
+    // (so the master limiter is the last word), then into `out` —
+    // unless master is muted.
     let strip = &mixer.buses[master];
+    let inv_n = 1.0 / (stride / 2).max(1) as f32;
+    for (i, s) in scratch[master * stride..master * stride + stride]
+        .chunks_exact_mut(2)
+        .enumerate()
+    {
+        let (gl, gr) = fader_at(strip, i, inv_n);
+        s[0] *= gl;
+        s[1] *= gr;
+    }
     run_fx_slots(
         strip,
         fx_states.buses.get_mut(master),
@@ -1985,15 +1995,12 @@ fn run_mixer(
     if strip.mute {
         return;
     }
-    let inv_n = 1.0 / (stride / 2).max(1) as f32;
     let mut peak = (0.0f32, 0.0f32);
-    for (i, (d, s)) in out
+    for (d, s) in out
         .chunks_exact_mut(2)
         .zip(scratch[master * stride..master * stride + stride].chunks_exact(2))
-        .enumerate()
     {
-        let (gl, gr) = fader_at(strip, i, inv_n);
-        let (l, r) = (s[0] * gl, s[1] * gr);
+        let (l, r) = (s[0], s[1]);
         peak.0 = peak.0.max(l.abs());
         peak.1 = peak.1.max(r.abs());
         d[0] += l;
