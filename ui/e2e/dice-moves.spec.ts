@@ -21,9 +21,10 @@ test("first-time user rolls Fill and Remix from the Steps toolbar", async ({ pag
   await page.keyboard.press("F6");
   await expect(page.getByTestId("step-sequencer")).toBeVisible();
 
-  // Dice is visible but has nothing to vary yet.
+  // Dice is visible but waits for notes.
   const fill = page.getByTestId("steps-dice-fill");
   await expect(fill).toBeVisible();
+  await expect(fill).toBeDisabled();
 
   // A basic beat through the engine (the same notes clicking steps makes).
   const ctx0 = (await engine(page, { query: "get_context", args: { full: true } })) as Ctx;
@@ -35,6 +36,7 @@ test("first-time user rolls Fill and Remix from the Steps toolbar", async ({ pag
     ...[0, 2, 4, 6, 8, 10, 12, 14].map((s) => ({ key: 42, start: s * 240, len: 240 })),
   ];
   await engine(page, { cmd: "add_notes", args: { pattern: pid, notes } });
+  await expect(fill).toBeEnabled();
 
   await fill.click();
   await expect(page.getByTestId("pattern-name")).toContainText("· Fill");

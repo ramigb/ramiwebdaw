@@ -1153,3 +1153,39 @@ fn import_taste_rejects_oversized_file() {
     // Nothing was inserted.
     assert_eq!(get_taste(&core)["profiles"], before);
 }
+
+/// Named Dice moves use the active profile too: the notes a move writes
+/// lean toward the profile's drum velocity, and Groove's swing toward
+/// its mean swing.
+#[test]
+fn dice_moves_lean_toward_the_taste_profile() {
+    let roll = |with: bool, mv: &str| {
+        let (mut core, slot) = dice_fixture(with);
+        let v = dispatch(
+            &mut core,
+            Command::Dice {
+                slot,
+                clip: None,
+                strength: 0.5,
+                seed: Some(3),
+                focus: None,
+                use_taste: None,
+                variation: Some(mv.to_string()),
+            },
+        );
+        let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
+        let pat = core.project().patterns[&pid].clone();
+        (v, pat)
+    };
+    let (v, with) = roll(true, "fill");
+    assert_eq!(v["taste_used"], true);
+    let (v0, without) = roll(false, "fill");
+    assert_eq!(v0["taste_used"], false);
+    let mean =
+        |p: &rdaw_core::Pattern| p.notes.iter().map(|n| n.vel).sum::<f64>() / p.notes.len() as f64;
+    let target = 51.0 / 127.0;
+    assert!((mean(&with) - target).abs() < (mean(&without) - target).abs());
+    let (_, g_with) = roll(true, "groove");
+    let (_, g_without) = roll(false, "groove");
+    assert!((g_with.swing - 0.6).abs() < (g_without.swing - 0.6).abs());
+}

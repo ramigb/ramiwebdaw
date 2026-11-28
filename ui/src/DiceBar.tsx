@@ -112,11 +112,19 @@ export default function DiceBar(props: {
         (e) => props.onError(uiError("roll the dice", e)),
       );
   };
-  const off = () => props.slotId() === undefined || props.disabled?.() === true;
   const stack = () => {
     const id = props.slotId();
     return id === undefined ? undefined : props.context()?.project.slots?.[id];
   };
+  // Dice varies notes: an empty pattern has nothing to roll yet.
+  const empty = () => {
+    const s = stack();
+    const pid = s?.variants[s.active];
+    const notes = pid === undefined ? undefined : props.context()?.project.patterns?.[pid]?.notes;
+    return notes === undefined || notes.length === 0;
+  };
+  const off = () => props.slotId() === undefined || empty() || props.disabled?.() === true;
+  const EMPTY_TIP = "Add a few notes first, then roll the dice.";
   // Flip through the rolls without leaving the editor (lands on the next bar).
   const flip = (delta: number) => {
     const s = stack();
@@ -139,7 +147,11 @@ export default function DiceBar(props: {
         class="dice-roll"
         data-testid={`${props.testid}-dice`}
         disabled={off()}
-        title="Roll a surprise: one of the moves on the right, picked at random. It lands as a new alternative on top of the stack (Shift+D in the Playlist); undo or flip back any time."
+        title={
+          empty()
+            ? EMPTY_TIP
+            : "Roll a surprise: one of the moves on the right, picked at random. It lands as a new alternative on top of the stack (Shift+D in the Playlist); undo or flip back any time."
+        }
         onClick={() => roll("surprise")}
       >
         <Dices />
@@ -152,7 +164,7 @@ export default function DiceBar(props: {
             class="dice-move"
             data-testid={`${props.testid}-dice-${m.id}`}
             disabled={off()}
-            title={`${m.tip} Lands as a new alternative named "${m.label}".`}
+            title={empty() ? EMPTY_TIP : `${m.tip} Lands as a new alternative named "${m.label}".`}
             onClick={() => roll(m.id)}
           >
             {m.label}

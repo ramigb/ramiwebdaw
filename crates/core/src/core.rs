@@ -8116,7 +8116,7 @@ impl Core {
                 None,
             ),
             Some(name) => {
-                let (out, mv) = roll_move(active, &kind, name, strength, seed, slot)?;
+                let (out, mv) = roll_move(active, &kind, name, (strength, seed), pull, slot)?;
                 (out, Some(mv))
             }
         };
@@ -12709,8 +12709,8 @@ fn roll_move(
     active: &Pattern,
     kind: &dice::DiceKind,
     name: &str,
-    strength: f64,
-    seed: u64,
+    (strength, seed): (f64, u64),
+    pull: dice::TastePull,
     slot: &str,
 ) -> Result<(dice::DiceOut, dice::DiceMove), CoreError> {
     let offered = dice::DiceMove::for_kind(kind);
@@ -12742,12 +12742,7 @@ fn roll_move(
     for &mv in &order {
         for k in 0..3u64 {
             if let Some(o) = dice::apply_move(active, kind, mv, strength, seed.wrapping_add(k)) {
-                let out = dice::DiceOut {
-                    notes: o.notes,
-                    swing: o.swing,
-                    taste_used: false,
-                };
-                return Ok((out, mv));
+                return Ok((taste_pull_move(active, o, mv, pull), mv));
             }
         }
     }
@@ -12755,6 +12750,44 @@ fn roll_move(
         "move \"{name}\" has nothing to change in this pattern ({} notes). Try another move: {list}, or \"surprise\"",
         active.notes.len()
     )))
+}
+
+/// The active taste profile steers a move like it steers classic rolls:
+/// the notes the move wrote or changed lean 40% toward the profile's
+/// velocity for the track's role, and Groove's swing leans 60% toward
+/// the profile's mean swing.
+fn taste_pull_move(
+    active: &Pattern,
+    o: dice::MoveOut,
+    mv: dice::DiceMove,
+    pull: dice::TastePull,
+) -> dice::DiceOut {
+    let mut notes = o.notes;
+    let mut swing = o.swing;
+    let mut taste_used = false;
+    if let Some(target) = pull.vel.filter(|v| v.is_finite()) {
+        let target = target.clamp(0.0, 1.0);
+        let before: std::collections::HashSet<_> =
+            active.notes.iter().map(dice::fingerprint).collect();
+        for n in notes
+            .iter_mut()
+            .filter(|n| !before.contains(&dice::fingerprint(n)))
+        {
+            n.vel = (n.vel + (target - n.vel) * 0.4).clamp(0.0, 1.0);
+            taste_used = true;
+        }
+    }
+    if mv == dice::DiceMove::Groove {
+        if let Some(mean) = pull.swing.filter(|s| s.is_finite()) {
+            swing = (swing + (mean - swing) * 0.6).clamp(0.0, 0.75);
+            taste_used = true;
+        }
+    }
+    dice::DiceOut {
+        notes,
+        swing,
+        taste_used,
+    }
 }
 
 fn dice_drum_pads(pads: &[Pad]) -> Vec<dice::DrumPad> {
