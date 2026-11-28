@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { HIDDEN_TOOLS } from "./tools";
 import { FakeTransport } from "../transport/fake";
 import { cliFailure, cliParser, cliPrompt, runCliTurn, type CliRunner } from "./cli";
 import type { AgentEvent } from "./loop";
@@ -129,5 +131,16 @@ describe("runCliTurn", () => {
     });
     expect(runner.stop).toHaveBeenCalled();
     expect(events).toEqual([{ type: "done", stopped: true }]);
+  });
+});
+
+describe("CLI agents hide what the in-app agent hides", () => {
+  it("HIDDEN_TOOLS in cli_agent.rs equals tools.ts HIDDEN_TOOLS", () => {
+    // vitest runs from ui/ (see tauriAllowlist.test.ts).
+    const rs = readFileSync("../crates/headless/src/cli_agent.rs", "utf8");
+    const m = rs.match(/pub const HIDDEN_TOOLS: \[&str; \d+\] = \[([^\]]*)\]/);
+    expect(m, "HIDDEN_TOOLS not found in cli_agent.rs").not.toBeNull();
+    const ids = [...(m?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+    expect(ids.sort()).toEqual([...HIDDEN_TOOLS].sort());
   });
 });

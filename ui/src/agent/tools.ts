@@ -37,7 +37,7 @@ export interface ToolDef {
  * in-app agent's provider. Names that do not exist in tools.json yet
  * are skipped silently.
  */
-const HIDDEN_TOOLS = new Set([
+export const HIDDEN_TOOLS = new Set([
   "begin_tx",
   "end_tx",
   "undo",

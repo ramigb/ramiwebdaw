@@ -26,6 +26,22 @@ use serde_json::{json, Value};
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const STDERR_TAIL: usize = 2000;
 
+/// Tools the in-app agent never sees (ui/src/agent/tools.ts HIDDEN_TOOLS;
+/// a vitest drift test keeps them equal): the tx is the panel's, the MCP
+/// token must not reach a provider, a peer's plugin needs the user's click.
+pub const HIDDEN_TOOLS: [&str; 10] = [
+    "begin_tx",
+    "end_tx",
+    "undo",
+    "redo",
+    "new_project",
+    "open_project",
+    "add_chat_message",
+    "get_mcp_server",
+    "set_mcp_server",
+    "allow_plugin",
+];
+
 /// (id, label, binary name). The id is what the UI sends.
 pub const AGENTS: [(&str, &str, &str); 2] = [
     ("claude", "Claude Code", "claude"),
@@ -173,7 +189,7 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
                 s("mcp__rdaw"),
                 // The UI wraps the run in one undo step; the agent must not close it.
                 s("--disallowedTools"),
-                s("mcp__rdaw__begin_tx,mcp__rdaw__end_tx"),
+                HIDDEN_TOOLS.map(|t| format!("mcp__rdaw__{t}")).join(","),
                 s("--append-system-prompt-file"),
                 system.to_string_lossy().into_owned(),
                 // No user hooks/plugins in this nested run.
@@ -202,6 +218,12 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
                 format!("mcp_servers.rdaw.url={}", spec.mcp_url),
                 s("-c"),
                 s("mcp_servers.rdaw.bearer_token_env_var=RDAW_MCP_TOKEN"),
+                // TOML literal strings ('…'): no double quotes to mangle.
+                s("-c"),
+                format!(
+                    "mcp_servers.rdaw.disabled_tools=[{}]",
+                    HIDDEN_TOOLS.map(|t| format!("'{t}'")).join(",")
+                ),
             ];
             if let Some(m) = &spec.model {
                 args.extend([s("-m"), m.clone()]);
@@ -270,7 +292,15 @@ pub fn start(
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("rdaw-agent-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir)
+    let mut mk = std::fs::DirBuilder::new();
+    mk.recursive(true);
+    #[cfg(unix)]
+    {
+        // The dir holds the MCP token: owner-only.
+        use std::os::unix::fs::DirBuilderExt;
+        mk.mode(0o700);
+    }
+    mk.create(&dir)
         .map_err(|e| format!("could not create a temp dir for the agent: {e}"))?;
     let built = build(spec, &dir);
     let (args, env, stdin_text) = match built {
@@ -281,6 +311,16 @@ pub fn start(
         }
     };
     let mut cmd = Command::new(&bin);
+    // npm/nvm installs are `#!/usr/bin/env node` scripts and a macOS GUI app
+    // has a bare PATH: node usually sits next to the CLI, so put its dir first.
+    if let Some(bin_dir) = bin.parent() {
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        if let Ok(path) = std::env::join_paths(
+            std::iter::once(bin_dir.to_path_buf()).chain(std::env::split_paths(&rest)),
+        ) {
+            cmd.env("PATH", path);
+        }
+    }
     cmd.args(&args)
         .envs(env)
         .current_dir(&dir)
@@ -435,6 +475,8 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|w| w == ["--allowedTools", "mcp__rdaw"]));
+        let deny = &args[args.iter().position(|a| a == "--disallowedTools").unwrap() + 1];
+        assert!(deny.contains("mcp__rdaw__set_mcp_server") && deny.contains("mcp__rdaw__end_tx"));
         assert!(args.windows(2).any(|w| w == ["--model", "sonnet"]));
         assert!(
             !args.iter().any(|a| a.contains("tok123")),
@@ -456,6 +498,13 @@ mod tests {
         assert!(args
             .iter()
             .any(|a| a == "mcp_servers.rdaw.url=http://127.0.0.1:4848/mcp"));
+        assert!(args
+            .iter()
+            .any(|a| a.starts_with("mcp_servers.rdaw.disabled_tools=['begin_tx','end_tx',")));
+        assert!(
+            !args.iter().any(|a| a.contains('"')),
+            "no double quotes through .cmd shims"
+        );
         assert!(!args.iter().any(|a| a.contains("tok123")));
         assert_eq!(
             env,

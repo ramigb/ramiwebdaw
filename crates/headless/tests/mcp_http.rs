@@ -374,3 +374,71 @@ async fn mcp_http_disable_closes_port() {
         json!({"enabled": false, "url": null, "token": null})
     );
 }
+
+/// The agent panel runs Claude Code / Codex inside its own agent
+/// `begin_tx` (ui/src/agent/cli.ts): the CLI's MCP edits must be accepted
+/// inside it (same origin) and undo as ONE step with the tx.
+#[tokio::test]
+async fn mcp_edits_join_the_panels_agent_tx_as_one_undo_step() {
+    let shared = Arc::new(Mutex::new(Dispatcher::new(
+        Core::new(),
+        None,
+        OriginKind::User,
+    )));
+    shared.lock().await.attach_net(&shared);
+    let (url, token) = enable(&shared).await;
+    let port = url_port(&url);
+    let headers = mcp_headers(Some(&token));
+    let project = |d: &mut Dispatcher| {
+        d.call_tagged("query", "get_context", json!({}))
+            .expect("get_context")
+            .value["project"]
+            .clone()
+    };
+    let before = project(&mut *shared.lock().await);
+
+    shared
+        .lock()
+        .await
+        .call_tagged_as(
+            "cmd",
+            "begin_tx",
+            json!({"label": "Claude Code: slower"}),
+            Some(OriginKind::Agent),
+        )
+        .expect("panel opens the agent tx");
+    assert_eq!(
+        http_post(port, "/mcp", &headers, &initialize_body())
+            .await
+            .status,
+        200
+    );
+    for (id, name, args) in [
+        (2, "set_tempo", json!({"bpm": 85})),
+        (3, "rename_project", json!({"name": "From the CLI"})),
+    ] {
+        let res = http_post(
+            port,
+            "/mcp",
+            &headers,
+            &rpc_body(id, "tools/call", json!({"name": name, "arguments": args})),
+        )
+        .await;
+        let call: Value = serde_json::from_slice(&res.body).expect("tools/call json");
+        assert_ne!(
+            call["result"]["isError"],
+            json!(true),
+            "{name} refused inside the tx: {call}"
+        );
+    }
+    let mut d = shared.lock().await;
+    d.call_tagged_as("cmd", "end_tx", json!({}), Some(OriginKind::Agent))
+        .expect("end_tx");
+    assert_ne!(project(&mut d), before, "the MCP edits landed");
+    d.call_tagged("cmd", "undo", json!({})).expect("undo");
+    assert_eq!(
+        project(&mut d),
+        before,
+        "one undo reverts the whole CLI reply"
+    );
+}

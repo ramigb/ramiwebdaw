@@ -146,7 +146,7 @@ export default function AgentPanel(props: {
 
   const cliInfo = (a: CliAgentInfo): ProviderInfo => ({
     id: CLI_PREFIX + a.id,
-    label: `${a.label} (your subscription)${a.installed ? "" : " · not installed"}`,
+    label: `${a.label} (your subscription)${a.id === "codex" ? " · experimental" : ""}${a.installed ? "" : " · not installed"}`,
     needsKey: false,
     needsBaseUrl: false,
     suggestedModels: CLI_MODELS[a.id]?.models ?? [],
@@ -562,7 +562,7 @@ export default function AgentPanel(props: {
             {(a) => (
               <p class="agent-key-state" data-testid="agent-cli-note">
                 {a().installed
-                  ? `Runs ${a().label} on this computer with your own subscription. It edits this project through the app's MCP server.`
+                  ? `Runs ${a().label} on this computer with your own subscription. It edits this project through the app's MCP server.${a().id === "codex" ? " Experimental: Codex can also read files on this computer." : ""}`
                   : `${a().label} isn't installed on this computer. Install it and sign in once in a terminal, then reopen the app.`}
               </p>
             )}
