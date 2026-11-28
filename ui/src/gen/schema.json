@@ -2133,7 +2133,7 @@
         "type": "object"
       },
       {
-        "description": "Roll a seeded musical variation of a slot's active pattern.\n\nPass the slot id and, optionally, a pattern clip that uses it.\nWith a clip and default focus, pitched patterns get a short answer\nfitted to nearby sounding notes, and drum kits get an accent or\nfill that keeps the original groove. Slot-only and focused rolls\nuse the mutator pipeline, with taste steering swing and velocity.\nThe active pattern needs notes. The roll appends one active\nalternative for all linked clips, in one undo step.\nReturns `{\"pattern_id\",\"index\",\"seed\",\"changed_notes\",\"taste_used\"}`.\n\nExample: `{\"cmd\":\"dice\",\"args\":{\"slot\":\"sl3f9k1\",\"clip\":\"cl5j8\",\"strength\":0.5,\"seed\":42}}`",
+        "description": "Roll a seeded musical variation of a slot's active pattern.\n\nPass the slot id and, optionally, a pattern clip that uses it.\nWith a clip and default focus, pitched patterns get a short answer\nfitted to nearby sounding notes, and drum kits get an accent or\nfill that keeps the original groove. Slot-only and focused rolls\nuse the mutator pipeline, with taste steering swing and velocity.\nThe active pattern needs notes. The roll appends one active\nalternative for all linked clips, in one undo step.\nWith `move` (recommended), the roll makes a named change you can\nclearly hear (a fill, a busier or sparser groove, an answer\nphrase, an arpeggio, ...) and the new alternative is named after\nit; strength sets how far it goes (0.5 is a good default).\nReturns `{\"pattern_id\",\"index\",\"seed\",\"changed_notes\",\"taste_used\",\"move\"}`\n(`move` is null for classic rolls).\n\nExample: `{\"cmd\":\"dice\",\"args\":{\"slot\":\"sl3f9k1\",\"move\":\"fill\",\"strength\":0.5}}`",
         "properties": {
           "args": {
             "properties": {
@@ -2147,6 +2147,13 @@
               "focus": {
                 "default": null,
                 "description": "`\"rhythm\"` | `\"pitch\"` | `\"velocity\"` | `\"all\"`\n(default `\"all\"`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "move": {
+                "description": "A named, clearly audible change. Drum kits: `\"fill\"`,\n`\"busier\"`, `\"sparser\"`, `\"groove\"`, `\"halftime\"`,\n`\"remix\"`. Pitched instruments: `\"answer\"`, `\"busier\"`,\n`\"sparser\"`, `\"groove\"`, `\"octave\"`, `\"rhythm\"`, `\"arp\"`,\n`\"remix\"`. `\"surprise\"` picks one by seed. Omit for the\nclassic subtle mutation (`focus` applies only then).",
                 "type": [
                   "string",
                   "null"

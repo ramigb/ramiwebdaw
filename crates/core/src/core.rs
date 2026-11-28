@@ -1578,11 +1578,12 @@ impl Core {
                 seed,
                 focus,
                 use_taste,
+                variation,
             } => self.dice(
                 (&slot, clip.as_deref()),
                 strength,
                 seed,
-                focus.as_deref(),
+                (focus.as_deref(), variation.as_deref()),
                 use_taste,
                 &origin,
             ),
@@ -7993,7 +7994,7 @@ impl Core {
         (slot, clip): (&str, Option<&str>),
         strength: f64,
         seed: Option<u64>,
-        focus: Option<&str>,
+        (focus, variation): (Option<&str>, Option<&str>),
         use_taste: Option<bool>,
         origin: &Origin,
     ) -> Result<DispatchOk, CoreError> {
@@ -8104,11 +8105,20 @@ impl Core {
         } else {
             dice::TastePull::default()
         };
-        let out = match clip {
-            Some(clip) if focus == dice::Focus::All => {
-                dice::vary_clip(active, &kind, strength, seed, pull, &project, clip)
+        let (out, used_move) = match variation {
+            None => (
+                match clip {
+                    Some(clip) if focus == dice::Focus::All => {
+                        dice::vary_clip(active, &kind, strength, seed, pull, &project, clip)
+                    }
+                    _ => dice::mutate_full(active, &kind, strength, seed, focus, pull),
+                },
+                None,
+            ),
+            Some(name) => {
+                let (out, mv) = roll_move(active, &kind, name, strength, seed, slot)?;
+                (out, Some(mv))
             }
-            _ => dice::mutate_full(active, &kind, strength, seed, focus, pull),
         };
         let changed = dice::changed_notes(&active.notes, &out.notes);
         let mut notes = out.notes;
@@ -8119,6 +8129,11 @@ impl Core {
         new_pat.id = self.next_id();
         new_pat.notes = notes;
         new_pat.swing = out.swing;
+        if let Some(mv) = used_move {
+            // "Beat · Fill": the stack shows what each roll did.
+            let base = active.name.split(" · ").next().unwrap_or(&active.name);
+            new_pat.name = format!("{base} · {}", mv.label());
+        }
         new_pat.origin = PatternOrigin::Dice {
             parent: active_pid,
             seed,
@@ -8131,7 +8146,13 @@ impl Core {
         let pid_in = pid.clone();
         self.commit(
             origin.clone(),
-            &format!("Dice slot \"{slot}\" (seed {seed}, strength {strength})"),
+            &match used_move {
+                Some(mv) => format!(
+                    "Dice slot \"{slot}\": {} (seed {seed}, strength {strength})",
+                    mv.label()
+                ),
+                None => format!("Dice slot \"{slot}\" (seed {seed}, strength {strength})"),
+            },
             move |root| {
                 let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
                 write_pattern_map(&patterns, &new_pat)?;
@@ -8148,6 +8169,7 @@ impl Core {
                 "seed": seed,
                 "changed_notes": changed,
                 "taste_used": out.taste_used,
+                "move": used_move.map(dice::DiceMove::as_str),
             }),
             changed: true,
         })
@@ -12680,6 +12702,61 @@ pub fn sample_kind(stem: &str) -> &'static str {
 /// Classifies a kit's pads for the dice mutators: `sample_kind` on the
 /// pad's sample stem, with the hats split open/closed (the name says
 /// "open") so hat swaps can pair them.
+/// Resolves the dice `move` arg ("surprise" or a move this instrument
+/// offers) and rolls it. Tries a couple of seeds, then (for "surprise")
+/// the other moves, so a roll always changes something audible.
+fn roll_move(
+    active: &Pattern,
+    kind: &dice::DiceKind,
+    name: &str,
+    strength: f64,
+    seed: u64,
+    slot: &str,
+) -> Result<(dice::DiceOut, dice::DiceMove), CoreError> {
+    let offered = dice::DiceMove::for_kind(kind);
+    let list = offered
+        .iter()
+        .map(|m| format!("\"{}\"", m.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let what = match kind {
+        dice::DiceKind::Drums { .. } => "drum kit",
+        dice::DiceKind::Melodic { .. } => "pitched instrument",
+    };
+    let order: Vec<dice::DiceMove> = if name == "surprise" {
+        let mut v = offered.to_vec();
+        let turn = (seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33) as usize % v.len();
+        v.rotate_left(turn);
+        v
+    } else {
+        match dice::DiceMove::parse(name).filter(|m| offered.contains(m)) {
+            Some(m) => vec![m],
+            None => {
+                return Err(invalid_args(format!(
+                    "unknown move \"{name}\" for a {what}. Valid moves: {list}, or \"surprise\". Example: {{\"slot\":\"{slot}\",\"move\":\"{}\",\"strength\":0.5}}",
+                    offered[0].as_str()
+                )))
+            }
+        }
+    };
+    for &mv in &order {
+        for k in 0..3u64 {
+            if let Some(o) = dice::apply_move(active, kind, mv, strength, seed.wrapping_add(k)) {
+                let out = dice::DiceOut {
+                    notes: o.notes,
+                    swing: o.swing,
+                    taste_used: false,
+                };
+                return Ok((out, mv));
+            }
+        }
+    }
+    Err(invalid_args(format!(
+        "move \"{name}\" has nothing to change in this pattern ({} notes). Try another move: {list}, or \"surprise\"",
+        active.notes.len()
+    )))
+}
+
 fn dice_drum_pads(pads: &[Pad]) -> Vec<dice::DrumPad> {
     pads.iter()
         .map(|p| {

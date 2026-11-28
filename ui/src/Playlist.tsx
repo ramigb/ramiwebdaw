@@ -101,6 +101,7 @@ import {
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { flipIndex } from "./keyboard";
 import StackPopover from "./StackPopover";
+import { diceStrength } from "./DiceBar";
 import ContextMenu, { type MenuState } from "./ContextMenu";
 import AutomationLane from "./AutomationLane";
 
@@ -674,7 +675,6 @@ export default function Playlist(props: {
   const [stackFor, setStackFor] = createSignal<string | null>(null);
   // Dice strength 0.1–0.9 — the popover slider and Shift+D share it;
   // view-local, never project state.
-  const [diceStrength, setDiceStrength] = createSignal(0.5);
   // The docked stem-split row's state (running job / dismissed-able
   // error or cancelled note); the job itself lives on the host — the
   // row only reflects what `job_status` reports.
@@ -2310,7 +2310,12 @@ export default function Playlist(props: {
     if (clip?.slot === undefined) return;
     run({
       cmd: "dice",
-      args: { slot: clip.slot, clip: clip.id, strength: diceStrength() },
+      args: {
+        slot: clip.slot,
+        clip: clip.id,
+        strength: diceStrength(),
+        move: "surprise",
+      },
     });
   };
 
@@ -3502,8 +3507,6 @@ export default function Playlist(props: {
                           slotId={clip().slot ?? ""}
                           clipId={clip().id}
                           leftPx={clip().start / ticksPerPx()}
-                          diceStrength={diceStrength}
-                          onDiceStrength={setDiceStrength}
                           onClose={() => setStackFor(null)}
                           onError={setError}
                         />

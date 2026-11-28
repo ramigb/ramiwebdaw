@@ -2107,80 +2107,333 @@ input[type="password"]:focus {
   font-size: var(--text-xs);
 }
 
+.agent-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-top-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.agent-status {
+  margin: 0;
+  overflow: hidden;
+  color: var(--accent-ai-bright, #c084fc);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-setup-toggle[aria-expanded="true"] {
+  color: var(--accent-ai-bright, #c084fc);
+}
+
+.agent-setup-summary {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 8px;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-head {
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--bg-0);
+}
+
 .agent-messages {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+  gap: var(--space-2);
+  padding: 2px;
+}
+
+.agent-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: var(--space-1);
+  margin: auto 0;
+  padding: var(--space-3) var(--space-2);
+  text-align: center;
+}
+
+.agent-empty-title {
+  margin: var(--space-1) 0 0;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.agent-empty-text {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.agent-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  margin-top: var(--space-2);
+}
+
+.agent-example {
+  height: auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-color: rgba(192, 132, 252, 0.3);
+  border-radius: var(--radius-2);
+  background: var(--accent-ai-dim, rgba(147, 51, 234, 0.12));
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  text-align: left;
+  white-space: normal;
+}
+
+.agent-example:hover {
+  border-color: var(--accent-ai-bright, #c084fc);
 }
 
 .agent-message {
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-1);
-  padding: var(--space-1);
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
   font-size: var(--text-sm);
 }
 
 .agent-message[data-role="user"] {
-  border-left: 2px solid var(--accent);
+  justify-content: flex-end;
 }
 
-.agent-message[data-role="assistant"] {
-  border-left: 2px solid var(--text-muted);
+.agent-avatar {
+  flex: none;
+  margin-top: 2px;
+}
+
+.agent-bubble {
+  min-width: 0;
+  max-width: 88%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-2);
+}
+
+.agent-message[data-role="user"] .agent-bubble {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-bottom-right-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-2));
+}
+
+.agent-message[data-role="assistant"] .agent-bubble {
+  border-top-left-radius: 4px;
+}
+
+.agent-message[data-live] .agent-bubble {
+  border-color: rgba(192, 132, 252, 0.45);
+  box-shadow: 0 0 12px rgba(192, 132, 252, 0.15);
 }
 
 .agent-message-text {
   margin: 0;
-  white-space: pre-wrap;
+  line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.agent-message-text code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--bg-0);
+  font-size: 0.92em;
+}
+
+.agent-li {
+  position: relative;
+  padding-left: 12px;
+}
+
+.agent-li::before {
+  content: "•";
+  position: absolute;
+  left: 2px;
+  color: var(--accent-ai-bright, #c084fc);
+}
+
+.agent-gap {
+  height: 6px;
+}
+
+.agent-typing {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.agent-typing i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-ai-bright, #c084fc);
+  animation: agent-typing 1.2s ease-in-out infinite;
+}
+
+.agent-typing i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.agent-typing i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes agent-typing {
+  0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
 }
 
 .agent-chips {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-direction: column;
+  gap: 2px;
   margin-top: 4px;
 }
 
+.agent-message-text + .agent-chips {
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
 .agent-chip {
-  font-size: var(--text-xs);
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-secondary);
-  background: var(--bg-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-1);
-  padding: 0 4px;
+  font-size: var(--text-xs);
+}
+
+.agent-chip.folded {
+  display: none;
+}
+
+.agent-chip-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--success, #34d399);
+  --icon: 12px;
+}
+
+.agent-chip-icon svg {
+  width: 12px;
+  height: 12px;
 }
 
 .agent-chip.error {
   color: var(--danger);
-  border-color: var(--danger);
+}
+
+.agent-chip.error .agent-chip-icon {
+  color: var(--danger);
+}
+
+.agent-chips-more {
+  align-self: flex-start;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.agent-chips-more:hover {
+  color: var(--text-primary);
 }
 
 .agent-composer {
   display: flex;
   align-items: flex-end;
-  gap: var(--space-1);
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-2);
+}
+
+.agent-composer:focus-within {
+  border-color: rgba(192, 132, 252, 0.6);
+  box-shadow: 0 0 0 3px rgba(192, 132, 252, 0.12);
 }
 
 .agent-composer textarea {
   flex: 1;
   min-width: 0;
+  max-height: 140px;
+  padding: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
   font: inherit;
   font-size: var(--text-sm);
-  color: inherit;
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-1);
-  padding: var(--space-1);
-  resize: vertical;
+  resize: none;
 }
 
 .agent-composer textarea:focus {
   outline: none;
-  border-color: var(--accent);
+}
+
+.agent-send {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #9333ea 0%, #c084fc 100%);
+  color: #ffffff;
+}
+
+.agent-send:disabled {
+  background: var(--bg-1);
+  color: var(--text-muted);
+}
+
+.agent-stop {
+  background: var(--bg-1);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+
+.agent-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-align: center;
 }
 
 /* Settings (docked full-center view inside .main-view): spacious
@@ -3791,6 +4044,63 @@ button[aria-pressed="true"] {
   font-size: var(--text-xs);
 }
 
+/* Dice moves row: the surprise roll, then one chip per named move. */
+.dice-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.dice-roll {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.dice-roll:hover:not(:disabled) {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.dice-move {
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+}
+
+.dice-stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.dice-stack-pos {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  min-width: 3ch;
+  text-align: center;
+}
+
+.dice-strength {
+  width: 72px;
+  accent-color: var(--accent);
+}
+
+.dice-strength-value {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  width: 2em;
+}
+
+.stack-popover .dice-bar {
+  padding: 4px 0;
+}
+
 .pl-zoom {
   display: inline-flex;
   gap: 1px;
@@ -4167,5 +4477,185 @@ button[aria-pressed="true"] {
 @keyframes busy-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* ---- Agent buddy (docked next to the Agent button) ---- */
+.agent-buddy {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.agent-buddy .agent-toggle-btn svg.buddy-svg {
+  width: 22px;
+  height: 22px;
+  margin: -4px 0;
+}
+
+
+/* What the agent is doing: a small speech bubble under the buddy. */
+.agent-buddy-say {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: -6px;
+  z-index: 30;
+  max-width: 260px;
+  overflow: hidden;
+  padding: 4px 10px;
+  border: 1px solid rgba(192, 132, 252, 0.5);
+  border-radius: 10px;
+  background: color-mix(in srgb, #9333ea 22%, var(--bg-1));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4), 0 0 12px rgba(192, 132, 252, 0.25);
+  color: #f3e8ff;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.agent-buddy-say::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: 16px;
+  width: 8px;
+  height: 8px;
+  border-top: 1px solid rgba(192, 132, 252, 0.5);
+  border-left: 1px solid rgba(192, 132, 252, 0.5);
+  background: inherit;
+  transform: rotate(45deg);
+}
+
+.agent-buddy-say:empty {
+  display: none;
+}
+
+.buddy-svg {
+  overflow: visible;
+}
+
+.buddy-body,
+.buddy-eyes-open {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+}
+
+.buddy-svg[data-state="idle"] .buddy-eyes-open,
+.buddy-svg:not([data-state="idle"]) .buddy-eyes-closed {
+  display: none;
+}
+
+.buddy-svg[data-state="idle"] {
+  opacity: 0.75;
+}
+
+.buddy-svg[data-state="idle"] .buddy-tip {
+  opacity: 0.35;
+}
+
+.buddy-svg[data-state="idle"] .buddy-body {
+  animation: buddy-breathe 4s ease-in-out infinite;
+}
+
+.buddy-svg[data-state="thinking"] .buddy-body {
+  animation: buddy-sway 1.6s ease-in-out infinite;
+}
+
+.buddy-svg[data-state="thinking"] .buddy-tip {
+  animation: buddy-tip 1.2s ease-in-out infinite;
+}
+
+.buddy-svg[data-state="working"] {
+  filter: drop-shadow(0 0 6px rgba(192, 132, 252, 0.75));
+}
+
+.buddy-svg[data-state="working"] .buddy-body {
+  animation: buddy-hop 0.42s ease-in-out infinite alternate;
+}
+
+.buddy-svg[data-state="working"] .buddy-tip {
+  animation: buddy-tip 0.5s ease-in-out infinite;
+}
+
+.buddy-svg:not([data-state="idle"]) .buddy-eyes-open {
+  transform-origin: 50% 50%;
+  animation: buddy-blink 3.6s infinite;
+}
+
+@keyframes buddy-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.03, 0.97); }
+}
+
+@keyframes buddy-sway {
+  0%, 100% { transform: rotate(-6deg); }
+  50% { transform: rotate(6deg); }
+}
+
+@keyframes buddy-hop {
+  0% { transform: translateY(0) scale(1.06, 0.94); }
+  100% { transform: translateY(-4px) scale(0.97, 1.03); }
+}
+
+@keyframes buddy-tip {
+  0%, 100% { opacity: 0.5; filter: none; }
+  50% { opacity: 1; filter: drop-shadow(0 0 3px #22d3ee); }
+}
+
+@keyframes buddy-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.1); }
+}
+
+/* The spark and the glow on what the agent touched: fixed, on top,
+ * never catching the pointer, never moving layout. */
+.agent-fx-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.agent-spark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 0 25%, #c084fc 55%, transparent 72%);
+  box-shadow: 0 0 14px #c084fc;
+}
+
+.agent-touch {
+  position: absolute;
+  border-radius: 6px;
+  background: rgba(192, 132, 252, 0.1);
+  box-shadow:
+    0 0 0 2px #c084fc,
+    0 0 18px rgba(192, 132, 252, 0.6);
+  animation: agent-touch 1.3s 0.5s ease-out both;
+}
+
+@keyframes agent-touch {
+  0% { opacity: 0; transform: scale(1.03); }
+  18% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .buddy-svg .buddy-body,
+  .buddy-svg .buddy-tip,
+  .buddy-svg .buddy-eyes-open {
+    animation: none !important;
+  }
+
+  .agent-touch {
+    animation-duration: 1.6s;
+    animation-delay: 0s;
   }
 }

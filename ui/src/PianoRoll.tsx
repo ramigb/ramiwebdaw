@@ -20,6 +20,7 @@ import {
   type Accessor,
 } from "solid-js";
 import { FoldVertical, UnfoldVertical, ZoomIn, ZoomOut } from "lucide-solid";
+import DiceBar, { slotOfPattern } from "./DiceBar";
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import {
@@ -1659,6 +1660,14 @@ export default function PianoRoll(props: {
             {hoverKey() === null ? "" : noteName(hoverKey()!)}
           </span>
         </div>
+        <DiceBar
+          transport={props.transport}
+          context={props.context}
+          slotId={() => slotOfPattern(props.context(), patternId())}
+          testid="piano"
+          follow={{ view: "piano", patternId }}
+          onError={setError}
+        />
         <div class="piano-frame">
           <div class="piano-corner" aria-hidden="true" />
           <div

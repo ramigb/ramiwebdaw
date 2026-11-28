@@ -36,6 +36,9 @@ import {
 } from "./keys";
 import type { Transport } from "./transport";
 import { uiError, type UiError } from "./uiError";
+import { ArrowUp, Check, LoaderCircle, SlidersHorizontal, Square, X } from "lucide-solid";
+import { BuddyFace } from "./AgentBuddy";
+import { agentDid, idsIn, setAgentBusy } from "./agentActivity";
 
 const SCRIPTED_PROVIDER_ID = "scripted";
 const CHAT_MAX_CHIPS = 50;
@@ -62,6 +65,8 @@ interface TurnChip {
   id: string;
   text: string;
   ok: boolean;
+  /** The tool result arrived. */
+  done: boolean;
 }
 
 /** Keep only well-formed chat messages — the reply is untrusted. */
@@ -113,6 +118,7 @@ export default function AgentPanel(props: {
   const [keySaved, setKeySaved] = createSignal(false);
   const [keyDraft, setKeyDraft] = createSignal("");
   const [scripted, setScripted] = createSignal<ScriptedHandle>();
+  const [setupOpen, setSetupOpen] = createSignal(false);
 
   let abort: AbortController | undefined;
   let promptEl: HTMLTextAreaElement | undefined;
@@ -301,19 +307,29 @@ export default function AgentPanel(props: {
       const ac = new AbortController();
       abort = ac;
       setRunning(true);
+      setAgentBusy(true);
+      const callIds = new Map<string, string[]>();
       setDraftText("");
       setDraftChips([]);
       const onEvent = (e: AgentEvent) => {
         if (e.type === "text") {
           setDraftText((t) => t + e.delta);
         } else if (e.type === "tool") {
-          setDraftChips((cs) => [...cs, { id: e.id, text: e.chip, ok: true }]);
+          setDraftChips((cs) => [
+            ...cs,
+            { id: e.id, text: e.chip, ok: true, done: false },
+          ]);
+          callIds.set(e.id, idsIn(e.args));
+          agentDid(e.chip, callIds.get(e.id));
         } else if (e.type === "tool_result") {
           setDraftChips((cs) =>
             cs.map((c) =>
-              c.id === e.id ? { id: e.id, text: e.chip, ok: e.ok } : c,
+              c.id === e.id
+                ? { id: e.id, text: e.chip, ok: e.ok, done: true }
+                : c,
             ),
           );
+          if (e.ok) agentDid(e.chip, callIds.get(e.id));
         } else if (e.type === "error") {
           setError(uiError("run the agent", e.message));
         }
@@ -351,6 +367,7 @@ export default function AgentPanel(props: {
     } finally {
       abort = undefined;
       setRunning(false);
+      setAgentBusy(false);
       setDraftText("");
       setDraftChips([]);
       refreshChat();
@@ -365,129 +382,218 @@ export default function AgentPanel(props: {
       : opts;
   };
 
+  const needsSetup = () =>
+    (info()?.needsKey === true && !keySaved()) ||
+    (info()?.needsBaseUrl === true && baseURL() === "");
+  const showSetup = () =>
+    setupOpen() || needsSetup() || messages().length === 0;
+  const status = () =>
+    running()
+      ? draftChips().length > 0
+        ? (draftChips()[draftChips().length - 1].text ?? "Working…")
+        : "Thinking…"
+      : needsSetup()
+        ? "Needs a key to start"
+        : "Ready";
+
+  const EXAMPLES = [
+    "Make a lo-fi beat at 85 BPM",
+    "Add a bassline that fits the drums",
+    "Make the drums groovier",
+    "Write a chord progression in this key",
+  ];
+  const useExample = (text: string) => {
+    setPrompt(text);
+    promptEl?.focus();
+  };
+
   return (
     <>
-      <p class="region-label">Agent</p>
-      <div class="agent-head">
-        <label class="agent-field">
-          Provider
-          <select
-            data-testid="agent-provider"
-            title="Which model provider the agent uses. Keys live in the OS keychain, never in the project."
-            value={provider()}
-            onChange={(e) => pickProvider(e.currentTarget.value)}
+      <div class="agent-top">
+        <BuddyFace
+          state={running() ? (draftChips().length > 0 ? "working" : "thinking") : "idle"}
+          size={30}
+        />
+        <div class="agent-top-text">
+          <p class="agent-title">Agent</p>
+          <p class="agent-status" data-testid="agent-status">
+            {status()}
+          </p>
+        </div>
+        <button
+          type="button"
+          class="icon-btn agent-setup-toggle"
+          data-testid="agent-setup-toggle"
+          aria-label="Model settings"
+          aria-expanded={showSetup()}
+          title={`Model settings: ${info()?.label ?? provider()}${model() !== "" ? ` · ${model()}` : ""}`}
+          onClick={() => setSetupOpen((o) => !(o || showSetup()))}
+        >
+          <SlidersHorizontal />
+        </button>
+      </div>
+      <Show
+        when={showSetup()}
+        fallback={
+          <button
+            type="button"
+            class="agent-setup-summary"
+            data-testid="agent-setup-summary"
+            title="Change the provider, model or API key."
+            onClick={() => setSetupOpen(true)}
           >
-            <For each={providers()}>
-              {(p) => (
-                <option value={p.id} selected={provider() === p.id}>
-                  {p.label}
-                </option>
-              )}
-            </For>
-          </select>
-        </label>
-        <label class="agent-field">
-          Model
-          <Show
-            when={suggested().length > 0 && info()?.freeModel !== true}
-            fallback={
-              <>
-                <input
-                  data-testid="agent-model"
-                  type="text"
-                  title="Model id to call (e.g. gpt-5, gemini-3-pro). Paste any id your provider offers."
-                  list={suggested().length > 0 ? "agent-model-suggestions" : undefined}
-                  value={model()}
-                  onInput={(e) => {
-                    setModel(e.currentTarget.value);
-                    persist();
-                  }}
-                />
-                <datalist id="agent-model-suggestions">
-                  <For each={suggested()}>{(m) => <option value={m} />}</For>
-                </datalist>
-              </>
-            }
-          >
+            {info()?.label ?? provider()}
+            <Show when={model() !== ""}> · {model()}</Show>
+          </button>
+        }
+      >
+        <div class="agent-head" data-testid="agent-setup">
+          <label class="agent-field">
+            Provider
             <select
-              data-testid="agent-model"
-              title="Model id or scripted plan to run."
-              value={model()}
-              onChange={(e) => {
-                setModel(e.currentTarget.value);
-                persist();
-              }}
+              data-testid="agent-provider"
+              title="Which model provider the agent uses. Keys live in the OS keychain, never in the project."
+              value={provider()}
+              onChange={(e) => pickProvider(e.currentTarget.value)}
             >
-              <For each={modelOptions()}>
-                {(m) => (
-                  <option value={m} selected={model() === m}>
-                    {m}
+              <For each={providers()}>
+                {(p) => (
+                  <option value={p.id} selected={provider() === p.id}>
+                    {p.label}
                   </option>
                 )}
               </For>
             </select>
-          </Show>
-        </label>
-        <Show when={info()?.needsBaseUrl === true}>
-          <label class="agent-field">
-            Base URL
-            <input
-              data-testid="agent-base-url"
-              type="text"
-              title="The server's OpenAI-compatible URL (e.g. http://localhost:1234/v1)."
-              value={baseURL()}
-              placeholder="http://localhost:1234/v1"
-              onInput={(e) => {
-                setBaseURL(e.currentTarget.value);
-                persist();
-              }}
-            />
           </label>
-        </Show>
-        <Show when={info()?.needsKey === true}>
-          <div class="agent-key">
-            <input
-              data-testid="agent-key"
-              type="password"
-              title="Paste the provider API key. It is stored in the OS keychain and never shown again."
-              placeholder="API key"
-              value={keyDraft()}
-              onInput={(e) => setKeyDraft(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  saveKey();
-                }
-              }}
-            />
-            <button
-              type="button"
-              data-testid="agent-key-save"
-              title="Save this key to the OS keychain for the selected provider."
-              onClick={saveKey}
+          <label class="agent-field">
+            Model
+            <Show
+              when={suggested().length > 0 && info()?.freeModel !== true}
+              fallback={
+                <>
+                  <input
+                    data-testid="agent-model"
+                    type="text"
+                    title="Model id to call (e.g. gpt-5, gemini-3-pro). Paste any id your provider offers."
+                    list={suggested().length > 0 ? "agent-model-suggestions" : undefined}
+                    value={model()}
+                    onInput={(e) => {
+                      setModel(e.currentTarget.value);
+                      persist();
+                    }}
+                  />
+                  <datalist id="agent-model-suggestions">
+                    <For each={suggested()}>{(m) => <option value={m} />}</For>
+                  </datalist>
+                </>
+              }
             >
-              Save key
-            </button>
-            <Show when={keySaved()}>
+              <select
+                data-testid="agent-model"
+                title="Model id or scripted plan to run."
+                value={model()}
+                onChange={(e) => {
+                  setModel(e.currentTarget.value);
+                  persist();
+                }}
+              >
+                <For each={modelOptions()}>
+                  {(m) => (
+                    <option value={m} selected={model() === m}>
+                      {m}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </Show>
+          </label>
+          <Show when={info()?.needsBaseUrl === true}>
+            <label class="agent-field">
+              Base URL
+              <input
+                data-testid="agent-base-url"
+                type="text"
+                title="The server's OpenAI-compatible URL (e.g. http://localhost:1234/v1)."
+                value={baseURL()}
+                placeholder="http://localhost:1234/v1"
+                onInput={(e) => {
+                  setBaseURL(e.currentTarget.value);
+                  persist();
+                }}
+              />
+            </label>
+          </Show>
+          <Show when={info()?.needsKey === true}>
+            <div class="agent-key">
+              <input
+                data-testid="agent-key"
+                type="password"
+                title="Paste the provider API key. It is stored in the OS keychain and never shown again."
+                placeholder="API key"
+                value={keyDraft()}
+                onInput={(e) => setKeyDraft(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    saveKey();
+                  }
+                }}
+              />
               <button
                 type="button"
-                data-testid="agent-key-clear"
-                title="Remove the saved key for the selected provider."
-                onClick={clearKey}
+                data-testid="agent-key-save"
+                title="Save this key to the OS keychain for the selected provider."
+                onClick={saveKey}
               >
-                Clear
+                Save key
               </button>
-            </Show>
-          </div>
-          <p class="agent-key-state" data-testid="agent-key-state">
-            {keySaved()
-              ? "Key saved"
-              : "No key saved for this provider. Paste one above to start."}
-          </p>
-        </Show>
-      </div>
+              <Show when={keySaved()}>
+                <button
+                  type="button"
+                  data-testid="agent-key-clear"
+                  title="Remove the saved key for the selected provider."
+                  onClick={clearKey}
+                >
+                  Clear
+                </button>
+              </Show>
+            </div>
+            <p class="agent-key-state" data-testid="agent-key-state">
+              {keySaved()
+                ? "Key saved"
+                : "No key saved for this provider. Paste one above to start."}
+            </p>
+          </Show>
+        </div>
+
+      </Show>
 
       <div class="agent-messages" data-testid="agent-messages" ref={messagesEl}>
+        <Show when={messages().length === 0 && !running()}>
+          <div class="agent-empty" data-testid="agent-empty">
+            <BuddyFace state="thinking" size={44} />
+            <p class="agent-empty-title">Hi! What are we making?</p>
+            <p class="agent-empty-text">
+              I can build beats, write parts, tidy the mix and explain what I
+              did. Every reply is one undo step, so try anything.
+            </p>
+            <div class="agent-examples">
+              <For each={EXAMPLES}>
+                {(ex) => (
+                  <button
+                    type="button"
+                    class="agent-example"
+                    data-testid="agent-example"
+                    title="Put this in the message box; press Enter to send it."
+                    onClick={() => useExample(ex)}
+                  >
+                    {ex}
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+        </Show>
         <For each={messages()}>
           {(m) => (
             <div
@@ -495,18 +601,21 @@ export default function AgentPanel(props: {
               data-testid="agent-message"
               data-role={m.role}
             >
-              <p class="agent-message-text">{m.text}</p>
-              <Show when={m.chips.length > 0}>
-                <div class="agent-chips">
-                  <For each={m.chips}>
-                    {(c) => (
-                      <span class="agent-chip" data-testid="agent-chip">
-                        {c}
-                      </span>
-                    )}
-                  </For>
-                </div>
+              <Show when={m.role === "assistant"}>
+                <span class="agent-avatar" aria-hidden="true">
+                  <BuddyFace state="idle" size={20} />
+                </span>
               </Show>
+              <div class="agent-bubble">
+                <Show when={m.text !== ""}>
+                  <div class="agent-message-text">
+                    <RichText text={m.text} />
+                  </div>
+                </Show>
+                <Show when={m.chips.length > 0}>
+                  <ChipList chips={m.chips.map((text) => ({ text, ok: !text.startsWith("✗"), done: true }))} />
+                </Show>
+              </div>
             </div>
           )}
         </For>
@@ -517,22 +626,30 @@ export default function AgentPanel(props: {
             data-role="assistant"
             data-live="true"
           >
-            <p class="agent-message-text">{draftText()}</p>
-            <Show when={draftChips().length > 0}>
-              <div class="agent-chips">
-                <For each={draftChips()}>
-                  {(c) => (
-                    <span
-                      class="agent-chip"
-                      classList={{ error: !c.ok }}
-                      data-testid="agent-chip"
-                    >
-                      {c.text}
+            <span class="agent-avatar" aria-hidden="true">
+              <BuddyFace state={draftChips().length > 0 ? "working" : "thinking"} size={20} />
+            </span>
+            <div class="agent-bubble">
+              <Show
+                when={draftText() !== ""}
+                fallback={
+                  <Show when={draftChips().length === 0}>
+                    <span class="agent-typing" aria-label="The agent is thinking">
+                      <i />
+                      <i />
+                      <i />
                     </span>
-                  )}
-                </For>
-              </div>
-            </Show>
+                  </Show>
+                }
+              >
+                <div class="agent-message-text">
+                  <RichText text={draftText()} />
+                </div>
+              </Show>
+              <Show when={draftChips().length > 0}>
+                <ChipList chips={draftChips()} live />
+              </Show>
+            </div>
           </div>
         </Show>
       </div>
@@ -547,11 +664,14 @@ export default function AgentPanel(props: {
         <textarea
           ref={promptEl}
           data-testid="agent-prompt"
-          rows={3}
+          rows={1}
           placeholder="Ask for a beat, a bassline, a mix fix…"
           title="Ask the agent to change the project. Enter sends; Shift+Enter adds a line."
           value={prompt()}
-          onInput={(e) => setPrompt(e.currentTarget.value)}
+          onInput={(e) => {
+            setPrompt(e.currentTarget.value);
+            grow(e.currentTarget);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
@@ -564,24 +684,29 @@ export default function AgentPanel(props: {
           fallback={
             <button
               type="submit"
+              class="agent-send"
               data-testid="agent-send"
+              aria-label="Send"
               disabled={prompt().trim() === ""}
               title="Send the prompt to the agent (Enter)."
             >
-              Send
+              <ArrowUp />
             </button>
           }
         >
           <button
             type="button"
+            class="agent-send agent-stop"
             data-testid="agent-stop"
+            aria-label="Stop"
             title="Stop the current agent turn. Changes it already made stay one undo step."
             onClick={() => abort?.abort()}
           >
-            Stop
+            <Square />
           </button>
         </Show>
       </form>
+      <p class="agent-hint">Enter sends · Shift+Enter new line · Ctrl+Z undoes a whole reply</p>
       <Show when={error() !== null}>
         <p
           class="field-error"
@@ -593,5 +718,80 @@ export default function AgentPanel(props: {
         </p>
       </Show>
     </>
+  );
+}
+
+/** Grow the message box with its text, up to about six lines. */
+function grow(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+}
+
+/** Model text with **bold**, `code` and "- " bullets, built from text
+ * nodes only: model output is never parsed as HTML. */
+function RichText(props: { text: string }) {
+  const inline = (line: string) =>
+    line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part) =>
+      part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+        <strong>{part.slice(2, -2)}</strong>
+      ) : part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+        <code>{part.slice(1, -1)}</code>
+      ) : (
+        part
+      ),
+    );
+  return (
+    <For each={props.text.split("\n")}>
+      {(line) =>
+        /^\s*[-*•]\s+/.test(line) ? (
+          <div class="agent-li">{inline(line.replace(/^\s*[-*•]\s+/, ""))}</div>
+        ) : line.trim() === "" ? (
+          <div class="agent-gap" />
+        ) : (
+          <div>{inline(line)}</div>
+        )
+      }
+    </For>
+  );
+}
+
+/** What the agent did, as a checklist; long lists fold after four. */
+function ChipList(props: {
+  chips: { text: string; ok: boolean; done?: boolean }[];
+  live?: boolean;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const FOLD = 4;
+  // Folded steps stay in the DOM (hidden), so counts and screen readers see them all.
+  const folded = (i: number) =>
+    !open() && props.chips.length > FOLD + 1 && i < props.chips.length - FOLD;
+  return (
+    <div class="agent-chips">
+      <Show when={!open() && props.chips.length > FOLD + 1}>
+        <button
+          type="button"
+          class="agent-chips-more"
+          data-testid="agent-chips-more"
+          title="Show every step the agent took."
+          onClick={() => setOpen(true)}
+        >
+          + {props.chips.length - FOLD} earlier steps
+        </button>
+      </Show>
+      <For each={props.chips}>
+        {(c, i) => (
+          <span
+            class="agent-chip"
+            classList={{ error: !c.ok, folded: folded(i()) }}
+            data-testid="agent-chip"
+          >
+            <span class="agent-chip-icon" aria-hidden="true">
+              {!c.ok ? <X /> : props.live === true && c.done === false ? <LoaderCircle class="busy-spin" /> : <Check />}
+            </span>
+            {c.text}
+          </span>
+        )}
+      </For>
+    </div>
   );
 }

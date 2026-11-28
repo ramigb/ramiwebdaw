@@ -863,6 +863,15 @@ export type Command =
          */
         focus?: string | null;
         /**
+         * A named, clearly audible change. Drum kits: `"fill"`,
+         * `"busier"`, `"sparser"`, `"groove"`, `"halftime"`,
+         * `"remix"`. Pitched instruments: `"answer"`, `"busier"`,
+         * `"sparser"`, `"groove"`, `"octave"`, `"rhythm"`, `"arp"`,
+         * `"remix"`. `"surprise"` picks one by seed. Omit for the
+         * classic subtle mutation (`focus` applies only then).
+         */
+        move?: string | null;
+        /**
          * Reproducibility seed; omitted → derived, returned in the
          * result either way.
          */

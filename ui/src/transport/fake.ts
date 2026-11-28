@@ -6220,6 +6220,35 @@ export class FakeTransport implements Transport {
             `pattern "${activePat.id}" (slot "${slot.id}") has no notes — dice needs notes to vary; add notes first (add_notes / toggle_step)`,
           );
         }
+        // Named moves (the core's dice/moves.rs): the fake only mirrors
+        // the contract — validation, the "<name> · <Move>" name, the
+        // returned move — not the musical transform.
+        const MOVE_LABELS: Record<string, string> = {
+          fill: "Fill",
+          busier: "Busier",
+          sparser: "Sparser",
+          groove: "Groove",
+          halftime: "Half-time",
+          remix: "Remix",
+          answer: "Answer",
+          octave: "Octave",
+          rhythm: "New rhythm",
+          arp: "Arp",
+        };
+        let move: string | null = null;
+        if (args.move !== undefined && args.move !== null) {
+          const names = Object.keys(MOVE_LABELS);
+          if (args.move === "surprise") {
+            move = names[(Number(args.seed ?? this.idCounter) >>> 0) % names.length];
+          } else if (typeof args.move === "string" && args.move in MOVE_LABELS) {
+            move = args.move;
+          } else {
+            return err(
+              "invalid_args",
+              `unknown move ${JSON.stringify(args.move)}. Valid moves: ${names.map((n) => `"${n}"`).join(", ")}, or "surprise"`,
+            );
+          }
+        }
         let seed: number;
         if (args.seed === undefined || args.seed === null) {
           // An omitted seed derives from the id counter — deterministic
@@ -6271,6 +6300,9 @@ export class FakeTransport implements Transport {
           }
           return m;
         });
+        if (move !== null) {
+          newPat.name = `${activePat.name.split(" · ")[0]} · ${MOVE_LABELS[move]}`;
+        }
         const changed = diceChangedNotes(activePat.notes, newPat.notes);
         newPat.origin = {
           type: "dice",
@@ -6285,7 +6317,7 @@ export class FakeTransport implements Transport {
         slot.variants.push(newPat.id);
         slot.active = index;
         return ok(
-          { pattern_id: newPat.id, index, seed, changed_notes: changed },
+          { pattern_id: newPat.id, index, seed, changed_notes: changed, move },
           true,
         );
       }

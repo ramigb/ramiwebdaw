@@ -182,7 +182,7 @@ Consequences:
 ### 6.12 Variations (stacks)
 - Any **pattern clip slot** and any **audio clip** can hold a stack of alternatives. One is active. Linked pattern clips share one stack.
 - Flip with `[` / `]` or by clicking the stack badge (a small popover shows the alternatives as mini previews). **While playing, a flip lands on the next bar** (or next beat, as a setting), so it's always in time.
-- **Dice** (`Shift+D`): adds a new alternative made by seeded musical algorithms, offline and instant. Same seed = same result. A strength slider (subtle → wild).
+- **Dice** (`Shift+D`): adds a new alternative made by seeded musical algorithms, offline and instant. Same seed = same result. A strength slider (subtle → wild). Named **moves** you can hear (Rami, 2026-11-28): drums get Fill, Busier, Sparser, Groove, Half-time, Remix; pitched tracks get Answer, Busier, Sparser, Groove, Octave, Rhythm, Arp, Remix. The Dice button (and `Shift+D`) rolls a surprise move. The Dice bar sits in the stack popover and the Steps and Piano toolbars, with ‹ › to flip between rolls; each roll is named after its move ("Beat · Fill").
   - *Drums:* ghost notes, hat pattern swaps, open-hat accents, kick displacement, end-of-pattern fill, velocity humanize.
   - *Melodic:* rhythmic displacement, octave jumps, neighbor/passing tones in scale, inversions, note-length changes.
   - All results stay in the project key.

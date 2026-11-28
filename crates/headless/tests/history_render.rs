@@ -115,6 +115,7 @@ fn preview_moment_renders_like_then() {
             seed: Some(7),
             focus: None,
             use_taste: None,
+            variation: None,
         },
     );
     let live = core.project();

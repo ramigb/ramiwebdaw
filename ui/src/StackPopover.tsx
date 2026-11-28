@@ -7,9 +7,9 @@
  * One row per alternative: a mini note preview (an SVG of the
  * pattern's note positions) plus the pattern name; the active variant
  * and the keeper are marked. Clicking a row flips the slot to it,
- * ★ marks it as the keeper, × removes it; the footer rolls a seeded
- * dice variation (what Shift+D does on a selected clip, at the shared
- * strength slider), duplicates the active alternative (Ctrl+Shift+D)
+ * ★ marks it as the keeper, × removes it; the footer's Dice bar rolls
+ * a named move (Fill, Busier, ...; "Dice" is a surprise move, what
+ * Shift+D does on a selected clip), duplicates the active alternative (Ctrl+Shift+D)
  * and cleans the stack down to the keeper.
  *
  * Every action is ONE dispatch through the transport — nothing is
@@ -27,6 +27,7 @@ import {
 import type { Command, Transport } from "./transport";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import type { ContextNote, ContextSlot, ProjectContext } from "./store";
+import DiceBar from "./DiceBar";
 
 /** A popover row: one stack variant with its pattern resolved. */
 interface VariantRow {
@@ -44,10 +45,6 @@ export default function StackPopover(props: {
   /** px offset of the anchor clip's left edge inside the lane's clip
    * area — the popover docks under that edge. */
   leftPx: number;
-  /** Dice strength 0.1–0.9 — shared with the playlist's Shift+D so
-   * the button, the key and the slider roll at the same intensity. */
-  diceStrength: Accessor<number>;
-  onDiceStrength(strength: number): void;
   onClose(): void;
   onError(err: UiError): void;
 }) {
@@ -119,15 +116,6 @@ export default function StackPopover(props: {
 
   const remove = (index: number) =>
     run({ cmd: "remove_alternative", args: { slot: props.slotId, index } });
-
-  /** Dice: roll a seeded variation of the playing alternative — it
-   * lands on top of the stack, made active (Shift+D on a selected
-   * clip does the same at the same strength). */
-  const roll = () =>
-    run({
-      cmd: "dice",
-      args: { slot: props.slotId, clip: props.clipId, strength: props.diceStrength() },
-    });
 
   const duplicate = () =>
     run({
@@ -233,43 +221,14 @@ export default function StackPopover(props: {
           </div>
         )}
       </For>
-      <div class="stack-foot" style={{ "align-items": "center" }}>
-        <button
-          type="button"
-          class="stack-btn"
-          data-testid="stack-dice"
-          title="Roll a seeded variation of the playing alternative — it lands active on top of the stack (Shift+D)."
-          onClick={roll}
-        >
-          Dice
-        </button>
-        <input
-          type="range"
-          data-testid="stack-dice-strength"
-          aria-label="Dice strength"
-          min={0.1}
-          max={0.9}
-          step={0.1}
-          value={props.diceStrength()}
-          title="How wild the dice roll is — 0.1 subtle, 0.9 wild; Shift+D uses it too."
-          style={{
-            flex: "1",
-            "min-width": "0",
-            "accent-color": "var(--accent)",
-          }}
-          onInput={(e) => props.onDiceStrength(Number(e.currentTarget.value))}
-        />
-        <span
-          style={{
-            color: "var(--text-muted)",
-            "font-size": "var(--text-xs)",
-            width: "2em",
-            "text-align": "right",
-          }}
-        >
-          {props.diceStrength().toFixed(1)}
-        </span>
-      </div>
+      <DiceBar
+        transport={props.transport}
+        context={props.context}
+        slotId={() => props.slotId}
+        clipId={props.clipId}
+        testid="stack"
+        onError={props.onError}
+      />
       <div class="stack-foot">
         <button
           type="button"

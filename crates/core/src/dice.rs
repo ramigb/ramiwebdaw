@@ -9,6 +9,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+mod moves;
+pub use moves::{apply_move, DiceMove, MoveOut};
+
 use crate::model::{
     swing_warp, Clip, Instrument, Note, Pattern, Project, SamplerMode, TrackKind, TrackRole, PPQ,
     STEP_TICKS,

@@ -77,7 +77,7 @@ interface ContextReply {
       string,
       { variants?: string[]; active?: number; keeper?: number | null }
     >;
-    patterns?: Record<string, { notes?: NoteReply[] }>;
+    patterns?: Record<string, { name?: string; notes?: NoteReply[] }>;
   };
 }
 interface TransportReply {
@@ -212,9 +212,12 @@ test("explore beat dice flip keep clean scrub restore", async ({ page }) => {
   }
   const rolled = variants(await getContext(page))?.[3];
   expect(rolled).toBeTruthy();
+  // Shift+D rolls a surprise move: the roll is named after it and the
+  // beat really changed.
   const filledBeat = await getPatternNotes(page, rolled!);
-  expect(filledBeat.length).toBeGreaterThan(originalBeat.length);
-  expect(noteSig(filledBeat)).toEqual(expect.arrayContaining(noteSig(originalBeat)));
+  expect(noteSig(filledBeat)).not.toEqual(noteSig(originalBeat));
+  const rolledName = (await getContext(page)).project.patterns?.[rolled!]?.name;
+  expect(rolledName).toMatch(/ · (Fill|Busier|Sparser|Groove|Half-time|Remix)$/);
 
   // Original + 3 rolls, each roll a single history entry, the newest
   // alternative active.

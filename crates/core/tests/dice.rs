@@ -253,6 +253,7 @@ fn command_dice_sig(
             seed,
             focus: None,
             use_taste: None,
+            variation: None,
         },
     );
     let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
@@ -375,6 +376,7 @@ fn dice_1000_seeds_in_key_inside_pattern_non_empty() {
                 seed: Some(seed),
                 focus: None,
                 use_taste: None,
+                variation: None,
             },
         );
         let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
@@ -430,6 +432,7 @@ fn dice_adds_active_alternative_with_dice_origin() {
             seed: Some(99),
             focus: None,
             use_taste: None,
+            variation: None,
         },
     );
     let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
@@ -480,6 +483,7 @@ fn dice_adds_active_alternative_with_dice_origin() {
             seed: None,
             focus: Some("rhythm".to_string()),
             use_taste: None,
+            variation: None,
         },
     );
     let derived = v["seed"].as_u64().expect("derived seed");
@@ -504,6 +508,7 @@ fn dice_errors_are_fixable() {
         seed: None,
         focus: focus.map(str::to_string),
         use_taste: None,
+        variation: None,
     };
 
     // Bad strength states the valid range.
@@ -588,6 +593,7 @@ fn dice_rhythm_focus_varies_swing() {
                 seed: Some(seed),
                 focus: Some("rhythm".to_string()),
                 use_taste: None,
+                variation: None,
             },
         );
         let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();
@@ -627,6 +633,7 @@ fn clip_roll(slot: &str, clip: &str, strength: f64, seed: u64) -> Command {
         seed: Some(seed),
         focus: None,
         use_taste: None,
+        variation: None,
     }
 }
 

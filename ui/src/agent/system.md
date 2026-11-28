@@ -27,9 +27,11 @@ When the user asks to rewrite, redo, or for "another", "a different",
 or "a new" version of a pattern (another bassline, busier hats, a new
 take on the chords):
 
-1. Call `add_alternative` on that slot — or `dice` when they want a
-   variation of the current pattern. The new pattern lands on the
-   stack and becomes the active one.
+1. Call `add_alternative` on that slot — or `dice` with a `move`
+   ("fill", "busier", "sparser", "groove", "halftime", "remix" on drums;
+   "answer", "octave", "rhythm", "arp", ... on pitched tracks) when they
+   want a quick variation of the current pattern. The new pattern lands
+   on the stack and becomes the active one.
 2. Write the new notes on the NEW pattern only — never `remove_notes`,
    `update_notes`, `remove_alternative`, or `delete_clips` on the
    existing alternative, and never delete a pattern.

@@ -9,7 +9,6 @@ import {
   Redo2,
   Repeat,
   Settings,
-  Sparkles,
   Square,
   Undo2,
   X,
@@ -28,6 +27,7 @@ import {
 } from "./keyboard";
 import { formatPosition, TICKS_PER_BAR, TICKS_PER_STEP } from "./position";
 import AgentPanel from "./AgentPanel";
+import AgentBuddy from "./AgentBuddy";
 import SettingsPanel from "./SettingsPanel";
 import StepSequencer from "./StepSequencer";
 import PianoRoll from "./PianoRoll";
@@ -838,17 +838,12 @@ export default function App(props: { transport?: Transport }) {
             <Settings />
           </button>
         </div>
-        <button
-          type="button"
-          class="agent-toggle-btn"
-          aria-expanded={agentOpen()}
-          aria-controls="agent-panel"
-          title="Open or close the agent panel (Ctrl+K)."
-          onClick={toggleAgent}
-        >
-          <Sparkles />
-          Agent
-        </button>
+        <AgentBuddy
+          transport={transport}
+          context={context}
+          open={agentOpen}
+          onToggle={toggleAgent}
+        />
       </header>
 
       <aside

@@ -1226,9 +1226,14 @@ pub enum Command {
     /// use the mutator pipeline, with taste steering swing and velocity.
     /// The active pattern needs notes. The roll appends one active
     /// alternative for all linked clips, in one undo step.
-    /// Returns `{"pattern_id","index","seed","changed_notes","taste_used"}`.
+    /// With `move` (recommended), the roll makes a named change you can
+    /// clearly hear (a fill, a busier or sparser groove, an answer
+    /// phrase, an arpeggio, ...) and the new alternative is named after
+    /// it; strength sets how far it goes (0.5 is a good default).
+    /// Returns `{"pattern_id","index","seed","changed_notes","taste_used","move"}`
+    /// (`move` is null for classic rolls).
     ///
-    /// Example: `{"cmd":"dice","args":{"slot":"sl3f9k1","clip":"cl5j8","strength":0.5,"seed":42}}`
+    /// Example: `{"cmd":"dice","args":{"slot":"sl3f9k1","move":"fill","strength":0.5}}`
     Dice {
         /// Id of the slot to vary.
         slot: String,
@@ -1249,6 +1254,14 @@ pub enum Command {
         /// Clip-context rolls use its velocity mean on the new notes.
         #[serde(default)]
         use_taste: Option<bool>,
+        /// A named, clearly audible change. Drum kits: `"fill"`,
+        /// `"busier"`, `"sparser"`, `"groove"`, `"halftime"`,
+        /// `"remix"`. Pitched instruments: `"answer"`, `"busier"`,
+        /// `"sparser"`, `"groove"`, `"octave"`, `"rhythm"`, `"arp"`,
+        /// `"remix"`. `"surprise"` picks one by seed. Omit for the
+        /// classic subtle mutation (`focus` applies only then).
+        #[serde(default, rename = "move", skip_serializing_if = "Option::is_none")]
+        variation: Option<String>,
     },
 
     /// Mark a slot's keeper — the alternative `clean_stack` preserves.
@@ -4699,6 +4712,7 @@ mod tests {
                     seed: None,
                     focus: None,
                     use_taste: None,
+                    variation: None,
                 },
                 "dice",
             ),
@@ -5138,6 +5152,7 @@ mod tests {
                 seed: None,
                 focus: None,
                 use_taste: None,
+                variation: None,
             },
             Command::SetKeeper {
                 slot: String::new(),

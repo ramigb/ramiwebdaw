@@ -158,6 +158,7 @@ test("agent boom-bap: Ctrl+K → scripted hero3 → beat appears → one Ctrl+Z 
   const chips = reply.getByTestId("agent-chip");
   expect(await chips.count()).toBe(hero3ToolCalls(preTurn));
   await expect(page.locator('[data-testid="agent-chip"].error')).toHaveCount(0);
+  await page.screenshot({ path: "test-results/screens/agent/chat-reply.png" });
   await expect(chips.filter({ hasText: "✗" })).toHaveCount(0);
   await expect(page.getByTestId("agent-error")).toHaveCount(0);
 

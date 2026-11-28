@@ -130,10 +130,28 @@ describe("stack popover dice", () => {
     expect(dice).toHaveLength(1);
     expect(dice[0][0]).toEqual({
       cmd: "dice",
-      args: { slot, clip, strength: 0.8 },
+      args: { slot, clip, strength: 0.8, move: "surprise" },
     });
     await waitFor(async () =>
       expect((await slotVariants(transport, slot)).variants).toHaveLength(3),
+    );
+  });
+
+  it("a named move chip rolls that move and names the alternative", async () => {
+    const transport = new FakeTransport();
+    const { clip, slot } = await seedStack(transport, 1);
+    const { getByTestId } = await renderPlaylist(transport);
+    const spy = vi.spyOn(transport, "dispatch");
+
+    fireEvent.click(getByTestId(`playlist-clip-${clip}-stack`));
+    await waitFor(() => getByTestId("stack-popover"));
+    // The seeded slot is on a kit track: the drum moves are offered.
+    fireEvent.click(getByTestId("stack-dice-fill"));
+    const dice = callsOf(spy, "dice");
+    expect(dice).toHaveLength(1);
+    expect((dice[0][0] as { args: { move: string } }).args.move).toBe("fill");
+    await waitFor(() =>
+      expect(getByTestId("stack-variant-1").textContent).toContain("· Fill"),
     );
   });
 

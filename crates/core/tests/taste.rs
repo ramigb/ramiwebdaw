@@ -636,6 +636,7 @@ fn dice(core: &mut Core, slot: &str, seed: u64, focus: Option<&str>) -> String {
             seed: Some(seed),
             focus: focus.map(str::to_string),
             use_taste: None,
+            variation: None,
         },
     )["pattern_id"]
         .as_str()
@@ -713,6 +714,7 @@ fn naturally_high_swing_dice_result_shifts_swing_mean() {
                 seed: Some(seed),
                 focus: None,
                 use_taste: Some(false),
+                variation: None,
             },
         );
         let pid = v["pattern_id"].as_str().expect("pattern_id");
@@ -931,6 +933,7 @@ fn dice_roll(core: &mut Core, slot: &str, seed: u64, use_taste: Option<bool>) ->
             seed: Some(seed),
             focus: Some("all".to_string()),
             use_taste,
+            variation: None,
         },
     );
     let pid = v["pattern_id"].as_str().expect("pattern_id").to_string();

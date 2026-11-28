@@ -52,6 +52,7 @@ import {
   type FlashHost,
 } from "./editFlash";
 import "./steps.css";
+import DiceBar, { slotOfPattern } from "./DiceBar";
 
 const STEP_TICKS = 240;
 const ERASE_DRAG_PX = 4;
@@ -758,6 +759,14 @@ export default function StepSequencer(props: {
               {Math.round((pattern()?.swing ?? 0) * 100)}%
             </span>
           </label>
+          <DiceBar
+            transport={props.transport}
+            context={props.context}
+            slotId={() => slotOfPattern(props.context(), patternId())}
+            testid="steps"
+            follow={{ view: "steps", patternId }}
+            onError={setError}
+          />
         </div>
 
         <div
