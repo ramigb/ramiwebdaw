@@ -26,7 +26,7 @@ use crate::{cosine, data_dir, MlError, EMBED_DIM};
 /// Index file magic (8 bytes): `RdAwIDX` + NUL.
 const MAGIC: &[u8; 8] = b"RdAwIDX\0";
 /// On-disk format version; bump when the entry layout changes.
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 /// Longest relative path accepted on load; longer marks the file corrupt.
 const MAX_PATH_LEN: usize = 4096;
 const CHUNK: usize = 64 * 1024;
@@ -93,6 +93,18 @@ pub fn index_file_for(folder: &Path) -> PathBuf {
 struct IndexEntry {
     path: PathBuf,
     hash: [u8; 32],
+    /// (size, mtime in ns since the epoch); (0, 0) = unknown (v1 file).
+    stamp: (u64, u64),
+}
+
+/// A file's (size, mtime ns); mtime 0 when the OS can't say.
+fn file_stamp(meta: &fs::Metadata) -> (u64, u64) {
+    (meta.len(), mtime_ns(meta.modified().ok()))
+}
+
+fn mtime_ns(t: Option<std::time::SystemTime>) -> u64 {
+    t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64)
 }
 
 /// Embeddings for every supported audio file under one library folder.
@@ -113,7 +125,8 @@ impl FolderIndex {
     /// (case-insensitive, sorted for determinism), hashes each file with
     /// blake3, and reuses the cached embedding from an existing
     /// `index_file` when the hash is unchanged — so unchanged files never
-    /// reach `embedder`. A file the embedder fails on is skipped and
+    /// reach `embedder`. A file whose size + mtime match the cached entry
+    /// (and predate the old index) is not even re-read. A file the embedder fails on is skipped and
     /// counted in [`IndexProgress::failed`], not fatal; removed files drop
     /// out.
     ///
@@ -136,6 +149,10 @@ impl FolderIndex {
     ) -> Result<FolderIndex, MlError> {
         let files = collect_audio_files(folder)?;
         let old = Self::open(index_file);
+        // A stamp is only trusted for files last changed before the old
+        // index was written (git's "racy" rule): a same-size rewrite inside
+        // one mtime tick would otherwise look unchanged.
+        let saved_at = mtime_ns(fs::metadata(index_file).and_then(|m| m.modified()).ok());
         let old_by_path: HashMap<&Path, usize> = old
             .entries
             .iter()
@@ -152,23 +169,36 @@ impl FolderIndex {
             if cancel.load(Ordering::Relaxed) {
                 return Err(MlError::Cancelled);
             }
-            let outcome = hash_file(abs).ok().and_then(|hash| {
-                if let Some(&i) = old_by_path.get(rel.as_path()) {
-                    if old.entries[i].hash == hash {
-                        return Some((hash, old.vector(i)));
+            let stamp = fs::metadata(abs).map(|m| file_stamp(&m)).unwrap_or((0, 0));
+            let cached = old_by_path
+                .get(rel.as_path())
+                .map(|&i| (i, &old.entries[i]));
+            // Unchanged size + mtime: reuse without reading the file, so a
+            // restart over a big library is a quick stat pass, not a re-read.
+            let quick =
+                cached.filter(|(_, e)| e.stamp == stamp && stamp.1 != 0 && stamp.1 < saved_at);
+            let outcome = if let Some((i, e)) = quick {
+                Some((e.hash, old.vector(i)))
+            } else {
+                hash_file(abs).ok().and_then(|hash| {
+                    if let Some((i, e)) = cached {
+                        if e.hash == hash {
+                            return Some((hash, old.vector(i)));
+                        }
                     }
-                }
-                embedder
-                    .embed(abs)
-                    .ok()
-                    .filter(|v| v.iter().all(|x| x.is_finite()))
-                    .map(|v| (hash, v))
-            });
+                    embedder
+                        .embed(abs)
+                        .ok()
+                        .filter(|v| v.iter().all(|x| x.is_finite()))
+                        .map(|v| (hash, v))
+                })
+            };
             match outcome {
                 Some((hash, vec)) => {
                     entries.push(IndexEntry {
                         path: rel.clone(),
                         hash,
+                        stamp,
                     });
                     vectors.extend_from_slice(&vec);
                 }
@@ -254,6 +284,7 @@ impl FolderIndex {
             entries.push(IndexEntry {
                 path,
                 hash: [0; 32],
+                stamp: (0, 0),
             });
             vectors.extend_from_slice(&vec);
         }
@@ -297,6 +328,8 @@ impl FolderIndex {
             buf.extend_from_slice(&(path.len() as u32).to_le_bytes());
             buf.extend_from_slice(path.as_bytes());
             buf.extend_from_slice(&entry.hash);
+            buf.extend_from_slice(&entry.stamp.0.to_le_bytes());
+            buf.extend_from_slice(&entry.stamp.1.to_le_bytes());
             for &x in vec {
                 buf.extend_from_slice(&f16::from_f32(x).to_bits().to_le_bytes());
             }
@@ -326,9 +359,11 @@ impl FolderIndex {
             return None;
         }
         let version = u32::from_le_bytes(data[8..12].try_into().ok()?);
-        if version != FORMAT_VERSION {
+        // v1 has no stamps: still read, so an upgrade never re-embeds.
+        if version != 1 && version != FORMAT_VERSION {
             return None;
         }
+        let stamp_len = if version >= 2 { 16 } else { 0 };
         let count = u32::from_le_bytes(data[12..16].try_into().ok()?) as usize;
         // Each entry is ≥ 4+32+1024 bytes on disk; cap preallocation by the
         // file size so a corrupt huge `count` can't trigger a giant alloc.
@@ -342,7 +377,10 @@ impl FolderIndex {
             }
             let plen = u32::from_le_bytes(data[off..off + 4].try_into().ok()?) as usize;
             off += 4;
-            if plen == 0 || plen > MAX_PATH_LEN || off + plen + 32 + EMBED_DIM * 2 > data.len() {
+            if plen == 0
+                || plen > MAX_PATH_LEN
+                || off + plen + 32 + stamp_len + EMBED_DIM * 2 > data.len()
+            {
                 return None;
             }
             let path_str = std::str::from_utf8(&data[off..off + plen]).ok()?;
@@ -360,6 +398,12 @@ impl FolderIndex {
             let mut hash = [0u8; 32];
             hash.copy_from_slice(&data[off..off + 32]);
             off += 32;
+            let mut stamp = (0, 0);
+            if stamp_len > 0 {
+                stamp.0 = u64::from_le_bytes(data[off..off + 8].try_into().ok()?);
+                stamp.1 = u64::from_le_bytes(data[off + 8..off + 16].try_into().ok()?);
+                off += 16;
+            }
             let base = vectors.len();
             for d in 0..EMBED_DIM {
                 let bits = u16::from_le_bytes(data[off + 2 * d..off + 2 * d + 2].try_into().ok()?);
@@ -369,7 +413,7 @@ impl FolderIndex {
             if !vectors[base..].iter().all(|x| x.is_finite()) {
                 return None;
             }
-            entries.push(IndexEntry { path, hash });
+            entries.push(IndexEntry { path, hash, stamp });
         }
         // Trailing bytes mean the file isn't one of ours.
         if off != data.len() {
