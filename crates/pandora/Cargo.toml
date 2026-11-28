@@ -1,0 +1,12 @@
+[package]
+name = "rdaw-pandora"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Pandora: pure-Rust programmable DSP compiler, zero-alloc sandboxed VM, and safety guardrails"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+assert_no_alloc = { workspace = true, features = ["warn_debug"] }

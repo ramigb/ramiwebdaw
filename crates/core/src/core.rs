@@ -1326,6 +1326,12 @@ impl Core {
                 self.list_param_descriptors(&track, pad.as_deref())
             }
             Query::ListEffectKinds {} => Ok(list_effect_kinds()),
+            Query::CompilePandora { source } => Ok(compile_pandora_query(&source)),
+            Query::GetPandoraStatus { track, effect } => self.get_pandora_status(&track, &effect),
+            Query::ListPandoraPrograms {} => Err(CoreError::new(
+                "host_required",
+                "list_pandora_programs is served by the host (app or rdaw-headless)",
+            )),
             Query::ListPlugins {} => Ok(json!({ "plugins": self.plugins })),
             Query::GetPlugin { .. } => Err(plugin_host_required("get_plugin")),
             Query::AudioPeaks { audio, buckets } => self.audio_peaks(&audio, buckets),
@@ -1748,6 +1754,25 @@ impl Core {
                 param,
                 value,
             } => self.set_effect_param(&track, &effect, &param, value, &origin),
+            Command::SetPandoraCode {
+                track,
+                effect,
+                source,
+                name,
+            } => self.set_pandora_code_with_preset(
+                &track,
+                &effect,
+                &source,
+                name.as_deref(),
+                None,
+                &origin,
+            ),
+            Command::SavePandoraProgram { .. }
+            | Command::LoadPandoraProgram { .. }
+            | Command::DeletePandoraProgram { .. } => Err(CoreError::new(
+                "host_required",
+                "Pandora library commands are served by the host (app or rdaw-headless)",
+            )),
             Command::SetCompressorSidechain {
                 track,
                 effect,
@@ -5294,6 +5319,55 @@ impl Core {
                 "effect \"{effect}\" is a plugin. Use set_plugin_param: {{\"id\":\"{effect}\",\"param\":\"<param id>\",\"value\":0.5}}; get_plugin lists its params"
             )));
         }
+        if fx.kind == EffectKind::Pandora {
+            let schema = fx
+                .pandora
+                .as_ref()
+                .map(|p| p.params_schema.as_slice())
+                .unwrap_or(&[]);
+            let Some(d) = schema.iter().find(|d| d.id == param) else {
+                let valid = if schema.is_empty() {
+                    "(none declared — declare params in Pandora source with `param id \"Label\" = default [min..max];`)".to_string()
+                } else {
+                    schema
+                        .iter()
+                        .map(|p| format!("{} ({}..{})", p.id, p.min, p.max))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                return Err(invalid_args(format!(
+                    "unknown param \"{param}\" on Pandora effect \"{effect}\". Declared params: {valid}"
+                )));
+            };
+            if !value.is_finite() || !(d.min..=d.max).contains(&value) {
+                return Err(invalid_args(format!(
+                    "{} must be between {} and {} (got {value}). Example: {{\"track\":\"{track}\",\"effect\":\"{effect}\",\"param\":\"{param}\",\"value\":{}}}",
+                    d.id, d.min, d.max, d.default
+                )));
+            }
+            if fx.params.get(param).copied() == Some(value) {
+                return Ok(DispatchOk {
+                    value: json!({ "track": track, "effect": effect, "param": param, "value": value }),
+                    changed: false,
+                });
+            }
+            let label = strip_label(&project, &target);
+            let master_seed = project.master.clone();
+            let eid = effect.to_string();
+            let pid = param.to_string();
+            self.commit(
+                origin.clone(),
+                &format!("Set {param} of pandora on {label} to {value}"),
+                move |root| {
+                    let em = effect_map(&fx_list(root, &target, &master_seed)?, &eid)?;
+                    em.ensure_mergeable_map("params")?.insert(&pid, value)
+                },
+            )?;
+            return Ok(DispatchOk {
+                value: json!({ "track": track, "effect": effect, "param": param, "value": value }),
+                changed: true,
+            });
+        }
         let Some(d) = effect_params(fx.kind).iter().find(|d| d.id == param) else {
             return Err(invalid_args(format!(
                 "unknown param \"{param}\" on a {}. Its params: {}. Example: {{\"track\":\"{track}\",\"effect\":\"{effect}\",\"param\":\"{}\",\"value\":{}}}",
@@ -5338,6 +5412,145 @@ impl Core {
             value: json!({ "track": track, "effect": effect, "param": param, "value": value }),
             changed: true,
         })
+    }
+
+    /// Compile and hot-swap DSP code on a Pandora effect slot (shared by
+    /// `set_pandora_code` and host `load_pandora_program`).
+    pub fn set_pandora_code_with_preset(
+        &mut self,
+        track: &str,
+        effect: &str,
+        source: &str,
+        name_override: Option<&str>,
+        preset_id: Option<&str>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        let strip = strip_of(&project, &target);
+        let Some(fx) = strip.fx.iter().find(|e| e.id == effect) else {
+            return Err(unknown_effect_err(track, strip, effect));
+        };
+        if fx.kind != EffectKind::Pandora {
+            return Err(invalid_args(format!(
+                "effect \"{effect}\" is a {}, not a pandora effect. Add one first with add_effect: {{\"track\":\"{track}\",\"kind\":\"pandora\"}}",
+                fx.kind.as_str()
+            )));
+        }
+        let (_, report) = rdaw_pandora::compile(source).map_err(|e| {
+            let mut msg = format!(
+                "Pandora compile error at line {}:{}: {}",
+                e.line, e.col, e.message
+            );
+            if let Some(hint) = &e.hint {
+                msg.push_str(&format!(" (hint: {hint})"));
+            }
+            msg.push_str(". Previous working DSP program remains active.");
+            invalid_args(msg)
+        })?;
+
+        let final_name = name_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| report.name.clone());
+
+        let new_params: BTreeMap<String, f64> = report
+            .params
+            .iter()
+            .map(|d| {
+                let v = fx
+                    .params
+                    .get(&d.id)
+                    .copied()
+                    .filter(|x| x.is_finite())
+                    .map(|x| x.clamp(d.min, d.max))
+                    .unwrap_or(d.default);
+                (d.id.clone(), v)
+            })
+            .collect();
+        let removed_keys: Vec<String> = fx
+            .params
+            .keys()
+            .filter(|k| !new_params.contains_key(*k))
+            .cloned()
+            .collect();
+
+        let label = strip_label(&project, &target);
+        let master_seed = project.master.clone();
+        let eid = effect.to_string();
+        let src_owned = source.to_string();
+        let name_owned = final_name.clone();
+        let preset_owned = preset_id.map(ToOwned::to_owned);
+        let params_to_write = new_params.clone();
+
+        self.commit(
+            origin.clone(),
+            &format!("Update Pandora \"{final_name}\" on {label}"),
+            move |root| {
+                let em = effect_map(&fx_list(root, &target, &master_seed)?, &eid)?;
+                em.insert("pandora_source", src_owned)?;
+                em.insert("pandora_name", name_owned)?;
+                em.insert(
+                    "pandora_preset_id",
+                    preset_owned.map_or(LoroValue::Null, |s| LoroValue::String(s.into())),
+                )?;
+                let pm = em.ensure_mergeable_map("params")?;
+                for k in &removed_keys {
+                    let _ = pm.delete(k);
+                }
+                for (k, v) in &params_to_write {
+                    pm.insert(k, *v)?;
+                }
+                Ok(())
+            },
+        )?;
+
+        Ok(DispatchOk {
+            value: json!({
+                "track": track,
+                "effect": effect,
+                "name": final_name,
+                "hash": report.hash,
+                "params": report.params,
+                "values": new_params,
+                "compile_us": report.compile_us,
+                "bytecode_ops": report.bytecode_ops,
+                "state_bytes": report.state_bytes,
+            }),
+            changed: true,
+        })
+    }
+
+    /// `get_pandora_status`: static Pandora slot info (the host enriches with live telemetry).
+    fn get_pandora_status(&self, track: &str, effect: &str) -> Result<Value, CoreError> {
+        let project = self.doc.materialize().project;
+        let target = resolve_strip_target(&project, track)?;
+        let strip = strip_of(&project, &target);
+        let Some(fx) = strip.fx.iter().find(|e| e.id == effect) else {
+            return Err(unknown_effect_err(track, strip, effect));
+        };
+        if fx.kind != EffectKind::Pandora {
+            return Err(invalid_args(format!(
+                "effect \"{effect}\" is a {}, not a pandora effect",
+                fx.kind.as_str()
+            )));
+        }
+        let pandora = fx
+            .pandora
+            .clone()
+            .unwrap_or_else(crate::effects::default_pandora_effect);
+        Ok(json!({
+            "track": track,
+            "effect": effect,
+            "name": pandora.name,
+            "source": pandora.source,
+            "preset_id": pandora.preset_id,
+            "params_schema": pandora.params_schema,
+            "params": fx.params,
+            "bypass": fx.bypass,
+            "telemetry": Value::Null,
+        }))
     }
 
     /// `set_compressor_sidechain`: validates the effect is a
@@ -12283,6 +12496,25 @@ fn synth_param_descriptors(params: &BTreeMap<String, f64>) -> Value {
     )
 }
 
+/// Dry-run compile Pandora DSP source without mutating the project.
+fn compile_pandora_query(source: &str) -> Value {
+    match rdaw_pandora::compile(source) {
+        Ok((_, report)) => json!({
+            "ok": true,
+            "name": report.name,
+            "hash": report.hash,
+            "params": report.params,
+            "compile_us": report.compile_us,
+            "bytecode_ops": report.bytecode_ops,
+            "state_bytes": report.state_bytes,
+        }),
+        Err(e) => json!({
+            "ok": false,
+            "error": e,
+        }),
+    }
+}
+
 /// `list_effect_kinds`: one entry per [`EffectKind`] — `kind` (the
 /// `add_effect` value), `name` (the display name) and the kind's
 /// whole [`effect_params`] table in `param_desc_json` shape.
@@ -13311,6 +13543,16 @@ fn write_effect(em: &LoroMap, fx: &Effect) -> LoroResult<()> {
     }
     if let Some(p) = &fx.plugin {
         write_plugin_ref(em, p)?;
+    }
+    if let Some(pan) = &fx.pandora {
+        em.insert("pandora_source", pan.source.clone())?;
+        em.insert("pandora_name", pan.name.clone())?;
+        em.insert(
+            "pandora_preset_id",
+            pan.preset_id
+                .clone()
+                .map_or(LoroValue::Null, |s| LoroValue::String(s.into())),
+        )?;
     }
     em.insert("bypass", fx.bypass)?;
     em.insert(

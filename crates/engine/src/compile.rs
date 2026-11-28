@@ -353,6 +353,15 @@ pub struct Send {
     pub prev_gain: f32,
 }
 
+/// Compiled Pandora DSP program plus its lock-free telemetry handle.
+#[derive(Debug, Clone)]
+pub struct PandoraCompiledSlot {
+    /// Immutable compiled bytecode & param schema (built off-thread).
+    pub program: Arc<rdaw_pandora::CompiledProgram>,
+    /// Lock-free atomic telemetry updated by the audio thread.
+    pub telemetry: Arc<rdaw_pandora::PandoraTelemetry>,
+}
+
 /// One insert-FX slot on a compiled [`BusStrip`]: the effect id, the
 /// kind, its materialized params, bypass flag and the sidechain
 /// source's bus index. `Engine::process` walks these through the
@@ -377,6 +386,8 @@ pub struct FxSlot {
     /// The hosted processor when `kind` is `Plugin` — set by
     /// [`EngineProject::attach_plugins`]; `None` passes audio through.
     pub plugin: Option<Arc<dyn PluginProcessor>>,
+    /// Compiled Pandora DSP program when `kind` is `Pandora`.
+    pub pandora: Option<PandoraCompiledSlot>,
 }
 
 /// One compiled mixer strip: fader/pan gains, sends and the insert
@@ -903,6 +914,17 @@ impl EngineProject {
             .collect();
     }
 
+    /// Snapshot live atomic telemetry for Pandora effect `effect_id`, if present.
+    pub fn pandora_telemetry(&self, effect_id: &str) -> Option<rdaw_pandora::TelemetrySnapshot> {
+        self.mixer
+            .buses
+            .iter()
+            .flat_map(|b| &b.fx)
+            .find(|s| s.effect_id == effect_id && s.kind == EffectKind::Pandora)
+            .and_then(|s| s.pandora.as_ref())
+            .map(|p| p.telemetry.snapshot())
+    }
+
     /// Absolute tick → output frame, rounded. The basis of sample-accurate
     /// scheduling: positions derive from absolute ticks, so the 960th tick
     /// is always `round(960 * spt)` regardless of block boundaries.
@@ -1243,6 +1265,26 @@ fn compile_strip(
             for d in effect_params(e.kind) {
                 params.entry(d.id.to_string()).or_insert(d.default);
             }
+            let pandora = if e.kind == EffectKind::Pandora {
+                let src = e
+                    .pandora
+                    .as_ref()
+                    .map(|p| p.source.as_str())
+                    .unwrap_or(rdaw_pandora::DEFAULT_PANDORA_SOURCE);
+                let (program, _) = rdaw_pandora::compile(src).unwrap_or_else(|_| {
+                    rdaw_pandora::compile(rdaw_pandora::DEFAULT_PANDORA_SOURCE)
+                        .expect("default pandora source must compile")
+                });
+                for d in &program.params {
+                    params.entry(d.id.clone()).or_insert(d.default);
+                }
+                Some(PandoraCompiledSlot {
+                    program,
+                    telemetry: Arc::new(rdaw_pandora::PandoraTelemetry::default()),
+                })
+            } else {
+                None
+            };
             FxSlot {
                 effect_id: e.id.clone(),
                 kind: e.kind,
@@ -1253,6 +1295,7 @@ fn compile_strip(
                     .as_deref()
                     .and_then(|id| track_ids.get(id).copied()),
                 plugin: None,
+                pandora,
             }
         })
         .collect();

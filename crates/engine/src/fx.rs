@@ -19,7 +19,7 @@ use std::mem;
 
 use rdaw_core::{effect_params, EffectKind};
 
-use crate::compile::{db_to_lin, FxSlot, Mixer};
+use crate::compile::{db_to_lin, FxSlot, Mixer, MIX_CHUNK_FRAMES};
 
 /// EQ coefficient smoothing time constant in milliseconds: a
 /// retargeted band eases its biquad coefficients toward the new
@@ -1129,6 +1129,120 @@ fn hadamard8(v: &mut [f32; FDN_LINES]) {
     }
 }
 
+/// Real-time state for an [`EffectKind::Pandora`] slot.
+///
+/// Holds the active [`rdaw_pandora::PandoraVm`], an optional fading-out VM used
+/// during smooth program replacement (~15 ms cosine crossfade), and pre-allocated
+/// scratch buffers so `process` and `carry_from` perform zero allocations and
+/// zero drops on the audio thread.
+#[derive(Debug)]
+pub struct PandoraState {
+    active: Option<rdaw_pandora::PandoraVm>,
+    fading_out: Option<rdaw_pandora::PandoraVm>,
+    crossfade_pos: u32,
+    crossfade_len: u32,
+    sample_rate: u32,
+    param_scratch: Vec<f64>,
+    fade_buf: Vec<f32>,
+}
+
+impl PandoraState {
+    fn new(slot: &FxSlot, sample_rate: u32) -> Self {
+        let active = slot
+            .pandora
+            .as_ref()
+            .map(|p| rdaw_pandora::PandoraVm::new(std::sync::Arc::clone(&p.program), sample_rate));
+        let crossfade_len = ((sample_rate as u64 * 15) / 1000).max(64) as u32;
+        Self {
+            active,
+            fading_out: None,
+            crossfade_pos: crossfade_len,
+            crossfade_len,
+            sample_rate,
+            param_scratch: vec![0.0; rdaw_pandora::MAX_PARAMS],
+            fade_buf: vec![0.0; MIX_CHUNK_FRAMES * 2],
+        }
+    }
+
+    /// Zero-allocation audio-thread handoff from `old` into `self`:
+    /// - Same program hash → swap `old` into `self` so persistent DSP state continues unbroken.
+    /// - Different program hash → move `old.active` into `self.fading_out` (leaving `None` in
+    ///   `old` to be retired off-thread) and start a ~15 ms smooth crossfade.
+    fn carry_from(&mut self, old: &mut PandoraState) {
+        let same = match (&self.active, &old.active) {
+            (Some(new_vm), Some(old_vm)) => new_vm.program_hash() == old_vm.program_hash(),
+            _ => false,
+        };
+        if same {
+            mem::swap(self, old);
+        } else if old.active.is_some() {
+            mem::swap(&mut self.fading_out, &mut old.active);
+            self.crossfade_pos = 0;
+            self.crossfade_len = ((self.sample_rate as u64 * 15) / 1000).max(64) as u32;
+        }
+    }
+
+    fn process(&mut self, buf: &mut [f32], slot: &FxSlot, tempo_bpm: f64) {
+        if slot.bypass || buf.len() < 2 {
+            return;
+        }
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        let n_params = active.program().params.len().min(self.param_scratch.len());
+        for i in 0..n_params {
+            let decl = &active.program().params[i];
+            self.param_scratch[i] = slot
+                .params
+                .get(&decl.id)
+                .copied()
+                .filter(|v| v.is_finite())
+                .unwrap_or(decl.default)
+                .clamp(decl.min, decl.max);
+        }
+        let telemetry = slot.pandora.as_ref().map(|p| p.telemetry.as_ref());
+
+        let is_fading = self.fading_out.is_some() && self.crossfade_pos < self.crossfade_len;
+        if is_fading && buf.len() <= self.fade_buf.len() {
+            let n = buf.len();
+            let fade_slice = &mut self.fade_buf[..n];
+            fade_slice.copy_from_slice(buf);
+            if let Some(old_vm) = self.fading_out.as_mut() {
+                // Old VM runs with its existing smoothed targets (empty slice keeps defaults/targets).
+                old_vm.process_block(fade_slice, &[], tempo_bpm, false, None);
+            }
+            active.process_block(
+                buf,
+                &self.param_scratch[..n_params],
+                tempo_bpm,
+                false,
+                telemetry,
+            );
+            let frames = n / 2;
+            let len_f = self.crossfade_len.max(1) as f32;
+            for f in 0..frames {
+                if self.crossfade_pos < self.crossfade_len {
+                    let progress = self.crossfade_pos as f32 / len_f;
+                    // Smooth raised-cosine crossfade
+                    let t = 0.5 - 0.5 * (std::f32::consts::PI * progress).cos();
+                    let inv = 1.0 - t;
+                    buf[f * 2] = fade_slice[f * 2] * inv + buf[f * 2] * t;
+                    buf[f * 2 + 1] = fade_slice[f * 2 + 1] * inv + buf[f * 2 + 1] * t;
+                    self.crossfade_pos += 1;
+                }
+            }
+        } else {
+            active.process_block(
+                buf,
+                &self.param_scratch[..n_params],
+                tempo_bpm,
+                false,
+                telemetry,
+            );
+        }
+    }
+}
+
 /// One insert slot's mutable DSP state — allocated off the audio
 /// thread by [`FxStates::for_mixer`] and carried across project swaps
 /// by [`FxStates::carry_from`].
@@ -1149,6 +1263,8 @@ pub enum FxState {
     Compressor(CompressorState),
     /// [`LimiterState`] for `EffectKind::Limiter` — zero-latency.
     Limiter(LimiterState),
+    /// [`PandoraState`] for `EffectKind::Pandora` — programmable DSP VM.
+    Pandora(Box<PandoraState>),
     /// A hosted plugin keeps its own state — the engine holds none.
     Plugin,
 }
@@ -1164,6 +1280,7 @@ impl FxState {
                 Self::Compressor(CompressorState::new(&slot.params, sample_rate))
             }
             EffectKind::Limiter => Self::Limiter(LimiterState::new(&slot.params, sample_rate)),
+            EffectKind::Pandora => Self::Pandora(Box::new(PandoraState::new(slot, sample_rate))),
             EffectKind::Plugin => Self::Plugin,
         }
     }
@@ -1243,8 +1360,14 @@ impl FxStates {
                         continue;
                     }
                     let old_state = &mut old_bus[k];
-                    if state.same_kind(old_state) {
-                        mem::swap(state, old_state);
+                    match (state, old_state) {
+                        (FxState::Pandora(new_pan), FxState::Pandora(old_pan)) => {
+                            new_pan.carry_from(old_pan);
+                        }
+                        (s, o) if s.same_kind(o) => {
+                            mem::swap(s, o);
+                        }
+                        _ => {}
                     }
                     taken |= 1 << k;
                     break;
@@ -1299,6 +1422,9 @@ pub fn process_fx(
         }
         (EffectKind::Limiter, FxState::Limiter(limiter)) => {
             limiter.process(buf, &slot.params, f64::from(sample_rate), slot.bypass);
+        }
+        (EffectKind::Pandora, FxState::Pandora(pandora)) => {
+            pandora.process(buf, slot, tempo_bpm);
         }
         _ => {}
     }

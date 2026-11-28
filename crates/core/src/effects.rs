@@ -12,9 +12,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::model::{
-    AutomationTarget, Effect, EffectKind, Instrument, SamplerMode, Strip, Track, TrackKind,
-    MASTER_LIMITER_CEILING_DB, SEND_MAX_DB, SEND_MIN_DB, STRIP_PAN_MAX, STRIP_PAN_MIN,
-    STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
+    AutomationTarget, Effect, EffectKind, Instrument, PandoraEffect, PandoraParamDesc, SamplerMode,
+    Strip, Track, TrackKind, MASTER_LIMITER_CEILING_DB, SEND_MAX_DB, SEND_MIN_DB, STRIP_PAN_MAX,
+    STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind};
 
@@ -340,8 +340,35 @@ pub fn effect_params(kind: EffectKind) -> &'static [ParamDesc] {
         EffectKind::Delay => DELAY_PARAMS,
         EffectKind::Compressor => COMPRESSOR_PARAMS,
         EffectKind::Limiter => LIMITER_PARAMS,
-        // Plugin params are dynamic — the host knows them, not core.
-        EffectKind::Plugin => &[],
+        // Pandora & Plugin params are dynamic per instance.
+        EffectKind::Pandora | EffectKind::Plugin => &[],
+    }
+}
+
+/// Convert `rdaw_pandora::ParamDecl`s into persisted [`PandoraParamDesc`]s.
+pub fn pandora_params_from_decls(decls: &[rdaw_pandora::ParamDecl]) -> Vec<PandoraParamDesc> {
+    decls
+        .iter()
+        .map(|d| PandoraParamDesc {
+            id: d.id.clone(),
+            name: d.name.clone(),
+            min: d.min,
+            max: d.max,
+            default: d.default,
+            unit: d.unit.clone(),
+        })
+        .collect()
+}
+
+/// Builds the default starter [`PandoraEffect`] from [`rdaw_pandora::DEFAULT_PANDORA_SOURCE`].
+pub fn default_pandora_effect() -> PandoraEffect {
+    let (_, report) = rdaw_pandora::compile(rdaw_pandora::DEFAULT_PANDORA_SOURCE)
+        .expect("default pandora source must compile");
+    PandoraEffect {
+        name: report.name,
+        source: rdaw_pandora::DEFAULT_PANDORA_SOURCE.to_string(),
+        params_schema: pandora_params_from_decls(&report.params),
+        preset_id: None,
     }
 }
 
@@ -351,6 +378,23 @@ pub fn effect_params(kind: EffectKind) -> &'static [ParamDesc] {
 /// return bus overrides `mix` to 1.0 — a send return always runs
 /// fully wet).
 pub fn default_effect(kind: EffectKind, id: impl Into<String>) -> Effect {
+    if kind == EffectKind::Pandora {
+        let pandora = default_pandora_effect();
+        let params = pandora
+            .params_schema
+            .iter()
+            .map(|d| (d.id.clone(), d.default))
+            .collect();
+        return Effect {
+            id: id.into(),
+            kind,
+            params,
+            bypass: false,
+            sidechain: None,
+            plugin: None,
+            pandora: Some(pandora),
+        };
+    }
     Effect {
         id: id.into(),
         kind,
@@ -361,6 +405,7 @@ pub fn default_effect(kind: EffectKind, id: impl Into<String>) -> Effect {
         bypass: false,
         sidechain: None,
         plugin: None,
+        pandora: None,
     }
 }
 
@@ -406,16 +451,21 @@ pub fn automation_target_range(
             .contains(return_id.as_str())
             .then_some((SEND_MIN_DB, SEND_MAX_DB)),
         AutomationTarget::InstrumentParam { param } => instrument_param_range(kind, param),
-        AutomationTarget::EffectParam { effect, param } => strip
-            .fx
-            .iter()
-            .find(|fx| &fx.id == effect)
-            .and_then(|fx| {
-                effect_params(fx.kind)
-                    .iter()
-                    .find(|d| d.id == param.as_str())
+        AutomationTarget::EffectParam { effect, param } => {
+            strip.fx.iter().find(|fx| &fx.id == effect).and_then(|fx| {
+                if fx.kind == EffectKind::Pandora {
+                    fx.pandora
+                        .as_ref()
+                        .and_then(|p| p.params_schema.iter().find(|d| d.id == param.as_str()))
+                        .map(|d| (d.min, d.max))
+                } else {
+                    effect_params(fx.kind)
+                        .iter()
+                        .find(|d| d.id == param.as_str())
+                        .map(|d| (d.min, d.max))
+                }
             })
-            .map(|d| (d.min, d.max)),
+        }
     }
 }
 

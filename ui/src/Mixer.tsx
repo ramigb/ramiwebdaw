@@ -36,6 +36,7 @@ import { AppWindow, ArrowDown, ArrowUp, Power, SlidersHorizontal, X } from "luci
 import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
 import PluginControls, { createPluginList } from "./PluginControls";
+import { PandoraControls, type PandoraSlotData } from "./PandoraControls";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import {
   flashStatus,
@@ -88,6 +89,8 @@ interface StripView {
     sidechain: string | null;
     /** The hosted plugin's name on a `plugin` insert. */
     plugin: string | null;
+    /** Programmable DSP state on a `pandora` insert. */
+    pandora: PandoraSlotData | null;
   }[];
   mute: boolean;
   solo: boolean;
@@ -132,6 +135,44 @@ interface ReturnRow {
 const finiteOr = (v: unknown, d: number): number =>
   typeof v === "number" && Number.isFinite(v) ? v : d;
 
+/** Parse `effect.pandora` defensively for `PandoraControls`. */
+function parsePandoraSlot(raw: unknown): PandoraSlotData | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.source !== "string") return null;
+  const schema = Array.isArray(o.params_schema)
+    ? o.params_schema.flatMap((p) => {
+        const d = p as Record<string, unknown> | null;
+        if (
+          d === null ||
+          typeof d !== "object" ||
+          typeof d.id !== "string" ||
+          typeof d.min !== "number" ||
+          typeof d.max !== "number" ||
+          typeof d.default !== "number"
+        ) {
+          return [];
+        }
+        return [
+          {
+            id: d.id,
+            name: typeof d.name === "string" ? d.name : d.id,
+            min: d.min,
+            max: d.max,
+            default: d.default,
+            unit: typeof d.unit === "string" ? d.unit : undefined,
+          },
+        ];
+      })
+    : [];
+  return {
+    name: typeof o.name === "string" && o.name !== "" ? o.name : "Pandora",
+    source: o.source,
+    params_schema: schema,
+    preset_id: typeof o.preset_id === "string" ? o.preset_id : null,
+  };
+}
+
 /** `strip` field → StripView; missing/hostile fields fall back to the
  * model's defaults like materialize does. */
 function parseStrip(raw: unknown): StripView {
@@ -175,6 +216,7 @@ function parseStrip(raw: unknown): StripView {
               "string"
                 ? (f.plugin as { name: string }).name
                 : null,
+            pandora: parsePandoraSlot(f.pandora),
           },
         ];
       })
@@ -592,9 +634,12 @@ export default function Mixer(props: {
   const kindName = (kind: string): string =>
     effectKinds().find((k) => k.kind === kind)?.name ?? kind;
 
-  /** An insert's display name: the plugin's own name on a VST slot. */
-  const fxName = (f: { kind: string; plugin: string | null }): string =>
-    f.plugin ?? kindName(f.kind);
+  /** An insert's display name: the plugin's or Pandora program's own name. */
+  const fxName = (f: {
+    kind: string;
+    plugin: string | null;
+    pandora?: PandoraSlotData | null;
+  }): string => f.plugin ?? f.pandora?.name ?? kindName(f.kind);
 
   const plugins = createPluginList(() => props.transport);
 
@@ -954,6 +999,21 @@ export default function Mixer(props: {
                                   transport={props.transport}
                                   id={f.id}
                                   name={fxName(f)}
+                                  readOnly={readOnly()}
+                                  version={props.context()}
+                                />
+                              </Show>
+                              <Show
+                                when={
+                                  f.kind === "pandora" && f.pandora !== null
+                                }
+                              >
+                                <PandoraControls
+                                  transport={props.transport}
+                                  trackId={s.id}
+                                  effectId={f.id}
+                                  pandora={f.pandora!}
+                                  params={f.params}
                                   readOnly={readOnly()}
                                   version={props.context()}
                                 />

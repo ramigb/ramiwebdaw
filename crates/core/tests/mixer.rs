@@ -1260,7 +1260,10 @@ fn list_effect_kinds_describes_every_kind() {
     let v = core.query(Query::ListEffectKinds {}).expect("query");
     let kinds = v["kinds"].as_array().expect("kinds");
     let names: Vec<&str> = kinds.iter().map(|k| k["kind"].as_str().unwrap()).collect();
-    assert_eq!(names, ["eq", "reverb", "delay", "compressor", "limiter"]);
+    assert_eq!(
+        names,
+        ["eq", "reverb", "delay", "compressor", "limiter", "pandora"]
+    );
 
     let eq = &kinds[0];
     assert_eq!(eq["name"], json!("EQ"));

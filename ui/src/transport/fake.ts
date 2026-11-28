@@ -3107,6 +3107,33 @@ export class FakeTransport implements Transport {
         failed: [],
       });
     }
+    if (name === "compile_pandora") {
+      return Promise.resolve({
+        ok: true,
+        name: "Pandora",
+        hash: 0,
+        params: [],
+        compile_us: 10,
+        bytecode_ops: 8,
+        state_bytes: 0,
+      });
+    }
+    if (name === "get_pandora_status") {
+      return Promise.resolve({
+        track: typeof args.track === "string" ? args.track : "",
+        effect: typeof args.effect === "string" ? args.effect : "",
+        name: "Pandora",
+        source: "",
+        preset_id: null,
+        params_schema: [],
+        params: {},
+        bypass: false,
+        telemetry: null,
+      });
+    }
+    if (name === "list_pandora_programs") {
+      return Promise.resolve({ programs: [] });
+    }
     if (name === "get_plugin") {
       return Promise.reject(new Error("no plugin at that id"));
     }
@@ -9238,6 +9265,49 @@ export class FakeTransport implements Transport {
         return err("invalid_args", "no plugins are known on this machine");
       case "scan_plugins":
         return ok({ scanning: true }, false);
+      case "set_pandora_code":
+        return ok(
+          {
+            track: args.track ?? "",
+            effect: args.effect ?? "",
+            name: args.name ?? "Pandora",
+            hash: 0,
+            params: [],
+            values: {},
+            compile_us: 10,
+            bytecode_ops: 8,
+            state_bytes: 0,
+          },
+          true,
+        );
+      case "save_pandora_program":
+        return ok(
+          {
+            program_id: "user_program",
+            name: args.name ?? "Pandora",
+            description: args.description ?? "",
+            tags: args.tags ?? [],
+            params: [],
+          },
+          false,
+        );
+      case "load_pandora_program":
+        return ok(
+          {
+            track: args.track ?? "",
+            effect: args.effect ?? "",
+            name: "Pandora",
+            hash: 0,
+            params: [],
+            values: {},
+            compile_us: 10,
+            bytecode_ops: 8,
+            state_bytes: 0,
+          },
+          true,
+        );
+      case "delete_pandora_program":
+        return ok({ program_id: args.program_id ?? "", deleted: true }, false);
       // Multiplayer (M15): host-side commands — the fake stands in
       // for the running host, so no `engine_required` and no real
       // endpoint; the flags model `Net::hosting`/`Net::joined` and

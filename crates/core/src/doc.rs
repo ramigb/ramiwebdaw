@@ -2239,6 +2239,76 @@ fn read_effect(
             params: read_plugin_params(m, &ectx, warnings),
             bypass: opt_bool(m, "bypass", &ectx, warnings).unwrap_or(false),
             sidechain: None,
+            pandora: None,
+        });
+    }
+    if kind == EffectKind::Pandora {
+        let raw_source = opt_str(m, "pandora_source", &ectx, warnings);
+        let (source, report) = match raw_source {
+            Some(src) if src.len() <= rdaw_pandora::MAX_SOURCE_BYTES => {
+                match rdaw_pandora::compile(&src) {
+                    Ok((_, rep)) => (src, rep),
+                    Err(e) => {
+                        warnings.push(format!(
+                            "{ectx}.pandora_source failed to compile ({e}); using default passthrough"
+                        ));
+                        let (_, rep) = rdaw_pandora::compile(rdaw_pandora::DEFAULT_PANDORA_SOURCE)
+                            .expect("default pandora source must compile");
+                        (rdaw_pandora::DEFAULT_PANDORA_SOURCE.to_string(), rep)
+                    }
+                }
+            }
+            Some(_) => {
+                warnings.push(format!(
+                    "{ectx}.pandora_source exceeds max size; using default passthrough"
+                ));
+                let (_, rep) = rdaw_pandora::compile(rdaw_pandora::DEFAULT_PANDORA_SOURCE)
+                    .expect("default pandora source must compile");
+                (rdaw_pandora::DEFAULT_PANDORA_SOURCE.to_string(), rep)
+            }
+            None => {
+                let (_, rep) = rdaw_pandora::compile(rdaw_pandora::DEFAULT_PANDORA_SOURCE)
+                    .expect("default pandora source must compile");
+                (rdaw_pandora::DEFAULT_PANDORA_SOURCE.to_string(), rep)
+            }
+        };
+        let params_schema = crate::effects::pandora_params_from_decls(&report.params);
+        let name = opt_str(m, "pandora_name", &ectx, warnings)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(report.name);
+        let preset_id = opt_str(m, "pandora_preset_id", &ectx, warnings);
+        let mut params: BTreeMap<String, f64> = params_schema
+            .iter()
+            .map(|d| (d.id.clone(), d.default))
+            .collect();
+        if let Some(ValueOrContainer::Container(Container::Map(pm))) = m.get("params") {
+            pm.for_each(|k, voc| {
+                let Some(d) = params_schema.iter().find(|d| d.id == k) else {
+                    return;
+                };
+                let v = match &voc {
+                    ValueOrContainer::Value(LoroValue::I64(v)) => *v as f64,
+                    ValueOrContainer::Value(LoroValue::Double(v)) => *v,
+                    _ => return,
+                };
+                if v.is_finite() {
+                    params.insert(d.id.clone(), v.clamp(d.min, d.max));
+                }
+            });
+        }
+        return Some(Effect {
+            id,
+            kind,
+            params,
+            bypass: opt_bool(m, "bypass", &ectx, warnings).unwrap_or(false),
+            sidechain: None,
+            plugin: None,
+            pandora: Some(crate::model::PandoraEffect {
+                name,
+                source,
+                params_schema,
+                preset_id,
+            }),
         });
     }
     let table = effect_params(kind);
@@ -2310,6 +2380,7 @@ fn read_effect(
         bypass,
         sidechain,
         plugin: None,
+        pandora: None,
     })
 }
 
@@ -2577,7 +2648,18 @@ fn read_automation_target(
                 ));
                 return None;
             };
-            let Some(d) = effect_params(fx.kind).iter().find(|d| d.id == p.as_str()) else {
+            let range = if fx.kind == EffectKind::Pandora {
+                fx.pandora
+                    .as_ref()
+                    .and_then(|pan| pan.params_schema.iter().find(|d| d.id == p.as_str()))
+                    .map(|d| (d.min, d.max))
+            } else {
+                effect_params(fx.kind)
+                    .iter()
+                    .find(|d| d.id == p.as_str())
+                    .map(|d| (d.min, d.max))
+            };
+            let Some((min, max)) = range else {
                 warnings.push(format!(
                     "{lctx} targets param \"{p}\", which {} \"{e}\" does not have; dropped",
                     fx.kind.as_str()
@@ -2589,8 +2671,8 @@ fn read_automation_target(
                     effect: e.clone(),
                     param: p.clone(),
                 },
-                d.min,
-                d.max,
+                min,
+                max,
             ))
         }
         other => {

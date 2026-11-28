@@ -1,0 +1,136 @@
+/* Docked Pandora DSP controls inside a Mixer insert slot (4px grid, obsidian theme) */
+.pandora-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.pandora-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pandora-badge {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--border, #2a2f3a);
+  background: var(--bg-2, #151820);
+  color: var(--text-muted, #9aa4b2);
+}
+
+.pandora-badge-ok {
+  border-color: color-mix(in srgb, var(--accent, #22d3ee) 45%, transparent);
+  color: var(--accent, #22d3ee);
+}
+
+.pandora-badge-fault {
+  border-color: color-mix(in srgb, var(--danger, #f43f5e) 55%, transparent);
+  color: var(--danger, #f43f5e);
+}
+
+.pandora-library-row,
+.pandora-save-row,
+.pandora-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pandora-preset-select,
+.pandora-save-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  font-size: 11px;
+  background: var(--bg-1, #0f1218);
+  color: var(--text, #e6edf3);
+  border: 1px solid var(--border, #2a2f3a);
+  border-radius: 3px;
+  padding: 0 6px;
+}
+
+.pandora-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  border-radius: 3px;
+  border: 1px solid var(--border, #2a2f3a);
+  background: var(--bg-2, #181c26);
+  color: var(--text, #e6edf3);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pandora-btn:hover:not(:disabled) {
+  border-color: var(--accent, #22d3ee);
+}
+
+.pandora-btn-accent {
+  border-color: color-mix(in srgb, var(--accent-ai, #a78bfa) 60%, transparent);
+  background: color-mix(in srgb, var(--accent-ai, #a78bfa) 18%, var(--bg-2, #181c26));
+  color: var(--text, #e6edf3);
+}
+
+.pandora-params {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pandora-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.pandora-param-val {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted, #9aa4b2);
+  min-width: 48px;
+  text-align: right;
+}
+
+.pandora-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pandora-code {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 6px;
+  border-radius: 3px;
+  border: 1px solid var(--border, #2a2f3a);
+  background: var(--bg-0, #0b0d12);
+  color: var(--text, #e6edf3);
+  resize: vertical;
+}
+
+.pandora-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 4px 6px;
+  border-radius: 3px;
+}
+
+.pandora-note-ok {
+  color: var(--accent, #22d3ee);
+  background: color-mix(in srgb, var(--accent, #22d3ee) 10%, transparent);
+}
+
+.pandora-note-err {
+  color: var(--danger, #f43f5e);
+  background: color-mix(in srgb, var(--danger, #f43f5e) 12%, transparent);
+}

@@ -53,6 +53,7 @@ pub(crate) mod ml;
 #[cfg(not(feature = "net"))]
 #[path = "net_stub.rs"]
 pub(crate) mod net;
+pub mod pandora_lib;
 pub mod plugins;
 pub mod schema;
 pub mod settings;

@@ -2,6 +2,7 @@
 resolver = "2"
 exclude = ["src-tauri"]
 members = [
+    "crates/pandora",
     "crates/core",
     "crates/engine",
     "crates/analysis",

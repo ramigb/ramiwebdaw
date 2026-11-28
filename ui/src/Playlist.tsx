@@ -322,7 +322,12 @@ interface TrackView {
   /** The track's automation lanes, in doc order. */
   lanes: LaneView[];
   /** The strip's insert chain — what effect-param targets resolve against. */
-  fx: { id: string; kind: string }[];
+  fx: {
+    id: string;
+    kind: string;
+    pandoraName?: string;
+    pandoraParams?: ParamDescView[];
+  }[];
   /** The instrument's automatable-param family — "synth" and "melodic"
    * have numeric params (`list_param_descriptors`); kit, slicer and
    * audio tracks have none. */
@@ -491,18 +496,44 @@ function parseLanes(track: unknown): LaneView[] {
 }
 
 /** `strip.fx` → the chain's `{id, kind}` pairs (untrusted). */
-function parseFxList(track: unknown): { id: string; kind: string }[] {
+function parseFxList(track: unknown): {
+  id: string;
+  kind: string;
+  pandoraName?: string;
+  pandoraParams?: ParamDescView[];
+}[] {
   const strip = (track as { strip?: unknown })?.strip;
   const fx = (strip as { fx?: unknown } | null | undefined)?.fx;
   if (!Array.isArray(fx)) return [];
   return fx.flatMap((e) => {
     const o = e as Record<string, unknown> | null;
-    return o !== null &&
-      typeof o === "object" &&
-      typeof o.id === "string" &&
-      typeof o.kind === "string"
-      ? [{ id: o.id, kind: o.kind }]
-      : [];
+    if (
+      o === null ||
+      typeof o !== "object" ||
+      typeof o.id !== "string" ||
+      typeof o.kind !== "string"
+    ) {
+      return [];
+    }
+    let pandoraName: string | undefined;
+    let pandoraParams: ParamDescView[] | undefined;
+    if (o.kind === "pandora" && o.pandora !== null && typeof o.pandora === "object") {
+      const p = o.pandora as Record<string, unknown>;
+      if (typeof p.name === "string" && p.name !== "") pandoraName = p.name;
+      if (Array.isArray(p.params_schema)) {
+        pandoraParams = p.params_schema.flatMap((d) => {
+          const pd = d as Record<string, unknown> | null;
+          return pd !== null &&
+            typeof pd === "object" &&
+            typeof pd.id === "string" &&
+            typeof pd.min === "number" &&
+            typeof pd.max === "number"
+            ? [{ id: pd.id, min: pd.min, max: pd.max }]
+            : [];
+        });
+      }
+    }
+    return [{ id: o.id, kind: o.kind, pandoraName, pandoraParams }];
   });
 }
 
@@ -933,9 +964,11 @@ export default function Playlist(props: {
       case "effect_param": {
         const fx = track.fx.find((e) => e.id === target.effect);
         if (fx === undefined) return null;
-        const d = (effectParams()[fx.kind] ?? []).find(
-          (p) => p.id === target.param,
-        );
+        const list =
+          fx.kind === "pandora"
+            ? (fx.pandoraParams ?? [])
+            : (effectParams()[fx.kind] ?? []);
+        const d = list.find((p) => p.id === target.param);
         return d === undefined ? null : [d.min, d.max];
       }
     }
@@ -1012,10 +1045,15 @@ export default function Playlist(props: {
       });
     }
     for (const fx of track.fx) {
-      for (const d of effectParams()[fx.kind] ?? []) {
+      const list =
+        fx.kind === "pandora"
+          ? (fx.pandoraParams ?? [])
+          : (effectParams()[fx.kind] ?? []);
+      const fxLabel = fx.pandoraName ?? fx.kind;
+      for (const d of list) {
         out.push({
           target: { kind: "effect_param", effect: fx.id, param: d.id },
-          label: `${fx.kind} ${d.id}`,
+          label: `${fxLabel} ${d.id}`,
           testid: `eparam-${fx.id}-${d.id}`,
           min: d.min,
           max: d.max,

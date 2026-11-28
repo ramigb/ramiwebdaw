@@ -3741,6 +3741,7 @@ dependencies = [
  "loro",
  "proptest",
  "rdaw-analysis",
+ "rdaw-pandora",
  "schemars",
  "serde",
  "serde_json",
@@ -3756,6 +3757,7 @@ dependencies = [
  "cpal",
  "hound",
  "rdaw-core",
+ "rdaw-pandora",
  "rtrb 0.4.1",
  "rustysynth",
  "serde_json",
@@ -3783,6 +3785,7 @@ dependencies = [
  "rdaw-kit-gen",
  "rdaw-ml",
  "rdaw-net",
+ "rdaw-pandora",
  "rmcp",
  "schemars",
  "serde",
@@ -3840,6 +3843,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "rdaw-pandora"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "serde",
 ]
 
 [[package]]

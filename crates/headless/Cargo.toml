@@ -7,6 +7,7 @@ description = "Headless RamiWebDAW binary for tests, UI dev, agent evals and mul
 
 [dependencies]
 rdaw-core = { version = "0.1.0", path = "../core" }
+rdaw-pandora = { version = "0.1.0", path = "../pandora" }
 # Engine without `audio-out`: headless drives it through NullOutput.
 rdaw-engine = { version = "0.1.0", path = "../engine" }
 # Pure analysis fns (spectrogram_png) for view_spectrogram renders.

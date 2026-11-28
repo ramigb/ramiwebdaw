@@ -9,6 +9,7 @@ description = "Loro document schema, typed project model, Command/Query dispatch
 blake3 = "1.8"
 hound = "3.5"
 rdaw-analysis = { path = "../analysis" }
+rdaw-pandora = { path = "../pandora" }
 symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 loro = "1.18.0"
 schemars = "1"

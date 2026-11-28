@@ -2020,6 +2020,87 @@ pub enum Command {
         value: f64,
     },
 
+    /// Compile and hot-swap programmable DSP code on a Pandora effect slot.
+    ///
+    /// `track`: a track id, a return-bus id, or `"master"`. `effect`: id of a
+    /// `"pandora"` effect slot on that strip (add one with `add_effect` using
+    /// `kind: "pandora"`). `source`: Pandora DSP source code defining optional
+    /// `name "..."`, `param <id> ["Label"] = <default> [<min>..<max>] ["unit"];`,
+    /// persistent `state <id> = <val>;` / `state <buf>[N];`, helper functions,
+    /// optional `fn init() { ... }`, and required `fn process(in_l, in_r) { ... }`
+    /// writing `out_l` and `out_r`. `name`: optional display name override.
+    ///
+    /// Compilation runs off the audio thread. If compilation fails, the last
+    /// working DSP program stays active and an error with exact `line:col`,
+    /// message, and hint is returned. On success, declared `param`s become
+    /// adjustable (`set_effect_param`) and automatable (`add_automation_lane`)
+    /// controls, and the engine crossfades smoothly into the new program.
+    /// Returns `{"track","effect","name","hash","params":[...],"compile_us","bytecode_ops","state_bytes"}`.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"set_pandora_code","args":{"track":"t1","effect":"e1","source":"name \"Soft Clip\";\nparam drive \"Drive\" = 3.0 [1.0..20.0];\nfn process(in_l, in_r) { out_l = tanh(in_l * drive); out_r = tanh(in_r * drive); }"}}`
+    SetPandoraCode {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Id of a Pandora effect slot on that strip.
+        effect: String,
+        /// Pandora DSP source code.
+        source: String,
+        /// Optional display name override (defaults to the program's `name "..."`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+
+    /// Save a Pandora effect's DSP program to the reusable Pandora library.
+    ///
+    /// `track` and `effect` identify a `"pandora"` slot whose current DSP source
+    /// will be saved under `name` so it can be reloaded into any project via
+    /// `load_pandora_program`. `description` and `tags` are optional metadata.
+    /// Returns `{"program_id","name","params":[...]}`. Not undoable.
+    ///
+    /// Example: `{"cmd":"save_pandora_program","args":{"track":"t1","effect":"e1","name":"Warm Tape","tags":["distortion","tape"]}}`
+    SavePandoraProgram {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Id of a Pandora effect slot on that strip.
+        effect: String,
+        /// Display name for the saved program.
+        name: String,
+        /// Optional short description of what the effect does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        /// Optional searchable tags (e.g. `["delay","pitch"]`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tags: Option<Vec<String>>,
+    },
+
+    /// Load a saved or built-in DSP program from the Pandora library into a
+    /// Pandora effect slot.
+    ///
+    /// `program_id`: an id from `list_pandora_programs` (built-in or user-saved).
+    /// Compiles and hot-swaps the program smoothly on the target Pandora slot.
+    /// Undoable.
+    ///
+    /// Example: `{"cmd":"load_pandora_program","args":{"track":"t1","effect":"e1","program_id":"builtin_tape_grit"}}`
+    LoadPandoraProgram {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Id of a Pandora effect slot on that strip.
+        effect: String,
+        /// Program id from `list_pandora_programs`.
+        program_id: String,
+    },
+
+    /// Delete a user-saved DSP program from the Pandora library.
+    ///
+    /// Built-in programs cannot be deleted. Not undoable.
+    ///
+    /// Example: `{"cmd":"delete_pandora_program","args":{"program_id":"user_warm_tape"}}`
+    DeletePandoraProgram {
+        /// Id of a user-saved program from `list_pandora_programs`.
+        program_id: String,
+    },
+
     /// Insert a VST3 effect plugin into a mixer strip's FX chain.
     ///
     /// `track`: a track id, a return-bus id, or `"master"`. `plugin`:
@@ -3286,6 +3367,10 @@ impl Command {
             Command::MoveEffect { .. } => "move_effect",
             Command::SetEffectBypass { .. } => "set_effect_bypass",
             Command::SetEffectParam { .. } => "set_effect_param",
+            Command::SetPandoraCode { .. } => "set_pandora_code",
+            Command::SavePandoraProgram { .. } => "save_pandora_program",
+            Command::LoadPandoraProgram { .. } => "load_pandora_program",
+            Command::DeletePandoraProgram { .. } => "delete_pandora_program",
             Command::AddPluginEffect { .. } => "add_plugin_effect",
             Command::SetPluginInstrument { .. } => "set_plugin_instrument",
             Command::SetPluginParam { .. } => "set_plugin_param",
@@ -3415,6 +3500,8 @@ impl Command {
                 | Command::MoveEffect { .. }
                 | Command::SetEffectBypass { .. }
                 | Command::SetEffectParam { .. }
+                | Command::SetPandoraCode { .. }
+                | Command::LoadPandoraProgram { .. }
                 | Command::AddPluginEffect { .. }
                 | Command::SetPluginInstrument { .. }
                 | Command::SetPluginParam { .. }
@@ -3954,6 +4041,37 @@ pub enum Query {
     /// Example: `{"query":"list_effect_kinds","args":{}}`
     ListEffectKinds {},
 
+    /// Dry-run compile Pandora DSP source code without modifying the project.
+    ///
+    /// Returns `{"ok":true,"name","hash","params":[...],"compile_us","bytecode_ops","state_bytes"}`
+    /// on success, or `{"ok":false,"error":{"line","col","message","hint"}}` on
+    /// syntax/validation errors. Use this to validate or iterate on DSP code before
+    /// applying it with `set_pandora_code`.
+    ///
+    /// Example: `{"query":"compile_pandora","args":{"source":"fn process(in_l, in_r) { out_l = tanh(in_l * 2.0); out_r = tanh(in_r * 2.0); }"}}`
+    CompilePandora {
+        /// Pandora DSP source code to compile.
+        source: String,
+    },
+
+    /// Inspect a Pandora effect slot's active DSP program, declared parameters,
+    /// current values, and live runtime telemetry (CPU %, block duration, ops/sample,
+    /// peak output dB, clipped/non-finite counts, and fault status).
+    ///
+    /// Example: `{"query":"get_pandora_status","args":{"track":"t1","effect":"e1"}}`
+    GetPandoraStatus {
+        /// A track id, a return-bus id, or `"master"`.
+        track: String,
+        /// Id of a Pandora effect slot on that strip.
+        effect: String,
+    },
+
+    /// List all reusable Pandora DSP programs (built-in starters and user-saved
+    /// programs) available to load via `load_pandora_program`.
+    ///
+    /// Example: `{"query":"list_pandora_programs","args":{}}`
+    ListPandoraPrograms {},
+
     /// List the VST3 plugins installed on this machine.
     ///
     /// Returns `{"plugins":[{"uid","name","vendor","instrument"}],
@@ -4359,6 +4477,9 @@ impl Query {
             Query::ListInstrumentsAndPresets {} => "list_instruments_and_presets",
             Query::ListParamDescriptors { .. } => "list_param_descriptors",
             Query::ListEffectKinds {} => "list_effect_kinds",
+            Query::CompilePandora { .. } => "compile_pandora",
+            Query::GetPandoraStatus { .. } => "get_pandora_status",
+            Query::ListPandoraPrograms {} => "list_pandora_programs",
             Query::ListPlugins {} => "list_plugins",
             Query::GetPlugin { .. } => "get_plugin",
             Query::AudioPeaks { .. } => "audio_peaks",

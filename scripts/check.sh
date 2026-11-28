@@ -63,6 +63,8 @@ done
 export RDAW_TASTE_DIR="${RDAW_TASTE_DIR:-$(mktemp -d)}"
 # Same for the app settings file (C-334): never the real settings.json.
 export RDAW_SETTINGS_DIR="${RDAW_SETTINGS_DIR:-$(mktemp -d)}"
+# Same for user-saved Pandora DSP programs.
+export RDAW_PANDORA_DIR="${RDAW_PANDORA_DIR:-$(mktemp -d)}"
 
 . scripts/disk-guard.sh
 

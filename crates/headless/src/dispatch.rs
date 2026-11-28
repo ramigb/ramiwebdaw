@@ -179,6 +179,9 @@ struct EngineLink {
     /// plays, which can differ from the core's own preview flag while
     /// a send is still queued.
     previewing: Option<String>,
+    /// Most recently compiled `EngineProject` sent to the audio thread,
+    /// used to read lock-free atomic telemetry (e.g. Pandora CPU/fault stats).
+    last_compiled: Option<Arc<EngineProject>>,
 }
 
 impl EngineLink {
@@ -504,11 +507,11 @@ impl Dispatcher {
             "the audio engine was restarted while the take was recording (an output device or \
              config change) — nothing landed; retry the call",
         );
-        let project = self.compile_for_engine(sample_rate);
+        let project = Arc::new(self.compile_for_engine(sample_rate));
         // A fresh ring is never full; a send that still fails means the
         // renderer never ran, and the next dispatched call reports it as
         // `engine_busy` instead of panicking here.
-        let sent = handle.set_project(Arc::new(project));
+        let sent = handle.set_project(Arc::clone(&project));
         let t = self.core.transport();
         let _ = handle.set_playhead(t.playhead_ticks);
         if t.playing {
@@ -523,6 +526,7 @@ impl Dispatcher {
             } else {
                 None
             },
+            last_compiled: sent.is_ok().then_some(project),
         });
     }
 
@@ -2096,6 +2100,65 @@ impl Dispatcher {
                         changed: landed || matches!(cmd, Command::AllowPlugin { .. }),
                     });
                 }
+                match &cmd {
+                    Command::SavePandoraProgram {
+                        track,
+                        effect,
+                        name,
+                        description,
+                        tags,
+                    } => {
+                        let status = self.core.query(Query::GetPandoraStatus {
+                            track: track.clone(),
+                            effect: effect.clone(),
+                        })?;
+                        let source = status
+                            .get("source")
+                            .and_then(Value::as_str)
+                            .unwrap_or(rdaw_pandora::DEFAULT_PANDORA_SOURCE);
+                        let saved = crate::pandora_lib::save_program(
+                            name,
+                            description.as_deref(),
+                            tags.clone(),
+                            source,
+                        )?;
+                        return Ok(DispatchOk {
+                            value: json!({
+                                "program_id": saved.id,
+                                "name": saved.name,
+                                "description": saved.description,
+                                "tags": saved.tags,
+                                "params": saved.params,
+                            }),
+                            changed: false,
+                        });
+                    }
+                    Command::LoadPandoraProgram {
+                        track,
+                        effect,
+                        program_id,
+                    } => {
+                        let prog = crate::pandora_lib::get_program(program_id)?;
+                        let ok = self.core.set_pandora_code_with_preset(
+                            track,
+                            effect,
+                            &prog.source,
+                            Some(&prog.name),
+                            Some(&prog.id),
+                            &origin,
+                        )?;
+                        self.push_project_change(before)?;
+                        return Ok(ok);
+                    }
+                    Command::DeletePandoraProgram { program_id } => {
+                        crate::pandora_lib::delete_program(program_id)?;
+                        return Ok(DispatchOk {
+                            value: json!({ "program_id": program_id, "deleted": true }),
+                            changed: false,
+                        });
+                    }
+                    _ => {}
+                }
                 if let Command::SetPluginParam { id, param, .. } = &cmd {
                     self.rack.check_param(id, param)?;
                 }
@@ -2346,6 +2409,27 @@ impl Dispatcher {
                             ids.as_deref().unwrap_or_default(),
                             offset.unwrap_or(0) as usize,
                         )?
+                    }
+                    Query::ListPandoraPrograms {} => {
+                        let programs = crate::pandora_lib::list_programs();
+                        json!({ "programs": programs })
+                    }
+                    Query::GetPandoraStatus { track, effect } => {
+                        let mut val = self.core.query(Query::GetPandoraStatus {
+                            track,
+                            effect: effect.clone(),
+                        })?;
+                        if let Some(tel) = self
+                            .engine
+                            .as_ref()
+                            .and_then(|l| l.last_compiled.as_ref())
+                            .and_then(|ep| ep.pandora_telemetry(&effect))
+                        {
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert("telemetry".into(), json!(tel));
+                            }
+                        }
+                        val
                     }
                     Query::RenderAndAnalyze {
                         range,
@@ -2761,14 +2845,17 @@ impl Dispatcher {
             let project = Arc::new(self.compile_for_engine(sample_rate));
             let link = self.engine.as_mut().expect("checked above");
             let sent = match quantum {
-                Some(ticks) if link.playing => link.handle.set_project_quantized(project, ticks),
-                _ => link.handle.set_project(project),
+                Some(ticks) if link.playing => link
+                    .handle
+                    .set_project_quantized(Arc::clone(&project), ticks),
+                _ => link.handle.set_project(Arc::clone(&project)),
             };
             sent.map_err(engine_busy)?;
             // Record what the engine was actually sent — the previewed
             // moment's snapshot or the live project — only on a landed
             // send; a failed send keeps the engine's truth.
             link.previewing = self.core.preview_id().map(String::from);
+            link.last_compiled = Some(project);
             link.handle.collect_garbage();
         }
         if evict {
@@ -4556,6 +4643,10 @@ mod tests {
                 "move_effect",
                 "set_effect_bypass",
                 "set_effect_param",
+                "set_pandora_code",
+                "save_pandora_program",
+                "load_pandora_program",
+                "delete_pandora_program",
                 "add_plugin_effect",
                 "set_plugin_instrument",
                 "set_plugin_param",
@@ -4624,6 +4715,9 @@ mod tests {
                 "list_instruments_and_presets",
                 "list_param_descriptors",
                 "list_effect_kinds",
+                "compile_pandora",
+                "get_pandora_status",
+                "list_pandora_programs",
                 "list_plugins",
                 "get_plugin",
                 "audio_peaks",

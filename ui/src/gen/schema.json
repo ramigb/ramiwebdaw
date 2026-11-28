@@ -3371,6 +3371,164 @@
         "type": "object"
       },
       {
+        "description": "Compile and hot-swap programmable DSP code on a Pandora effect slot.\n\n`track`: a track id, a return-bus id, or `\"master\"`. `effect`: id of a\n`\"pandora\"` effect slot on that strip (add one with `add_effect` using\n`kind: \"pandora\"`). `source`: Pandora DSP source code defining optional\n`name \"...\"`, `param <id> [\"Label\"] = <default> [<min>..<max>] [\"unit\"];`,\npersistent `state <id> = <val>;` / `state <buf>[N];`, helper functions,\noptional `fn init() { ... }`, and required `fn process(in_l, in_r) { ... }`\nwriting `out_l` and `out_r`. `name`: optional display name override.\n\nCompilation runs off the audio thread. If compilation fails, the last\nworking DSP program stays active and an error with exact `line:col`,\nmessage, and hint is returned. On success, declared `param`s become\nadjustable (`set_effect_param`) and automatable (`add_automation_lane`)\ncontrols, and the engine crossfades smoothly into the new program.\nReturns `{\"track\",\"effect\",\"name\",\"hash\",\"params\":[...],\"compile_us\",\"bytecode_ops\",\"state_bytes\"}`.\nUndoable.\n\nExample: `{\"cmd\":\"set_pandora_code\",\"args\":{\"track\":\"t1\",\"effect\":\"e1\",\"source\":\"name \\\"Soft Clip\\\";\\nparam drive \\\"Drive\\\" = 3.0 [1.0..20.0];\\nfn process(in_l, in_r) { out_l = tanh(in_l * drive); out_r = tanh(in_r * drive); }\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "effect": {
+                "description": "Id of a Pandora effect slot on that strip.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Optional display name override (defaults to the program's `name \"...\"`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "description": "Pandora DSP source code.",
+                "type": "string"
+              },
+              "track": {
+                "description": "A track id, a return-bus id, or `\"master\"`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "effect",
+              "source"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_pandora_code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Save a Pandora effect's DSP program to the reusable Pandora library.\n\n`track` and `effect` identify a `\"pandora\"` slot whose current DSP source\nwill be saved under `name` so it can be reloaded into any project via\n`load_pandora_program`. `description` and `tags` are optional metadata.\nReturns `{\"program_id\",\"name\",\"params\":[...]}`. Not undoable.\n\nExample: `{\"cmd\":\"save_pandora_program\",\"args\":{\"track\":\"t1\",\"effect\":\"e1\",\"name\":\"Warm Tape\",\"tags\":[\"distortion\",\"tape\"]}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "description": {
+                "description": "Optional short description of what the effect does.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "effect": {
+                "description": "Id of a Pandora effect slot on that strip.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Display name for the saved program.",
+                "type": "string"
+              },
+              "tags": {
+                "description": "Optional searchable tags (e.g. `[\"delay\",\"pitch\"]`).",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "track": {
+                "description": "A track id, a return-bus id, or `\"master\"`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "effect",
+              "name"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "save_pandora_program",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Load a saved or built-in DSP program from the Pandora library into a\nPandora effect slot.\n\n`program_id`: an id from `list_pandora_programs` (built-in or user-saved).\nCompiles and hot-swaps the program smoothly on the target Pandora slot.\nUndoable.\n\nExample: `{\"cmd\":\"load_pandora_program\",\"args\":{\"track\":\"t1\",\"effect\":\"e1\",\"program_id\":\"builtin_tape_grit\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "effect": {
+                "description": "Id of a Pandora effect slot on that strip.",
+                "type": "string"
+              },
+              "program_id": {
+                "description": "Program id from `list_pandora_programs`.",
+                "type": "string"
+              },
+              "track": {
+                "description": "A track id, a return-bus id, or `\"master\"`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "effect",
+              "program_id"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "load_pandora_program",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Delete a user-saved DSP program from the Pandora library.\n\nBuilt-in programs cannot be deleted. Not undoable.\n\nExample: `{\"cmd\":\"delete_pandora_program\",\"args\":{\"program_id\":\"user_warm_tape\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "program_id": {
+                "description": "Id of a user-saved program from `list_pandora_programs`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "program_id"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "delete_pandora_program",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Insert a VST3 effect plugin into a mixer strip's FX chain.\n\n`track`: a track id, a return-bus id, or `\"master\"`. `plugin`:\nan effect `uid` from `list_plugins` (an unknown one errors and\nlists valid uids; run `scan_plugins` when the list is empty).\n`index`: position, default the chain end. Returns\n`{\"track\":\"<arg>\",\"effect_id\":\"<id>\",\"index\":<pos>}`; use the\neffect id with `get_plugin`, `set_plugin_param` and\n`open_plugin`. Undoable.\n\nExample: `{\"cmd\":\"add_plugin_effect\",\"args\":{\"track\":\"master\",\"plugin\":\"56535443424D36736F6C696420627573\"}}`",
         "properties": {
           "args": {
@@ -5451,6 +5609,80 @@
           },
           "query": {
             "const": "list_effect_kinds",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Dry-run compile Pandora DSP source code without modifying the project.\n\nReturns `{\"ok\":true,\"name\",\"hash\",\"params\":[...],\"compile_us\",\"bytecode_ops\",\"state_bytes\"}`\non success, or `{\"ok\":false,\"error\":{\"line\",\"col\",\"message\",\"hint\"}}` on\nsyntax/validation errors. Use this to validate or iterate on DSP code before\napplying it with `set_pandora_code`.\n\nExample: `{\"query\":\"compile_pandora\",\"args\":{\"source\":\"fn process(in_l, in_r) { out_l = tanh(in_l * 2.0); out_r = tanh(in_r * 2.0); }\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "source": {
+                "description": "Pandora DSP source code to compile.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "type": "object"
+          },
+          "query": {
+            "const": "compile_pandora",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Inspect a Pandora effect slot's active DSP program, declared parameters,\ncurrent values, and live runtime telemetry (CPU %, block duration, ops/sample,\npeak output dB, clipped/non-finite counts, and fault status).\n\nExample: `{\"query\":\"get_pandora_status\",\"args\":{\"track\":\"t1\",\"effect\":\"e1\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "effect": {
+                "description": "Id of a Pandora effect slot on that strip.",
+                "type": "string"
+              },
+              "track": {
+                "description": "A track id, a return-bus id, or `\"master\"`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "effect"
+            ],
+            "type": "object"
+          },
+          "query": {
+            "const": "get_pandora_status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "List all reusable Pandora DSP programs (built-in starters and user-saved\nprograms) available to load via `load_pandora_program`.\n\nExample: `{\"query\":\"list_pandora_programs\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "type": "object"
+          },
+          "query": {
+            "const": "list_pandora_programs",
             "type": "string"
           }
         },

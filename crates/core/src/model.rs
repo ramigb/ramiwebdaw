@@ -1048,6 +1048,38 @@ impl Strip {
     }
 }
 
+/// One parameter declared by a Pandora DSP program.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PandoraParamDesc {
+    /// Parameter identifier used in `set_effect_param` and automation lanes.
+    pub id: String,
+    /// Human display label.
+    pub name: String,
+    /// Inclusive minimum.
+    pub min: f64,
+    /// Inclusive maximum.
+    pub max: f64,
+    /// Default value.
+    pub default: f64,
+    /// Optional display unit (`"Hz"`, `"ms"`, `"dB"`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+}
+
+/// Persisted DSP state for an [`EffectKind::Pandora`] slot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PandoraEffect {
+    /// Display name of the active DSP program.
+    pub name: String,
+    /// Pandora DSP source code (always a valid, compiling program).
+    pub source: String,
+    /// Declared parameters extracted at compile time.
+    pub params_schema: Vec<PandoraParamDesc>,
+    /// Optional library program id this was loaded from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+}
+
 /// One insert effect in a [`Strip::fx`] chain.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Effect {
@@ -1068,10 +1100,13 @@ pub struct Effect {
     /// The hosted plugin when `kind` is `plugin`; `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginRef>,
+    /// The programmable DSP state when `kind` is `pandora`; `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pandora: Option<PandoraEffect>,
 }
 
 /// The effect kinds a strip slot can hold. Serializes snake_case
-/// (`"eq"`, `"reverb"`, `"delay"`, `"compressor"`, `"limiter"`).
+/// (`"eq"`, `"reverb"`, `"delay"`, `"compressor"`, `"limiter"`, `"pandora"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectKind {
@@ -1085,6 +1120,8 @@ pub enum EffectKind {
     Compressor,
     /// Brickwall limiter.
     Limiter,
+    /// Programmable DSP environment (Pandora).
+    Pandora,
     /// A hosted VST3 plugin — added with `add_plugin_effect`, so it is
     /// not in [`EffectKind::ALL`].
     Plugin,
@@ -1099,6 +1136,7 @@ impl EffectKind {
         EffectKind::Delay,
         EffectKind::Compressor,
         EffectKind::Limiter,
+        EffectKind::Pandora,
     ];
 
     /// The wire/doc string (`"eq"`, `"reverb"`, …).
@@ -1109,6 +1147,7 @@ impl EffectKind {
             EffectKind::Delay => "delay",
             EffectKind::Compressor => "compressor",
             EffectKind::Limiter => "limiter",
+            EffectKind::Pandora => "pandora",
             EffectKind::Plugin => "plugin",
         }
     }
@@ -1133,6 +1172,7 @@ impl EffectKind {
             EffectKind::Delay => "Delay",
             EffectKind::Compressor => "Compressor",
             EffectKind::Limiter => "Limiter",
+            EffectKind::Pandora => "Pandora",
             EffectKind::Plugin => "Plugin",
         }
     }

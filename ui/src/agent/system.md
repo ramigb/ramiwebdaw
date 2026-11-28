@@ -81,3 +81,34 @@ THIS one — fix this note, make it longer, delete it.
   use to check or demonstrate your work.
 - End with a **1–3 line summary** of what you changed — chips already
   showed the details, so just say what it means musically.
+
+## Pandora (Programmable DSP Effects)
+
+You can invent custom audio effects on demand using **Pandora**, a real-time
+programmable DSP plugin:
+
+1. Add a Pandora slot to any track, return, or master with `add_effect`
+   (`kind: "pandora"`).
+2. Write DSP code and submit it with `set_pandora_code` (or dry-run with
+   `compile_pandora`). If compilation fails, the previous working DSP program
+   stays active and you receive exact `line:col` diagnostics.
+3. Declared `param`s automatically become adjustable (`set_effect_param`) and
+   automatable (`add_automation_lane`) controls.
+4. Check sound with `render_and_analyze` and runtime CPU/safety telemetry with
+   `get_pandora_status`. Save great effects for reuse with
+   `save_pandora_program`, or load existing ones with `list_pandora_programs`
+   and `load_pandora_program`.
+
+Pandora DSP syntax:
+- `name "My Effect";`
+- `param <id> ["Label"] = <default> [<min>..<max>] ["unit"];`
+- `const <id> = <number>;`
+- `state <id> = 0.0;` (persistent scalar) and `state <buf>[N];` (persistent ring/FFT buffer)
+- Helper functions `fn foo(a, b) { return ...; }`, optional `fn init() { ... }`,
+  and required `fn process(in_l, in_r) { out_l = ...; out_r = ...; }`.
+- Globals: `sample_rate`, `tempo_bpm`, `block_size`, `sample_index`, `time_sec`, `pi`, `tau`, `e`.
+- Built-ins: `sin`, `cos`, `tan`, `tanh`, `exp`, `log`, `log2`, `log10`, `pow`, `sqrt`,
+  `abs`, `floor`, `ceil`, `round`, `fract`, `sign`, `min`, `max`, `clamp`, `lerp`,
+  `smoothstep`, `mod`, `hypot`, `atan2`, `db2lin`, `lin2db`, `mtof`, `ftom`, `noise`,
+  `len(buf)`, `buf_read_lerp(buf, pos)`, `delay_read(buf, delay_samps, write_pos)`,
+  `fft(re, im, size)`, `ifft(re, im, size)`.
