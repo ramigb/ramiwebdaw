@@ -1,33 +1,116 @@
+<div align="center">
+
 # RamiWebDAW
 
-An open source DAW (music studio app) for hip hop and electronic music, built around one idea: **explore, don't edit.** Keep several versions of an idea and flip between them while the beat plays, scrub back through the whole session, and let an AI agent use the same commands you do, or ignore the agent entirely.
+**A music studio where you explore instead of edit, and an AI agent can play along.**
 
-![RamiWebDAW home view](docs/screenshot.png)
+Hip hop and electronic music. Open source. Made with love (and a lot of agents).
 
-> **Status: early (0.1.0).** It is in active development, targets Windows first, and has no release builds yet. Expect rough edges. See [Known limits](#known-limits).
+<img src="docs/screenshots/01-arrangement.png" alt="The playlist: drums, keys, bass and pad clips under a section and an energy curve" width="100%">
+
+</div>
+
+> **Status: early (0.1.0).** It is in active development, targets Windows first (with a community macOS build), and has no release builds yet. Expect rough edges. See [Known limits](#known-limits).
 >
 > "RamiWebDAW" is a working name.
 
-## Features
+## The idea
+
+Most DAWs make you choose: keep this version, or try that one. RamiWebDAW never asks you to choose.
+
+- **Keep every idea.** A pattern or clip can hold a stack of alternatives. Flip between them while the beat plays; the switch lands on the next bar.
+- **Go back in time.** The history bar at the bottom holds every moment of the session. Click one to hear it, restore it, or branch from it.
+- **Branch like code.** Try a wild idea on a branch, then switch back or merge it in.
+- **Bring an agent, or don't.** Every button you press is also a tool an AI agent can call. Same commands, same undo, nothing hidden.
+
+## A quick tour
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/02-step-sequencer.png" alt="Step sequencer"></td>
+    <td width="50%"><img src="docs/screenshots/03-piano-roll.png" alt="Piano roll"></td>
+  </tr>
+  <tr>
+    <td><b>Steps (F6).</b> Click a beat in. Swing it. Hit <b>Dice</b> for a fill, a busier groove, a half-time feel or a full remix.</td>
+    <td><b>Piano (F7).</b> Chords and melodies with ghost notes and velocity. Dice can answer a phrase, change its rhythm or turn chords into arps.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/04-live-mixer.png" alt="Mixer with live meters"></td>
+    <td><img src="docs/screenshots/07-osmium-synth.png" alt="DVN-1 Osmium synth panel"></td>
+  </tr>
+  <tr>
+    <td><b>Mixer (F9).</b> Live meters, sends to reverb and delay returns, a limiter on the master, and knobs for every effect in the docked strip.</td>
+    <td><b>DVN-1 Osmium.</b> Our own synth: two oscillators, sub and noise, a ladder filter, envelopes and a mod matrix. Every knob can be automated and undone.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/05-branching.png" alt="Branch picker"></td>
+    <td><img src="docs/screenshots/06-agent-panel.png" alt="Agent panel"></td>
+  </tr>
+  <tr>
+    <td><b>Branches.</b> <code>main</code>, <code>fill-1</code>, whatever you like. Switch, merge, or click <b>+ Fill Branch</b> to let the energy curve sketch an arrangement.</td>
+    <td><b>The agent.</b> "Make a lo-fi beat at 85 BPM." Each reply is one undo step, so you can just try things.</td>
+  </tr>
+</table>
+
+## Pandora: write your own effects
+
+Pandora is a small programming language for audio effects, built into the mixer. Add it to any track, return or the master, write a few lines, and hear the result while the song plays.
+
+```pandora
+name "Warm Crush";
+param drive "Drive" = 2.0 [1.0..10.0] "x";
+param mix   "Mix"   = 0.5 [0.0..1.0] "";
+
+fn process(in_l, in_r) {
+    out_l = lerp(in_l, tanh(in_l * drive) / tanh(drive), mix);
+    out_r = lerp(in_r, tanh(in_r * drive) / tanh(drive), mix);
+}
+```
+
+- **Every `param` becomes a knob** in the FX strip, and you can automate it in the Playlist.
+- **Live coding.** A good edit swaps in with a short crossfade, no click. A typo keeps the old sound playing and points at the line and column.
+- **Safe by design.** Code is compiled off the audio thread and runs in a sandbox with an op budget. A runaway program is stopped and reported, not crashed into your speakers.
+- **Four starters to learn from:** Tape Grit & Tilt, Shimmer Pitch Delay, Spectral Gate & Tilt (a real FFT) and Stereo Auto-Filter. Save your own to a library shared by all your projects.
+- **Agents can write effects too.** An agent can draft code, check that it compiles, apply it, render a bar, and read live CPU and peak numbers to see if it sounds right.
+- It is part of the project, so it has undo, branches, history and multiplayer sync like everything else.
+
+The full guide and language reference (written for humans and LLMs) is in [docs/pandora.md](docs/pandora.md).
+
+## Made for agents (and humans)
+
+RamiWebDAW was built on one rule: **anything you can do, an agent can do, and the other way around.**
+
+- **One command layer.** Every action is a `Command` in the Rust core. Each one turns into an agent tool and an MCP tool by itself, with a doc comment written so an LLM understands it. There are no UI-only features.
+- **Errors that teach.** When a tool call is wrong, the error tells the model how to fix it: the valid IDs, the valid ranges.
+- **One reply, one undo.** Whatever the agent did in a reply, `Ctrl+Z` takes it all back at once.
+- **Bring your own brain.** The built-in chat works with your own key for Anthropic, OpenAI, Google, OpenRouter or a local OpenAI-compatible server. It can also run your own Claude Code or Codex through the app's MCP server.
+- **Or drive it from outside.** Point Claude (or any MCP client) at `rdaw-headless --mcp-stdio` and make beats by just talking. A friend of the project who is neither a programmer nor a musician makes beats this way.
+- **Agents can listen.** Tools like `render_and_analyze` let an agent render a bar and measure it (loudness, peaks, onsets and more) instead of guessing.
+- **Built by agents, too.** Most of this code was written by AI coding agents (Claude Code, Devin, Gemini, Codex), each on its own branch with a handoff note, with Claude reviewing before anything lands on `main`. The rules are in [AGENTS.md](AGENTS.md).
+
+## Everything else it does
 
 **Explore**
-- Stacks of alternatives on patterns and clips. While playing, a switch lands on the next bar.
-- **Dice:** instant musical variations, offline and free.
-- Project branches and merging, plus a history you can preview, hear and restore.
+- Stacks of alternatives on patterns and clips, switched on the next bar.
+- **Dice:** named musical moves (Fill, Busier, Sparser, Groove, Half-time, Remix, Answer, Octave, Rhythm, Arp) with a strength slider. Offline, free, and it learns from your taste profile.
+- Project branches and merging, plus a history you can scrub, hear and restore.
 
 **Make music**
 - Step sequencer (per-row lengths, swing, per-step velocity and pitch) and piano roll over the same notes.
-- Sampler, Slicer, Synth and 808, with a built-in starter kit.
-- Playlist with linked patterns, sections and an energy curve that can fill out an arrangement.
-- Recording and non-destructive audio editing: split, fade, normalize, strip silence.
-- Mixer with sends, EQ, reverb, delay, sidechain compressor, limiter, [Pandora programmable DSP effects](docs/pandora.md), and automation.
+- Play notes on your computer keyboard (Z, X, C...), chords included.
+- Instruments: Sampler, Melodic Sampler, Slicer, Basic Synth, DVN-1 Osmium, 808, a General MIDI set, and a built-in starter kit.
+- Drag any sample from the browser onto a Steps pad, or open whole sample folders as a tree.
+- VST3 plugins on Windows, with their own windows.
+- Playlist with linked patterns, sections, zoom, and an energy curve that can fill out an arrangement.
+- Recording and non-destructive audio editing: split, fade, normalize, strip silence. Your source files are never changed.
+- Mixer with sends, EQ, reverb, delay, sidechain compressor, limiter, Pandora and automation.
 - WAV and MP3 export.
 
-**AI (all optional)**
-- Built-in chat agent using your own key: Anthropic, OpenAI, Google, OpenRouter or an OpenAI-compatible local server.
-- MCP server, so Claude or another MCP client can drive the DAW.
-- Local models for searching samples by description, splitting stems, and turning humming or beatboxing into notes.
-- A taste profile that learns from what you keep, stored on your machine and shareable as a file.
+**Local AI (all optional, all on your machine)**
+- Search samples by vibe ("dusty snare") as well as by name.
+- Split a song into stems.
+- Hum a melody or beatbox a beat and get notes back.
+- A taste profile that learns from what you keep. It stays on your machine and can be shared as a file with no paths or names in it.
 
 **Together**
 - Peer-to-peer sessions by invite link, with no account. The connection uses [iroh](https://www.iroh.computer/) and may go through relay servers.
@@ -169,7 +252,7 @@ Both need Linux or WSL, and neither builds `src-tauri`: the manual Windows steps
 
 Where the code differs from the plan is logged, with reasons, under "Deviations" in [docs/architecture.md](docs/architecture.md). The main ones: live output is WASAPI only (no ASIO), local AI runs on the CPU only, audio clips don't time-stretch, the limiter has no look-ahead, multiplayer is a host-relay star with a hand-rolled file transfer instead of `iroh-blobs`, and the project is rebuilt from the document on every call.
 
-`evals/` can call paid LLM APIs; see [evals/README.md](evals/README.md) before running it. Most of the code was written by AI coding agents (Claude Code and Devin) in an autonomous harness. Its notes are in `.epoptes/`.
+`evals/` can call paid LLM APIs; see [evals/README.md](evals/README.md) before running it. Notes from the autonomous agent harness are in `.epoptes/`.
 
 ## License
 
