@@ -1,6 +1,6 @@
 # RamiWebDAW: rules for build sessions
 
-> **Not Claude? These rules apply to you too.** Read `AGENTS.md` first: your own branch and folder, `scripts/check.sh` before every commit, never merge or push, leave a handoff note.
+> **Not Claude? These rules apply to you too.** Read `AGENTS.md` first: your own branch and folder, `scripts/check.sh --fast` before every commit, never merge or push, leave a handoff note.
 
 Read before working: `docs/product.md` (what), `docs/architecture.md` (how), `docs/milestones.md` (order + done-when). `docs/idea.md` is the original brain-dump. `product.md` wins over it.
 
@@ -18,7 +18,7 @@ Read before working: `docs/product.md` (what), `docs/architecture.md` (how), `do
 
 ## Workflow
 - Work on the current milestone in `docs/milestones.md`, in order.
-- `scripts/check.sh` must pass before every commit (don't run `scripts/check.sh` when the changes don't involve source code and only touch assets or markdown/HTML repo files). Add tests with every feature (offline render for sound, Playwright for UI stories written as first-time-user stories).
+- `scripts/check.sh --fast` must pass before every commit; also run any Playwright spec you added or touched on its own. The full `scripts/check.sh` (with Playwright, ~10 min) runs once a day and before every merge (Rami, 2026-11-29). (Don't run `scripts/check.sh` when the changes don't involve source code and only touch assets or markdown/HTML repo files). Add tests with every feature (offline render for sound, Playwright for UI stories written as first-time-user stories).
 - Regenerate `ui/src/gen/` after changing commands (`rdaw-headless --dump-schema`). Never hand-edit it.
 - Changing the architecture? Log it under "Deviations" in `docs/architecture.md`.
 - **Real-LLM evals (`evals/`) cost quota/money: never run them without Rami's explicit OK** (state calls × model first).
@@ -26,5 +26,5 @@ Read before working: `docs/product.md` (what), `docs/architecture.md` (how), `do
 
 ## Several agents, one reviewer
 - Other agents (Gemini, Devin, Codex, ...) follow `AGENTS.md`: each works on `<agent>/<topic>` in its own worktree and leaves `docs/handoffs/<agent>-<topic>.md`.
-- Claude is the reviewer. When Rami says "review `<branch>`": read the handoff and the whole diff against these rules, run `scripts/check.sh` yourself, fix small things, list bigger ones for Rami to pass back, and merge only when clean (with Rami's OK). Then remove the worktree.
+- Claude is the reviewer. When Rami says "review `<branch>`": read the handoff and the whole diff against these rules, run the full `scripts/check.sh` yourself, fix small things, list bigger ones for Rami to pass back, and merge only when clean (with Rami's OK). Then remove the worktree.
 - Rami's Windows checkout fetches straight from this WSL repo (not GitHub): a local commit is enough for a Windows test. Rami must `git pull` and rebuild there. GitHub is only a backup; push only on Rami's OK.
