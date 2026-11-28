@@ -56,13 +56,17 @@ export default function Knob(props: {
   title: string;
   color?: string;
   disabled?: boolean;
-  /** Middle-click resets the knob to this value (one commit). */
+  /** Middle-click or double-click resets the knob to this value (one commit). */
   defaultValue?: number;
   onPreview: (v: number) => void;
   onCommit: (v: number) => void;
+  onReset?: () => void;
   onRangeInput: (e: InputEvent & { currentTarget: HTMLInputElement }) => void;
   onRangeChange: (e: Event & { currentTarget: HTMLInputElement }) => void;
   onRangePointerUp: (
+    e: PointerEvent & { currentTarget: HTMLInputElement },
+  ) => void;
+  onRangePointerCancel?: (
     e: PointerEvent & { currentTarget: HTMLInputElement },
   ) => void;
 }) {
@@ -138,7 +142,17 @@ export default function Knob(props: {
       title={props.title}
       style={{ "--knob-color": accent() }}
     >
-      <div class="knob-dial" onPointerDown={onPointerDown}>
+      <div
+        class="knob-dial"
+        onPointerDown={onPointerDown}
+        onDblClick={(e) => {
+          if (props.disabled) return;
+          e.preventDefault();
+          if (props.onReset) props.onReset();
+          else if (props.defaultValue !== undefined)
+            props.onCommit(props.defaultValue);
+        }}
+      >
         <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">
           <circle
             cx={CX}
@@ -169,6 +183,7 @@ export default function Knob(props: {
           type="range"
           class="knob-range-input"
           data-testid={props.testId}
+          aria-label={props.label}
           min={props.min}
           max={props.max}
           step={props.step}
@@ -178,6 +193,15 @@ export default function Knob(props: {
           onInput={props.onRangeInput}
           onChange={props.onRangeChange}
           onPointerUp={props.onRangePointerUp}
+          onPointerCancel={props.onRangePointerCancel}
+          onDblClick={(e) => {
+            if (props.disabled) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (props.onReset) props.onReset();
+            else if (props.defaultValue !== undefined)
+              props.onCommit(props.defaultValue);
+          }}
         />
       </div>
       <span class="iparam-name knob-label">{props.label}</span>

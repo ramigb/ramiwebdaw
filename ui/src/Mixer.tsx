@@ -35,8 +35,9 @@ import {
 import { AppWindow, ArrowDown, ArrowUp, Power, SlidersHorizontal, X } from "lucide-solid";
 import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
-import PluginControls, { createPluginList } from "./PluginControls";
-import { PandoraControls, type PandoraSlotData } from "./PandoraControls";
+import { createPluginList } from "./PluginControls";
+import type { PandoraSlotData } from "./PandoraControls";
+import type { SelectedFx } from "./FxPanel";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import {
   flashStatus,
@@ -366,22 +367,6 @@ const dbLabel = (v: number | null): string =>
 const panLabel = (p: number): string =>
   p === 0 ? "C" : `${p < 0 ? "L" : "R"} ${Math.round(Math.abs(p) * 100)}`;
 
-/** Param readout: int params show whole numbers, floats up to two
- * decimals, the unit attaches (a leading ":" means no space — "4:1"). */
-const paramLabel = (v: number, d: EffectParamDesc): string => {
-  const n =
-    d.kind === "int"
-      ? String(Math.round(v))
-      : Number.isInteger(v)
-        ? String(v)
-        : v.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
-  return d.unit === undefined
-    ? n
-    : d.unit.startsWith(":")
-      ? `${n}${d.unit}`
-      : `${n} ${d.unit}`;
-};
-
 /**
  * One commit-on-release range control: `input` previews in a local
  * signal, `change`/`pointerup` dispatch once (deduped), `pointercancel`
@@ -464,6 +449,10 @@ export default function Mixer(props: {
    * only while it reads true. Optional: without it meters stay at the
    * floor. */
   playing?: () => boolean;
+  /** Currently inspected FX in the bottom detail strip's FX tab. */
+  selectedFx?: Accessor<SelectedFx | null>;
+  /** Toggle inspecting an FX slot in the bottom detail strip. */
+  onToggleFx?: (stripId: string, effectId: string) => void;
 }) {
   const [error, setError] = createSignal<UiError | null>(null);
   const [newReturnName, setNewReturnName] = createSignal("");
@@ -471,14 +460,11 @@ export default function Mixer(props: {
   // remove_track in the playlist header.
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
 
-  // The kind table feeds the add pickers and the param sliders —
+  // The kind table feeds the add pickers and display names —
   // queried once, the registry is static for the session.
   const [effectKinds, setEffectKinds] = createSignal<EffectKindDesc[]>([]);
-  // The effect whose params are expanded: `${stripId}:${effectId}` —
-  // one expanded at a time, never a popup.
-  const [expandedFx, setExpandedFx] = createSignal<string | null>(null);
-  // Per-strip dispatch errors (a full chain, a sidechain cycle, …)
-  // render inline under the strip's chain, keyed by strip id.
+  // Per-strip dispatch errors (a full chain, …) render inline under
+  // the strip's chain, keyed by strip id.
   const [stripErrors, setStripErrors] = createSignal<Record<string, UiError>>(
     {},
   );
@@ -626,9 +612,6 @@ export default function Mixer(props: {
 
   const anySolo = () => strips().some((s) => s.kind === "track" && s.solo);
 
-  /** Track strips — the only valid compressor sidechain sources. */
-  const trackRows = () => strips().filter((s) => s.kind === "track");
-
   /** Display name of an insert kind from `list_effect_kinds`
    * ("EQ", "Compressor", …); falls back to the raw kind id. */
   const kindName = (kind: string): string =>
@@ -642,12 +625,6 @@ export default function Mixer(props: {
   }): string => f.plugin ?? f.pandora?.name ?? kindName(f.kind);
 
   const plugins = createPluginList(() => props.transport);
-
-  /** The param descriptor table of an insert kind ([] for a kind the
-   * registry doesn't know — e.g. an effect added before the query
-   * landed or a kind from a newer core). */
-  const paramsFor = (kind: string): EffectParamDesc[] =>
-    effectKinds().find((k) => k.kind === kind)?.params ?? [];
 
   const addReturn = () => {
     const name = newReturnName().trim() || `Return ${returns().length + 1}`;
@@ -820,11 +797,16 @@ export default function Mixer(props: {
                 <div class="strip-fx-list">
                   <For each={s.strip.fx}>
                     {(f, i) => {
-                      const key = () => `${s.id}:${f.id}`;
-                      const expanded = () => expandedFx() === key();
+                      const expanded = () => {
+                        const sel = props.selectedFx?.();
+                        return sel?.stripId === s.id && sel?.effectId === f.id;
+                      };
+                      const toggleInspect = () =>
+                        props.onToggleFx?.(s.id, f.id);
                       return (
                         <div
                           class="fx"
+                          classList={{ active: expanded() }}
                           data-testid={`fx-${f.id}`}
                           style={{
                             position:
@@ -848,9 +830,10 @@ export default function Mixer(props: {
                             )}
                           </Show>
                           {/* C-312: the name gets the strip's full width
-                              on its own row; the four slot controls sit
-                              on a second row so long kind names never
-                              ellipsize behind the buttons. */}
+                              on its own row; the slot controls sit on a
+                              second row so long kind names never clip.
+                              Clicking opens the FX Inspector tab in the
+                              bottom detail strip. */}
                           <button
                             type="button"
                             class="fx-name"
@@ -858,10 +841,8 @@ export default function Mixer(props: {
                               bypassed: f.bypass,
                               expanded: expanded(),
                             }}
-                            title={`${fxName(f)} on "${s.name}" — click to ${expanded() ? "collapse" : "expand"} its parameters.`}
-                            onClick={() =>
-                              setExpandedFx(expanded() ? null : key())
-                            }
+                            title={`${fxName(f)} on "${s.name}" — click to ${expanded() ? "close" : "open"} its settings in the bottom FX tab.`}
+                            onClick={toggleInspect}
                           >
                             {fxName(f)}
                           </button>
@@ -883,20 +864,17 @@ export default function Mixer(props: {
                                 <AppWindow />
                               </button>
                             </Show>
-                            {/* C-320: a dedicated expand/collapse button
-                                so the params are findable by sight — the
-                                .fx-name button above does the same local
-                                toggle, no command. */}
+                            {/* C-320: a dedicated edit button that opens
+                                this effect in the bottom FX tab — local
+                                view toggle, no command. */}
                             <button
                               type="button"
-                              class="fx-ctl"
+                              class="fx-ctl fx-ctl-edit"
                               data-testid={`fx-edit-${f.id}`}
                               aria-expanded={expanded()}
                               aria-label={`${expanded() ? "Hide" : "Edit"} ${fxName(f)} parameters`}
-                              title={`${expanded() ? "Hide" : "Edit"} ${fxName(f)} parameters`}
-                              onClick={() =>
-                                setExpandedFx(expanded() ? null : key())
-                              }
+                              title={`${expanded() ? "Hide" : "Edit"} ${fxName(f)} parameters in the bottom FX tab.`}
+                              onClick={toggleInspect}
                             >
                               <SlidersHorizontal />
                             </button>
@@ -992,124 +970,6 @@ export default function Mixer(props: {
                               <X />
                             </button>
                           </div>
-                          <Show when={expanded()}>
-                            <div class="fx-params">
-                              <Show when={f.kind === "plugin"}>
-                                <PluginControls
-                                  transport={props.transport}
-                                  id={f.id}
-                                  name={fxName(f)}
-                                  readOnly={readOnly()}
-                                  version={props.context()}
-                                />
-                              </Show>
-                              <Show
-                                when={
-                                  f.kind === "pandora" && f.pandora !== null
-                                }
-                              >
-                                <PandoraControls
-                                  transport={props.transport}
-                                  trackId={s.id}
-                                  effectId={f.id}
-                                  pandora={f.pandora!}
-                                  params={f.params}
-                                  readOnly={readOnly()}
-                                  version={props.context()}
-                                />
-                              </Show>
-                              <For each={paramsFor(f.kind)}>
-                                {(d) => (
-                                  <div class="fx-param">
-                                    <span
-                                      class="fx-param-name"
-                                      title={`${d.name} on this ${fxName(f)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
-                                    >
-                                      {d.name}
-                                    </span>
-                                    <CommitSlider
-                                      testid={`fx-param-${f.id}-${d.name}`}
-                                      class="fx-param-slider"
-                                      min={d.min}
-                                      max={d.max}
-                                      step={d.kind === "int" ? "1" : "any"}
-                                      value={() =>
-                                        f.params[d.name] ?? d.default
-                                      }
-                                      format={(v) => paramLabel(v, d)}
-                                      title={`${d.name} on this ${fxName(f)} — ${d.min} to ${d.max}${d.unit !== undefined ? ` ${d.unit}` : ""}; drag previews, release commits; double-click resets to ${paramLabel(d.default, d)}.`}
-                                      disabled={readOnly()}
-                                      onCommit={(v) =>
-                                        run(
-                                          {
-                                            cmd: "set_effect_param",
-                                            args: {
-                                              track: s.id,
-                                              effect: f.id,
-                                              param: d.name,
-                                              value: v,
-                                            },
-                                          },
-                                          s.id,
-                                        )
-                                      }
-                                      onReset={() =>
-                                        run(
-                                          {
-                                            cmd: "set_effect_param",
-                                            args: {
-                                              track: s.id,
-                                              effect: f.id,
-                                              param: d.name,
-                                              value: d.default,
-                                            },
-                                          },
-                                          s.id,
-                                        )
-                                      }
-                                    />
-                                  </div>
-                                )}
-                              </For>
-                              <Show when={f.kind === "compressor"}>
-                                <div class="fx-sidechain">
-                                  <span
-                                    class="fx-param-name"
-                                    title="Sidechain source — the track whose level drives this compressor; 'none' follows the strip's own signal."
-                                  >
-                                    sidechain
-                                  </span>
-                                  <select
-                                    data-testid={`fx-sidechain-${f.id}`}
-                                    title="Sidechain source — the track whose level drives this compressor; 'none' follows the strip's own signal."
-                                    value={f.sidechain ?? ""}
-                                    disabled={readOnly()}
-                                    onChange={(e) => {
-                                      const v = e.currentTarget.value;
-                                      run(
-                                        {
-                                          cmd: "set_compressor_sidechain",
-                                          args: {
-                                            track: s.id,
-                                            effect: f.id,
-                                            source: v === "" ? null : v,
-                                          },
-                                        },
-                                        s.id,
-                                      );
-                                    }}
-                                  >
-                                    <option value="">none</option>
-                                    <For each={trackRows()}>
-                                      {(t) => (
-                                        <option value={t.id}>{t.name}</option>
-                                      )}
-                                    </For>
-                                  </select>
-                                </div>
-                              </Show>
-                            </div>
-                          </Show>
                         </div>
                       );
                     }}

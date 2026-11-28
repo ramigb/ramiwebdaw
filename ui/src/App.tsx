@@ -3,12 +3,14 @@ import {
   Keyboard,
   LoaderCircle,
   Metronome,
+  Music,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
   Redo2,
   Repeat,
   Settings,
+  SlidersHorizontal,
   Square,
   Undo2,
   X,
@@ -35,6 +37,10 @@ import Playlist from "./Playlist";
 import Mixer from "./Mixer";
 import Browser from "./Browser";
 import InstrumentPanel from "./InstrumentPanel";
+import FxPanel, {
+  resolveSelectedFxName,
+  type SelectedFx,
+} from "./FxPanel";
 import HistoryScrubber from "./HistoryScrubber";
 import BranchPicker from "./BranchPicker";
 import SharePanel from "./SharePanel";
@@ -82,6 +88,26 @@ export default function App(props: { transport?: Transport }) {
   // center view inside the main workspace when open.
   const [agentOpen, setAgentOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // Bottom detail strip tabs: Instrument (default) and FX Inspector.
+  const [detailTab, setDetailTab] = createSignal<"instrument" | "fx">(
+    "instrument",
+  );
+  const [selectedFx, setSelectedFx] = createSignal<SelectedFx | null>(null);
+  const activeFxName = () => resolveSelectedFxName(context(), selectedFx());
+  const toggleFx = (stripId: string, effectId: string) => {
+    const cur = selectedFx();
+    if (
+      cur?.stripId === stripId &&
+      cur?.effectId === effectId &&
+      detailTab() === "fx"
+    ) {
+      setSelectedFx(null);
+      setDetailTab("instrument");
+    } else {
+      setSelectedFx({ stripId, effectId });
+      setDetailTab("fx");
+    }
+  };
   const toggleAgent = () => setAgentOpen((open) => !open);
   // Browser visibility is a UI layout preference (localStorage), not project state.
   const BROWSER_KEY = "rdaw.browser.hidden";
@@ -942,7 +968,13 @@ export default function App(props: { transport?: Transport }) {
               }
             />
           ) : viewState(context())?.view === "mixer" ? (
-            <Mixer transport={transport} context={context} playing={playing} />
+            <Mixer
+              transport={transport}
+              context={context}
+              playing={playing}
+              selectedFx={() => (detailTab() === "fx" ? selectedFx() : null)}
+              onToggleFx={toggleFx}
+            />
           ) : (
             <StepSequencer
               transport={transport}
@@ -963,13 +995,68 @@ export default function App(props: { transport?: Transport }) {
       <section
         class="region detail-strip"
         data-testid="detail-strip"
+        data-detail-tab={detailTab()}
         aria-label="Detail strip"
       >
-        <InstrumentPanel
-          transport={transport}
-          context={context}
-          onTransportChange={transportView.refresh}
-        />
+        <div
+          class="detail-tabs"
+          role="tablist"
+          aria-label="Bottom detail tabs"
+        >
+          <button
+            type="button"
+            role="tab"
+            class="detail-tab"
+            data-testid="detail-tab-instrument"
+            aria-selected={detailTab() === "instrument"}
+            title="Show the selected track's instrument controls."
+            onClick={() => setDetailTab("instrument")}
+          >
+            <Music />
+            <span>Instrument</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="detail-tab"
+            data-testid="detail-tab-fx"
+            aria-selected={detailTab() === "fx"}
+            title="Show the FX settings inspector for Mixer inserts."
+            onClick={() => setDetailTab("fx")}
+          >
+            <SlidersHorizontal />
+            <span>FX</span>
+            <Show when={activeFxName()}>
+              {(name) => (
+                <span class="detail-tab-badge" data-testid="detail-tab-fx-name">
+                  {name()}
+                </span>
+              )}
+            </Show>
+          </button>
+        </div>
+        <div class="detail-strip-body">
+          <Show
+            when={detailTab() === "fx"}
+            fallback={
+              <InstrumentPanel
+                transport={transport}
+                context={context}
+                onTransportChange={transportView.refresh}
+              />
+            }
+          >
+            <FxPanel
+              transport={transport}
+              context={context}
+              selectedFx={selectedFx}
+              onSelectFx={(next) => {
+                setSelectedFx(next);
+                if (next !== null) setDetailTab("fx");
+              }}
+            />
+          </Show>
+        </div>
       </section>
 
       <section

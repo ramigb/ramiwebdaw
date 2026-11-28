@@ -38,8 +38,11 @@ Implemented **Pandora**, a native programmable, REPL-like DSP audio effect plugi
 - Enriched `get_pandora_status` with live `TelemetrySnapshot` from `EngineLink::last_compiled`.
 - Added Pandora DSP authoring reference to `ui/src/agent/system.md`.
 
-### 5. Docked Mixer UI & Playlist automation (`ui/`)
-- Added docked `ui/src/PandoraControls.tsx` + `ui/src/pandora.css` inside expanded Pandora FX slots in `ui/src/Mixer.tsx`: live status/CPU badge, library Load/Save picker, auto-generated parameter sliders (`set_effect_param`), and collapsible monospace code editor with structured `line:col` compile feedback (`compile_pandora` → `set_pandora_code`).
+### 5. Tabbed Bottom Detail Strip FX Inspector, Pandora Workstation & Playlist Automation (`ui/`)
+- Made the bottom `.detail-strip` tabbable (`Instrument` / `FX` tabs in a compact left rail so the `Instrument` tab keeps its exact 68 px height with 0 px vertical overhead).
+- Added `ui/src/FxPanel.tsx` as the docked FX Inspector for all Mixer inserts (built-in EQ/Reverb/Delay/Compressor/Limiter with rotary `Knob` controls + Compressor sidechain card, VST3 `PluginControls` in a multi-column grid, and Pandora DSP). Clicking an insert's name or sliders button in `ui/src/Mixer.tsx` highlights the slot and opens it in the full-width bottom `FX` tab; chain pills let users hop between effects on the same strip directly from the dock, and opening the `FX` tab with no selection shows quick-pick pills across strips.
+- Upgraded `ui/src/PandoraControls.tsx` + `ui/src/pandora.css` into a full-width studio workstation: live status/CPU pill, library Load/Save bar, rotary studio `Knob` rack for declared `param`s (`set_effect_param`), and a side-by-side monospace DSP code editor (`compile_pandora` → `set_pandora_code`) with structured `line:col` feedback.
+- Updated `ui/src/Knob.tsx` to support double-click reset and `pointercancel` on the underlying range input.
 - Updated `ui/src/Playlist.tsx` so Pandora's declared parameters appear in the automation lane picker and range resolver.
 - Updated `ui/src/transport/fake.ts` for drift parity and regenerated `ui/src/gen/`.
 
@@ -47,7 +50,8 @@ Implemented **Pandora**, a native programmable, REPL-like DSP audio effect plugi
 
 - `crates/pandora`: 7 unit tests + `tests/no_alloc.rs` (`assert_no_alloc` proving 0 heap allocations during `process_block`, including 256-pt STFT `fft`/`ifft` + telemetry).
 - `crates/headless/tests/pandora.rs`: 5 end-to-end integration tests demonstrating 4 distinct agent-authored DSP programs (Tape Grit & Tilt, Shimmer Pitch Delay, Spectral Gate & Tilt, and inline Ring Modulator), multiple independent instances, failed-compile fallback, dynamic parameter automation, branching + save/reopen persistence, live telemetry, smooth crossfade on hot-swap, and library save/list/load/delete.
-- `ui/e2e/pandora.spec.ts`: first-time-user Playwright story adding Pandora in Mixer, loading a preset, editing & compiling custom DSP code, and verifying auto-generated sliders & compile status.
+- `ui/src/FxPanel.test.tsx`, `ui/src/Mixer.test.tsx`, `ui/src/a11y.iconButtons.test.tsx`: unit + a11y coverage for the tabbed bottom detail strip, FX inspector rotary knobs, chain pills, quick-pick empty state, and sidechain errors.
+- `ui/e2e/pandora.spec.ts`: first-time-user Playwright story adding Pandora in Mixer, verifying it opens full-width inside the bottom `FX` tab, loading a preset, editing & compiling custom DSP code, and switching between `Instrument` and `FX` tabs.
 - Full commit gate result:
   ```
   check.sh: OK

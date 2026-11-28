@@ -15,6 +15,7 @@ import {
 } from "solid-js";
 import type { Transport } from "./transport";
 import { uiError, type UiError } from "./uiError";
+import Knob, { knobColor } from "./Knob";
 import "./pandora.css";
 
 export interface PandoraParamSchema {
@@ -331,7 +332,7 @@ export function PandoraControls(props: {
       class="pandora-controls"
       data-testid={`pandora-controls-${props.effectId}`}
     >
-      <div class="pandora-head">
+      <div class="pandora-toolbar">
         <span
           class={`pandora-badge pandora-badge-${statusBadge().kind}`}
           data-testid={`pandora-status-${props.effectId}`}
@@ -339,180 +340,91 @@ export function PandoraControls(props: {
         >
           {statusBadge().label}
         </span>
+
+        <div class="pandora-library-row">
+          <select
+            class="pandora-preset-select"
+            data-testid={`pandora-preset-${props.effectId}`}
+            aria-label="Load Pandora DSP program"
+            title="Load a built-in or saved Pandora DSP program into this slot."
+            value={selectedPreset()}
+            disabled={props.readOnly}
+            onChange={(e) => loadPreset(e.currentTarget.value)}
+          >
+            <option value="">Load program…</option>
+            <For each={programs()}>
+              {(p) => (
+                <option value={p.id}>
+                  {p.builtin ? p.name : `★ ${p.name}`}
+                </option>
+              )}
+            </For>
+          </select>
+          <button
+            type="button"
+            class="pandora-btn"
+            data-testid={`pandora-save-toggle-${props.effectId}`}
+            title="Save the current Pandora DSP program to your reusable library."
+            disabled={props.readOnly}
+            onClick={() => {
+              setSaveName(props.pandora.name);
+              setShowSave((v) => !v);
+            }}
+          >
+            Save
+          </button>
+          <Show when={showSave()}>
+            <div class="pandora-save-row">
+              <input
+                type="text"
+                class="pandora-save-input"
+                data-testid={`pandora-save-name-${props.effectId}`}
+                placeholder="Program name…"
+                aria-label="Program name to save"
+                value={saveName()}
+                onInput={(e) => setSaveName(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") savePreset();
+                }}
+              />
+              <button
+                type="button"
+                class="pandora-btn pandora-btn-accent"
+                data-testid={`pandora-save-confirm-${props.effectId}`}
+                title="Save this Pandora DSP program to the library."
+                onClick={savePreset}
+              >
+                Store
+              </button>
+            </div>
+          </Show>
+        </div>
+
         <button
           type="button"
           class="pandora-btn"
+          classList={{ "pandora-btn-accent": showEditor() }}
           data-testid={`pandora-toggle-code-${props.effectId}`}
           title="Show or hide the docked Pandora DSP code editor."
           onClick={() => setShowEditor((v) => !v)}
         >
           {showEditor() ? "Hide Code" : "Edit Code"}
         </button>
-      </div>
 
-      <div class="pandora-library-row">
-        <select
-          class="pandora-preset-select"
-          data-testid={`pandora-preset-${props.effectId}`}
-          aria-label="Load Pandora DSP program"
-          title="Load a built-in or saved Pandora DSP program into this slot."
-          value={selectedPreset()}
-          disabled={props.readOnly}
-          onChange={(e) => loadPreset(e.currentTarget.value)}
-        >
-          <option value="">Load program…</option>
-          <For each={programs()}>
-            {(p) => (
-              <option value={p.id}>
-                {p.builtin ? p.name : `★ ${p.name}`}
-              </option>
-            )}
-          </For>
-        </select>
-        <button
-          type="button"
-          class="pandora-btn"
-          data-testid={`pandora-save-toggle-${props.effectId}`}
-          title="Save the current Pandora DSP program to your reusable library."
-          disabled={props.readOnly}
-          onClick={() => {
-            setSaveName(props.pandora.name);
-            setShowSave((v) => !v);
-          }}
-        >
-          Save
-        </button>
-      </div>
-
-      <Show when={showSave()}>
-        <div class="pandora-save-row">
-          <input
-            type="text"
-            class="pandora-save-input"
-            data-testid={`pandora-save-name-${props.effectId}`}
-            placeholder="Program name…"
-            aria-label="Program name to save"
-            value={saveName()}
-            onInput={(e) => setSaveName(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") savePreset();
-            }}
-          />
-          <button
-            type="button"
-            class="pandora-btn pandora-btn-accent"
-            data-testid={`pandora-save-confirm-${props.effectId}`}
-            title="Save this Pandora DSP program to the library."
-            onClick={savePreset}
+        <Show when={compileNote() !== null}>
+          <p
+            class={
+              compileNote()!.ok
+                ? "pandora-note pandora-note-ok"
+                : "pandora-note pandora-note-err"
+            }
+            data-testid={`pandora-compile-note-${props.effectId}`}
+            role={compileNote()!.ok ? "status" : "alert"}
           >
-            Store
-          </button>
-        </div>
-      </Show>
-
-      <div class="pandora-params">
-        <For each={props.pandora.params_schema}>
-          {(d) => {
-            const val = () => props.params[d.id] ?? d.default;
-            return (
-              <div class="fx-param">
-                <span
-                  class="fx-param-name"
-                  title={`${d.name} (${d.id}) — ${d.min} to ${d.max}${d.unit ? ` ${d.unit}` : ""}; double-click slider to reset.`}
-                >
-                  {d.name}
-                </span>
-                <div class="pandora-slider-wrap">
-                  <input
-                    type="range"
-                    class="fx-param-slider"
-                    data-testid={`fx-param-${props.effectId}-${d.id}`}
-                    aria-label={d.name}
-                    title={`${d.name}: ${formatParamVal(val(), d.unit)} (double-click to reset)`}
-                    min={d.min}
-                    max={d.max}
-                    step="any"
-                    value={val()}
-                    disabled={props.readOnly}
-                    onChange={(e) => {
-                      const next = Number(e.currentTarget.value);
-                      if (Number.isFinite(next)) commitParam(d.id, next);
-                    }}
-                    onDblClick={() => commitParam(d.id, d.default)}
-                  />
-                  <span class="pandora-param-val">
-                    {formatParamVal(val(), d.unit)}
-                  </span>
-                </div>
-              </div>
-            );
-          }}
-        </For>
+            {compileNote()!.text}
+          </p>
+        </Show>
       </div>
-
-      <Show when={showEditor()}>
-        <div class="pandora-editor">
-          <textarea
-            class="pandora-code"
-            data-testid={`pandora-code-${props.effectId}`}
-            aria-label="Pandora DSP source code"
-            spellcheck={false}
-            rows={10}
-            value={draft()}
-            disabled={props.readOnly}
-            onInput={(e) => {
-              setDraft(e.currentTarget.value);
-              setDirty(true);
-            }}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                e.preventDefault();
-                void applyCode();
-              }
-            }}
-          />
-          <div class="pandora-editor-actions">
-            <button
-              type="button"
-              class="pandora-btn pandora-btn-accent"
-              data-testid={`pandora-apply-${props.effectId}`}
-              title="Compile and hot-swap this DSP code smoothly (Ctrl+Enter)."
-              disabled={props.readOnly || busy()}
-              onClick={() => void applyCode()}
-            >
-              {busy() ? "Compiling…" : "Compile & Apply"}
-            </button>
-            <Show when={dirty()}>
-              <button
-                type="button"
-                class="pandora-btn"
-                title="Discard unsaved code edits and restore the running program."
-                onClick={() => {
-                  setDraft(props.pandora.source);
-                  setDirty(false);
-                  setCompileNote(null);
-                }}
-              >
-                Revert
-              </button>
-            </Show>
-          </div>
-        </div>
-      </Show>
-
-      <Show when={compileNote() !== null}>
-        <p
-          class={
-            compileNote()!.ok
-              ? "pandora-note pandora-note-ok"
-              : "pandora-note pandora-note-err"
-          }
-          data-testid={`pandora-compile-note-${props.effectId}`}
-          role={compileNote()!.ok ? "status" : "alert"}
-        >
-          {compileNote()!.text}
-        </p>
-      </Show>
 
       <Show when={actionErr() !== null}>
         <p
@@ -523,6 +435,108 @@ export function PandoraControls(props: {
           {actionErr()!.text}
         </p>
       </Show>
+
+      <div
+        class="pandora-workspace"
+        classList={{ "with-editor": showEditor() }}
+      >
+        <div class="pandora-params">
+          <For each={props.pandora.params_schema}>
+            {(d) => {
+              const [paramDraft, setParamDraft] = createSignal<number | null>(
+                null,
+              );
+              const val = () => paramDraft() ?? props.params[d.id] ?? d.default;
+              const commit = (next: number) => {
+                setParamDraft(null);
+                if (Number.isFinite(next)) commitParam(d.id, next);
+              };
+              return (
+                <Knob
+                  testId={`fx-param-${props.effectId}-${d.id}`}
+                  label={d.name}
+                  valueText={formatParamVal(val(), d.unit)}
+                  value={val()}
+                  min={d.min}
+                  max={d.max}
+                  step="any"
+                  title={`${d.name} (${d.id}) — ${d.min} to ${d.max}${d.unit ? ` ${d.unit}` : ""}; drag to adjust, double-click to reset.`}
+                  color={knobColor(d.name)}
+                  disabled={props.readOnly}
+                  defaultValue={d.default}
+                  onPreview={(v) => setParamDraft(v)}
+                  onCommit={commit}
+                  onReset={() => commit(d.default)}
+                  onRangeInput={(e) =>
+                    setParamDraft(Number(e.currentTarget.value))
+                  }
+                  onRangeChange={(e) => commit(Number(e.currentTarget.value))}
+                  onRangePointerUp={(e) =>
+                    commit(Number(e.currentTarget.value))
+                  }
+                  onRangePointerCancel={() => setParamDraft(null)}
+                />
+              );
+            }}
+          </For>
+          <Show when={props.pandora.params_schema.length === 0}>
+            <span class="pandora-empty-params">
+              No parameters declared — click Edit Code to add `param` controls.
+            </span>
+          </Show>
+        </div>
+
+        <Show when={showEditor()}>
+          <div class="pandora-editor">
+            <textarea
+              class="pandora-code"
+              data-testid={`pandora-code-${props.effectId}`}
+              aria-label="Pandora DSP source code"
+              spellcheck={false}
+              rows={8}
+              value={draft()}
+              disabled={props.readOnly}
+              onInput={(e) => {
+                setDraft(e.currentTarget.value);
+                setDirty(true);
+              }}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void applyCode();
+                }
+              }}
+            />
+            <div class="pandora-editor-actions">
+              <button
+                type="button"
+                class="pandora-btn pandora-btn-accent"
+                data-testid={`pandora-apply-${props.effectId}`}
+                title="Compile and hot-swap this DSP code smoothly (Ctrl+Enter)."
+                disabled={props.readOnly || busy()}
+                onClick={() => void applyCode()}
+              >
+                {busy() ? "Compiling…" : "Compile & Apply"}
+              </button>
+              <Show when={dirty()}>
+                <button
+                  type="button"
+                  class="pandora-btn"
+                  title="Discard unsaved code edits and restore the running program."
+                  onClick={() => {
+                    setDraft(props.pandora.source);
+                    setDirty(false);
+                    setCompileNote(null);
+                  }}
+                >
+                  Revert
+                </button>
+              </Show>
+              <span class="pandora-shortcut-hint">Ctrl+Enter to compile</span>
+            </div>
+          </div>
+        </Show>
+      </div>
     </div>
   );
 }

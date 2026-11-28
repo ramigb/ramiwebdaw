@@ -60,6 +60,21 @@ describe("icon-only buttons are labeled", () => {
       scan(`${view} view`);
     }
 
+    // Bottom detail strip FX tab: empty quick-pick state + active inspector.
+    fireEvent.click(getByTestId("detail-tab-fx"));
+    await waitFor(() => getByTestId("fx-panel-empty"));
+    scan("FX tab empty");
+    const firstQuick = getByTestId("fx-panel-empty").querySelector<HTMLElement>(
+      "[data-testid^='fx-quick-']",
+    );
+    expect(firstQuick).not.toBeNull();
+    fireEvent.click(firstQuick!);
+    await waitFor(() =>
+      getByTestId("fx-panel").querySelector("[data-testid^='fx-inspector-']"),
+    );
+    scan("FX tab active");
+    fireEvent.click(getByTestId("detail-tab-instrument"));
+
     // Playlist's docked pickers: the "+ Automation" target list and
     // the color palette hide more icon-only buttons until opened.
     await dispatch(transport, { cmd: "show", args: { view: "playlist" } });
