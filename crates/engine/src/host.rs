@@ -312,7 +312,8 @@ impl EngineHandle {
 
     /// Queue a one-shot preview (`preview_sample`/`audition_note`):
     /// plays immediately through the preview voice, over the transport
-    /// or while stopped, and cuts the preview still sounding. `p` must
+    /// or while stopped. A sample preview (`p.cuts`) cuts the one still
+    /// sounding; key auditions layer into chords. `p` must
     /// already hold the decoded buffer — build it on this thread with
     /// `rdaw_engine::{kit_sample, wav_file, audition}`.
     pub fn preview(&self, p: Preview) -> Result<(), ControlSendError> {

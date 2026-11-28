@@ -82,21 +82,21 @@ fn add_track_starter_kit_has_12_gm_pads() {
         } => pads,
         _ => panic!("the track must be a kit sampler"),
     };
-    // C-296 stages each preset pad's gain_db; add_pad's own pads still
-    // default to 0 dB.
+    // Every preset pad starts at 0 dB: the kit's level staging (C-296)
+    // lives in its WAVs.
     let want: &[(u8, &str, f64)] = &[
-        (36, "kit:kick", -6.0),
-        (35, "kit:kick_808", -6.0),
-        (38, "kit:snare", -18.0),
-        (39, "kit:clap", -16.0),
-        (37, "kit:rim", -18.0),
-        (42, "kit:hat_closed", -18.0),
-        (46, "kit:hat_open", -16.0),
-        (70, "kit:shaker", -16.0),
-        (45, "kit:tom", -14.0),
-        (60, "kit:perc_1", -16.0),
-        (61, "kit:perc_2", -16.0),
-        (49, "kit:crash", -16.0),
+        (36, "kit:kick", 0.0),
+        (35, "kit:kick_808", 0.0),
+        (38, "kit:snare", 0.0),
+        (39, "kit:clap", 0.0),
+        (37, "kit:rim", 0.0),
+        (42, "kit:hat_closed", 0.0),
+        (46, "kit:hat_open", 0.0),
+        (70, "kit:shaker", 0.0),
+        (45, "kit:tom", 0.0),
+        (60, "kit:perc_1", 0.0),
+        (61, "kit:perc_2", 0.0),
+        (49, "kit:crash", 0.0),
     ];
     assert_eq!(pads.len(), 12, "starter kit must have 12 pads");
     for (pad, (key, sample, gain_db)) in pads.iter().zip(want.iter()) {

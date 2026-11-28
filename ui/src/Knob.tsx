@@ -56,6 +56,8 @@ export default function Knob(props: {
   title: string;
   color?: string;
   disabled?: boolean;
+  /** Middle-click resets the knob to this value (one commit). */
+  defaultValue?: number;
   onPreview: (v: number) => void;
   onCommit: (v: number) => void;
   onRangeInput: (e: InputEvent & { currentTarget: HTMLInputElement }) => void;
@@ -89,7 +91,13 @@ export default function Knob(props: {
   };
 
   const onPointerDown = (e: PointerEvent) => {
-    if (e.button !== 0 || props.disabled) return;
+    if (props.disabled) return;
+    if (e.button === 1 && props.defaultValue !== undefined) {
+      e.preventDefault();
+      props.onCommit(props.defaultValue);
+      return;
+    }
+    if (e.button !== 0) return;
     e.preventDefault();
     const startX = e.clientX;
     const startY = e.clientY;

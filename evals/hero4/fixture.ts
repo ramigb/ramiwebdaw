@@ -155,7 +155,12 @@ function kitSample(name: string): Float32Array {
   if (wav === null) {
     throw new Error(`could not decode ${url.pathname} as a PCM/float WAV`);
   }
-  return resampleLinear(wav.samples, wav.sampleRate, SAMPLE_RATE);
+  // The kit WAVs carry their mix staging (snare 12 dB under the kick);
+  // this loop wants equal hits, so each is peak-normalized to −1 dBFS.
+  const out = resampleLinear(wav.samples, wav.sampleRate, SAMPLE_RATE);
+  const peak = out.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  if (peak > 0) out.forEach((v, i) => (out[i] = (v / peak) * 0.891_250_938));
+  return out;
 }
 
 /** Nearest-neighbor-free linear resampler: `dst[i]` lerps `src` at i·srcRate/dstRate. */

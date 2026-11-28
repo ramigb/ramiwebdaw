@@ -4157,6 +4157,7 @@ fn calibration_click() -> Preview {
         decay: 0,
         sustain: 1.0,
         release: 0,
+        cuts: true,
     }
 }
 

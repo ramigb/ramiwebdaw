@@ -51,17 +51,24 @@ fn kit_project(hits: &[(u64, u64)], loop_ticks: Option<u64>) -> EngineProject {
         )
         .expect("add_track");
     let track = r.value["track_id"].as_str().expect("track_id").to_string();
-    // C-296 stages the starter-kit pads' gain_db; these tests detect
-    // onsets against a shared 30%-of-peak threshold, so the fixture
-    // runs the kit flat — it exercises switch mechanics, not levels.
-    for pad in kit_pad_ids(&core.project(), &track) {
+    // C-296 stages the starter-kit WAVs to different peaks; these tests
+    // detect onsets against a shared 30%-of-peak threshold, so the
+    // fixture lifts each pad back to one common peak (−7 dBFS) — it
+    // exercises switch mechanics, not levels.
+    for (pad, sample) in kit_pads(&core.project(), &track) {
+        let lift = match sample.as_str() {
+            "kit:kick" | "kit:kick_808" => 0.0,
+            "kit:tom" => 8.0,
+            "kit:snare" | "kit:rim" | "kit:hat_closed" => 12.0,
+            _ => 10.0,
+        };
         core.dispatch(
             Command::UpdatePad {
                 track: track.clone(),
                 pad,
                 key: None,
                 sample: None,
-                gain_db: Some(0.0),
+                gain_db: Some(lift),
                 pan: None,
                 pitch: None,
                 start: None,
@@ -135,7 +142,7 @@ fn kit_project(hits: &[(u64, u64)], loop_ticks: Option<u64>) -> EngineProject {
 }
 
 /// Ids of every pad on `track`'s kit.
-fn kit_pad_ids(project: &Project, track: &str) -> Vec<String> {
+fn kit_pads(project: &Project, track: &str) -> Vec<(String, String)> {
     let track = project
         .tracks
         .iter()
@@ -150,7 +157,9 @@ fn kit_pad_ids(project: &Project, track: &str) -> Vec<String> {
     else {
         panic!("track {} is not a kit sampler", track.id)
     };
-    pads.iter().map(|p| p.id.clone()).collect()
+    pads.iter()
+        .map(|p| (p.id.clone(), p.sample.clone()))
+        .collect()
 }
 
 /// A one-track `synth_basic` project at 120 BPM with a single sustained

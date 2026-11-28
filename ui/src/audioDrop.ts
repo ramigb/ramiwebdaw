@@ -11,8 +11,35 @@
  * same import with `label` "Import audio" so History names the
  * gesture right.
  */
+import { createSignal } from "solid-js";
 import type { Command, Transport } from "./transport";
 import { DispatchError } from "./uiError";
+
+/** What an import is doing right now ("Importing kick.wav…"), or null
+ * — the top bar shows it so a slow decode never looks like a hang. */
+const [importStatus, setImportStatus] = createSignal<string | null>(null);
+export { importStatus };
+let importsRunning = 0;
+
+/** `import_audio` for `path` with the top-bar status shown meanwhile. */
+async function importWithStatus(
+  send: (cmd: Command) => Promise<unknown>,
+  path: string,
+): Promise<string> {
+  importsRunning += 1;
+  setImportStatus(`Importing ${path.split(/[\\/]/).pop() ?? path}…`);
+  try {
+    const v = await send({ cmd: "import_audio", args: { path } });
+    const audio = (v as { audio_id?: unknown }).audio_id;
+    if (typeof audio !== "string") {
+      throw new Error("import_audio returned no audio_id");
+    }
+    return audio;
+  } finally {
+    importsRunning -= 1;
+    if (importsRunning === 0) setImportStatus(null);
+  }
+}
 
 /** File endings `import_audio` accepts, matched case-insensitively on
  * the path's end — the core probes content too, so a renamed file is
@@ -42,12 +69,33 @@ export async function loadFileOnPad(
   };
   await send({ cmd: "begin_tx", args: { label: "Load sample on pad" } });
   try {
-    const v = await send({ cmd: "import_audio", args: { path } });
-    const audio = (v as { audio_id?: unknown }).audio_id;
-    if (typeof audio !== "string") {
-      throw new Error("import_audio returned no audio_id");
-    }
+    const audio = await importWithStatus(send, path);
     await send({ cmd: "update_pad", args: { track, pad, sample: audio } });
+  } finally {
+    await transport.dispatch({ cmd: "end_tx", args: {} }).catch(() => {});
+  }
+}
+
+/**
+ * A library file dropped on a kit's empty space: `import_audio` then
+ * `add_pad` on `key` with the returned `audio_id`, in ONE
+ * `begin_tx`…`end_tx` (one undo step). Rejects like dropAudioFiles.
+ */
+export async function addPadFromFile(
+  transport: Transport,
+  track: string,
+  key: number,
+  path: string,
+): Promise<void> {
+  const send = async (cmd: Command): Promise<unknown> => {
+    const r = await transport.dispatch(cmd);
+    if (!r.ok) throw new DispatchError(r.error.code, r.error.message);
+    return r.value;
+  };
+  await send({ cmd: "begin_tx", args: { label: "Add pad from file" } });
+  try {
+    const audio = await importWithStatus(send, path);
+    await send({ cmd: "add_pad", args: { track, key, sample: audio } });
   } finally {
     await transport.dispatch({ cmd: "end_tx", args: {} }).catch(() => {});
   }
@@ -94,11 +142,7 @@ export async function dropAudioFiles(
   try {
     let track = target.track;
     for (const path of files) {
-      const v = await send({ cmd: "import_audio", args: { path } });
-      const audio = (v as { audio_id?: unknown }).audio_id;
-      if (typeof audio !== "string") {
-        throw new Error("import_audio returned no audio_id");
-      }
+      const audio = await importWithStatus(send, path);
       if (track === undefined) {
         const t = await send({ cmd: "add_track", args: { kind: "audio" } });
         const id = (t as { track_id?: unknown }).track_id;

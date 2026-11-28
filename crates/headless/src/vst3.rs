@@ -210,6 +210,10 @@ struct HeldNotes([Option<u64>; 128]);
 /// `(offset, is_on, key, velocity)`; sorts offs before ons.
 type NoteEvent = (u32, bool, u8, u8);
 const EVENTS_MAX: usize = 512;
+/// Most PC-keyboard notes queued for one block (a ten-finger chord
+/// plus spares); pushes past it are dropped. Fixed capacity, so the
+/// audio thread's drain never frees or grows the queue.
+const AUDITION_MAX: usize = 16;
 
 impl HeldNotes {
     /// Fill `out` with this block's events in time order.
@@ -267,7 +271,9 @@ struct Vst3Plugin {
     name: String,
     sample_rate: f64,
     voice: Mutex<Voice>,
-    audition: Mutex<Option<PluginNote>>,
+    /// PC-keyboard notes waiting for the next block — several, so a
+    /// chord pressed inside one block keeps every note.
+    audition: Mutex<Vec<PluginNote>>,
 }
 
 impl std::fmt::Debug for Vst3Plugin {
@@ -327,15 +333,17 @@ impl PluginProcessor for Vst3Plugin {
             playing,
         } = &mut *voice;
 
-        let mut list = [PluginNote::default(); 129];
-        let count = notes.len().min(128);
+        let mut list = [PluginNote::default(); 128 + AUDITION_MAX];
+        let mut count = notes.len().min(128);
         list[..count].copy_from_slice(&notes[..count]);
-        let extra = self.audition.try_lock().ok().and_then(|mut a| a.take());
-        if let Some(note) = extra {
-            list[count] = note;
+        // `drain` never allocates; a busy lock leaves the notes for the next block.
+        if let Ok(mut queued) = self.audition.try_lock() {
+            for note in queued.drain(..) {
+                list[count] = note;
+                count += 1;
+            }
         }
         let mut events = [(0, false, 0, 0); EVENTS_MAX];
-        let count = count + usize::from(extra.is_some());
         let n = held.block(&list[..count], panic, frames, &mut events);
         for &(offset, on, note, velocity) in &events[..n] {
             let channel = MidiChannel::Ch1;
@@ -522,7 +530,10 @@ impl HostedPlugin for Vst3Plugin {
     }
 
     fn audition(&self, note: PluginNote) {
-        *self.audition.lock().unwrap_or_else(|p| p.into_inner()) = Some(note);
+        let mut queued = self.audition.lock().unwrap_or_else(|p| p.into_inner());
+        if queued.len() < AUDITION_MAX {
+            queued.push(note);
+        }
     }
 }
 
@@ -640,7 +651,7 @@ fn load(path: &Path, uid: &str, rate: u32, offline: bool) -> Result<Vst3Plugin, 
             tempo: 0.0,
             playing: false,
         }),
-        audition: Mutex::new(None),
+        audition: Mutex::new(Vec::with_capacity(AUDITION_MAX)),
     })
 }
 

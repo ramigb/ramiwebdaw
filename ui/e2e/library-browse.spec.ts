@@ -71,3 +71,46 @@ test("browse a library folder and drag a file onto a Steps pad", async ({
   await expect(page.getByTestId("pad-name-36")).toContainText("kick");
   await expectNoRawError(page);
 });
+
+// Rami, 2026-11-28: a sample dropped in Steps but not on a row makes a
+// new pad instead of doing nothing — kit samples and my own files.
+test("drop a sample below the Steps rows to add a new pad", async ({
+  page,
+}, testInfo) => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "rdaw-newpad-")));
+  const kit = join(dirname(testInfo.file), "..", "..", "assets", "kit");
+  copyFileSync(join(kit, "tom.wav"), join(dir, "Big Tom.wav"));
+
+  await freshDefaultProject(page);
+  await page.keyboard.press("F6");
+  await expect(page.getByTestId("step-grid")).toBeVisible();
+  const rowsBefore = await page.locator('[data-testid^="step-row-"]').count();
+
+  await page.getByTestId("browser-add-folder").click();
+  await page.getByTestId("browser-folder-input").fill(dir);
+  await page.getByTestId("browser-folder-submit").click();
+  const name = dir.split("/").pop()!;
+  await page
+    .getByTestId("browser-folder-list")
+    .getByRole("button", { name: new RegExp(name) })
+    .first()
+    .click();
+  const file = page.getByTestId("folder-file-Big Tom.wav");
+  await file.scrollIntoViewIfNeeded();
+
+  // Drop on the "Add pad" row: Steps, but not on a pad row.
+  const from = await file.boundingBox();
+  const to = await page.getByTestId("add-pad-row").boundingBox();
+  expect(from && to).toBeTruthy();
+  await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to!.x + to!.width - 20, to!.y + to!.height / 2, {
+    steps: 12,
+  });
+  await expect(page.getByTestId("add-pad-row")).toHaveClass(/drop-hover/);
+  await page.mouse.up();
+
+  await expect(page.locator('[data-testid^="step-row-"]')).toHaveCount(rowsBefore + 1);
+  await expect(page.locator('[data-testid^="pad-name-"]').last()).toContainText("Big Tom");
+  await expectNoRawError(page);
+});

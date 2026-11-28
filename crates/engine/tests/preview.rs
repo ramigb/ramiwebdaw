@@ -123,8 +123,8 @@ fn audition_note_plays_pad_for_key() {
         "a stopped engine must be silent before the audition"
     );
 
-    // Buffer × the pad's resolved gain (C-296 stages the preset pad to
-    // −6 dB; `audition` folds that into `p.gain`) on both channels.
+    // Buffer × the pad's resolved gain (`audition` folds pad gain_db ×
+    // velocity into `p.gain`) on both channels.
     let p = audition(&pad, DEFAULT_VELOCITY, SR, None).expect("audition resolves");
     let gain = p.gain;
     let onset: Vec<f32> = p.buffer[..1024].to_vec();
@@ -242,7 +242,7 @@ fn preview_returns_replaced_buffer() {
     // Four unpinned buffers fill the pool (each cut fades out but
     // stays active long enough to hold a slot); the fifth must steal
     // — and return — a still-referenced buffer.
-    let held: Vec<Arc<[f32]>> = (0..5)
+    let held: Vec<Arc<[f32]>> = (0..17)
         .map(|i| Arc::from(vec![i as f32; 2048].as_slice()))
         .collect();
     let mut retired = Vec::new();
@@ -259,6 +259,7 @@ fn preview_returns_replaced_buffer() {
             decay: 0,
             sustain: 1.0,
             release: 0,
+            cuts: true,
         };
         if let Some(old) = engine.preview(p) {
             retired.push(old);
@@ -268,7 +269,7 @@ fn preview_returns_replaced_buffer() {
             "at most one slot is replaced per preview"
         );
     }
-    // No renders: every voice stays active, so the 5th preview steals
+    // No renders: every voice stays active, so the 17th preview steals
     // and returns the oldest slot's buffer.
     assert_eq!(retired.len(), 1, "the steal returned a buffer");
     assert_eq!(retired[0].as_ref(), held[0].as_ref());
@@ -362,4 +363,37 @@ fn audition_melodic_sampler_track_renders_sound() {
         },
     };
     assert!(audition_instrument(&bad, 60, 1.0, SR, None).is_none());
+}
+
+/// PC-keyboard chord: key auditions layer instead of cutting each
+/// other, so three keys pressed together all sound — the mix tracks
+/// the three notes rendered alone and summed (within a few percent:
+/// the master stage isn't perfectly linear). A choke would leave only
+/// the last note after 5 ms, far outside that.
+#[test]
+fn audition_chord_layers_notes() {
+    let inst = preset_instrument("synth_basic");
+    let keys = [48u8, 52, 55];
+    let render = |ks: &[u8]| {
+        let mut engine = Engine::new(SR);
+        for &k in ks {
+            engine.preview(audition_instrument(&inst, k, 0.8, SR, None).expect("renders"));
+        }
+        let mut buf = vec![0.0f32; 8192 * 2];
+        engine.process(&mut buf);
+        buf
+    };
+    let chord = render(&keys);
+    let alone: Vec<Vec<f32>> = keys.iter().map(|k| render(&[*k])).collect();
+    let sum: Vec<f32> = (0..chord.len())
+        .map(|i| alone.iter().map(|b| b[i]).sum())
+        .collect();
+    let peak = sum.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+    for (i, (c, s)) in chord.iter().zip(&sum).enumerate() {
+        assert!(
+            (c - s).abs() < 0.05 * peak,
+            "frame {i}: chord {c} vs summed notes {s} (peak {peak})"
+        );
+    }
+    assert!(chord.iter().any(|s| s.abs() > 1e-3), "the chord sounds");
 }

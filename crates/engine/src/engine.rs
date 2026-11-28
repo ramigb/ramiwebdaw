@@ -37,11 +37,12 @@ const MAX_VOICES: usize = 64;
 const KIT_VOICES: usize = MAX_VOICES - 8;
 
 /// Preview voice pool size — a dedicated pool so previews never fight
-/// transport voices for a slot. Every preview shares one choke
-/// scope/group, so a new preview fades the sounding ones out over
-/// `choke_frames` ("cuts the previous one" without a click); a few
-/// slots let rapid re-triggers overlap their fades.
-const PREVIEW_VOICES: usize = 4;
+/// transport voices for a slot. Sample previews (`Preview::cuts`)
+/// share one choke scope/group, so a new one fades the sounding ones
+/// out over `choke_frames` ("cuts the previous one" without a click).
+/// Key auditions don't choke, so a PC-keyboard chord sounds whole;
+/// 16 slots cover a chord plus the tails of the last one.
+const PREVIEW_VOICES: usize = 16;
 
 /// Parked displaced voice buffers between return-ring drains — sized
 /// to both voice pools so every slot could hand one home in a single
@@ -1813,7 +1814,7 @@ impl Engine {
             decay: p.decay,
             sustain: fin(p.sustain, 1.0),
             release: p.release,
-            choke: 1,
+            choke: u8::from(p.cuts),
             group_scope: PREVIEW_SCOPE,
             off: None,
             clip_pos: 0,

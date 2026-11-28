@@ -2,8 +2,8 @@
 //! typical part alone renders ≈ −18 LUFS with peak ≤ −6 dBFS, so a
 //! drums+808+synth project lands near −14 LUFS without the master
 //! limiter (−0.3 dBFS ceiling) working. Levels come from the preset
-//! data only: synth `gain_db` overrides and per-pad `gain_db` staging
-//! on kit rows — never the engine DSP.
+//! data only: synth `gain_db` overrides and the kit WAVs' own staged
+//! peaks (`assets/kit/generate` STAGE_DB) — never the engine DSP.
 
 use rdaw_core::{Command, Core, NewNote, Origin};
 use rdaw_headless::dispatch::{Dispatcher, OriginKind};

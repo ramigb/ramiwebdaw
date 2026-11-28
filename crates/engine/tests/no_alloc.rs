@@ -667,10 +667,12 @@ fn process_never_allocates() {
     engine.set_project(Arc::new(ep));
     engine.play();
     let mut buf = vec![0.0f32; SR as usize * 2];
-    // C-62: five kit previews — enough to force a preview-slot steal —
-    // built outside the guard (decode allocates).
+    // C-62: seventeen kit previews — enough to force a preview-slot
+    // steal — built outside the guard (decode allocates).
     let mut previews = ["snare", "kick", "clap", "rim", "tom"]
         .iter()
+        .cycle()
+        .take(17)
         .map(|n| kit_sample(n, 0.0).expect("kit sample"))
         .collect::<Vec<Preview>>()
         .into_iter();
@@ -756,11 +758,11 @@ fn renderer_never_allocates() {
     .into_iter()
     .map(Arc::new)
     .collect();
-    // C-62: unpinned preview buffers — six back-to-back previews fill
+    // C-62: unpinned preview buffers — 18 back-to-back previews fill
     // the preview pool and force steals, so `render` exercises the
     // retire-ring handoff for real (the frees happen in the next send,
     // outside the guard).
-    let mut previews = (0..6)
+    let mut previews = (0..18)
         .map(|_| Preview {
             buffer: Arc::from(vec![0.1f32; 512].as_slice()),
             gain: 1.0,
@@ -773,6 +775,7 @@ fn renderer_never_allocates() {
             decay: 0,
             sustain: 1.0,
             release: 0,
+            cuts: true,
         })
         .collect::<Vec<Preview>>()
         .into_iter();

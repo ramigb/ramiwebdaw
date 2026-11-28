@@ -492,7 +492,8 @@ function ParamSlider(props: {
       max={props.desc.max ?? 1}
       step={props.desc.kind === "int" ? 1 : "any"}
       color={knobColor(props.desc.name)}
-      title={`${label()}: drag up/down to preview; releasing commits it to the instrument.`}
+      title={`${label()}: drag up/down to preview; releasing commits it to the instrument. Middle-click resets it.`}
+      defaultValue={typeof props.desc.default === "number" ? props.desc.default : undefined}
       onPreview={(v) => {
         if (draft() === null) committed = Number.NaN;
         setDraft(v);
@@ -619,7 +620,8 @@ function PadSlider(props: {
       step={props.desc.kind === "int" ? 1 : "any"}
       color={knobColor(props.desc.name)}
       disabled={props.readOnly()}
-      title={`${label()}: drag up/down to preview; releasing commits it to the pad.`}
+      title={`${label()}: drag up/down to preview; releasing commits it to the pad. Middle-click resets it.`}
+      defaultValue={typeof props.desc.default === "number" ? props.desc.default : undefined}
       onPreview={(v) => {
         if (draft() === null) committed = Number.NaN;
         setDraft(v);

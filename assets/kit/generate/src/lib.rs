@@ -5,8 +5,9 @@
 //! a seeded xorshift PRNG and there is no time or system randomness, so the
 //! output is byte-identical on every run.
 //!
-//! Every file is 48 kHz, 24-bit signed PCM, mono, peak-normalized to -1 dBFS,
-//! and ends with a short fade followed by 2 ms of hard silence.
+//! Every file is 48 kHz, 24-bit signed PCM, mono, peak-normalized to
+//! -1 dBFS plus its [`STAGE_DB`] level, and ends with a short fade
+//! followed by 2 ms of hard silence.
 
 use std::f64::consts::TAU;
 use std::fs;
@@ -19,6 +20,35 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const BITS_PER_SAMPLE: u16 = 24;
 /// Target peak amplitude: 10^(-1/20), i.e. -1 dBFS.
 pub const PEAK: f64 = 0.891_250_938_133_745_6;
+/// Gain staging baked into each file (C-296), in dB below [`PEAK`]: at
+/// equal peaks, coincident hits (kick+snare+hat on beats 2 and 4) summed
+/// past the master limiter's ceiling. The kick carries the part at −6;
+/// snare and hats sit low so the beat-2/4 coincidence peaks near −6 dBFS.
+/// Baked here (not in pad `gain_db`) so a fresh pad's gain reads 0 dB.
+pub const STAGE_DB: [(&str, f64); 12] = [
+    ("kick", -6.0),
+    ("kick_808", -6.0),
+    ("snare", -18.0),
+    ("clap", -16.0),
+    ("rim", -18.0),
+    ("hat_closed", -18.0),
+    ("hat_open", -16.0),
+    ("shaker", -16.0),
+    ("tom", -14.0),
+    ("perc_1", -16.0),
+    ("perc_2", -16.0),
+    ("crash", -16.0),
+];
+
+/// The peak amplitude `name` is normalized to: [`PEAK`] × its stage.
+pub fn peak_for(name: &str) -> f64 {
+    let db = STAGE_DB
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(0.0, |(_, db)| *db);
+    PEAK * 10f64.powf(db / 20.0)
+}
+
 /// Full-scale positive sample value at 24-bit.
 const FULL_SCALE: f64 = 8_388_607.0;
 /// Hard silence appended after the fade-out, in seconds.
@@ -52,7 +82,7 @@ pub fn generate(out_dir: &Path) -> io::Result<()> {
     fs::create_dir_all(out_dir)?;
     for (i, name) in NAMES.iter().enumerate() {
         let mut buf = synthesize(name, i as u64);
-        finalize(&mut buf);
+        finalize(&mut buf, peak_for(name));
         write_wav(&out_dir.join(format!("{name}.wav")), &buf)?;
     }
     Ok(())
@@ -80,12 +110,12 @@ fn synthesize(name: &str, seed: u64) -> Vec<f64> {
     }
 }
 
-/// Normalizes to -1 dBFS, fades the last [`FADE_S`] to zero, then leaves
-/// [`TAIL_SILENCE_S`] of hard silence at the end.
-fn finalize(buf: &mut [f64]) {
+/// Normalizes to `target` peak, fades the last [`FADE_S`] to zero, then
+/// leaves [`TAIL_SILENCE_S`] of hard silence at the end.
+fn finalize(buf: &mut [f64], target: f64) {
     let peak = buf.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
     if peak > 0.0 {
-        let g = PEAK / peak;
+        let g = target / peak;
         buf.iter_mut().for_each(|x| *x *= g);
     }
     let len = buf.len();

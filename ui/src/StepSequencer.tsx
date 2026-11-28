@@ -39,7 +39,7 @@ import {
   type PatternView,
 } from "./openPattern";
 import { sampleDropTarget } from "./sampleDrag";
-import { loadFileOnPad, PATH_REF } from "./audioDrop";
+import { addPadFromFile, loadFileOnPad, PATH_REF } from "./audioDrop";
 import { addInstrumentTrack, newPatternOnTrack } from "./trackActions";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
@@ -571,6 +571,35 @@ export default function StepSequencer(props: {
     return undefined;
   };
 
+  // A sample dropped anywhere in Steps but on a row becomes a new pad
+  // (rows are nested drop targets, so they win over this one).
+  const [dropNew, setDropNew] = createSignal(false);
+  const onPanelDrop = (sample: string) => {
+    setDropNew(false);
+    const tid = trackId();
+    if (view() !== "grid" || slicer() || readOnly() || tid === undefined) {
+      return;
+    }
+    const key = nextFreeKey();
+    if (key === undefined) {
+      setError({
+        text: "This kit has a pad on every key from 36 to 127. Drop the sample on an existing row to replace its sound.",
+      });
+      return;
+    }
+    if (!sample.startsWith(PATH_REF)) {
+      run({ cmd: "add_pad", args: { track: tid, key, sample } });
+      return;
+    }
+    addPadFromFile(props.transport, tid, key, sample.slice(PATH_REF.length)).then(
+      () => {
+        setError(null);
+        refresh();
+      },
+      (e: unknown) => setError(uiError("add a pad from that sample", e)),
+    );
+  };
+
   const addPad = () => {
     const tid = trackId();
     const key = nextFreeKey();
@@ -617,7 +646,17 @@ export default function StepSequencer(props: {
   });
 
   return (
-    <div class="step-sequencer" data-testid="step-sequencer" tabIndex={-1}>
+    <div
+      class="step-sequencer"
+      data-testid="step-sequencer"
+      tabIndex={-1}
+      ref={(el) =>
+        sampleDropTarget(el, {
+          drop: onPanelDrop,
+          hover: (on) => setDropNew(on && view() === "grid" && !slicer()),
+        })
+      }
+    >
       <Show
         when={view() === "grid"}
         fallback={
@@ -914,13 +953,17 @@ export default function StepSequencer(props: {
             )}
           </For>
           <Show when={!slicer()}>
-            <div class="step-row" data-testid="add-pad-row">
+            <div
+              class="step-row"
+              classList={{ "drop-hover": dropNew() }}
+              data-testid="add-pad-row"
+            >
               <span class="step-row-label" />
               <button
                 type="button"
                 data-testid="add-pad"
                 disabled={nextFreeKey() === undefined}
-                title="Add a pad on the lowest free MIDI key from 36 up — it plays kit:kick until you drop a sample on its row."
+                title="Add a pad on the lowest free MIDI key from 36 up — it plays kit:kick until you drop a sample on its row. Or drop a sample from the Browser below the rows to add a pad with it."
                 onClick={addPad}
               >
                 Add pad

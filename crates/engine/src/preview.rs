@@ -69,6 +69,9 @@ pub struct Preview {
     /// Amp release length in output frames; 0 = the engine's fixed
     /// 64-frame fade (never clicks).
     pub release: u32,
+    /// True: a new preview cuts the sounding ones (sample browser).
+    /// False: it layers on them, so PC-keyboard auditions play chords.
+    pub cuts: bool,
 }
 
 impl Preview {
@@ -89,6 +92,7 @@ impl Preview {
             decay: 0,
             sustain: 1.0,
             release: 0,
+            cuts: true,
         }
     }
 }
@@ -154,6 +158,7 @@ pub fn audition(
         decay: p.decay,
         sustain: p.sustain,
         release: p.release,
+        cuts: false,
     })
 }
 
@@ -211,7 +216,10 @@ pub fn audition_instrument(
             for (i, s) in mono[base..].iter_mut().enumerate() {
                 *s *= (fade - i) as f32 / fade.max(1) as f32;
             }
-            Some(Preview::flat(Arc::from(mono.as_slice()), 0.0, 1.0))
+            Some(Preview {
+                cuts: false,
+                ..Preview::flat(Arc::from(mono.as_slice()), 0.0, 1.0)
+            })
         }
         Instrument::Gm {
             program,
@@ -223,7 +231,10 @@ pub fn audition_instrument(
             let gate = gm::gate_frames(*percussion, u64::from(gate), sr);
             let parts = gm::key_for(*program, *percussion, key, velocity, gate, sr);
             let buffer = gm::render_note(parts)?;
-            Some(Preview::flat(buffer, 0.0, 1.0))
+            Some(Preview {
+                cuts: false,
+                ..Preview::flat(buffer, 0.0, 1.0)
+            })
         }
         Instrument::Sampler {
             mode: SamplerMode::Melodic { sample, root },
@@ -250,6 +261,7 @@ pub fn audition_instrument(
                 decay: 0,
                 sustain: 1.0,
                 release: MIN_FADE,
+                cuts: false,
             })
         }
         Instrument::Slicer {
@@ -271,6 +283,7 @@ pub fn audition_instrument(
                 decay: p.decay,
                 sustain: p.sustain,
                 release: p.release,
+                cuts: false,
             })
         }
         // A kit track auditions its pad — `audition` covers it.

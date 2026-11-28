@@ -480,18 +480,7 @@ fn attack_ramps_from_zero() {
 /// bit-identical to a straight sample copy.
 #[test]
 fn default_pad_output_unchanged() {
-    let (mut core, track) = kit_project(&[(KICK, 0, STEP_TICKS, Some(1.0))]);
-    // The C-296 staging gives preset pads gain_db < 0; reset it so the
-    // pad is all-default again — verbatim output is what this verifies.
-    edit_pad(
-        &mut core,
-        &track,
-        KICK,
-        PadEdit {
-            gain_db: Some(0.0),
-            ..PadEdit::default()
-        },
-    );
+    let (core, _track) = kit_project(&[(KICK, 0, STEP_TICKS, Some(1.0))]);
     let ep = compile(&core.project(), SR);
     let event = &ep.events[0];
     let buffer = &ep.samples[event.sample as usize];

@@ -1,6 +1,7 @@
 import {
   Circle,
   Keyboard,
+  LoaderCircle,
   Metronome,
   Play,
   Redo2,
@@ -11,7 +12,7 @@ import {
   Undo2,
   X,
 } from "lucide-solid";
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createMirror, createTransportMirror } from "./store";
 import { pickTransport } from "./transport";
 import type { Command, Transport } from "./transport";
@@ -40,6 +41,7 @@ import ProjectMenu, { type ProjectMenuApi } from "./ProjectMenu";
 import ViewTabs from "./ViewTabs";
 import { openPatternTarget, viewState } from "./openPattern";
 import { uiError, type UiError } from "./uiError";
+import { importStatus } from "./audioDrop";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
@@ -55,6 +57,23 @@ import { uiError, type UiError } from "./uiError";
 export default function App(props: { transport?: Transport }) {
   const transport = props.transport ?? pickTransport();
   const context = createMirror(transport);
+
+  // index.html's splash fades out once the first project state arrives
+  // — or after 10 s anyway, so a dead engine shows the app's own
+  // messages instead of an endless splash.
+  const hideSplash = () => {
+    const splash = document.getElementById("splash");
+    if (splash === null || splash.classList.contains("is-done")) return;
+    splash.classList.add("is-done");
+    setTimeout(() => splash.remove(), 250);
+  };
+  createEffect(() => {
+    if (context() !== undefined) hideSplash();
+  });
+  onMount(() => {
+    const t = setTimeout(hideSplash, 10_000);
+    onCleanup(() => clearTimeout(t));
+  });
   const transportView = createTransportMirror(transport);
 
   // Right-hand dock holds the Agent panel; Settings docks as a full
@@ -648,6 +667,14 @@ export default function App(props: { transport?: Transport }) {
           >
             <Keyboard />
           </button>
+          <Show when={importStatus()}>
+            {(text) => (
+              <span class="busy-chip" role="status" data-testid="busy-status">
+                <LoaderCircle class="busy-spin" />
+                {text()}
+              </span>
+            )}
+          </Show>
         </div>
         <div class="transport-meter-group">
           <label class="tempo-field">

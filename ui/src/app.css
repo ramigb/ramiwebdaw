@@ -4068,3 +4068,29 @@ button[aria-pressed="true"] {
   font-size: var(--text-xs);
   box-shadow: 0 0 8px var(--accent-glow);
 }
+
+/* Top-bar busy chip (audioDrop.ts importStatus): what the DAW is doing. */
+.busy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
+  max-width: 240px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.busy-chip .busy-spin {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+  animation: busy-spin 0.9s linear infinite;
+}
+@keyframes busy-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

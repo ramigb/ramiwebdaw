@@ -74,15 +74,15 @@ fn kick_and_snare_attack_within_1ms() {
 }
 
 #[test]
-fn every_sound_peaks_at_minus_1_dbfs_and_ends_silent() {
-    // -1 dBFS quantized to 24-bit: 10^(-1/20) * 2^23 ≈ 7478338.
-    let target = rdaw_kit_gen::PEAK * 8_388_608.0;
+fn every_sound_peaks_at_its_staged_level_and_ends_silent() {
     for name in NAMES {
+        // -1 dBFS plus the file's stage, quantized to 24-bit.
+        let target = rdaw_kit_gen::peak_for(name) * 8_388_608.0;
         let (_, samples) = read_kit(name);
         let peak = samples.iter().map(|&v| i64::from(v).abs()).max().unwrap() as f64;
         assert!(
             (peak - target).abs() <= 2.0,
-            "{name}: peak {peak} is not -1 dBFS (target {target})"
+            "{name}: peak {peak} is not its staged level (target {target})"
         );
         let tail = &samples[samples.len() - SAMPLE_RATE as usize / 1000..];
         assert!(

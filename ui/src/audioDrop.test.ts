@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dropAudioFiles } from "./audioDrop";
+import { addPadFromFile, dropAudioFiles, importStatus } from "./audioDrop";
 import type { Command, DispatchResult, Transport } from "./transport";
 
 interface Call {
@@ -125,5 +125,38 @@ describe("dropAudioFiles", () => {
     ).rejects.toThrow('cannot import "/gone.wav"');
 
     expect(names(calls)).toEqual(["begin_tx", "import_audio", "end_tx"]);
+  });
+});
+
+describe("addPadFromFile", () => {
+  it("imports then adds a pad with the audio id, as one undo step", async () => {
+    const { transport, calls } = stubTransport((c) =>
+      c.cmd === "import_audio" ? ok({ audio_id: "a1" }) : ok({}),
+    );
+    await addPadFromFile(transport, "t1", 40, "/lib/Snares/Tight Snare.wav");
+    expect(names(calls)).toEqual(["begin_tx", "import_audio", "add_pad", "end_tx"]);
+    expect(calls[2].args).toEqual({ track: "t1", key: 40, sample: "a1" });
+  });
+
+  it("shows what it imports in the top bar while the import runs", async () => {
+    let release: (r: DispatchResult) => void = () => {};
+    const seen: (string | null)[] = [];
+    const transport: Transport = {
+      dispatch: (cmd: Command) => {
+        if (cmd.cmd !== "import_audio") return Promise.resolve(ok({}));
+        seen.push(importStatus());
+        return new Promise((r) => (release = r));
+      },
+      query: () => Promise.resolve({}),
+      onChange: () => () => {},
+    };
+    const done = addPadFromFile(transport, "t1", 40, "C:\\Samples\\Kick.wav");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(importStatus()).toBe("Importing Kick.wav…");
+    release(ok({ audio_id: "a1" }));
+    await done;
+    expect(importStatus()).toBeNull();
+    expect(seen).toEqual(["Importing Kick.wav…"]);
   });
 });
