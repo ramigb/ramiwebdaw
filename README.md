@@ -20,7 +20,7 @@ An open source DAW (music studio app) for hip hop and electronic music, built ar
 - Sampler, Slicer, Synth and 808, with a built-in starter kit.
 - Playlist with linked patterns, sections and an energy curve that can fill out an arrangement.
 - Recording and non-destructive audio editing: split, fade, normalize, strip silence.
-- Mixer with sends, EQ, reverb, delay, sidechain compressor, limiter and automation.
+- Mixer with sends, EQ, reverb, delay, sidechain compressor, limiter, [Pandora programmable DSP effects](docs/pandora.md), and automation.
 - WAV and MP3 export.
 
 **AI (all optional)**

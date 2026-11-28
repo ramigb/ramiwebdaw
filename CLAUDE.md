@@ -18,7 +18,7 @@ Read before working: `docs/product.md` (what), `docs/architecture.md` (how), `do
 
 ## Workflow
 - Work on the current milestone in `docs/milestones.md`, in order.
-- `scripts/check.sh` must pass before every commit. Add tests with every feature (offline render for sound, Playwright for UI stories written as first-time-user stories).
+- `scripts/check.sh` must pass before every commit (don't run `scripts/check.sh` when the changes don't involve source code and only touch assets or markdown/HTML repo files). Add tests with every feature (offline render for sound, Playwright for UI stories written as first-time-user stories).
 - Regenerate `ui/src/gen/` after changing commands (`rdaw-headless --dump-schema`). Never hand-edit it.
 - Changing the architecture? Log it under "Deviations" in `docs/architecture.md`.
 - **Real-LLM evals (`evals/`) cost quota/money: never run them without Rami's explicit OK** (state calls × model first).
