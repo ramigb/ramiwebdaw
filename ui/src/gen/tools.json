@@ -2595,7 +2595,7 @@
       "name": "fill_from_curve"
     },
     {
-      "description": "Add a pad to a kit-sampler track.\n\n`track`: id of a track whose instrument is a kit sampler (a\n`project.tracks[].id` from `get_context`; an unknown id errors and\nlists the kit track ids). `key`: MIDI note 0–127 that triggers the\npad; it must be free on that kit — if it is taken the error lists\nthe used keys (change that pad with `update_pad` instead).\n`sample`: what the pad plays. Accepted values are `\"kit:<name>\"`\nwhere `<name>` is a starter-kit sample — valid refs:\n`\"kit:kick\"`, `\"kit:kick_808\"`, `\"kit:snare\"`, `\"kit:clap\"`,\n`\"kit:rim\"`, `\"kit:hat_closed\"`, `\"kit:hat_open\"`, `\"kit:shaker\"`,\n`\"kit:tom\"`, `\"kit:perc_1\"`, `\"kit:perc_2\"`, `\"kit:crash\"` (an\nunknown ref errors and lists them). Imported-audio refs arrive\nwith `import_audio`; folder paths are never stored in the doc —\npeers must never receive local paths.\n\nOptional fields default like a fresh pad: `gain_db` −60–12 dB\n(0), `pan` −1–1 (0 = center), `pitch` −24–24 semitones (0),\n`start`/`end` 0–1 fractions of the sample with `start < end`\n(0, 1 = the whole sample), `attack_ms`/`decay_ms` 0–5000 (0),\n`sustain` 0–1 (1), `release_ms` 0–10000 (5), `choke` group 0–16\n(0 = none; pads in the same group cut each other), `mode`\n`\"one_shot\"` (play to the end) or `\"gated\"` (stop at note-off;\ndefault `\"one_shot\"`). Returns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_pad\",\"args\":{\"track\":\"t3f9k1\",\"key\":50,\"sample\":\"kit:rim\",\"choke\":2}}`",
+      "description": "Add a pad to a kit-sampler track.\n\n`track`: id of a track whose instrument is a kit sampler (a\n`project.tracks[].id` from `get_context`; an unknown id errors and\nlists the kit track ids). `key`: MIDI note 0–127 that triggers the\npad; it must be free on that kit — if it is taken the error lists\nthe used keys (change that pad with `update_pad` instead).\n`sample`: what the pad plays. Accepted values are `\"kit:<name>\"`\nwhere `<name>` is a starter-kit sample — valid refs:\n`\"kit:kick\"`, `\"kit:kick_808\"`, `\"kit:snare\"`, `\"kit:clap\"`,\n`\"kit:rim\"`, `\"kit:hat_closed\"`, `\"kit:hat_open\"`, `\"kit:shaker\"`,\n`\"kit:tom\"`, `\"kit:perc_1\"`, `\"kit:perc_2\"`, `\"kit:crash\"` — or\nan imported audio id (a key of `get_context` → `project.audio`,\nreturned by `import_audio`; import a library file first, e.g. a\n`list_library_dir` or `search_samples` path). An unknown ref\nerrors and lists the valid ones. Folder paths are never stored\nin the doc — peers must never receive local paths.\n\nOptional fields default like a fresh pad: `gain_db` −60–12 dB\n(0), `pan` −1–1 (0 = center), `pitch` −24–24 semitones (0),\n`start`/`end` 0–1 fractions of the sample with `start < end`\n(0, 1 = the whole sample), `attack_ms`/`decay_ms` 0–5000 (0),\n`sustain` 0–1 (1), `release_ms` 0–10000 (5), `choke` group 0–16\n(0 = none; pads in the same group cut each other), `mode`\n`\"one_shot\"` (play to the end) or `\"gated\"` (stop at note-off;\ndefault `\"one_shot\"`). Returns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"add_pad\",\"args\":{\"track\":\"t3f9k1\",\"key\":50,\"sample\":\"kit:rim\",\"choke\":2}}`",
       "input_schema": {
         "$defs": {
           "AutoSliceMethod": {
@@ -2985,7 +2985,7 @@
             ]
           },
           "sample": {
-            "description": "Sample ref: `\"kit:<name>\"` for a starter-kit sample.",
+            "description": "Sample ref: `\"kit:<name>\"` for a starter-kit sample, or an\nimported audio id from `import_audio`.",
             "type": "string"
           },
           "start": {
@@ -3022,7 +3022,7 @@
       "name": "add_pad"
     },
     {
-      "description": "Change fields of an existing pad on a kit-sampler track.\n\n`track`: id of a kit-sampler track. `pad`: id of a pad on that kit\n(`get_track` → `track.kind.instrument.mode.pads[].id`; an unknown\nid errors and lists the kit's pads with their keys and samples).\nPass at least one of `key`, `sample`, `gain_db`, `pan`, `pitch`,\n`start`, `end`, `attack_ms`, `decay_ms`, `sustain`, `release_ms`,\n`choke`, `mode` — a call with none errors and lists the field\nnames. Ranges and defaults are the same as `add_pad`. Moving\n`key` onto a key another pad already uses errors and lists the\nused keys; an unknown `sample` errors and lists the valid\n`\"kit:<name>\"` refs. `start`/`end` are checked as a pair against\nthe pad's other value: the effective start must stay < the\neffective end. Fields not passed keep their current value.\nReturns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"update_pad\",\"args\":{\"track\":\"t3f9k1\",\"pad\":\"p8c2d0\",\"pitch\":-2,\"choke\":1}}`",
+      "description": "Change fields of an existing pad on a kit-sampler track.\n\n`track`: id of a kit-sampler track. `pad`: id of a pad on that kit\n(`get_track` → `track.kind.instrument.mode.pads[].id`; an unknown\nid errors and lists the kit's pads with their keys and samples).\nPass at least one of `key`, `sample`, `gain_db`, `pan`, `pitch`,\n`start`, `end`, `attack_ms`, `decay_ms`, `sustain`, `release_ms`,\n`choke`, `mode` — a call with none errors and lists the field\nnames. Ranges and defaults are the same as `add_pad`. Moving\n`key` onto a key another pad already uses errors and lists the\nused keys; `sample` takes the same refs as `add_pad` (a\n`\"kit:<name>\"` or an imported audio id) and an unknown one\nerrors and lists the valid refs. `start`/`end` are checked as a pair against\nthe pad's other value: the effective start must stay < the\neffective end. Fields not passed keep their current value.\nReturns `{\"pad_id\":\"<id>\"}`. Undoable.\n\nExample: `{\"cmd\":\"update_pad\",\"args\":{\"track\":\"t3f9k1\",\"pad\":\"p8c2d0\",\"pitch\":-2,\"choke\":1}}`",
       "input_schema": {
         "$defs": {
           "AutoSliceMethod": {
@@ -3421,7 +3421,7 @@
           },
           "sample": {
             "default": null,
-            "description": "New sample ref (`\"kit:<name>\"` for a starter-kit sample).",
+            "description": "New sample ref (`\"kit:<name>\"` or an imported audio id).",
             "type": [
               "string",
               "null"
@@ -6621,6 +6621,24 @@
       },
       "kind": "query",
       "name": "list_library_folders"
+    },
+    {
+      "description": "List one directory inside a library folder, to browse it.\n\n`path`: a folder from `list_library_folders` or any directory\nunder one (a `path` from an earlier `list_library_dir` entry);\nanything else errors and lists the library folders. Returns\n`{\"path\":\"<canonical dir>\",\"entries\":[{\"name\",\"path\",\"kind\"}...]}`\n— `kind` is `\"dir\"` or `\"file\"`; subfolders come first, then\n`.wav`/`.mp3` files, each group sorted by name. Other files,\nhidden entries and unreadable entries are skipped. At most 2000\nentries; `\"truncated\":true` marks a longer listing (use\n`search_samples` to find files in a huge folder). A file `path`\nworks with `preview_sample` and `import_audio` (then put the\nreturned `audio_id` on a pad with `update_pad`). Local paths\nonly: never saved in the project or synced.\n\nExample: `{\"query\":\"list_library_dir\",\"args\":{\"path\":\"/home/ada/samples/drums\"}}`",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "A library folder or a directory under one.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "list_library_dir"
     },
     {
       "description": "Read the taste memory: the active profile plus every known\nprofile.\n\nReturns `{\"active\": <profile>, \"profiles\":\n[{\"id\",\"name\"}...]}`. `active` is the full profile —\n`{\"id\",\"name\",\"stats\",\"notes\"}` where `stats` holds the learned\naggregates (tempo histogram, swing `{n,mean}`, per-role\n`velocity` ranges, kept-vs-discarded `dice_*` strengths per\nfocus, `mix_offsets_db` per role) — except\n`stats.sound_centroids`, which is summarized per role as\n`{\"n\": <vectors folded in>}` instead of the 512-float vectors.\n`profiles` lists every stored profile's `id` + `name` (pass an\n`id` to `set_active_taste`). `notes` is the free-text list\n`add_taste_note`/`remove_taste_note` edit. Taste memory lives\nin the app data dir, not the project — the same answer\nregardless of the open project.\n\nExample: `{\"query\":\"get_taste\",\"args\":{}}`",

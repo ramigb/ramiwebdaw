@@ -22,9 +22,10 @@
  * broad name search (one query per vowel covers every bundled sample);
  * the hard-coded name list is deliberately not used. Kit hits are
  * draggable onto a step-sequencer row or a melodic sampler (pointer
- * drag in sampleDrag.ts, value `kit:<name>`); folder hits are listed "preview only" — they
- * reach pads through `import_audio` in a later milestone and local
- * paths are never stored in the doc.
+ * drag in sampleDrag.ts, value `kit:<name>`). Your folders open as a
+ * tree (`list_library_dir`); a folder file (tree entry or search hit)
+ * drags as `path:<path>` and a Steps pad row imports it first
+ * (`loadFileOnPad`), so local paths are never stored in the doc.
  */
 import { startSampleDrag } from "./sampleDrag";
 import {
@@ -60,7 +61,7 @@ import {
   Scissors,
 } from "lucide-solid";
 import { createPluginList, type InstalledPlugin } from "./PluginControls";
-import { dropAudioFiles } from "./audioDrop";
+import { dropAudioFiles, PATH_REF } from "./audioDrop";
 import { pickPaths } from "./pickPath";
 import { latestAudioId } from "./latestAudio";
 import ContextMenu, { type MenuItem, type MenuState } from "./ContextMenu";
@@ -145,6 +146,38 @@ function parseHits(reply: unknown): SampleHit[] {
       },
     ];
   });
+}
+
+/** One `list_library_dir` entry. */
+interface DirEntry {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+}
+
+/** `list_library_dir` reply → entries (untrusted: keep well-formed). */
+function parseDirEntries(reply: unknown): DirEntry[] {
+  const entries = (reply as { entries?: unknown })?.entries;
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((e) => {
+    const v = e as Record<string, unknown> | null;
+    return v !== null &&
+      typeof v.name === "string" &&
+      typeof v.path === "string" &&
+      (v.kind === "dir" || v.kind === "file")
+      ? [{ name: v.name, path: v.path, kind: v.kind }]
+      : [];
+  });
+}
+
+/** A library folder's short name: its last two path segments, without
+ * Windows' `\\?\` canonical prefix ("Battery 4 Factory Library / Samples"). */
+export function folderLabel(path: string): string {
+  const parts = path
+    .replace(/^\\\\\?\\/, "")
+    .split(/[\\/]/)
+    .filter((s) => s !== "");
+  return parts.length === 0 ? path : parts.slice(-2).join(" / ");
 }
 
 /** `list_library_folders` reply → folder paths (untrusted). */
@@ -1038,6 +1071,82 @@ export default function Browser(props: {
     );
   };
 
+
+  // Folder tree: which dirs are expanded and their list_library_dir
+  // listings (fetched on first open; "error" when the query failed).
+  const [openDirs, setOpenDirs] = createSignal<ReadonlySet<string>>(new Set());
+  const [dirLists, setDirLists] = createSignal<
+    Record<string, DirEntry[] | "loading" | "error">
+  >({});
+  const toggleDir = (path: string) => {
+    const next = new Set(openDirs());
+    if (next.delete(path)) {
+      setOpenDirs(next);
+      return;
+    }
+    next.add(path);
+    setOpenDirs(next);
+    const cur = dirLists()[path];
+    if (cur !== undefined && cur !== "error") return;
+    setDirLists({ ...dirLists(), [path]: "loading" });
+    props.transport.query({ query: "list_library_dir", args: { path } }).then(
+      (v) => setDirLists({ ...dirLists(), [path]: parseDirEntries(v) }),
+      () => setDirLists({ ...dirLists(), [path]: "error" }),
+    );
+  };
+  const dirNode = (path: string, label: string, depth: number) => {
+    const open = () => openDirs().has(path);
+    const list = () => dirLists()[path];
+    const indent = { "padding-left": `calc(var(--space-2) + ${depth * 12}px)` };
+    return (
+      <li class="browser-dir">
+        <button
+          type="button"
+          class="browser-item browser-folder"
+          data-testid={`folder-node-${label}`}
+          aria-expanded={open()}
+          title={`${path} — click to ${open() ? "close" : "open"} this folder.`}
+          style={indent}
+          onClick={() => toggleDir(path)}
+        >
+          <Show when={open()} fallback={<ChevronRight class="browser-chevron" />}>
+            <ChevronDown class="browser-chevron" />
+          </Show>
+          <span class="browser-item-name">{label}</span>
+        </button>
+        <Show when={open()}>
+          <Show when={list() === "loading"}>
+            <p class="browser-note" style={indent}>Loading…</p>
+          </Show>
+          <Show when={list() === "error"}>
+            <p class="browser-note" style={indent}>
+              Couldn't open this folder. It may have moved; click it to try again.
+            </p>
+          </Show>
+          <Show when={Array.isArray(list()) && (list() as DirEntry[]).length === 0}>
+            <p class="browser-note" style={indent}>No WAV or MP3 files here.</p>
+          </Show>
+          <ul class="browser-list">
+            <For each={Array.isArray(list()) ? (list() as DirEntry[]) : []}>
+              {(e) =>
+                e.kind === "dir" ? (
+                  dirNode(e.path, e.name, depth + 1)
+                ) : (
+                  <div style={{ "padding-left": `${(depth + 1) * 12}px` }}>
+                    {folderFile(
+                      { name: e.name, source: "folder", kind: null, sample: null, path: e.path },
+                      "folder-file",
+                    )}
+                  </div>
+                )
+              }
+            </For>
+          </ul>
+        </Show>
+      </li>
+    );
+  };
+
   const resultItem = (hit: SampleHit) => {
     const ref = kitRef(hit);
     if (ref !== null) {
@@ -1056,18 +1165,31 @@ export default function Browser(props: {
         </li>
       );
     }
+    return folderFile(hit, "result-folder");
+  };
+
+  /** A library file (search hit or folder-tree entry): click previews,
+   * drag onto a Steps pad row loads it there (`path:` payload →
+   * loadFileOnPad), + adds it to the Playlist, right-click for more. */
+  const folderFile = (hit: SampleHit, testPrefix: string) => {
+    const path = hit.path;
+    const audio = path !== null && /\.(wav|mp3)$/i.test(path);
     return (
       <li
         class="browser-item browser-sample browser-folder-hit"
-        data-testid={`result-folder-${hit.name}`}
+        data-testid={`${testPrefix}-${hit.name}`}
         data-source="folder"
+        data-sample-drag={audio ? "" : undefined}
         title={
-          hit.path !== null
-            ? `${hit.path} — click previews it; + adds it to the Playlist; right-click for more.`
+          path !== null
+            ? `${path} — click previews it; drag onto a Steps pad row to play it there; + adds it to the Playlist; right-click for more.`
             : "Folder samples can be previewed; right-click for more."
         }
+        onPointerDown={(e) => {
+          if (audio) startSampleDrag(e, PATH_REF + path, hit.name);
+        }}
         onClick={() => {
-          if (hit.path !== null) preview({ path: hit.path });
+          if (path !== null) preview({ path });
         }}
         onContextMenu={(e) => folderMenu(e, hit)}
       >
@@ -1076,7 +1198,7 @@ export default function Browser(props: {
           <button
             type="button"
             class="icon-btn browser-add"
-            data-testid={`result-folder-add-${hit.name}`}
+            data-testid={`${testPrefix}-add-${hit.name}`}
             aria-label={`Add ${hit.name} to the Playlist`}
             title="Add to the Playlist as a new audio track at bar 1 (right-click for more)."
             onClick={(e) => {
@@ -1653,11 +1775,7 @@ export default function Browser(props: {
           </Show>
           <ul class="browser-list" data-testid="browser-folder-list">
             <For each={folders()}>
-              {(folder) => (
-                <li class="browser-item browser-folder" title={folder}>
-                  {folder}
-                </li>
-              )}
+              {(folder) => dirNode(folder, folderLabel(folder), 0)}
             </For>
           </ul>
           <Show when={folders().length === 0}>

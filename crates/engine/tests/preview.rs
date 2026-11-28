@@ -125,7 +125,7 @@ fn audition_note_plays_pad_for_key() {
 
     // Buffer × the pad's resolved gain (C-296 stages the preset pad to
     // −6 dB; `audition` folds that into `p.gain`) on both channels.
-    let p = audition(&pad, DEFAULT_VELOCITY, SR).expect("audition resolves");
+    let p = audition(&pad, DEFAULT_VELOCITY, SR, None).expect("audition resolves");
     let gain = p.gain;
     let onset: Vec<f32> = p.buffer[..1024].to_vec();
     engine.preview(p);
@@ -150,7 +150,7 @@ fn audition_resolves_pad_params() {
         pan: 1.0,
         ..Pad::default()
     };
-    let p = audition(&pad, 0.5, SR).expect("kit pad resolves");
+    let p = audition(&pad, 0.5, SR, None).expect("kit pad resolves");
     let gain = 10f64.powf(-6.0 / 20.0) as f32 * 0.5;
     assert!((p.gain - gain).abs() < 1e-6, "gain_db × vel: {}", p.gain);
     assert!((p.rate - 2.0).abs() < 1e-6, "+12 semitones: {}", p.rate);
@@ -162,12 +162,16 @@ fn audition_resolves_pad_params() {
         sample: "audio:123".to_string(),
         ..Pad::default()
     };
-    assert!(audition(&bad, 1.0, SR).is_none());
+    assert!(audition(&bad, 1.0, SR, None).is_none());
+    // An imported-audio pad plays the buffer the host decoded for it.
+    let buf: std::sync::Arc<[f32]> = vec![0.5; 64].into();
+    let p = audition(&bad, 1.0, SR, Some(buf)).expect("audio pad resolves");
+    assert_eq!(p.buffer.len(), 64);
     let bad = Pad {
         sample: "kit:triangle".to_string(),
         ..Pad::default()
     };
-    assert!(audition(&bad, 1.0, SR).is_none());
+    assert!(audition(&bad, 1.0, SR, None).is_none());
 }
 
 /// A preview mixes over a rolling transport: an empty playing project

@@ -1472,10 +1472,12 @@ pub enum Command {
     /// where `<name>` is a starter-kit sample — valid refs:
     /// `"kit:kick"`, `"kit:kick_808"`, `"kit:snare"`, `"kit:clap"`,
     /// `"kit:rim"`, `"kit:hat_closed"`, `"kit:hat_open"`, `"kit:shaker"`,
-    /// `"kit:tom"`, `"kit:perc_1"`, `"kit:perc_2"`, `"kit:crash"` (an
-    /// unknown ref errors and lists them). Imported-audio refs arrive
-    /// with `import_audio`; folder paths are never stored in the doc —
-    /// peers must never receive local paths.
+    /// `"kit:tom"`, `"kit:perc_1"`, `"kit:perc_2"`, `"kit:crash"` — or
+    /// an imported audio id (a key of `get_context` → `project.audio`,
+    /// returned by `import_audio`; import a library file first, e.g. a
+    /// `list_library_dir` or `search_samples` path). An unknown ref
+    /// errors and lists the valid ones. Folder paths are never stored
+    /// in the doc — peers must never receive local paths.
     ///
     /// Optional fields default like a fresh pad: `gain_db` −60–12 dB
     /// (0), `pan` −1–1 (0 = center), `pitch` −24–24 semitones (0),
@@ -1493,7 +1495,8 @@ pub enum Command {
         /// MIDI note 0–127 that triggers the pad; must be free on the
         /// kit.
         key: u64,
-        /// Sample ref: `"kit:<name>"` for a starter-kit sample.
+        /// Sample ref: `"kit:<name>"` for a starter-kit sample, or an
+        /// imported audio id from `import_audio`.
         sample: String,
         /// Pad gain in dB, −60–12; default 0.
         #[serde(default)]
@@ -1541,8 +1544,9 @@ pub enum Command {
     /// `choke`, `mode` — a call with none errors and lists the field
     /// names. Ranges and defaults are the same as `add_pad`. Moving
     /// `key` onto a key another pad already uses errors and lists the
-    /// used keys; an unknown `sample` errors and lists the valid
-    /// `"kit:<name>"` refs. `start`/`end` are checked as a pair against
+    /// used keys; `sample` takes the same refs as `add_pad` (a
+    /// `"kit:<name>"` or an imported audio id) and an unknown one
+    /// errors and lists the valid refs. `start`/`end` are checked as a pair against
     /// the pad's other value: the effective start must stay < the
     /// effective end. Fields not passed keep their current value.
     /// Returns `{"pad_id":"<id>"}`. Undoable.
@@ -1556,7 +1560,7 @@ pub enum Command {
         /// New MIDI note 0–127; must be free on the kit.
         #[serde(default)]
         key: Option<u64>,
-        /// New sample ref (`"kit:<name>"` for a starter-kit sample).
+        /// New sample ref (`"kit:<name>"` or an imported audio id).
         #[serde(default)]
         sample: Option<String>,
         /// New gain in dB, −60–12.
@@ -3665,6 +3669,27 @@ pub enum Query {
     /// Example: `{"query":"list_library_folders","args":{}}`
     ListLibraryFolders {},
 
+    /// List one directory inside a library folder, to browse it.
+    ///
+    /// `path`: a folder from `list_library_folders` or any directory
+    /// under one (a `path` from an earlier `list_library_dir` entry);
+    /// anything else errors and lists the library folders. Returns
+    /// `{"path":"<canonical dir>","entries":[{"name","path","kind"}...]}`
+    /// — `kind` is `"dir"` or `"file"`; subfolders come first, then
+    /// `.wav`/`.mp3` files, each group sorted by name. Other files,
+    /// hidden entries and unreadable entries are skipped. At most 2000
+    /// entries; `"truncated":true` marks a longer listing (use
+    /// `search_samples` to find files in a huge folder). A file `path`
+    /// works with `preview_sample` and `import_audio` (then put the
+    /// returned `audio_id` on a pad with `update_pad`). Local paths
+    /// only: never saved in the project or synced.
+    ///
+    /// Example: `{"query":"list_library_dir","args":{"path":"/home/ada/samples/drums"}}`
+    ListLibraryDir {
+        /// A library folder or a directory under one.
+        path: String,
+    },
+
     /// Read the taste memory: the active profile plus every known
     /// profile.
     ///
@@ -4311,6 +4336,7 @@ impl Query {
             Query::GetMeters {} => "get_meters",
             Query::ListAudioDevices {} => "list_audio_devices",
             Query::ListLibraryFolders {} => "list_library_folders",
+            Query::ListLibraryDir { .. } => "list_library_dir",
             Query::GetTaste {} => "get_taste",
             Query::SearchSamples { .. } => "search_samples",
             Query::ScaleNotes { .. } => "scale_notes",

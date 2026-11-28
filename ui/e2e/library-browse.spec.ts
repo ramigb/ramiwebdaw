@@ -1,0 +1,73 @@
+import { expect, test } from "@playwright/test";
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { cleanup, expectNoRawError, freshDefaultProject } from "./firstTime.helpers";
+
+// e2e/node.d.ts declares only the fs calls the other specs need.
+declare module "node:fs" {
+  export function copyFileSync(src: string, dest: string): void;
+  export function mkdirSync(path: string): void;
+  export function mkdtempSync(prefix: string): string;
+  export function realpathSync(path: string): string;
+  export function rmSync(
+    path: string,
+    options?: { force?: boolean; recursive?: boolean },
+  ): void;
+}
+declare module "node:path" {
+  export function dirname(path: string): string;
+}
+
+// First-time-user story (Rami, 2026-11-28: "it shows but it's broken"):
+// I add my sample folder, open it like a file tree, and drag a snare
+// from a subfolder onto a Steps pad row. The row now plays that file
+// and is named after it, and the whole drop is one undo step.
+
+let dir = "";
+test.afterEach(async ({ page }) => {
+  await cleanup(page);
+  if (dir !== "") rmSync(dir, { force: true, recursive: true });
+});
+
+test("browse a library folder and drag a file onto a Steps pad", async ({
+  page,
+}, testInfo) => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "rdaw-browse-")));
+  const kit = join(dirname(testInfo.file), "..", "..", "assets", "kit");
+  mkdirSync(join(dir, "Snares"));
+  copyFileSync(join(kit, "snare.wav"), join(dir, "Snares", "Tight Snare.wav"));
+
+  await freshDefaultProject(page);
+  await page.keyboard.press("F6");
+  await expect(page.getByTestId("step-grid")).toBeVisible();
+
+  await page.getByTestId("browser-add-folder").click();
+  await page.getByTestId("browser-folder-input").fill(dir);
+  await page.getByTestId("browser-folder-submit").click();
+
+  const name = dir.split("/").pop()!;
+  await page
+    .getByTestId("browser-folder-list")
+    .getByRole("button", { name: new RegExp(name) })
+    .first()
+    .click();
+  await page.getByTestId("folder-node-Snares").click();
+  const file = page.getByTestId("folder-file-Tight Snare.wav");
+  await file.scrollIntoViewIfNeeded();
+
+  const from = await file.boundingBox();
+  const to = await page.getByTestId("step-row-36").boundingBox();
+  expect(from && to).toBeTruthy();
+  await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to!.x + 40, to!.y + to!.height / 2, { steps: 12 });
+  await expect(page.getByTestId("step-row-36")).toHaveClass(/drop-hover/);
+  await page.mouse.up();
+  await expect(page.getByTestId("pad-name-36")).toContainText("Tight Snare");
+
+  // One undo puts the kick back.
+  await page.keyboard.press("Control+z");
+  await expect(page.getByTestId("pad-name-36")).toContainText("kick");
+  await expectNoRawError(page);
+});

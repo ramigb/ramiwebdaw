@@ -2852,7 +2852,10 @@ impl Dispatcher {
             } => {
                 let vel = velocity.unwrap_or(DEFAULT_VELOCITY);
                 match self.core.audition_target(track, *key)? {
-                    AuditionTarget::Pad(pad) => audition(&pad, vel, sample_rate),
+                    AuditionTarget::Pad(pad) => {
+                        let audio = self.audio_for(&pad.sample, sample_rate);
+                        audition(&pad, vel, sample_rate, audio)
+                    }
                     AuditionTarget::Instrument(Instrument::Plugin { .. }) => {
                         self.rack.get(track)?.audition(PluginNote {
                             offset: 0,
@@ -2893,6 +2896,13 @@ impl Dispatcher {
         let Instrument::Slicer { audio, .. } = instrument else {
             return None;
         };
+        self.audio_for(audio, sample_rate)
+    }
+
+    /// The decoded buffer of imported audio `id` (a slicer source or an
+    /// audio-id pad sample); `None` for a non-audio ref or an
+    /// unsynced/undecodable blob.
+    fn audio_for(&mut self, audio: &str, sample_rate: u32) -> Option<Arc<[f32]>> {
         let project = self.core.project();
         let file = project.audio.get(audio)?;
         if self.audio_decode_failed.contains(&file.hash) {
@@ -4603,6 +4613,7 @@ mod tests {
                 "get_meters",
                 "list_audio_devices",
                 "list_library_folders",
+                "list_library_dir",
                 "get_taste",
                 "search_samples",
                 "scale_notes",

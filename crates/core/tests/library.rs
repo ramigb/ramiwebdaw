@@ -294,3 +294,48 @@ fn search_skips_non_audio_files() {
     #[cfg(unix)]
     assert!(!folder.contains(&"kick_outside"));
 }
+
+/// `list_library_dir` browses a library folder: subfolders first, then
+/// .wav/.mp3 files, hidden and other files skipped; a path outside
+/// every library folder is refused and lists the folders.
+#[test]
+fn list_library_dir_browses_inside_folders_only() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("Kicks")).unwrap();
+    fs::create_dir(dir.path().join(".hidden")).unwrap();
+    for f in ["b.wav", "a.MP3", "notes.txt", ".x.wav"] {
+        fs::write(dir.path().join(f), b"x").unwrap();
+    }
+    fs::write(dir.path().join("Kicks").join("k1.wav"), b"x").unwrap();
+    let outside = TempDir::new().unwrap();
+
+    let mut core = Core::new_empty();
+    let root = add_folder(&mut core, dir.path())["folders"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v = core
+        .query(Query::ListLibraryDir { path: root.clone() })
+        .expect("list_library_dir");
+    let got: Vec<(&str, &str)> = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["name"].as_str().unwrap(), e["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        got,
+        [("Kicks", "dir"), ("a.MP3", "file"), ("b.wav", "file")]
+    );
+
+    let sub = v["entries"][0]["path"].as_str().unwrap().to_string();
+    let v = core.query(Query::ListLibraryDir { path: sub }).unwrap();
+    assert_eq!(v["entries"][0]["name"], "k1.wav");
+
+    let e = core
+        .query(Query::ListLibraryDir {
+            path: outside.path().to_string_lossy().into_owned(),
+        })
+        .unwrap_err();
+    assert!(e.message.contains(&root), "{}", e.message);
+}

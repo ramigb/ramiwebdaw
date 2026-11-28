@@ -177,12 +177,32 @@ describe("browser", () => {
     expect(utils.getByTestId("kit-sample-kick")).toBeTruthy();
   });
 
+  it("a library folder opens as a tree of its audio files", async () => {
+    const transport = new FakeTransport({
+      library: {
+        folders: ["/samples"],
+        files: ["/samples/drums/k.wav", "/samples/a.mp3", "/samples/x.txt"],
+      },
+    });
+    const utils = render(() => <Browser transport={transport} />);
+    const root = await waitFor(() => utils.getByTestId("folder-node-samples"));
+    fireEvent.click(root);
+    const sub = await waitFor(() => utils.getByTestId("folder-node-drums"));
+    expect(utils.getByTestId("folder-file-a.mp3")).toBeTruthy();
+    expect(utils.queryByTestId("folder-file-x.txt")).toBeNull();
+    fireEvent.click(sub);
+    const k = await waitFor(() => utils.getByTestId("folder-file-k.wav"));
+    expect(k.hasAttribute("data-sample-drag")).toBe(true);
+    fireEvent.click(sub);
+    expect(utils.queryByTestId("folder-file-k.wav")).toBeNull();
+  });
+
   it("lists library folders and dispatches add_library_folder", async () => {
     const transport = new FakeTransport({ library: LIBRARY });
     const utils = render(() => <Browser transport={transport} />);
     await waitFor(() =>
       expect(utils.getByTestId("browser-folder-list").textContent).toContain(
-        "/samples/drums",
+        "samples / drums",
       ),
     );
 
@@ -202,7 +222,7 @@ describe("browser", () => {
     });
     await waitFor(() =>
       expect(utils.getByTestId("browser-folder-list").textContent).toContain(
-        "/samples/new",
+        "samples / new",
       ),
     );
   });
@@ -226,7 +246,7 @@ describe("browser", () => {
     expect(line.getAttribute("title")).toContain("does not exist");
   });
 
-  it("folder results are listed but not draggable", async () => {
+  it("folder results drag as a path: ref", async () => {
     const transport = new FakeTransport({ library: LIBRARY });
     const utils = render(() => <Browser transport={transport} />);
     fireEvent.input(utils.getByTestId("browser-search"), {
@@ -235,7 +255,7 @@ describe("browser", () => {
     const item = await waitFor(() =>
       utils.getByTestId("result-folder-deep_kick_01"),
     );
-    expect(item.hasAttribute("data-sample-drag")).toBe(false);
+    expect(item.hasAttribute("data-sample-drag")).toBe(true);
     // A visible "+" adds it to the Playlist (the right-click menu's
     // "Add to the Playlist" is only a shortcut for it).
     expect(

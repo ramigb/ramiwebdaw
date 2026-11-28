@@ -596,3 +596,68 @@ fn garbage_pad_fields_are_clamped_not_dropped() {
         );
     }
 }
+
+/// A pad can play an imported file: `update_pad`/`add_pad` take an
+/// `import_audio` id, name the pad after the file in History, and an
+/// unknown ref lists both kit refs and the imported ids.
+#[test]
+fn pad_takes_an_imported_audio_id() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let wav = dir.path().join("Snare Tight.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(&wav, spec).unwrap();
+    for i in 0..4800 {
+        w.write_sample(((i % 100) * 50) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+
+    let mut core = Core::new_empty();
+    let track = add_track(&mut core);
+    let audio = core
+        .dispatch(
+            Command::ImportAudio {
+                path: wav.to_string_lossy().into_owned(),
+            },
+            user(),
+        )
+        .expect("import_audio")
+        .value["audio_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let pad = kit_pads(&core, &track)[0].id.clone();
+    core.dispatch(
+        PadOpts {
+            sample: Some(audio.clone()),
+            ..PadOpts::default()
+        }
+        .update(&track, &pad),
+        user(),
+    )
+    .expect("update_pad with an audio id");
+    let p = kit_pads(&core, &track)
+        .into_iter()
+        .find(|p| p.id == pad)
+        .unwrap();
+    assert_eq!(p.sample, audio);
+    let hist = core
+        .query(rdaw_core::Query::UndoHistory { limit: None })
+        .unwrap()
+        .to_string();
+    assert!(hist.contains("Snare Tight.wav"), "{hist}");
+
+    core.dispatch(add_pad(&track, 90, &audio), user())
+        .expect("add_pad with an audio id");
+
+    let e = core
+        .dispatch(add_pad(&track, 91, "nope"), user())
+        .unwrap_err();
+    assert!(e.message.contains("kit:kick"), "{}", e.message);
+    assert!(e.message.contains(&audio), "{}", e.message);
+}

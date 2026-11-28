@@ -39,6 +39,7 @@ import {
   type PatternView,
 } from "./openPattern";
 import { sampleDropTarget } from "./sampleDrag";
+import { loadFileOnPad, PATH_REF } from "./audioDrop";
 import { addInstrumentTrack, newPatternOnTrack } from "./trackActions";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { effectivePad, padLabel, setPadPick } from "./padSelection";
@@ -76,7 +77,10 @@ interface RowView {
 /** `get_track` reply → rows + whether the instrument is a slicer. The
  * reply is untrusted: keep only valid pads/markers and fall back the
  * way materialize does. */
-function parseRows(reply: unknown): { rows: RowView[]; slicer: boolean } {
+function parseRows(
+  reply: unknown,
+  audio?: Record<string, { name?: unknown }>,
+): { rows: RowView[]; slicer: boolean } {
   const track = (reply as { track?: unknown })?.track;
   const instrument = (track as { kind?: { instrument?: unknown } })?.kind
     ?.instrument;
@@ -128,7 +132,7 @@ function parseRows(reply: unknown): { rows: RowView[]; slicer: boolean } {
       return [
         {
           key,
-          label: padLabel((p as { sample?: unknown }).sample),
+          label: padLabel((p as { sample?: unknown }).sample, audio),
           pad: { id },
         },
       ];
@@ -185,7 +189,7 @@ export default function StepSequencer(props: {
       props.transport.query({ query: "get_track", args: { track: tid } }).then(
         (v) => {
           if (mine !== seq) return;
-          const parsed = parseRows(v);
+          const parsed = parseRows(v, props.context()?.project.audio);
           setRows(parsed.rows);
           setSlicer(parsed.slicer);
         },
@@ -530,6 +534,17 @@ export default function StepSequencer(props: {
     if (row.pad === null) return;
     const tid = trackId();
     if (tid === undefined) return;
+    if (sample.startsWith(PATH_REF)) {
+      if (readOnly()) return;
+      loadFileOnPad(props.transport, tid, row.pad.id, sample.slice(PATH_REF.length)).then(
+        () => {
+          setError(null);
+          refresh();
+        },
+        (e: unknown) => setError(uiError("load that sample on the pad", e)),
+      );
+      return;
+    }
     run({
       cmd: "update_pad",
       args: { track: tid, pad: row.pad.id, sample },
@@ -818,7 +833,7 @@ export default function StepSequencer(props: {
                       classList={{ selected: pad.id === selPadId() }}
                       data-testid={`pad-name-${row.key}`}
                       aria-pressed={pad.id === selPadId()}
-                      title={`Pad ${row.label}, MIDI note ${row.key} — click to hear it and edit its settings in the Instrument panel; drop a kit sample here to change what it plays.`}
+                      title={`Pad ${row.label}, MIDI note ${row.key} — click to hear it and edit its settings in the Instrument panel; drop a sample from the Browser here to change what it plays.`}
                       onClick={() => {
                         const tid = trackId();
                         if (tid !== undefined) {

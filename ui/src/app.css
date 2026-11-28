@@ -489,6 +489,27 @@ select:focus {
   cursor: grab;
 }
 
+/* Library folder tree rows: a full-width flat button, chevron + name. */
+button.browser-folder {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  background: none;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.browser-folder:hover {
+  background: var(--bg-3);
+  color: var(--text-primary);
+}
+
+.browser-folder-hit[data-sample-drag] {
+  cursor: grab;
+}
+
 .browser-item[draggable="true"]:hover {
   background: var(--bg-2);
   color: var(--text-primary);

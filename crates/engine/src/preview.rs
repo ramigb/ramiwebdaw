@@ -125,13 +125,21 @@ pub fn wav_file(path: &Path, gain_db: f64, out_sample_rate: u32) -> Option<Previ
 /// rate, start/end trims and the ADSR — minus timeline position,
 /// choke and note-off (an audition is a one instant hit: a gated pad
 /// rings its sample out rather than stopping at a note length).
-/// `None` when the pad's sample ref can't resolve (non-`kit:` or
-/// unknown kit name).
+/// `audio` is the decoded buffer of an imported-audio pad (the host's
+/// decode cache); `kit:` pads ignore it. `None` when the sample
+/// can't resolve (unknown kit name, no or empty buffer).
 ///
 /// [`compile`]: crate::compile
-pub fn audition(pad: &Pad, velocity: f64, out_sample_rate: u32) -> Option<Preview> {
-    let name = pad.sample.strip_prefix("kit:")?;
-    let buffer = kit::buffer(name)?;
+pub fn audition(
+    pad: &Pad,
+    velocity: f64,
+    out_sample_rate: u32,
+    audio: Option<Arc<[f32]>>,
+) -> Option<Preview> {
+    let buffer = match pad.sample.strip_prefix("kit:") {
+        Some(name) => kit::buffer(name)?,
+        None => audio.filter(|b| !b.is_empty())?,
+    };
     let p = pad_params(pad, 0, buffer.len(), out_sample_rate);
     let vel = clamp_finite(velocity, 0.0, 1.0, rdaw_core::DEFAULT_VELOCITY);
     Some(Preview {

@@ -1299,6 +1299,7 @@ impl Core {
             Query::ListLibraryFolders {} => Ok(json!({
                 "folders": self.library_folders,
             })),
+            Query::ListLibraryDir { path } => self.list_library_dir(&path),
             Query::GetTaste {} => Ok(self.get_taste()),
             Query::SearchSamples {
                 query,
@@ -9150,7 +9151,7 @@ impl Core {
     ) -> Result<DispatchOk, CoreError> {
         let project = self.doc.materialize().project;
         let pads = kit_track_pads(&project, track)?;
-        check_pad_args(&args)?;
+        check_pad_args(&args, &project.audio)?;
         let Some(key) = args.key else {
             return Err(invalid_args(
                 "add_pad requires \"key\" (the MIDI note 0–127 that triggers the pad). Example: {\"track\":\"<track_id>\",\"key\":50,\"sample\":\"kit:rim\"}",
@@ -9175,7 +9176,7 @@ impl Core {
         let pad_id = self.next_id();
         let pid = pad_id.clone();
         let tid = track.to_string();
-        let label = pad_label(&sample).to_string();
+        let label = pad_display(&project.audio, &sample);
         self.commit(
             origin.clone(),
             &format!("Add pad \"{label}\" on key {key}"),
@@ -9230,7 +9231,7 @@ impl Core {
             .iter()
             .find(|p| p.id == pad)
             .ok_or_else(|| unknown_pad_err(track, pads, pad))?;
-        check_pad_args(&args)?;
+        check_pad_args(&args, &project.audio)?;
         if let Some(key) = args.key {
             if let Some(e) = duplicate_pad_key_err(track, pads, key as u8, Some(pad)) {
                 return Err(e);
@@ -9246,7 +9247,10 @@ impl Core {
         }
         let pid = pad.to_string();
         let tid = track.to_string();
-        let label = pad_label(args.sample.as_deref().unwrap_or(&current.sample)).to_string();
+        let label = pad_display(
+            &project.audio,
+            args.sample.as_deref().unwrap_or(&current.sample),
+        );
         self.commit(
             origin.clone(),
             &format!("Update pad \"{label}\""),
@@ -10600,6 +10604,82 @@ impl Core {
         }
     }
 
+    /// Canonicalize `path` and require it under a library folder — the
+    /// only local paths preview/browse may read. Errors list the folders.
+    fn library_path(&self, path: &str, verb: &str) -> Result<PathBuf, CoreError> {
+        let folders = if self.library_folders.is_empty() {
+            "(none — add one with add_library_folder)".to_string()
+        } else {
+            self.library_folders.join(", ")
+        };
+        let canon = fs::canonicalize(path).map_err(|_| {
+            invalid_args(format!(
+                "cannot {verb} \"{path}\": not an existing path. Paths must be under a library folder: {folders}"
+            ))
+        })?;
+        if !self
+            .library_folders
+            .iter()
+            .any(|f| canon.starts_with(Path::new(f)))
+        {
+            return Err(invalid_args(format!(
+                "cannot {verb} \"{path}\": \"{}\" is not under a library folder — arbitrary paths are never read. Use a path under: {folders} (from list_library_dir or search_samples folder hits)",
+                canon.display()
+            )));
+        }
+        Ok(canon)
+    }
+
+    /// `list_library_dir`: subfolders then .wav/.mp3 files of one
+    /// directory under a library folder, capped at
+    /// [`LIBRARY_DIR_MAX`] entries.
+    fn list_library_dir(&self, path: &str) -> Result<Value, CoreError> {
+        let canon = self.library_path(path, "list")?;
+        let rd = fs::read_dir(&canon).map_err(|_| {
+            invalid_args(format!(
+                "cannot list \"{path}\": not a readable directory. Pass a folder from list_library_folders or a \"dir\" entry's path"
+            ))
+        })?;
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            let p = entry.path().to_string_lossy().into_owned();
+            if ft.is_dir() {
+                dirs.push((name, p));
+            } else if ft.is_file()
+                && Path::new(&name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("mp3"))
+            {
+                files.push((name, p));
+            }
+        }
+        let by_name = |a: &(String, String), b: &(String, String)| {
+            a.0.to_lowercase().cmp(&b.0.to_lowercase())
+        };
+        dirs.sort_by(by_name);
+        files.sort_by(by_name);
+        let total = dirs.len() + files.len();
+        let entries: Vec<Value> = dirs
+            .into_iter()
+            .map(|(n, p)| (n, p, "dir"))
+            .chain(files.into_iter().map(|(n, p)| (n, p, "file")))
+            .take(LIBRARY_DIR_MAX)
+            .map(|(name, path, kind)| json!({ "name": name, "path": path, "kind": kind }))
+            .collect();
+        let mut v = json!({ "path": canon.to_string_lossy(), "entries": entries });
+        if total > LIBRARY_DIR_MAX {
+            v["truncated"] = json!(true);
+        }
+        Ok(v)
+    }
+
     /// Resolve `path` to a canonical `.wav` file under a library
     /// folder plus its file stem — the only files a preview may read.
     /// Every failure lists the library folders so the caller can fix
@@ -10610,21 +10690,7 @@ impl Core {
         } else {
             self.library_folders.join(", ")
         };
-        let canon = fs::canonicalize(path).map_err(|_| {
-            invalid_args(format!(
-                "cannot preview \"{path}\": not an existing path. Preview paths must canonicalize to a file under a library folder: {folders}"
-            ))
-        })?;
-        if !self
-            .library_folders
-            .iter()
-            .any(|f| canon.starts_with(Path::new(f)))
-        {
-            return Err(invalid_args(format!(
-                "cannot preview \"{path}\": \"{}\" is not under a library folder — arbitrary paths are never read. Preview files under: {folders} (use search_samples folder hits for `path`)",
-                canon.display()
-            )));
-        }
+        let canon = self.library_path(path, "preview")?;
         if !canon.is_file() {
             return Err(invalid_args(format!(
                 "cannot preview \"{path}\": \"{}\" is not a file. Pass a file path from a search_samples folder hit under: {folders}",
@@ -12744,7 +12810,7 @@ fn kit_track_pads<'p>(project: &'p Project, track: &str) -> Result<&'p [Pad], Co
 /// Validates every `Some` field of `args` against the pad ranges.
 /// Out-of-range args are errors (never clamps) naming the field and
 /// its range.
-fn check_pad_args(args: &PadArgs) -> Result<(), CoreError> {
+fn check_pad_args(args: &PadArgs, audio: &BTreeMap<String, AudioFile>) -> Result<(), CoreError> {
     if let Some(key) = args.key {
         if key > 127 {
             return Err(invalid_args(format!(
@@ -12753,7 +12819,22 @@ fn check_pad_args(args: &PadArgs) -> Result<(), CoreError> {
         }
     }
     if let Some(sample) = &args.sample {
-        check_pad_sample(sample)?;
+        if !audio.contains_key(sample) {
+            check_pad_sample(sample).map_err(|e| {
+                if audio.is_empty() {
+                    return e;
+                }
+                let ids = audio
+                    .iter()
+                    .map(|(id, f)| format!("\"{id}\" ({})", f.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                invalid_args(format!(
+                    "{}. Imported audio ids also work: {ids}",
+                    e.message
+                ))
+            })?;
+        }
     }
     check_pad_range("gain_db", args.gain_db, PAD_GAIN_MIN_DB, PAD_GAIN_MAX_DB)?;
     check_pad_range("pan", args.pan, PAD_PAN_MIN, PAD_PAN_MAX)?;
@@ -13059,6 +13140,18 @@ fn unmapped_key_err(track: &str, pads: &[Pad], key: u8) -> CoreError {
     } else {
         format!("key {key} has no pad on track \"{track}\". Keys on this kit: {keys}")
     })
+}
+
+/// `list_library_dir` entry cap — enough for any sane sample folder,
+/// small enough for an LLM reply.
+const LIBRARY_DIR_MAX: usize = 2000;
+
+/// A pad's human name: the imported file's name for an audio-id
+/// sample, else [`pad_label`].
+fn pad_display(audio: &BTreeMap<String, AudioFile>, sample: &str) -> String {
+    audio
+        .get(sample)
+        .map_or_else(|| pad_label(sample).to_string(), |f| f.name.clone())
 }
 
 /// Short pad label for commit messages: the kit sample name without

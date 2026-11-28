@@ -37,9 +37,18 @@ export function effectivePad<T extends { id: string }>(
   return pads[0];
 }
 
-/** `kit:<name>` sample refs label their pad `<name>`; anything else
- * shows as "pad" (shared by Steps rows and the strip's pad picker). */
-export const padLabel = (sample: unknown): string =>
-  typeof sample === "string" && sample !== ""
-    ? sample.replace(/^kit:/, "")
-    : "pad";
+/** `kit:<name>` sample refs label their pad `<name>`; an imported
+ * audio id shows its file name (from `project.audio`) without the
+ * extension; anything else shows as "pad" (shared by Steps rows and
+ * the strip's pad picker). */
+export const padLabel = (
+  sample: unknown,
+  audio?: Record<string, { name?: unknown }>,
+): string => {
+  if (typeof sample !== "string" || sample === "") return "pad";
+  const file = audio?.[sample]?.name;
+  if (typeof file === "string" && file !== "") {
+    return file.replace(/\.(wav|mp3)$/i, "");
+  }
+  return sample.replace(/^kit:/, "");
+};

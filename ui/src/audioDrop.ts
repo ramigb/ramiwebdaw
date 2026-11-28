@@ -19,6 +19,40 @@ import { DispatchError } from "./uiError";
  * still caught there. */
 const AUDIO_PATH = /\.(wav|mp3)$/i;
 
+/** Drag payload prefix for a library file (Browser folder tree/hits):
+ * `path:<absolute path>`. Kit samples drag as `kit:<name>`. UI-only —
+ * a path never reaches the doc; the drop imports it first. */
+export const PATH_REF = "path:";
+
+/**
+ * A library file dropped on a kit pad: `import_audio` then
+ * `update_pad` with the returned `audio_id`, in ONE `begin_tx`…`end_tx`
+ * (one undo step). Rejects like dropAudioFiles.
+ */
+export async function loadFileOnPad(
+  transport: Transport,
+  track: string,
+  pad: string,
+  path: string,
+): Promise<void> {
+  const send = async (cmd: Command): Promise<unknown> => {
+    const r = await transport.dispatch(cmd);
+    if (!r.ok) throw new DispatchError(r.error.code, r.error.message);
+    return r.value;
+  };
+  await send({ cmd: "begin_tx", args: { label: "Load sample on pad" } });
+  try {
+    const v = await send({ cmd: "import_audio", args: { path } });
+    const audio = (v as { audio_id?: unknown }).audio_id;
+    if (typeof audio !== "string") {
+      throw new Error("import_audio returned no audio_id");
+    }
+    await send({ cmd: "update_pad", args: { track, pad, sample: audio } });
+  } finally {
+    await transport.dispatch({ cmd: "end_tx", args: {} }).catch(() => {});
+  }
+}
+
 /** Where a drop landed: `track` is the hovered lane's track id when
  * that lane is an AUDIO track (anything else — an instrument lane,
  * the ruler, empty space — leaves it undefined and one audio track is

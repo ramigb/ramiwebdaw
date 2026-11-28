@@ -224,7 +224,10 @@ interface PadView {
   mode: "one_shot" | "gated";
 }
 
-function parsePads(track: ContextTrack | undefined): PadView[] {
+function parsePads(
+  track: ContextTrack | undefined,
+  audio?: Record<string, { name?: unknown }>,
+): PadView[] {
   const pads = track?.kind?.instrument?.mode?.pads;
   if (!Array.isArray(pads)) return [];
   return pads.flatMap((p) => {
@@ -251,7 +254,7 @@ function parsePads(track: ContextTrack | undefined): PadView[] {
     const choke =
       typeof c === "number" && Number.isInteger(c) && c >= 0 && c <= 16 ? c : 0;
     const mode = v.mode === "gated" ? "gated" : "one_shot";
-    return [{ id, key, label: padLabel(v.sample), values, choke, mode }];
+    return [{ id, key, label: padLabel(v.sample, audio), values, choke, mode }];
   });
 }
 
@@ -774,7 +777,7 @@ export default function InstrumentPanel(props: {
 
   // Kit pads: the strip edits the pick from Steps' pad-name buttons,
   // or the kit's first pad by default (padSelection.ts).
-  const pads = createMemo(() => (kind() === "kit" ? parsePads(track()) : []));
+  const pads = createMemo(() => (kind() === "kit" ? parsePads(track(), props.context()?.project.audio) : []));
   const pad = createMemo(() => effectivePad(trackId(), pads()));
 
   // The open pattern's row lengths feed the strip's Row length field —
@@ -1316,7 +1319,8 @@ export default function InstrumentPanel(props: {
     if (kind() !== "melodic" || tid === undefined || !d) return;
     if (!d.values?.includes(ref)) {
       setError({
-        text: `Only starter-kit samples load here for now (got ${ref}).`,
+        text: "Only starter-kit samples load on a melodic sampler for now. Drop folder samples on a Steps pad row instead.",
+        detail: ref,
       });
       return;
     }
