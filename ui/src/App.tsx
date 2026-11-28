@@ -3,6 +3,8 @@ import {
   Keyboard,
   LoaderCircle,
   Metronome,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   Redo2,
   Repeat,
@@ -81,6 +83,26 @@ export default function App(props: { transport?: Transport }) {
   const [agentOpen, setAgentOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const toggleAgent = () => setAgentOpen((open) => !open);
+  // Browser visibility is a UI layout preference (localStorage), not project state.
+  const BROWSER_KEY = "rdaw.browser.hidden";
+  const [browserOpen, setBrowserOpen] = createSignal(
+    (() => {
+      try {
+        return localStorage.getItem(BROWSER_KEY) !== "1";
+      } catch {
+        return true;
+      }
+    })(),
+  );
+  const toggleBrowser = () => {
+    const open = !browserOpen();
+    setBrowserOpen(open);
+    try {
+      localStorage.setItem(BROWSER_KEY, open ? "0" : "1");
+    } catch {
+      // Storage unavailable: the choice lasts for this session.
+    }
+  };
   const toggleSettings = () => setSettingsOpen((open) => !open);
   let settingsButton: HTMLButtonElement | undefined;
   // ProjectMenu registers its Save here — Ctrl+S/Cmd+S runs it.
@@ -452,6 +474,16 @@ export default function App(props: { transport?: Transport }) {
       toggleAgent();
       return;
     }
+    // Ctrl+B shows/hides the browser (not while typing).
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === "b" &&
+      !editableTarget(event.target)
+    ) {
+      event.preventDefault();
+      toggleBrowser();
+      return;
+    }
     // Ctrl+S/Cmd+S saves the project — even while an editable control
     // has focus (the browser's save-page dialog must never appear).
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
@@ -547,6 +579,7 @@ export default function App(props: { transport?: Transport }) {
   return (
     <div
       class="app"
+      data-browser-hidden={browserOpen() ? undefined : ""}
       onDragStart={(e) => {
         if (
           !(e.target instanceof Element) ||
@@ -561,6 +594,18 @@ export default function App(props: { transport?: Transport }) {
         data-testid="transport-bar"
         aria-label="Transport"
       >
+        <button
+          type="button"
+          class="icon-btn"
+          data-testid="browser-toggle"
+          aria-label={browserOpen() ? "Hide browser" : "Show browser"}
+          aria-expanded={browserOpen()}
+          aria-controls="browser-panel"
+          title="Show or hide the browser (Ctrl+B)."
+          onClick={toggleBrowser}
+        >
+          {browserOpen() ? <PanelLeftClose /> : <PanelLeftOpen />}
+        </button>
         <div class="transport-brand">
           <span class="brand-logo" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
@@ -807,7 +852,9 @@ export default function App(props: { transport?: Transport }) {
       </header>
 
       <aside
+        id="browser-panel"
         class="region browser-panel"
+        data-collapsed={browserOpen() ? undefined : ""}
         data-testid="browser-panel"
         aria-label="Browser"
       >

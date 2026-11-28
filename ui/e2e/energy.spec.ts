@@ -211,7 +211,14 @@ test("energy curve → Fill → new branch thickens the Hook (live engine)", asy
     // IN THE UI: draw the curve — one press+release per breakpoint on
     // the energy lane's svg (x = ticks, y = 0–1 over the lane height).
     const energySvg = page.getByTestId("auto-lane-energy");
-    await energySvg.scrollIntoViewIfNeeded();
+    // The lane is already in view at the top; scrollIntoView would scroll
+    // the timeline sideways and park bar 1 under the sticky track heads.
+    // Hide the browser so bars 1–10 fit on screen next to the heads.
+    await page.getByTestId("browser-toggle").click();
+    await page.locator(".pl-scroll").evaluate((el) => {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    });
     const laneBox = (await energySvg.boundingBox())!;
     const energyPoints = energySvg.locator("[data-testid^='auto-point-']");
 

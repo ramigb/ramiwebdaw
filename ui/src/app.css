@@ -355,6 +355,14 @@ select:focus {
   min-height: 0;
 }
 
+.app[data-browser-hidden] {
+  grid-template-columns: 0 1fr auto;
+}
+
+.browser-panel[data-collapsed] {
+  display: none;
+}
+
 /* Browser panel (left dock): search box, instruments, kit, folders. */
 .browser {
   flex: 1;
@@ -675,6 +683,9 @@ button.browser-folder:hover {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  /* Scrolled-to content lands beside the sticky heads, not under them. */
+  scroll-padding-left: 192px;
+  scroll-padding-top: 24px;
   background: var(--bg-0);
   border: 1px solid var(--border);
   border-radius: var(--radius-1);
@@ -696,10 +707,29 @@ button.browser-folder:hover {
   z-index: 5;
 }
 
+/* Ruler row and track heads stay put while the timeline scrolls. */
+.pl-ruler-row {
+  display: flex;
+  position: sticky;
+  top: 0;
+  z-index: 8;
+}
+
+.pl-ruler-corner {
+  width: 192px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
+  flex: none;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg-1);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
 .pl-ruler {
   position: relative;
+  flex: 1;
   height: 24px;
-  margin-left: 192px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
   border-bottom: 1px solid var(--border);
   cursor: default;
   user-select: none;
@@ -823,7 +853,16 @@ button.browser-folder:hover {
 
 /* A muted lane — and every non-solo lane while any track is soloed —
  * renders dimmed, matching what the engine would play. */
-.pl-lane.dimmed {
+.pl-lane.dimmed > * {
+  opacity: 0.45;
+}
+
+/* The sticky head stays opaque so clips never show through it. */
+.pl-lane.dimmed > .pl-lane-head {
+  opacity: 1;
+}
+
+.pl-lane.dimmed > .pl-lane-head > * {
   opacity: 0.45;
 }
 
@@ -833,6 +872,9 @@ button.browser-folder:hover {
 .pl-lane-head {
   width: 192px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
   flex: none;
+  position: sticky;
+  left: 0;
+  z-index: 6;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -988,6 +1030,9 @@ button.browser-folder:hover {
 .pl-auto-head {
   width: 192px; /* LANE_HEAD_PX in Playlist.tsx — keep in sync */
   flex: none;
+  position: sticky;
+  left: 0;
+  z-index: 6;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -3712,13 +3757,43 @@ button[aria-pressed="true"] {
 }
 
 .pl-lane-clips {
-  min-height: 58px;
+  min-height: var(--pl-lane-h, 58px);
   background-image: linear-gradient(
     to right,
     rgba(255, 255, 255, 0.03) 1px,
     transparent 1px
   );
-  background-size: 96px 100%;
+  background-size: var(--pl-bar-px, 96px) 100%;
+}
+
+/* Audio clip controls live in a bar under the timeline, so selecting a
+ * clip never pushes the tracks down (a wrap only shortens the timeline's
+ * bottom). */
+.pl-clipbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px var(--space-3);
+  min-height: 32px;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  background: var(--bg-1);
+}
+
+.pl-clipbar > * {
+  flex: none;
+}
+
+.pl-clipbar-hint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.pl-zoom {
+  display: inline-flex;
+  gap: 1px;
 }
 
 .pl-clip {

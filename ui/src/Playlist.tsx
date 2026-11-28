@@ -70,11 +70,15 @@ import {
   ChevronUp,
   Copy,
   Dices,
+  FoldVertical,
   Plus,
   Scissors,
   Trash2,
+  UnfoldVertical,
   Unlink,
   VolumeX,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-solid";
 import { openPatternTarget } from "./openPattern";
 import { focusTrack } from "./trackActions";
@@ -100,9 +104,17 @@ import StackPopover from "./StackPopover";
 import ContextMenu, { type MenuState } from "./ContextMenu";
 import AutomationLane from "./AutomationLane";
 
-/** Timeline scale: one bar renders PX_PER_BAR wide (40 px per beat). */
-const PX_PER_BAR = 96;
-const TICKS_PER_PX = TICKS_PER_BAR / PX_PER_BAR;
+/** Timeline zoom: one bar renders pxPerBar() wide (96 by default). A UI
+ * view setting, not project state. Lane height is the vertical zoom. */
+const PX_PER_BAR_DEFAULT = 96;
+const PX_PER_BAR_MIN = 24;
+const PX_PER_BAR_MAX = 768;
+const LANE_H_DEFAULT = 58;
+const LANE_H_MIN = 30;
+const LANE_H_MAX = 180;
+const [pxPerBar, setPxPerBar] = createSignal(PX_PER_BAR_DEFAULT);
+const [laneH, setLaneH] = createSignal(LANE_H_DEFAULT);
+const ticksPerPx = () => TICKS_PER_BAR / pxPerBar();
 /** Lane header width — the ruler and clip areas start past it. */
 const LANE_HEAD_PX = 192;
 /** Bars always visible ahead of the content. */
@@ -1766,7 +1778,7 @@ export default function Playlist(props: {
     snap() === "off" ? 1 : SNAP_TICKS[snap() as Exclude<SnapMode, "off">];
 
   const tickAt = (el: HTMLElement, clientX: number): number =>
-    Math.max(0, (clientX - el.getBoundingClientRect().left) * TICKS_PER_PX);
+    Math.max(0, (clientX - el.getBoundingClientRect().left) * ticksPerPx());
 
   // While a history preview is active (get_context's `previewing`) the
   // view is read-only: edit gestures dispatch nothing — the scrubber's
@@ -1911,7 +1923,7 @@ export default function Playlist(props: {
     const clipArea = lane?.querySelector(".pl-lane-clips");
     const tick =
       clipArea instanceof HTMLElement
-        ? snapStart((x - clipArea.getBoundingClientRect().left) * TICKS_PER_PX)
+        ? snapStart((x - clipArea.getBoundingClientRect().left) * ticksPerPx())
         : 0;
     void dropAudioFiles(props.transport, paths, {
       track: track !== undefined && track.audio ? track.id : undefined,
@@ -2164,7 +2176,7 @@ export default function Playlist(props: {
       moved = true;
       pendingDeselect = null;
       // Group clamp: no clip may start before tick 0.
-      delta = Math.max(-minStart, snapDelta(dx * TICKS_PER_PX));
+      delta = Math.max(-minStart, snapDelta(dx * ticksPerPx()));
       setClipPreview(
         Object.fromEntries(orig.map((o) => [o.id, { start: o.start + delta }])),
       );
@@ -2212,7 +2224,7 @@ export default function Playlist(props: {
       const dx = ev.clientX - startX;
       if (!moved && Math.abs(dx) < DRAG_PX) return;
       moved = true;
-      const dxTicks = dx * TICKS_PER_PX;
+      const dxTicks = dx * ticksPerPx();
       if (side === "r") {
         const end = snapTick(origEnd + dxTicks);
         next = {
@@ -2526,14 +2538,48 @@ export default function Playlist(props: {
     }
   };
 
-  const px = (ticks: number) => `${ticks / TICKS_PER_PX}px`;
+  const px = (ticks: number) => `${ticks / ticksPerPx()}px`;
+
+  // Zoom keeps the point under the pointer (or the view's left edge) in place.
+  let scrollEl: HTMLDivElement | undefined;
+  const zoomX = (factor: number, clientX?: number) => {
+    const el = scrollEl;
+    const next = Math.min(
+      PX_PER_BAR_MAX,
+      Math.max(PX_PER_BAR_MIN, pxPerBar() * factor),
+    );
+    if (el === undefined) return void setPxPerBar(next);
+    const offset =
+      clientX === undefined
+        ? LANE_HEAD_PX
+        : Math.max(LANE_HEAD_PX, clientX - el.getBoundingClientRect().left);
+    const tick = (el.scrollLeft + offset - LANE_HEAD_PX) * ticksPerPx();
+    setPxPerBar(next);
+    el.scrollLeft = tick / ticksPerPx() + LANE_HEAD_PX - offset;
+  };
+  const zoomY = (factor: number) =>
+    setLaneH((h) =>
+      Math.round(Math.min(LANE_H_MAX, Math.max(LANE_H_MIN, h * factor))),
+    );
+  onMount(() => {
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.altKey) return;
+      e.preventDefault(); // Ctrl+wheel would zoom the whole webview
+      const up = (e.deltaY || e.deltaX) < 0;
+      if (e.ctrlKey) zoomX(up ? 1.25 : 1 / 1.25, e.clientX);
+      else zoomY(up ? 1.15 : 1 / 1.15);
+    };
+    scrollEl?.addEventListener("wheel", onWheel, { passive: false });
+    onCleanup(() => scrollEl?.removeEventListener("wheel", onWheel));
+  });
 
   return (
     <div
       ref={rootEl}
       class="playlist"
       data-testid="playlist"
-      data-ticks-per-px={TICKS_PER_PX}
+      data-ticks-per-px={ticksPerPx()}
+      style={{ "--pl-lane-h": `${laneH()}px`, "--pl-bar-px": `${pxPerBar()}px` }}
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >
@@ -2552,6 +2598,52 @@ export default function Playlist(props: {
             <option value="off">Off</option>
           </select>
         </label>
+        <span class="pl-zoom" role="group" aria-label="Zoom">
+          <button
+            type="button"
+            class="icon-btn"
+            data-testid="playlist-zoom-out"
+            aria-label="Zoom out"
+            disabled={pxPerBar() <= PX_PER_BAR_MIN}
+            title="Zoom out: see more bars (Ctrl+mouse wheel)."
+            onClick={() => zoomX(1 / 1.5)}
+          >
+            <ZoomOut />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-testid="playlist-zoom-in"
+            aria-label="Zoom in"
+            disabled={pxPerBar() >= PX_PER_BAR_MAX}
+            title="Zoom in: wider bars for finer edits (Ctrl+mouse wheel)."
+            onClick={() => zoomX(1.5)}
+          >
+            <ZoomIn />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-testid="playlist-rows-shorter"
+            aria-label="Shorter tracks"
+            disabled={laneH() <= LANE_H_MIN}
+            title="Shorter tracks: fit more on screen (Alt+mouse wheel)."
+            onClick={() => zoomY(1 / 1.25)}
+          >
+            <FoldVertical />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-testid="playlist-rows-taller"
+            aria-label="Taller tracks"
+            disabled={laneH() >= LANE_H_MAX}
+            title="Taller tracks: bigger waveforms and clips (Alt+mouse wheel)."
+            onClick={() => zoomY(1.25)}
+          >
+            <UnfoldVertical />
+          </button>
+        </span>
         <span class="pl-actions" data-testid="playlist-clip-actions">
           <button
             type="button"
@@ -2632,351 +2724,6 @@ export default function Playlist(props: {
             Duplicate loop range
           </button>
         </Show>
-        <Show when={selAudioClip()}>
-          {(clip) => (
-            <span class="pl-clip-props" data-testid="clip-props">
-              <label class="pl-field">
-                Gain
-                <input
-                  type="number"
-                  data-testid="clip-gain"
-                  min={CLIP_GAIN_MIN_DB}
-                  max={CLIP_GAIN_MAX_DB}
-                  step={0.5}
-                  value={clip().gainDb ?? 0}
-                  title="Clip gain in dB (−60 to +24; 0 is unity) — Enter or click away to apply."
-                  onChange={(e) => commitGain(e.currentTarget)}
-                />
-                dB
-              </label>
-              <label class="pl-field">
-                Fade in
-                <input
-                  type="number"
-                  data-testid="clip-fade-in"
-                  min={0}
-                  step={1}
-                  value={fadeTicksToMs(clip().fadeIn ?? 0)}
-                  title="Fade-in length in milliseconds, from the clip start — Enter or click away to apply."
-                  onChange={(e) => commitFade(e.currentTarget, "fade_in")}
-                />
-                ms
-              </label>
-              <label class="pl-field">
-                out
-                <input
-                  type="number"
-                  data-testid="clip-fade-out"
-                  min={0}
-                  step={1}
-                  value={fadeTicksToMs(clip().fadeOut ?? 0)}
-                  title="Fade-out length in milliseconds, ending at the clip end — Enter or click away to apply."
-                  onChange={(e) => commitFade(e.currentTarget, "fade_out")}
-                />
-                ms
-              </label>
-              <label class="pl-field">
-                Curve
-                <select
-                  data-testid="clip-fade-curve"
-                  value={clip().fadeCurve ?? "linear"}
-                  title="The shape both fades follow: linear, equal power, or exponential."
-                  onChange={(e) => commitFadeCurve(e.currentTarget)}
-                >
-                  <For each={FADE_CURVES}>
-                    {(c) => <option value={c}>{c.replace("_", " ")}</option>}
-                  </For>
-                </select>
-              </label>
-              <Show when={(clip().takes ?? 0) >= 2}>
-                <label class="pl-field">
-                  Take
-                  <select
-                    data-testid="clip-take"
-                    aria-label="Active take"
-                    value={String(clip().activeTake ?? 0)}
-                    title="Which take of this clip plays — recording over the same range stacks a new take here."
-                    onChange={(e) => commitTake(e.currentTarget)}
-                  >
-                    <For
-                      each={Array.from(
-                        { length: clip().takes ?? 0 },
-                        (_, i) => i,
-                      )}
-                    >
-                      {(i) => <option value={i}>Take {i + 1}</option>}
-                    </For>
-                  </select>
-                </label>
-              </Show>
-            </span>
-          )}
-        </Show>
-        <Show when={selAudioClips().length > 0}>
-          <span class="pl-clip-audio" data-testid="clip-audio-actions">
-            <button
-              type="button"
-              data-testid="clip-normalize"
-              title="Normalize the selected audio clips — sets each clip's gain so its peak hits the target."
-              onClick={normalizeSelection}
-            >
-              Normalize
-            </button>
-            <label class="pl-field">
-              to
-              <input
-                type="number"
-                data-testid="clip-normalize-target"
-                ref={normalizeTargetEl}
-                min={NORMALIZE_TARGET_MIN_DB}
-                max={0}
-                step={0.5}
-                value={NORMALIZE_TARGET_DB}
-                title="Normalize target peak in dBFS (−60 to 0; default −1)."
-              />
-              dB
-            </label>
-            <button
-              type="button"
-              data-testid="clip-strip-silence"
-              title="Strip silence from the selected audio clips — removes the silent spans and splits the rest into new clips."
-              onClick={stripSilenceSelection}
-            >
-              Strip silence
-            </button>
-            <label class="pl-field">
-              below
-              <input
-                type="number"
-                data-testid="strip-threshold"
-                ref={stripThresholdEl}
-                min={STRIP_THRESHOLD_MIN_DB}
-                max={0}
-                step={1}
-                value={STRIP_THRESHOLD_DB}
-                title="Silence threshold in dBFS (−120 to 0) — audio quieter than this counts as silence."
-              />
-              dB
-            </label>
-            <label class="pl-field">
-              min
-              <input
-                type="number"
-                data-testid="strip-min-silence"
-                ref={stripMinSilenceEl}
-                min={1}
-                max={STRIP_MIN_SILENCE_MAX_MS}
-                step={10}
-                value={STRIP_MIN_SILENCE_MS}
-                title="Minimum silence length in ms — quiet spans shorter than this are kept."
-              />
-              ms
-            </label>
-            <label class="pl-field">
-              pad
-              <input
-                type="number"
-                data-testid="strip-pad"
-                ref={stripPadEl}
-                min={0}
-                max={STRIP_PAD_MAX_MS}
-                step={1}
-                value={STRIP_PAD_MS}
-                title="Padding kept around each non-silent span in ms — keeps the edges from cutting into sound."
-              />
-              ms
-            </label>
-            <label class="pl-field">
-              fade
-              <input
-                type="number"
-                data-testid="strip-fade"
-                ref={stripFadeEl}
-                min={STRIP_FADE_MS}
-                max={STRIP_FADE_MAX_MS}
-                step={1}
-                value={STRIP_FADE_MS}
-                title="Fade-in/out length on each new clip in ms (5 to 5000) — under 5 ms a cut clicks."
-              />
-              ms
-            </label>
-            <Show when={selAudioClip()}>
-              {(clip) => (
-                <>
-                  <button
-                    type="button"
-                    data-testid="clip-split-stems"
-                    disabled={
-                      clip().audio === undefined ||
-                      stemRow()?.kind === "running"
-                    }
-                    title="Split this clip's audio into drums, bass, vocals and other as new linked audio tracks — runs in the background with progress here."
-                    onClick={() => startStemSplit(clip())}
-                  >
-                    Split stems
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="clip-replace-audio"
-                    disabled={clip().audio === undefined || readOnly()}
-                    title="Replace this clip's audio file with another WAV or MP3 — keeps every clip, position, take and fade."
-                    onClick={() => onReplaceAudioClick(clip().audio)}
-                  >
-                    Replace file…
-                  </button>
-                  <Show
-                    when={
-                      clip().audio !== undefined &&
-                      replaceAudioFor() === clip().audio
-                    }
-                  >
-                    <span
-                      class="pl-field"
-                      data-testid="clip-replace-row"
-                    >
-                      <input
-                        type="text"
-                        data-testid="clip-replace-input"
-                        placeholder="/path/to/replacement.wav"
-                        title="Full path to the replacement WAV or MP3 file."
-                        value={replacePath()}
-                        onInput={(e) => setReplacePath(e.currentTarget.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && clip().audio !== undefined) {
-                            submitReplaceAudio(clip().audio!, replacePath());
-                          } else if (e.key === "Escape") {
-                            setReplaceAudioFor(null);
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        data-testid="clip-replace-submit"
-                        title="Replace the audio file now."
-                        onClick={() => {
-                          if (clip().audio !== undefined) {
-                            submitReplaceAudio(clip().audio!, replacePath());
-                          }
-                        }}
-                      >
-                        Replace
-                      </button>
-                    </span>
-                  </Show>
-                </>
-              )}
-            </Show>
-          </span>
-        </Show>
-        <Show when={stemRow() !== null}>
-          <span class="pl-stems" data-testid="stem-split-row">
-            <Show when={stemRow()?.kind === "running"}>
-              <span
-                role="progressbar"
-                aria-label="Stem split progress"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(
-                  (stemRow() as { progress: number }).progress * 100,
-                )}
-                data-testid="stem-split-progress"
-              >
-                Splitting stems…{" "}
-                {Math.round((stemRow() as { progress: number }).progress * 100)}
-                %
-              </span>
-              <button
-                type="button"
-                data-testid="stem-split-cancel"
-                title="Cancel the running stem split."
-                onClick={cancelStemJob}
-              >
-                Cancel
-              </button>
-            </Show>
-            <Show when={stemRow()?.kind === "error"}>
-              <span
-                class="field-error"
-                role="alert"
-                data-testid="stem-split-error"
-                title={(stemRow() as { error: UiError }).error.detail}
-              >
-                {(stemRow() as { error: UiError }).error.text}
-              </span>
-              <Show
-                when={
-                  (stemRow() as { error: UiError }).error.detail?.includes(
-                    "download_model",
-                  ) === true
-                }
-              >
-                <button
-                  type="button"
-                  data-testid="stem-download-model"
-                  disabled={
-                    stemDlPending() || stemModelDl()?.downloading === true
-                  }
-                  title="Download the local HT-Demucs model stem splitting needs, then press Split stems again."
-                  onClick={downloadStemModel}
-                >
-                  Download stem model
-                </button>
-                <Show
-                  when={
-                    stemModelDl() !== null &&
-                    (stemModelDl()!.downloading || stemModelDl()!.ready)
-                  }
-                >
-                  <span
-                    class="pl-stems-dl"
-                    role="status"
-                    data-testid="stem-model-progress"
-                  >
-                    {stemModelDl()!.downloading
-                      ? `Downloading stem model… ${stemModelDl()!.pct}%`
-                      : "Stem model ready — press Split stems again"}
-                  </span>
-                </Show>
-              </Show>
-              <button
-                type="button"
-                data-testid="stem-split-dismiss"
-                aria-label="Dismiss stem split error"
-                title="Dismiss the stem split error."
-                onClick={() => {
-                  setStemRow(null);
-                  setStemModelDl(null);
-                }}
-              >
-                ×
-              </button>
-            </Show>
-            <Show when={stemRow()?.kind === "cancelled"}>
-              <span class="pl-stems-note" data-testid="stem-split-cancelled">
-                Stem split cancelled
-              </span>
-              <button
-                type="button"
-                data-testid="stem-split-dismiss"
-                aria-label="Dismiss stem split note"
-                title="Dismiss the stem split note."
-                onClick={() => setStemRow(null)}
-              >
-                ×
-              </button>
-            </Show>
-          </span>
-        </Show>
-        <Show when={error() !== null}>
-          <p
-            class="field-error"
-            data-testid="playlist-error"
-            role="alert"
-            title={error()!.detail}
-          >
-            {error()!.text}
-          </p>
-        </Show>
       </div>
       <Show when={marquee()} keyed>
         {(m) => (
@@ -2992,11 +2739,13 @@ export default function Playlist(props: {
           />
         )}
       </Show>
-      <div class="pl-scroll">
+      <div class="pl-scroll" ref={scrollEl}>
         <div
           class="pl-timeline"
-          style={{ width: `${LANE_HEAD_PX + totalTicks() / TICKS_PER_PX}px` }}
+          style={{ width: `${LANE_HEAD_PX + totalTicks() / ticksPerPx()}px` }}
         >
+          <div class="pl-ruler-row">
+          <div class="pl-ruler-corner" />
           <div
             class="pl-ruler"
             data-testid="playlist-ruler"
@@ -3027,12 +2776,13 @@ export default function Playlist(props: {
               />
             </Show>
           </div>
+          </div>
           <Show when={props.playhead}>
             <div
               class="pl-playhead"
               data-testid="playlist-playhead"
               style={{
-                left: `${LANE_HEAD_PX + props.playhead!() / TICKS_PER_PX}px`,
+                left: `${LANE_HEAD_PX + props.playhead!() / ticksPerPx()}px`,
               }}
             />
           </Show>
@@ -3074,7 +2824,7 @@ export default function Playlist(props: {
                 max={1}
                 label="energy"
                 widthTicks={totalTicks}
-                ticksPerPx={TICKS_PER_PX}
+                ticksPerPx={ticksPerPx()}
                 snapTick={snapTick}
                 readOnly={readOnly}
                 onError={setError}
@@ -3206,11 +2956,6 @@ export default function Playlist(props: {
                     title="Click to select this track: the Instrument panel, Steps and Piano follow it."
                     style={{
                       "--track-accent": `var(--track-${track.color + 1})`,
-                      position:
-                        (peerTagAt().get(track.id) ?? []).length > 0 ||
-                        hostFlash([track.id]) !== undefined
-                          ? "relative"
-                          : undefined,
                       "box-shadow":
                         (peerSels().get(track.id) ?? []).length > 0
                           ? [
@@ -3756,7 +3501,7 @@ export default function Playlist(props: {
                           context={props.context}
                           slotId={clip().slot ?? ""}
                           clipId={clip().id}
-                          leftPx={clip().start / TICKS_PER_PX}
+                          leftPx={clip().start / ticksPerPx()}
                           diceStrength={diceStrength}
                           onDiceStrength={setDiceStrength}
                           onClose={() => setStackFor(null)}
@@ -3771,7 +3516,7 @@ export default function Playlist(props: {
                     >
                       {(clip) => (
                         <ClipMenu
-                          leftPx={clip().start / TICKS_PER_PX}
+                          leftPx={clip().start / ticksPerPx()}
                           onSplitStems={() => {
                             // Grab the clip BEFORE closing — the Show's
                             // render-prop accessor goes stale once its
@@ -3833,7 +3578,7 @@ export default function Playlist(props: {
                               max={range()![1]}
                               label={label()}
                               widthTicks={totalTicks}
-                              ticksPerPx={TICKS_PER_PX}
+                              ticksPerPx={ticksPerPx()}
                               snapTick={snapTick}
                               readOnly={readOnly}
                               onError={setError}
@@ -3853,6 +3598,365 @@ export default function Playlist(props: {
             </p>
           </Show>
         </div>
+      </div>
+      <div class="pl-clipbar" data-testid="clip-bar">
+        <Show when={selAudioClip()}>
+          {(clip) => (
+            <span class="pl-clip-props" data-testid="clip-props">
+              <label class="pl-field">
+                Gain
+                <input
+                  type="number"
+                  data-testid="clip-gain"
+                  min={CLIP_GAIN_MIN_DB}
+                  max={CLIP_GAIN_MAX_DB}
+                  step={0.5}
+                  value={clip().gainDb ?? 0}
+                  title="Clip gain in dB (−60 to +24; 0 is unity) — Enter or click away to apply."
+                  onChange={(e) => commitGain(e.currentTarget)}
+                />
+                dB
+              </label>
+              <label class="pl-field">
+                Fade in
+                <input
+                  type="number"
+                  data-testid="clip-fade-in"
+                  min={0}
+                  step={1}
+                  value={fadeTicksToMs(clip().fadeIn ?? 0)}
+                  title="Fade-in length in milliseconds, from the clip start — Enter or click away to apply."
+                  onChange={(e) => commitFade(e.currentTarget, "fade_in")}
+                />
+                ms
+              </label>
+              <label class="pl-field">
+                out
+                <input
+                  type="number"
+                  data-testid="clip-fade-out"
+                  min={0}
+                  step={1}
+                  value={fadeTicksToMs(clip().fadeOut ?? 0)}
+                  title="Fade-out length in milliseconds, ending at the clip end — Enter or click away to apply."
+                  onChange={(e) => commitFade(e.currentTarget, "fade_out")}
+                />
+                ms
+              </label>
+              <label class="pl-field">
+                Curve
+                <select
+                  data-testid="clip-fade-curve"
+                  value={clip().fadeCurve ?? "linear"}
+                  title="The shape both fades follow: linear, equal power, or exponential."
+                  onChange={(e) => commitFadeCurve(e.currentTarget)}
+                >
+                  <For each={FADE_CURVES}>
+                    {(c) => <option value={c}>{c.replace("_", " ")}</option>}
+                  </For>
+                </select>
+              </label>
+              <Show when={(clip().takes ?? 0) >= 2}>
+                <label class="pl-field">
+                  Take
+                  <select
+                    data-testid="clip-take"
+                    aria-label="Active take"
+                    value={String(clip().activeTake ?? 0)}
+                    title="Which take of this clip plays — recording over the same range stacks a new take here."
+                    onChange={(e) => commitTake(e.currentTarget)}
+                  >
+                    <For
+                      each={Array.from(
+                        { length: clip().takes ?? 0 },
+                        (_, i) => i,
+                      )}
+                    >
+                      {(i) => <option value={i}>Take {i + 1}</option>}
+                    </For>
+                  </select>
+                </label>
+              </Show>
+            </span>
+          )}
+        </Show>
+        <Show when={selAudioClips().length > 0}>
+          <span class="pl-clip-audio" data-testid="clip-audio-actions">
+            <button
+              type="button"
+              data-testid="clip-normalize"
+              title="Normalize the selected audio clips — sets each clip's gain so its peak hits the target."
+              onClick={normalizeSelection}
+            >
+              Normalize
+            </button>
+            <label class="pl-field">
+              to
+              <input
+                type="number"
+                data-testid="clip-normalize-target"
+                ref={normalizeTargetEl}
+                min={NORMALIZE_TARGET_MIN_DB}
+                max={0}
+                step={0.5}
+                value={NORMALIZE_TARGET_DB}
+                title="Normalize target peak in dBFS (−60 to 0; default −1)."
+              />
+              dB
+            </label>
+            <button
+              type="button"
+              data-testid="clip-strip-silence"
+              title="Strip silence from the selected audio clips — removes the silent spans and splits the rest into new clips."
+              onClick={stripSilenceSelection}
+            >
+              Strip silence
+            </button>
+            <label class="pl-field">
+              below
+              <input
+                type="number"
+                data-testid="strip-threshold"
+                ref={stripThresholdEl}
+                min={STRIP_THRESHOLD_MIN_DB}
+                max={0}
+                step={1}
+                value={STRIP_THRESHOLD_DB}
+                title="Silence threshold in dBFS (−120 to 0) — audio quieter than this counts as silence."
+              />
+              dB
+            </label>
+            <label class="pl-field">
+              min
+              <input
+                type="number"
+                data-testid="strip-min-silence"
+                ref={stripMinSilenceEl}
+                min={1}
+                max={STRIP_MIN_SILENCE_MAX_MS}
+                step={10}
+                value={STRIP_MIN_SILENCE_MS}
+                title="Minimum silence length in ms — quiet spans shorter than this are kept."
+              />
+              ms
+            </label>
+            <label class="pl-field">
+              pad
+              <input
+                type="number"
+                data-testid="strip-pad"
+                ref={stripPadEl}
+                min={0}
+                max={STRIP_PAD_MAX_MS}
+                step={1}
+                value={STRIP_PAD_MS}
+                title="Padding kept around each non-silent span in ms — keeps the edges from cutting into sound."
+              />
+              ms
+            </label>
+            <label class="pl-field">
+              fade
+              <input
+                type="number"
+                data-testid="strip-fade"
+                ref={stripFadeEl}
+                min={STRIP_FADE_MS}
+                max={STRIP_FADE_MAX_MS}
+                step={1}
+                value={STRIP_FADE_MS}
+                title="Fade-in/out length on each new clip in ms (5 to 5000) — under 5 ms a cut clicks."
+              />
+              ms
+            </label>
+            <Show when={selAudioClip()}>
+              {(clip) => (
+                <>
+                  <button
+                    type="button"
+                    data-testid="clip-split-stems"
+                    disabled={
+                      clip().audio === undefined ||
+                      stemRow()?.kind === "running"
+                    }
+                    title="Split this clip's audio into drums, bass, vocals and other as new linked audio tracks — runs in the background with progress here."
+                    onClick={() => startStemSplit(clip())}
+                  >
+                    Split stems
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="clip-replace-audio"
+                    disabled={clip().audio === undefined || readOnly()}
+                    title="Replace this clip's audio file with another WAV or MP3 — keeps every clip, position, take and fade."
+                    onClick={() => onReplaceAudioClick(clip().audio)}
+                  >
+                    Replace file…
+                  </button>
+                  <Show
+                    when={
+                      clip().audio !== undefined &&
+                      replaceAudioFor() === clip().audio
+                    }
+                  >
+                    <span
+                      class="pl-field"
+                      data-testid="clip-replace-row"
+                    >
+                      <input
+                        type="text"
+                        data-testid="clip-replace-input"
+                        placeholder="/path/to/replacement.wav"
+                        title="Full path to the replacement WAV or MP3 file."
+                        value={replacePath()}
+                        onInput={(e) => setReplacePath(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && clip().audio !== undefined) {
+                            submitReplaceAudio(clip().audio!, replacePath());
+                          } else if (e.key === "Escape") {
+                            setReplaceAudioFor(null);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        data-testid="clip-replace-submit"
+                        title="Replace the audio file now."
+                        onClick={() => {
+                          if (clip().audio !== undefined) {
+                            submitReplaceAudio(clip().audio!, replacePath());
+                          }
+                        }}
+                      >
+                        Replace
+                      </button>
+                    </span>
+                  </Show>
+                </>
+              )}
+            </Show>
+          </span>
+        </Show>
+        <Show when={stemRow() !== null}>
+          <span class="pl-stems" data-testid="stem-split-row">
+            <Show when={stemRow()?.kind === "running"}>
+              <span
+                role="progressbar"
+                aria-label="Stem split progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(
+                  (stemRow() as { progress: number }).progress * 100,
+                )}
+                data-testid="stem-split-progress"
+              >
+                Splitting stems…{" "}
+                {Math.round((stemRow() as { progress: number }).progress * 100)}
+                %
+              </span>
+              <button
+                type="button"
+                data-testid="stem-split-cancel"
+                title="Cancel the running stem split."
+                onClick={cancelStemJob}
+              >
+                Cancel
+              </button>
+            </Show>
+            <Show when={stemRow()?.kind === "error"}>
+              <span
+                class="field-error"
+                role="alert"
+                data-testid="stem-split-error"
+                title={(stemRow() as { error: UiError }).error.detail}
+              >
+                {(stemRow() as { error: UiError }).error.text}
+              </span>
+              <Show
+                when={
+                  (stemRow() as { error: UiError }).error.detail?.includes(
+                    "download_model",
+                  ) === true
+                }
+              >
+                <button
+                  type="button"
+                  data-testid="stem-download-model"
+                  disabled={
+                    stemDlPending() || stemModelDl()?.downloading === true
+                  }
+                  title="Download the local HT-Demucs model stem splitting needs, then press Split stems again."
+                  onClick={downloadStemModel}
+                >
+                  Download stem model
+                </button>
+                <Show
+                  when={
+                    stemModelDl() !== null &&
+                    (stemModelDl()!.downloading || stemModelDl()!.ready)
+                  }
+                >
+                  <span
+                    class="pl-stems-dl"
+                    role="status"
+                    data-testid="stem-model-progress"
+                  >
+                    {stemModelDl()!.downloading
+                      ? `Downloading stem model… ${stemModelDl()!.pct}%`
+                      : "Stem model ready — press Split stems again"}
+                  </span>
+                </Show>
+              </Show>
+              <button
+                type="button"
+                data-testid="stem-split-dismiss"
+                aria-label="Dismiss stem split error"
+                title="Dismiss the stem split error."
+                onClick={() => {
+                  setStemRow(null);
+                  setStemModelDl(null);
+                }}
+              >
+                ×
+              </button>
+            </Show>
+            <Show when={stemRow()?.kind === "cancelled"}>
+              <span class="pl-stems-note" data-testid="stem-split-cancelled">
+                Stem split cancelled
+              </span>
+              <button
+                type="button"
+                data-testid="stem-split-dismiss"
+                aria-label="Dismiss stem split note"
+                title="Dismiss the stem split note."
+                onClick={() => setStemRow(null)}
+              >
+                ×
+              </button>
+            </Show>
+          </span>
+        </Show>
+        <Show when={error() !== null}>
+          <p
+            class="field-error"
+            data-testid="playlist-error"
+            role="alert"
+            title={error()!.detail}
+          >
+            {error()!.text}
+          </p>
+        </Show>
+        <Show
+          when={
+            selAudioClips().length === 0 &&
+            stemRow() === null &&
+            error() === null
+          }
+        >
+          <span class="pl-clipbar-hint" data-testid="clip-bar-hint">
+            Select an audio clip to set its gain and fades, normalize it,
+            strip silence or split stems.
+          </span>
+        </Show>
       </div>
       <FlashStatus lines={flashLines()} />
     </div>
@@ -4084,7 +4188,9 @@ function ClipWave(props: {
     }
     const g = canvas.getContext("2d");
     if (g === null) return;
-    const w = Math.max(1, Math.round(props.lenTicks() / TICKS_PER_PX));
+    // Capped buffer: CSS stretches it to the clip; huge widths draw blank.
+    const w = Math.min(16_384, Math.max(1, Math.round(props.lenTicks() / ticksPerPx())));
+    laneH(); // vertical zoom: redraw at the new height
     const h = canvas.clientHeight || 40;
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
@@ -4105,8 +4211,7 @@ function ClipWave(props: {
   };
 
   // Redraw whenever the peaks, the mapped window, the tempo or the
-  // clip width changes (a trim; a future zoom changes TICKS_PER_PX —
-  // the same width expression feeds the canvas buffer then).
+  // clip width changes (a trim or a zoom).
   createEffect(() => {
     draw();
   });

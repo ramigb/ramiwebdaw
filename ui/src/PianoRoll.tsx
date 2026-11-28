@@ -19,6 +19,7 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
+import { FoldVertical, UnfoldVertical, ZoomIn, ZoomOut } from "lucide-solid";
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import {
@@ -53,10 +54,23 @@ import { actionForCmd, uiError, type UiError } from "./uiError";
 const STEP_TICKS = 240; // 1/16 note at PPQ 960
 const BAR_TICKS = 3840; // 4/4 bar
 const KEY_COUNT = 128;
-const ROW_H = 16;
-const PX_PER_STEP = 40;
-const PX_PER_TICK = PX_PER_STEP / STEP_TICKS;
-const GRID_H = KEY_COUNT * ROW_H;
+// Zoom: row height (vertical) and step width (horizontal). UI view
+// settings, not project state.
+const ROW_H_MIN = 8;
+const ROW_H_MAX = 40;
+const PX_PER_STEP_MIN = 10;
+const PX_PER_STEP_MAX = 160;
+const [rowH, setRowH] = createSignal(16);
+const [pxPerStepRaw, setPxPerStep] = createSignal(40);
+// shortcut: the grid is one canvas the size of the whole pattern, so zoom
+// is capped to keep it under Chromium's canvas limits; a viewport-sized
+// canvas would lift the cap.
+const CANVAS_MAX_W = 32_000;
+const CANVAS_MAX_AREA = 32_000_000;
+const [stepCap, setStepCap] = createSignal(Infinity);
+const pxPerStep = () => Math.min(pxPerStepRaw(), stepCap());
+const pxPerTick = () => pxPerStep() / STEP_TICKS;
+const gridH = () => KEY_COUNT * rowH();
 const RESIZE_PX = 7;
 const DRAG_PX = 4;
 const VEL_H = 72;
@@ -134,9 +148,9 @@ const C_LABELS = Array.from({ length: 11 }, (_, i) => {
   return { key, name: noteName(key) };
 });
 
-const yForKey = (key: number) => (127 - key) * ROW_H;
+const yForKey = (key: number) => (127 - key) * rowH();
 const keyAtY = (y: number) =>
-  Math.max(0, Math.min(127, 127 - Math.floor(y / ROW_H)));
+  Math.max(0, Math.min(127, 127 - Math.floor(y / rowH())));
 
 interface DragBase {
   startX: number;
@@ -417,9 +431,9 @@ export default function PianoRoll(props: {
         noteId: n.id,
         peers: list,
         tags,
-        x: n.start * PX_PER_TICK,
+        x: n.start * pxPerTick(),
         y: yForKey(n.key),
-        w: Math.max(2, n.len * PX_PER_TICK),
+        w: Math.max(2, n.len * pxPerTick()),
         rings: list
           .map(
             (p, i) => `0 0 0 ${2 * (list.length - i)}px ${peerColor(p.peer)}`,
@@ -456,9 +470,9 @@ export default function PianoRoll(props: {
         noteId: n.id,
         flash: f,
         tag,
-        x: n.start * PX_PER_TICK,
+        x: n.start * pxPerTick(),
         y: yForKey(n.key),
-        w: Math.max(2, n.len * PX_PER_TICK),
+        w: Math.max(2, n.len * pxPerTick()),
       });
     }
     return out;
@@ -505,8 +519,15 @@ export default function PianoRoll(props: {
 
   /** Width of the pattern itself in pixels (≥ one step, so a zero-
    * length pattern still draws something). */
+  // Keep the pattern-sized canvases under the browser's limits (see CANVAS_MAX_*).
+  createEffect(() => {
+    const steps = Math.max(1, Math.ceil(patternLen() / STEP_TICKS));
+    setStepCap(
+      Math.max(4, Math.min(CANVAS_MAX_W / steps, CANVAS_MAX_AREA / (steps * gridH()))),
+    );
+  });
   const patternW = () =>
-    Math.max(PX_PER_STEP, Math.ceil(patternLen() * PX_PER_TICK));
+    Math.max(pxPerStep(), Math.ceil(patternLen() * pxPerTick()));
 
   /** Canvas width: the pattern's width or the scroll viewport's,
    * whichever is bigger — the grid fills the whole view. */
@@ -514,7 +535,7 @@ export default function PianoRoll(props: {
 
   /** Bar numbers the ruler draws across the whole canvas width. */
   const rulerBars = createMemo(() => {
-    const count = Math.max(1, Math.ceil(gridW() / (BAR_TICKS * PX_PER_TICK)));
+    const count = Math.max(1, Math.ceil(gridW() / (BAR_TICKS * pxPerTick())));
     return Array.from({ length: count }, (_, i) => ({
       n: i + 1,
       tick: i * BAR_TICKS,
@@ -539,7 +560,7 @@ export default function PianoRoll(props: {
 
   /** Whether grid-x `x` sits on a note's right-edge resize handle. */
   const onResizeEdge = (note: NoteView, x: number) =>
-    (note.start + note.len) * PX_PER_TICK - x <= RESIZE_PX;
+    (note.start + note.len) * pxPerTick() - x <= RESIZE_PX;
 
   /** Smallest note length under the current snap (1 tick when off). */
   const minLen = () => Math.max(1, snapTicks());
@@ -555,7 +576,7 @@ export default function PianoRoll(props: {
   /** Topmost note under a grid point (later notes draw on top). */
   const hitNote = (x: number, y: number): NoteView | null => {
     const key = keyAtY(y);
-    const tick = x / PX_PER_TICK;
+    const tick = x / pxPerTick();
     const list = notes();
     for (let i = list.length - 1; i >= 0; i--) {
       const n = list[i];
@@ -609,10 +630,10 @@ export default function PianoRoll(props: {
   ) => {
     let changed = false;
     for (const n of notes()) {
-      const rx0 = n.start * PX_PER_TICK;
-      const rx1 = (n.start + n.len) * PX_PER_TICK;
+      const rx0 = n.start * pxPerTick();
+      const rx1 = (n.start + n.len) * pxPerTick();
       const ry0 = yForKey(n.key);
-      const ry1 = ry0 + ROW_H;
+      const ry1 = ry0 + rowH();
       if (
         !segmentIntersectsRect(
           d.lastX,
@@ -642,7 +663,7 @@ export default function PianoRoll(props: {
   const hitGhost = (x: number, y: number): boolean => {
     if (!showGhosts()) return false;
     const key = keyAtY(y);
-    const tick = x / PX_PER_TICK;
+    const tick = x / pxPerTick();
     return ghosts().some(
       (g) => g.key === key && tick >= g.start && tick < g.start + g.len,
     );
@@ -681,7 +702,7 @@ export default function PianoRoll(props: {
     if (x >= patternW()) return;
     let noteLen = snapTicks() || STEP_TICKS;
     const key = keyAtY(y);
-    let start = snapFloor(x / PX_PER_TICK, bypass);
+    let start = snapFloor(x / pxPerTick(), bypass);
     start = Math.max(0, Math.min(start, len - 1));
     noteLen = Math.max(1, Math.min(noteLen, len - start));
     run(
@@ -757,10 +778,10 @@ export default function PianoRoll(props: {
     const y0 = Math.min(r.y, r.y + r.h);
     const y1 = Math.max(r.y, r.y + r.h);
     return notes().filter((n) => {
-      const nx0 = n.start * PX_PER_TICK;
-      const nx1 = (n.start + n.len) * PX_PER_TICK;
+      const nx0 = n.start * pxPerTick();
+      const nx1 = (n.start + n.len) * pxPerTick();
       const ny0 = yForKey(n.key);
-      const ny1 = ny0 + ROW_H;
+      const ny1 = ny0 + rowH();
       return nx0 < x1 && nx1 > x0 && ny0 < y1 && ny1 > y0;
     });
   };
@@ -862,7 +883,7 @@ export default function PianoRoll(props: {
         setCursorMode("draw");
         const len = patternLen();
         if (x >= 0 && x < patternW() && len > 0 && !hitGhost(x, y)) {
-          const t = snapFloor(x / PX_PER_TICK, e.altKey);
+          const t = snapFloor(x / pxPerTick(), e.altKey);
           setHoverDrawTick(Math.max(0, Math.min(t, len - 1)));
         } else {
           setHoverDrawTick(null);
@@ -902,9 +923,9 @@ export default function PianoRoll(props: {
     if (drag.kind === "move") {
       drag.pendingDeselect = null;
       const len = patternLen();
-      const rawTicks = dx / PX_PER_TICK;
+      const rawTicks = dx / pxPerTick();
       let dTicks = snap(rawTicks, e.altKey);
-      let dKey = -Math.round(dy / ROW_H);
+      let dKey = -Math.round(dy / rowH());
       // Group clamp: keep every moved note inside the pattern and 0–127.
       let loT = -Infinity;
       let hiT = Infinity;
@@ -931,7 +952,7 @@ export default function PianoRoll(props: {
     // resize: only the grabbed note's length changes.
     if (drag.kind !== "resize") return;
     const o = drag.orig;
-    const rawLen = o.len + dx / PX_PER_TICK;
+    const rawLen = o.len + dx / pxPerTick();
     let newLen = snap(rawLen, e.altKey);
     newLen = Math.max(minLen(), Math.min(newLen, patternLen() - o.start));
     setPreview({ [o.id]: { len: newLen } });
@@ -1052,8 +1073,8 @@ export default function PianoRoll(props: {
     const list = notes();
     for (let i = list.length - 1; i >= 0; i--) {
       const n = list[i];
-      const x0 = n.start * PX_PER_TICK;
-      const x1 = Math.max(x0 + VEL_BAR_MIN_W, (n.start + n.len) * PX_PER_TICK);
+      const x0 = n.start * pxPerTick();
+      const x1 = Math.max(x0 + VEL_BAR_MIN_W, (n.start + n.len) * pxPerTick());
       if (x >= x0 && x < x1) return n;
     }
     return null;
@@ -1171,13 +1192,13 @@ export default function PianoRoll(props: {
     const sel = selected();
 
     g.fillStyle = C_PAST_END;
-    g.fillRect(0, 0, w, GRID_H);
+    g.fillRect(0, 0, w, gridH());
     g.fillStyle = C_WHITE_ROW;
-    g.fillRect(0, 0, pw, GRID_H);
+    g.fillRect(0, 0, pw, gridH());
     for (let key = 0; key < KEY_COUNT; key++) {
       if (!BLACK_KEYS.has(key % 12)) continue;
       g.fillStyle = C_BLACK_ROW;
-      g.fillRect(0, yForKey(key), pw, ROW_H);
+      g.fillRect(0, yForKey(key), pw, rowH());
     }
     // Scale highlight: in-key rows lighter, root rows a bit stronger.
     const pcs = new Set(scalePcs());
@@ -1187,7 +1208,7 @@ export default function PianoRoll(props: {
         const pc = key % 12;
         if (!pcs.has(pc)) continue;
         g.fillStyle = pc === rootPc ? C_SCALE_ROOT : C_SCALE_ROW;
-        g.fillRect(0, yForKey(key), pw, ROW_H);
+        g.fillRect(0, yForKey(key), pw, rowH());
       }
     }
     // C row separators (top edge of each C row) + grid lines.
@@ -1196,29 +1217,29 @@ export default function PianoRoll(props: {
       g.fillRect(0, yForKey(key), w, 1);
     }
     for (let t = 0; t <= len; t += STEP_TICKS) {
-      const x = t * PX_PER_TICK;
+      const x = t * pxPerTick();
       g.fillStyle =
         t % BAR_TICKS === 0
           ? C_BAR_LINE
           : t % 960 === 0
             ? C_BEAT_LINE
             : C_STEP_LINE;
-      g.fillRect(x, 0, 1, GRID_H);
+      g.fillRect(x, 0, 1, gridH());
     }
     // Where the pattern ends.
     g.fillStyle = C_END_LINE;
-    g.fillRect(pw - 1, 0, 2, GRID_H);
+    g.fillRect(pw - 1, 0, 2, gridH());
     // Ghost notes: other patterns on this track, dim and outlined,
     // behind the real notes and never hit-tested.
     if (showGhosts()) {
       for (const n of ghosts()) {
-        const x = n.start * PX_PER_TICK;
+        const x = n.start * pxPerTick();
         const y = yForKey(n.key);
-        const nw = Math.max(2, n.len * PX_PER_TICK);
+        const nw = Math.max(2, n.len * pxPerTick());
         g.fillStyle = C_GHOST_FILL;
-        g.fillRect(x, y + 1, nw, ROW_H - 2);
+        g.fillRect(x, y + 1, nw, rowH() - 2);
         g.strokeStyle = C_GHOST_EDGE;
-        g.strokeRect(x + 0.5, y + 1.5, nw - 1, ROW_H - 3);
+        g.strokeRect(x + 0.5, y + 1.5, nw - 1, rowH() - 3);
       }
     }
     // Subtle hover cell under the pen cursor so snapping is visually clear.
@@ -1227,32 +1248,32 @@ export default function PianoRoll(props: {
     if (drawTick !== null && hovKey !== null && !readOnly()) {
       const cellLen = Math.min(snapTicks() || STEP_TICKS, len - drawTick);
       if (cellLen > 0) {
-        const cx = drawTick * PX_PER_TICK;
+        const cx = drawTick * pxPerTick();
         const cy = yForKey(hovKey);
-        const cw = Math.max(2, cellLen * PX_PER_TICK);
+        const cw = Math.max(2, cellLen * pxPerTick());
         g.fillStyle = C_HOVER_CELL;
-        g.fillRect(cx, cy + 1, cw, ROW_H - 2);
+        g.fillRect(cx, cy + 1, cw, rowH() - 2);
         g.strokeStyle = C_HOVER_CELL_EDGE;
-        g.strokeRect(cx + 0.5, cy + 1.5, cw - 1, ROW_H - 3);
+        g.strokeRect(cx + 0.5, cy + 1.5, cw - 1, rowH() - 3);
       }
     }
     const hovNote = hoverNoteId();
     const hovResize = hoverResizeId();
     for (const n of notes()) {
-      const x = n.start * PX_PER_TICK;
+      const x = n.start * pxPerTick();
       const y = yForKey(n.key);
-      const nw = Math.max(2, n.len * PX_PER_TICK);
+      const nw = Math.max(2, n.len * pxPerTick());
       g.fillStyle = sel.has(n.id) ? C_NOTE_SEL : C_NOTE;
-      g.fillRect(x, y + 1, nw, ROW_H - 2);
+      g.fillRect(x, y + 1, nw, rowH() - 2);
       if (n.id === hovResize) {
         g.strokeStyle = C_RESIZE_EDGE;
-        g.strokeRect(x + 0.5, y + 1.5, Math.max(1, nw - 1), ROW_H - 3);
+        g.strokeRect(x + 0.5, y + 1.5, Math.max(1, nw - 1), rowH() - 3);
         const handleW = Math.min(3, nw);
         g.fillStyle = C_RESIZE_EDGE;
-        g.fillRect(x + nw - handleW, y + 1, handleW, ROW_H - 2);
+        g.fillRect(x + nw - handleW, y + 1, handleW, rowH() - 2);
       } else if (n.id === hovNote) {
         g.strokeStyle = C_NOTE_HOV_EDGE;
-        g.strokeRect(x + 0.5, y + 1.5, Math.max(1, nw - 1), ROW_H - 3);
+        g.strokeRect(x + 0.5, y + 1.5, Math.max(1, nw - 1), rowH() - 3);
       }
     }
     const m = marquee();
@@ -1281,7 +1302,7 @@ export default function PianoRoll(props: {
     g.fillStyle = C_VEL_BG;
     g.fillRect(0, 0, pw, VEL_H);
     for (let t = 0; t <= len; t += STEP_TICKS) {
-      const x = t * PX_PER_TICK;
+      const x = t * pxPerTick();
       g.fillStyle =
         t % BAR_TICKS === 0
           ? C_BAR_LINE
@@ -1293,8 +1314,8 @@ export default function PianoRoll(props: {
     g.fillStyle = C_END_LINE;
     g.fillRect(pw - 1, 0, 2, VEL_H);
     for (const n of notes()) {
-      const x = n.start * PX_PER_TICK;
-      const bw = Math.max(VEL_BAR_MIN_W, n.len * PX_PER_TICK);
+      const x = n.start * pxPerTick();
+      const bw = Math.max(VEL_BAR_MIN_W, n.len * pxPerTick());
       const h = n.vel * (VEL_H - VEL_PAD * 2);
       g.fillStyle = sel.has(n.id) ? C_NOTE_SEL : C_NOTE;
       g.fillRect(x, VEL_H - VEL_PAD - h, bw, Math.max(1, h));
@@ -1312,7 +1333,7 @@ export default function PianoRoll(props: {
     const hov = hoverKey();
     const held = props.heldKeys?.() ?? new Set<number>();
     g.fillStyle = C_KEY_BG;
-    g.fillRect(0, 0, KEY_COL_W, GRID_H);
+    g.fillRect(0, 0, KEY_COL_W, gridH());
     for (let key = 0; key < KEY_COUNT; key++) {
       const y = yForKey(key);
       const black = BLACK_KEYS.has(key % 12);
@@ -1324,14 +1345,14 @@ export default function PianoRoll(props: {
           : black
             ? C_KEY_BLACK
             : C_KEY_WHITE;
-      g.fillRect(0, y, w, ROW_H - 1);
+      g.fillRect(0, y, w, rowH() - 1);
       if (key % 12 === 0 || key === hov || held.has(key)) {
         g.fillStyle =
           key === hov || held.has(key) ? C_KEY_LABEL_HOV : C_KEY_LABEL;
         g.font = CANVAS_FONT;
         g.textAlign = "right";
         g.textBaseline = "middle";
-        g.fillText(noteName(key), KEY_COL_W - 4, y + ROW_H / 2 + 0.5);
+        g.fillText(noteName(key), KEY_COL_W - 4, y + rowH() / 2 + 0.5);
       }
     }
   };
@@ -1351,7 +1372,7 @@ export default function PianoRoll(props: {
     g.fillStyle = C_PAST_END;
     g.fillRect(pw, 0, Math.max(0, w - pw), RULER_H);
     for (const bar of rulerBars()) {
-      const x = bar.tick * PX_PER_TICK;
+      const x = bar.tick * pxPerTick();
       g.fillStyle = C_BAR_LINE;
       g.fillRect(x, 0, 1, RULER_H);
       g.fillStyle = C_RULER_TEXT;
@@ -1360,7 +1381,7 @@ export default function PianoRoll(props: {
       g.textBaseline = "middle";
       g.fillText(String(bar.n), x + 4, RULER_H / 2 + 0.5);
       for (let beat = 1; beat < 4; beat++) {
-        const bx = x + beat * 960 * PX_PER_TICK;
+        const bx = x + beat * 960 * pxPerTick();
         if (bx >= w) break;
         g.fillStyle = C_C_LINE;
         g.fillRect(bx, RULER_H - 5, 1, 5);
@@ -1384,11 +1405,46 @@ export default function PianoRoll(props: {
     hoverResizeId();
     hoverDrawTick();
     gridW();
+    rowH();
+    pxPerStep();
     draw();
     drawVel();
     drawKeys();
     drawRuler();
   });
+
+  // Zoom keeps the tick/key under the pointer (or the view's top-left) still.
+  const zoomX = (factor: number, clientX?: number) => {
+    const el = scrollEl;
+    const next = Math.round(
+      Math.min(PX_PER_STEP_MAX, Math.max(PX_PER_STEP_MIN, pxPerStep() * factor)),
+    );
+    if (el === undefined) return void setPxPerStep(next);
+    const off = clientX === undefined ? 0 : clientX - el.getBoundingClientRect().left;
+    const tick = (el.scrollLeft + off) / pxPerTick();
+    setPxPerStep(next);
+    el.scrollLeft = Math.max(0, tick * pxPerTick() - off);
+  };
+  const zoomY = (factor: number, clientY?: number) => {
+    const el = scrollEl;
+    const next = Math.round(
+      Math.min(ROW_H_MAX, Math.max(ROW_H_MIN, rowH() * factor)),
+    );
+    if (next === rowH()) return;
+    if (el === undefined) return void setRowH(next);
+    const off =
+      clientY === undefined ? el.clientHeight / 2 : clientY - el.getBoundingClientRect().top;
+    const rows = (el.scrollTop + off) / rowH();
+    setRowH(next);
+    el.scrollTop = Math.max(0, rows * next - off);
+  };
+  const onZoomWheel = (e: WheelEvent) => {
+    if (!e.ctrlKey && !e.altKey) return;
+    e.preventDefault(); // Ctrl+wheel would zoom the whole webview
+    const up = (e.deltaY || e.deltaX) < 0;
+    if (e.ctrlKey) zoomX(up ? 1.25 : 1 / 1.25, e.clientX);
+    else zoomY(up ? 1.15 : 1 / 1.15, e.clientY);
+  };
 
   // Follow the playhead: once it leaves the visible grid (or wraps to
   // the loop start), page the grid so the next notes are in view.
@@ -1396,9 +1452,9 @@ export default function PianoRoll(props: {
     const pos = playPos();
     const el = scrollEl;
     if (pos === null || el === undefined || drag !== null) return;
-    const x = pos * PX_PER_TICK;
-    if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth - PX_PER_STEP) {
-      el.scrollLeft = Math.max(0, x - PX_PER_STEP);
+    const x = pos * pxPerTick();
+    if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth - pxPerStep()) {
+      el.scrollLeft = Math.max(0, x - pxPerStep());
     }
   });
 
@@ -1528,6 +1584,52 @@ export default function PianoRoll(props: {
             />
             Ghosts
           </label>
+          <span class="pl-zoom" role="group" aria-label="Zoom">
+            <button
+              type="button"
+              class="icon-btn"
+              data-testid="piano-zoom-out"
+              aria-label="Zoom out"
+              disabled={pxPerStep() <= PX_PER_STEP_MIN}
+              title="Zoom out: see more bars (Ctrl+mouse wheel)."
+              onClick={() => zoomX(1 / 1.5)}
+            >
+              <ZoomOut />
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              data-testid="piano-zoom-in"
+              aria-label="Zoom in"
+              disabled={pxPerStep() >= Math.min(PX_PER_STEP_MAX, stepCap())}
+              title="Zoom in: wider steps for finer edits (Ctrl+mouse wheel)."
+              onClick={() => zoomX(1.5)}
+            >
+              <ZoomIn />
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              data-testid="piano-rows-shorter"
+              aria-label="Shorter rows"
+              disabled={rowH() <= ROW_H_MIN}
+              title="Shorter key rows: see more octaves (Alt+mouse wheel)."
+              onClick={() => zoomY(1 / 1.25)}
+            >
+              <FoldVertical />
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              data-testid="piano-rows-taller"
+              aria-label="Taller rows"
+              disabled={rowH() >= ROW_H_MAX}
+              title="Taller key rows: bigger notes (Alt+mouse wheel)."
+              onClick={() => zoomY(1.25)}
+            >
+              <UnfoldVertical />
+            </button>
+          </span>
           <button
             type="button"
             data-testid="piano-delete"
@@ -1567,7 +1669,7 @@ export default function PianoRoll(props: {
             onClick={(e) => {
               const rect = rulerCanvasEl?.getBoundingClientRect();
               const x = e.clientX - (rect?.left ?? 0);
-              const step = Math.max(0, Math.floor(x / PX_PER_STEP));
+              const step = Math.max(0, Math.floor(x / pxPerStep()));
               const tick = patternSongTick(
                 props.context(),
                 patternId(),
@@ -1602,14 +1704,17 @@ export default function PianoRoll(props: {
               ref={keysCanvasEl}
               data-testid="piano-keys-canvas"
               width={KEY_COL_W}
-              height={GRID_H}
+              height={gridH()}
               onPointerDown={onKeysPointerDown}
               onPointerMove={onKeysPointerMove}
               onPointerLeave={() => setHoverKey(null)}
             />
           </div>
           <div
-            ref={scrollEl}
+            ref={(el) => {
+              scrollEl = el;
+              el.addEventListener("wheel", onZoomWheel, { passive: false });
+            }}
             class="piano-scroll"
             data-testid="piano-scroll"
             title="Click empty space to draw a note; right-click a note to remove it, or hold right-click and drag over notes to erase them; drag a note to move it, drag its right edge to resize, drag empty space to marquee-select. Delete removes, Ctrl+D duplicates."
@@ -1637,9 +1742,9 @@ export default function PianoRoll(props: {
               data-testid="piano-canvas"
               data-cursor={cursorMode()}
               width={gridW()}
-              height={GRID_H}
-              data-row-h={ROW_H}
-              data-px-per-step={PX_PER_STEP}
+              height={gridH()}
+              data-row-h={rowH()}
+              data-px-per-step={pxPerStep()}
               data-step-ticks={STEP_TICKS}
               data-key-col-w={KEY_COL_W}
               data-ruler-h={RULER_H}
@@ -1664,8 +1769,8 @@ export default function PianoRoll(props: {
                 data-testid="piano-playhead"
                 aria-hidden="true"
                 style={{
-                  left: `${(playPos() ?? 0) * PX_PER_TICK}px`,
-                  height: `${GRID_H}px`,
+                  left: `${(playPos() ?? 0) * pxPerTick()}px`,
+                  height: `${gridH()}px`,
                   bottom: "auto",
                 }}
               />
@@ -1681,7 +1786,7 @@ export default function PianoRoll(props: {
                   top: "0px",
                   left: "0px",
                   width: `${gridW()}px`,
-                  height: `${GRID_H}px`,
+                  height: `${gridH()}px`,
                   "pointer-events": "none",
                 }}
               >
@@ -1695,7 +1800,7 @@ export default function PianoRoll(props: {
                         left: `${m.x}px`,
                         top: `${m.y + 1}px`,
                         width: `${m.w}px`,
-                        height: `${ROW_H - 2}px`,
+                        height: `${rowH() - 2}px`,
                         "box-shadow": m.rings,
                       }}
                     >
@@ -1740,7 +1845,7 @@ export default function PianoRoll(props: {
                   top: "0px",
                   left: "0px",
                   width: `${gridW()}px`,
-                  height: `${GRID_H}px`,
+                  height: `${gridH()}px`,
                   "pointer-events": "none",
                 }}
               >
@@ -1756,7 +1861,7 @@ export default function PianoRoll(props: {
                         left: `${m.x}px`,
                         top: `${m.y + 1}px`,
                         width: `${m.w}px`,
-                        height: `${ROW_H - 2}px`,
+                        height: `${rowH() - 2}px`,
                       }}
                     />
                   )}
