@@ -24,6 +24,7 @@ import {
   untrack,
   type Accessor,
 } from "solid-js";
+import { withImportStatus } from "./audioDrop";
 import type { Command, Transport } from "./transport";
 import type { ContextTrack, ProjectContext } from "./store";
 import {
@@ -1143,7 +1144,9 @@ export default function InstrumentPanel(props: {
         args: { label: "Import audio for Slicer" },
       });
       try {
-        const v = await send({ cmd: "import_audio", args: { path: trimmed } });
+        const v = await withImportStatus(trimmed, () =>
+          send({ cmd: "import_audio", args: { path: trimmed } }),
+        );
         const audio = (v as { audio_id?: unknown }).audio_id;
         if (typeof audio !== "string") {
           failedCmd = "malformed";

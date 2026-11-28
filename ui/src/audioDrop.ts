@@ -21,24 +21,31 @@ const [importStatus, setImportStatus] = createSignal<string | null>(null);
 export { importStatus };
 let importsRunning = 0;
 
+/** Runs `work` (an `import_audio` of `path`) with the top-bar status shown. */
+export async function withImportStatus<T>(path: string, work: () => Promise<T>): Promise<T> {
+  importsRunning += 1;
+  setImportStatus(`Importing ${path.split(/[\\/]/).pop() ?? path}…`);
+  try {
+    return await work();
+  } finally {
+    importsRunning -= 1;
+    if (importsRunning === 0) setImportStatus(null);
+  }
+}
+
 /** `import_audio` for `path` with the top-bar status shown meanwhile. */
 async function importWithStatus(
   send: (cmd: Command) => Promise<unknown>,
   path: string,
 ): Promise<string> {
-  importsRunning += 1;
-  setImportStatus(`Importing ${path.split(/[\\/]/).pop() ?? path}…`);
-  try {
-    const v = await send({ cmd: "import_audio", args: { path } });
-    const audio = (v as { audio_id?: unknown }).audio_id;
-    if (typeof audio !== "string") {
-      throw new Error("import_audio returned no audio_id");
-    }
-    return audio;
-  } finally {
-    importsRunning -= 1;
-    if (importsRunning === 0) setImportStatus(null);
+  const v = await withImportStatus(path, () =>
+    send({ cmd: "import_audio", args: { path } }),
+  );
+  const audio = (v as { audio_id?: unknown }).audio_id;
+  if (typeof audio !== "string") {
+    throw new Error("import_audio returned no audio_id");
   }
+  return audio;
 }
 
 /** File endings `import_audio` accepts, matched case-insensitively on

@@ -397,3 +397,23 @@ fn audition_chord_layers_notes() {
     }
     assert!(chord.iter().any(|s| s.abs() > 1e-3), "the chord sounds");
 }
+
+/// A Mono synth plays one note at a time in playback, so its PC-key
+/// auditions cut each other; the same preset in Poly layers chords.
+#[test]
+fn audition_mono_synth_cuts_poly_layers() {
+    let poly = preset_instrument("synth_basic");
+    let Instrument::Synth { params } = &poly else {
+        panic!("synth_basic is a synth");
+    };
+    let mut params = params.clone();
+    params.insert("mono".to_string(), 1.0);
+    let mono = Instrument::Synth { params };
+    let cuts = |inst: &Instrument| {
+        audition_instrument(inst, 48, 0.8, SR, None)
+            .expect("renders")
+            .cuts
+    };
+    assert!(!cuts(&poly), "a poly synth audition layers");
+    assert!(cuts(&mono), "a mono synth audition cuts the sounding one");
+}

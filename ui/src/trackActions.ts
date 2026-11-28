@@ -5,6 +5,7 @@
  * run inside one `begin_tx`…`end_tx` so they are one undo step.
  */
 import type { ContextTrack, ProjectContext } from "./store";
+import { withImportStatus } from "./audioDrop";
 import type { Command, Transport } from "./transport";
 import { viewState } from "./openPattern";
 import { DispatchError } from "./uiError";
@@ -146,10 +147,10 @@ export function addSlicerTrack(
   return inTx(transport, "Add Slicer", async (send) => {
     let audio = "audio" in source ? source.audio : undefined;
     if (audio === undefined) {
-      const v = await send({
-        cmd: "import_audio",
-        args: { path: (source as { path: string }).path },
-      });
+      const path = (source as { path: string }).path;
+      const v = await withImportStatus(path, () =>
+        send({ cmd: "import_audio", args: { path } }),
+      );
       if (typeof v.audio_id !== "string") {
         throw new Error("import_audio returned no audio_id");
       }

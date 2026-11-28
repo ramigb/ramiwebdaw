@@ -201,6 +201,9 @@ pub fn audition_instrument(
             // voice floors a 0 release at MIN_FADE — plus a short
             // margin, the whole take capped at MAX_SECS.
             let release = patch.amp_release.max(MIN_FADE);
+            // A mono synth plays one note at a time in playback, so its
+            // auditions cut each other too; a poly synth plays chords.
+            let mono = patch.mono;
             let frames = (u64::from(gate) + u64::from(release) + u64::from(MIN_FADE))
                 .min((f64::from(sr) * MAX_SECS) as u64)
                 .max(1) as usize;
@@ -208,17 +211,17 @@ pub fn audition_instrument(
             pool.trigger(patch, 0, 0, gate, key, vel, 0.0, sr, DIRECT_BUS);
             let mut stereo = vec![0.0f32; frames * 2];
             pool.render_into(&mut [], 0, frames, &mut stereo);
-            let mut mono: Vec<f32> = stereo.chunks_exact(2).map(|c| c[0]).collect();
+            let mut samples: Vec<f32> = stereo.chunks_exact(2).map(|c| c[0]).collect();
             // A capped render may end mid-release: fade the tail so
             // the flat preview's natural end never clicks.
-            let fade = (MIN_FADE as usize).min(mono.len());
-            let base = mono.len() - fade;
-            for (i, s) in mono[base..].iter_mut().enumerate() {
+            let fade = (MIN_FADE as usize).min(samples.len());
+            let base = samples.len() - fade;
+            for (i, s) in samples[base..].iter_mut().enumerate() {
                 *s *= (fade - i) as f32 / fade.max(1) as f32;
             }
             Some(Preview {
-                cuts: false,
-                ..Preview::flat(Arc::from(mono.as_slice()), 0.0, 1.0)
+                cuts: mono,
+                ..Preview::flat(Arc::from(samples.as_slice()), 0.0, 1.0)
             })
         }
         Instrument::Gm {
