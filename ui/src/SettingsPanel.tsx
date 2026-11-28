@@ -24,6 +24,7 @@
 import {
   Copy,
   Cpu,
+  Heart,
   FolderOpen,
   Plug,
   RefreshCw,
@@ -44,6 +45,8 @@ import type { Transport } from "./transport";
 import PathText from "./PathText";
 import { createPluginList } from "./PluginControls";
 import TasteSection from "./TasteSection";
+import ApiKeysSection from "./ApiKeysSection";
+import CreditsPage from "./CreditsPage";
 import { uiError, type UiError } from "./uiError";
 
 /** `ml_status` poll interval while a model download is in flight. */
@@ -191,6 +194,7 @@ export default function SettingsPanel(props: {
   const [showToken, setShowToken] = createSignal(false);
   const [copied, setCopied] = createSignal<"url" | "token" | null>(null);
   const [error, setError] = createSignal<UiError | null>(null);
+  const [credits, setCredits] = createSignal(false);
   const [models, setModels] = createSignal<ModelInfo[]>([]);
   const [runtimeAvailable, setRuntimeAvailable] = createSignal(true);
   // In-flight guard so one click dispatches `download_model` once.
@@ -570,11 +574,24 @@ export default function SettingsPanel(props: {
     <div class="settings-shell">
       <div class="settings-head">
         <div class="settings-head-title">
-          <h2 class="settings-title">Settings</h2>
+          <h2 class="settings-title">{credits() ? "About & credits" : "Settings"}</h2>
           <span class="settings-subtitle">
-            Audio engine, plugins, sample folders, AI models, and preferences
+            {credits()
+              ? "Who made RamiWebDAW"
+              : "Audio engine, plugins, sample folders, AI models, and preferences"}
           </span>
         </div>
+        <button
+          type="button"
+          class="settings-credits-btn"
+          data-testid="settings-credits"
+          aria-pressed={credits()}
+          title={credits() ? "Back to Settings." : "About RamiWebDAW and everyone who made it."}
+          onClick={() => setCredits((c) => !c)}
+        >
+          <Heart class="icon" />
+          {credits() ? "Back to Settings" : "About & credits"}
+        </button>
         <button
           type="button"
           class="icon-btn"
@@ -593,7 +610,10 @@ export default function SettingsPanel(props: {
         </p>
       )}
 
-      <div class="settings-grid">
+      <Show when={credits()}>
+        <CreditsPage />
+      </Show>
+      <div class="settings-grid" style={{ display: credits() ? "none" : undefined }}>
         <section class="settings-card" aria-label="Audio engine">
           <header class="settings-card-head">
             <Volume2 class="icon" />
@@ -895,6 +915,8 @@ export default function SettingsPanel(props: {
             </p>
           )}
         </section>
+
+        <ApiKeysSection open={props.open} />
 
         <section class="settings-card" aria-label="MCP server">
           <header class="settings-card-head">

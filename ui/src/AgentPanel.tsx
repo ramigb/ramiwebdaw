@@ -1,6 +1,7 @@
 /**
  * The docked agent panel (right region, never a floating window): provider/
- * model picker, API-key entry, the chat stored in the project doc, streaming
+ * model picker (API keys live in Settings → AI Provider Keys; Claude Code /
+ * Codex run through ./agent/cli), the chat stored in the project doc, streaming
  * replies with tool chips, and a Stop button. Opened with Ctrl+K or the
  * transport-bar "Agent" button; collapsed by default.
  *
@@ -22,6 +23,14 @@ import {
 } from "solid-js";
 import { runTurn, type AgentEvent } from "./agent/loop";
 import {
+  CLI_MODELS,
+  CLI_PREFIX,
+  runCliTurn,
+  type CliAgentInfo,
+  type CliRunner,
+} from "./agent/cli";
+import { pickCliRunner } from "./cliRunner";
+import {
   createRealModel,
   REAL_PROVIDERS,
   VISION_MODEL_HINT,
@@ -29,6 +38,7 @@ import {
 } from "./agent/realProviders";
 import systemPrompt from "./agent/system.md?raw";
 import {
+  keysVersion,
   loadModelChoice,
   pickKeyStore,
   saveModelChoice,
@@ -100,13 +110,24 @@ export default function AgentPanel(props: {
   transport: Transport;
   open: Accessor<boolean>;
   keyStore?: KeyStore;
+  /** Opens Settings at the AI Provider Keys card. */
+  onOpenSettings?: () => void;
+  /** Runs Claude Code / Codex on this computer; null hides them (browser). */
+  cliRunner?: CliRunner | null;
 }) {
   const keyStore = props.keyStore ?? pickKeyStore();
+  const cliRunner = props.cliRunner !== undefined ? props.cliRunner : pickCliRunner();
   const saved = loadModelChoice();
+  // A CLI agent saved in the desktop app means nothing in the browser.
+  const savedProvider =
+    saved?.provider.startsWith(CLI_PREFIX) === true && cliRunner === null
+      ? undefined
+      : saved?.provider;
 
   const [provider, setProvider] = createSignal(
-    saved?.provider ?? REAL_PROVIDERS[0].id,
+    savedProvider ?? REAL_PROVIDERS[0].id,
   );
+  const [cliAgents, setCliAgents] = createSignal<CliAgentInfo[]>([]);
   const [model, setModel] = createSignal(saved?.model ?? "");
   const [baseURL, setBaseURL] = createSignal(saved?.baseURL ?? "");
   const [messages, setMessages] = createSignal<ChatMessage[]>([]);
@@ -116,7 +137,6 @@ export default function AgentPanel(props: {
   const [draftText, setDraftText] = createSignal("");
   const [draftChips, setDraftChips] = createSignal<TurnChip[]>([]);
   const [keySaved, setKeySaved] = createSignal(false);
-  const [keyDraft, setKeyDraft] = createSignal("");
   const [scripted, setScripted] = createSignal<ScriptedHandle>();
   const [setupOpen, setSetupOpen] = createSignal(false);
 
@@ -124,16 +144,30 @@ export default function AgentPanel(props: {
   let promptEl: HTMLTextAreaElement | undefined;
   let messagesEl: HTMLDivElement | undefined;
 
+  const cliInfo = (a: CliAgentInfo): ProviderInfo => ({
+    id: CLI_PREFIX + a.id,
+    label: `${a.label} (your subscription)${a.installed ? "" : " · not installed"}`,
+    needsKey: false,
+    needsBaseUrl: false,
+    suggestedModels: CLI_MODELS[a.id]?.models ?? [],
+    defaultModel: CLI_MODELS[a.id]?.defaultModel,
+    freeModel: true,
+  });
   const providers = (): ProviderInfo[] => {
     const s = scripted();
-    return s === undefined ? REAL_PROVIDERS : [...REAL_PROVIDERS, s.info];
+    const base = [...REAL_PROVIDERS, ...cliAgents().map(cliInfo)];
+    return s === undefined ? base : [...base, s.info];
   };
   const info = () => providers().find((p) => p.id === provider());
+  /** The picked CLI agent, if the provider is one. */
+  const cliAgent = () =>
+    cliAgents().find((a) => CLI_PREFIX + a.id === provider());
 
   // The scripted provider is dev-only: the dynamic import inside the
   // `import.meta.env.DEV` guard is dead-code-eliminated in production
   // builds, so `ai/test` never reaches the shipped bundle.
   onMount(() => {
+    cliRunner?.list().then(setCliAgents, () => {});
     // A provider without a saved model starts on its default.
     if (model() === "") {
       const d = providers().find((p) => p.id === provider())?.defaultModel;
@@ -198,6 +232,7 @@ export default function AgentPanel(props: {
   };
   createEffect(() => {
     provider();
+    keysVersion();
     if (props.open()) refreshKeyState();
   });
 
@@ -223,26 +258,6 @@ export default function AgentPanel(props: {
     const i = providers().find((p) => p.id === id);
     setModel(i?.defaultModel ?? i?.suggestedModels[0] ?? model());
     persist();
-  };
-
-  const saveKey = () => {
-    const key = keyDraft().trim();
-    if (key === "") return;
-    keyStore.set(provider(), key).then(
-      () => {
-        setKeySaved(true);
-        setKeyDraft("");
-        setError(null);
-      },
-      (e) => setError(uiError("save the API key", e)),
-    );
-  };
-
-  const clearKey = () => {
-    keyStore.delete(provider()).then(
-      () => setKeySaved(false),
-      (e) => setError(uiError("clear the API key", e)),
-    );
   };
 
   /** The model for the current pick; errors land inline, never as alerts. */
@@ -289,7 +304,11 @@ export default function AgentPanel(props: {
     if (text === "" || running()) return;
     setError(null);
     try {
-      const lm = await buildModel();
+      const cli = cliAgent();
+      if (cli !== undefined && !cli.installed) {
+        throw new Error(`${cli.label} isn't installed on this computer. Install it and sign in once in a terminal, then reopen the app.`);
+      }
+      const lm = cli === undefined ? await buildModel() : null;
       // History comes from the doc state BEFORE this prompt — runTurn
       // appends the new user message itself.
       const history: ModelMessage[] = messages()
@@ -338,9 +357,22 @@ export default function AgentPanel(props: {
         const i = info();
         const visionModelId =
           model() === "" ? (i?.defaultModel ?? "") : model();
-        await runTurn({
+        if (cli !== undefined && cliRunner !== null) {
+          await runCliTurn({
+            transport: props.transport,
+            runner: cliRunner,
+            agent: cli.id,
+            label: cli.label,
+            model: model() === "" ? undefined : model(),
+            system: systemPrompt,
+            history: history.map((h) => ({ role: h.role, content: String(h.content) })),
+            prompt: text,
+            signal: ac.signal,
+            onEvent,
+          });
+        } else await runTurn({
           transport: props.transport,
-          model: lm,
+          model: lm!,
           system: systemPrompt,
           history,
           prompt: text,
@@ -383,6 +415,7 @@ export default function AgentPanel(props: {
   };
 
   const needsSetup = () =>
+    cliAgent()?.installed === false ||
     (info()?.needsKey === true && !keySaved()) ||
     (info()?.needsBaseUrl === true && baseURL() === "");
   const showSetup = () =>
@@ -392,7 +425,9 @@ export default function AgentPanel(props: {
       ? draftChips().length > 0
         ? (draftChips()[draftChips().length - 1].text ?? "Working…")
         : "Thinking…"
-      : needsSetup()
+      : cliAgent()?.installed === false
+        ? "Not installed"
+        : needsSetup()
         ? "Needs a key to start"
         : "Ready";
 
@@ -523,45 +558,27 @@ export default function AgentPanel(props: {
               />
             </label>
           </Show>
-          <Show when={info()?.needsKey === true}>
-            <div class="agent-key">
-              <input
-                data-testid="agent-key"
-                type="password"
-                title="Paste the provider API key. It is stored in the OS keychain and never shown again."
-                placeholder="API key"
-                value={keyDraft()}
-                onInput={(e) => setKeyDraft(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    saveKey();
-                  }
-                }}
-              />
+          <Show when={cliAgent()}>
+            {(a) => (
+              <p class="agent-key-state" data-testid="agent-cli-note">
+                {a().installed
+                  ? `Runs ${a().label} on this computer with your own subscription. It edits this project through the app's MCP server.`
+                  : `${a().label} isn't installed on this computer. Install it and sign in once in a terminal, then reopen the app.`}
+              </p>
+            )}
+          </Show>
+          <Show when={info()?.needsKey === true && !keySaved()}>
+            <p class="agent-key-state" data-testid="agent-key-state">
+              No {info()?.label} key yet.{" "}
               <button
                 type="button"
-                data-testid="agent-key-save"
-                title="Save this key to the OS keychain for the selected provider."
-                onClick={saveKey}
+                class="first-run-hint-link"
+                data-testid="agent-open-keys"
+                title="Open Settings → AI Provider Keys to paste your key."
+                onClick={() => props.onOpenSettings?.()}
               >
-                Save key
+                Add it in Settings
               </button>
-              <Show when={keySaved()}>
-                <button
-                  type="button"
-                  data-testid="agent-key-clear"
-                  title="Remove the saved key for the selected provider."
-                  onClick={clearKey}
-                >
-                  Clear
-                </button>
-              </Show>
-            </div>
-            <p class="agent-key-state" data-testid="agent-key-state">
-              {keySaved()
-                ? "Key saved"
-                : "No key saved for this provider. Paste one above to start."}
             </p>
           </Show>
         </div>

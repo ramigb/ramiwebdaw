@@ -1,0 +1,540 @@
+//! CLI agents: the user's own installed coding-agent CLIs (`claude -p`,
+//! `codex exec`) as agent-panel backends. Pattern borrowed from Epoptes'
+//! quick-reply adapters.
+//!
+//! A run never edits the project itself: the CLI gets ONLY this app's MCP
+//! server (url + bearer token in a private temp dir, built-in tools off) so
+//! every change it makes is a normal `Command` through MCP. The prompt goes
+//! on stdin (never argv: Windows `.cmd` shims mangle args). Output lines
+//! stream to `on_line` raw; the UI parses them. The host must NOT hold the
+//! dispatcher lock while a run is alive — the CLI's MCP calls need it.
+//!
+//! Not a `Command`: it is host session state like `set_mcp_server`, and
+//! keeping it out of the tool list means a CLI agent can never start
+//! another one (no recursion burning the user's quota).
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+/// Hard cap per run: a stuck CLI must not keep billing the user's quota.
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const STDERR_TAIL: usize = 2000;
+
+/// (id, label, binary name). The id is what the UI sends.
+pub const AGENTS: [(&str, &str, &str); 2] = [
+    ("claude", "Claude Code", "claude"),
+    ("codex", "Codex CLI", "codex"),
+];
+
+fn agent(id: &str) -> Result<(&'static str, &'static str), String> {
+    AGENTS
+        .iter()
+        .find(|a| a.0 == id)
+        .map(|a| (a.1, a.2))
+        .ok_or_else(|| {
+            let ids: Vec<&str> = AGENTS.iter().map(|a| a.0).collect();
+            format!(
+                "Unknown CLI agent \"{id}\". Valid agents: {}.",
+                ids.join(", ")
+            )
+        })
+}
+
+/// Where to look besides PATH: GUI apps on macOS get a bare PATH, so the
+/// usual install spots are checked by hand.
+fn extra_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(h) = home.map(PathBuf::from) {
+        for d in [
+            ".local/bin",
+            ".claude/local",
+            ".npm-global/bin",
+            ".bun/bin",
+            ".volta/bin",
+        ] {
+            dirs.push(h.join(d));
+        }
+    }
+    if let Some(a) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(a).join("npm"));
+    }
+    for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        dirs.push(PathBuf::from(d));
+    }
+    dirs
+}
+
+/// Finds an agent's binary: `RDAW_CLI_<ID>_BIN` (tests, custom installs),
+/// then PATH, then common install dirs. On Windows `.exe`, `.cmd`, `.bat`.
+pub fn find_bin(id: &str) -> Option<PathBuf> {
+    let (_, bin) = agent(id).ok()?;
+    if let Some(p) = std::env::var_os(format!("RDAW_CLI_{}_BIN", id.to_uppercase())) {
+        let p = PathBuf::from(p);
+        return p.is_file().then_some(p);
+    }
+    let exts: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    let path_dirs = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default();
+    path_dirs
+        .into_iter()
+        .chain(extra_dirs())
+        .flat_map(|d| exts.iter().map(move |e| d.join(format!("{bin}{e}"))))
+        .find(|p| p.is_file())
+}
+
+/// `[{id, label, installed}]` for the agent picker.
+pub fn list() -> Value {
+    Value::Array(
+        AGENTS
+            .iter()
+            .map(|(id, label, _)| json!({"id": id, "label": label, "installed": find_bin(id).is_some()}))
+            .collect(),
+    )
+}
+
+/// One run request from the UI.
+#[derive(Debug, Clone)]
+pub struct RunSpec {
+    pub agent: String,
+    /// The whole prompt (history + new message); sent on stdin.
+    pub prompt: String,
+    /// The DAW system prompt (ui/src/agent/system.md).
+    pub system: String,
+    /// Model alias/id; None = the CLI's own default.
+    pub model: Option<String>,
+    pub mcp_url: String,
+    pub mcp_token: String,
+}
+
+fn check_model(model: &Option<String>) -> Result<(), String> {
+    match model {
+        Some(m)
+            if m.is_empty()
+                || m.len() > 80
+                || !m.chars().all(|c| c.is_ascii_alphanumeric() || "._:/-[]".contains(c)) =>
+        {
+            Err(format!(
+                "\"model\" must be 1-80 letters, digits or ._:/-[] (e.g. sonnet, opus, gpt-5.5); got \"{m}\"."
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// argv (after the binary), extra env, and the stdin text for one run.
+/// Files the CLI needs are written into `dir` (private, removed after).
+/// (argv, env, stdin) for one run.
+pub type Built = (Vec<String>, Vec<(String, String)>, String);
+
+pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
+    agent(&spec.agent)?;
+    check_model(&spec.model)?;
+    let s = |v: &str| v.to_string();
+    let io = |e: std::io::Error| format!("could not write the agent's temp files: {e}");
+    match spec.agent.as_str() {
+        "claude" => {
+            let mcp = dir.join("mcp.json");
+            std::fs::write(
+                &mcp,
+                json!({"mcpServers": {"rdaw": {
+                    "type": "http",
+                    "url": spec.mcp_url,
+                    "headers": {"Authorization": format!("Bearer {}", spec.mcp_token)},
+                }}})
+                .to_string(),
+            )
+            .map_err(io)?;
+            let system = dir.join("system.md");
+            std::fs::write(&system, &spec.system).map_err(io)?;
+            let mut args = vec![
+                s("-p"),
+                s("--output-format"),
+                s("stream-json"),
+                s("--verbose"),
+                s("--mcp-config"),
+                mcp.to_string_lossy().into_owned(),
+                s("--strict-mcp-config"),
+                // Built-in tools off (no disk, no shell); only our MCP server.
+                s("--tools"),
+                s(""),
+                s("--allowedTools"),
+                s("mcp__rdaw"),
+                // The UI wraps the run in one undo step; the agent must not close it.
+                s("--disallowedTools"),
+                s("mcp__rdaw__begin_tx,mcp__rdaw__end_tx"),
+                s("--append-system-prompt-file"),
+                system.to_string_lossy().into_owned(),
+                // No user hooks/plugins in this nested run.
+                s("--setting-sources"),
+                s("project"),
+                s("--no-session-persistence"),
+            ];
+            if let Some(m) = &spec.model {
+                args.extend([s("--model"), m.clone()]);
+            }
+            Ok((args, vec![], spec.prompt.clone()))
+        }
+        "codex" => {
+            // Values that are not valid TOML are taken as raw strings by -c,
+            // so no quotes are needed (quotes break through .cmd shims).
+            let mut args = vec![
+                s("exec"),
+                s("--json"),
+                s("--skip-git-repo-check"),
+                s("--ephemeral"),
+                s("--sandbox"),
+                s("read-only"),
+                s("-c"),
+                s("approval_policy=never"),
+                s("-c"),
+                format!("mcp_servers.rdaw.url={}", spec.mcp_url),
+                s("-c"),
+                s("mcp_servers.rdaw.bearer_token_env_var=RDAW_MCP_TOKEN"),
+            ];
+            if let Some(m) = &spec.model {
+                args.extend([s("-m"), m.clone()]);
+            }
+            args.push(s("-"));
+            let stdin = format!("{}\n\n---\n\n{}", spec.system, spec.prompt);
+            Ok((
+                args,
+                vec![(s("RDAW_MCP_TOKEN"), spec.mcp_token.clone())],
+                stdin,
+            ))
+        }
+        _ => unreachable!("agent() validated the id"),
+    }
+}
+
+/// A live run. Dropping it does not stop the child; call [`Run::stop`].
+#[derive(Clone)]
+pub struct Run {
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl Run {
+    /// Kills the CLI (and, on Windows, its child processes).
+    pub fn stop(&self) {
+        if let Some(c) = self
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            #[cfg(windows)]
+            {
+                let _ = Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &c.id().to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            // Own process group (see start): npm shims spawn a child that
+            // would otherwise keep the stdout pipe open after the kill.
+            #[cfg(unix)]
+            {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &format!("-{}", c.id())])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            let _ = c.kill();
+        }
+    }
+}
+
+/// Starts `spec` and returns at once. `on_line` gets each stdout line;
+/// `on_exit(code, stderr_tail)` fires once at the end (code None = killed
+/// or timed out). The temp dir is removed after exit.
+pub fn start(
+    spec: &RunSpec,
+    on_line: impl Fn(String) + Send + 'static,
+    on_exit: impl FnOnce(Option<i32>, String) + Send + 'static,
+) -> Result<Run, String> {
+    let (label, _) = agent(&spec.agent)?;
+    let bin = find_bin(&spec.agent).ok_or_else(|| {
+        format!("{label} is not installed on this computer (or not on PATH). Install it, sign in once in a terminal, then try again.")
+    })?;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rdaw-agent-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("could not create a temp dir for the agent: {e}"))?;
+    let built = build(spec, &dir);
+    let (args, env, stdin_text) = match built {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args)
+        .envs(env)
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash.
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("could not start {label} ({}): {e}", bin.display()));
+        }
+    };
+    let mut stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    std::thread::spawn(move || {
+        if let Some(s) = stdin.as_mut() {
+            let _ = s.write_all(stdin_text.as_bytes());
+        }
+        // Dropping stdin closes it: the CLI sees EOF and starts.
+    });
+    let tail = Arc::new(Mutex::new(String::new()));
+    let tail_w = Arc::clone(&tail);
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut e) = stderr {
+            let _ = e.read_to_string(&mut buf);
+        }
+        let cut = buf.len().saturating_sub(STDERR_TAIL);
+        let cut = (cut..=buf.len())
+            .find(|&i| buf.is_char_boundary(i))
+            .unwrap_or(buf.len());
+        *tail_w.lock().unwrap_or_else(|e| e.into_inner()) = buf[cut..].to_string();
+    });
+    let run = Run {
+        child: Arc::new(Mutex::new(Some(child))),
+    };
+    let watchdog = run.clone();
+    std::thread::spawn(move || {
+        // After exit the child is taken, so this stop is a no-op.
+        std::thread::sleep(RUN_TIMEOUT);
+        watchdog.stop();
+    });
+    let waiter = run.clone();
+    std::thread::spawn(move || {
+        if let Some(out) = stdout {
+            for line in BufReader::new(out).lines() {
+                let Ok(line) = line else { break };
+                if !line.trim().is_empty() {
+                    on_line(line);
+                }
+            }
+        }
+        let code = loop {
+            let mut g = waiter.child.lock().unwrap_or_else(|e| e.into_inner());
+            match g.as_mut().map(|c| c.try_wait()) {
+                Some(Ok(Some(status))) => {
+                    g.take();
+                    break status.code();
+                }
+                Some(Ok(None)) => {}
+                _ => break None,
+            }
+            drop(g);
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let _ = err_thread.join();
+        let _ = std::fs::remove_dir_all(&dir);
+        let t = tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        on_exit(code, t);
+    });
+    Ok(run)
+}
+
+/// Live runs by UI-chosen id, for hosts (Tauri) to stop them.
+#[derive(Default)]
+pub struct Runs(Mutex<HashMap<u64, Run>>);
+
+impl Runs {
+    pub fn insert(&self, id: u64, run: Run) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, run);
+    }
+    pub fn remove(&self, id: u64) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+    /// Stops run `id`; a finished or unknown id is a no-op.
+    pub fn stop(&self, id: u64) {
+        if let Some(r) = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+            r.stop();
+        }
+    }
+}
+
+/// Turns MCP on (idempotent) and returns its `(url, token)` for a run.
+/// Holds the dispatcher lock only for this call, never during the run.
+pub async fn mcp_endpoint(
+    dispatcher: &crate::host::SharedDispatcher,
+) -> Result<(String, String), String> {
+    let mut d = dispatcher.lock().await;
+    let v = d
+        .call_tagged("cmd", "set_mcp_server", json!({"enabled": true}))
+        .map_err(|e| {
+            format!(
+                "could not start the MCP server the agent needs: {}",
+                e.message
+            )
+        })?
+        .value;
+    match (v["url"].as_str(), v["token"].as_str()) {
+        (Some(u), Some(t)) => Ok((u.to_string(), t.to_string())),
+        _ => Err("the MCP server started without a url/token".to_string()),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn spec(agent: &str) -> RunSpec {
+        RunSpec {
+            agent: agent.into(),
+            prompt: "make a beat".into(),
+            system: "SYS".into(),
+            model: Some("sonnet".into()),
+            mcp_url: "http://127.0.0.1:4848/mcp".into(),
+            mcp_token: "tok123".into(),
+        }
+    }
+
+    #[test]
+    fn claude_args_lock_it_to_our_mcp_server() {
+        let dir = std::env::temp_dir().join("rdaw-cli-test-args");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (args, env, stdin) = build(&spec("claude"), &dir).unwrap();
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]));
+        assert!(args.contains(&"--strict-mcp-config".to_string()));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--allowedTools", "mcp__rdaw"]));
+        assert!(args.windows(2).any(|w| w == ["--model", "sonnet"]));
+        assert!(
+            !args.iter().any(|a| a.contains("tok123")),
+            "token never on argv"
+        );
+        assert!(env.is_empty());
+        assert_eq!(stdin, "make a beat");
+        let mcp = std::fs::read_to_string(dir.join("mcp.json")).unwrap();
+        assert!(mcp.contains("Bearer tok123") && mcp.contains("4848/mcp"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_gets_token_by_env_and_system_on_stdin() {
+        let dir = std::env::temp_dir().join("rdaw-cli-test-codex");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (args, env, stdin) = build(&spec("codex"), &dir).unwrap();
+        assert_eq!(args.last().unwrap(), "-");
+        assert!(args
+            .iter()
+            .any(|a| a == "mcp_servers.rdaw.url=http://127.0.0.1:4848/mcp"));
+        assert!(!args.iter().any(|a| a.contains("tok123")));
+        assert_eq!(
+            env,
+            vec![("RDAW_MCP_TOKEN".to_string(), "tok123".to_string())]
+        );
+        assert!(stdin.starts_with("SYS") && stdin.ends_with("make a beat"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bad_agent_and_model_errors_name_the_fix() {
+        let dir = std::env::temp_dir();
+        let e = build(
+            &RunSpec {
+                agent: "gpt".into(),
+                ..spec("claude")
+            },
+            &dir,
+        )
+        .unwrap_err();
+        assert!(e.contains("Valid agents: claude, codex"), "{e}");
+        let e = build(
+            &RunSpec {
+                model: Some("x; rm -rf".into()),
+                ..spec("claude")
+            },
+            &dir,
+        )
+        .unwrap_err();
+        assert!(e.contains("\"model\" must be"), "{e}");
+    }
+
+    /// A fake CLI (a shell script) streams lines, reads stdin, and exits.
+    #[test]
+    fn start_streams_lines_and_cleans_up() {
+        let bin = std::env::temp_dir().join("rdaw-fake-claude.sh");
+        std::fs::write(&bin, "#!/bin/sh\nread -r p\necho '{\"type\":\"echo\",\"p\":\"'\"$p\"'\"}'\necho done\necho oops >&2\nexit 3\n").unwrap();
+        std::process::Command::new("chmod")
+            .args(["+x"])
+            .arg(&bin)
+            .status()
+            .unwrap();
+        // Safety: tests in this module are the only readers of this var.
+        unsafe { std::env::set_var("RDAW_CLI_CLAUDE_BIN", &bin) };
+        let (tx, rx) = mpsc::channel();
+        let tx2 = tx.clone();
+        let mut s = spec("claude");
+        s.prompt = "hello\n".into();
+        start(
+            &s,
+            move |l| tx.send(Some(l)).unwrap(),
+            move |code, err| {
+                tx2.send(None).unwrap();
+                assert_eq!(code, Some(3));
+                assert_eq!(err.trim(), "oops");
+            },
+        )
+        .unwrap();
+        let mut lines = vec![];
+        while let Some(l) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            lines.push(l);
+        }
+        assert_eq!(
+            lines,
+            vec![r#"{"type":"echo","p":"hello"}"#.to_string(), "done".into()]
+        );
+
+        // Stop kills a CLI that would run for a long time.
+        // A grandchild holding stdout (like an npm shim's node) dies too.
+        std::fs::write(&bin, "#!/bin/sh\nsleep 30 &\nsleep 30\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let run = start(
+            &spec("claude"),
+            |_| {},
+            move |code, _| tx.send(code).unwrap(),
+        )
+        .unwrap();
+        run.stop();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), None);
+        unsafe { std::env::remove_var("RDAW_CLI_CLAUDE_BIN") };
+    }
+}

@@ -72,11 +72,15 @@ describe("TauriKeyStore", () => {
 });
 
 describe("pickKeyStore", () => {
-  it("picks MemoryKeyStore outside Tauri and TauriKeyStore inside", () => {
+  it("picks MemoryKeyStore outside Tauri and TauriKeyStore inside", async () => {
     expect(pickKeyStore()).toBeInstanceOf(MemoryKeyStore);
+    // One shared store per app load: Settings saves where the agent panel reads.
+    expect(pickKeyStore()).toBe(pickKeyStore());
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     try {
-      expect(pickKeyStore()).toBeInstanceOf(TauriKeyStore);
+      vi.resetModules();
+      const fresh = await import("./keys");
+      expect(fresh.pickKeyStore()).toBeInstanceOf(fresh.TauriKeyStore);
     } finally {
       delete (window as unknown as Record<string, unknown>)[
         "__TAURI_INTERNALS__"

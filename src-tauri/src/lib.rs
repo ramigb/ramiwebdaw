@@ -23,6 +23,10 @@
 //     refresh the UI without a click (change_events → "project_changed").
 //  7. close the app while a model downloads: it closes within seconds,
 //     no crash.
+//  8. CLI agents: with `claude` installed and signed in, the agent panel lists
+//     "Claude Code (your subscription)"; a prompt edits the project live
+//     (no console window flashes), Stop kills it, Ctrl+Z undoes the whole
+//     reply. Same for `codex` (an npm .cmd shim on Windows).
 // ---------------------------------------------------------------------------
 
 //! Tauri host for the Rust core: the UI talks to the shared
@@ -54,10 +58,11 @@
 
 use std::sync::Arc;
 
+use rdaw_headless::cli_agent;
 use rdaw_headless::dispatch::OriginKind;
 use rdaw_headless::host::{self, SharedDispatcher};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     dispatcher: SharedDispatcher,
@@ -223,6 +228,56 @@ fn delete_api_key(provider: String) -> Result<(), String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// CLI agents (crates/headless/src/cli_agent.rs): the user's own `claude` /
+// `codex` drive the project through our MCP server. Output lines and the
+// exit go to the UI as "cli_agent" events: {run, line} | {run, exit, stderr}.
+// The dispatcher lock is held only to switch MCP on, never during a run.
+
+/// `[{id, label, installed}]` for the agent panel's provider picker.
+#[tauri::command]
+fn cli_agents() -> Value {
+    cli_agent::list()
+}
+
+/// Starts CLI agent `agent` (one of: claude, codex) as run `run`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn cli_agent_start(
+    state: State<'_, AppState>,
+    runs: State<'_, cli_agent::Runs>,
+    app: AppHandle,
+    run: u64,
+    agent: String,
+    prompt: String,
+    system: String,
+    model: Option<String>,
+) -> Result<(), String> {
+    let (mcp_url, mcp_token) = cli_agent::mcp_endpoint(&state.dispatcher).await?;
+    let spec = cli_agent::RunSpec { agent, prompt, system, model, mcp_url, mcp_token };
+    let on_line = {
+        let app = app.clone();
+        move |line: String| {
+            let _ = app.emit("cli_agent", json!({"run": run, "line": line}));
+        }
+    };
+    let on_exit = move |code: Option<i32>, stderr: String| {
+        if let Some(r) = app.try_state::<cli_agent::Runs>() {
+            r.remove(run);
+        }
+        let _ = app.emit("cli_agent", json!({"run": run, "exit": code, "stderr": stderr}));
+    };
+    let handle = cli_agent::start(&spec, on_line, on_exit)?;
+    runs.insert(run, handle);
+    Ok(())
+}
+
+/// Stops run `run`; a finished run is a no-op.
+#[tauri::command]
+fn cli_agent_stop(runs: State<'_, cli_agent::Runs>, run: u64) {
+    runs.stop(run);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // This executable doubles as the crash-safe plugin scanner.
@@ -248,12 +303,16 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { dispatcher })
+        .manage(cli_agent::Runs::default())
         .invoke_handler(tauri::generate_handler![
             dispatch,
             query,
             get_api_key,
             set_api_key,
-            delete_api_key
+            delete_api_key,
+            cli_agents,
+            cli_agent_start,
+            cli_agent_stop
         ])
         .setup(|app| {
             // Remote sync imports and MCP-client edits send on

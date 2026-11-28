@@ -6,7 +6,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import type { DispatchResult } from "./transport";
 import AgentPanel from "./AgentPanel";
 import App from "./App";
-import { MemoryKeyStore } from "./keys";
+import { keysChanged, MemoryKeyStore } from "./keys";
+import type { CliRunner } from "./agent/cli";
 import { FakeTransport } from "./transport/fake";
 
 afterEach(cleanup);
@@ -212,20 +213,25 @@ describe("agent panel", () => {
     expect(getByTestId("agent-send")).toBeTruthy();
   });
 
-  it("saves keys through the KeyStore and never renders the key back", async () => {
+  it("points to Settings when no key is saved, and notices a key saved there", async () => {
     const keyStore = new MemoryKeyStore();
-    const { getByTestId } = openPanel(keyStore);
-
-    const input = getByTestId("agent-key") as HTMLInputElement;
-    fireEvent.input(input, { target: { value: "sk-secret-123" } });
-    fireEvent.click(getByTestId("agent-key-save"));
-
+    const onOpenSettings = vi.fn();
+    const transport = new FakeTransport();
+    const { getByTestId, queryByTestId } = render(() => (
+      <AgentPanel transport={transport} open={() => true} keyStore={keyStore} onOpenSettings={onOpenSettings} />
+    ));
     await waitFor(() => {
-      expect(getByTestId("agent-key-state").textContent).toContain("Key saved");
+      expect(getByTestId("agent-key-state").textContent).toContain("No Anthropic key yet");
     });
-    await expect(keyStore.get("anthropic")).resolves.toBe("sk-secret-123");
-    // The input is cleared and the key never appears anywhere in the DOM.
-    expect(input.value).toBe("");
+    expect(queryByTestId("agent-key")).toBeNull();
+    fireEvent.click(getByTestId("agent-open-keys"));
+    expect(onOpenSettings).toHaveBeenCalled();
+
+    await keyStore.set("anthropic", "sk-secret-123");
+    keysChanged();
+    await waitFor(() => {
+      expect(queryByTestId("agent-key-state")).toBeNull();
+    });
     expect(document.body.innerHTML).not.toContain("sk-secret-123");
   });
 
@@ -249,3 +255,53 @@ describe("agent panel", () => {
     expect(getByTestId("agent-send")).toBeTruthy();
   });
 });
+
+describe("CLI agents (Claude Code / Codex on this computer)", () => {
+  const runner = (installed: boolean): CliRunner => ({
+    list: async () => [
+      { id: "claude", label: "Claude Code", installed },
+      { id: "codex", label: "Codex CLI", installed: false },
+    ],
+    start: async (_o, onLine) => {
+      onLine(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "mcp__rdaw__set_tempo", input: { bpm: 85 } }] } }));
+      onLine(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "{}" }] } }));
+      onLine(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Tempo set." }] } }));
+      return { code: 0, stderr: "" };
+    },
+    stop: async () => {},
+  });
+
+  it("picks Claude Code, needs no key, and saves its reply in the chat", async () => {
+    const transport = new FakeTransport();
+    vi.spyOn(transport, "dispatch");
+    const { getByTestId, queryByTestId } = render(() => (
+      <AgentPanel transport={transport} open={() => true} keyStore={new MemoryKeyStore()} cliRunner={runner(true)} />
+    ));
+    const select = getByTestId("agent-provider") as HTMLSelectElement;
+    await waitFor(() => expect(select.querySelector('option[value="cli:claude"]')).not.toBeNull());
+    fireEvent.change(select, { target: { value: "cli:claude" } });
+    await waitFor(() => expect(getByTestId("agent-cli-note").textContent).toContain("your own subscription"));
+    expect(queryByTestId("agent-key-state")).toBeNull();
+    expect((getByTestId("agent-model") as HTMLInputElement).value).toBe("sonnet");
+
+    fireEvent.input(getByTestId("agent-prompt"), { target: { value: "slower please" } });
+    fireEvent.click(getByTestId("agent-send"));
+    await waitFor(() => expect(chatDispatches(transport, "assistant")).toHaveLength(1));
+    expect(chatDispatches(transport, "assistant")[0]).toMatchObject({
+      text: "Tempo set.",
+      chips: ["Set tempo to 85 BPM"],
+    });
+  });
+
+  it("says plainly when the CLI is not installed", async () => {
+    const { getByTestId } = render(() => (
+      <AgentPanel transport={new FakeTransport()} open={() => true} keyStore={new MemoryKeyStore()} cliRunner={runner(false)} />
+    ));
+    const select = getByTestId("agent-provider") as HTMLSelectElement;
+    await waitFor(() => expect(select.querySelector('option[value="cli:codex"]')).not.toBeNull());
+    fireEvent.change(select, { target: { value: "cli:codex" } });
+    await waitFor(() => expect(getByTestId("agent-cli-note").textContent).toContain("isn't installed"));
+    expect(getByTestId("agent-status").textContent).toBe("Not installed");
+  });
+});
+

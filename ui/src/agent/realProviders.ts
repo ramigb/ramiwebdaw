@@ -146,7 +146,7 @@ export function createRealModel(options: CreateModelOptions): LanguageModel {
   }
   if (info.needsKey && (apiKey == null || apiKey === "")) {
     throw new Error(
-      `Missing "apiKey" for provider "${provider}": set a key in the agent settings.`,
+      `Missing "apiKey" for provider "${provider}": add a key in Settings → AI Provider Keys.`,
     );
   }
   if (info.needsBaseUrl && (baseURL == null || baseURL === "")) {

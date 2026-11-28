@@ -988,7 +988,16 @@ export default function App(props: { transport?: Transport }) {
         data-collapsed={agentOpen() ? undefined : ""}
         aria-label="Agent panel"
       >
-        <AgentPanel transport={transport} open={agentOpen} />
+        <AgentPanel
+          transport={transport}
+          open={agentOpen}
+          onOpenSettings={() => {
+            setSettingsOpen(true);
+            setTimeout(() =>
+              document.getElementById("settings-api-keys")?.scrollIntoView?.({ block: "start" }),
+            );
+          }}
+        />
       </aside>
     </div>
   );

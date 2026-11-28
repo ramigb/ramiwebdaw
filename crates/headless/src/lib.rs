@@ -31,6 +31,7 @@ use std::path::PathBuf;
 use rdaw_core::Core;
 
 pub mod audio;
+pub mod cli_agent;
 pub mod dispatch;
 pub mod host;
 pub mod mcp;

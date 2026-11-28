@@ -11,6 +11,12 @@
  * project state: it persists in localStorage under "rdaw.agent.model".
  */
 import { invoke } from "@tauri-apps/api/core";
+import { createSignal } from "solid-js";
+
+// Settings saves keys, the agent panel reads them: both watch this.
+const [keysVersion, setKeysVersion] = createSignal(0);
+export { keysVersion };
+export const keysChanged = () => setKeysVersion((v) => v + 1);
 
 export interface KeyStore {
   get(provider: string): Promise<string | null>;
@@ -59,11 +65,14 @@ export class MemoryKeyStore implements KeyStore {
  * Tauri IPC inside the desktop app, in-memory elsewhere — mirrors how
  * `ui/src/transport/index.ts` picks TauriTransport vs WsTransport.
  */
+let shared: KeyStore | undefined;
 export function pickKeyStore(): KeyStore {
-  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-    return new TauriKeyStore();
-  }
-  return new MemoryKeyStore();
+  // One instance: a MemoryKeyStore saved from Settings must be the one the agent panel reads.
+  shared ??=
+    typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+      ? new TauriKeyStore()
+      : new MemoryKeyStore();
+  return shared;
 }
 
 // ---------------------------------------------------------------------------

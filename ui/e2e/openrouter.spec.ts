@@ -36,10 +36,10 @@ test("first-time user picks OpenRouter in the agent panel", async ({ page }) => 
     await provider.selectOption("openrouter");
     await expect(provider).toHaveValue("openrouter");
 
-    await expect(page.getByTestId("agent-key")).toBeVisible();
-    await expect(page.getByTestId("agent-key-save")).toBeVisible();
+    // Keys live only in Settings; the panel shows the way there.
+    await expect(page.getByTestId("agent-key")).toHaveCount(0);
     await expect(page.getByTestId("agent-key-state")).toContainText(
-      "No key saved for this provider",
+      "No OpenRouter key yet",
     );
     await expect(page.getByTestId("agent-base-url")).toHaveCount(0);
 
@@ -89,8 +89,13 @@ test("switching from a local server to OpenRouter sends the key to OpenRouter, n
     await page.getByTestId("agent-base-url").fill("http://localhost:1234/v1");
 
     await provider.selectOption("openrouter");
-    await page.getByTestId("agent-key").fill("sk-or-fake");
-    await page.getByTestId("agent-key-save").click();
+    await page.getByTestId("agent-open-keys").click();
+    await expect(page.getByTestId("settings-panel")).toBeVisible();
+    await page.getByTestId("api-key-openrouter").fill("sk-or-fake");
+    await page.getByTestId("api-key-save-openrouter").click();
+    await expect(page.getByTestId("api-key-state-openrouter")).toHaveText("Key saved");
+    await expect(page.getByTestId("agent-key-state")).toHaveCount(0);
+    await page.getByTestId("settings-close").click();
     await page.getByTestId("agent-model").fill("z-ai/glm-5.3");
     await page.getByTestId("agent-prompt").fill("make a beat");
     await page.getByTestId("agent-send").click();

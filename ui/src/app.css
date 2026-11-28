@@ -2489,6 +2489,44 @@ input[type="password"]:focus {
   font-size: var(--text-xs);
 }
 
+.settings-credits-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.settings-credits-btn[aria-pressed="true"] .icon {
+  color: var(--accent);
+}
+
+.credits-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.credits-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.credits-name {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+.credits-role,
+.credits-text {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  margin: 0;
+}
+.credits .settings-card-head .icon.credits-ai {
+  color: var(--accent-ai-bright);
+}
+
 .settings-banner-error {
   padding: var(--space-2);
   background: var(--bg-0);
