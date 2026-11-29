@@ -4,6 +4,7 @@ import {
   LoaderCircle,
   Metronome,
   Music,
+  Piano,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
@@ -51,6 +52,7 @@ import { openPatternTarget, viewState } from "./openPattern";
 import { uiError, type UiError } from "./uiError";
 import { importStatus } from "./audioDrop";
 import { busyLocks, withBusyLock } from "./busyLock";
+import { connectMidi, type MidiNote } from "./midiInput";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
@@ -361,7 +363,7 @@ export default function App(props: { transport?: Transport }) {
 
   // Record mode writes one note per key press at the playhead, on the
   // 16th grid, at the position inside the open pattern's loop.
-  const recordNote = (key: number) => {
+  const recordNote = (key: number, vel?: number) => {
     // No writing into a previewed moment — audition still plays.
     if (previewing()) return;
     const pattern = openPattern();
@@ -376,7 +378,7 @@ export default function App(props: { transport?: Transport }) {
         cmd: "add_notes",
         args: {
           pattern: pattern.id,
-          notes: [{ key, start, len: TICKS_PER_STEP }],
+          notes: [{ key, start, len: TICKS_PER_STEP, ...(vel !== undefined ? { vel } : {}) }],
         },
       })
       .then((r) => {
@@ -396,17 +398,37 @@ export default function App(props: { transport?: Transport }) {
     return instrument?.type === "sampler" && instrument.mode?.type === "kit";
   };
 
-  const auditionKey = (key: number) => {
+  const auditionKey = (key: number, velocity?: number) => {
     const track = pianoTrackId();
     if (track === undefined) return;
     transport
-      .dispatch({ cmd: "audition_note", args: { track, key } })
+      .dispatch({
+        cmd: "audition_note",
+        args: { track, key, ...(velocity !== undefined ? { velocity } : {}) },
+      })
       .then((r) => {
         // A failed audition is never an error worth showing; on a kit
         // it means "no pad on this key" — record mode writes nothing.
         if (!r.ok && openTrackIsKit()) return;
-        if (recordArmed() && playing()) recordNote(key);
+        if (recordArmed() && playing()) recordNote(key, velocity);
       });
+  };
+
+  // MIDI controller (Web MIDI): plays and records exactly like the PC
+  // keyboard, with the key's velocity, whatever has focus. Device names
+  // feed the top-bar status; null = no Web MIDI in this window.
+  const [midiDevices, setMidiDevices] = createSignal<string[] | null | undefined>(undefined);
+  const midiTitle = () =>
+    midiDevices() === null
+      ? "MIDI controllers aren't available in this window (Web MIDI is missing or was blocked). Use the PC keyboard instead."
+      : midiDevices()!.length === 0
+        ? "No MIDI controller found. Plug one in: it plays and records the open instrument like the PC keyboard."
+        : `MIDI: ${midiDevices()!.join(", ")}. Play it to hear the open instrument; with Record armed and playing, notes are written.`;
+  const onMidiNote = (n: MidiNote) => {
+    const code = `midi:${n.key}`;
+    if (!n.on) return releaseCode(code);
+    setHeldCodes((h) => ({ ...h, [code]: n.key }));
+    auditionKey(n.key, n.vel);
   };
 
   // Ctrl+Z/Ctrl+Y belong to the browser while an editable control has focus.
@@ -591,6 +613,7 @@ export default function App(props: { transport?: Transport }) {
   const clearHeld = () => setHeldCodes({});
 
   onMount(() => {
+    onCleanup(connectMidi(onMidiNote, setMidiDevices));
     window.addEventListener("keydown", onViewKey, { capture: true });
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -739,6 +762,21 @@ export default function App(props: { transport?: Transport }) {
           >
             <Keyboard />
           </button>
+          <Show when={midiDevices() !== undefined}>
+            <span
+              class="midi-chip"
+              data-testid="midi-status"
+              data-connected={(midiDevices()?.length ?? 0) > 0 ? "" : undefined}
+              role="img"
+              aria-label={midiTitle()}
+              title={midiTitle()}
+            >
+              <Piano />
+              <Show when={(midiDevices()?.length ?? 0) > 0}>
+                <span>{midiDevices()!.length}</span>
+              </Show>
+            </span>
+          </Show>
           <Show when={importStatus()}>
             {(text) => (
               <span class="busy-chip" role="status" data-testid="busy-status">

@@ -5065,3 +5065,22 @@ button[aria-pressed="true"] {
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
+
+/* MIDI controller status (midiInput.ts): dim when none, cyan when one plays. */
+.midi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 var(--space-1);
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.6;
+}
+.midi-chip svg {
+  width: 16px;
+  height: 16px;
+}
+.midi-chip[data-connected] {
+  color: var(--accent);
+  opacity: 1;
+}

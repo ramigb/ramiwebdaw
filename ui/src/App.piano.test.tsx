@@ -191,3 +191,41 @@ describe("PC keyboard as piano", () => {
     expect(queryByTestId("tempo-error")).toBeNull();
   });
 });
+
+describe("MIDI controller", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a note-on auditions with its velocity; a velocity-0 note-on plays nothing", async () => {
+    const input = {
+      name: "Keys",
+      onmidimessage: null as null | ((e: { data: Uint8Array }) => void),
+    };
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      requestMIDIAccess: () =>
+        Promise.resolve({
+          inputs: new Map([["1", input]]),
+          onstatechange: null,
+        }),
+    });
+    const { transport, trackId, getByTestId } = await renderProject();
+    await waitFor(() =>
+      expect(getByTestId("midi-status").hasAttribute("data-connected")).toBe(
+        true,
+      ),
+    );
+    const spy = vi.spyOn(transport, "dispatch");
+
+    input.onmidimessage?.({ data: new Uint8Array([0x90, 60, 127]) });
+    input.onmidimessage?.({ data: new Uint8Array([0x90, 60, 0]) });
+    await flush();
+    expect(auditionCalls(spy)).toEqual([
+      [
+        {
+          cmd: "audition_note",
+          args: { track: trackId, key: 60, velocity: 1 },
+        },
+      ],
+    ]);
+  });
+});
