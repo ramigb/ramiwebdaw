@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RamiWebDAW: explore instead of edit</title>
+<meta name="description" content="An open source music studio for hip hop and electronic music. Keep every idea, scrub back through time, branch like code, and let an AI agent play along. Free, local first, AGPL-3.0.">
+<meta name="theme-color" content="#090b10">
+<meta property="og:title" content="RamiWebDAW: explore instead of edit">
+<meta property="og:description" content="A music studio where you never have to choose. Keep every idea, go back in time, and bring an agent if you want one.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ramigb.github.io/ramiwebdaw/">
+<meta property="og:image" content="https://ramigb.github.io/ramiwebdaw/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav" id="nav">
+  <a class="brand" href="#top"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#c084fc"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="#161b28"/><g fill="url(#lg)"><rect x="7" y="13" width="3" height="6" rx="1.5"/><rect x="12" y="8" width="3" height="16" rx="1.5"/><rect x="17" y="11" width="3" height="10" rx="1.5"/><rect x="22" y="14" width="3" height="4" rx="1.5"/></g></svg><span>RamiWebDAW</span></a>
+  <nav aria-label="Sections">
+    <a href="#explore">Explore</a>
+    <a href="#agents">Agents</a>
+    <a href="#pandora">Pandora</a>
+    <a href="#tour">Tour</a>
+    <a href="#start">Get it</a>
+  </nav>
+  <a class="btn btn-ghost btn-sm" href="https://github.com/ramigb/ramiwebdaw"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg><span>GitHub</span></a>
+</header>
+
+<main id="main">
+
+<!-- HERO -->
+<section class="hero" id="top">
+  <div class="glow g1"></div><div class="glow g2"></div>
+  <div class="hero-copy">
+    <p class="eyebrow"><span class="dot"></span> Open source · Early 0.1 · Made with love</p>
+    <h1>Never choose.<br><span class="grad">Keep every idea.</span></h1>
+    <p class="lede">A music studio for hip hop and electronic music where you <b>explore instead of edit</b>. Stack alternatives, scrub back through time, branch like code. And if you want, an AI agent can play along.</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="#toy" data-play><svg class="i i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/></svg><span>Try it right here</span></a>
+      <a class="btn btn-ghost" href="https://github.com/ramigb/ramiwebdaw"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg><span>Star on GitHub</span></a>
+    </div>
+  </div>
+
+  <!-- The toy: a tiny step sequencer with Dice, a stack and a history bar -->
+  <div class="toy" id="toy" aria-label="A playable beat sketch">
+    <div class="toy-bar">
+      <div class="traffic"><i></i><i></i><i></i></div>
+      <span class="toy-title">Steps <kbd>F6</kbd></span>
+      <span class="toy-hint" id="toyHint">Click Play, then click the grid.</span>
+    </div>
+    <div class="toy-controls">
+      <button class="tbtn play" id="play" aria-pressed="false" title="Play / Stop (Space)"><svg class="i i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/></svg><svg class="i i-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg><span class="sr">Play</span></button>
+      <label class="readout"><span>Tempo</span><input id="bpm" type="number" min="60" max="180" value="90" aria-label="Tempo in BPM"><em>BPM</em></label>
+      <label class="readout swing"><span>Swing</span><input id="swing" type="range" min="0" max="60" value="12" aria-label="Swing"></label>
+      <div class="dice" role="group" aria-label="Dice moves">
+        <span class="dice-label"><svg class="i i-dice" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg> Dice</span>
+        <button class="chip" data-move="fill" title="Add a fill at the end of the bar">Fill</button>
+        <button class="chip" data-move="busier" title="More hats and ghost notes">Busier</button>
+        <button class="chip" data-move="sparser" title="Take some hits out">Sparser</button>
+        <button class="chip" data-move="half" title="Half-time feel">Half-time</button>
+        <button class="chip" data-move="remix" title="A new groove from the same idea">Remix</button>
+      </div>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="toy-foot">
+      <div class="stack">
+        <span class="lbl"><svg class="i i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></svg> Stack</span>
+        <div class="alts" id="alts" role="group" aria-label="Alternatives"></div>
+      </div>
+      <div class="history">
+        <span class="lbl">History</span>
+        <div class="ticks" id="ticks" role="group" aria-label="History moments"></div>
+      </div>
+    </div>
+    <p class="toy-note">A tiny browser sketch of the idea. The real app runs a native Rust audio engine.</p>
+  </div>
+</section>
+
+<div class="proof">
+  <span><svg class="i i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></svg> Open source, AGPL-3.0</span>
+  <span><svg class="i i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11 12 4l9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg> Local first</span>
+  <span><svg class="i i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg> Bring your own model</span>
+  <span><svg class="i i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/></svg> No account, no subscription</span>
+  <span><svg class="i i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg> Native Rust audio</span>
+</div>
+
+<!-- EXPLORE -->
+<section class="section" id="explore">
+  <div class="head reveal">
+    <p class="kicker">Explore, don't edit</p>
+    <h2>Making music is trying things.<br>So nothing is ever lost.</h2>
+    <p class="sub">Most DAWs make you pick: keep this version, or try that one. Here you keep both, and the next one, and the one after that.</p>
+  </div>
+  <div class="cards three">
+    <article class="card reveal">
+      <div class="art art-stack" aria-hidden="true"><i></i><i></i><i></i></div>
+      <h3>Stacks of alternatives</h3>
+      <p>Any pattern or clip holds a stack of versions. Flip between them while the beat plays. The switch lands on the next bar, so it always stays in time.</p>
+    </article>
+    <article class="card reveal">
+      <div class="art art-time" aria-hidden="true"><b></b><span></span></div>
+      <h3>Go back in time</h3>
+      <p>The history bar holds every moment of your session. Click one to hear it, restore it, or branch from it. Restoring adds a new moment, so even that can be undone.</p>
+    </article>
+    <article class="card reveal">
+      <div class="art art-branch" aria-hidden="true">
+        <svg viewBox="0 0 200 80"><path d="M10 60 H190" class="b0"/><path d="M60 60 C90 60 90 22 120 22 H190" class="b1"/><circle cx="10" cy="60" r="5"/><circle cx="60" cy="60" r="5"/><circle cx="120" cy="22" r="5" class="v"/><circle cx="160" cy="22" r="5" class="v"/><circle cx="150" cy="60" r="5"/></svg>
+        <em class="t1">main</em><em class="t2">trap-version</em>
+      </div>
+      <h3>Branch like code</h3>
+      <p>Try a wild idea on its own branch. Switch back any time, or merge the good parts in. The energy curve can even sketch an arrangement for you.</p>
+    </article>
+  </div>
+  <div class="wide reveal">
+    <div class="wide-copy">
+      <p class="kicker">Dice</p>
+      <h3>A button that has ideas.</h3>
+      <p>Named musical moves: <b>Fill</b>, <b>Busier</b>, <b>Sparser</b>, <b>Groove</b>, <b>Half-time</b>, <b>Remix</b>, <b>Answer</b>, <b>Octave</b>, <b>Rhythm</b>, <b>Arp</b>. Each roll goes on the stack, so you can always go back. It runs offline, costs nothing, and learns from what you keep.</p>
+    </div>
+    <figure class="shot"><img src="img/dice.webp" alt="The step sequencer with drum rows, swing and the Dice moves" loading="lazy" width="952" height="370"></figure>
+  </div>
+</section>
+
+<!-- SHOWCASE -->
+<section class="showcase reveal" aria-label="The app">
+  <figure class="shot big">
+    <img src="img/arrangement.webp" alt="The playlist: drums, keys, bass and pad clips under a section and an energy curve" loading="lazy" width="1920" height="1032">
+  </figure>
+  <p class="caption">Dark, calm and compact. Built to keep you in the music.</p>
+</section>
+
+<!-- AGENTS -->
+<section class="section" id="agents">
+  <div class="split">
+    <div class="reveal">
+      <p class="kicker ai">Made for agents, and humans</p>
+      <h2>The agent's tools <span class="grad-ai">are</span> the app.</h2>
+      <p class="sub">Every button you press is a command in the Rust core, and every command is also a tool an agent can call. There are no features the agent can't reach and no features hidden from you. Same commands, same undo.</p>
+      <ul class="ticks-list">
+        <li><b>174 tools</b>, each with a doc written so a model understands it.</li>
+        <li><b>One reply, one undo.</b> Didn't like it? <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes it all back.</li>
+        <li><b>Errors that teach.</b> A wrong call tells the model the valid IDs and ranges.</li>
+        <li><b>Agents can listen.</b> They render a bar and measure loudness, peaks and onsets instead of guessing.</li>
+        <li><b>Bring your own brain.</b> Anthropic, OpenAI, Google, OpenRouter or a local model. Or drive it over MCP from Claude Code, Codex or any MCP client.</li>
+        <li><b>Optional, always.</b> The app is fully usable with no API key at all.</li>
+      </ul>
+    </div>
+    <div class="chat reveal" id="chat" aria-label="An example agent session">
+      <div class="chat-head"><span class="bot" aria-hidden="true"></span><div><b>Agent</b><small>Ready</small></div></div>
+      <div class="chat-body" id="chatBody">
+        <div class="msg user">Make a lo-fi beat at 85 BPM.</div>
+        <div class="tool"><code>set_tempo</code><span>{ "bpm": 85 }</span><em>ok</em></div>
+        <div class="tool"><code>add_track</code><span>{ "instrument_preset": "starter_kit" }</span><em>ok</em></div>
+        <div class="tool"><code>toggle_step</code><span>× 14  kick, snare, hats</span><em>ok</em></div>
+        <div class="tool"><code>set_swing</code><span>{ "amount": 0.18 }</span><em>ok</em></div>
+        <div class="tool"><code>render_and_analyze</code><span>{ "range": "bar 1" }</span><em>−14.2 LUFS</em></div>
+        <div class="msg bot-msg">Done: a dusty 85 BPM groove with a lazy swing. The bar sits at −14 LUFS, so there's room for keys. One undo takes it all back.</div>
+        <div class="msg user">Now a busier version, but keep this one.</div>
+        <div class="tool"><code>dice</code><span>{ "move": "busier", "strength": 0.6 }</span><em>alt B</em></div>
+        <div class="msg bot-msg">Added it as alternative B on the stack. Flip back to A whenever you like.</div>
+      </div>
+    </div>
+  </div>
+  <div class="mcp reveal">
+    <div><p class="kicker">Or from the outside</p><h3>Make beats by just talking.</h3><p>Point Claude, or any MCP client, at the headless app and talk. A friend of the project, who is neither a programmer nor a musician, makes beats this way.</p></div>
+    <pre class="term"><span class="c"># any MCP client, stdio</span>
+<span class="p">$</span> rdaw-headless --mcp-stdio</pre>
+  </div>
+</section>
+
+<!-- PANDORA -->
+<section class="section" id="pandora">
+  <div class="split rev">
+    <div class="code reveal">
+      <div class="code-head"><span>warm_crush.pandora</span><span class="live"><i></i> live</span></div>
+<pre><code><span class="k">name</span> <span class="s">"Warm Crush"</span>;
+<span class="k">param</span> <span class="v">drive</span> <span class="s">"Drive"</span> = <span class="n">2.0</span> [<span class="n">1.0</span>..<span class="n">10.0</span>] <span class="s">"x"</span>;
+<span class="k">param</span> <span class="v">mix</span>   <span class="s">"Mix"</span>   = <span class="n">0.5</span> [<span class="n">0.0</span>..<span class="n">1.0</span>] <span class="s">""</span>;
+
+<span class="k">fn</span> <span class="f">process</span>(in_l, in_r) {
+    out_l = <span class="f">lerp</span>(in_l, <span class="f">tanh</span>(in_l * <span class="v">drive</span>) / <span class="f">tanh</span>(<span class="v">drive</span>), <span class="v">mix</span>);
+    out_r = <span class="f">lerp</span>(in_r, <span class="f">tanh</span>(in_r * <span class="v">drive</span>) / <span class="f">tanh</span>(<span class="v">drive</span>), <span class="v">mix</span>);
+}</code></pre>
+      <div class="knobs" aria-hidden="true">
+        <div class="knob"><div class="dial" style="--v:.2"></div><span>DRIVE</span><b>2.0 x</b></div>
+        <div class="knob"><div class="dial" style="--v:.5"></div><span>MIX</span><b>0.50</b></div>
+      </div>
+    </div>
+    <div class="reveal">
+      <p class="kicker">Pandora</p>
+      <h2>Write your own effects.<br>While the song plays.</h2>
+      <p class="sub">Pandora is a small language for audio effects, built into the mixer. Write a few lines and hear them right away.</p>
+      <ul class="ticks-list">
+        <li><b>Every <code>param</code> becomes a knob</b> you can turn and automate.</li>
+        <li><b>Live coding.</b> A good edit crossfades in, no click. A typo keeps the old sound and points at the line.</li>
+        <li><b>Safe by design.</b> Compiled off the audio thread, run in a sandbox with a budget. A runaway program is stopped, not blasted into your speakers.</li>
+        <li><b>Agents can write effects too</b>, then render a bar and check how it sounds.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- TOUR -->
+<section class="section" id="tour">
+  <div class="head reveal">
+    <p class="kicker">A quick tour</p>
+    <h2>Everything a beat needs.</h2>
+  </div>
+  <div class="tour reveal">
+    <div class="tabs" role="tablist" aria-label="App views">
+      <button role="tab" aria-selected="true" data-img="step-sequencer" data-cap="Steps: click a beat in, swing it, roll the Dice.">Steps</button>
+      <button role="tab" aria-selected="false" data-img="piano-roll" data-cap="Piano: chords and melodies with ghost notes, velocity and your PC keyboard as a piano.">Piano</button>
+      <button role="tab" aria-selected="false" data-img="live-mixer" data-cap="Mixer: live meters, sends to reverb and delay, a limiter on the master.">Mixer</button>
+      <button role="tab" aria-selected="false" data-img="osmium-synth" data-cap="DVN-1 Osmium: our own synth. Two oscillators, sub, noise, a ladder filter and a mod matrix.">Osmium synth</button>
+      <button role="tab" aria-selected="false" data-img="branching" data-cap="Branches: main, fill-1, whatever you like. Switch, merge, or let the energy curve sketch one.">Branches</button>
+      <button role="tab" aria-selected="false" data-img="agent-panel" data-cap="The agent: ask for a beat, a bassline, a mix fix. Every reply is one undo step.">Agent</button>
+    </div>
+    <figure class="shot big" role="tabpanel">
+      <img id="tourImg" src="img/step-sequencer.webp" alt="Steps: click a beat in, swing it, roll the Dice." loading="lazy" width="1920" height="1032">
+      <figcaption id="tourCap">Steps: click a beat in, swing it, roll the Dice.</figcaption>
+    </figure>
+  </div>
+
+  <div class="cards four">
+    <article class="card mini reveal"><svg class="i i-music" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><h3>Make music</h3><p>Step sequencer and piano roll over the same notes. Sampler, Slicer, 808, synths, a General MIDI set, VST3 on Windows. Play on your computer keys or a MIDI controller.</p></article>
+    <article class="card mini reveal"><svg class="i i-wave" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h2l2-6 3 12 3-15 3 18 3-12 2 3h2"/></svg><h3>Never destructive</h3><p>Record, split, fade, normalize, strip silence. Your source audio files are never changed. Export to WAV or MP3.</p></article>
+    <article class="card mini ai reveal"><svg class="i i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg><h3>Local AI</h3><p>Search samples by vibe ("dusty snare"), split a song into stems, hum a melody and get notes. All on your machine.</p></article>
+    <article class="card mini reveal"><svg class="i i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/></svg><h3>Together</h3><p>Send an invite link and a friend joins, peer to peer. No server, no account. Everyone brings their own agent.</p></article>
+  </div>
+</section>
+
+<!-- WHY -->
+<section class="why reveal" aria-label="Why this exists">
+  <blockquote>
+    <p>This is not a replacement for your DAW. It could be, if you want it to be. But I am not trying to compete with the DAWs I love. I just want to have my own personal DAW, hence the name.</p>
+    <p class="warm">Everyone is welcome to use it, with love from me.</p>
+    <footer>Rami, who started it</footer>
+  </blockquote>
+</section>
+
+<!-- BUILT BY AGENTS -->
+<section class="section built reveal">
+  <div class="built-inner">
+    <p class="kicker ai">Built by agents, too</p>
+    <h2>Written by AI coding agents.<br>Reviewed before anything lands.</h2>
+    <p class="sub">Most of the code was written by Claude Code, Devin, Gemini and Codex, each on its own branch with a handoff note, with Claude reviewing before anything reaches <code>main</code>. The same rule runs through the app and the way it is made: anything a person can do, an agent can do.</p>
+    <a class="link" href="https://github.com/ramigb/ramiwebdaw/blob/main/AGENTS.md">Read the rules for agents <svg class="i i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+  </div>
+</section>
+
+<!-- GET IT -->
+<section class="section" id="start">
+  <div class="head reveal">
+    <p class="kicker">Get it</p>
+    <h2>Build it, play with it, make it yours.</h2>
+    <p class="sub">It's early (0.1.0) and there are no release builds yet. Windows comes first, with a community macOS build. Expect rough edges, and tell us about them.</p>
+  </div>
+  <div class="start reveal">
+    <div class="steps">
+      <div class="step"><span>1</span><div><b>Install the tools</b><p><a href="https://rustup.rs/">Rust</a>, Node.js 20+ and a C compiler.</p></div></div>
+      <div class="step"><span>2</span><div><b>Get the code</b><p>Clone the repo from GitHub.</p></div></div>
+      <div class="step"><span>3</span><div><b>Run it</b><p>Your first beat takes under a minute, no agent needed.</p></div></div>
+    </div>
+    <div class="term-wrap">
+      <pre class="term" id="cmds"><span class="p">$</span> git clone https://github.com/ramigb/ramiwebdaw
+<span class="p">$</span> cd ramiwebdaw
+<span class="p">$</span> npm install
+<span class="p">$</span> npm run tauri dev</pre>
+      <button class="copy" id="copy" type="button"><svg class="i i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><span>Copy</span></button>
+    </div>
+  </div>
+  <div class="cta center reveal">
+    <a class="btn btn-primary" href="https://github.com/ramigb/ramiwebdaw"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg><span>View on GitHub</span></a>
+    <a class="btn btn-ghost" href="https://github.com/ramigb/ramiwebdaw#readme"><svg class="i i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h14v16H6.5a2.5 2.5 0 0 0 0 5H20"/></svg><span>Read the README</span></a>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <a class="brand" href="#top"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#c084fc"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="#161b28"/><g fill="url(#lg)"><rect x="7" y="13" width="3" height="6" rx="1.5"/><rect x="12" y="8" width="3" height="16" rx="1.5"/><rect x="17" y="11" width="3" height="10" rx="1.5"/><rect x="22" y="14" width="3" height="4" rx="1.5"/></g></svg><span>RamiWebDAW</span></a>
+  <p>Open source under AGPL-3.0. "RamiWebDAW" is a working name.<br>Made with love, and a lot of agents.</p>
+  <a href="https://github.com/ramigb/ramiwebdaw">GitHub</a>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
