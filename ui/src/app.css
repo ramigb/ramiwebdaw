@@ -5011,3 +5011,83 @@ button[aria-pressed="true"] {
     animation-delay: 0s;
   }
 }
+
+/* Lock-down layer (busyLock.ts): covers the workspace under the top bar
+   while a long job runs, with a docked full-width banner at its top. */
+.lock-layer {
+  grid-row: 2 / -1;
+  grid-column: 1 / -1;
+  position: relative;
+  z-index: 50;
+  background: rgba(6, 8, 12, 0.62);
+  cursor: progress;
+  /* Blocks clicks at once, shows only if the job takes a moment (no flash). */
+  animation: lock-in 0.15s ease-out 0.3s both;
+}
+@keyframes lock-in {
+  from {
+    opacity: 0;
+  }
+}
+.lock-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  background: var(--bg-2, var(--bg-1));
+  border-bottom: 1px solid var(--accent);
+  box-shadow: 0 0 16px var(--accent-glow);
+  font-size: var(--text-sm, 13px);
+  cursor: default;
+}
+.lock-banner .busy-spin {
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+  animation: busy-spin 0.9s linear infinite;
+}
+.lock-label {
+  font-weight: 600;
+  color: var(--text-primary, #e6e8ee);
+}
+.lock-note {
+  color: var(--text-secondary);
+  flex: 1;
+}
+.lock-progress {
+  width: 160px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-3, var(--border));
+  overflow: hidden;
+}
+.lock-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.lock-pct {
+  width: 36px;
+  text-align: right;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* MIDI controller status (midiInput.ts): dim when none, cyan when one plays. */
+.midi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 var(--space-1);
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.6;
+}
+.midi-chip svg {
+  width: 16px;
+  height: 16px;
+}
+.midi-chip[data-connected] {
+  color: var(--accent);
+  opacity: 1;
+}

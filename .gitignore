@@ -9,3 +9,6 @@ ui/test-results/
 ui/playwright-report/
 ui/qa-*.log
 .env
+AGENTS.local.md
+CLAUDE.local.md
+.epoptes/bin/notify.local.sh

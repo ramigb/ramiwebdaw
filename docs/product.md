@@ -242,7 +242,7 @@ Consequences:
 
 ## 8. Not in Phase 0
 
-MIDI keyboard/controller input · CLAP plugins · AI mastering (Phase 1) · stems and MIDI export · tempo changes and other time signatures · time-stretching audio · slide notes · piano roll quick tools (chord stamp, strum, arp, humanize) · hi-hat rolls/ratchets · audio-input LLMs · audio generation · light theme · Mac/Linux builds · accounts · a sync server (P2P only) · voice commands / jam mode by voice · parallel agent variations · "evolve from favorites" · per-person permissions in multiplayer.
+CLAP plugins · AI mastering (Phase 1) · stems and MIDI export · tempo changes and other time signatures · time-stretching audio · slide notes · piano roll quick tools (chord stamp, strum, arp, humanize) · hi-hat rolls/ratchets · audio-input LLMs · audio generation · light theme · Mac/Linux builds · accounts · a sync server (P2P only) · voice commands / jam mode by voice · parallel agent variations · "evolve from favorites" · per-person permissions in multiplayer.
 
 ## 9. Later phases (from idea.md)
 - **Phase 1:** VST3 hosting (first version built 2026-11-25, see architecture.md Deviations) + CLAP hosting (VST3 SDK is MIT since v3.8, Oct 2025; Rust hosting: `clack-host` for CLAP, VST3 via the SDK over FFI), AI mastering, MIDI keyboard, Mac build.

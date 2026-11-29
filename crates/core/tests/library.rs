@@ -339,3 +339,67 @@ fn list_library_dir_browses_inside_folders_only() {
         .unwrap_err();
     assert!(e.message.contains(&root), "{}", e.message);
 }
+
+/// `read_midi_file` reads a .mid under a library folder as project-tick
+/// notes, and `list_library_dir` marks it `"midi"`; paths outside every
+/// library folder and non-MIDI files are refused.
+#[test]
+fn read_midi_file_reads_library_midi_only() {
+    // Format 0, 96 PPQ: one C4 a beat long.
+    let track: &[u8] = &[
+        0x00, 0x90, 0x3C, 0x50, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00,
+    ];
+    let mut smf = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+    smf.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    smf.extend_from_slice(track);
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("song.mid"), &smf).unwrap();
+    fs::write(dir.path().join("b.wav"), b"x").unwrap();
+    let outside = TempDir::new().unwrap();
+    fs::write(outside.path().join("x.mid"), &smf).unwrap();
+
+    let mut core = Core::new_empty();
+    let root = add_folder(&mut core, dir.path())["folders"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v = core
+        .query(Query::ListLibraryDir { path: root.clone() })
+        .unwrap();
+    assert_eq!(v["entries"][1]["name"], "song.mid");
+    assert_eq!(v["entries"][1]["kind"], "midi");
+
+    let path = v["entries"][1]["path"].as_str().unwrap().to_string();
+    let m = core
+        .query(Query::ReadMidiFile {
+            path: path.clone(),
+            part: None,
+        })
+        .unwrap();
+    assert_eq!(m["parts"][0]["note_count"], 1);
+    let m = core
+        .query(Query::ReadMidiFile {
+            path,
+            part: Some(0),
+        })
+        .unwrap();
+    assert_eq!(
+        m["parts"][0]["notes"],
+        serde_json::json!([{ "key": 60, "start": 0, "len": 960, "vel": 0.63 }])
+    );
+
+    let e = core
+        .query(Query::ReadMidiFile {
+            path: outside.path().join("x.mid").to_string_lossy().into_owned(),
+            part: None,
+        })
+        .unwrap_err();
+    assert!(e.message.contains(&root), "{}", e.message);
+    let e = core
+        .query(Query::ReadMidiFile {
+            path: dir.path().join("b.wav").to_string_lossy().into_owned(),
+            part: None,
+        })
+        .unwrap_err();
+    assert!(e.message.contains("list_library_dir"), "{}", e.message);
+}

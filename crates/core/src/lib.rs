@@ -10,6 +10,7 @@ pub mod doc;
 pub mod effects;
 pub mod gm;
 pub mod media;
+mod midi_file;
 pub mod model;
 pub mod params;
 pub mod taste;

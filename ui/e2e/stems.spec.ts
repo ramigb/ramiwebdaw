@@ -305,7 +305,7 @@ const STEMS = ["drums", "bass", "other", "vocals"] as const;
 // left open, reset to the default project, and delete the temp dir.
 test.afterEach(async ({ page }) => {
   await page
-    .getByTestId("stem-split-cancel")
+    .getByTestId("busy-lock-cancel")
     .click({ timeout: 1_000 })
     .catch(() => {});
   await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
@@ -350,9 +350,12 @@ test("split stems from the playlist (live headless)", async ({ page }) => {
     name: "Stem split progress",
   });
   await expect(progress).toBeVisible();
+  // …and the whole DAW is announced as locked until it lands.
+  await expect(page.getByTestId("busy-lock-label")).toHaveText("Splitting stems…");
   // …and the row clears when the job lands — "done" is the only quiet
   // exit: a failure docks an error row, a cancel the cancelled note.
   await expect(progress).toBeHidden({ timeout: 60_000 });
+  await expect(page.getByTestId("busy-lock")).toHaveCount(0, { timeout: 5_000 });
   await expect(page.getByTestId("stem-split-error")).toHaveCount(0);
   await expect(page.getByTestId("stem-split-cancelled")).toHaveCount(0);
   await expect(lanes).toHaveCount(laneCount + 4);
@@ -449,13 +452,15 @@ test("cancel stem split leaves nothing behind", async ({ page }) => {
   });
   await expect(progress).toBeVisible();
 
-  // As soon as the job is visibly running, cancel it through the
-  // row's own button — one cancel_job dispatch.
-  await page.getByTestId("stem-split-cancel").click();
+  // As soon as the job is visibly running, cancel it through the lock
+  // banner's button (the lock layer covers the rest of the workspace,
+  // so this click is also the hit-test) — one cancel_job dispatch.
+  await page.getByTestId("busy-lock-cancel").click();
   await expect(page.getByTestId("stem-split-cancelled")).toHaveText(
     "Stem split cancelled",
     { timeout: 30_000 },
   );
+  await expect(page.getByTestId("busy-lock")).toHaveCount(0, { timeout: 5_000 });
 
   // Engine truth: no half-made tracks, no derived audio entries, no
   // undo step — the project is exactly as before the click.

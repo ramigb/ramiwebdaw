@@ -357,7 +357,7 @@ const FAKE_PEER_ID = "fakehost";
 const COMMANDS =
   "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, duplicate_range, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, replace_audio, add_library_folder, remove_library_folder, download_model, split_stems, resynthesize_note, resynth_instrument, sculpt_resynth, set_resynth_morph_target, match_synth, cancel_job, hum_to_notes, transcribe_audio, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, list_library_dir, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers, get_mcp_server, describe_tool";
+  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, list_library_dir, read_midi_file, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers, get_mcp_server, describe_tool";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -3011,6 +3011,15 @@ export class FakeTransport implements Transport {
     if (name === "list_library_folders") {
       return Promise.resolve({ folders: [...this.libraryFolders] });
     }
+    if (name === "read_midi_file") {
+      // The fake filesystem holds names only, no MIDI bytes: refuse the
+      // way core does for a path outside the library or a non-MIDI file.
+      return Promise.resolve().then(() => {
+        throw new Error(
+          `cannot read "${String(args.path ?? "")}": not a .mid/.midi file under a library folder (${this.libraryFolders.join(", ") || "none"}). Pass a "midi" entry's path from list_library_dir`,
+        );
+      });
+    }
     if (name === "list_library_dir") {
       // core.rs list_library_dir over the fake filesystem: immediate
       // subdirs, then .wav/.mp3 files, each sorted.
@@ -3023,18 +3032,22 @@ export class FakeTransport implements Transport {
         }
         const dirs = new Set<string>();
         const files: string[] = [];
+        const midi: string[] = [];
         for (const p of this.libraryFiles) {
           if (!p.startsWith(dir + "/")) continue;
           const rest = p.slice(dir.length + 1).split("/");
           if (rest.length > 1) dirs.add(rest[0]);
           else if (/\.(wav|mp3)$/i.test(rest[0])) files.push(rest[0]);
+          else if (/\.midi?$/i.test(rest[0])) midi.push(rest[0]);
         }
         const entry = (n: string, kind: string) => ({ name: n, path: `${dir}/${n}`, kind });
         return {
           path: dir,
           entries: [
             ...[...dirs].sort().map((n) => entry(n, "dir")),
-            ...files.sort().map((n) => entry(n, "file")),
+            ...[...files.map((n) => [n, "file"]), ...midi.map((n) => [n, "midi"])]
+              .sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()))
+              .map(([n, k]) => entry(n, k)),
           ],
         };
       });

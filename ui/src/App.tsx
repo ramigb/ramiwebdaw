@@ -4,6 +4,7 @@ import {
   LoaderCircle,
   Metronome,
   Music,
+  Piano,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
@@ -50,6 +51,8 @@ import ViewTabs from "./ViewTabs";
 import { openPatternTarget, viewState } from "./openPattern";
 import { uiError, type UiError } from "./uiError";
 import { importStatus } from "./audioDrop";
+import { busyLocks, withBusyLock } from "./busyLock";
+import { connectMidi, type MidiNote } from "./midiInput";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
@@ -63,7 +66,7 @@ import { importStatus } from "./audioDrop";
  * commands — the UI never mutates project state itself.
  */
 export default function App(props: { transport?: Transport }) {
-  const transport = props.transport ?? pickTransport();
+  const transport = withBusyLock(props.transport ?? pickTransport());
   const context = createMirror(transport);
 
   // index.html's splash fades out once the first project state arrives
@@ -360,7 +363,7 @@ export default function App(props: { transport?: Transport }) {
 
   // Record mode writes one note per key press at the playhead, on the
   // 16th grid, at the position inside the open pattern's loop.
-  const recordNote = (key: number) => {
+  const recordNote = (key: number, vel?: number) => {
     // No writing into a previewed moment — audition still plays.
     if (previewing()) return;
     const pattern = openPattern();
@@ -375,7 +378,7 @@ export default function App(props: { transport?: Transport }) {
         cmd: "add_notes",
         args: {
           pattern: pattern.id,
-          notes: [{ key, start, len: TICKS_PER_STEP }],
+          notes: [{ key, start, len: TICKS_PER_STEP, ...(vel !== undefined ? { vel } : {}) }],
         },
       })
       .then((r) => {
@@ -395,17 +398,38 @@ export default function App(props: { transport?: Transport }) {
     return instrument?.type === "sampler" && instrument.mode?.type === "kit";
   };
 
-  const auditionKey = (key: number) => {
+  const auditionKey = (key: number, velocity?: number) => {
     const track = pianoTrackId();
     if (track === undefined) return;
     transport
-      .dispatch({ cmd: "audition_note", args: { track, key } })
+      .dispatch({
+        cmd: "audition_note",
+        args: { track, key, ...(velocity !== undefined ? { velocity } : {}) },
+      })
       .then((r) => {
         // A failed audition is never an error worth showing; on a kit
         // it means "no pad on this key" — record mode writes nothing.
         if (!r.ok && openTrackIsKit()) return;
-        if (recordArmed() && playing()) recordNote(key);
+        if (recordArmed() && playing()) recordNote(key, velocity);
       });
+  };
+
+  // MIDI controller (Web MIDI): plays and records exactly like the PC
+  // keyboard, with the key's velocity, whatever has focus. Device names
+  // feed the top-bar status; null = no Web MIDI in this window.
+  const [midiDevices, setMidiDevices] = createSignal<string[] | null | undefined>(undefined);
+  const midiTitle = () =>
+    midiDevices() === null
+      ? "MIDI controllers aren't available in this window (Web MIDI is missing or was blocked). Use the PC keyboard instead."
+      : midiDevices()!.length === 0
+        ? "No MIDI controller found. Plug one in: it plays and records the open instrument like the PC keyboard."
+        : `MIDI: ${midiDevices()!.join(", ")}. Play it to hear the open instrument; with Record armed and playing, notes are written.`;
+  const onMidiNote = (n: MidiNote) => {
+    const code = `midi:${n.key}`;
+    if (!n.on) return releaseCode(code);
+    if (busyLocks().length > 0) return;
+    setHeldCodes((h) => ({ ...h, [code]: n.key }));
+    auditionKey(n.key, n.vel);
   };
 
   // Ctrl+Z/Ctrl+Y belong to the browser while an editable control has focus.
@@ -589,7 +613,20 @@ export default function App(props: { transport?: Transport }) {
   const onKeyUp = (event: KeyboardEvent) => releaseCode(event.code);
   const clearHeld = () => setHeldCodes({});
 
+  // While a long job locks the DAW, keys change nothing either (no undo
+  // or edits under a running split); only the lock banner keeps them.
+  const onLockedKey = (event: KeyboardEvent) => {
+    if (busyLocks().length === 0) return;
+    if (event.target instanceof Element && event.target.closest(".lock-banner")) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+
   onMount(() => {
+    onCleanup(connectMidi(onMidiNote, setMidiDevices));
+    // Registered first: capture listeners on window run in order.
+    window.addEventListener("keydown", onLockedKey, { capture: true });
+    onCleanup(() => window.removeEventListener("keydown", onLockedKey, { capture: true }));
     window.addEventListener("keydown", onViewKey, { capture: true });
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -738,6 +775,21 @@ export default function App(props: { transport?: Transport }) {
           >
             <Keyboard />
           </button>
+          <Show when={midiDevices() !== undefined}>
+            <span
+              class="midi-chip"
+              data-testid="midi-status"
+              data-connected={(midiDevices()?.length ?? 0) > 0 ? "" : undefined}
+              role="img"
+              aria-label={midiTitle()}
+              title={midiTitle()}
+            >
+              <Piano />
+              <Show when={(midiDevices()?.length ?? 0) > 0}>
+                <span>{midiDevices()!.length}</span>
+              </Show>
+            </span>
+          </Show>
           <Show when={importStatus()}>
             {(text) => (
               <span class="busy-chip" role="status" data-testid="busy-status">
@@ -1066,6 +1118,48 @@ export default function App(props: { transport?: Transport }) {
       >
         <HistoryScrubber transport={transport} context={context} />
       </section>
+
+      <Show when={busyLocks()[0]}>
+        {(lock) => (
+          // Lock-down layer over the workspace (below the top bar): blocks
+          // clicks while a long job runs; its banner is the one way out.
+          <div class="lock-layer" data-testid="busy-lock">
+            <div class="lock-banner" role="status" aria-live="polite">
+              <LoaderCircle class="busy-spin" />
+              <span class="lock-label" data-testid="busy-lock-label">
+                {lock().label}…
+              </span>
+              <span class="lock-note">
+                The DAW is busy until this finishes
+                {busyLocks().length > 1 ? ` (+${busyLocks().length - 1} more)` : ""}.
+              </span>
+              <Show when={lock().progress !== undefined}>
+                <span class="lock-progress">
+                  <span
+                    class="lock-progress-fill"
+                    style={{ width: `${Math.round((lock().progress ?? 0) * 100)}%` }}
+                  />
+                </span>
+                <span class="lock-pct">{Math.round((lock().progress ?? 0) * 100)}%</span>
+              </Show>
+              <Show when={lock().jobId}>
+                {(jobId) => (
+                  <button
+                    type="button"
+                    data-testid="busy-lock-cancel"
+                    title="Cancel this job and unlock the DAW."
+                    onClick={() =>
+                      void transport.dispatch({ cmd: "cancel_job", args: { job_id: jobId() } })
+                    }
+                  >
+                    Cancel
+                  </button>
+                )}
+              </Show>
+            </div>
+          </div>
+        )}
+      </Show>
 
       <aside
         id="agent-panel"

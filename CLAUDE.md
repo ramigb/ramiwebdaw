@@ -22,9 +22,9 @@ Read before working: `docs/product.md` (what), `docs/architecture.md` (how), `do
 - Regenerate `ui/src/gen/` after changing commands (`rdaw-headless --dump-schema`). Never hand-edit it.
 - Changing the architecture? Log it under "Deviations" in `docs/architecture.md`.
 - **Real-LLM evals (`evals/`) cost quota/money: never run them without Rami's explicit OK** (state calls × model first).
-- WSL can't build `src-tauri`. Rami checks Windows per milestone.
+- Machine facts (which OS builds what, other checkouts, test devices) are in `AGENTS.local.md` (gitignored; see `AGENTS.md` "This machine"). Rami checks the desktop app on Windows per milestone.
 
 ## Several agents, one reviewer
 - Other agents (Gemini, Devin, Codex, ...) follow `AGENTS.md`: each works on `<agent>/<topic>` in its own worktree and leaves `docs/handoffs/<agent>-<topic>.md`.
 - Claude is the reviewer. When Rami says "review `<branch>`": read the handoff and the whole diff against these rules, run the full `scripts/check.sh` yourself, fix small things, list bigger ones for Rami to pass back, and merge only when clean (with Rami's OK). Then remove the worktree.
-- Rami's Windows checkout fetches straight from this WSL repo (not GitHub): a local commit is enough for a Windows test. Rami must `git pull` and rebuild there. GitHub is only a backup; push only on Rami's OK.
+- Push to GitHub only on Rami's OK. How other checkouts get commits (and whether a local commit is enough for a test) is in `AGENTS.local.md`.
