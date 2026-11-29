@@ -2898,6 +2898,108 @@ pub enum Command {
         range: Option<SecRange>,
     },
 
+    /// Analyze one pitched note and rebuild it from additive sine partials +
+    /// band noise on a new `"Resynth: <name>"` audio track (one undo step,
+    /// source untouched). Returns `{audio_id,track_id,f0_hz,partials,ruler,summary}`.
+    ///
+    /// Example: `{"cmd":"resynthesize_note","args":{"audio":"a4f2c1"}}`
+    ResynthesizeNote {
+        /// Audio id or audio clip id.
+        audio: String,
+        /// Optional `{start_sec, end_sec}` slice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+    },
+
+    /// Build a playable formant-preserving `resynth` instrument with a ~30 ms
+    /// derived attack splice from one pitched note (one undo step, source
+    /// untouched). Omit `track` to create a new track + pattern + clip.
+    ///
+    /// Example: `{"cmd":"resynth_instrument","args":{"audio":"a4f2c1"}}`
+    ResynthInstrument {
+        /// Audio id or audio clip id.
+        audio: String,
+        /// Optional `{start_sec, end_sec}` slice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+        /// Optional existing instrument track id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<String>,
+        /// Optional new track name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+
+    /// Sculpt a `resynth` instrument in one undo step: per-partial gains
+    /// (`0..=4`), brightness (`-12..=12` dB/oct), decay stretch (`0.25..=4`),
+    /// freeze time (`0..=duration_sec` or `unfreeze: true`), attack (`0..=100`
+    /// ms), or morph blend (`0..=1`). Omit fields to keep unchanged.
+    ///
+    /// Example: `{"cmd":"sculpt_resynth","args":{"track":"t2","brightness":3.0,"decay_stretch":1.5}}`
+    SculptResynth {
+        /// Resynth instrument track id.
+        track: String,
+        /// Per-partial `{index, gain}` edits (`0..=4`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        partial_gains: Option<Vec<PartialGainEdit>>,
+        /// Brightness tilt (`-12..=12` dB/oct).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brightness: Option<f64>,
+        /// Decay stretch (`0.25..=4.0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decay_stretch: Option<f64>,
+        /// Freeze time in seconds (`0..=duration_sec`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        freeze_sec: Option<f64>,
+        /// Set `true` to clear freeze.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unfreeze: Option<bool>,
+        /// Morph blend (`0..=1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        morph_amount: Option<f64>,
+        /// Attack splice ms (`0..=100`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attack_ms: Option<f64>,
+    },
+
+    /// Analyze a second note and attach it as a `resynth` track's morph target
+    /// (one undo step, source untouched).
+    ///
+    /// Example: `{"cmd":"set_resynth_morph_target","args":{"track":"t2","audio":"a9b1c2","amount":0.5}}`
+    SetResynthMorphTarget {
+        /// Resynth instrument track id.
+        track: String,
+        /// Second note's audio id or clip id.
+        audio: String,
+        /// Optional `{start_sec, end_sec}` slice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+        /// Optional initial morph blend (`0..=1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f64>,
+    },
+
+    /// Fit an Osmium (`synth_model = 1`) track's params to a target single note
+    /// using measurement initialization + seeded evolutionary search scored by
+    /// the STFT ruler (one undo step, source untouched).
+    ///
+    /// Example: `{"cmd":"match_synth","args":{"track":"t2","target":"a4f2c1"}}`
+    MatchSynth {
+        /// Osmium synth track id.
+        track: String,
+        /// Target audio id or audio clip id.
+        target: String,
+        /// Optional `{start_sec, end_sec}` slice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+        /// Render budget (`8..=120`, default `48`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_renders: Option<u32>,
+        /// Optional RNG seed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+    },
+
     /// Cancel a running background job — a `split_stems` stem split
     /// or a `record_bars` take (`hum_to_notes`/`beatbox_to_pattern`
     /// return `job_id`s like `"capture-<n>"`).
@@ -3493,6 +3595,11 @@ impl Command {
             Command::ImportTaste { .. } => "import_taste",
             Command::DownloadModel { .. } => "download_model",
             Command::SplitStems { .. } => "split_stems",
+            Command::ResynthesizeNote { .. } => "resynthesize_note",
+            Command::ResynthInstrument { .. } => "resynth_instrument",
+            Command::SculptResynth { .. } => "sculpt_resynth",
+            Command::SetResynthMorphTarget { .. } => "set_resynth_morph_target",
+            Command::MatchSynth { .. } => "match_synth",
             Command::CancelJob { .. } => "cancel_job",
             Command::HumToNotes { .. } => "hum_to_notes",
             Command::TranscribeAudio { .. } => "transcribe_audio",
@@ -3597,6 +3704,11 @@ impl Command {
                 | Command::RemoveAutomationLane { .. }
                 | Command::ImportAudio { .. }
                 | Command::ReplaceAudio { .. }
+                | Command::ResynthesizeNote { .. }
+                | Command::ResynthInstrument { .. }
+                | Command::SculptResynth { .. }
+                | Command::SetResynthMorphTarget { .. }
+                | Command::MatchSynth { .. }
         )
     }
 }
@@ -3678,6 +3790,15 @@ pub struct SecRange {
     pub start_sec: f64,
     /// End in seconds (exclusive), > `start_sec`.
     pub end_sec: f64,
+}
+
+/// One per-partial gain edit for `sculpt_resynth`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PartialGainEdit {
+    /// 0-based partial index in `model.partials` (`0..partials.len()`).
+    pub index: usize,
+    /// Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).
+    pub gain: f64,
 }
 
 /// A read of project state, run via [`Core::query`](crate::Core::query).
@@ -5145,6 +5266,54 @@ mod tests {
                     range: None,
                 },
                 "split_stems",
+            ),
+            (
+                Command::ResynthesizeNote {
+                    audio: String::new(),
+                    range: None,
+                },
+                "resynthesize_note",
+            ),
+            (
+                Command::ResynthInstrument {
+                    audio: String::new(),
+                    range: None,
+                    track: None,
+                    name: None,
+                },
+                "resynth_instrument",
+            ),
+            (
+                Command::SculptResynth {
+                    track: String::new(),
+                    partial_gains: None,
+                    brightness: None,
+                    decay_stretch: None,
+                    freeze_sec: None,
+                    unfreeze: None,
+                    morph_amount: None,
+                    attack_ms: None,
+                },
+                "sculpt_resynth",
+            ),
+            (
+                Command::SetResynthMorphTarget {
+                    track: String::new(),
+                    audio: String::new(),
+                    range: None,
+                    amount: None,
+                },
+                "set_resynth_morph_target",
+            ),
+            (
+                Command::MatchSynth {
+                    track: String::new(),
+                    target: String::new(),
+                    range: None,
+                    max_renders: None,
+                    seed: None,
+                },
+                "match_synth",
             ),
             (
                 Command::CancelJob {

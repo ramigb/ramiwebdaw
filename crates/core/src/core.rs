@@ -26,7 +26,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::capture::{self, BeatHit, BeatLabel, HumNote};
-use crate::command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
+use crate::command::{
+    AutoSliceMethod, Command, NewNote, NoteUpdate, PartialGainEdit, Query, SecRange, TickRange,
+};
 use crate::conflict::{self, Conflict};
 use crate::dice;
 use crate::doc::{
@@ -46,16 +48,18 @@ use crate::media;
 use crate::model::{
     mean_energy, slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget,
     ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument, Note, Pad, PadMode, Pattern,
-    PatternOrigin, PluginRef, PluginSlot, Project, ReturnBus, SamplerMode, Slot, Strip, Take,
-    Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, BAR_TICKS,
-    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
-    DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, ENERGY_POINTS_MAX, FADE_CURVES, MELODIC_ROOT_DEFAULT,
-    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
-    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT,
-    STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB,
-    STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    PatternOrigin, PluginRef, PluginSlot, Project, ResynthModel, ResynthMorphTarget,
+    ResynthPartial, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole,
+    AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, BAR_TICKS, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
+    CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY,
+    ENERGY_POINTS_MAX, FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
+    PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN,
+    PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX,
+    PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, RESYNTH_ATTACK_MAX_MS, RESYNTH_BRIGHTNESS_MAX,
+    RESYNTH_BRIGHTNESS_MIN, RESYNTH_DECAY_MAX, RESYNTH_DECAY_MIN, RESYNTH_PARTIAL_GAIN_MAX,
+    SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS,
+    STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
+    TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::taste::{self, TasteStore, TASTE_NOTES_MAX, TASTE_NOTE_MAX_CHARS};
@@ -161,6 +165,17 @@ pub struct StemSplit {
     pub path: PathBuf,
     pub audio: String,
     pub stems: Vec<String>,
+    pub file_range: Option<(f64, f64)>,
+    pub at: Option<u64>,
+}
+
+/// Resolved audio source + optional time window for single-note resynthesis
+/// and synth matching.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioRegion {
+    pub path: PathBuf,
+    pub audio_id: String,
+    pub name: String,
     pub file_range: Option<(f64, f64)>,
     pub at: Option<u64>,
 }
@@ -1914,6 +1929,42 @@ impl Core {
                 "engine_required",
                 "split_stems needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            Command::ResynthesizeNote { .. } => Err(CoreError::new(
+                "engine_required",
+                "resynthesize_note needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::ResynthInstrument { .. } => Err(CoreError::new(
+                "engine_required",
+                "resynth_instrument needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::SetResynthMorphTarget { .. } => Err(CoreError::new(
+                "engine_required",
+                "set_resynth_morph_target needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::MatchSynth { .. } => Err(CoreError::new(
+                "engine_required",
+                "match_synth needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::SculptResynth {
+                track,
+                partial_gains,
+                brightness,
+                decay_stretch,
+                freeze_sec,
+                unfreeze,
+                morph_amount,
+                attack_ms,
+            } => self.sculpt_resynth(
+                &track,
+                partial_gains.as_deref(),
+                brightness,
+                decay_stretch,
+                freeze_sec,
+                unfreeze.unwrap_or(false),
+                morph_amount,
+                attack_ms,
+                origin,
+            ),
             Command::CancelJob { .. } => Err(CoreError::new(
                 "engine_required",
                 "cancel_job needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
@@ -3863,6 +3914,720 @@ impl Core {
             },
         )?;
         Ok(result)
+    }
+
+    /// Resolve an audio id or audio clip id + optional `range` into a local
+    /// blob path, audio id, display stem name, file window in seconds, and
+    /// timeline start tick. Shared by `resynthesize_note`, `resynth_instrument`,
+    /// and `match_synth`.
+    pub fn validate_audio_region(
+        &self,
+        audio: &str,
+        range: Option<SecRange>,
+    ) -> Result<AudioRegion, CoreError> {
+        let project = self.doc.materialize().project;
+        let clip = match find_clip(&project, audio) {
+            Some((
+                _,
+                Clip::AudioClip {
+                    takes,
+                    active,
+                    start,
+                    len,
+                    ..
+                },
+            )) => {
+                let take = &takes[(*active).min(takes.len() - 1)];
+                Some((take.clone(), *start, ticks_to_secs(*len, project.tempo_bpm)))
+            }
+            _ => None,
+        };
+        let audio_id = clip.as_ref().map_or(audio, |(t, _, _)| t.audio.as_str());
+        let file = project.audio.get(audio_id).ok_or_else(|| {
+            let known = project
+                .audio
+                .values()
+                .map(|a| format!("{} (\"{}\")", a.id, a.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            invalid_args(if known.is_empty() {
+                format!(
+                    "unknown audio \"{audio}\": the project has no audio yet. Import a file with import_audio, then pass its id from get_context → project.audio"
+                )
+            } else {
+                format!(
+                    "unknown audio \"{audio}\". Valid audio ids (get_context → project.audio): {known} — or pass an audio clip id. {}",
+                    audio_clip_groups(&project)
+                )
+            })
+        })?;
+        let path = self.audio_path(audio_id).ok_or_else(|| {
+            CoreError::new(
+                "audio_not_synced",
+                format!(
+                    "audio \"{audio_id}\" (\"{}\") has not synced to this machine yet — retry once sync finishes",
+                    file.name
+                ),
+            )
+        })?;
+        let rate = file.sample_rate.max(1);
+        let (file_range, at) = match (&clip, range) {
+            (None, None) => (None, None),
+            (None, Some(r)) => {
+                let (lo, hi) = sec_range_bounds(file.frames as usize, rate, r)?;
+                let (s, e) = (lo as f64 / f64::from(rate), hi as f64 / f64::from(rate));
+                (Some((s, e)), Some(audio_sec_to_tick(&project, audio_id, s)))
+            }
+            (Some((take, start, clip_sec)), r) => {
+                let n = (clip_sec * f64::from(rate)).round() as usize;
+                let (lo, hi) = match r {
+                    Some(r) => sec_range_bounds(n, rate, r)?,
+                    None => (0, n),
+                };
+                let (s, e) = (lo as f64 / f64::from(rate), hi as f64 / f64::from(rate));
+                let off = take.src_offset_sec;
+                (
+                    Some((off + s, off + e)),
+                    Some(start + secs_to_ticks(s, project.tempo_bpm)),
+                )
+            }
+        };
+        let name = Path::new(&file.name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "audio".to_string());
+        Ok(AudioRegion {
+            path,
+            audio_id: audio_id.to_string(),
+            name,
+            file_range,
+            at,
+        })
+    }
+
+    /// Sibling of [`Core::add_stem_tracks`] for landing a single derived audio
+    /// file (such as `resynthesize_note`) as a new audio track + clip in ONE
+    /// undo step. Returns `(audio_id, track_id, clip_id)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_derived_audio_track(
+        &mut self,
+        source_audio: &str,
+        kind: &str,
+        track_name: &str,
+        wav_path: &Path,
+        at: Option<u64>,
+        commit_label: &str,
+        origin: &Origin,
+    ) -> Result<(String, String, String), CoreError> {
+        let project = self.doc.materialize().project;
+        if !project.audio.contains_key(source_audio) {
+            return Err(unknown_audio_err(&project, source_audio));
+        }
+        if !wav_path.is_file() {
+            return Err(invalid_args(format!(
+                "derived audio file \"{}\" does not exist",
+                wav_path.display()
+            )));
+        }
+        let prepared = self.prepare_audio(wav_path, "land derived audio")?;
+        let start = at.unwrap_or_else(|| {
+            project
+                .tracks
+                .iter()
+                .flat_map(|t| t.clips.iter())
+                .filter_map(|c| match c {
+                    Clip::AudioClip { start, takes, .. }
+                        if takes.iter().any(|t| t.audio == source_audio) =>
+                    {
+                        Some(*start)
+                    }
+                    _ => None,
+                })
+                .min()
+                .unwrap_or(0)
+        });
+        let reuse = prepared
+            .existing_id
+            .as_ref()
+            .and_then(|id| project.audio.get(id))
+            .is_some_and(|a| {
+                a.derived_from
+                    .as_ref()
+                    .is_some_and(|d| d.audio == source_audio && d.kind == kind)
+            });
+        let audio_id = if reuse {
+            prepared
+                .existing_id
+                .clone()
+                .expect("reuse implies existing_id")
+        } else {
+            self.next_id()
+        };
+        let write_entry = !reuse;
+        let order = if write_entry { prepared.next_order } else { 0 };
+        let name: String = track_name.chars().take(NAME_MAX_CHARS).collect();
+        let len = ((prepared.info.frames as f64 / f64::from(prepared.info.sample_rate))
+            * project.tempo_bpm
+            * f64::from(PPQ)
+            / 60.0)
+            .round()
+            .clamp(1.0, i64::MAX as f64) as u64;
+        let track_id = self.next_id();
+        let clip_id = self.next_id();
+        let track_count = project.tracks.len();
+        let source_id = source_audio.to_string();
+        let kind_owned = kind.to_string();
+        let audio_id_ret = audio_id.clone();
+        let track_id_ret = track_id.clone();
+        let clip_id_ret = clip_id.clone();
+        self.commit(origin.clone(), commit_label, move |root| {
+            if write_entry {
+                write_audio_entry(
+                    root,
+                    &audio_id,
+                    &prepared.hash,
+                    &prepared.name,
+                    &prepared.info,
+                    Some((&source_id, &kind_owned)),
+                    order,
+                )?;
+            }
+            let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+            let tm = tracks.insert_container(tracks.len(), LoroMap::new())?;
+            tm.insert("id", track_id)?;
+            tm.insert("name", name)?;
+            tm.insert(
+                "color",
+                i64::from((track_count % TRACK_COLOR_COUNT as usize) as u8),
+            )?;
+            tm.insert("role", "other")?;
+            tm.insert("kind", "audio")?;
+            tm.insert("arm", false)?;
+            tm.insert("monitor", false)?;
+            let clips = tm.insert_container("clips", LoroList::new())?;
+            tm.insert("mute", false)?;
+            tm.insert("solo", false)?;
+            let sm = tm.ensure_mergeable_map(K_STRIP)?;
+            write_strip(&sm, &Strip::default(), false)?;
+            let cm = clips.push_container(LoroMap::new())?;
+            cm.insert("type", "audio_clip")?;
+            cm.insert("id", clip_id)?;
+            cm.insert("start", start as i64)?;
+            cm.insert("len", len as i64)?;
+            cm.insert("gain_db", 0.0_f64)?;
+            cm.insert("fade_in", 0_i64)?;
+            cm.insert("fade_out", 0_i64)?;
+            cm.insert("fade_curve", "linear")?;
+            cm.insert("muted", false)?;
+            cm.insert("active", 0_i64)?;
+            let takes = cm.insert_container("takes", LoroList::new())?;
+            let tk = takes.push_container(LoroMap::new())?;
+            tk.insert("audio", audio_id)?;
+            tk.insert("src_offset_sec", 0.0_f64)?;
+            Ok(())
+        })?;
+        Ok((audio_id_ret, track_id_ret, clip_id_ret))
+    }
+
+    /// Land a playable [`Instrument::Resynth`] from a host-analyzed note model
+    /// plus an optional derived ~30 ms attack WAV blob, all in ONE undo step.
+    ///
+    /// When `target_track` is `Some(id)`, replaces the instrument on that
+    /// existing instrument track. When `None`, appends a new instrument track
+    /// with a default pattern, slot, and bar-1 clip so a first-time user can
+    /// play it immediately.
+    #[allow(clippy::too_many_arguments)]
+    pub fn land_resynth_instrument(
+        &mut self,
+        source_audio: &str,
+        mut model: ResynthModel,
+        attack_wav: Option<&Path>,
+        target_track: Option<&str>,
+        track_name: Option<&str>,
+        origin: &Origin,
+    ) -> Result<Value, CoreError> {
+        let project = self.doc.materialize().project;
+        if !project.audio.contains_key(source_audio) {
+            return Err(unknown_audio_err(&project, source_audio));
+        }
+        let target_idx = if let Some(tid) = target_track {
+            let idx = project
+                .tracks
+                .iter()
+                .position(|t| t.id == tid)
+                .ok_or_else(|| unknown_track_err(&project, tid))?;
+            if !matches!(project.tracks[idx].kind, TrackKind::Instrument { .. }) {
+                return Err(not_instrument_track_err(&project, &project.tracks[idx]));
+            }
+            Some(idx)
+        } else {
+            None
+        };
+
+        let attack_prep = if let Some(wav_path) = attack_wav {
+            if !wav_path.is_file() {
+                return Err(invalid_args(format!(
+                    "attack splice WAV \"{}\" does not exist",
+                    wav_path.display()
+                )));
+            }
+            let p = self.prepare_audio(wav_path, "land resynth attack")?;
+            let reuse = p
+                .existing_id
+                .as_ref()
+                .and_then(|id| project.audio.get(id))
+                .is_some_and(|a| {
+                    a.derived_from
+                        .as_ref()
+                        .is_some_and(|d| d.audio == source_audio && d.kind == "resynth_attack")
+                });
+            let audio_id = if reuse {
+                p.existing_id.clone().expect("reuse implies existing_id")
+            } else {
+                self.next_id()
+            };
+            model.attack_audio = Some(audio_id.clone());
+            Some((audio_id, !reuse, p))
+        } else {
+            None
+        };
+
+        let attack_audio_id = model.attack_audio.clone();
+        let source_id = source_audio.to_string();
+        let label = format!("Resynth instrument: {}", model.source_name);
+
+        if let Some(idx) = target_idx {
+            let track_id = project.tracks[idx].id.clone();
+            let tid_ret = track_id.clone();
+            self.commit(origin.clone(), &label, move |root| {
+                if let Some((aid, write_entry, p)) = attack_prep {
+                    if write_entry {
+                        write_audio_entry(
+                            root,
+                            &aid,
+                            &p.hash,
+                            &p.name,
+                            &p.info,
+                            Some((&source_id, "resynth_attack")),
+                            p.next_order,
+                        )?;
+                    }
+                }
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(idx) else {
+                    return Ok(());
+                };
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                write_resynth_instrument(&im, &model)?;
+                Ok(())
+            })?;
+            Ok(json!({
+                "track_id": tid_ret,
+                "attack_audio_id": attack_audio_id,
+                "pattern_id": Value::Null,
+                "slot_id": Value::Null,
+                "clip_id": Value::Null,
+            }))
+        } else {
+            let track_id = self.next_id();
+            let pattern_id = self.next_id();
+            let slot_id = self.next_id();
+            let clip_id = self.next_id();
+            let track_count = project.tracks.len();
+            let name: String = track_name
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Resynth: {}", model.source_name))
+                .chars()
+                .take(NAME_MAX_CHARS)
+                .collect();
+            let pat_name = format!("Pattern {}", project.patterns.len() + 1);
+            let tid_ret = track_id.clone();
+            let pid_ret = pattern_id.clone();
+            let sid_ret = slot_id.clone();
+            let cid_ret = clip_id.clone();
+
+            self.commit(origin.clone(), &label, move |root| {
+                if let Some((aid, write_entry, p)) = attack_prep {
+                    if write_entry {
+                        write_audio_entry(
+                            root,
+                            &aid,
+                            &p.hash,
+                            &p.name,
+                            &p.info,
+                            Some((&source_id, "resynth_attack")),
+                            p.next_order,
+                        )?;
+                    }
+                }
+                let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+                let pm = patterns.insert_container(&pattern_id, LoroMap::new())?;
+                pm.insert("id", pattern_id.as_str())?;
+                pm.insert("name", pat_name.as_str())?;
+                pm.insert("length_ticks", DEFAULT_PATTERN_LEN as i64)?;
+                pm.insert("swing", 0.0_f64)?;
+                pm.insert("origin", "manual")?;
+                pm.insert_container("notes", LoroList::new())?;
+                pm.insert_container("row_lengths", LoroMap::new())?;
+
+                let slots = root.ensure_mergeable_map(K_SLOTS)?;
+                let sl = slots.insert_container(&slot_id, LoroMap::new())?;
+                sl.insert("id", slot_id.as_str())?;
+                sl.insert("active", 0_i64)?;
+                let variants = sl.insert_container("variants", LoroList::new())?;
+                variants.push(pattern_id.as_str())?;
+
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                let tm = tracks.insert_container(tracks.len(), LoroMap::new())?;
+                tm.insert("id", track_id.as_str())?;
+                tm.insert("name", name.as_str())?;
+                tm.insert(
+                    "color",
+                    i64::from((track_count % TRACK_COLOR_COUNT as usize) as u8),
+                )?;
+                tm.insert("role", "lead")?;
+                tm.insert("kind", "instrument")?;
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                write_resynth_instrument(&im, &model)?;
+                let clips = tm.insert_container("clips", LoroList::new())?;
+                let cm = clips.push_container(LoroMap::new())?;
+                cm.insert("type", "pattern_clip")?;
+                cm.insert("id", clip_id.as_str())?;
+                cm.insert("slot", slot_id.as_str())?;
+                cm.insert("start", 0_i64)?;
+                cm.insert("len", DEFAULT_PATTERN_LEN as i64)?;
+                cm.insert("offset", 0_i64)?;
+                cm.insert("muted", false)?;
+                tm.insert("mute", false)?;
+                tm.insert("solo", false)?;
+                let sm = tm.ensure_mergeable_map(K_STRIP)?;
+                write_strip(&sm, &Strip::default(), false)?;
+                Ok(())
+            })?;
+            Ok(json!({
+                "track_id": tid_ret,
+                "attack_audio_id": attack_audio_id,
+                "pattern_id": pid_ret,
+                "slot_id": sid_ret,
+                "clip_id": cid_ret,
+            }))
+        }
+    }
+
+    /// `sculpt_resynth`: validate and apply edits to an `Instrument::Resynth`
+    /// track's model in ONE undo step.
+    #[allow(clippy::too_many_arguments)]
+    fn sculpt_resynth(
+        &mut self,
+        track: &str,
+        partial_gains: Option<&[PartialGainEdit]>,
+        brightness: Option<f64>,
+        decay_stretch: Option<f64>,
+        freeze_sec: Option<f64>,
+        unfreeze: bool,
+        morph_amount: Option<f64>,
+        attack_ms: Option<f64>,
+        origin: Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let idx = project
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument {
+            instrument: Instrument::Resynth { model },
+        } = &project.tracks[idx].kind
+        else {
+            let resynth_ids: Vec<String> = project
+                .tracks
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        &t.kind,
+                        TrackKind::Instrument {
+                            instrument: Instrument::Resynth { .. }
+                        }
+                    )
+                })
+                .map(|t| format!("{} (\"{}\")", t.id, t.name))
+                .collect();
+            return Err(invalid_args(if resynth_ids.is_empty() {
+                format!(
+                    "track \"{track}\" is not a resynth instrument and the project has no resynth tracks yet — create one with resynth_instrument first"
+                )
+            } else {
+                format!(
+                    "track \"{track}\" is not a resynth instrument. Valid resynth tracks: {}",
+                    resynth_ids.join(", ")
+                )
+            }));
+        };
+
+        let mut next = model.clone();
+        if let Some(edits) = partial_gains {
+            let n = next.partials.len();
+            for e in edits {
+                if e.index >= n {
+                    return Err(invalid_args(format!(
+                        "partial index {} out of range — this model has {n} partials (valid indices 0..={})",
+                        e.index,
+                        n.saturating_sub(1)
+                    )));
+                }
+                if !e.gain.is_finite() || e.gain < 0.0 || e.gain > RESYNTH_PARTIAL_GAIN_MAX {
+                    return Err(invalid_args(format!(
+                        "partial gain {} out of range — must be finite in 0.0..={RESYNTH_PARTIAL_GAIN_MAX}",
+                        e.gain
+                    )));
+                }
+                next.partials[e.index].gain = e.gain as f32;
+            }
+        }
+        if let Some(b) = brightness {
+            if !b.is_finite() || !(RESYNTH_BRIGHTNESS_MIN..=RESYNTH_BRIGHTNESS_MAX).contains(&b) {
+                return Err(invalid_args(format!(
+                    "brightness {b} out of range — must be finite in {RESYNTH_BRIGHTNESS_MIN}..={RESYNTH_BRIGHTNESS_MAX} dB/oct"
+                )));
+            }
+            next.brightness = b as f32;
+        }
+        if let Some(d) = decay_stretch {
+            if !d.is_finite() || !(RESYNTH_DECAY_MIN..=RESYNTH_DECAY_MAX).contains(&d) {
+                return Err(invalid_args(format!(
+                    "decay_stretch {d} out of range — must be finite in {RESYNTH_DECAY_MIN}..={RESYNTH_DECAY_MAX}"
+                )));
+            }
+            next.decay_stretch = d as f32;
+        }
+        if unfreeze {
+            next.freeze_sec = None;
+        } else if let Some(ft) = freeze_sec {
+            let max_t = f64::from(next.duration_sec);
+            if !ft.is_finite() || ft < 0.0 || ft > max_t + 1e-4 {
+                return Err(invalid_args(format!(
+                    "freeze_sec {ft} out of range — must be finite in 0.0..={max_t:.3} s (or pass unfreeze: true)"
+                )));
+            }
+            next.freeze_sec = Some((ft as f32).clamp(0.0, next.duration_sec));
+        }
+        if let Some(m) = morph_amount {
+            if !m.is_finite() || !(0.0..=1.0).contains(&m) {
+                return Err(invalid_args(format!(
+                    "morph_amount {m} out of range — must be finite in 0.0..=1.0"
+                )));
+            }
+            next.morph_amount = m as f32;
+        }
+        if let Some(a) = attack_ms {
+            if !a.is_finite() || !(0.0..=RESYNTH_ATTACK_MAX_MS).contains(&a) {
+                return Err(invalid_args(format!(
+                    "attack_ms {a} out of range — must be finite in 0.0..={RESYNTH_ATTACK_MAX_MS} ms"
+                )));
+            }
+            next.attack_ms = a as f32;
+        }
+
+        if next == *model {
+            return Ok(DispatchOk {
+                value: json!({
+                    "track_id": track,
+                    "brightness": next.brightness,
+                    "decay_stretch": next.decay_stretch,
+                    "freeze_sec": next.freeze_sec,
+                    "morph_amount": next.morph_amount,
+                    "attack_ms": next.attack_ms,
+                }),
+                changed: false,
+            });
+        }
+
+        let summary_model = next.clone();
+        self.commit(origin, "Sculpt resynth", move |root| {
+            let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+            let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(idx) else {
+                return Ok(());
+            };
+            let im = tm.insert_container("instrument", LoroMap::new())?;
+            write_resynth_instrument(&im, &next)?;
+            Ok(())
+        })?;
+
+        Ok(DispatchOk {
+            value: json!({
+                "track_id": track,
+                "brightness": summary_model.brightness,
+                "decay_stretch": summary_model.decay_stretch,
+                "freeze_sec": summary_model.freeze_sec,
+                "morph_amount": summary_model.morph_amount,
+                "attack_ms": summary_model.attack_ms,
+            }),
+            changed: true,
+        })
+    }
+
+    /// Host-side landing for `set_resynth_morph_target`: attaches a secondary
+    /// compact note model to an existing `Instrument::Resynth` track in ONE
+    /// undo step.
+    pub fn land_resynth_morph_target(
+        &mut self,
+        track: &str,
+        target: ResynthMorphTarget,
+        amount: Option<f64>,
+        origin: &Origin,
+    ) -> Result<Value, CoreError> {
+        let project = self.doc.materialize().project;
+        let idx = project
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument {
+            instrument: Instrument::Resynth { model },
+        } = &project.tracks[idx].kind
+        else {
+            return Err(invalid_args(format!(
+                "track \"{track}\" is not a resynth instrument — create one with resynth_instrument first"
+            )));
+        };
+        let mut next = model.clone();
+        if let Some(a) = amount {
+            if !a.is_finite() || !(0.0..=1.0).contains(&a) {
+                return Err(invalid_args(format!(
+                    "amount {a} out of range — must be finite in 0.0..=1.0"
+                )));
+            }
+            next.morph_amount = a as f32;
+        } else if next.morph_amount <= 0.0 {
+            next.morph_amount = 0.5;
+        }
+        let target_name = target.source_name.clone();
+        let target_partials = target.partials.len();
+        next.morph_target = Some(Box::new(target));
+        let morph_amount = next.morph_amount;
+
+        self.commit(
+            origin.clone(),
+            &format!("Set morph target: {target_name}"),
+            move |root| {
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(idx) else {
+                    return Ok(());
+                };
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                write_resynth_instrument(&im, &next)?;
+                Ok(())
+            },
+        )?;
+        Ok(json!({
+            "track_id": track,
+            "target_name": target_name,
+            "target_partials": target_partials,
+            "morph_amount": morph_amount,
+        }))
+    }
+
+    /// Validate that `track` exists and uses the DVN-1 Osmium voice
+    /// (`Instrument::Synth` with `synth_model == 1.0`), returning its current
+    /// param map. Errors list valid Osmium tracks or how to load Osmium.
+    pub fn validate_osmium_track(&self, track: &str) -> Result<BTreeMap<String, f64>, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        if let TrackKind::Instrument {
+            instrument: Instrument::Synth { params },
+        } = &tr.kind
+        {
+            if params.get("synth_model").copied().unwrap_or(0.0) >= 0.5 {
+                return Ok(params.clone());
+            }
+        }
+        let osmium_tracks: Vec<String> = project
+            .tracks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    &t.kind,
+                    TrackKind::Instrument {
+                        instrument: Instrument::Synth { params }
+                    } if params.get("synth_model").copied().unwrap_or(0.0) >= 0.5
+                )
+            })
+            .map(|t| format!("{} (\"{}\")", t.id, t.name))
+            .collect();
+        Err(invalid_args(if osmium_tracks.is_empty() {
+            format!(
+                "track \"{track}\" (\"{}\") does not use the DVN-1 Osmium voice. Load Osmium first with set_instrument {{\"track\":\"{track}\",\"preset\":\"osmium\"}} (or add_track with instrument_preset \"osmium\")",
+                tr.name
+            )
+        } else {
+            format!(
+                "track \"{track}\" (\"{}\") does not use the DVN-1 Osmium voice. Valid Osmium tracks: {} — or load Osmium on \"{track}\" with set_instrument {{\"track\":\"{track}\",\"preset\":\"osmium\"}}",
+                tr.name,
+                osmium_tracks.join(", ")
+            )
+        }))
+    }
+
+    /// Write a batch of validated synth params onto `track` in ONE undo step
+    /// (used by `match_synth`).
+    pub fn set_synth_params_batch(
+        &mut self,
+        track: &str,
+        updates: &BTreeMap<String, f64>,
+        commit_label: &str,
+        origin: &Origin,
+    ) -> Result<(), CoreError> {
+        let project = self.doc.materialize().project;
+        let idx = project
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument {
+            instrument: Instrument::Synth { .. },
+        } = &project.tracks[idx].kind
+        else {
+            return Err(invalid_args(format!(
+                "track \"{track}\" is not a synth track"
+            )));
+        };
+        let mut clamped: Vec<(String, f64)> = Vec::with_capacity(updates.len());
+        for (id, &val) in updates {
+            let Some(desc) = synth_param(id) else {
+                continue;
+            };
+            if !val.is_finite() {
+                continue;
+            }
+            let v = match desc.kind {
+                ParamKind::Int => val.round().clamp(desc.min, desc.max),
+                ParamKind::Float => val.clamp(desc.min, desc.max),
+            };
+            clamped.push((id.clone(), v));
+        }
+        self.commit(origin.clone(), commit_label, move |root| {
+            let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+            let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(idx) else {
+                return Ok(());
+            };
+            let Some(ValueOrContainer::Container(Container::Map(im))) = tm.get("instrument") else {
+                return Ok(());
+            };
+            let pm = match im.get("params") {
+                Some(ValueOrContainer::Container(Container::Map(m))) => m,
+                _ => im.insert_container("params", LoroMap::new())?,
+            };
+            for (k, v) in clamped {
+                pm.insert(&k, v)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// `hum_to_notes` validation every host shares: exactly one of
@@ -10019,6 +10784,9 @@ impl Core {
             Instrument::Slicer { .. } => Err(invalid_args(format!(
                 "track \"{track}\" (\"{name}\") is a slicer — it has no set_instrument_param params yet. Its slices are set with set_slice_markers: {{\"track\":\"{track}\",\"markers_sec\":[0.0, 0.5]}}"
             ))),
+            Instrument::Resynth { .. } => Err(invalid_args(format!(
+                "track \"{track}\" (\"{name}\") is a resynth instrument — use sculpt_resynth to edit its partials, brightness, decay_stretch, freeze_sec, or morph"
+            ))),
         }
     }
 
@@ -11570,6 +12338,10 @@ impl Core {
                 // set with `set_slice_markers`.
                 json!([])
             }
+            Instrument::Resynth { .. } => {
+                reject_pad_arg(tr, instrument, pad)?;
+                json!([])
+            }
         };
         Ok(json!({ "params": params }))
     }
@@ -12157,6 +12929,10 @@ impl Core {
                 | Command::ExportMix { .. }
                 | Command::DownloadModel { .. }
                 | Command::SplitStems { .. }
+                | Command::ResynthesizeNote { .. }
+                | Command::ResynthInstrument { .. }
+                | Command::SetResynthMorphTarget { .. }
+                | Command::MatchSynth { .. }
                 | Command::CancelJob { .. }
                 | Command::HumToNotes { .. }
                 | Command::TranscribeAudio { .. }
@@ -12792,7 +13568,87 @@ fn instrument_desc(instrument: &Instrument) -> &'static str {
         }
         Instrument::Slicer { .. } => "slicer",
         Instrument::Plugin { .. } => "plugin",
+        Instrument::Resynth { .. } => "resynth",
     }
+}
+
+fn resynth_partials_to_loro(partials: &[ResynthPartial]) -> LoroValue {
+    let list: Vec<LoroValue> = partials
+        .iter()
+        .map(|p| {
+            let mut m = HashMap::new();
+            m.insert(
+                "freq_ratio".to_string(),
+                LoroValue::Double(f64::from(p.freq_ratio)),
+            );
+            m.insert("gain".to_string(), LoroValue::Double(f64::from(p.gain)));
+            let env: Vec<LoroValue> = p
+                .env
+                .iter()
+                .map(|&v| LoroValue::Double(f64::from(v)))
+                .collect();
+            m.insert("env".to_string(), LoroValue::List(env.into()));
+            LoroValue::Map(m.into())
+        })
+        .collect();
+    LoroValue::List(list.into())
+}
+
+fn resynth_noise_to_loro(noise: &[[f32; crate::model::RESYNTH_NOISE_BANDS]]) -> LoroValue {
+    let list: Vec<LoroValue> = noise
+        .iter()
+        .map(|row| {
+            let vals: Vec<LoroValue> = row
+                .iter()
+                .map(|&v| LoroValue::Double(f64::from(v)))
+                .collect();
+            LoroValue::List(vals.into())
+        })
+        .collect();
+    LoroValue::List(list.into())
+}
+
+/// Write a [`ResynthModel`] into an instrument `LoroMap`.
+pub(crate) fn write_resynth_instrument(im: &LoroMap, model: &ResynthModel) -> LoroResult<()> {
+    im.insert("type", "resynth")?;
+    im.insert("source_name", model.source_name.as_str())?;
+    im.insert("f0_hz", f64::from(model.f0_hz))?;
+    im.insert("root_key", i64::from(model.root_key))?;
+    im.insert("duration_sec", f64::from(model.duration_sec))?;
+    im.insert("partials", resynth_partials_to_loro(&model.partials))?;
+    im.insert("noise_bands", resynth_noise_to_loro(&model.noise_bands))?;
+    match &model.attack_audio {
+        Some(id) => im.insert("attack_audio", id.as_str())?,
+        None => im.insert("attack_audio", LoroValue::Null)?,
+    }
+    im.insert("attack_ms", f64::from(model.attack_ms))?;
+    im.insert("brightness", f64::from(model.brightness))?;
+    im.insert("decay_stretch", f64::from(model.decay_stretch))?;
+    match model.freeze_sec {
+        Some(t) => im.insert("freeze_sec", f64::from(t))?,
+        None => im.insert("freeze_sec", LoroValue::Null)?,
+    }
+    im.insert("morph_amount", f64::from(model.morph_amount))?;
+    match &model.morph_target {
+        Some(mt) => {
+            let mut m = HashMap::new();
+            m.insert(
+                "source_name".to_string(),
+                LoroValue::String(mt.source_name.clone().into()),
+            );
+            m.insert(
+                "partials".to_string(),
+                resynth_partials_to_loro(&mt.partials),
+            );
+            m.insert(
+                "noise_bands".to_string(),
+                resynth_noise_to_loro(&mt.noise_bands),
+            );
+            im.insert("morph_target", LoroValue::Map(m.into()))?;
+        }
+        None => im.insert("morph_target", LoroValue::Null)?,
+    }
+    Ok(())
 }
 
 /// Whether the track's instrument is a kit sampler.

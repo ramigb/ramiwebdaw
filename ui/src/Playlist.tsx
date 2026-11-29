@@ -1653,6 +1653,79 @@ export default function Playlist(props: {
     }
   };
 
+  // Resynthesize note: ONE `resynthesize_note` command on the clip id —
+  // analyzes f0 + partials + band noise and lands a derived "Resynth: <name>"
+  // audio track in one undo step without modifying the source.
+  const [resynthesizing, setResynthesizing] = createSignal(false);
+  const [resynthNote, setResynthNote] = createSignal<string | null>(null);
+  const resynthesizeClip = async (clip: ClipView) => {
+    if (readOnly() || resynthesizing() || clip.audio === undefined) return;
+    setResynthNote(null);
+    setResynthesizing(true);
+    try {
+      const r = await props.transport.dispatch({
+        cmd: "resynthesize_note",
+        args: { audio: clip.id },
+      });
+      if (!r.ok) {
+        setStemRow({
+          kind: "error",
+          error: uiError("resynthesize the note", r.error),
+        });
+        return;
+      }
+      const v = r.value as { summary?: unknown } | null;
+      if (typeof v?.summary === "string") {
+        setResynthNote(v.summary);
+      }
+    } catch (e) {
+      setStemRow({
+        kind: "error",
+        error: uiError("resynthesize the note", e),
+      });
+    } finally {
+      setResynthesizing(false);
+    }
+  };
+
+  // Play as instrument: ONE `resynth_instrument` command on the clip id —
+  // builds a playable formant-preserving resynth instrument track with a
+  // derived 30 ms attack splice in one undo step, then focuses the new track.
+  const [buildingResynthInst, setBuildingResynthInst] = createSignal(false);
+  const makeResynthInstrument = async (clip: ClipView) => {
+    if (readOnly() || buildingResynthInst() || clip.audio === undefined) return;
+    setResynthNote(null);
+    setBuildingResynthInst(true);
+    try {
+      const r = await props.transport.dispatch({
+        cmd: "resynth_instrument",
+        args: { audio: clip.id },
+      });
+      if (!r.ok) {
+        setStemRow({
+          kind: "error",
+          error: uiError("build a resynth instrument", r.error),
+        });
+        return;
+      }
+      const v = r.value as { track_id?: unknown; summary?: unknown } | null;
+      if (typeof v?.summary === "string") setResynthNote(v.summary);
+      if (typeof v?.track_id === "string") {
+        await props.transport.dispatch({
+          cmd: "show",
+          args: { view: "playlist", target: v.track_id },
+        });
+      }
+    } catch (e) {
+      setStemRow({
+        kind: "error",
+        error: uiError("build a resynth instrument", e),
+      });
+    } finally {
+      setBuildingResynthInst(false);
+    }
+  };
+
   // The poll chain's each reply decides: running → update the
   // progressbar and poll again in ~500 ms; done → the row disappears
   // (the stem tracks land through the host's doc change — the mirror
@@ -3715,6 +3788,16 @@ export default function Playlist(props: {
                             setClipMenuFor(null);
                             void transcribeClip(c);
                           }}
+                          onResynthesize={() => {
+                            const c = clip();
+                            setClipMenuFor(null);
+                            void resynthesizeClip(c);
+                          }}
+                          onResynthInstrument={() => {
+                            const c = clip();
+                            setClipMenuFor(null);
+                            void makeResynthInstrument(c);
+                          }}
                           onReplaceFile={() => {
                             const aid = clip().audio;
                             setClipMenuFor(null);
@@ -3985,6 +4068,47 @@ export default function Playlist(props: {
                   >
                     {transcribing() ? "Transcribing…" : "Transcribe to notes"}
                   </button>
+                  <button
+                    type="button"
+                    data-testid="clip-resynth"
+                    disabled={
+                      clip().audio === undefined ||
+                      readOnly() ||
+                      resynthesizing()
+                    }
+                    aria-busy={resynthesizing()}
+                    title="Rebuild this note from additive sine partials + shaped band noise on a new Resynth track (pure DSP, one undo step)."
+                    onClick={() => void resynthesizeClip(clip())}
+                  >
+                    {resynthesizing() ? "Resynthesizing…" : "Resynthesize note"}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="clip-resynth-instrument"
+                    disabled={
+                      clip().audio === undefined ||
+                      readOnly() ||
+                      buildingResynthInst()
+                    }
+                    aria-busy={buildingResynthInst()}
+                    title="Turn this note into a playable resynth instrument on a new track — play it on any key with formants preserved and real 30 ms attack spliced in."
+                    onClick={() => void makeResynthInstrument(clip())}
+                  >
+                    {buildingResynthInst()
+                      ? "Building instrument…"
+                      : "Play as instrument"}
+                  </button>
+                  <Show when={resynthNote()}>
+                    {(note) => (
+                      <span
+                        class="pl-stems-dl"
+                        role="status"
+                        data-testid="clip-resynth-note"
+                      >
+                        {note()}
+                      </span>
+                    )}
+                  </Show>
                   <Show when={transcribeNote()}>
                     {(note) => (
                       <span
@@ -4186,6 +4310,8 @@ function ClipMenu(props: {
   clipId: string;
   onSplitStems(): void;
   onTranscribe(): void;
+  onResynthesize(): void;
+  onResynthInstrument(): void;
   onReplaceFile(): void;
   onClose(): void;
 }) {
@@ -4264,6 +4390,26 @@ function ClipMenu(props: {
           onClick={() => props.onTranscribe()}
         >
           Transcribe to notes
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="clip-menu-item"
+          data-testid="clip-menu-resynth"
+          title="Rebuild this note from additive sine partials + shaped band noise on a new Resynth track (pure DSP, one undo step)."
+          onClick={() => props.onResynthesize()}
+        >
+          Resynthesize note
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="clip-menu-item"
+          data-testid="clip-menu-resynth-instrument"
+          title="Turn this note into a playable resynth instrument on a new track — play it on any key with formants preserved."
+          onClick={() => props.onResynthInstrument()}
+        >
+          Play as instrument
         </button>
         <button
           type="button"

@@ -16,6 +16,7 @@ mod lufs;
 mod onsets;
 mod pitch;
 mod png;
+pub mod resynth;
 mod silences;
 mod spectrogram;
 
@@ -27,6 +28,9 @@ pub use levels::{duration, peak_db, peaks, rms_db};
 pub use lufs::lufs_integrated;
 pub use onsets::{onset_strength, onsets};
 pub use pitch::{pitch, pitch_track, Pitch};
+pub use resynth::{
+    analyze_note, render_note, ruler, NoteModel, PartialTrack, Ruler, MAX_PARTIALS, NOISE_BANDS,
+};
 pub use silences::silences;
 pub use spectrogram::{spectrogram_png, PlotRect, Spectrogram, SpectrogramOpts, XAxis, PPQ};
 

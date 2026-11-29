@@ -195,16 +195,19 @@ use crate::model::{
     slicer_max_markers, AudioDerivation, AudioFile, AutomationLane, AutomationPoint,
     AutomationTarget, ChatMsg, ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument,
     KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, PluginRef,
-    Project, ReturnBus, SamplerMode, Section, Slot, Strip, Take, Track, TrackKind, TrackRole,
-    AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
-    CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT,
-    DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY,
-    ENERGY_POINTS_MAX, FADE_CURVES, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
-    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
-    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
-    PATTERN_LEN_STEP, SCHEMA_VERSION, SEND_MAX_DB, SEND_MIN_DB, SLICER_ROOT_DEFAULT, STEP_TICKS,
-    STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
-    TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    Project, ResynthModel, ResynthMorphTarget, ResynthPartial, ReturnBus, SamplerMode, Section,
+    Slot, Strip, Take, Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX,
+    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
+    DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
+    DEFAULT_TEMPO, DEFAULT_VELOCITY, ENERGY_POINTS_MAX, FADE_CURVES, NAME_MAX_CHARS,
+    PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
+    PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS,
+    PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, RESYNTH_ATTACK_MAX_MS,
+    RESYNTH_BRIGHTNESS_MAX, RESYNTH_BRIGHTNESS_MIN, RESYNTH_DECAY_MAX, RESYNTH_DECAY_MIN,
+    RESYNTH_MAX_ENV_POINTS, RESYNTH_MAX_PARTIALS, RESYNTH_NOISE_BANDS, RESYNTH_PARTIAL_GAIN_MAX,
+    SCHEMA_VERSION, SEND_MAX_DB, SEND_MIN_DB, SLICER_ROOT_DEFAULT, STEP_TICKS, STRIP_FX_MAX,
+    STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN,
+    TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -3048,18 +3051,222 @@ fn read_instrument(
             plugin: read_plugin_ref(&im, &ictx, warnings)?,
             params: read_plugin_params(&im, &ictx, warnings),
         }),
+        Some("resynth") => Some(read_resynth(&im, &ictx, warnings, media)),
         Some(other) => {
             warnings.push(format!(
-                "{ictx}.type is \"{other}\", expected \"sampler\", \"synth\", \"gm\", \"slicer\" or \"plugin\"; dropped"
+                "{ictx}.type is \"{other}\", expected \"sampler\", \"synth\", \"gm\", \"slicer\", \"plugin\" or \"resynth\"; dropped"
             ));
             None
         }
         None => {
             warnings.push(format!(
-                "{ictx}.type is missing, expected \"sampler\", \"synth\", \"gm\", \"slicer\" or \"plugin\"; dropped"
+                "{ictx}.type is missing, expected \"sampler\", \"synth\", \"gm\", \"slicer\", \"plugin\" or \"resynth\"; dropped"
             ));
             None
         }
+    }
+}
+
+/// Materialize `Instrument::Resynth` defensively: clamps every scalar, caps
+/// partials (`RESYNTH_MAX_PARTIALS`) and envelope points (`RESYNTH_MAX_ENV_POINTS`),
+/// drops a dangling `attack_audio` with a warning, and never panics on bad data.
+fn read_resynth(
+    im: &LoroMap,
+    ictx: &str,
+    warnings: &mut Vec<String>,
+    media: &BTreeMap<String, AudioFile>,
+) -> Instrument {
+    let clamp_f64 = |key: &str, lo: f64, hi: f64, default: f64, w: &mut Vec<String>| -> f32 {
+        match opt_f64(im, key, ictx, w) {
+            Some(v) if v.is_finite() => {
+                let c = v.clamp(lo, hi);
+                if (c - v).abs() > 1e-9 {
+                    w.push(format!(
+                        "{ictx}.{key} is {v}, outside {lo}..={hi}; clamped to {c}"
+                    ));
+                }
+                c as f32
+            }
+            Some(v) => {
+                w.push(format!("{ictx}.{key} is non-finite ({v}); using {default}"));
+                default as f32
+            }
+            None => default as f32,
+        }
+    };
+
+    let source_name = opt_str(im, "source_name", ictx, warnings)
+        .unwrap_or_else(|| "note".to_string())
+        .chars()
+        .take(NAME_MAX_CHARS)
+        .collect();
+    let f0_hz = clamp_f64("f0_hz", 20.0, 4000.0, 261.6256, warnings);
+    let root_key = match opt_i64(im, "root_key", ictx, warnings) {
+        Some(v) => v.clamp(0, 127) as u8,
+        None => 60,
+    };
+    let duration_sec = clamp_f64("duration_sec", 0.02, 10.0, 1.0, warnings);
+    let attack_ms = clamp_f64("attack_ms", 0.0, RESYNTH_ATTACK_MAX_MS, 30.0, warnings);
+    let brightness = clamp_f64(
+        "brightness",
+        RESYNTH_BRIGHTNESS_MIN,
+        RESYNTH_BRIGHTNESS_MAX,
+        0.0,
+        warnings,
+    );
+    let decay_stretch = clamp_f64(
+        "decay_stretch",
+        RESYNTH_DECAY_MIN,
+        RESYNTH_DECAY_MAX,
+        1.0,
+        warnings,
+    );
+    let freeze_sec = opt_f64(im, "freeze_sec", ictx, warnings).and_then(|v| {
+        if v.is_finite() {
+            Some((v as f32).clamp(0.0, duration_sec))
+        } else {
+            warnings.push(format!("{ictx}.freeze_sec is non-finite; dropped"));
+            None
+        }
+    });
+    let morph_amount = clamp_f64("morph_amount", 0.0, 1.0, 0.0, warnings);
+
+    let attack_audio = opt_str(im, "attack_audio", ictx, warnings).and_then(|id| {
+        if id.is_empty() {
+            None
+        } else if !media.contains_key(id.as_str()) {
+            warnings.push(format!(
+                "{ictx}.attack_audio is \"{id}\", not in project.audio; dropped"
+            ));
+            None
+        } else {
+            Some(id)
+        }
+    });
+
+    let read_partials_val = |val: Option<LoroValue>, w: &mut Vec<String>| -> Vec<ResynthPartial> {
+        let mut out = Vec::new();
+        let Some(LoroValue::List(list)) = val else {
+            return out;
+        };
+        if list.len() > RESYNTH_MAX_PARTIALS {
+            w.push(format!(
+                "{ictx}.partials has {} entries, capped at {RESYNTH_MAX_PARTIALS}",
+                list.len()
+            ));
+        }
+        for item in list.iter().take(RESYNTH_MAX_PARTIALS) {
+            let LoroValue::Map(m) = item else { continue };
+            let freq_ratio = match m.get("freq_ratio") {
+                Some(LoroValue::Double(v)) if v.is_finite() => (*v as f32).clamp(0.25, 128.0),
+                Some(LoroValue::I64(v)) => (*v as f32).clamp(0.25, 128.0),
+                _ => continue,
+            };
+            let gain = match m.get("gain") {
+                Some(LoroValue::Double(v)) if v.is_finite() => {
+                    (*v as f32).clamp(0.0, RESYNTH_PARTIAL_GAIN_MAX as f32)
+                }
+                Some(LoroValue::I64(v)) => (*v as f32).clamp(0.0, RESYNTH_PARTIAL_GAIN_MAX as f32),
+                _ => 1.0,
+            };
+            let mut env = Vec::new();
+            if let Some(LoroValue::List(elist)) = m.get("env") {
+                for ev in elist.iter().take(RESYNTH_MAX_ENV_POINTS) {
+                    let v = match ev {
+                        LoroValue::Double(x) if x.is_finite() => (*x as f32).clamp(0.0, 2.0),
+                        LoroValue::I64(x) => (*x as f32).clamp(0.0, 2.0),
+                        _ => 0.0,
+                    };
+                    env.push(v);
+                }
+            }
+            if env.is_empty() {
+                env.push(0.0);
+            }
+            out.push(ResynthPartial {
+                freq_ratio,
+                gain,
+                env,
+            });
+        }
+        out
+    };
+
+    let read_noise_val = |val: Option<LoroValue>| -> Vec<[f32; RESYNTH_NOISE_BANDS]> {
+        let mut out = Vec::new();
+        let Some(LoroValue::List(list)) = val else {
+            return out;
+        };
+        for item in list.iter().take(RESYNTH_MAX_ENV_POINTS) {
+            let LoroValue::List(row) = item else { continue };
+            let mut bands = [0.0f32; RESYNTH_NOISE_BANDS];
+            for (b, slot) in bands.iter_mut().enumerate() {
+                if let Some(v) = row.get(b) {
+                    *slot = match v {
+                        LoroValue::Double(x) if x.is_finite() => (*x as f32).clamp(0.0, 2.0),
+                        LoroValue::I64(x) => (*x as f32).clamp(0.0, 2.0),
+                        _ => 0.0,
+                    };
+                }
+            }
+            out.push(bands);
+        }
+        out
+    };
+
+    let mut partials = read_partials_val(
+        im.get("partials").and_then(|v| v.into_value().ok()),
+        warnings,
+    );
+    if partials.is_empty() {
+        partials.push(ResynthPartial {
+            freq_ratio: 1.0,
+            gain: 1.0,
+            env: vec![0.5, 0.25, 0.0],
+        });
+    }
+    let noise_bands = read_noise_val(im.get("noise_bands").and_then(|v| v.into_value().ok()));
+
+    let morph_target = im
+        .get("morph_target")
+        .and_then(|v| v.into_value().ok())
+        .and_then(|v| match v {
+            LoroValue::Map(m) => {
+                let name = match m.get("source_name") {
+                    Some(LoroValue::String(s)) => s.as_str().chars().take(NAME_MAX_CHARS).collect(),
+                    _ => "target".to_string(),
+                };
+                let mp = read_partials_val(m.get("partials").cloned(), warnings);
+                let mn = read_noise_val(m.get("noise_bands").cloned());
+                if mp.is_empty() {
+                    None
+                } else {
+                    Some(Box::new(ResynthMorphTarget {
+                        source_name: name,
+                        partials: mp,
+                        noise_bands: mn,
+                    }))
+                }
+            }
+            _ => None,
+        });
+
+    Instrument::Resynth {
+        model: ResynthModel {
+            source_name,
+            f0_hz,
+            root_key,
+            duration_sec,
+            partials,
+            noise_bands,
+            attack_audio,
+            attack_ms,
+            brightness,
+            decay_stretch,
+            freeze_sec,
+            morph_amount,
+            morph_target,
+        },
     }
 }
 
@@ -4545,6 +4752,65 @@ mod tests {
             ProjectDoc::from_snapshot(&bytes).expect("import"),
             Project::default(),
         )
+    }
+
+    #[test]
+    fn materialize_survives_bad_resynth_model() {
+        let doc = ProjectDoc::new();
+        doc.commit(Origin::User("t".to_string()), "bad resynth", |root| {
+            let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+            let tm = tracks.insert_container(0, LoroMap::new())?;
+            tm.insert("id", "t_bad")?;
+            tm.insert("name", "Bad Resynth")?;
+            tm.insert("color", 0_i64)?;
+            tm.insert("role", "lead")?;
+            tm.insert("kind", "instrument")?;
+            tm.insert("mute", false)?;
+            tm.insert("solo", false)?;
+            tm.insert_container("clips", LoroList::new())?;
+            let im = tm.insert_container("instrument", LoroMap::new())?;
+            im.insert("type", "resynth")?;
+            im.insert("f0_hz", f64::NAN)?;
+            im.insert("root_key", 999_i64)?;
+            im.insert("duration_sec", -5.0_f64)?;
+            im.insert("brightness", 99.0_f64)?;
+            im.insert("decay_stretch", 0.001_f64)?;
+            im.insert("attack_audio", "missing_audio_id")?;
+            // 80 partials (> RESYNTH_MAX_PARTIALS = 48)
+            let big: Vec<LoroValue> = (0..80)
+                .map(|i| {
+                    let mut m = HashMap::new();
+                    m.insert("freq_ratio".to_string(), LoroValue::Double((i + 1) as f64));
+                    m.insert("gain".to_string(), LoroValue::Double(50.0));
+                    m.insert(
+                        "env".to_string(),
+                        LoroValue::List(vec![LoroValue::Double(0.5); 40].into()),
+                    );
+                    LoroValue::Map(m.into())
+                })
+                .collect();
+            im.insert("partials", LoroValue::List(big.into()))?;
+            Ok(())
+        })
+        .unwrap();
+
+        let m = doc.materialize();
+        assert!(!m.warnings.is_empty(), "expected warnings on bad resynth");
+        let TrackKind::Instrument {
+            instrument: Instrument::Resynth { model },
+        } = &m.project.tracks[0].kind
+        else {
+            panic!("expected Instrument::Resynth");
+        };
+        assert!(model.f0_hz.is_finite() && model.f0_hz >= 20.0);
+        assert_eq!(model.root_key, 127);
+        assert!(model.duration_sec >= 0.02);
+        assert_eq!(model.brightness, RESYNTH_BRIGHTNESS_MAX as f32);
+        assert_eq!(model.decay_stretch, RESYNTH_DECAY_MIN as f32);
+        assert!(model.attack_audio.is_none());
+        assert_eq!(model.partials.len(), RESYNTH_MAX_PARTIALS);
+        assert_eq!(model.partials[0].env.len(), RESYNTH_MAX_ENV_POINTS);
+        assert_eq!(model.partials[0].gain, RESYNTH_PARTIAL_GAIN_MAX as f32);
     }
 
     #[test]

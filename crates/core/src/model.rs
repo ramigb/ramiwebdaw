@@ -593,6 +593,212 @@ pub enum Instrument {
         /// Normalized 0–1 values by plugin param id.
         params: BTreeMap<String, f64>,
     },
+    /// A playable additive + band-noise resynthesis instrument created from
+    /// a single pitched note (`resynth_instrument`). Preserves the source's
+    /// spectral envelope across pitches and optionally splices a derived ~30 ms
+    /// attack blob into the rebuilt body.
+    Resynth {
+        /// Compact parametric note model stored in the Loro doc.
+        model: ResynthModel,
+    },
+}
+
+/// Maximum partials stored in a document [`ResynthModel`].
+pub const RESYNTH_MAX_PARTIALS: usize = 48;
+/// Maximum envelope sample points per partial / noise band in [`ResynthModel`].
+pub const RESYNTH_MAX_ENV_POINTS: usize = 16;
+/// Octave noise band count in [`ResynthModel`] (matches `BAND_CENTERS`).
+pub const RESYNTH_NOISE_BANDS: usize = 10;
+/// Maximum attack splice duration in ms.
+pub const RESYNTH_ATTACK_MAX_MS: f64 = 100.0;
+/// Brightness tilt range in dB/octave.
+pub const RESYNTH_BRIGHTNESS_MIN: f64 = -12.0;
+pub const RESYNTH_BRIGHTNESS_MAX: f64 = 12.0;
+/// Decay stretch multiplier range.
+pub const RESYNTH_DECAY_MIN: f64 = 0.25;
+pub const RESYNTH_DECAY_MAX: f64 = 4.0;
+/// Per-partial gain multiplier range.
+pub const RESYNTH_PARTIAL_GAIN_MAX: f64 = 4.0;
+
+/// One partial in a compact document [`ResynthModel`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResynthPartial {
+    /// Ratio to `f0_hz` (e.g. `1.0`, `2.004`, … — preserves stretched partials).
+    pub freq_ratio: f32,
+    /// Per-partial sculpt gain multiplier (`0.0..=4.0`, default `1.0`).
+    pub gain: f32,
+    /// Compact linear amplitude envelope (length ≤ [`RESYNTH_MAX_ENV_POINTS`]).
+    pub env: Vec<f32>,
+}
+
+/// Secondary compact partial/noise target for morphing (`sculpt_resynth`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResynthMorphTarget {
+    /// Display name of the morph target source.
+    pub source_name: String,
+    /// Target partials (length ≤ [`RESYNTH_MAX_PARTIALS`]).
+    pub partials: Vec<ResynthPartial>,
+    /// Target per-point noise band RMS (length ≤ [`RESYNTH_MAX_ENV_POINTS`]).
+    pub noise_bands: Vec<[f32; RESYNTH_NOISE_BANDS]>,
+}
+
+/// Compact sinusoidal + band-noise note model stored in the Loro doc.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResynthModel {
+    /// Display name of the source note (e.g. `"piano_c4"`).
+    pub source_name: String,
+    /// Detected original fundamental frequency in Hz (`20.0..=4000.0`).
+    pub f0_hz: f32,
+    /// Nearest MIDI note (`0..=127`) for `f0_hz`.
+    pub root_key: u8,
+    /// Original note duration in seconds (`0.02..=10.0`).
+    pub duration_sec: f32,
+    /// Compact partials (length ≤ [`RESYNTH_MAX_PARTIALS`]).
+    pub partials: Vec<ResynthPartial>,
+    /// Per-point residual noise RMS across 10 octave bands (length ≤ [`RESYNTH_MAX_ENV_POINTS`]).
+    pub noise_bands: Vec<[f32; RESYNTH_NOISE_BANDS]>,
+    /// Optional derived ~30 ms attack audio blob id in [`Project::audio`].
+    pub attack_audio: Option<String>,
+    /// Attack splice length in ms (`0.0..=100.0`, default `30.0`).
+    pub attack_ms: f32,
+    /// Spectral brightness tilt in dB/octave (`-12.0..=12.0`, default `0.0`).
+    pub brightness: f32,
+    /// Decay time stretch factor (`0.25..=4.0`, default `1.0`).
+    pub decay_stretch: f32,
+    /// Optional envelope freeze time in seconds (`0.0..=duration_sec`).
+    pub freeze_sec: Option<f32>,
+    /// Morph blend toward `morph_target` (`0.0..=1.0`, default `0.0`).
+    pub morph_amount: f32,
+    /// Optional secondary note model to morph toward.
+    pub morph_target: Option<Box<ResynthMorphTarget>>,
+}
+
+impl Default for ResynthModel {
+    fn default() -> Self {
+        Self {
+            source_name: "note".to_string(),
+            f0_hz: 261.6256,
+            root_key: 60,
+            duration_sec: 1.0,
+            partials: vec![ResynthPartial {
+                freq_ratio: 1.0,
+                gain: 1.0,
+                env: vec![0.6, 0.4, 0.2, 0.0],
+            }],
+            noise_bands: Vec::new(),
+            attack_audio: None,
+            attack_ms: 30.0,
+            brightness: 0.0,
+            decay_stretch: 1.0,
+            freeze_sec: None,
+            morph_amount: 0.0,
+            morph_target: None,
+        }
+    }
+}
+
+impl ResynthModel {
+    /// Compress a full [`rdaw_analysis::NoteModel`] into a compact document
+    /// [`ResynthModel`] (at most [`RESYNTH_MAX_PARTIALS`] partials and
+    /// [`RESYNTH_MAX_ENV_POINTS`] envelope points).
+    pub fn from_analysis(
+        source_name: String,
+        analysis: &rdaw_analysis::NoteModel,
+        attack_audio: Option<String>,
+    ) -> Self {
+        let f0 = analysis.f0_hz.clamp(20.0, 4000.0);
+        let midi = (69.0 + 12.0 * (f64::from(f0) / 440.0).log2())
+            .round()
+            .clamp(0.0, 127.0) as u8;
+        let duration_sec = analysis.duration_sec.clamp(0.02, 10.0);
+        let n_env = analysis.num_frames.clamp(2, RESYNTH_MAX_ENV_POINTS);
+
+        let resample_env = |src: &[f32]| -> Vec<f32> {
+            if src.is_empty() {
+                return vec![0.0; n_env];
+            }
+            let last = src.len() - 1;
+            (0..n_env)
+                .map(|i| {
+                    let pos = if n_env > 1 {
+                        (i as f64 / (n_env - 1) as f64) * last as f64
+                    } else {
+                        0.0
+                    };
+                    let idx0 = (pos.floor() as usize).min(last);
+                    let idx1 = (idx0 + 1).min(last);
+                    let frac = (pos - idx0 as f64) as f32;
+                    let v = src[idx0] * (1.0 - frac) + src[idx1] * frac;
+                    if v.is_finite() {
+                        v.clamp(0.0, 2.0)
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        };
+
+        let mut partials: Vec<ResynthPartial> = analysis
+            .partials
+            .iter()
+            .take(RESYNTH_MAX_PARTIALS)
+            .map(|p| ResynthPartial {
+                freq_ratio: (p.mean_freq_hz / f0).clamp(0.25, 128.0),
+                gain: 1.0,
+                env: resample_env(&p.amp),
+            })
+            .collect();
+        if partials.is_empty() {
+            partials.push(ResynthPartial {
+                freq_ratio: 1.0,
+                gain: 1.0,
+                env: vec![0.5, 0.25, 0.0],
+            });
+        }
+
+        let noise_bands: Vec<[f32; RESYNTH_NOISE_BANDS]> = if analysis.noise_bands.is_empty() {
+            Vec::new()
+        } else {
+            let last = analysis.noise_bands.len() - 1;
+            (0..n_env)
+                .map(|i| {
+                    let pos = if n_env > 1 {
+                        (i as f64 / (n_env - 1) as f64) * last as f64
+                    } else {
+                        0.0
+                    };
+                    let idx0 = (pos.floor() as usize).min(last);
+                    let idx1 = (idx0 + 1).min(last);
+                    let frac = (pos - idx0 as f64) as f32;
+                    std::array::from_fn(|b| {
+                        let v = analysis.noise_bands[idx0][b] * (1.0 - frac)
+                            + analysis.noise_bands[idx1][b] * frac;
+                        if v.is_finite() {
+                            v.clamp(0.0, 2.0)
+                        } else {
+                            0.0
+                        }
+                    })
+                })
+                .collect()
+        };
+
+        Self {
+            source_name: source_name.chars().take(NAME_MAX_CHARS).collect(),
+            f0_hz: f0,
+            root_key: midi,
+            duration_sec,
+            partials,
+            noise_bands,
+            attack_audio,
+            attack_ms: 30.0,
+            brightness: 0.0,
+            decay_stretch: 1.0,
+            freeze_sec: None,
+            morph_amount: 0.0,
+            morph_target: None,
+        }
+    }
 }
 
 /// A hosted VST3 plugin, named by class id only — never by a path: a

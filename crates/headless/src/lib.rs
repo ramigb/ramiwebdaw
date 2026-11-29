@@ -34,6 +34,7 @@ pub mod audio;
 pub mod cli_agent;
 pub mod dispatch;
 pub mod host;
+pub mod match_synth;
 pub mod mcp;
 pub(crate) mod mcp_http;
 #[cfg(feature = "ml")]

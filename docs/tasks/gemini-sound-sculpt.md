@@ -1,7 +1,7 @@
 # Task: Sound sculpting, the whole idea
 
 - **Agent:** Gemini · **Branch:** `gemini/sound-sculpt` from `main` · **Folder:** `../ramiwebdaw-gemini-sound-sculpt`
-- **Status:** open
+- **Status:** review
 - Read `docs/ideas/sound-sculpt.md` first: it is the why and the vision.
 
 ## Why

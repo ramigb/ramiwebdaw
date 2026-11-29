@@ -33,6 +33,7 @@ import {
   type PatternView,
 } from "./openPattern";
 import SlicerView from "./SlicerView";
+import { ResynthView, type ResynthModelView } from "./ResynthView";
 import PluginControls from "./PluginControls";
 import Knob, { knobColor } from "./Knob";
 import { baseName } from "./Browser";
@@ -267,6 +268,7 @@ const KIND_LABELS: Record<InstrumentKind, string> = {
   gm_percussion: "GM percussion",
   slicer: "Slicer",
   plugin: "Plugin",
+  resynth: "Resynth",
   none: "Instrument",
 };
 
@@ -1341,6 +1343,32 @@ export default function InstrumentPanel(props: {
       .then((r) => setError(r.ok ? null : uiError("load the sample", r.error)));
   };
 
+  const [matchingOsmium, setMatchingOsmium] = createSignal(false);
+  const [matchTarget, setMatchTarget] = createSignal("");
+  const [matchStatus, setMatchStatus] = createSignal<string | null>(null);
+  const runMatchOsmium = async () => {
+    const tid = trackId();
+    const target = matchTarget();
+    if (!tid || !target || readOnly() || matchingOsmium()) return;
+    setMatchingOsmium(true);
+    setMatchStatus(null);
+    setError(null);
+    try {
+      const r = await props.transport.dispatch({
+        cmd: "match_synth",
+        args: { track: tid, target },
+      });
+      if (!r.ok) {
+        setError(uiError("match Osmium to the target sound", r.error));
+        return;
+      }
+      const v = r.value as { summary?: unknown } | null;
+      if (typeof v?.summary === "string") setMatchStatus(v.summary);
+    } finally {
+      setMatchingOsmium(false);
+    }
+  };
+
   /** One line telling the user what to do next with this instrument. */
   const nextStep = (): string | null => {
     // A pending Slicer pick shows its own source hint instead.
@@ -1358,6 +1386,8 @@ export default function InstrumentPanel(props: {
           : "Draw notes in Piano (F7). Drag another Browser sample here to swap it.";
       case "slicer":
         return "Double-click the waveform to add slice markers, or use Auto-slice — then play the slices from Steps (F6) or Piano (F7).";
+      case "resynth":
+        return "Play this resynthesized note on any key in Piano (F7) or on your computer keys (Z, X, C…) — formants stay fixed across pitches.";
       default:
         return "No instrument on this track yet: pick one from the list.";
     }
@@ -1755,6 +1785,81 @@ export default function InstrumentPanel(props: {
                 <Trash2 />
               </button>
             </div>
+          </Show>
+          <Show when={isOsmium()}>
+            <div
+              class="iparam"
+              data-testid="osmium-match-row"
+              style={{ display: "flex", "align-items": "center", gap: "6px" }}
+            >
+              <span class="iparam-name">Match</span>
+              <select
+                data-testid="osmium-match-target"
+                disabled={readOnly() || matchingOsmium()}
+                title="Pick an imported single-note audio file to fit Osmium's knobs to."
+                value={matchTarget()}
+                onChange={(e) => setMatchTarget(e.currentTarget.value)}
+              >
+                <option value="">Pick target audio…</option>
+                <For
+                  each={Object.values(props.context()?.project?.audio ?? {}).filter(
+                    (a) =>
+                      typeof a?.id === "string" && typeof a?.name === "string",
+                  )}
+                >
+                  {(a) => <option value={a.id}>{a.name}</option>}
+                </For>
+              </select>
+              <button
+                type="button"
+                data-testid="osmium-match-btn"
+                disabled={readOnly() || matchingOsmium() || matchTarget() === ""}
+                aria-busy={matchingOsmium()}
+                title="Fit Osmium's oscillator, filter, and envelope parameters to match the selected note (deterministic DSP search, one undo step)."
+                onClick={() => void runMatchOsmium()}
+              >
+                {matchingOsmium() ? "Matching…" : "Match sound"}
+              </button>
+              <Show when={matchStatus()}>
+                {(st) => (
+                  <span
+                    class="iparam-hint"
+                    role="status"
+                    data-testid="osmium-match-status"
+                  >
+                    {st()}
+                  </span>
+                )}
+              </Show>
+            </div>
+          </Show>
+          <Show when={kind() === "resynth"}>
+            {(() => {
+              const raw = (
+                track()?.kind?.instrument as
+                  | { model?: ResynthModelView }
+                  | undefined
+              )?.model;
+              const tid = trackId();
+              if (!raw || !tid) return null;
+              const audioMap = props.context()?.project?.audio ?? {};
+              const audioList = Object.values(audioMap)
+                .filter(
+                  (a) =>
+                    typeof a?.id === "string" && typeof a?.name === "string",
+                )
+                .map((a) => ({ id: a.id, name: a.name }));
+              return (
+                <ResynthView
+                  trackId={tid}
+                  model={raw}
+                  audioList={audioList}
+                  transport={props.transport}
+                  readOnly={readOnly()}
+                  onError={(m) => setError(m)}
+                />
+              );
+            })()}
           </Show>
           <Show when={kind() === "slicer"}>
             <SlicerView
