@@ -569,6 +569,34 @@ button.browser-folder:hover {
   width: 100%;
 }
 
+/* A free SoundFont row: name + Download (or the add-track item once
+ * downloaded), then its license and credit line. */
+.browser-font {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-1) 0;
+}
+
+.browser-font-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.browser-font-row .browser-action {
+  width: auto;
+  flex-shrink: 0;
+}
+
+.browser-font-credit {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 /* The docked inline path row a full-width action reveals outside
  * Tauri (no native dialog): a text field plus its submit button. */
 .browser-field {

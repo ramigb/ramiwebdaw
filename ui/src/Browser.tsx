@@ -44,6 +44,7 @@ import {
   addInstrumentTrack as addTrackWith,
   addPluginTrack,
   addSlicerTrack,
+  addSoundfontTrack,
   focusTrack,
   freePadKey,
   kindOf,
@@ -152,7 +153,7 @@ function parseHits(reply: unknown): SampleHit[] {
 interface DirEntry {
   name: string;
   path: string;
-  kind: "dir" | "file" | "midi";
+  kind: "dir" | "file" | "midi" | "soundfont";
 }
 
 /** `list_library_dir` reply → entries (untrusted: keep well-formed). */
@@ -164,7 +165,10 @@ function parseDirEntries(reply: unknown): DirEntry[] {
     return v !== null &&
       typeof v.name === "string" &&
       typeof v.path === "string" &&
-      (v.kind === "dir" || v.kind === "file" || v.kind === "midi")
+      (v.kind === "dir" ||
+        v.kind === "file" ||
+        v.kind === "midi" ||
+        v.kind === "soundfont")
       ? [{ name: v.name, path: v.path, kind: v.kind }]
       : [];
   });
@@ -235,12 +239,32 @@ interface MlIndexingEntry {
   total: number;
 }
 
+/** One free SoundFont `ml_status` offers (`kind: "soundfont"`). */
+interface FreeFont {
+  name: string;
+  description: string;
+  license: string;
+  homepage: string;
+  credit: string;
+  size: number;
+  ready: boolean;
+  downloading: boolean;
+  bytesDone: number;
+  path: string | null;
+  error: string | null;
+}
+
+const num = (v: unknown) =>
+  typeof v === "number" && Number.isFinite(v) ? v : 0;
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
 /** `ml_status` → what the panel needs (untrusted: keep only
  * well-formed entries). `busy` keeps the poll chain alive — a
  * downloading model or an indexing folder. */
 function parseMlStatus(reply: unknown): {
   busy: boolean;
   indexing: MlIndexingEntry[];
+  fonts: FreeFont[];
 } {
   const v = reply as { models?: unknown; indexing?: unknown } | null;
   const models = Array.isArray(v?.models) ? v.models : [];
@@ -279,9 +303,31 @@ function parseMlStatus(reply: unknown): {
       ];
     },
   );
+  const fonts = models.flatMap((m): FreeFont[] => {
+    const x = m as Record<string, unknown> | null;
+    if (x === null || x.kind !== "soundfont" || typeof x.name !== "string") {
+      return [];
+    }
+    return [
+      {
+        name: x.name,
+        description: str(x.description) || x.name,
+        license: str(x.license),
+        homepage: str(x.homepage),
+        credit: str(x.credit),
+        size: num(x.size),
+        ready: x.ready === true,
+        downloading: x.downloading === true,
+        bytesDone: num(x.bytes_done),
+        path: typeof x.path === "string" ? x.path : null,
+        error: typeof x.error === "string" ? x.error : null,
+      },
+    ];
+  });
   return {
     busy: downloading || indexing.some((e) => e.state === "indexing"),
     indexing,
+    fonts,
   };
 }
 
@@ -386,6 +432,8 @@ export default function Browser(props: {
   const [mode, setMode] = createSignal<SearchMode>("name");
   const [searchText, setSearchText] = createSignal("");
   const [indexingLines, setIndexingLines] = createSignal<string[]>([]);
+  const [freeFonts, setFreeFonts] = createSignal<FreeFont[]>([]);
+  const [fontError, setFontError] = createSignal<UiError | null>(null);
   const [instruments, setInstruments] = createSignal<
     { kind: string; presets: PresetRow[] }[]
   >([]);
@@ -539,6 +587,7 @@ export default function Browser(props: {
       (v) => {
         if (disposed) return;
         const st = parseMlStatus(v);
+        setFreeFonts(st.fonts);
         setIndexingLines(
           st.indexing
             .filter((e) => e.state === "indexing")
@@ -762,6 +811,28 @@ export default function Browser(props: {
       .catch((e: unknown) =>
         setTrackError(uiError(`add the ${name} track`, e)),
       );
+  };
+
+  /** A new track playing the `.sf2` at `path` (read first: a bad file
+   * errors before any track lands). */
+  const addFontTrack = (path: string) => {
+    addSoundfontTrack(props.transport, path)
+      .then((id) => {
+        setFontError(null);
+        return focusTrack(props.transport, props.context?.(), id);
+      })
+      .catch((e: unknown) => setFontError(uiError("load this SoundFont", e)));
+  };
+  /** Start a free font's download; `ml_status` polling shows progress. */
+  const downloadFont = (name: string) => {
+    props.transport
+      .dispatch({ cmd: "download_model", args: { name } })
+      .then((r) => {
+        if (!r.ok) throw new DispatchError(r.error.code, r.error.message);
+        setFontError(null);
+        kickMlPoll();
+      })
+      .catch((e: unknown) => setFontError(uiError("download this SoundFont", e)));
   };
 
   const plugins = createPluginList(() => props.transport);
@@ -1131,6 +1202,17 @@ export default function Browser(props: {
               {(e) =>
                 e.kind === "dir" ? (
                   dirNode(e.path, e.name, depth + 1)
+                ) : e.kind === "soundfont" ? (
+                  <li
+                    class="browser-item browser-instrument"
+                    style={{ "padding-left": `${(depth + 1) * 12}px` }}
+                    data-testid={`folder-soundfont-${e.name}`}
+                    title={`SoundFont: click adds a track playing ${e.name}; pick its sounds in the instrument panel.`}
+                    onClick={() => addFontTrack(e.path)}
+                  >
+                    <KeyboardMusic class="icon browser-icon" />
+                    <span class="browser-item-name">{e.name}</span>
+                  </li>
                 ) : e.kind === "midi" ? (
                   // MIDI files are for the agent (read_midi_file): no
                   // preview or drag, just a visible next step.
@@ -1590,6 +1672,99 @@ export default function Browser(props: {
               {trimmedQuery() !== ""
                 ? "No matching GM instruments."
                 : "No GM instruments found."}
+            </p>
+          </Show>
+        </Show>
+      </section>
+
+      <section
+        class="browser-section"
+        data-testid="browser-soundfonts"
+        aria-label="SoundFonts"
+      >
+        <button
+          type="button"
+          class="browser-heading-btn"
+          data-testid="browser-toggle-soundfonts"
+          aria-expanded={isOpen("soundfonts")}
+          onClick={() => toggleSection("soundfonts")}
+        >
+          {isOpen("soundfonts") ? (
+            <ChevronDown class="browser-chevron" />
+          ) : (
+            <ChevronRight class="browser-chevron" />
+          )}
+          <span class="browser-heading">SoundFonts</span>
+          <span class="browser-count">{freeFonts().length}</span>
+        </button>
+        <Show when={isOpen("soundfonts")}>
+          <p class="browser-note">
+            Free instrument sets. Download one, then click it to add a
+            track. Your own .sf2 files show up in Your folders.
+          </p>
+          <ul class="browser-list">
+            <For each={freeFonts()}>
+              {(f) => (
+                <li class="browser-font" data-testid={`browser-font-${f.name}`}>
+                  <Show
+                    when={f.ready && f.path !== null}
+                    fallback={
+                      <div class="browser-font-row">
+                        <span class="browser-item-name">{f.description}</span>
+                        <button
+                          type="button"
+                          class="browser-action"
+                          data-testid={`browser-font-download-${f.name}`}
+                          disabled={f.downloading}
+                          aria-busy={f.downloading}
+                          title={`Download ${f.description} (${Math.round(f.size / 1e6)} MB) to this computer.`}
+                          onClick={() => downloadFont(f.name)}
+                        >
+                          {f.downloading
+                            ? `${f.size > 0 ? Math.floor((f.bytesDone / f.size) * 100) : 0}%`
+                            : `Download · ${Math.round(f.size / 1e6)} MB`}
+                        </button>
+                      </div>
+                    }
+                  >
+                    <button
+                      type="button"
+                      class="browser-item browser-instrument"
+                      data-testid={`browser-font-add-${f.name}`}
+                      title={`Click adds a track playing ${f.description}; pick its sounds in the instrument panel.`}
+                      onClick={() => addFontTrack(f.path!)}
+                    >
+                      <KeyboardMusic class="icon browser-icon" />
+                      <span class="browser-item-name">{f.description}</span>
+                    </button>
+                  </Show>
+                  <p class="browser-font-credit" title={f.homepage}>
+                    {f.license} · {f.credit} · {f.homepage}
+                  </p>
+                  <Show when={f.error !== null && !f.downloading}>
+                    <p class="field-error" role="alert" title={f.error!}>
+                      The download didn't finish. Check your internet and try
+                      again, or get it from {f.homepage}.
+                    </p>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+          <Show when={freeFonts().length === 0}>
+            <p class="browser-note">
+              Free SoundFont downloads need the desktop app. Add a folder with
+              your own .sf2 files under Your folders.
+            </p>
+          </Show>
+          <Show when={fontError() !== null}>
+            <p
+              class="field-error"
+              data-testid="browser-font-error"
+              role="alert"
+              title={fontError()!.detail}
+            >
+              {fontError()!.text}
             </p>
           </Show>
         </Show>

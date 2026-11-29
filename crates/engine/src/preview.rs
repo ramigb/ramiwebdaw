@@ -224,15 +224,13 @@ pub fn audition_instrument(
                 ..Preview::flat(Arc::from(samples.as_slice()), 0.0, 1.0)
             })
         }
-        Instrument::Gm {
-            program,
-            percussion,
-        } => {
+        Instrument::Gm { .. } | Instrument::SoundFont { .. } => {
+            let voice = gm::voice_of(instrument)?;
             // Auditions use the same note renderer as compiled playback. The
             // note's velocity is part of the SoundFont render, so the preview
             // itself plays at unity gain.
-            let gate = gm::gate_frames(*percussion, u64::from(gate), sr);
-            let parts = gm::key_for(*program, *percussion, key, velocity, gate, sr);
+            let gate = gm::gate_frames(voice.percussion, u64::from(gate), sr);
+            let parts = gm::key_for(voice, key, velocity, gate, sr);
             let buffer = gm::render_note(parts)?;
             Some(Preview {
                 cuts: false,

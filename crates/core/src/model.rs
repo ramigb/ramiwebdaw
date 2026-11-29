@@ -566,6 +566,22 @@ pub enum Instrument {
         /// Use the standard GM percussion key map (MIDI channel 10 semantics).
         percussion: bool,
     },
+    /// A preset from a user-loaded SoundFont (`.sf2`) — `set_soundfont`.
+    /// The font file lives in the project media dir by content hash, like
+    /// imported audio, so the song plays the same on every machine.
+    #[serde(rename = "soundfont")]
+    SoundFont {
+        /// BLAKE3 hex hash of the `.sf2` blob in the media dir.
+        font: String,
+        /// The font's file name, for display.
+        name: String,
+        /// SoundFont bank 0–128 (128 = drum kits).
+        bank: u16,
+        /// Preset number 0–127 inside the bank.
+        preset: u8,
+        /// The preset's own name from the font, for display.
+        preset_name: String,
+    },
     /// An imported audio file chopped at slice markers: slice i spans
     /// `[markers_sec[i], markers_sec[i+1])` (the last runs to the audio
     /// end) and plays at MIDI key `root_key + i` — N markers give N

@@ -13,6 +13,7 @@ pub mod media;
 mod midi_file;
 pub mod model;
 pub mod params;
+pub mod soundfont;
 pub mod taste;
 pub mod theory;
 

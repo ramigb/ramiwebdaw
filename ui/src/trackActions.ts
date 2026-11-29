@@ -16,6 +16,7 @@ export type InstrumentKind =
   | "melodic"
   | "gm"
   | "gm_percussion"
+  | "soundfont"
   | "slicer"
   | "plugin"
   | "resynth"
@@ -28,6 +29,7 @@ export const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
   if (i?.type === "sampler" && i.mode?.type === "melodic") return "melodic";
   if (i?.type === "sampler" && i.mode?.type === "kit") return "kit";
   if (i?.type === "slicer") return "slicer";
+  if (i?.type === "soundfont") return "soundfont";
   if (i?.type === "gm") {
     return (i as { percussion?: unknown }).percussion === true
       ? "gm_percussion"
@@ -133,6 +135,35 @@ export function addInstrumentTrack(
       throw new Error("add_track returned no track_id");
     }
     await setup?.(send, t.track_id);
+    await addPatternWithClip(send, t.track_id);
+    return t.track_id;
+  });
+}
+
+/** A track playing the `.sf2` at `path` (its first preset), with a
+ * pattern and its clip — one undo step. The font is read first, so a bad
+ * file errors before any track is added. */
+export async function addSoundfontTrack(
+  transport: Transport,
+  path: string,
+): Promise<string> {
+  const q = await transport.query({
+    query: "list_soundfont_presets",
+    args: { path },
+  });
+  const name =
+    ((q as { name?: unknown } | null)?.name as string | undefined)
+      ?.replace(/\.sf2$/i, "")
+      .slice(0, 100) || "SoundFont";
+  return inTx(transport, `Add ${name}`, async (send) => {
+    const t = await send({
+      cmd: "add_track",
+      args: { kind: "instrument", instrument_preset: "synth_basic", name },
+    });
+    if (typeof t.track_id !== "string") {
+      throw new Error("add_track returned no track_id");
+    }
+    await send({ cmd: "set_soundfont", args: { track: t.track_id, path } });
     await addPatternWithClip(send, t.track_id);
     return t.track_id;
   });

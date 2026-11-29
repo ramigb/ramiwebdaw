@@ -32,7 +32,7 @@ date when adding dependencies or pinned model downloads.
 | symphonia | 0.5.5 | MPL-2.0 | crates/core (MP3 decode in media.rs for import_audio / audio_peaks), crates/headless (dev-only: export_mix .mp3 tests decode) |
 | mp3lame-encoder / mp3lame-sys (LAME 4.0) | 0.3.0 / 0.2.0 | LGPL-3.0 (crates); LGPL-2.0+ (bundled LAME C, statically linked) | crates/headless (export_mix `.mp3` encoding behind feature `mp3`) |
 | rustfft | 6.4 | MIT OR Apache-2.0 | crates/analysis (FFT for onsets/key), crates/ml (CLAP log-mel STFT frontend) |
-| rustysynth | 1.3.8, vendored with a small robustness patch | MIT | crates/engine (built-in General MIDI SoundFont rendering); local copy in `third_party/rustysynth` with upstream `LICENSE.txt` |
+| rustysynth | 1.3.8, vendored with a small robustness patch | MIT | crates/engine (built-in General MIDI and user SoundFont rendering); local copy in `third_party/rustysynth` with upstream `LICENSE.txt` |
 | rtrb | 0.4.1 | MIT OR Apache-2.0 | crates/engine (lock-free SPSC control + retired-project rings) |
 | cpal | 0.18.2 | Apache-2.0 | crates/engine (optional `audio-out`: live device output; ASIO not enabled) |
 | assert_no_alloc | 1.1.2 | BSD-1-Clause | crates/engine (dev-only: no-alloc test of process()) |
@@ -88,3 +88,10 @@ date when adding dependencies or pinned model downloads.
 | Name | Version | License | Used by |
 |------|---------|---------|---------|
 | JNS-GM 2.0 (`assets/gm/Jnsgm2.sf2`) | 2.0, SHA-256 `dc48cb5c…137d` | Public domain / CC0 1.0 (commercial use and redistribution allowed) | crates/engine (built-in GM melodic instruments and standard percussion); provenance in `assets/gm/README.md` |
+
+## Media downloaded on request (not bundled)
+
+| Name | Version | License | Used by |
+|------|---------|---------|---------|
+| MuseScore General (`MuseScore_General.sf2`) | 0.2, SHA-256 `ee51d2c4…bbf3` | MIT (FluidR3 by Frank Wen; FluidR3Mono by Michael Cowgill; MuseScore_General by S. Christian Collins; Temple Blocks by Ethan Winer; Drumline Cymbals by Michael Schorsch) | Browser → SoundFonts download; provenance in `assets/soundfonts.md` |
+| YDP Grand Piano (`YDP-GrandPiano-20160804.sf2`) | 2016-08-04, SHA-256 `8757076a…ad21` | CC-BY 3.0 (FreePats project, from the Zenph Studios Yamaha Disklavier Pro samples for OLPC) | Browser → SoundFonts download; provenance in `assets/soundfonts.md` |

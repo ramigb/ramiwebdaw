@@ -272,7 +272,8 @@ mod tests {
         let tools = crate::dispatch::tool_list();
         let mcp: Vec<Tool> = tools.iter().map(mcp_tool).collect();
         let bytes = serde_json::to_string(&mcp).unwrap().len();
-        assert!(bytes < 110 * 1024, "MCP tools/list grew to {bytes} bytes");
+        // 111 KiB since set_soundfont + list_soundfont_presets (2026-11-30).
+        assert!(bytes < 111 * 1024, "MCP tools/list grew to {bytes} bytes");
         for t in &mcp {
             let schema = Value::Object((*t.input_schema).clone());
             refs(&schema, &mut |name| {

@@ -22,6 +22,8 @@ const FAKE_UNSUPPORTED: Record<string, string> = {
   delete_range:
     "range clip surgery (delete/trim/split across clip kinds, with take offsets) not yet ported",
   chord_notes: "chord-quality spelling not yet ported to the fake",
+  set_soundfont: "reads a real .sf2 file's preset table from disk — host-side only",
+  list_soundfont_presets: "reads a real .sf2 file's preset table from disk — host-side only",
   analyze_audio:
     "measures real audio samples (levels/onsets/pitch) — engine-side only, the fake holds no sample data",
   render_and_analyze:

@@ -530,6 +530,21 @@ pub(crate) fn status(state: &Arc<Mutex<MlState>>) -> Result<Value, CoreError> {
             if let Some(error) = d.and_then(|d| d.error.as_ref()) {
                 v["error"] = json!(error);
             }
+            if m.kind == "soundfont" {
+                // What the Browser's free-SoundFont list shows, and the
+                // `.sf2` path `set_soundfont` takes once it is ready.
+                v["kind"] = json!(m.kind);
+                v["description"] = json!(m.description);
+                v["license"] = json!(m.license);
+                v["homepage"] = json!(m.homepage);
+                v["credit"] = json!(m.credit);
+                v["size"] = json!(m.files.iter().map(|f| f.size).sum::<u64>());
+                if let Some(f) = m.files.first() {
+                    if v["ready"] == json!(true) {
+                        v["path"] = json!(s.models_dir.join(&m.name).join(&f.path));
+                    }
+                }
+            }
             v
         })
         .collect();

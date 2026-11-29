@@ -360,6 +360,9 @@ pub struct Dispatcher {
     /// file is not re-decoded on every dispatch. A blob that is not on
     /// disk yet is NOT failed: it is retried on the next dispatch.
     audio_decode_failed: HashSet<String>,
+    /// SoundFont blob hashes that failed to parse — not re-parsed on
+    /// every compile.
+    font_load_failed: HashSet<String>,
     /// The running engine capture (`start_recording` while an engine
     /// is attached): the control-side session — writer thread + shared
     /// counters — filling its own scratch WAV. `stop_recording` joins
@@ -462,6 +465,7 @@ impl Dispatcher {
             input_device: None,
             audio_buffers: HashMap::new(),
             audio_decode_failed: HashSet::new(),
+            font_load_failed: HashSet::new(),
             recording: None,
             capture: None,
             capture_done: VecDeque::new(),
@@ -629,6 +633,7 @@ impl Dispatcher {
     /// decode error lands in `audio_decode_failed` so a bad file is not
     /// re-decoded on every dispatch.
     fn engine_audio(&mut self, project: &Project, sample_rate: u32) -> AudioBuffers {
+        self.load_fonts(project);
         for file in project.audio.values() {
             if self.audio_decode_failed.contains(&file.hash)
                 || self
@@ -669,6 +674,35 @@ impl Dispatcher {
             .filter(|((_, sr), _)| *sr == sample_rate)
             .map(|((hash, _), buf)| (hash.clone(), Arc::clone(buf)))
             .collect()
+    }
+
+    /// Parse every SoundFont the project plays into the engine's font
+    /// table (a no-op for fonts already there). Same trust rules as audio
+    /// blobs: only a well-formed hash names a media file; an unsynced
+    /// blob skips quietly and is retried; a parse failure is remembered.
+    fn load_fonts(&mut self, project: &Project) {
+        for track in &project.tracks {
+            let TrackKind::Instrument {
+                instrument: Instrument::SoundFont { font, .. },
+            } = &track.kind
+            else {
+                continue;
+            };
+            if self.font_load_failed.contains(font) {
+                continue;
+            }
+            let Ok(hash) = blake3::Hash::from_hex(font) else {
+                continue;
+            };
+            let path = self.core.media_dir().join(hash.to_hex().as_str());
+            if !path.is_file() {
+                continue;
+            }
+            if let Err(e) = rdaw_engine::load_font(font, &path) {
+                eprintln!("warning: SoundFont {font} did not load: {e}");
+                self.font_load_failed.insert(font.clone());
+            }
+        }
     }
 
     /// Drop every cached decode (and remembered decode failure) whose
@@ -3343,6 +3377,8 @@ impl Dispatcher {
                         None
                     }
                     AuditionTarget::Instrument(instrument) => {
+                        let project = self.core.project();
+                        self.load_fonts(&project);
                         let audio = self.instrument_audio(&instrument, sample_rate);
                         audition_instrument(&instrument, *key, vel, sample_rate, audio)
                     }
@@ -4587,13 +4623,25 @@ impl Dispatcher {
     /// (corrupt doc data — untrusted) skip quietly.
     fn missing_blob_hashes(&self) -> Vec<[u8; 32]> {
         let media = self.core.media_dir().to_path_buf();
-        self.core
-            .project()
+        let project = self.core.project();
+        // SoundFont instruments reference their font blob directly.
+        let fonts = project.tracks.iter().filter_map(|t| match &t.kind {
+            TrackKind::Instrument {
+                instrument: Instrument::SoundFont { font, .. },
+            } => Some(font),
+            _ => None,
+        });
+        let mut hashes: Vec<[u8; 32]> = project
             .audio
             .values()
-            .filter(|f| !media.join(&f.hash).is_file())
-            .filter_map(|f| blake3::Hash::from_hex(&f.hash).ok().map(|h| *h.as_bytes()))
-            .collect()
+            .map(|f| &f.hash)
+            .chain(fonts)
+            .filter(|h| !media.join(h).is_file())
+            .filter_map(|h| blake3::Hash::from_hex(h).ok().map(|h| *h.as_bytes()))
+            .collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        hashes
     }
 
     /// Starts the missing-blob fetch when a session exists to fetch
@@ -5119,6 +5167,7 @@ mod tests {
                 "update_pad",
                 "remove_pad",
                 "set_instrument",
+                "set_soundfont",
                 "set_instrument_param",
                 "set_slice_markers",
                 "auto_slice",
@@ -5203,6 +5252,7 @@ mod tests {
                 "list_library_folders",
                 "list_library_dir",
                 "read_midi_file",
+                "list_soundfont_presets",
                 "get_taste",
                 "search_samples",
                 "scale_notes",

@@ -1345,6 +1345,9 @@ impl Core {
             })),
             Query::ListLibraryDir { path } => self.list_library_dir(&path),
             Query::ReadMidiFile { path, part } => self.read_midi_file(&path, part),
+            Query::ListSoundfontPresets { track, path } => {
+                self.list_soundfont_presets(track.as_deref(), path.as_deref())
+            }
             Query::GetTaste {} => Ok(self.get_taste()),
             Query::SearchSamples {
                 query,
@@ -1734,6 +1737,12 @@ impl Core {
                 preset,
                 audio,
             } => self.set_instrument(&track, &preset, audio.as_deref(), &origin),
+            Command::SetSoundfont {
+                track,
+                path,
+                bank,
+                preset,
+            } => self.set_soundfont(&track, path.as_deref(), bank, preset, &origin),
             Command::SetInstrumentParam {
                 track,
                 param,
@@ -10654,6 +10663,174 @@ impl Core {
         })
     }
 
+    /// `set_soundfont`: read the font's preset table (never its samples),
+    /// copy a new font into the media dir by hash, then write the whole
+    /// `Instrument::SoundFont` in ONE commit.
+    fn set_soundfont(
+        &mut self,
+        track: &str,
+        path: Option<&str>,
+        bank: Option<u16>,
+        preset: Option<u8>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument { instrument } = &tr.kind else {
+            return Err(not_instrument_track_err(&project, tr));
+        };
+        let (src, font_name, existing_hash) = match path.map(str::trim) {
+            Some(p) if !p.is_empty() => {
+                let src = PathBuf::from(p);
+                if !src.is_file() {
+                    return Err(invalid_args(format!(
+                        "cannot load \"{p}\": not an existing file. Pass a .sf2 path — a \"soundfont\" entry from list_library_dir, or a ready SoundFont's path from ml_status. Example: {{\"track\":\"{track}\",\"path\":\"/home/me/sf2/piano.sf2\"}}"
+                    )));
+                }
+                let name = src
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "SoundFont".to_string());
+                (src, name, None)
+            }
+            _ => match instrument {
+                Instrument::SoundFont { font, name, .. } => {
+                    (self.media_dir.join(font), name.clone(), Some(font.clone()))
+                }
+                _ => {
+                    return Err(invalid_args(format!(
+                        "track \"{track}\" does not play a SoundFont yet — pass \"path\" (a .sf2 file) to load one. Example: {{\"track\":\"{track}\",\"path\":\"/home/me/sf2/piano.sf2\"}}"
+                    )))
+                }
+            },
+        };
+        if existing_hash.is_some() && !src.is_file() {
+            return Err(CoreError::new(
+                "blob_missing",
+                format!("the SoundFont \"{font_name}\" of track \"{track}\" is not on this machine yet (it syncs from a peer). Retry later, or pass \"path\" to load a font from disk"),
+            ));
+        }
+        let presets = crate::soundfont::read_presets(&src)
+            .map_err(|e| CoreError::new("unsupported_soundfont", e))?;
+        let pick = match (bank, preset) {
+            (None, None) => presets
+                .iter()
+                .find(|p| p.bank == 0 && p.preset == 0)
+                .unwrap_or(&presets[0]),
+            (b, p) => {
+                let (b, p) = (b.unwrap_or(0), p.unwrap_or(0));
+                presets.iter().find(|x| x.bank == b && x.preset == p).ok_or_else(|| {
+                    let list: Vec<String> = presets
+                        .iter()
+                        .take(60)
+                        .map(|x| format!("{}:{} {}", x.bank, x.preset, x.name))
+                        .collect();
+                    invalid_args(format!(
+                        "\"{font_name}\" has no preset at bank {b} preset {p}. Valid bank:preset pairs ({} total{}): {}",
+                        presets.len(),
+                        if presets.len() > 60 { ", first 60 shown — list_soundfont_presets has all" } else { "" },
+                        list.join(", ")
+                    ))
+                })?
+            }
+        };
+        let hash = match existing_hash {
+            Some(h) => h,
+            None => {
+                let h = hash_file(&src)?;
+                let dst = self.media_dir.join(&h);
+                if !dst.is_file() {
+                    self.copy_into_media(&src, &dst)?;
+                }
+                h
+            }
+        };
+        let new = Instrument::SoundFont {
+            font: hash,
+            name: font_name.chars().take(100).collect(),
+            bank: pick.bank,
+            preset: pick.preset,
+            preset_name: pick.name.chars().take(100).collect(),
+        };
+        if *instrument == new {
+            return Ok(DispatchOk {
+                value: json!({ "track_id": track, "instrument": new }),
+                changed: false,
+            });
+        }
+        let label = format!("Set SoundFont on \"{}\" to {}", tr.name, pick.name);
+        let tid = track.to_string();
+        let write = new.clone();
+        self.commit(origin.clone(), &label, move |root| {
+            let tm = track_map(root, &tid)?;
+            let im = tm.insert_container("instrument", LoroMap::new())?;
+            crate::conflict::write_instrument(&im, &write)?;
+            // A SoundFont has no instrument params to automate.
+            drop_automation_lanes_where(&tm, &|f| {
+                f.get("kind").is_some_and(|k| k == "instrument_param")
+            })?;
+            Ok(())
+        })?;
+        Ok(DispatchOk {
+            value: json!({ "track_id": track, "instrument": new }),
+            changed: true,
+        })
+    }
+
+    /// `list_soundfont_presets`: a track's font from the media dir, or a
+    /// `.sf2` path (under a library folder, or anywhere for an absolute
+    /// path the host downloaded).
+    fn list_soundfont_presets(
+        &self,
+        track: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<Value, CoreError> {
+        let (src, name) = match (track, path) {
+            (Some(t), None) => {
+                let project = self.doc.materialize().project;
+                let tr = project
+                    .tracks
+                    .iter()
+                    .find(|x| x.id == t)
+                    .ok_or_else(|| unknown_track_err(&project, t))?;
+                match &tr.kind {
+                    TrackKind::Instrument {
+                        instrument: Instrument::SoundFont { font, name, .. },
+                    } => (self.media_dir.join(font), name.clone()),
+                    _ => {
+                        return Err(invalid_args(format!(
+                            "track \"{t}\" does not play a SoundFont. Pass a .sf2 \"path\" instead, or load one with set_soundfont"
+                        )))
+                    }
+                }
+            }
+            (None, Some(p)) => {
+                let src = PathBuf::from(p.trim());
+                let name = src
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                (src, name)
+            }
+            _ => {
+                return Err(invalid_args(
+                    "give exactly one of \"track\" (a track playing a SoundFont) or \"path\" (a .sf2 file). Example: {\"track\":\"t3f9k1\"}",
+                ))
+            }
+        };
+        let presets = crate::soundfont::read_presets(&src)
+            .map_err(|e| CoreError::new("unsupported_soundfont", e))?;
+        let rows: Vec<Value> = presets
+            .iter()
+            .map(|p| json!({ "bank": p.bank, "preset": p.preset, "name": p.name, "drums": p.bank == 128 }))
+            .collect();
+        Ok(json!({ "name": name, "presets": rows }))
+    }
+
     /// `set_instrument_param`: validates `param`/`value` against the
     /// track's instrument kind — synths take a [`SYNTH_PARAMS`] id and
     /// a number inside its descriptor range (`int` params must be
@@ -10779,6 +10956,9 @@ impl Core {
                     "track \"{track}\" (\"{name}\") is a General MIDI instrument. Change its program with set_instrument using a preset id like \"gm_000\" … \"gm_127\"; list_instruments_and_presets names every program"
                 )
             })),
+            Instrument::SoundFont { .. } => Err(invalid_args(format!(
+                "track \"{track}\" (\"{name}\") plays a SoundFont preset. Change the preset with set_soundfont: {{\"track\":\"{track}\",\"bank\":0,\"preset\":0}}; list_soundfont_presets lists them"
+            ))),
             Instrument::Plugin { .. } => Err(invalid_args(format!(
                 "track \"{track}\" (\"{name}\") plays a plugin. Use set_plugin_param: {{\"id\":\"{track}\",\"param\":\"<param id>\",\"value\":0.5}}; get_plugin lists its params"
             ))),
@@ -11864,6 +12044,7 @@ impl Core {
                 match ext.as_deref() {
                     Some("wav" | "mp3") => files.push((name, p, "file")),
                     Some("mid" | "midi") => files.push((name, p, "midi")),
+                    Some("sf2") => files.push((name, p, "soundfont")),
                     _ => {}
                 }
             }
@@ -12351,7 +12532,7 @@ impl Core {
                 reject_pad_arg(tr, instrument, pad)?;
                 melodic_param_descriptors()
             }
-            Instrument::Gm { .. } => {
+            Instrument::Gm { .. } | Instrument::SoundFont { .. } => {
                 reject_pad_arg(tr, instrument, pad)?;
                 json!([])
             }
@@ -13595,6 +13776,7 @@ fn instrument_desc(instrument: &Instrument) -> &'static str {
                 "GM instrument"
             }
         }
+        Instrument::SoundFont { .. } => "SoundFont",
         Instrument::Slicer { .. } => "slicer",
         Instrument::Plugin { .. } => "plugin",
         Instrument::Resynth { .. } => "resynth",

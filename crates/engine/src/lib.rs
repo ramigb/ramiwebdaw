@@ -13,6 +13,7 @@ mod compile;
 mod engine;
 mod fx;
 mod gm;
+pub use gm::load_font;
 mod host;
 mod kit;
 mod meters;

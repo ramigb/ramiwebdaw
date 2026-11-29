@@ -904,7 +904,7 @@ fn write_clip_fields(m: &LoroMap, c: &Clip, fields: &[String]) -> LoroResult<()>
 
 /// Writes an [`Instrument`] into a fresh `instrument` map — the model
 /// counterpart of `write_instrument_body` (which writes presets).
-fn write_instrument(im: &LoroMap, instrument: &Instrument) -> LoroResult<()> {
+pub(crate) fn write_instrument(im: &LoroMap, instrument: &Instrument) -> LoroResult<()> {
     match instrument {
         Instrument::Synth { params } => {
             im.insert("type", "synth")?;
@@ -954,6 +954,20 @@ fn write_instrument(im: &LoroMap, instrument: &Instrument) -> LoroResult<()> {
             im.insert("type", "gm")?;
             im.insert("program", i64::from(*program))?;
             im.insert("percussion", *percussion)?;
+        }
+        Instrument::SoundFont {
+            font,
+            name,
+            bank,
+            preset,
+            preset_name,
+        } => {
+            im.insert("type", "soundfont")?;
+            im.insert("font", font.clone())?;
+            im.insert("name", name.clone())?;
+            im.insert("bank", i64::from(*bank))?;
+            im.insert("preset", i64::from(*preset))?;
+            im.insert("preset_name", preset_name.clone())?;
         }
         Instrument::Plugin { plugin, params } => {
             im.insert("type", "plugin")?;

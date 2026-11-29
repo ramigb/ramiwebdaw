@@ -1116,9 +1116,13 @@ enum SamplerVoice {
     /// SoundFont backend. Program/percussion are identities only; render
     /// implementation remains replaceable.
     Gm {
-        /// GM melodic program 0–127.
+        /// User font blob hash; `None` = the bundled GM font.
+        font: Option<String>,
+        /// Bank (≥ 128 = drum kit); 0 for the bundled GM identities.
+        bank: u16,
+        /// GM melodic program / font preset 0–127.
         program: u8,
-        /// Standard GM percussion key map when true.
+        /// Percussion (drum-kit) channel semantics when true.
         percussion: bool,
     },
     /// One buffer pitched across the keyboard, always gated.
@@ -1533,7 +1537,7 @@ pub fn compile_with_audio(
     // GM render key → ep.samples index. The global renderer cache shares
     // the underlying buffer across projects; this local table avoids
     // duplicate entries in this compiled project.
-    let mut gm_indices: HashMap<(u8, bool, u8, u8, u32, u32), u32> = HashMap::new();
+    let mut gm_indices: HashMap<gm::CacheKey, u32> = HashMap::new();
     // Track index → `synth_patches` index, filled in the synth pass:
     // what an instrument-param automation lane resolves its `patch`
     // index through.
@@ -1626,13 +1630,16 @@ pub fn compile_with_audio(
                     }
                 }
             },
-            Instrument::Gm {
-                program,
-                percussion,
-            } => SamplerVoice::Gm {
-                program: *program,
-                percussion: *percussion,
-            },
+            Instrument::Gm { .. } | Instrument::SoundFont { .. } => {
+                let v =
+                    gm::voice_of(instrument).expect("GM and SoundFont instruments have a voice");
+                SamplerVoice::Gm {
+                    font: v.font.map(str::to_string),
+                    bank: v.bank,
+                    program: v.program,
+                    percussion: v.percussion,
+                }
+            }
             Instrument::Slicer {
                 audio: audio_id,
                 markers_sec,
@@ -1800,20 +1807,21 @@ pub fn compile_with_audio(
                             }
                         }
                         SamplerVoice::Gm {
+                            font,
+                            bank,
                             program,
                             percussion,
                         } => {
                             let note_frames = off_frame.saturating_sub(frame).max(1);
                             let gate = gm::gate_frames(*percussion, note_frames, sample_rate);
-                            let parts = gm::key_for(
-                                *program,
-                                *percussion,
-                                note.key,
-                                note.vel,
-                                gate,
-                                sample_rate,
-                            );
-                            let index = match gm_indices.entry(parts) {
+                            let voice = gm::Voice {
+                                font: font.as_deref(),
+                                bank: *bank,
+                                program: *program,
+                                percussion: *percussion,
+                            };
+                            let parts = gm::key_for(voice, note.key, note.vel, gate, sample_rate);
+                            let index = match gm_indices.entry(parts.clone()) {
                                 std::collections::hash_map::Entry::Occupied(e) => *e.get(),
                                 std::collections::hash_map::Entry::Vacant(e) => {
                                     let Some(buf) = gm::render_note(parts) else {

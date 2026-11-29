@@ -138,6 +138,8 @@ Consequences:
 
 **General MIDI:** the browser includes the standard GM vocabulary — `gm_000`…`gm_127` for all 128 melodic programs (0-based MIDI numbering) plus `gm_percussion_standard` for the standard key map. A project stores only that portable musical identity, never the current sound backend; the first bundled backend uses the public-domain/CC0 JNS-GM 2.0 SoundFont so the instruments work offline and can be commercially redistributed. Better synths, VSTs or sample libraries can replace individual identities later without rewriting notes.
 
+**SoundFonts:** any `.sf2` file can play on an instrument track (`set_soundfont`): click it in Your folders, then pick one of its sounds (bank/preset) in the instrument panel. Unlike GM, this is a specific sound: the font is copied into the project by content hash like imported audio, so the song plays the same on other machines and syncs to peers. The Browser's SoundFonts section offers free fonts as one-click downloads (`download_model`, mirrored on this repo's `soundfonts-v1` release), each with its license and credit next to it: MuseScore General (full GM set, MIT) and YDP Grand Piano (CC-BY 3.0). Nothing is bundled. Sources: `assets/soundfonts.md`.
+
 - **Sampler**
   - *Kit mode:* pads mapped to keys. Each pad has a sample, gain, pan, pitch, start/end, ADSR (envelope), choke group, and one-shot vs gated.
   - *Melodic mode:* one sample pitched across the keyboard, with a root key.

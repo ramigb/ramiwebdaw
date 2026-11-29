@@ -29,16 +29,18 @@ awk '
     return value
   }
   function emit_file() {
-    if (path != "") {
+    # SoundFonts are offered in the app's Browser, not fetched with the models.
+    if (path != "" && kind != "soundfont") {
       print name "\t" path "\t" url "\t" sha256
-      path = ""
-      url = ""
-      sha256 = ""
     }
+    path = ""
+    url = ""
+    sha256 = ""
   }
   /^\[\[model\]\]/ {
     emit_file()
     name = ""
+    kind = ""
     in_file = 0
     next
   }
@@ -48,6 +50,7 @@ awk '
     next
   }
   /^name = / && !in_file { name = unquote($0) }
+  /^kind = / && !in_file { kind = unquote($0) }
   /^path = / && in_file { path = unquote($0) }
   /^url = / && in_file { url = unquote($0) }
   /^sha256 = / && in_file { sha256 = unquote($0) }

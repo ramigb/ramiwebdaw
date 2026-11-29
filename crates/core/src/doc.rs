@@ -3046,6 +3046,7 @@ fn read_instrument(
                 percussion,
             })
         }
+        Some("soundfont") => read_soundfont(&im, &ictx, warnings),
         Some("slicer") => Some(read_slicer(&im, &ictx, warnings, media)),
         Some("plugin") => Some(Instrument::Plugin {
             plugin: read_plugin_ref(&im, &ictx, warnings)?,
@@ -3054,7 +3055,7 @@ fn read_instrument(
         Some("resynth") => Some(read_resynth(&im, &ictx, warnings, media)),
         Some(other) => {
             warnings.push(format!(
-                "{ictx}.type is \"{other}\", expected \"sampler\", \"synth\", \"gm\", \"slicer\", \"plugin\" or \"resynth\"; dropped"
+                "{ictx}.type is \"{other}\", expected \"sampler\", \"synth\", \"gm\", \"soundfont\", \"slicer\", \"plugin\" or \"resynth\"; dropped"
             ));
             None
         }
@@ -3065,6 +3066,44 @@ fn read_instrument(
             None
         }
     }
+}
+
+/// Materialize `Instrument::SoundFont`: `font` must be a 64-hex blob hash
+/// (it names a media file — untrusted data never becomes a path otherwise);
+/// bank/preset clamp into range, names are capped.
+fn read_soundfont(im: &LoroMap, ictx: &str, warnings: &mut Vec<String>) -> Option<Instrument> {
+    let font = opt_str(im, "font", ictx, warnings).unwrap_or_default();
+    if font.len() != 64 || !font.bytes().all(|b| b.is_ascii_hexdigit()) {
+        warnings.push(format!("{ictx}.font is not a 64-hex blob hash; dropped"));
+        return None;
+    }
+    let mut num = |key: &str, max: i64| match opt_i64(im, key, ictx, warnings) {
+        Some(v) if (0..=max).contains(&v) => v,
+        Some(v) => {
+            let c = v.clamp(0, max);
+            warnings.push(format!(
+                "{ictx}.{key} is {v}, outside 0–{max}; clamped to {c}"
+            ));
+            c
+        }
+        None => 0,
+    };
+    let bank = num("bank", 128) as u16;
+    let preset = num("preset", 127) as u8;
+    let name = |key: &str, w: &mut Vec<String>| -> String {
+        opt_str(im, key, ictx, w)
+            .unwrap_or_default()
+            .chars()
+            .take(NAME_MAX_CHARS)
+            .collect()
+    };
+    Some(Instrument::SoundFont {
+        name: name("name", warnings),
+        preset_name: name("preset_name", warnings),
+        font: font.to_ascii_lowercase(),
+        bank,
+        preset,
+    })
 }
 
 /// Materialize `Instrument::Resynth` defensively: clamps every scalar, caps

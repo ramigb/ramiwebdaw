@@ -144,3 +144,48 @@ fn gm_audition_uses_the_same_sound_backend() {
         .expect("GM piano audition renders");
     assert!(preview.buffer.iter().any(|s| s.abs() > 0.001));
 }
+
+#[test]
+fn a_user_soundfont_renders_once_loaded_and_is_silent_before() {
+    const FONT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/gm/Jnsgm2.sf2");
+    let hash = "ab".repeat(32);
+    let mut project = gm_project("gm_000", 60);
+    project.tracks[0].kind = TrackKind::Instrument {
+        instrument: Instrument::SoundFont {
+            font: hash.clone(),
+            name: "user.sf2".to_string(),
+            bank: 0,
+            preset: 40,
+            preset_name: "Violin".to_string(),
+        },
+    };
+    let mut unloaded = project.clone();
+    if let TrackKind::Instrument {
+        instrument: Instrument::SoundFont { font, .. },
+    } = &mut unloaded.tracks[0].kind
+    {
+        *font = "cd".repeat(32);
+    }
+    assert!(
+        compile(&unloaded, SR).events.is_empty(),
+        "a font not on this machine plays nothing"
+    );
+
+    rdaw_engine::load_font(&hash, std::path::Path::new(FONT)).expect("loads");
+    let ep = compile(&project, SR);
+    assert_eq!(ep.events.len(), 1);
+    let audio = render_offline(&ep, SR, SR as usize / 2, 256);
+    assert!(peak(&audio) > 0.001, "SoundFont violin must be audible");
+    let preview = rdaw_engine::audition_instrument(
+        match &project.tracks[0].kind {
+            TrackKind::Instrument { instrument } => instrument,
+            _ => unreachable!(),
+        },
+        60,
+        0.9,
+        SR,
+        None,
+    )
+    .expect("audition renders");
+    assert!(preview.buffer.iter().any(|s| s.abs() > 0.001));
+}

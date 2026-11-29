@@ -18,6 +18,7 @@ import {
   createSignal,
   For,
   Index,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -266,6 +267,7 @@ const KIND_LABELS: Record<InstrumentKind, string> = {
   melodic: "Melodic sampler",
   gm: "GM instrument",
   gm_percussion: "GM percussion",
+  soundfont: "SoundFont",
   slicer: "Slicer",
   plugin: "Plugin",
   resynth: "Resynth",
@@ -665,7 +667,10 @@ export default function InstrumentPanel(props: {
   const captureKind = createMemo((): "hum" | "beatbox" | null =>
     kind() === "kit"
       ? "beatbox"
-      : kind() === "synth" || kind() === "melodic" || kind() === "gm"
+      : kind() === "synth" ||
+          kind() === "melodic" ||
+          kind() === "gm" ||
+          kind() === "soundfont"
         ? "hum"
         : kind() === "gm_percussion"
           ? "beatbox"
@@ -726,7 +731,78 @@ export default function InstrumentPanel(props: {
   };
 
   const instrumentLabel = () =>
-    kind() === "plugin" ? pluginName() : KIND_LABELS[kind()];
+    kind() === "plugin"
+      ? pluginName()
+      : kind() === "soundfont"
+        ? `${sf()?.name ?? "SoundFont"}`
+        : KIND_LABELS[kind()];
+
+  /** The open track's SoundFont fields from the (untrusted) mirror. */
+  const sf = createMemo(() => {
+    if (kind() !== "soundfont") return null;
+    const i = track()?.kind?.instrument as unknown as
+      | Record<string, unknown>
+      | undefined;
+    return {
+      font: typeof i?.font === "string" ? i.font : "",
+      name: typeof i?.name === "string" ? i.name : "SoundFont",
+      value: `${Number(i?.bank)}:${Number(i?.preset)}`,
+    };
+  });
+  /** The font's presets (`list_soundfont_presets`), refetched when the
+   * track or its font changes; a stale reply never lands. */
+  const [sfPresets, setSfPresets] = createSignal<
+    { value: string; label: string }[]
+  >([]);
+  let sfSeq = 0;
+  createEffect(
+    on(
+      () => [trackId(), sf()?.font] as const,
+      ([tid, font]) => {
+        const mine = ++sfSeq;
+        if (tid === undefined || !font) {
+          setSfPresets([]);
+          return;
+        }
+        props.transport
+          .query({ query: "list_soundfont_presets", args: { track: tid } })
+          .then(
+            (v) => {
+              if (mine !== sfSeq) return;
+              const rows = (v as { presets?: unknown })?.presets;
+              setSfPresets(
+                (Array.isArray(rows) ? rows : []).flatMap((r) => {
+                  const p = r as Record<string, unknown> | null;
+                  if (typeof p?.bank !== "number" || typeof p?.preset !== "number") {
+                    return [];
+                  }
+                  const name = typeof p.name === "string" ? p.name : "";
+                  return [
+                    {
+                      value: `${p.bank}:${p.preset}`,
+                      label: `${p.bank === 128 ? "Drums · " : ""}${name || `Preset ${p.preset}`}`,
+                    },
+                  ];
+                }),
+              );
+            },
+            (e: unknown) => {
+              if (mine !== sfSeq) return;
+              setSfPresets([]);
+              setError(uiError("read this SoundFont's sounds", e));
+            },
+          );
+      },
+    ),
+  );
+  const onSfPresetChange = (value: string) => {
+    const tid = trackId();
+    const [bank, preset] = value.split(":").map(Number);
+    if (tid === undefined || value === sf()?.value) return;
+    props.transport
+      .dispatch({ cmd: "set_soundfont", args: { track: tid, bank, preset } })
+      .then((r) => setError(r.ok ? null : uiError("switch the SoundFont sound", r.error)));
+  };
 
   onMount(() => {
     props.transport
@@ -1386,6 +1462,8 @@ export default function InstrumentPanel(props: {
           : "Draw notes in Piano (F7). Drag another Browser sample here to swap it.";
       case "slicer":
         return "Double-click the waveform to add slice markers, or use Auto-slice — then play the slices from Steps (F6) or Piano (F7).";
+      case "soundfont":
+        return "Pick a sound below, then draw notes in Piano (F7) or play them on your computer keys (Z, X, C…).";
       case "resynth":
         return "Play this resynthesized note on any key in Piano (F7) or on your computer keys (Z, X, C…) — formants stay fixed across pitches.";
       default:
@@ -1870,6 +1948,22 @@ export default function InstrumentPanel(props: {
             >
               {slicerSourceRow()}
             </SlicerView>
+          </Show>
+          <Show when={kind() === "soundfont" && !showSlicerPick()}>
+            <label class="iparam" data-testid="instrument-soundfont">
+              <span class="iparam-name">Sound</span>
+              <select
+                data-testid="soundfont-preset"
+                value={sf()?.value ?? ""}
+                disabled={props.context()?.previewing != null || sfPresets().length === 0}
+                title="Pick a sound from this SoundFont (undoable). Drum kits play GM drum keys 35–81."
+                onChange={(e) => onSfPresetChange(e.currentTarget.value)}
+              >
+                <Index each={sfPresets()}>
+                  {(p) => <option value={p().value}>{p().label}</option>}
+                </Index>
+              </select>
+            </label>
           </Show>
           <Show when={(kind() === "gm" || kind() === "gm_percussion") && !showSlicerPick()}>
             <div class="instrument-gm" data-testid="instrument-gm">

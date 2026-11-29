@@ -34,6 +34,8 @@ fn fake_model(files: Vec<ModelFile>) -> Model {
         description: "test fixture".to_string(),
         license: "MIT".to_string(),
         homepage: "https://example.invalid".to_string(),
+        kind: String::new(),
+        credit: String::new(),
         files,
     }
 }

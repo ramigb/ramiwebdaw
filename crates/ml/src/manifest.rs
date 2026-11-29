@@ -21,6 +21,13 @@ pub struct Model {
     pub license: String,
     /// Upstream project page.
     pub homepage: String,
+    /// `"soundfont"` for a free SoundFont (`.sf2`) the Browser offers;
+    /// empty for an AI model.
+    #[serde(default)]
+    pub kind: String,
+    /// Attribution the license asks for, shown next to the download.
+    #[serde(default)]
+    pub credit: String,
     /// Files the model needs, each pinned by URL + SHA-256.
     pub files: Vec<ModelFile>,
 }
