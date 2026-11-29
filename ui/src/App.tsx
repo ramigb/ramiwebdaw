@@ -50,6 +50,7 @@ import ViewTabs from "./ViewTabs";
 import { openPatternTarget, viewState } from "./openPattern";
 import { uiError, type UiError } from "./uiError";
 import { importStatus } from "./audioDrop";
+import { busyLocks, withBusyLock } from "./busyLock";
 
 /**
  * The fixed docked shell: top transport bar, left browser, center main view,
@@ -63,7 +64,7 @@ import { importStatus } from "./audioDrop";
  * commands — the UI never mutates project state itself.
  */
 export default function App(props: { transport?: Transport }) {
-  const transport = props.transport ?? pickTransport();
+  const transport = withBusyLock(props.transport ?? pickTransport());
   const context = createMirror(transport);
 
   // index.html's splash fades out once the first project state arrives
@@ -1066,6 +1067,48 @@ export default function App(props: { transport?: Transport }) {
       >
         <HistoryScrubber transport={transport} context={context} />
       </section>
+
+      <Show when={busyLocks()[0]}>
+        {(lock) => (
+          // Lock-down layer over the workspace (below the top bar): blocks
+          // clicks while a long job runs; its banner is the one way out.
+          <div class="lock-layer" data-testid="busy-lock">
+            <div class="lock-banner" role="status" aria-live="polite">
+              <LoaderCircle class="busy-spin" />
+              <span class="lock-label" data-testid="busy-lock-label">
+                {lock().label}…
+              </span>
+              <span class="lock-note">
+                The DAW is busy until this finishes
+                {busyLocks().length > 1 ? ` (+${busyLocks().length - 1} more)` : ""}.
+              </span>
+              <Show when={lock().progress !== undefined}>
+                <span class="lock-progress">
+                  <span
+                    class="lock-progress-fill"
+                    style={{ width: `${Math.round((lock().progress ?? 0) * 100)}%` }}
+                  />
+                </span>
+                <span class="lock-pct">{Math.round((lock().progress ?? 0) * 100)}%</span>
+              </Show>
+              <Show when={lock().jobId}>
+                {(jobId) => (
+                  <button
+                    type="button"
+                    data-testid="busy-lock-cancel"
+                    title="Cancel this job and unlock the DAW."
+                    onClick={() =>
+                      void transport.dispatch({ cmd: "cancel_job", args: { job_id: jobId() } })
+                    }
+                  >
+                    Cancel
+                  </button>
+                )}
+              </Show>
+            </div>
+          </div>
+        )}
+      </Show>
 
       <aside
         id="agent-panel"
