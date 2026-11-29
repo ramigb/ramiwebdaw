@@ -59,3 +59,26 @@
 ### How it was tested
 - `scripts/check.sh --fast`: `check.sh: OK (fast mode; Playwright skipped, not a commit gate)`
 - `npx playwright test e2e/sound-sculpt.spec.ts`: `3 passed (22.7s)`
+
+## Phase 4: Teach Osmium (committed)
+### What changed and why
+- **`crates/core`**:
+  - Added `Command::MatchSynth { track, target, range, max_renders, seed }` (undoable, host-served).
+  - Added `Core::validate_osmium_track` (verifies `synth_model >= 0.5` and lists valid Osmium tracks or how to load `"osmium"` on error) and `Core::set_synth_params_batch` (lands all fitted synth params in ONE undo step).
+- **`crates/headless/src/match_synth.rs` & `dispatch.rs`**:
+  - Implemented `fit_osmium`: estimates an initial Osmium patch from `analyze_note` measurements (spectral centroid → `cutoff_hz`, RMS decay → `amp_decay_ms`/`amp_sustain`/`filt_decay_ms`, partial stretch → `os_osc2_detune`/`os_osc2_level`/`drive`, residual noise → `os_noise_level`), evaluates all 4 base waveforms, runs a 7-knob coordinate probe, and refines with a deterministic seeded sparse `(1+1)` evolutionary search scored by `rdaw_analysis::ruler` within the hard `max_renders` cap.
+  - Added headless test `match_synth_beats_first_guess_by_2x_and_undoes_in_one_step` verifying ≥ 2× ruler distance improvement over the first guess on an Osmium-generated target, one-step undo, untouched target WAV, and helpful errors.
+- **`ui/src/InstrumentPanel.tsx`, `ui/src/transport/fake.ts`, `ui/e2e/sound-sculpt.spec.ts`**:
+  - Added docked "Match" target selector + "Match sound" button + before/after ruler status readout for Osmium tracks in `InstrumentPanel.tsx`.
+  - Regenerated `ui/src/gen/` (kept `MCP tools/list` under the 110 KiB cap).
+  - Extended `ui/e2e/sound-sculpt.spec.ts` with Phase 4's Playwright story.
+
+### How it was tested
+- `scripts/check.sh --fast`: `check.sh: OK (fast mode; Playwright skipped, not a commit gate)`
+- `npx playwright test e2e/sound-sculpt.spec.ts`: `4 passed (31.3s)`
+
+## What was NOT done / known risks
+- Full `scripts/check.sh` (all Playwright specs across the repo) was not run; per `AGENTS.md`, `scripts/check.sh --fast` passed before every commit and `e2e/sound-sculpt.spec.ts` (all 4 stories) passed on its own.
+- Windows `src-tauri` build was not checked (WSL environment).
+- Real-LLM evals (`evals/`) were not run.
+- `match_synth` caps its evaluation window to 0.6 s of the target note so 48–64 offline renders complete quickly (~5–7 s in debug, < 1 s in release); very slow evolving pads (> 0.6 s) are matched primarily on their first 0.6 s.
