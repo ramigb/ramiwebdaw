@@ -218,7 +218,8 @@ $$('.reveal').forEach((el) => io.observe(el));
 
 function playChat() {
   const items = $$('#chatBody > *');
-  items.forEach((el, i) => setTimeout(() => el.classList.add('shown'), reduced ? 0 : 250 + i * (el.classList.contains('tool') ? 260 : 650)));
+  let t = 250;
+  items.forEach((el) => { t += el.classList.contains('tool') ? 260 : 650; setTimeout(() => el.classList.add('shown'), reduced ? 0 : t); });
 }
 
 $$('.tabs button').forEach((b) => b.onclick = () => {

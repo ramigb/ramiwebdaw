@@ -151,17 +151,17 @@
       </ul>
     </div>
     <div class="chat reveal" id="chat" aria-label="An example agent session">
-      <div class="chat-head"><span class="bot" aria-hidden="true"></span><div><b>Agent</b><small>Ready</small></div></div>
+      <div class="chat-head"><span class="bot" aria-hidden="true"></span><div><b>Agent</b><small>Ready</small></div><span class="example">Example session</span></div>
       <div class="chat-body" id="chatBody">
         <div class="msg user">Make a lo-fi beat at 85 BPM.</div>
         <div class="tool"><code>set_tempo</code><span>{ "bpm": 85 }</span><em>ok</em></div>
-        <div class="tool"><code>add_track</code><span>{ "instrument_preset": "starter_kit" }</span><em>ok</em></div>
+        <div class="tool"><code>add_track</code><span>{ "kind": "instrument", "instrument_preset": "starter_kit" }</span><em>ok</em></div>
         <div class="tool"><code>toggle_step</code><span>× 14  kick, snare, hats</span><em>ok</em></div>
-        <div class="tool"><code>set_swing</code><span>{ "amount": 0.18 }</span><em>ok</em></div>
-        <div class="tool"><code>render_and_analyze</code><span>{ "range": "bar 1" }</span><em>−14.2 LUFS</em></div>
-        <div class="msg bot-msg">Done: a dusty 85 BPM groove with a lazy swing. The bar sits at −14 LUFS, so there's room for keys. One undo takes it all back.</div>
+        <div class="tool"><code>set_swing</code><span>{ "pattern": "p1", "amount": 0.18 }</span><em>ok</em></div>
+        <div class="tool"><code>render_and_analyze</code><span>{ }  whole song</span><em>−14.2 LUFS</em></div>
+        <div class="msg bot-msg">Done: a dusty 85 BPM groove with a lazy swing. It sits at −14 LUFS, so there's room for keys. One undo takes it all back.</div>
         <div class="msg user">Now a busier version, but keep this one.</div>
-        <div class="tool"><code>dice</code><span>{ "move": "busier", "strength": 0.6 }</span><em>alt B</em></div>
+        <div class="tool"><code>dice</code><span>{ "slot": "sl1", "move": "busier", "strength": 0.6 }</span><em>alt B</em></div>
         <div class="msg bot-msg">Added it as alternative B on the stack. Flip back to A whenever you like.</div>
       </div>
     </div>
@@ -237,7 +237,7 @@
 <!-- WHY -->
 <section class="why reveal" aria-label="Why this exists">
   <blockquote>
-    <p>This is not a replacement for your DAW. It could be, if you want it to be. But I am not trying to compete with the DAWs I love. I just want to have my own personal DAW, hence the name.</p>
+    <p>This is not a replacement for your DAW. It could be, if you want it to be. But I am not trying to compete with the DAWs I love (and have already bought, to support their makers). I just want to have my own personal DAW, hence the name.</p>
     <p class="warm">Everyone is welcome to use it, with love from me.</p>
     <footer>Rami, who started it</footer>
   </blockquote>
@@ -264,7 +264,7 @@
     <div class="steps">
       <div class="step"><span>1</span><div><b>Install the tools</b><p><a href="https://rustup.rs/">Rust</a>, Node.js 20+ and a C compiler.</p></div></div>
       <div class="step"><span>2</span><div><b>Get the code</b><p>Clone the repo from GitHub.</p></div></div>
-      <div class="step"><span>3</span><div><b>Run it</b><p>Your first beat takes under a minute, no agent needed.</p></div></div>
+      <div class="step"><span>3</span><div><b>Run it</b><p>Once it's open, your first beat takes under a minute. No agent needed.</p></div></div>
     </div>
     <div class="term-wrap">
       <pre class="term" id="cmds"><span class="p">$</span> git clone https://github.com/ramigb/ramiwebdaw
