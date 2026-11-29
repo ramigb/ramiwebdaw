@@ -521,7 +521,11 @@ function parseFxList(track: unknown): {
     }
     let pandoraName: string | undefined;
     let pandoraParams: ParamDescView[] | undefined;
-    if (o.kind === "pandora" && o.pandora !== null && typeof o.pandora === "object") {
+    if (
+      o.kind === "pandora" &&
+      o.pandora !== null &&
+      typeof o.pandora === "object"
+    ) {
       const p = o.pandora as Record<string, unknown>;
       if (typeof p.name === "string" && p.name !== "") pandoraName = p.name;
       if (Array.isArray(p.params_schema)) {
@@ -1599,11 +1603,25 @@ export default function Playlist(props: {
           await t.dispatch({ cmd: "remove_track", args: { track } });
           return fail(r.error);
         }
+        const v = r.value as {
+          source_bpm?: unknown;
+          tempo_warning?: unknown;
+        } | null;
+        const notes: string[] = [];
         if (capped) {
-          setTranscribeNote(
+          notes.push(
             "Transcribed the first 64 bars — split the clip to transcribe the rest.",
           );
         }
+        if (
+          typeof v?.tempo_warning === "string" &&
+          typeof v.source_bpm === "number"
+        ) {
+          notes.push(
+            `The recording plays at about ${v.source_bpm} BPM but the project is at ${tempo()} BPM, so the notes may drift. Set the tempo to ${v.source_bpm} and transcribe again.`,
+          );
+        }
+        if (notes.length > 0) setTranscribeNote(notes.join(" "));
       } finally {
         await t.dispatch({ cmd: "end_tx", args: {} }).catch(() => {});
       }
@@ -2107,21 +2125,31 @@ export default function Playlist(props: {
         { label: "Rename", run: () => setRenaming(track.id) },
         {
           label: track.mute ? "Unmute" : "Mute",
-          run: () => run({ cmd: "set_track_mute", args: { track: track.id, mute: !track.mute } }),
+          run: () =>
+            run({
+              cmd: "set_track_mute",
+              args: { track: track.id, mute: !track.mute },
+            }),
         },
         {
           label: track.solo ? "Unsolo" : "Solo",
-          run: () => run({ cmd: "set_track_solo", args: { track: track.id, solo: !track.solo } }),
+          run: () =>
+            run({
+              cmd: "set_track_solo",
+              args: { track: track.id, solo: !track.solo },
+            }),
         },
         {
           label: "Move up",
           disabled: i === 0 ? "Already the top track" : undefined,
-          run: () => run({ cmd: "move_track", args: { track: track.id, index: i - 1 } }),
+          run: () =>
+            run({ cmd: "move_track", args: { track: track.id, index: i - 1 } }),
         },
         {
           label: "Move down",
           disabled: i === last ? "Already the bottom track" : undefined,
-          run: () => run({ cmd: "move_track", args: { track: track.id, index: i + 1 } }),
+          run: () =>
+            run({ cmd: "move_track", args: { track: track.id, index: i + 1 } }),
         },
         {
           label: "Remove track",
@@ -2496,7 +2524,11 @@ export default function Playlist(props: {
   // Ctrl+A with nothing focused yet (app just opened, or after a view
   // switch) selects every clip too; a focused panel keeps its own.
   const onWindowSelectAll = (e: KeyboardEvent) => {
-    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== "a") {
+    if (
+      !(e.ctrlKey || e.metaKey) ||
+      e.shiftKey ||
+      e.key.toLowerCase() !== "a"
+    ) {
       return;
     }
     const a = document.activeElement;
@@ -2580,7 +2612,11 @@ export default function Playlist(props: {
   // global keys: handled keys stop here (M is a piano note up top).
   const onKeyDown = (e: KeyboardEvent) => {
     if (editableTarget(e.target)) return;
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "a") {
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === "a"
+    ) {
       e.preventDefault();
       e.stopPropagation();
       setSelected(new Set(allClips().map((c) => c.id)));
@@ -2694,7 +2730,10 @@ export default function Playlist(props: {
       class="playlist"
       data-testid="playlist"
       data-ticks-per-px={ticksPerPx()}
-      style={{ "--pl-lane-h": `${laneH()}px`, "--pl-bar-px": `${pxPerBar()}px` }}
+      style={{
+        "--pl-lane-h": `${laneH()}px`,
+        "--pl-bar-px": `${pxPerBar()}px`,
+      }}
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >
@@ -2860,37 +2899,37 @@ export default function Playlist(props: {
           style={{ width: `${LANE_HEAD_PX + totalTicks() / ticksPerPx()}px` }}
         >
           <div class="pl-ruler-row">
-          <div class="pl-ruler-corner" />
-          <div
-            class="pl-ruler"
-            data-testid="playlist-ruler"
-            title="Bar ruler — click to move the playhead (Stop returns there), drag to set the loop region."
-            onMouseDown={onRulerDown}
-          >
-            <For each={barIndexes()}>
-              {(bar) => (
-                <span
-                  class="pl-ruler-bar"
-                  classList={{ "bar-1": bar % 4 === 0 }}
-                  style={{ left: px(bar * TICKS_PER_BAR) }}
-                >
-                  {bar + 1}
-                </span>
-              )}
-            </For>
-            <Show when={loopShown() !== null}>
-              <div
-                class="pl-loop"
-                data-testid="playlist-loop"
-                data-preview={drag() !== null ? "" : undefined}
-                style={{
-                  left: px(loopShown()!.start),
-                  width: px(loopShown()!.end - loopShown()!.start),
-                }}
-                title="Transport loop region."
-              />
-            </Show>
-          </div>
+            <div class="pl-ruler-corner" />
+            <div
+              class="pl-ruler"
+              data-testid="playlist-ruler"
+              title="Bar ruler — click to move the playhead (Stop returns there), drag to set the loop region."
+              onMouseDown={onRulerDown}
+            >
+              <For each={barIndexes()}>
+                {(bar) => (
+                  <span
+                    class="pl-ruler-bar"
+                    classList={{ "bar-1": bar % 4 === 0 }}
+                    style={{ left: px(bar * TICKS_PER_BAR) }}
+                  >
+                    {bar + 1}
+                  </span>
+                )}
+              </For>
+              <Show when={loopShown() !== null}>
+                <div
+                  class="pl-loop"
+                  data-testid="playlist-loop"
+                  data-preview={drag() !== null ? "" : undefined}
+                  style={{
+                    left: px(loopShown()!.start),
+                    width: px(loopShown()!.end - loopShown()!.start),
+                  }}
+                  title="Transport loop region."
+                />
+              </Show>
+            </div>
           </div>
           <Show when={props.playhead}>
             <div
@@ -3939,10 +3978,7 @@ export default function Playlist(props: {
                       replaceAudioFor() === clip().audio
                     }
                   >
-                    <span
-                      class="pl-field"
-                      data-testid="clip-replace-row"
-                    >
+                    <span class="pl-field" data-testid="clip-replace-row">
                       <input
                         type="text"
                         data-testid="clip-replace-input"
@@ -4094,8 +4130,8 @@ export default function Playlist(props: {
           }
         >
           <span class="pl-clipbar-hint" data-testid="clip-bar-hint">
-            Select an audio clip to set its gain and fades, normalize it,
-            strip silence, split stems or transcribe it to notes.
+            Select an audio clip to set its gain and fades, normalize it, strip
+            silence, split stems or transcribe it to notes.
           </span>
         </Show>
       </div>
@@ -4167,46 +4203,46 @@ function ClipMenu(props: {
 
   return (
     <Portal>
-    <div
-      ref={rootEl}
-      class="clip-menu"
-      data-testid="clip-menu"
-      role="menu"
-      aria-label="Clip actions"
-      onMouseDown={(e) => e.stopPropagation()}
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      <button
-        type="button"
-        role="menuitem"
-        class="clip-menu-item"
-        data-testid="clip-menu-split-stems"
-        title="Split this clip's audio into drums, bass, vocals and other as new linked audio tracks — runs in the background."
-        onClick={() => props.onSplitStems()}
+      <div
+        ref={rootEl}
+        class="clip-menu"
+        data-testid="clip-menu"
+        role="menu"
+        aria-label="Clip actions"
+        onMouseDown={(e) => e.stopPropagation()}
+        onContextMenu={(e) => e.preventDefault()}
       >
-        Split stems
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        class="clip-menu-item"
-        data-testid="clip-menu-transcribe"
-        title="Turn this clip's audio into notes on a new piano track, right under the clip — hears chords too."
-        onClick={() => props.onTranscribe()}
-      >
-        Transcribe to notes
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        class="clip-menu-item"
-        data-testid="clip-menu-replace-audio"
-        title="Replace this clip's audio file with another WAV or MP3 — keeps every clip, position, take and fade."
-        onClick={() => props.onReplaceFile()}
-      >
-        Replace file…
-      </button>
-    </div>
+        <button
+          type="button"
+          role="menuitem"
+          class="clip-menu-item"
+          data-testid="clip-menu-split-stems"
+          title="Split this clip's audio into drums, bass, vocals and other as new linked audio tracks — runs in the background."
+          onClick={() => props.onSplitStems()}
+        >
+          Split stems
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="clip-menu-item"
+          data-testid="clip-menu-transcribe"
+          title="Turn this clip's audio into notes on a new piano track, right under the clip — hears chords too."
+          onClick={() => props.onTranscribe()}
+        >
+          Transcribe to notes
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="clip-menu-item"
+          data-testid="clip-menu-replace-audio"
+          title="Replace this clip's audio file with another WAV or MP3 — keeps every clip, position, take and fade."
+          onClick={() => props.onReplaceFile()}
+        >
+          Replace file…
+        </button>
+      </div>
     </Portal>
   );
 }
@@ -4248,7 +4284,11 @@ function ClipNotes(props: {
     const span = Math.max(6, maxKey - minKey + 1);
     const out: Array<{ x: number; y: number; w: number; h: number }> = [];
     const offset = ((props.offsetTicks % patLen) + patLen) % patLen;
-    for (let pass = 0; pass * patLen - offset < clipLen && out.length < 180; pass++) {
+    for (
+      let pass = 0;
+      pass * patLen - offset < clipLen && out.length < 180;
+      pass++
+    ) {
       const base = pass * patLen - offset;
       for (const n of notes) {
         const s = base + n.start;
@@ -4273,15 +4313,7 @@ function ClipNotes(props: {
         aria-hidden="true"
       >
         <For each={rects()}>
-          {(r) => (
-            <rect
-              x={r.x}
-              y={r.y}
-              width={r.w}
-              height={r.h}
-              rx="1.5"
-            />
-          )}
+          {(r) => <rect x={r.x} y={r.y} width={r.w} height={r.h} rx="1.5" />}
         </For>
       </svg>
     </Show>
@@ -4361,7 +4393,10 @@ function ClipWave(props: {
     const g = canvas.getContext("2d");
     if (g === null) return;
     // Capped buffer: CSS stretches it to the clip; huge widths draw blank.
-    const w = Math.min(16_384, Math.max(1, Math.round(props.lenTicks() / ticksPerPx())));
+    const w = Math.min(
+      16_384,
+      Math.max(1, Math.round(props.lenTicks() / ticksPerPx())),
+    );
     laneH(); // vertical zoom: redraw at the new height
     const h = canvas.clientHeight || 40;
     if (canvas.width !== w) canvas.width = w;

@@ -598,3 +598,92 @@ fn per_track_follows_branch() {
     assert_eq!(pt_live.len(), 1, "{pt_live:?}");
     assert_ne!(pt_live[0]["name"], json!("BranchDrums"));
 }
+
+/// Adds a one-bar-pattern kit track playing kicks at `starts` over
+/// two bars; returns its track id.
+fn add_kick_track(core: &mut Core, starts: &[u64]) -> String {
+    let track = dispatch(
+        core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: Some("starter_kit".to_string()),
+            name: None,
+            index: None,
+        },
+    )["track_id"]
+        .as_str()
+        .expect("track_id")
+        .to_string();
+    let r = dispatch(
+        core,
+        Command::CreatePattern {
+            track: track.clone(),
+            name: None,
+            length_ticks: None,
+        },
+    );
+    let pattern = r["pattern_id"].as_str().expect("pattern_id").to_string();
+    let slot = r["slot_id"].as_str().expect("slot_id").to_string();
+    dispatch(
+        core,
+        Command::AddNotes {
+            pattern,
+            notes: starts.iter().map(|&s| note(36, s)).collect(),
+        },
+    );
+    dispatch(
+        core,
+        Command::AddPatternClip {
+            track: track.clone(),
+            slot: Some(slot),
+            pattern: None,
+            start: 0,
+            len: Some(7680),
+        },
+    );
+    track
+}
+
+#[test]
+fn render_and_analyze_compare_to_scores_a_recreation() {
+    let beats = [0, 960, 1920, 2880];
+    let mut core = Core::new_empty();
+    let new = add_kick_track(&mut core, &beats);
+    let same = add_kick_track(&mut core, &beats);
+    let late = add_kick_track(&mut core, &[480, 1440, 2400, 3360]);
+    let mut d = Dispatcher::new(core, None, OriginKind::Agent);
+
+    // Same hits: everything matches, same loudness.
+    let v = analyze(&mut d, json!({ "tracks": [new], "compare_to": same }));
+    let c = &v["compare"];
+    let hits = &c["hits"];
+    assert!(hits["reference"].as_u64().unwrap() >= 6, "{c}");
+    assert_eq!(hits["matched"], hits["reference"], "{c}");
+    assert!(hits["mean_offset_ms"].as_f64().unwrap().abs() < 5.0, "{c}");
+    assert!(c["lufs"]["diff"].as_f64().unwrap().abs() < 0.5, "{c}");
+    assert!(c["summary"].as_str().unwrap().starts_with("matched"), "{c}");
+
+    // Hits an 8th off (333 ms at 90 BPM): none match, all listed.
+    let v = analyze(&mut d, json!({ "tracks": [new], "compare_to": late }));
+    let hits = &v["compare"]["hits"];
+    assert_eq!(hits["matched"], json!(0), "{hits}");
+    assert!(!hits["missed_sec"].as_array().unwrap().is_empty(), "{hits}");
+
+    // Default mix leaves the reference out: only `new` and `late`
+    // play, so the reference's own hits are still in the mix.
+    let v = analyze(&mut d, json!({ "compare_to": same }));
+    assert!(v["compare"]["hits"]["matched"].as_u64().unwrap() >= 6);
+
+    // The reference can't be in `tracks`; an unknown id lists tracks.
+    let e = d
+        .call(
+            "render_and_analyze",
+            json!({ "tracks": [same], "compare_to": same }),
+        )
+        .unwrap_err();
+    assert!(e.message.contains("drop it from tracks"), "{}", e.message);
+    let e = d
+        .call("render_and_analyze", json!({ "compare_to": "nope" }))
+        .unwrap_err();
+    assert!(e.message.contains("Existing tracks"), "{}", e.message);
+}

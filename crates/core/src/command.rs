@@ -3023,7 +3023,12 @@ pub enum Command {
     /// `range` is quick) for much cleaner parts than a full mix; run
     /// `analyze_audio` with `["bpm","key"]` and `set_tempo` first so
     /// the grid matches the recording. Returns
-    /// `{"pattern_id","notes":<count>}`. Served by the host (the app
+    /// `{"pattern_id","notes":<count>}`, plus `"source_bpm"` when the
+    /// source is long enough to measure (about 4 s) and a
+    /// `"tempo_warning"` when it differs from the project tempo by
+    /// more than 3% (half/double time counts as a match) — the notes
+    /// then sit on the wrong grid: `set_tempo` to `source_bpm` and
+    /// transcribe again. Served by the host (the app
     /// or `rdaw-headless`) — a document-only core answers
     /// `engine_required`.
     ///
@@ -4311,6 +4316,21 @@ pub enum Query {
     /// snapshot). Everything else — `range`, `tracks`, `per_track`,
     /// the reply shape — applies to the chosen project.
     ///
+    /// `compare_to`: optional track id of a reference — e.g. the
+    /// original recording you are recreating, muted. It renders alone
+    /// over the same range (its mute overridden for this render only)
+    /// and is left out of the main render, and the reply gains
+    /// `"compare":{"summary", "hits":{"reference","rendered","matched",
+    /// "recall","precision","mean_offset_ms","max_abs_offset_ms",
+    /// "missed_sec","extra_sec"}, "lufs":{"rendered","reference",
+    /// "diff"}, "bands":{"center_hz","diff_db"}, "key":{"rendered",
+    /// "reference"}}` — hits are onsets matched within 50 ms (a
+    /// positive offset means the render is late; `missed_sec`/
+    /// `extra_sec` list up to 20 unmatched hit times, seconds from the
+    /// range start), `diff`s are rendered minus reference in dB. This
+    /// is how you check a recreation against its source without
+    /// listening. It cannot be one of `tracks`.
+    ///
     /// Example: `{"query":"render_and_analyze","args":{"features":["onsets","peak_db","lufs"]}}`
     RenderAndAnalyze {
         /// Optional `{start, end}` tick range; default 0 .. last clip
@@ -4345,6 +4365,10 @@ pub enum Query {
         /// branch. Cannot be combined with `moment`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
+        /// Track id of a reference to compare the render against
+        /// (hits, loudness, bands, key).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare_to: Option<String>,
     },
 
     /// Render a labeled mel spectrogram to PNG — this is how you SEE

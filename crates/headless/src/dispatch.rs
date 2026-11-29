@@ -20,10 +20,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rdaw_analysis::{spectrogram_png, SpectrogramOpts, XAxis};
 use rdaw_core::{
-    analyze_features, media, spectrogram_json, AnalyzeOpts, AudioDeviceInfo, AuditionTarget,
-    CaptureSource, Clip, Command, Core, CoreError, DispatchOk, Instrument, Origin, PreviewSource,
-    Project, Query, SamplerMode, SecRange, TickRange, TrackKind, TransportState, BAR_TICKS,
-    DEFAULT_VELOCITY, PPQ,
+    analyze_features, compare_features, media, spectrogram_json, AnalyzeOpts, AudioDeviceInfo,
+    AuditionTarget, CaptureSource, Clip, Command, Core, CoreError, DispatchOk, Instrument, Origin,
+    PreviewSource, Project, Query, SamplerMode, SecRange, TickRange, TrackKind, TransportState,
+    BAR_TICKS, DEFAULT_VELOCITY, PPQ,
 };
 use rdaw_engine::{
     audition, audition_instrument, channel, compile_with_audio, decode_mono, kit_sample, wav_file,
@@ -708,12 +708,27 @@ impl Dispatcher {
         per_track: Option<bool>,
         moment: Option<String>,
         branch: Option<String>,
+        compare_to: Option<String>,
     ) -> Result<Value, CoreError> {
         let project = match self.core.project_at(moment.as_deref(), branch.as_deref())? {
             Some(project) => project,
             None => self.project_for_engine(),
         };
-        let r = self.render_range(&project, range, tracks, RENDER_RATE, "render_and_analyze")?;
+        // `compare_to`: the reference stays out of the main render.
+        let mut mix = project.clone();
+        if let Some(id) = &compare_to {
+            if tracks.as_ref().is_some_and(|ts| ts.contains(id)) {
+                return Err(CoreError::new(
+                    "invalid_args",
+                    format!("compare_to \"{id}\" is also in tracks — drop it from tracks; the reference always renders on its own"),
+                ));
+            }
+            for t in mix.tracks.iter_mut().filter(|t| t.id == *id) {
+                t.mute = true;
+                t.solo = false;
+            }
+        }
+        let r = self.render_range(&mix, range, tracks, RENDER_RATE, "render_and_analyze")?;
         let opts = AnalyzeOpts::resolve(threshold_db, min_silence_ms, sensitivity);
         let mut out = analyze_features(
             &r.mono(),
@@ -725,7 +740,21 @@ impl Dispatcher {
         // the same resolved span and ranked by loudness — "which
         // track is loud?" in one call.
         if per_track == Some(true) {
-            out["per_track"] = self.per_track_levels(&project, r.start, r.end, &r.tracks, opts)?;
+            out["per_track"] = self.per_track_levels(&mix, r.start, r.end, &r.tracks, opts)?;
+        }
+        if let Some(id) = compare_to {
+            let span = Some(TickRange {
+                start: r.start,
+                end: r.end,
+            });
+            let reference = self.render_range(
+                &project,
+                span,
+                Some(vec![id]),
+                RENDER_RATE,
+                "render_and_analyze",
+            )?;
+            out["compare"] = compare_features(&r.mono(), &reference.mono(), RENDER_RATE, opts);
         }
         out["range"] = json!({ "start": r.start, "end": r.end });
         out["tracks"] = json!(r.tracks);
@@ -2063,8 +2092,22 @@ impl Dispatcher {
                     let (pattern_id, count) = self
                         .core
                         .land_transcription(track, &notes, &opts, &origin)?;
+                    let mut value = json!({ "pattern_id": pattern_id, "notes": count });
+                    let bpm = &analyze_features(
+                        &mono,
+                        rate,
+                        &["bpm".to_string()],
+                        AnalyzeOpts::resolve(None, None, None),
+                    )?["bpm"];
+                    if let Some(src) = bpm.as_f64() {
+                        value["source_bpm"] = json!(src);
+                        let project_bpm = self.project_for_engine().tempo_bpm;
+                        if let Some(w) = tempo_warning(src, project_bpm) {
+                            value["tempo_warning"] = json!(w);
+                        }
+                    }
                     let ok = DispatchOk {
-                        value: json!({ "pattern_id": pattern_id, "notes": count }),
+                        value,
                         changed: true,
                     };
                     self.push_project_change(before)?;
@@ -2476,6 +2519,7 @@ impl Dispatcher {
                         per_track,
                         moment,
                         branch,
+                        compare_to,
                     } => self.render_and_analyze(
                         range,
                         tracks,
@@ -2486,6 +2530,7 @@ impl Dispatcher {
                         per_track,
                         moment,
                         branch,
+                        compare_to,
                     )?,
                     // `view_spectrogram` on a track or the mix is an
                     // offline render — served here like
@@ -4579,8 +4624,32 @@ pub(crate) fn wait_transport(
     last
 }
 
+/// `transcribe_audio`'s tempo check: a warning when the source tempo
+/// is more than 3% off the project's, half/double time counting as a
+/// match (beat trackers often land an octave off).
+fn tempo_warning(source_bpm: f64, project_bpm: f64) -> Option<String> {
+    let r = source_bpm / project_bpm.max(1.0);
+    let off = [0.5, 1.0, 2.0]
+        .iter()
+        .map(|m| (r / m - 1.0).abs())
+        .fold(f64::MAX, f64::min);
+    (off > 0.03).then(|| {
+        format!(
+            "the source plays at about {source_bpm} BPM but the project is at {project_bpm} BPM, so these notes sit on the wrong grid and drift from the recording. If the recording is the reference, call set_tempo {{\"bpm\":{source_bpm}}} and transcribe again (clip lengths are in ticks, so re-check the audio clip still covers the passage)"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tempo_warning_flags_a_real_mismatch_only() {
+        assert!(super::tempo_warning(107.5, 90.0).is_some());
+        assert!(super::tempo_warning(91.0, 90.0).is_none());
+        assert!(super::tempo_warning(180.0, 90.0).is_none());
+        assert!(super::tempo_warning(46.0, 90.0).is_none());
+    }
+
     use rdaw_engine::LoopbackLine;
     use serde_json::json;
 

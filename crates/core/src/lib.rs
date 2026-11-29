@@ -17,9 +17,9 @@ pub mod theory;
 
 pub use crate::capture::{BeatHit, BeatLabel, HumNote};
 pub use crate::core::{
-    analyze_features, base64_encode, spectrogram_json, AnalyzeOpts, AudioDeviceInfo,
-    AuditionTarget, CaptureSource, Core, CoreError, DispatchOk, PluginInfo, PreviewSource,
-    RecordingState, StemSplit, StemTrack, TranscribeOpts, TransportState, ViewState,
+    analyze_features, base64_encode, compare_features, spectrogram_json, AnalyzeOpts,
+    AudioDeviceInfo, AuditionTarget, CaptureSource, Core, CoreError, DispatchOk, PluginInfo,
+    PreviewSource, RecordingState, StemSplit, StemTrack, TranscribeOpts, TransportState, ViewState,
     ANALYZE_FEATURES, CAPTURE_RECORD_BARS_MAX, DEFAULT_BUFFER_SIZE, DEFAULT_SAMPLE_RATE,
     MAX_DISPLAY_NAME_CHARS, METER_FLOOR_DB, STEM_NAMES, VALID_BUFFER_SIZES, VALID_SAMPLE_RATES,
 };

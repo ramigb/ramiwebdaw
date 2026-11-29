@@ -363,15 +363,50 @@ describe("playlist transcribe to notes", () => {
     const utils = await renderPlaylist(transport);
     selectClip(utils, clip);
     const spy = vi.spyOn(transport, "dispatch");
-    fireEvent.click(await vi.waitFor(() => utils.getByTestId("clip-transcribe")));
-    const note = await vi.waitFor(() => utils.getByTestId("clip-transcribe-note"));
+    fireEvent.click(
+      await vi.waitFor(() => utils.getByTestId("clip-transcribe")),
+    );
+    const note = await vi.waitFor(() =>
+      utils.getByTestId("clip-transcribe-note"),
+    );
     expect(note.textContent).toContain("first 64 bars");
-    const args = (callsOf(spy, "transcribe_audio")[0][0] as {
-      args: { range?: { start_sec: number; end_sec: number } };
-    }).args;
+    const args = (
+      callsOf(spy, "transcribe_audio")[0][0] as {
+        args: { range?: { start_sec: number; end_sec: number } };
+      }
+    ).args;
     // 64 bars at the default 90 BPM: 64 × 4 beats × 60/90 s.
     expect(args.range?.start_sec).toBe(0);
     expect(args.range?.end_sec).toBeCloseTo((64 * 4 * 60) / 90, 6);
+  });
+
+  it("a recording at another tempo says so and names the tempo to set", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    selectClip(utils, clip);
+    // The fake has no beat tracker: add the host's tempo fields.
+    const real = transport.dispatch.bind(transport);
+    vi.spyOn(transport, "dispatch").mockImplementation(async (c) => {
+      const r = await real(c);
+      return (c as { cmd?: unknown }).cmd === "transcribe_audio" && r.ok
+        ? {
+            ...r,
+            value: {
+              ...(r.value as object),
+              source_bpm: 107.5,
+              tempo_warning: "off grid",
+            },
+          }
+        : r;
+    });
+    fireEvent.click(
+      await vi.waitFor(() => utils.getByTestId("clip-transcribe")),
+    );
+    const note = await vi.waitFor(() =>
+      utils.getByTestId("clip-transcribe-note"),
+    );
+    expect(note.textContent).toContain("Set the tempo to 107.5");
   });
 
   it("the clip menu offers the same Transcribe to notes", async () => {
@@ -383,7 +418,9 @@ describe("playlist transcribe to notes", () => {
     });
     const menu = await vi.waitFor(() => screen.getByTestId("clip-menu"));
     const spy = vi.spyOn(transport, "dispatch");
-    fireEvent.click(menu.querySelector("[data-testid='clip-menu-transcribe']")!);
+    fireEvent.click(
+      menu.querySelector("[data-testid='clip-menu-transcribe']")!,
+    );
     await vi.waitFor(() =>
       expect(callsOf(spy, "transcribe_audio")).toHaveLength(1),
     );

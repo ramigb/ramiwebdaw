@@ -14956,6 +14956,136 @@ pub fn analyze_features(
     Ok(Value::Object(out))
 }
 
+/// `render_and_analyze`'s `compare_to` reply: `rendered` against
+/// `reference` (same span, same rate) on onset timing, loudness,
+/// octave bands and key. Onsets chain-merge into hits, which match
+/// greedily, nearest first, within 50 ms. shortcut: no note-level pitch comparison (chroma) — add one
+/// when agents need "which notes are wrong", not just the key.
+pub fn compare_features(
+    rendered: &[f32],
+    reference: &[f32],
+    rate: u32,
+    opts: AnalyzeOpts,
+) -> Value {
+    const TOL_SEC: f64 = 0.05;
+    const LIST_CAP: usize = 20;
+    // A decaying drum fires a run of onsets ~30 ms apart; chain-merge
+    // anything within 60 ms of the previous onset into one hit (a 32nd
+    // roll at 107 BPM is 70 ms apart, so rolls survive).
+    let hits = |x: &[f32]| {
+        let mut out: Vec<f64> = Vec::new();
+        let mut prev = f64::NEG_INFINITY;
+        for t in rdaw_analysis::onsets(x, rate, opts.sensitivity as f32) {
+            if t - prev > 0.06 {
+                out.push(t);
+            }
+            prev = t;
+        }
+        out
+    };
+    let new_on = hits(rendered);
+    let ref_on = hits(reference);
+    let mut used = vec![false; new_on.len()];
+    let mut offsets = Vec::new();
+    let mut missed = Vec::new();
+    for &r in &ref_on {
+        let best = new_on
+            .iter()
+            .enumerate()
+            .filter(|&(i, &n)| !used[i] && (n - r).abs() <= TOL_SEC)
+            .min_by(|a, b| (a.1 - r).abs().total_cmp(&(b.1 - r).abs()));
+        match best {
+            Some((i, &n)) => {
+                used[i] = true;
+                offsets.push(n - r);
+            }
+            None => missed.push(r),
+        }
+    }
+    let extra: Vec<f64> = new_on
+        .iter()
+        .zip(&used)
+        .filter(|(_, &u)| !u)
+        .map(|(&n, _)| n)
+        .collect();
+    let matched = offsets.len();
+    let ratio = |n: usize, d: usize| (d > 0).then(|| round_dec(n as f64 / d as f64, 2));
+    let mean_ms =
+        (matched > 0).then(|| round_dec(offsets.iter().sum::<f64>() / matched as f64 * 1000.0, 1));
+    let max_ms = (matched > 0).then(|| {
+        round_dec(
+            offsets.iter().fold(0.0f64, |m, o| m.max(o.abs())) * 1000.0,
+            1,
+        )
+    });
+    let times = |v: &[f64]| {
+        v.iter()
+            .take(LIST_CAP)
+            .map(|&t| round_dec(t, 3))
+            .collect::<Vec<_>>()
+    };
+
+    let floor = rdaw_analysis::DB_FLOOR;
+    let lufs_new = rdaw_analysis::lufs_integrated(rendered, rate);
+    let lufs_ref = rdaw_analysis::lufs_integrated(reference, rate);
+    let lufs_diff = (lufs_new > floor && lufs_ref > floor)
+        .then(|| round_dec(f64::from(lufs_new - lufs_ref), 1));
+    let bands_new = rdaw_analysis::spectrum_bands(rendered, rate);
+    let bands_ref = rdaw_analysis::spectrum_bands(reference, rate);
+    let diff_db: Vec<Option<f64>> = bands_new
+        .iter()
+        .zip(&bands_ref)
+        .map(|(&n, &r)| (n > floor && r > floor).then(|| round_dec(f64::from(n - r), 1)))
+        .collect();
+    let key_name = |x: &[f32]| {
+        rdaw_analysis::key(x, rate)
+            .map(|k| format!("{} {}", theory::ROOT_NAMES[usize::from(k.root)], k.scale))
+    };
+
+    // One line an agent can act on: hits, loudness, the band most off.
+    let mut summary = match ratio(matched, ref_on.len()) {
+        Some(_) => format!("matched {matched} of {} reference hits", ref_on.len()),
+        None => "the reference has no hits".to_string(),
+    };
+    if let Some(m) = mean_ms {
+        summary += &format!(" (mean offset {m:+} ms)");
+    }
+    if !extra.is_empty() {
+        summary += &format!(", {} extra hits", extra.len());
+    }
+    if let Some(d) = lufs_diff {
+        summary += &format!("; {d:+} dB loudness vs reference");
+    }
+    if let Some((i, d)) = diff_db
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| d.map(|d| (i, d)))
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+    {
+        summary += &format!(
+            "; biggest band gap {d:+} dB at {} Hz",
+            rdaw_analysis::BAND_CENTERS[i]
+        );
+    }
+    json!({
+        "summary": summary,
+        "hits": {
+            "reference": ref_on.len(),
+            "rendered": new_on.len(),
+            "matched": matched,
+            "recall": ratio(matched, ref_on.len()),
+            "precision": ratio(matched, new_on.len()),
+            "mean_offset_ms": mean_ms,
+            "max_abs_offset_ms": max_ms,
+            "missed_sec": times(&missed),
+            "extra_sec": times(&extra),
+        },
+        "lufs": { "rendered": db_json(lufs_new), "reference": db_json(lufs_ref), "diff": lufs_diff },
+        "bands": { "center_hz": rdaw_analysis::BAND_CENTERS, "diff_db": diff_db },
+        "key": { "rendered": key_name(rendered), "reference": key_name(reference) },
+    })
+}
+
 /// `open_project`'s branch half: reads `branches.json` +
 /// `branches/<id>.loro` — all UNTRUSTED input. Returns
 /// `(branches, current, warnings)`: a missing or invalid file falls

@@ -2782,6 +2782,11 @@ export type Query =
          */
         branch?: string | null;
         /**
+         * Track id of a reference to compare the render against
+         * (hits, loudness, bands, key).
+         */
+        compare_to?: string | null;
+        /**
          * Feature names; empty/omitted =
          * `["peak_db","rms_db","lufs","duration"]`.
          */
