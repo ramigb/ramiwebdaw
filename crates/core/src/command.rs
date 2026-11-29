@@ -1672,8 +1672,7 @@ pub enum Command {
     ///
     /// `track`: id of an existing instrument track. `path`: a `.sf2`
     /// file on this machine — a `"soundfont"` entry from
-    /// `list_library_dir`, or the `path` of a ready SoundFont in
-    /// `ml_status` → `models` (fetch one with `download_model`). The file
+    /// `list_library_dir`, or any `.sf2` path the user gives. The file
     /// is copied into the project (the original is never changed), so the
     /// song keeps working on other machines. Omit `path` to switch the
     /// preset of a track that already plays a SoundFont. `bank` (0–128,
@@ -2852,14 +2851,10 @@ pub enum Command {
         path: String,
     },
 
-    /// Download an AI model or a free SoundFont to this machine.
+    /// Download an AI model to this machine.
     ///
-    /// `name`: a model from the manifest — `"clap"` (vibe search),
-    /// `"htdemucs"` (stem splitting, see `split_stems`), or a free
-    /// SoundFont: `"musescore_general"` (a full General MIDI set, MIT) or
-    /// `"ydp_grand_piano"` (a grand piano, CC-BY 3.0). `ml_status` →
-    /// `models[]` lists them all; once a SoundFont is `ready` its entry
-    /// has the `path` to pass to `set_soundfont`. An unknown
+    /// `name`: a model from the manifest — `"clap"` (vibe search) or
+    /// `"htdemucs"` (stem splitting, see `split_stems`); an unknown
     /// name errors and lists the valid names. Files are fetched into
     /// the app data dir and SHA-256-verified before use; a model whose
     /// files are all on disk is already ready.
@@ -2876,7 +2871,7 @@ pub enum Command {
     ///
     /// Example: `{"cmd":"download_model","args":{"name":"clap"}}`
     DownloadModel {
-        /// A `ml_status` → `models[].name`.
+        /// Model name from the manifest — `"clap"` or `"htdemucs"`.
         name: String,
     },
 
@@ -4072,9 +4067,9 @@ pub enum Query {
 
     /// List the sounds (presets) inside a SoundFont.
     ///
-    /// Reads only the preset table, never the samples. Pass `track` (a track playing a SoundFont) or `path` (a
-    /// `.sf2` file on this machine: a `"soundfont"` entry from
-    /// `list_library_dir`, or a ready SoundFont's `path` from `ml_status`). Returns `{"name","presets":[{"bank","preset",
+    /// Reads only the preset table, never the samples. Pass `track` (a
+    /// track playing a SoundFont) or `path` (a `.sf2` file on this
+    /// machine, e.g. a `"soundfont"` entry from `list_library_dir`). Returns `{"name","presets":[{"bank","preset",
     /// "name","drums"}]}` sorted by bank then preset; `drums` is true for
     /// bank 128 (drum kits — play GM drum keys 35–81). Use the values
     /// with `set_soundfont`. Read-only.
@@ -4653,10 +4648,7 @@ pub enum Query {
     ///   `{"name","ready","downloading","bytes_done","bytes_total",
     ///   "error"?}`. `ready` means every file is on disk and verified;
     ///   `downloading` plus the byte counters track a `download_model`
-    ///   fetch; `error` carries the last failure. Free SoundFonts also
-    ///   carry `"kind":"soundfont"`, `description`, `license`,
-    ///   `homepage`, `credit`, `size`, and once ready the `.sf2` `path`
-    ///   for `set_soundfont`.
+    ///   fetch; `error` carries the last failure.
     /// - `indexing`: one entry per library folder —
     ///   `{"folder","state","done","total","failed","error"?}` where
     ///   `state` is `"idle"` (waiting for the CLAP model),

@@ -88,10 +88,3 @@ date when adding dependencies or pinned model downloads.
 | Name | Version | License | Used by |
 |------|---------|---------|---------|
 | JNS-GM 2.0 (`assets/gm/Jnsgm2.sf2`) | 2.0, SHA-256 `dc48cb5c…137d` | Public domain / CC0 1.0 (commercial use and redistribution allowed) | crates/engine (built-in GM melodic instruments and standard percussion); provenance in `assets/gm/README.md` |
-
-## Media downloaded on request (not bundled)
-
-| Name | Version | License | Used by |
-|------|---------|---------|---------|
-| MuseScore General (`MuseScore_General.sf2`) | 0.2, SHA-256 `ee51d2c4…bbf3` | MIT (FluidR3 by Frank Wen; FluidR3Mono by Michael Cowgill; MuseScore_General by S. Christian Collins; Temple Blocks by Ethan Winer; Drumline Cymbals by Michael Schorsch) | Browser → SoundFonts download; provenance in `assets/soundfonts.md` |
-| YDP Grand Piano (`YDP-GrandPiano-20160804.sf2`) | 2016-08-04, SHA-256 `8757076a…ad21` | CC-BY 3.0 (FreePats project, from the Zenph Studios Yamaha Disklavier Pro samples for OLPC) | Browser → SoundFonts download; provenance in `assets/soundfonts.md` |

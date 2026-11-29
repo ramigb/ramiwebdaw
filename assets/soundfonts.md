@@ -1,10 +1,10 @@
-# Free SoundFonts offered in the Browser
+# Free SoundFonts recommended in the Browser
 
-These are **not bundled**. The Browser's SoundFonts section downloads them
-on request (`download_model`, manifest in `crates/ml/models.toml`). Each
-file is mirrored unmodified, with its license file, on this repo's
-`soundfonts-v1` GitHub release so the links don't break, and is
-SHA-256-verified after download.
+These are **not bundled and not downloaded by the app**. The Browser's
+SoundFonts tab lists them with their license, credit and source page, and
+tells the user to download one, put it in a folder, and add that folder
+(Rami, 2026-11-30: links can move, so the app must not depend on them).
+The hashes below are the files we tested.
 
 ## MuseScore General (`musescore_general`)
 

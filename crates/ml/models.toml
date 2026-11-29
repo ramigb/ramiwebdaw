@@ -1,4 +1,4 @@
-# AI models and free SoundFonts RamiWebDAW downloads on demand (never bundled).
+# AI models RamiWebDAW downloads on demand (never bundled).
 # Every file is pinned to a commit and verified by SHA-256 before use.
 # Read by crates/ml (download_model) and scripts/fetch-models.sh.
 
@@ -73,36 +73,3 @@ path = "nmp.onnx"
 url = "https://raw.githubusercontent.com/spotify/basic-pitch/v0.4.0/basic_pitch/saved_models/icassp_2022/nmp.onnx"
 sha256 = "2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec"
 size = 230444
-
-# Free SoundFonts (kind = "soundfont"), offered in the Browser. Mirrored
-# unmodified on this repo's `soundfonts-v1` release (with their license
-# files) so the links never break; sources and licenses in
-# assets/soundfonts.md.
-
-[[model]]
-name = "musescore_general"
-kind = "soundfont"
-description = "MuseScore General: a full General MIDI set (128 instruments + drum kits)"
-license = "MIT"
-homepage = "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/"
-credit = "FluidR3 by Frank Wen; FluidR3Mono by Michael Cowgill; MuseScore_General by S. Christian Collins; Temple Blocks by Ethan Winer; Drumline Cymbals by Michael Schorsch"
-
-[[model.files]]
-path = "MuseScore_General.sf2"
-url = "https://github.com/ramigb/ramiwebdaw/releases/download/soundfonts-v1/MuseScore_General.sf2"
-sha256 = "ee51d2c4b1525e70f19a45909c4fd7a2e26d91d115fa89dbf5a6bc413d8b9bf3"
-size = 215614036
-
-[[model]]
-name = "ydp_grand_piano"
-kind = "soundfont"
-description = "YDP Grand Piano: a Yamaha Disklavier Pro grand piano"
-license = "CC-BY-3.0"
-homepage = "https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html"
-credit = "FreePats project (roberto@zenvoid.org), from the Zenph Studios Yamaha Disklavier Pro Piano Multisamples for OLPC"
-
-[[model.files]]
-path = "YDP-GrandPiano-20160804.sf2"
-url = "https://github.com/ramigb/ramiwebdaw/releases/download/soundfonts-v1/YDP-GrandPiano-20160804.sf2"
-sha256 = "8757076aecf80abdad1e8f8f6168370399b06f94481796986e6e75ceca09ad21"
-size = 118398836

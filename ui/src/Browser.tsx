@@ -239,32 +239,12 @@ interface MlIndexingEntry {
   total: number;
 }
 
-/** One free SoundFont `ml_status` offers (`kind: "soundfont"`). */
-interface FreeFont {
-  name: string;
-  description: string;
-  license: string;
-  homepage: string;
-  credit: string;
-  size: number;
-  ready: boolean;
-  downloading: boolean;
-  bytesDone: number;
-  path: string | null;
-  error: string | null;
-}
-
-const num = (v: unknown) =>
-  typeof v === "number" && Number.isFinite(v) ? v : 0;
-const str = (v: unknown) => (typeof v === "string" ? v : "");
-
 /** `ml_status` → what the panel needs (untrusted: keep only
  * well-formed entries). `busy` keeps the poll chain alive — a
  * downloading model or an indexing folder. */
 function parseMlStatus(reply: unknown): {
   busy: boolean;
   indexing: MlIndexingEntry[];
-  fonts: FreeFont[];
 } {
   const v = reply as { models?: unknown; indexing?: unknown } | null;
   const models = Array.isArray(v?.models) ? v.models : [];
@@ -303,33 +283,45 @@ function parseMlStatus(reply: unknown): {
       ];
     },
   );
-  const fonts = models.flatMap((m): FreeFont[] => {
-    const x = m as Record<string, unknown> | null;
-    if (x === null || x.kind !== "soundfont" || typeof x.name !== "string") {
-      return [];
-    }
-    return [
-      {
-        name: x.name,
-        description: str(x.description) || x.name,
-        license: str(x.license),
-        homepage: str(x.homepage),
-        credit: str(x.credit),
-        size: num(x.size),
-        ready: x.ready === true,
-        downloading: x.downloading === true,
-        bytesDone: num(x.bytes_done),
-        path: typeof x.path === "string" ? x.path : null,
-        error: typeof x.error === "string" ? x.error : null,
-      },
-    ];
-  });
   return {
     busy: downloading || indexing.some((e) => e.state === "indexing"),
     indexing,
-    fonts,
   };
 }
+
+/** A free SoundFont the SoundFonts tab recommends. The app never
+ * downloads these itself (links can move): it shows where to get each
+ * one and how to add it. Sources and licenses: assets/soundfonts.md. */
+const FREE_FONTS: {
+  name: string;
+  what: string;
+  size: string;
+  license: string;
+  credit: string;
+  url: string;
+  steps: string;
+}[] = [
+  {
+    name: "MuseScore General",
+    what: "A full General MIDI set: 128 instruments plus drum kits.",
+    size: "215 MB",
+    license: "MIT",
+    credit:
+      "FluidR3 by Frank Wen; FluidR3Mono by Michael Cowgill; MuseScore_General by S. Christian Collins; Temple Blocks by Ethan Winer; Drumline Cymbals by Michael Schorsch",
+    url: "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/",
+    steps: "Download MuseScore_General.sf2 from this page.",
+  },
+  {
+    name: "YDP Grand Piano",
+    what: "A Yamaha Disklavier Pro grand piano.",
+    size: "37 MB download, 118 MB unpacked",
+    license: "CC-BY 3.0",
+    credit:
+      "FreePats project, from the Zenph Studios Yamaha Disklavier Pro samples for OLPC",
+    url: "https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html",
+    steps: "Download the YDP Grand Piano SF2 file and unpack it (it is a .tar.bz2).",
+  },
+];
 
 /** A `search_samples` reply's `vibe_status`, or null when absent. */
 function vibeStatus(reply: unknown): string | null {
@@ -432,8 +424,8 @@ export default function Browser(props: {
   const [mode, setMode] = createSignal<SearchMode>("name");
   const [searchText, setSearchText] = createSignal("");
   const [indexingLines, setIndexingLines] = createSignal<string[]>([]);
-  const [freeFonts, setFreeFonts] = createSignal<FreeFont[]>([]);
   const [fontError, setFontError] = createSignal<UiError | null>(null);
+  const [fontCopied, setFontCopied] = createSignal<string | null>(null);
   const [instruments, setInstruments] = createSignal<
     { kind: string; presets: PresetRow[] }[]
   >([]);
@@ -587,7 +579,6 @@ export default function Browser(props: {
       (v) => {
         if (disposed) return;
         const st = parseMlStatus(v);
-        setFreeFonts(st.fonts);
         setIndexingLines(
           st.indexing
             .filter((e) => e.state === "indexing")
@@ -823,18 +814,6 @@ export default function Browser(props: {
       })
       .catch((e: unknown) => setFontError(uiError("load this SoundFont", e)));
   };
-  /** Start a free font's download; `ml_status` polling shows progress. */
-  const downloadFont = (name: string) => {
-    props.transport
-      .dispatch({ cmd: "download_model", args: { name } })
-      .then((r) => {
-        if (!r.ok) throw new DispatchError(r.error.code, r.error.message);
-        setFontError(null);
-        kickMlPoll();
-      })
-      .catch((e: unknown) => setFontError(uiError("download this SoundFont", e)));
-  };
-
   const plugins = createPluginList(() => props.transport);
   let scanStartedHere = false;
   createEffect(() => {
@@ -1695,72 +1674,48 @@ export default function Browser(props: {
             <ChevronRight class="browser-chevron" />
           )}
           <span class="browser-heading">SoundFonts</span>
-          <span class="browser-count">{freeFonts().length}</span>
+          <span class="browser-count">{FREE_FONTS.length}</span>
         </button>
         <Show when={isOpen("soundfonts")}>
           <p class="browser-note">
-            Free instrument sets. Download one, then click it to add a
-            track. Your own .sf2 files show up in Your folders.
+            Play any .sf2 file: put it in a folder, add that folder under Your
+            folders, then click the file. Free ones to try:
           </p>
           <ul class="browser-list">
-            <For each={freeFonts()}>
+            <For each={FREE_FONTS}>
               {(f) => (
                 <li class="browser-font" data-testid={`browser-font-${f.name}`}>
-                  <Show
-                    when={f.ready && f.path !== null}
-                    fallback={
-                      <div class="browser-font-row">
-                        <span class="browser-item-name" title={f.description}>
-                          {f.description.split(": ")[0]}
-                        </span>
-                        <button
-                          type="button"
-                          class="browser-action"
-                          data-testid={`browser-font-download-${f.name}`}
-                          disabled={f.downloading}
-                          aria-busy={f.downloading}
-                          title={`Download ${f.description} (${Math.round(f.size / 1e6)} MB) to this computer.`}
-                          onClick={() => downloadFont(f.name)}
-                        >
-                          {f.downloading
-                            ? `${f.size > 0 ? Math.floor((f.bytesDone / f.size) * 100) : 0}%`
-                            : `Download · ${Math.round(f.size / 1e6)} MB`}
-                        </button>
-                      </div>
-                    }
-                  >
+                  <span class="browser-item-name">
+                    {f.name} · {f.size}
+                  </span>
+                  <p class="browser-font-credit">{f.what} {f.steps}</p>
+                  <div class="browser-font-row">
+                    <span class="browser-font-credit browser-font-url">{f.url}</span>
                     <button
                       type="button"
-                      class="browser-item browser-instrument"
-                      data-testid={`browser-font-add-${f.name}`}
-                      title={`Click adds a track playing ${f.description}; pick its sounds in the instrument panel.`}
-                      onClick={() => addFontTrack(f.path!)}
+                      class="browser-action"
+                      data-testid={`browser-font-copy-${f.name}`}
+                      title="Copy the link, then open it in your web browser."
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(f.url).then(
+                          () => setFontCopied(f.name),
+                          () => setFontCopied(null),
+                        );
+                      }}
                     >
-                      <KeyboardMusic class="icon browser-icon" />
-                      <span class="browser-item-name">
-                        {f.description.split(": ")[0]}
-                      </span>
+                      {fontCopied() === f.name ? "Copied" : "Copy link"}
                     </button>
-                  </Show>
-                  <p class="browser-font-credit" title={f.homepage}>
-                    {f.license} · {f.credit} · {f.homepage}
+                  </div>
+                  <p class="browser-font-credit">
+                    {f.license} · {f.credit}
                   </p>
-                  <Show when={f.error !== null && !f.downloading}>
-                    <p class="field-error" role="alert" title={f.error!}>
-                      The download didn't finish. Check your internet and try
-                      again, or get it from {f.homepage}.
-                    </p>
-                  </Show>
                 </li>
               )}
             </For>
           </ul>
-          <Show when={freeFonts().length === 0}>
-            <p class="browser-note">
-              Free SoundFont downloads need the desktop app. Add a folder with
-              your own .sf2 files under Your folders.
-            </p>
-          </Show>
+          <p class="browser-note">
+            If a link stops working, search the web for the font's name.
+          </p>
           <Show when={fontError() !== null}>
             <p
               class="field-error"

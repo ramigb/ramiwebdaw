@@ -2053,7 +2053,7 @@ export type Command =
   | {
       args: {
         /**
-         * A `ml_status` → `models[].name`.
+         * Model name from the manifest — `"clap"` or `"htdemucs"`.
          */
         name: string;
         [k: string]: unknown;

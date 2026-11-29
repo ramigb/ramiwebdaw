@@ -124,17 +124,13 @@ function parseMlStatus(reply: unknown): {
   const models = (Array.isArray(v?.models) ? v.models : []).flatMap((m) => {
     const x = m as {
       name?: unknown;
-      kind?: unknown;
       ready?: unknown;
       downloading?: unknown;
       bytes_done?: unknown;
       bytes_total?: unknown;
       error?: unknown;
     } | null;
-    // Free SoundFonts share the manifest but live in the Browser, not here.
-    if (x === null || typeof x.name !== "string" || x.kind === "soundfont") {
-      return [];
-    }
+    if (x === null || typeof x.name !== "string") return [];
     return [
       {
         name: x.name,

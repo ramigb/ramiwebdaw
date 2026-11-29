@@ -36,8 +36,10 @@ test("click a SoundFont in my folder, then pick one of its sounds", async ({
   copyFileSync(font, join(dir, "My Font.sf2"));
 
   await freshDefaultProject(page);
-  // The SoundFonts section is visible from the default project.
+  // The SoundFonts tab is visible from the default project and says
+  // where to get free fonts (the app never downloads them).
   await expect(page.getByTestId("browser-soundfonts")).toBeVisible();
+  await expect(page.getByTestId("browser-font-MuseScore General")).toContainText("MIT");
 
   await page.getByTestId("browser-add-folder").click();
   await page.getByTestId("browser-folder-input").fill(dir);

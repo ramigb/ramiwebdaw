@@ -322,8 +322,6 @@ mod tests {
             description: "test".to_string(),
             license: "test".to_string(),
             homepage: "test".to_string(),
-            kind: String::new(),
-            credit: String::new(),
             files: vec![ModelFile {
                 path: "a.bin".to_string(),
                 url: format!("{base}/a.bin"),

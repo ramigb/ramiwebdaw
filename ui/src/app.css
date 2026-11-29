@@ -584,6 +584,11 @@ button.browser-folder:hover {
   gap: var(--space-1);
 }
 
+.browser-font-url {
+  flex: 1;
+  min-width: 0;
+}
+
 .browser-font-row .browser-action {
   width: auto;
   flex-shrink: 0;
