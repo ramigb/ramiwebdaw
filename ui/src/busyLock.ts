@@ -23,6 +23,11 @@ export const HEAVY_COMMANDS: Readonly<Record<string, string>> = {
   export_mix: "Exporting the mix",
   hum_to_notes: "Turning the hum into notes",
   beatbox_to_pattern: "Turning the beatbox into a pattern",
+  // A heavy plugin (Kontakt) blocks the host while it loads.
+  set_plugin_instrument: "Loading the plugin",
+  add_plugin_effect: "Loading the plugin",
+  scan_plugins: "Scanning plugins",
+  open_project: "Opening the project",
 };
 
 export type BusyLock = {

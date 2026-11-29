@@ -14,6 +14,14 @@ Hip hop and electronic music. Open source. Made with love (and a lot of agents).
 >
 > "RamiWebDAW" is a working name.
 
+## Why this exists
+
+This is not a replacement for your DAW. It could be, if you want it to be. But I am not trying to compete with the DAWs I love (and have already bought, to support their makers). I just wanted my own personal DAW, hence the name.
+
+Everyone is welcome to use it, with love from me.
+
+— Rami
+
 ## The idea
 
 Most DAWs make you choose: keep this version, or try that one. RamiWebDAW never asks you to choose.
@@ -85,6 +93,7 @@ RamiWebDAW was built on one rule: **anything you can do, an agent can do, and th
 - **One reply, one undo.** Whatever the agent did in a reply, `Ctrl+Z` takes it all back at once.
 - **Bring your own brain.** The built-in chat works with your own key for Anthropic, OpenAI, Google, OpenRouter or a local OpenAI-compatible server. It can also run your own Claude Code or Codex through the app's MCP server.
 - **Or drive it from outside.** Point Claude (or any MCP client) at `rdaw-headless --mcp-stdio` and make beats by just talking. A friend of the project who is neither a programmer nor a musician makes beats this way.
+- **Agents can read your MIDI files.** Drop .mid files in a library folder and ask the agent to recreate or borrow a part: `read_midi_file` hands it the notes without importing anything.
 - **Agents can listen.** Tools like `render_and_analyze` let an agent render a bar and measure it (loudness, peaks, onsets and more) instead of guessing.
 - **Built by agents, too.** Most of this code was written by AI coding agents (Claude Code, Devin, Gemini, Codex), each on its own branch with a handoff note, with Claude reviewing before anything lands on `main`. The rules are in [AGENTS.md](AGENTS.md).
 
@@ -97,7 +106,7 @@ RamiWebDAW was built on one rule: **anything you can do, an agent can do, and th
 
 **Make music**
 - Step sequencer (per-row lengths, swing, per-step velocity and pitch) and piano roll over the same notes.
-- Play notes on your computer keyboard (Z, X, C...), chords included.
+- Play notes on your computer keyboard (Z, X, C...), chords included, or on a MIDI controller (with velocity).
 - Instruments: Sampler, Melodic Sampler, Slicer, Basic Synth, DVN-1 Osmium, 808, a General MIDI set, and a built-in starter kit.
 - Drag any sample from the browser onto a Steps pad, or open whole sample folders as a tree.
 - VST3 plugins on Windows, with their own windows.
@@ -216,7 +225,7 @@ bash scripts/fetch-models.sh
   - In a shared session, a plugin someone else adds stays silent until you click Allow. Opening a project file loads its plugins without asking.
   - Waves shells (and other files with several plugins and no `moduleinfo.json`) may list some instruments as effects.
   - VST2 and CLAP are not supported.
-- No MIDI controllers, VST2/CLAP plugins, tempo changes or meters other than 4/4. Mac and Linux desktop builds are untested.
+- MIDI controllers use Web MIDI: they work in the Windows app (WebView2) but not in the Mac build (WebKit has no Web MIDI). No MIDI clock, CC mapping, VST2/CLAP plugins, tempo changes or meters other than 4/4. Mac and Linux desktop builds are untested.
 - An invite gives full edit rights. Share it only with people you trust.
 
 ## How it works
