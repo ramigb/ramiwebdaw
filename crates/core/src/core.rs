@@ -11794,6 +11794,20 @@ impl Core {
                 }
             }
         }
+        // SoundFont file names are file names too.
+        for track in &project.tracks {
+            if let TrackKind::Instrument {
+                instrument: Instrument::SoundFont { name, .. },
+            } = &track.kind
+            {
+                if let Some(stem) = Path::new(name).file_stem() {
+                    let stem = stem.to_string_lossy();
+                    if taste::stem_is_sensitive(&stem) {
+                        known.push(stem.into_owned());
+                    }
+                }
+            }
+        }
         for folder in &self.library_folders {
             if let Some(base) = Path::new(folder).file_name() {
                 let base = base.to_string_lossy();

@@ -1463,7 +1463,7 @@ export default function InstrumentPanel(props: {
       case "slicer":
         return "Double-click the waveform to add slice markers, or use Auto-slice — then play the slices from Steps (F6) or Piano (F7).";
       case "soundfont":
-        return "Pick a sound below, then draw notes in Piano (F7) or play them on your computer keys (Z, X, C…).";
+        return "Pick a sound in the Sound list, then draw notes in Piano (F7) or play them on your computer keys (Z, X, C…).";
       case "resynth":
         return "Play this resynthesized note on any key in Piano (F7) or on your computer keys (Z, X, C…) — formants stay fixed across pitches.";
       default:

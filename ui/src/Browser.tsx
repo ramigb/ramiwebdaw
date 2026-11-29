@@ -1710,7 +1710,9 @@ export default function Browser(props: {
                     when={f.ready && f.path !== null}
                     fallback={
                       <div class="browser-font-row">
-                        <span class="browser-item-name">{f.description}</span>
+                        <span class="browser-item-name" title={f.description}>
+                          {f.description.split(": ")[0]}
+                        </span>
                         <button
                           type="button"
                           class="browser-action"
@@ -1735,7 +1737,9 @@ export default function Browser(props: {
                       onClick={() => addFontTrack(f.path!)}
                     >
                       <KeyboardMusic class="icon browser-icon" />
-                      <span class="browser-item-name">{f.description}</span>
+                      <span class="browser-item-name">
+                        {f.description.split(": ")[0]}
+                      </span>
                     </button>
                   </Show>
                   <p class="browser-font-credit" title={f.homepage}>

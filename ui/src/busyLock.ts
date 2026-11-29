@@ -28,6 +28,8 @@ export const HEAVY_COMMANDS: Readonly<Record<string, string>> = {
   add_plugin_effect: "Loading the plugin",
   scan_plugins: "Scanning plugins",
   open_project: "Opening the project",
+  // Hashes and copies a font (often 100+ MB) into the project.
+  set_soundfont: "Loading the SoundFont",
 };
 
 export type BusyLock = {

@@ -119,6 +119,45 @@ fn set_soundfont_loads_a_font_switches_presets_and_undoes() {
 }
 
 #[test]
+fn a_soundfont_survives_save_and_open() {
+    let dir = TempDir::new().unwrap();
+    let mut core = Core::new_empty();
+    let t = new_track(&mut core);
+    set(&mut core, &t, Some(GM), Some(0), Some(40)).expect("loads");
+    let proj = dir.path().join("song");
+    core.dispatch(
+        Command::SaveProject {
+            path: Some(proj.to_string_lossy().into_owned()),
+        },
+        user(),
+    )
+    .expect("save");
+    let mut opened = Core::new_empty();
+    opened
+        .dispatch(
+            Command::OpenProject {
+                path: proj.to_string_lossy().into_owned(),
+            },
+            user(),
+        )
+        .expect("open");
+    let Instrument::SoundFont { font, preset, .. } = instrument(&opened, &t) else {
+        panic!()
+    };
+    assert_eq!(preset, 40);
+    assert!(
+        opened.media_dir().join(&font).is_file(),
+        "font blob saved with the project"
+    );
+    opened
+        .query(Query::ListSoundfontPresets {
+            track: Some(t.clone()),
+            path: None,
+        })
+        .expect("presets still readable after open");
+}
+
+#[test]
 fn set_soundfont_errors_teach_the_fix() {
     let mut core = Core::new_empty();
     let t = new_track(&mut core);

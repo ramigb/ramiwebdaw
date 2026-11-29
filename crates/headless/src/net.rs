@@ -650,8 +650,8 @@ fn hex(hash: &[u8; 32]) -> String {
 /// live media dir — read under the dispatcher lock since it moves with
 /// save/open/join) — a peer can never pick a local path. `accept`
 /// probes the received bytes as audio (`rdaw_core::media::probe`, the
-/// same check `import_audio` runs) before renaming into place;
-/// verified-but-not-audio blobs die in the temp file.
+/// same check `import_audio` runs) or a SoundFont preset table before
+/// renaming into place; anything else dies in the temp file.
 pub(crate) struct MediaStore {
     media_rx: watch::Receiver<Option<PathBuf>>,
     tmp_seq: AtomicU64,
@@ -705,7 +705,10 @@ impl BlobStore for MediaStore {
     }
 
     fn accept(&self, hash: &[u8; 32], tmp: &Path) -> Result<(), String> {
-        rdaw_core::media::probe(tmp)?;
+        // A blob is audio or a SoundFont (`Instrument::SoundFont`).
+        if let Err(audio) = rdaw_core::media::probe(tmp) {
+            rdaw_core::soundfont::read_presets(tmp).map_err(|_| audio)?;
+        }
         let Some(dst) = self.path(hash) else {
             return Err("the host is gone".to_string());
         };
@@ -822,6 +825,29 @@ pub(crate) async fn fetch_missing(
 mod tests {
     use super::*;
     use crate::dispatch::OriginKind;
+
+    /// A synced SoundFont blob lands; a blob that is neither audio nor a
+    /// SoundFont does not.
+    #[test]
+    fn media_store_accepts_soundfonts_and_rejects_junk() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, media_rx) = watch::channel(Some(dir.path().to_path_buf()));
+        let store = MediaStore {
+            media_rx,
+            tmp_seq: AtomicU64::new(0),
+        };
+        let font = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/gm/Jnsgm2.sf2");
+        let tmp = store.temp_path(&[1; 32]);
+        std::fs::copy(font, &tmp).unwrap();
+        store
+            .accept(&[1; 32], &tmp)
+            .expect("a SoundFont is accepted");
+        assert!(store.has(&[1; 32]));
+        let tmp = store.temp_path(&[2; 32]);
+        std::fs::write(&tmp, b"not audio, not a font").unwrap();
+        assert!(store.accept(&[2; 32], &tmp).is_err());
+        assert!(!store.has(&[2; 32]));
+    }
 
     /// C-344 review: a fetch run whose session ends mid-retry stops
     /// promptly — the Weak never keeps the dead session alive — and

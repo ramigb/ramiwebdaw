@@ -212,6 +212,24 @@ describe("settings AI models", () => {
     await waitFor(() => expect(button.disabled).toBe(true));
   });
 
+  it("free SoundFonts in the manifest are not listed or fetched as AI models", async () => {
+    const transport = stubMl({
+      runtime_available: true,
+      models: [
+        { name: "clap", ready: true, downloading: false },
+        { name: "musescore_general", kind: "soundfont", ready: false, downloading: false },
+      ],
+      indexing: [],
+    });
+    const { getByTestId, queryByTestId } = renderPanel(transport);
+    await waitFor(() =>
+      expect(getByTestId("model-status-clap").textContent).toContain("Ready"),
+    );
+    expect(queryByTestId("model-status-musescore_general")).toBeNull();
+    // Nothing left to fetch: the only AI model is ready.
+    expect((getByTestId("download-models") as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("shows Downloading % and disables the button while a fetch is in flight", async () => {
     const transport = stubMl({
       runtime_available: true,

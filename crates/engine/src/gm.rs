@@ -174,7 +174,23 @@ pub(crate) fn render_note(parts: CacheKey) -> Option<Arc<[f32]>> {
     if let Some(buf) = cache().lock().ok()?.get(&parts).cloned() {
         return Some(buf);
     }
-    let (ref font, bank, program, percussion, key, vel7, gate_frames, sample_rate) = parts;
+    // Fonts are untrusted (synced blobs): a parser-accepted font with bad
+    // indices must not take the host down mid-compile.
+    let mono = catch_unwind(AssertUnwindSafe(|| render_mono(&parts))).ok()??;
+    let buf: Arc<[f32]> = mono.into();
+    if let Ok(mut cache) = cache().lock() {
+        if cache.len() >= CACHE_CAP {
+            // Buffers already handed to compiled projects stay alive through
+            // their Arcs; this only bounds future cache growth.
+            cache.clear();
+        }
+        cache.insert(parts, Arc::clone(&buf));
+    }
+    Some(buf)
+}
+
+fn render_mono(parts: &CacheKey) -> Option<Vec<f32>> {
+    let (ref font, bank, program, percussion, key, vel7, gate_frames, sample_rate) = *parts;
     let sf = font_for(font.as_deref())?;
     let mut settings = SynthesizerSettings::new(sample_rate as i32);
     settings.block_size = 64;
@@ -213,16 +229,7 @@ pub(crate) fn render_note(parts: CacheKey) -> Option<Arc<[f32]>> {
         .zip(right.iter())
         .map(|(l, r)| (l + r) * 0.5)
         .collect();
-    let buf: Arc<[f32]> = mono.into();
-    if let Ok(mut cache) = cache().lock() {
-        if cache.len() >= CACHE_CAP {
-            // Buffers already handed to compiled projects stay alive through
-            // their Arcs; this only bounds future cache growth.
-            cache.clear();
-        }
-        cache.insert(parts, Arc::clone(&buf));
-    }
-    Some(buf)
+    Some(mono)
 }
 
 #[cfg(test)]
