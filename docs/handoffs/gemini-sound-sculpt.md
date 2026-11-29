@@ -42,3 +42,20 @@
 ### How it was tested
 - `scripts/check.sh --fast`: `check.sh: OK (fast mode; Playwright skipped, not a commit gate)`
 - `npx playwright test e2e/sound-sculpt.spec.ts`: `2 passed (18.1s)`
+
+## Phase 3: Sculpt it (committed)
+### What changed and why
+- **`crates/core`**:
+  - Added `Command::SculptResynth` (per-partial gains, brightness tilt `-12..=12` dB/oct, decay stretch `0.25..=4.0`, freeze time / unfreeze, attack ms, morph amount — all validated with range-teaching errors and committed in ONE undo step).
+  - Added `Command::SetResynthMorphTarget` + `Core::land_resynth_morph_target` (host-served: analyzes a second note and attaches its compact model as the morph target in ONE undo step without modifying the source audio).
+- **`crates/engine/tests/resynth.rs`**:
+  - Added 5 offline-render tests proving each edit changes what it says: `sculpt_per_partial_gain_changes_partial_energy`, `sculpt_brightness_tilt_boosts_high_partials`, `sculpt_decay_stretch_doubles_measured_decay`, `sculpt_freeze_holds_spectrum_constant`, `sculpt_morph_blends_toward_second_model`.
+- **`crates/headless/src/dispatch.rs`**:
+  - Added `run_set_resynth_morph_target` and `sculpt_resynth_and_morph_undo_in_one_step_and_errors_teach_fix`.
+- **`ui/src/ResynthView.tsx` & `ui/src/InstrumentPanel.tsx`**:
+  - Docked Resynth sculpting panel inside the Instrument tab: interactive 2D partial bar canvas (drag to paint per-partial gains, commits once on pointerup), Brightness, Decay stretch, Freeze toggle + time slider, and Morph target picker + amount slider. Uses `theme.css` tokens (cyan `--accent`, no violet).
+  - Extended `ui/src/transport/fake.ts`, regenerated `ui/src/gen/`, and added Phase 3's Playwright story to `ui/e2e/sound-sculpt.spec.ts`.
+
+### How it was tested
+- `scripts/check.sh --fast`: `check.sh: OK (fast mode; Playwright skipped, not a commit gate)`
+- `npx playwright test e2e/sound-sculpt.spec.ts`: `3 passed (22.7s)`

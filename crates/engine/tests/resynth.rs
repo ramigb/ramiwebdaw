@@ -202,3 +202,199 @@ fn attack_splice_plays_real_attack_then_crossfades_into_body() {
     let p = rdaw_analysis::pitch(body, SR).expect("body pitch");
     assert!((p.hz - 261.6256).abs() < 3.0, "body pitch={:.2}", p.hz);
 }
+
+fn render_mono(model: ResynthModel, key: u8, dur_frames: usize) -> Vec<f32> {
+    let project = project_with_resynth(model, key, BAR_TICKS);
+    let ep = compile_with_audio(&project, SR, &AudioBuffers::default());
+    let stereo = render_offline(&ep, SR, dur_frames, 256);
+    stereo
+        .chunks_exact(2)
+        .map(|c| 0.5 * (c[0] + c[1]))
+        .collect()
+}
+
+fn base_harmonic_model() -> ResynthModel {
+    // 8 harmonics of C4 (261.63 Hz) with exponential decay tau = 0.25 s.
+    let dur = 1.0f32;
+    let n_env = 16usize;
+    let partials: Vec<ResynthPartial> = (1..=8)
+        .map(|k| {
+            let amp0 = 0.5 / (k as f32).powf(0.8);
+            let env: Vec<f32> = (0..n_env)
+                .map(|i| {
+                    let t = (i as f32 / (n_env - 1) as f32) * dur;
+                    amp0 * (-t / 0.25).exp()
+                })
+                .collect();
+            ResynthPartial {
+                freq_ratio: k as f32,
+                gain: 1.0,
+                env,
+            }
+        })
+        .collect();
+    ResynthModel {
+        source_name: "base".to_string(),
+        f0_hz: 261.6256,
+        root_key: 60,
+        duration_sec: dur,
+        partials,
+        noise_bands: Vec::new(),
+        attack_audio: None,
+        attack_ms: 0.0,
+        brightness: 0.0,
+        decay_stretch: 1.0,
+        freeze_sec: None,
+        morph_amount: 0.0,
+        morph_target: None,
+    }
+}
+
+/// Measure RMS of a slice.
+fn rms(x: &[f32]) -> f32 {
+    if x.is_empty() {
+        return 0.0;
+    }
+    (x.iter().map(|&s| s * s).sum::<f32>() / x.len() as f32).sqrt()
+}
+
+/// Measure exponential decay time constant `tau` from windowed RMS over `[t_lo, t_hi]`.
+fn measure_decay_tau(x: &[f32], t_lo: f32, t_hi: f32) -> f32 {
+    let win = (0.02 * SR as f32) as usize;
+    let mut sx = 0.0f64;
+    let mut sy = 0.0f64;
+    let mut sxx = 0.0f64;
+    let mut sxy = 0.0f64;
+    let mut cnt = 0.0f64;
+    let mut pos = (t_lo * SR as f32) as usize;
+    let end = ((t_hi * SR as f32) as usize).min(x.len().saturating_sub(win));
+    while pos < end {
+        let r = rms(&x[pos..pos + win]);
+        if r > 1e-4 {
+            let t = (pos + win / 2) as f64 / f64::from(SR);
+            let y = f64::from(r).ln();
+            sx += t;
+            sy += y;
+            sxx += t * t;
+            sxy += t * y;
+            cnt += 1.0;
+        }
+        pos += win;
+    }
+    let slope = (cnt * sxy - sx * sy) / (cnt * sxx - sx * sx);
+    (-1.0 / slope) as f32
+}
+
+#[test]
+fn sculpt_per_partial_gain_changes_partial_energy() {
+    let orig = base_harmonic_model();
+    let mut boosted = orig.clone();
+    // Boost partial 8 (2093 Hz, in the 2 kHz band) by 4x and mute partials 1..7.
+    for (i, p) in boosted.partials.iter_mut().enumerate() {
+        p.gain = if i == 7 { 3.5 } else { 0.05 };
+    }
+    let y_orig = render_mono(orig, 60, SR as usize / 2);
+    let y_boost = render_mono(boosted, 60, SR as usize / 2);
+    let b_orig = rdaw_analysis::spectrum_bands(&y_orig, SR);
+    let b_boost = rdaw_analysis::spectrum_bands(&y_boost, SR);
+    // 2 kHz band (index 6) vs 250 Hz band (index 3) jumps dramatically.
+    let diff_orig = b_orig[6] - b_orig[3];
+    let diff_boost = b_boost[6] - b_boost[3];
+    assert!(
+        diff_boost > diff_orig + 15.0,
+        "per-partial gain should boost 2kHz over 250Hz: orig={diff_orig:.1} dB, boost={diff_boost:.1} dB"
+    );
+}
+
+#[test]
+fn sculpt_brightness_tilt_boosts_high_partials() {
+    let orig = base_harmonic_model();
+    let mut bright = orig.clone();
+    bright.brightness = 9.0; // +9 dB/octave
+    let y_orig = render_mono(orig, 60, SR as usize / 2);
+    let y_bright = render_mono(bright, 60, SR as usize / 2);
+    let b_orig = rdaw_analysis::spectrum_bands(&y_orig, SR);
+    let b_bright = rdaw_analysis::spectrum_bands(&y_bright, SR);
+    // 2 kHz band (3 octaves above 250 Hz) should gain > 12 dB relative to 250 Hz.
+    let tilt_orig = b_orig[6] - b_orig[3];
+    let tilt_bright = b_bright[6] - b_bright[3];
+    assert!(
+        tilt_bright > tilt_orig + 12.0,
+        "brightness +9 dB/oct should raise 2kHz-250Hz tilt: orig={tilt_orig:.1}, bright={tilt_bright:.1}"
+    );
+}
+
+#[test]
+fn sculpt_decay_stretch_doubles_measured_decay() {
+    let orig = base_harmonic_model();
+    let mut stretched = orig.clone();
+    stretched.decay_stretch = 2.0;
+
+    let y_orig = render_mono(orig, 60, SR as usize);
+    let y_stretch = render_mono(stretched, 60, SR as usize);
+
+    let tau_orig = measure_decay_tau(&y_orig, 0.05, 0.55);
+    let tau_stretch = measure_decay_tau(&y_stretch, 0.05, 0.90);
+    let ratio = tau_stretch / tau_orig;
+    assert!(
+        (ratio - 2.0).abs() < 0.25,
+        "decay_stretch=2.0 should double tau: orig={tau_orig:.3}s, stretch={tau_stretch:.3}s (ratio={ratio:.2})"
+    );
+}
+
+#[test]
+fn sculpt_freeze_holds_spectrum_constant() {
+    let orig = base_harmonic_model();
+    let mut frozen = orig.clone();
+    frozen.freeze_sec = Some(0.05);
+
+    let y_orig = render_mono(orig, 60, SR as usize);
+    let y_frozen = render_mono(frozen, 60, SR as usize);
+
+    let early_orig = rms(&y_orig[4800..9600]);
+    let late_orig = rms(&y_orig[28800..33600]);
+    let early_frozen = rms(&y_frozen[4800..9600]);
+    let late_frozen = rms(&y_frozen[28800..33600]);
+
+    assert!(
+        late_orig < early_orig * 0.3,
+        "unfrozen note should decay: early={early_orig:.3}, late={late_orig:.3}"
+    );
+    assert!(
+        (late_frozen - early_frozen).abs() < early_frozen * 0.1,
+        "frozen note should hold steady: early={early_frozen:.3}, late={late_frozen:.3}"
+    );
+}
+
+#[test]
+fn sculpt_morph_blends_toward_second_model() {
+    use rdaw_core::ResynthMorphTarget;
+
+    let orig = base_harmonic_model();
+    let mut morphed = orig.clone();
+    // Target has strong energy at partial 8 (2093 Hz) and near-zero at fundamental.
+    let target_partials: Vec<ResynthPartial> = (1..=8)
+        .map(|k| ResynthPartial {
+            freq_ratio: k as f32,
+            gain: 1.0,
+            env: vec![if k == 8 { 0.8 } else { 0.02 }; 16],
+        })
+        .collect();
+    morphed.morph_target = Some(Box::new(ResynthMorphTarget {
+        source_name: "bright_target".to_string(),
+        partials: target_partials,
+        noise_bands: Vec::new(),
+    }));
+    morphed.morph_amount = 0.85;
+
+    let y_orig = render_mono(orig, 60, SR as usize / 2);
+    let y_morph = render_mono(morphed, 60, SR as usize / 2);
+    let b_orig = rdaw_analysis::spectrum_bands(&y_orig, SR);
+    let b_morph = rdaw_analysis::spectrum_bands(&y_morph, SR);
+    let ratio_orig = b_orig[6] - b_orig[3];
+    let ratio_morph = b_morph[6] - b_morph[3];
+    assert!(
+        ratio_morph > ratio_orig + 12.0,
+        "morph toward bright target should raise 2kHz-250Hz: orig={ratio_orig:.1}, morph={ratio_morph:.1}"
+    );
+}

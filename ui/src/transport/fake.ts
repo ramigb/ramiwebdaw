@@ -355,7 +355,7 @@ const TICKET_PARSE_HINT =
 const FAKE_PEER_ID = "fakehost";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, duplicate_range, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, replace_audio, add_library_folder, remove_library_folder, download_model, split_stems, resynthesize_note, resynth_instrument, cancel_job, hum_to_notes, transcribe_audio, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, duplicate_range, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, replace_audio, add_library_folder, remove_library_folder, download_model, split_stems, resynthesize_note, resynth_instrument, sculpt_resynth, set_resynth_morph_target, cancel_job, hum_to_notes, transcribe_audio, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, list_library_dir, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers, get_mcp_server, describe_tool";
 
@@ -8318,6 +8318,114 @@ export class FakeTransport implements Transport {
             root_key: 60,
             partials: 2,
             summary: `Created playable resynth instrument from "${base}" (261.6 Hz, root MIDI 60, 2 partials, 30 ms attack splice)`,
+          },
+          true,
+        );
+      }
+      case "sculpt_resynth": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (track === undefined) {
+          return err("not_found", this.unknownTrackMessage(args.track));
+        }
+        const inst =
+          track.kind.type === "instrument"
+            ? (track.kind.instrument as unknown as {
+                type?: string;
+                model?: Record<string, unknown>;
+              })
+            : undefined;
+        if (inst?.type !== "resynth" || !inst.model) {
+          return err(
+            "invalid_args",
+            `track ${JSON.stringify(args.track)} is not a resynth instrument`,
+          );
+        }
+        const m = inst.model;
+        if (typeof args.brightness === "number") m.brightness = args.brightness;
+        if (typeof args.decay_stretch === "number")
+          m.decay_stretch = args.decay_stretch;
+        if (args.unfreeze === true) m.freeze_sec = null;
+        else if (typeof args.freeze_sec === "number")
+          m.freeze_sec = args.freeze_sec;
+        if (typeof args.morph_amount === "number")
+          m.morph_amount = args.morph_amount;
+        if (typeof args.attack_ms === "number") m.attack_ms = args.attack_ms;
+        if (Array.isArray(args.partial_gains) && Array.isArray(m.partials)) {
+          for (const e of args.partial_gains as {
+            index?: number;
+            gain?: number;
+          }[]) {
+            if (
+              typeof e.index === "number" &&
+              typeof e.gain === "number" &&
+              m.partials[e.index]
+            ) {
+              (m.partials[e.index] as { gain: number }).gain = e.gain;
+            }
+          }
+        }
+        return ok(
+          {
+            track_id: track.id,
+            brightness: m.brightness,
+            decay_stretch: m.decay_stretch,
+            freeze_sec: m.freeze_sec,
+            morph_amount: m.morph_amount,
+            attack_ms: m.attack_ms,
+          },
+          true,
+        );
+      }
+      case "set_resynth_morph_target": {
+        const track = this.project.tracks.find((t) => t.id === args.track);
+        if (track === undefined) {
+          return err("not_found", this.unknownTrackMessage(args.track));
+        }
+        const inst =
+          track.kind.type === "instrument"
+            ? (track.kind.instrument as unknown as {
+                type?: string;
+                model?: Record<string, unknown>;
+              })
+            : undefined;
+        if (inst?.type !== "resynth" || !inst.model) {
+          return err(
+            "invalid_args",
+            `track ${JSON.stringify(args.track)} is not a resynth instrument`,
+          );
+        }
+        const resClip = this.findClip(args.audio)?.clip;
+        const audioId =
+          resClip?.type === "audio_clip"
+            ? resClip.takes[resClip.active]?.audio
+            : args.audio;
+        const file =
+          typeof audioId === "string"
+            ? this.project.audio[audioId]
+            : undefined;
+        if (file === undefined) {
+          return err("invalid_args", this.unknownAudioMessage(args.audio));
+        }
+        const base = file.name.replace(/\.[^.]+$/, "") || "target";
+        inst.model.morph_target = {
+          source_name: base,
+          partials: [{ freq_ratio: 1, gain: 1, env: [0.5, 0.25, 0] }],
+          noise_bands: [],
+        };
+        if (typeof args.amount === "number") {
+          inst.model.morph_amount = args.amount;
+        } else if (
+          typeof inst.model.morph_amount !== "number" ||
+          inst.model.morph_amount <= 0
+        ) {
+          inst.model.morph_amount = 0.5;
+        }
+        return ok(
+          {
+            track_id: track.id,
+            target_name: base,
+            target_partials: 1,
+            morph_amount: inst.model.morph_amount,
           },
           true,
         );

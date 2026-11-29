@@ -876,6 +876,27 @@
               }
             ]
           },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
             "properties": {
@@ -1241,6 +1262,27 @@
                 "type": "string"
               }
             ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
           },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
@@ -2571,6 +2613,27 @@
               }
             ]
           },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
             "properties": {
@@ -2934,6 +2997,27 @@
                 "type": "string"
               }
             ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
           },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
@@ -3381,6 +3465,27 @@
                 "type": "string"
               }
             ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
           },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
@@ -3951,6 +4056,27 @@
                 "type": "string"
               }
             ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
           },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
@@ -4874,6 +5000,27 @@
               }
             ]
           },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
             "properties": {
@@ -5210,6 +5357,27 @@
                 "type": "string"
               }
             ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
           },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
@@ -5841,6 +6009,27 @@
               }
             ]
           },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
             "properties": {
@@ -6438,6 +6627,27 @@
               }
             ]
           },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
             "properties": {
@@ -6792,6 +7002,27 @@
               }
             ]
           },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
             "properties": {
@@ -7135,6 +7366,27 @@
               }
             ]
           },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
             "properties": {
@@ -7217,6 +7469,793 @@
       },
       "kind": "command",
       "name": "resynth_instrument"
+    },
+    {
+      "description": "Sculpt a `resynth` instrument's model in ONE undo step: adjust\nper-partial gains, spectral brightness tilt (`-12..=12` dB/oct),\ndecay stretch (`0.25..=4.0`), envelope freeze time (`0..=duration_sec`\nor `unfreeze: true`), attack splice length (`0..=100` ms), or morph\nblend (`0..=1`). Omit any field to leave it unchanged.\n\nExample: `{\"cmd\":\"sculpt_resynth\",\"args\":{\"track\":\"t2\",\"brightness\":3.0,\"decay_stretch\":1.5}}`",
+      "input_schema": {
+        "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
+          "AutomationPoint": {
+            "description": "One breakpoint of an [`AutomationLane`]: the target's value at a\ntick, linear to the next point.",
+            "properties": {
+              "ticks": {
+                "description": "Position on the track timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "The target's value at `ticks` — in the target's native units\n(dB for volume/send, −1–1 for pan, the param's units otherwise).",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "ticks",
+              "value"
+            ],
+            "type": "object"
+          },
+          "AutomationTarget": {
+            "description": "What an [`AutomationLane`] drives — serde-tagged by `\"kind\"`\n(`\"volume\"`, `\"pan\"`, `\"send\"`, `\"instrument_param\"`,\n`\"effect_param\"`). Every target lives on the lane's own track;\n`send` resolves against `project.returns` by id.",
+            "oneOf": [
+              {
+                "description": "The track's strip volume in dB\n([`STRIP_VOLUME_MIN_DB`]..=[`STRIP_VOLUME_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "volume",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The track's strip pan ([`STRIP_PAN_MIN`]..=[`STRIP_PAN_MAX`]).",
+                "properties": {
+                  "kind": {
+                    "const": "pan",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The send level into one return bus in dB\n([`SEND_MIN_DB`]..=[`SEND_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "send",
+                    "type": "string"
+                  },
+                  "return_id": {
+                    "description": "The return bus the send feeds (a `project.returns[].id`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "return_id"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One numeric param of the track's instrument: a\n[`crate::params::SYNTH_PARAMS`] id on a synth, or `\"root\"`\n(0–127) on a melodic sampler. Kits, slicers and audio tracks\nhave no automatable instrument params.",
+                "properties": {
+                  "kind": {
+                    "const": "instrument_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "The param id — the valid ids depend on the instrument kind\n(`list_param_descriptors` reports them).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One param of an effect on the track's strip.",
+                "properties": {
+                  "effect": {
+                    "description": "The effect id (a `strip.fx[].id` on the same track).",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "effect_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "A param id of that effect's kind (`list_effect_kinds`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "effect",
+                  "param"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "EnergyPoint": {
+            "description": "One breakpoint of the project's energy curve (see\n[`Project::energy`]): the value at `tick`, linear to the next point.\nValidity invariants (kept by `set_energy_points` and materialize):\nsorted by `tick`, unique ticks, `value` in 0..=1, at most\n[`ENERGY_POINTS_MAX`] points.",
+            "properties": {
+              "tick": {
+                "description": "Position on the song timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "Energy at `tick`, 0..=1: 0 = sparse (little playing), 1 = full\n(everything playing).",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "tick",
+              "value"
+            ],
+            "type": "object"
+          },
+          "NewNote": {
+            "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "len": {
+                "description": "Note length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Start offset in ticks from the pattern start, < the pattern's\n`length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "start",
+              "len"
+            ],
+            "type": "object"
+          },
+          "NoteUpdate": {
+            "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "New pitch offset in semitones.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Id of the note to change (from `add_notes` → `note_ids` or\n`get_pattern` → `notes[].id`).",
+                "type": "string"
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "len": {
+                "default": null,
+                "description": "New length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New start offset in ticks, < the pattern's `length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "vel": {
+                "default": null,
+                "description": "New velocity, 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "PadMode": {
+            "description": "How a pad plays its sample. Serializes as `\"one_shot\"` or `\"gated\"`.",
+            "oneOf": [
+              {
+                "const": "one_shot",
+                "description": "Play the sample to the end regardless of the note length (default).",
+                "type": "string"
+              },
+              {
+                "const": "gated",
+                "description": "Stop the sample at note-off (the release stage still applies).",
+                "type": "string"
+              }
+            ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "attack_ms": {
+            "description": "Attack splice length in ms (`0.0..=100.0`).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "brightness": {
+            "description": "Spectral brightness tilt in dB/octave (`-12.0..=12.0`).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "decay_stretch": {
+            "description": "Decay time stretch factor (`0.25..=4.0`, `2.0` doubles decay).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "freeze_sec": {
+            "description": "Freeze the partial/noise envelopes at this time in seconds\n(`0.0..=duration_sec`).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "morph_amount": {
+            "description": "Morph blend toward the track's morph target (`0.0..=1.0`).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "partial_gains": {
+            "description": "Per-partial gain edits (`index` 0-based, `gain` `0.0..=4.0`).",
+            "items": {
+              "$ref": "#/$defs/PartialGainEdit"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "track": {
+            "description": "Id of an instrument track whose instrument is `resynth`.",
+            "type": "string"
+          },
+          "unfreeze": {
+            "description": "Set `true` to clear `freeze_sec` and resume normal envelope decay.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "track"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "sculpt_resynth"
+    },
+    {
+      "description": "Analyze a second pitched note (audio id or clip id) and attach it as\nthe morph target of an existing `resynth` instrument track in ONE undo\nstep. Never modifies the source audio file. Served by the host.\n\nExample: `{\"cmd\":\"set_resynth_morph_target\",\"args\":{\"track\":\"t2\",\"audio\":\"a9b1c2\",\"amount\":0.5}}`",
+      "input_schema": {
+        "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
+          "AutomationPoint": {
+            "description": "One breakpoint of an [`AutomationLane`]: the target's value at a\ntick, linear to the next point.",
+            "properties": {
+              "ticks": {
+                "description": "Position on the track timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "The target's value at `ticks` — in the target's native units\n(dB for volume/send, −1–1 for pan, the param's units otherwise).",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "ticks",
+              "value"
+            ],
+            "type": "object"
+          },
+          "AutomationTarget": {
+            "description": "What an [`AutomationLane`] drives — serde-tagged by `\"kind\"`\n(`\"volume\"`, `\"pan\"`, `\"send\"`, `\"instrument_param\"`,\n`\"effect_param\"`). Every target lives on the lane's own track;\n`send` resolves against `project.returns` by id.",
+            "oneOf": [
+              {
+                "description": "The track's strip volume in dB\n([`STRIP_VOLUME_MIN_DB`]..=[`STRIP_VOLUME_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "volume",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The track's strip pan ([`STRIP_PAN_MIN`]..=[`STRIP_PAN_MAX`]).",
+                "properties": {
+                  "kind": {
+                    "const": "pan",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The send level into one return bus in dB\n([`SEND_MIN_DB`]..=[`SEND_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "send",
+                    "type": "string"
+                  },
+                  "return_id": {
+                    "description": "The return bus the send feeds (a `project.returns[].id`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "return_id"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One numeric param of the track's instrument: a\n[`crate::params::SYNTH_PARAMS`] id on a synth, or `\"root\"`\n(0–127) on a melodic sampler. Kits, slicers and audio tracks\nhave no automatable instrument params.",
+                "properties": {
+                  "kind": {
+                    "const": "instrument_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "The param id — the valid ids depend on the instrument kind\n(`list_param_descriptors` reports them).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One param of an effect on the track's strip.",
+                "properties": {
+                  "effect": {
+                    "description": "The effect id (a `strip.fx[].id` on the same track).",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "effect_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "A param id of that effect's kind (`list_effect_kinds`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "effect",
+                  "param"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "EnergyPoint": {
+            "description": "One breakpoint of the project's energy curve (see\n[`Project::energy`]): the value at `tick`, linear to the next point.\nValidity invariants (kept by `set_energy_points` and materialize):\nsorted by `tick`, unique ticks, `value` in 0..=1, at most\n[`ENERGY_POINTS_MAX`] points.",
+            "properties": {
+              "tick": {
+                "description": "Position on the song timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "Energy at `tick`, 0..=1: 0 = sparse (little playing), 1 = full\n(everything playing).",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "tick",
+              "value"
+            ],
+            "type": "object"
+          },
+          "NewNote": {
+            "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "len": {
+                "description": "Note length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Start offset in ticks from the pattern start, < the pattern's\n`length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "start",
+              "len"
+            ],
+            "type": "object"
+          },
+          "NoteUpdate": {
+            "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "New pitch offset in semitones.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Id of the note to change (from `add_notes` → `note_ids` or\n`get_pattern` → `notes[].id`).",
+                "type": "string"
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "len": {
+                "default": null,
+                "description": "New length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New start offset in ticks, < the pattern's `length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "vel": {
+                "default": null,
+                "description": "New velocity, 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "PadMode": {
+            "description": "How a pad plays its sample. Serializes as `\"one_shot\"` or `\"gated\"`.",
+            "oneOf": [
+              {
+                "const": "one_shot",
+                "description": "Play the sample to the end regardless of the note length (default).",
+                "type": "string"
+              },
+              {
+                "const": "gated",
+                "description": "Stop the sample at note-off (the release stage still applies).",
+                "type": "string"
+              }
+            ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "description": "Optional initial morph blend (`0.0..=1.0`).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "audio": {
+            "description": "Audio id or audio clip id of the second note to morph toward.",
+            "type": "string"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SecRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional `{start_sec, end_sec}` slice in seconds."
+          },
+          "track": {
+            "description": "Id of an instrument track whose instrument is `resynth`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "audio"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_resynth_morph_target"
     },
     {
       "description": "Cancel a running background job — a `split_stems` stem split\nor a `record_bars` take (`hum_to_notes`/`beatbox_to_pattern`\nreturn `job_id`s like `\"capture-<n>\"`).\n\n`job_id`: the id the background command returned. A\nstill-running job stops and this returns\n`{\"job_id\",\"state\":\"cancelled\"}`; a job that already ended\nreturns its final state (`\"done\"`, `\"cancelled\"` or `\"error\"`)\ninstead — check `job_status` for the full record. Cancelling\na running `record_bars` take also returns the transport to the\nstate it had when the take armed (the `stop` transport command\ndoes the same). Cancelling a finished job never removes what\nalready landed — `undo` does. Runtime only, NOT undoable.\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"cmd\":\"cancel_job\",\"args\":{\"job_id\":\"capture-1\"}}`",
@@ -7553,6 +8592,27 @@
                 "type": "string"
               }
             ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
           },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
@@ -8080,6 +9140,27 @@
                 "type": "string"
               }
             ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
           },
           "SecRange": {
             "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",

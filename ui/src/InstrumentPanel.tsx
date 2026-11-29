@@ -33,6 +33,7 @@ import {
   type PatternView,
 } from "./openPattern";
 import SlicerView from "./SlicerView";
+import { ResynthView, type ResynthModelView } from "./ResynthView";
 import PluginControls from "./PluginControls";
 import Knob, { knobColor } from "./Knob";
 import { baseName } from "./Browser";
@@ -1760,18 +1761,32 @@ export default function InstrumentPanel(props: {
             </div>
           </Show>
           <Show when={kind() === "resynth"}>
-            <div class="iparam" data-testid="resynth-panel">
-              <span class="iparam-hint">
-                Resynth:{" "}
-                {String(
-                  (
-                    track()?.kind?.instrument as
-                      | { model?: { source_name?: unknown } }
-                      | undefined
-                  )?.model?.source_name ?? "note",
-                )}
-              </span>
-            </div>
+            {(() => {
+              const raw = (
+                track()?.kind?.instrument as
+                  | { model?: ResynthModelView }
+                  | undefined
+              )?.model;
+              const tid = trackId();
+              if (!raw || !tid) return null;
+              const audioMap = props.context()?.project?.audio ?? {};
+              const audioList = Object.values(audioMap)
+                .filter(
+                  (a) =>
+                    typeof a?.id === "string" && typeof a?.name === "string",
+                )
+                .map((a) => ({ id: a.id, name: a.name }));
+              return (
+                <ResynthView
+                  trackId={tid}
+                  model={raw}
+                  audioList={audioList}
+                  transport={props.transport}
+                  readOnly={readOnly()}
+                  onError={(m) => setError(m)}
+                />
+              );
+            })()}
           </Show>
           <Show when={kind() === "slicer"}>
             <SlicerView

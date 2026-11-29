@@ -1981,6 +1981,21 @@ impl Dispatcher {
                         changed: true,
                     });
                 }
+                if let Command::SetResynthMorphTarget {
+                    track,
+                    audio,
+                    range,
+                    amount,
+                } = &cmd
+                {
+                    let value = self.run_set_resynth_morph_target(
+                        track, audio, *range, *amount, &origin, before,
+                    )?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: true,
+                    });
+                }
                 if let Command::CancelJob { job_id } = &cmd {
                     // Capture jobs are the dispatcher's own table —
                     // checked first so a running take is aborted (its
@@ -2907,6 +2922,42 @@ impl Dispatcher {
             obj.insert("partials".to_string(), json!(partials));
             obj.insert("summary".to_string(), json!(summary));
         }
+        Ok(v)
+    }
+
+    /// Host-served `set_resynth_morph_target`: analyze a second pitched note
+    /// and attach it as the morph target of an existing `resynth` track in ONE
+    /// undo step.
+    fn run_set_resynth_morph_target(
+        &mut self,
+        track: &str,
+        audio: &str,
+        range: Option<rdaw_core::SecRange>,
+        amount: Option<f64>,
+        origin: &Origin,
+        before: Option<TransportState>,
+    ) -> Result<Value, CoreError> {
+        let region = self.core.validate_audio_region(audio, range)?;
+        let (rate, samples) = decode_audio_region_mono(&region)?;
+        let analysis = rdaw_analysis::analyze_note(&samples, rate).map_err(|msg| {
+            CoreError::new(
+                "invalid_args",
+                format!(
+                    "set_resynth_morph_target failed on \"{}\" ({}): {msg}. Pass a single pitched note or narrow `range`",
+                    region.name, region.audio_id
+                ),
+            )
+        })?;
+        let compact = rdaw_core::ResynthModel::from_analysis(region.name.clone(), &analysis, None);
+        let target = rdaw_core::ResynthMorphTarget {
+            source_name: compact.source_name,
+            partials: compact.partials,
+            noise_bands: compact.noise_bands,
+        };
+        let v = self
+            .core
+            .land_resynth_morph_target(track, target, amount, origin)?;
+        self.push_project_change(before)?;
         Ok(v)
     }
 
@@ -5035,6 +5086,8 @@ mod tests {
                 "split_stems",
                 "resynthesize_note",
                 "resynth_instrument",
+                "sculpt_resynth",
+                "set_resynth_morph_target",
                 "cancel_job",
                 "hum_to_notes",
                 "transcribe_audio",
@@ -9085,5 +9138,131 @@ mod tests {
             .call("resynth_instrument", json!({"audio": "nope"}))
             .unwrap_err();
         assert!(err.message.contains(&audio_id), "{}", err.message);
+    }
+
+    #[test]
+    fn sculpt_resynth_and_morph_undo_in_one_step_and_errors_teach_fix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let make_wav = |name: &str, f0: f64| {
+            let path = tmp.path().join(name);
+            let sr = 48_000u32;
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: sr,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(&path, spec).unwrap();
+            for i in 0..(sr / 2) {
+                let t = i as f64 / f64::from(sr);
+                let s = 0.4 * (-t / 0.35).exp() * (2.0 * std::f64::consts::PI * f0 * t).sin()
+                    + 0.2 * (-t / 0.25).exp() * (2.0 * std::f64::consts::PI * 2.0 * f0 * t).sin();
+                w.write_sample(s as f32).unwrap();
+            }
+            w.finalize().unwrap();
+            path
+        };
+        let wav_a = make_wav("note_a.wav", 261.6256);
+        let wav_b = make_wav("note_b.wav", 329.6276);
+        let bytes_b = std::fs::read(&wav_b).unwrap();
+
+        let mut d = Dispatcher::new(Core::new(), None, OriginKind::User);
+        let aid_a = d
+            .call("import_audio", json!({"path": wav_a.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let aid_b = d
+            .call("import_audio", json!({"path": wav_b.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let track_id = d
+            .call("resynth_instrument", json!({"audio": aid_a}))
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Sculpt brightness + decay + partial gain + freeze in ONE undo step.
+        let s = d
+            .call(
+                "sculpt_resynth",
+                json!({
+                    "track": track_id,
+                    "brightness": 6.0,
+                    "decay_stretch": 2.0,
+                    "freeze_sec": 0.1,
+                    "partial_gains": [{"index": 0, "gain": 2.0}]
+                }),
+            )
+            .unwrap();
+        assert!(s.changed);
+        assert_eq!(s.value["brightness"], json!(6.0));
+        assert_eq!(s.value["decay_stretch"], json!(2.0));
+
+        // Undo reverts all sculpted fields in ONE step.
+        d.call("undo", json!({})).unwrap();
+        let proj = d.core.project();
+        let tr = proj.tracks.iter().find(|t| t.id == track_id).unwrap();
+        let TrackKind::Instrument {
+            instrument: Instrument::Resynth { model },
+        } = &tr.kind
+        else {
+            panic!("expected resynth");
+        };
+        assert_eq!(model.brightness, 0.0);
+        assert_eq!(model.decay_stretch, 1.0);
+        assert!(model.freeze_sec.is_none());
+        assert_eq!(model.partials[0].gain, 1.0);
+
+        // Set morph target lands in ONE undo step and leaves source untouched.
+        let m = d
+            .call(
+                "set_resynth_morph_target",
+                json!({"track": track_id, "audio": aid_b, "amount": 0.6}),
+            )
+            .unwrap();
+        assert!(m.changed);
+        assert_eq!(m.value["target_name"], json!("note_b"));
+        assert_eq!(std::fs::read(&wav_b).unwrap(), bytes_b);
+
+        d.call("undo", json!({})).unwrap();
+        let proj = d.core.project();
+        let tr = proj.tracks.iter().find(|t| t.id == track_id).unwrap();
+        let TrackKind::Instrument {
+            instrument: Instrument::Resynth { model },
+        } = &tr.kind
+        else {
+            panic!("expected resynth");
+        };
+        assert!(model.morph_target.is_none());
+
+        // Errors teach the fix: out-of-range brightness names range; bad index names count.
+        let err = d
+            .call(
+                "sculpt_resynth",
+                json!({"track": track_id, "brightness": 99.0}),
+            )
+            .unwrap_err();
+        assert!(
+            err.message.contains("-12") && err.message.contains("12"),
+            "{}",
+            err.message
+        );
+
+        let err = d
+            .call(
+                "sculpt_resynth",
+                json!({"track": track_id, "partial_gains": [{"index": 999, "gain": 1.0}]}),
+            )
+            .unwrap_err();
+        assert!(err.message.contains("partials"), "{}", err.message);
     }
 }

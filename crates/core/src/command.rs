@@ -2951,6 +2951,58 @@ pub enum Command {
         name: Option<String>,
     },
 
+    /// Sculpt a `resynth` instrument's model in ONE undo step: adjust
+    /// per-partial gains, spectral brightness tilt (`-12..=12` dB/oct),
+    /// decay stretch (`0.25..=4.0`), envelope freeze time (`0..=duration_sec`
+    /// or `unfreeze: true`), attack splice length (`0..=100` ms), or morph
+    /// blend (`0..=1`). Omit any field to leave it unchanged.
+    ///
+    /// Example: `{"cmd":"sculpt_resynth","args":{"track":"t2","brightness":3.0,"decay_stretch":1.5}}`
+    SculptResynth {
+        /// Id of an instrument track whose instrument is `resynth`.
+        track: String,
+        /// Per-partial gain edits (`index` 0-based, `gain` `0.0..=4.0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        partial_gains: Option<Vec<PartialGainEdit>>,
+        /// Spectral brightness tilt in dB/octave (`-12.0..=12.0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brightness: Option<f64>,
+        /// Decay time stretch factor (`0.25..=4.0`, `2.0` doubles decay).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decay_stretch: Option<f64>,
+        /// Freeze the partial/noise envelopes at this time in seconds
+        /// (`0.0..=duration_sec`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        freeze_sec: Option<f64>,
+        /// Set `true` to clear `freeze_sec` and resume normal envelope decay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unfreeze: Option<bool>,
+        /// Morph blend toward the track's morph target (`0.0..=1.0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        morph_amount: Option<f64>,
+        /// Attack splice length in ms (`0.0..=100.0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attack_ms: Option<f64>,
+    },
+
+    /// Analyze a second pitched note (audio id or clip id) and attach it as
+    /// the morph target of an existing `resynth` instrument track in ONE undo
+    /// step. Never modifies the source audio file. Served by the host.
+    ///
+    /// Example: `{"cmd":"set_resynth_morph_target","args":{"track":"t2","audio":"a9b1c2","amount":0.5}}`
+    SetResynthMorphTarget {
+        /// Id of an instrument track whose instrument is `resynth`.
+        track: String,
+        /// Audio id or audio clip id of the second note to morph toward.
+        audio: String,
+        /// Optional `{start_sec, end_sec}` slice in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+        /// Optional initial morph blend (`0.0..=1.0`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<f64>,
+    },
+
     /// Cancel a running background job — a `split_stems` stem split
     /// or a `record_bars` take (`hum_to_notes`/`beatbox_to_pattern`
     /// return `job_id`s like `"capture-<n>"`).
@@ -3548,6 +3600,8 @@ impl Command {
             Command::SplitStems { .. } => "split_stems",
             Command::ResynthesizeNote { .. } => "resynthesize_note",
             Command::ResynthInstrument { .. } => "resynth_instrument",
+            Command::SculptResynth { .. } => "sculpt_resynth",
+            Command::SetResynthMorphTarget { .. } => "set_resynth_morph_target",
             Command::CancelJob { .. } => "cancel_job",
             Command::HumToNotes { .. } => "hum_to_notes",
             Command::TranscribeAudio { .. } => "transcribe_audio",
@@ -3654,6 +3708,8 @@ impl Command {
                 | Command::ReplaceAudio { .. }
                 | Command::ResynthesizeNote { .. }
                 | Command::ResynthInstrument { .. }
+                | Command::SculptResynth { .. }
+                | Command::SetResynthMorphTarget { .. }
         )
     }
 }
@@ -3735,6 +3791,15 @@ pub struct SecRange {
     pub start_sec: f64,
     /// End in seconds (exclusive), > `start_sec`.
     pub end_sec: f64,
+}
+
+/// One per-partial gain edit for `sculpt_resynth`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PartialGainEdit {
+    /// 0-based partial index in `model.partials` (`0..partials.len()`).
+    pub index: usize,
+    /// Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).
+    pub gain: f64,
 }
 
 /// A read of project state, run via [`Core::query`](crate::Core::query).
@@ -5218,6 +5283,28 @@ mod tests {
                     name: None,
                 },
                 "resynth_instrument",
+            ),
+            (
+                Command::SculptResynth {
+                    track: String::new(),
+                    partial_gains: None,
+                    brightness: None,
+                    decay_stretch: None,
+                    freeze_sec: None,
+                    unfreeze: None,
+                    morph_amount: None,
+                    attack_ms: None,
+                },
+                "sculpt_resynth",
+            ),
+            (
+                Command::SetResynthMorphTarget {
+                    track: String::new(),
+                    audio: String::new(),
+                    range: None,
+                    amount: None,
+                },
+                "set_resynth_morph_target",
             ),
             (
                 Command::CancelJob {

@@ -219,4 +219,77 @@ test.describe("Sound sculpt: Phase 1 — resynthesize a one-note sample", () => 
       await cleanup(page);
     }
   });
+
+  test("Phase 3: sculpt partials on canvas, adjust brightness/decay/freeze, undo in one step", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("playlist")).toBeVisible({
+      timeout: 15_000,
+    });
+
+    try {
+      const imp = (await engine(page, {
+        cmd: "import_audio",
+        args: { path: wavPath },
+      })) as { audio_id: string };
+      const built = (await engine(page, {
+        cmd: "resynth_instrument",
+        args: { audio: imp.audio_id },
+      })) as { track_id: string };
+      await engine(page, {
+        cmd: "show",
+        args: { view: "playlist", target: built.track_id },
+      });
+
+      const panel = page.getByTestId("resynth-panel");
+      await expect(panel).toBeVisible({ timeout: 10_000 });
+
+      // 1. Paint on the partial canvas (drag commits once on pointerup).
+      const canvas = page.getByTestId("resynth-partials-canvas");
+      await expect(canvas).toBeVisible();
+      const box = (await canvas.boundingBox())!;
+      await page.mouse.move(box.x + 15, box.y + 8);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 60, box.y + box.height - 6);
+      await page.mouse.up();
+
+      // 2. Adjust brightness slider (fill fires input + change).
+      const bright = page.getByTestId("resynth-brightness");
+      await bright.fill("6");
+
+      // 3. Toggle freeze on.
+      await page.getByTestId("resynth-freeze-toggle").click();
+      await expect(page.getByTestId("resynth-freeze-sec")).toBeVisible();
+
+      await expectNoRawError(page);
+
+      // Verify doc reflects brightness = 6 and freeze_sec != null.
+      await expect
+        .poll(async () => {
+          const ctx = (await getContext(page)) as {
+            project: {
+              tracks: {
+                id: string;
+                kind?: {
+                  instrument?: {
+                    model?: { brightness?: number; freeze_sec?: number | null };
+                  };
+                };
+              }[];
+            };
+          };
+          const m = ctx.project.tracks.find((t) => t.id === built.track_id)
+            ?.kind?.instrument?.model;
+          return m?.brightness === 6 && m?.freeze_sec !== null;
+        })
+        .toBe(true);
+
+      // Undo unfreezes in one step.
+      await engine(page, { cmd: "undo", args: {} });
+      await expect(page.getByTestId("resynth-freeze-sec")).toBeHidden();
+    } finally {
+      await cleanup(page);
+    }
+  });
 });

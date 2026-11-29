@@ -26,7 +26,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::capture::{self, BeatHit, BeatLabel, HumNote};
-use crate::command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
+use crate::command::{
+    AutoSliceMethod, Command, NewNote, NoteUpdate, PartialGainEdit, Query, SecRange, TickRange,
+};
 use crate::conflict::{self, Conflict};
 use crate::dice;
 use crate::doc::{
@@ -46,16 +48,18 @@ use crate::media;
 use crate::model::{
     mean_energy, slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget,
     ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument, Note, Pad, PadMode, Pattern,
-    PatternOrigin, PluginRef, PluginSlot, Project, ResynthModel, ResynthPartial, ReturnBus,
-    SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX,
-    AUTOMATION_POINTS_MAX, BAR_TICKS, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
-    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, ENERGY_POINTS_MAX,
-    FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
-    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
-    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
-    PATTERN_LEN_STEP, PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS,
-    SLICER_ROOT_DEFAULT, STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN,
-    STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    PatternOrigin, PluginRef, PluginSlot, Project, ResynthModel, ResynthMorphTarget,
+    ResynthPartial, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole,
+    AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, BAR_TICKS, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
+    CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY,
+    ENERGY_POINTS_MAX, FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS,
+    PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN,
+    PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX,
+    PATTERN_LEN_MIN, PATTERN_LEN_STEP, PPQ, RESYNTH_ATTACK_MAX_MS, RESYNTH_BRIGHTNESS_MAX,
+    RESYNTH_BRIGHTNESS_MIN, RESYNTH_DECAY_MAX, RESYNTH_DECAY_MIN, RESYNTH_PARTIAL_GAIN_MAX,
+    SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT, STEP_TICKS,
+    STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB,
+    TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::taste::{self, TasteStore, TASTE_NOTES_MAX, TASTE_NOTE_MAX_CHARS};
@@ -1933,6 +1937,30 @@ impl Core {
                 "engine_required",
                 "resynth_instrument needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            Command::SetResynthMorphTarget { .. } => Err(CoreError::new(
+                "engine_required",
+                "set_resynth_morph_target needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::SculptResynth {
+                track,
+                partial_gains,
+                brightness,
+                decay_stretch,
+                freeze_sec,
+                unfreeze,
+                morph_amount,
+                attack_ms,
+            } => self.sculpt_resynth(
+                &track,
+                partial_gains.as_deref(),
+                brightness,
+                decay_stretch,
+                freeze_sec,
+                unfreeze.unwrap_or(false),
+                morph_amount,
+                attack_ms,
+                origin,
+            ),
             Command::CancelJob { .. } => Err(CoreError::new(
                 "engine_required",
                 "cancel_job needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
@@ -4281,6 +4309,219 @@ impl Core {
                 "clip_id": cid_ret,
             }))
         }
+    }
+
+    /// `sculpt_resynth`: validate and apply edits to an `Instrument::Resynth`
+    /// track's model in ONE undo step.
+    #[allow(clippy::too_many_arguments)]
+    fn sculpt_resynth(
+        &mut self,
+        track: &str,
+        partial_gains: Option<&[PartialGainEdit]>,
+        brightness: Option<f64>,
+        decay_stretch: Option<f64>,
+        freeze_sec: Option<f64>,
+        unfreeze: bool,
+        morph_amount: Option<f64>,
+        attack_ms: Option<f64>,
+        origin: Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        let project = self.doc.materialize().project;
+        let idx = project
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument {
+            instrument: Instrument::Resynth { model },
+        } = &project.tracks[idx].kind
+        else {
+            let resynth_ids: Vec<String> = project
+                .tracks
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        &t.kind,
+                        TrackKind::Instrument {
+                            instrument: Instrument::Resynth { .. }
+                        }
+                    )
+                })
+                .map(|t| format!("{} (\"{}\")", t.id, t.name))
+                .collect();
+            return Err(invalid_args(if resynth_ids.is_empty() {
+                format!(
+                    "track \"{track}\" is not a resynth instrument and the project has no resynth tracks yet — create one with resynth_instrument first"
+                )
+            } else {
+                format!(
+                    "track \"{track}\" is not a resynth instrument. Valid resynth tracks: {}",
+                    resynth_ids.join(", ")
+                )
+            }));
+        };
+
+        let mut next = model.clone();
+        if let Some(edits) = partial_gains {
+            let n = next.partials.len();
+            for e in edits {
+                if e.index >= n {
+                    return Err(invalid_args(format!(
+                        "partial index {} out of range — this model has {n} partials (valid indices 0..={})",
+                        e.index,
+                        n.saturating_sub(1)
+                    )));
+                }
+                if !e.gain.is_finite() || e.gain < 0.0 || e.gain > RESYNTH_PARTIAL_GAIN_MAX {
+                    return Err(invalid_args(format!(
+                        "partial gain {} out of range — must be finite in 0.0..={RESYNTH_PARTIAL_GAIN_MAX}",
+                        e.gain
+                    )));
+                }
+                next.partials[e.index].gain = e.gain as f32;
+            }
+        }
+        if let Some(b) = brightness {
+            if !b.is_finite() || !(RESYNTH_BRIGHTNESS_MIN..=RESYNTH_BRIGHTNESS_MAX).contains(&b) {
+                return Err(invalid_args(format!(
+                    "brightness {b} out of range — must be finite in {RESYNTH_BRIGHTNESS_MIN}..={RESYNTH_BRIGHTNESS_MAX} dB/oct"
+                )));
+            }
+            next.brightness = b as f32;
+        }
+        if let Some(d) = decay_stretch {
+            if !d.is_finite() || !(RESYNTH_DECAY_MIN..=RESYNTH_DECAY_MAX).contains(&d) {
+                return Err(invalid_args(format!(
+                    "decay_stretch {d} out of range — must be finite in {RESYNTH_DECAY_MIN}..={RESYNTH_DECAY_MAX}"
+                )));
+            }
+            next.decay_stretch = d as f32;
+        }
+        if unfreeze {
+            next.freeze_sec = None;
+        } else if let Some(ft) = freeze_sec {
+            let max_t = f64::from(next.duration_sec);
+            if !ft.is_finite() || ft < 0.0 || ft > max_t + 1e-4 {
+                return Err(invalid_args(format!(
+                    "freeze_sec {ft} out of range — must be finite in 0.0..={max_t:.3} s (or pass unfreeze: true)"
+                )));
+            }
+            next.freeze_sec = Some((ft as f32).clamp(0.0, next.duration_sec));
+        }
+        if let Some(m) = morph_amount {
+            if !m.is_finite() || !(0.0..=1.0).contains(&m) {
+                return Err(invalid_args(format!(
+                    "morph_amount {m} out of range — must be finite in 0.0..=1.0"
+                )));
+            }
+            next.morph_amount = m as f32;
+        }
+        if let Some(a) = attack_ms {
+            if !a.is_finite() || !(0.0..=RESYNTH_ATTACK_MAX_MS).contains(&a) {
+                return Err(invalid_args(format!(
+                    "attack_ms {a} out of range — must be finite in 0.0..={RESYNTH_ATTACK_MAX_MS} ms"
+                )));
+            }
+            next.attack_ms = a as f32;
+        }
+
+        if next == *model {
+            return Ok(DispatchOk {
+                value: json!({
+                    "track_id": track,
+                    "brightness": next.brightness,
+                    "decay_stretch": next.decay_stretch,
+                    "freeze_sec": next.freeze_sec,
+                    "morph_amount": next.morph_amount,
+                    "attack_ms": next.attack_ms,
+                }),
+                changed: false,
+            });
+        }
+
+        let summary_model = next.clone();
+        self.commit(origin, "Sculpt resynth", move |root| {
+            let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+            let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(idx) else {
+                return Ok(());
+            };
+            let im = tm.insert_container("instrument", LoroMap::new())?;
+            write_resynth_instrument(&im, &next)?;
+            Ok(())
+        })?;
+
+        Ok(DispatchOk {
+            value: json!({
+                "track_id": track,
+                "brightness": summary_model.brightness,
+                "decay_stretch": summary_model.decay_stretch,
+                "freeze_sec": summary_model.freeze_sec,
+                "morph_amount": summary_model.morph_amount,
+                "attack_ms": summary_model.attack_ms,
+            }),
+            changed: true,
+        })
+    }
+
+    /// Host-side landing for `set_resynth_morph_target`: attaches a secondary
+    /// compact note model to an existing `Instrument::Resynth` track in ONE
+    /// undo step.
+    pub fn land_resynth_morph_target(
+        &mut self,
+        track: &str,
+        target: ResynthMorphTarget,
+        amount: Option<f64>,
+        origin: &Origin,
+    ) -> Result<Value, CoreError> {
+        let project = self.doc.materialize().project;
+        let idx = project
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument {
+            instrument: Instrument::Resynth { model },
+        } = &project.tracks[idx].kind
+        else {
+            return Err(invalid_args(format!(
+                "track \"{track}\" is not a resynth instrument — create one with resynth_instrument first"
+            )));
+        };
+        let mut next = model.clone();
+        if let Some(a) = amount {
+            if !a.is_finite() || !(0.0..=1.0).contains(&a) {
+                return Err(invalid_args(format!(
+                    "amount {a} out of range — must be finite in 0.0..=1.0"
+                )));
+            }
+            next.morph_amount = a as f32;
+        } else if next.morph_amount <= 0.0 {
+            next.morph_amount = 0.5;
+        }
+        let target_name = target.source_name.clone();
+        let target_partials = target.partials.len();
+        next.morph_target = Some(Box::new(target));
+        let morph_amount = next.morph_amount;
+
+        self.commit(
+            origin.clone(),
+            &format!("Set morph target: {target_name}"),
+            move |root| {
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(idx) else {
+                    return Ok(());
+                };
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                write_resynth_instrument(&im, &next)?;
+                Ok(())
+            },
+        )?;
+        Ok(json!({
+            "track_id": track,
+            "target_name": target_name,
+            "target_partials": target_partials,
+            "morph_amount": morph_amount,
+        }))
     }
 
     /// `hum_to_notes` validation every host shares: exactly one of
@@ -12584,6 +12825,7 @@ impl Core {
                 | Command::SplitStems { .. }
                 | Command::ResynthesizeNote { .. }
                 | Command::ResynthInstrument { .. }
+                | Command::SetResynthMorphTarget { .. }
                 | Command::CancelJob { .. }
                 | Command::HumToNotes { .. }
                 | Command::TranscribeAudio { .. }

@@ -24,7 +24,9 @@ pub use crate::core::{
     DEFAULT_SAMPLE_RATE, MAX_DISPLAY_NAME_CHARS, METER_FLOOR_DB, STEM_NAMES, VALID_BUFFER_SIZES,
     VALID_SAMPLE_RATES,
 };
-pub use command::{AutoSliceMethod, Command, NewNote, NoteUpdate, Query, SecRange, TickRange};
+pub use command::{
+    AutoSliceMethod, Command, NewNote, NoteUpdate, PartialGainEdit, Query, SecRange, TickRange,
+};
 pub use doc::{
     DocError, HistoryEntry, Materialized, Moment, Origin, OriginParseError, ProjectDoc, RemoteEdit,
 };

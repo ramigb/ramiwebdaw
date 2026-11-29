@@ -281,6 +281,8 @@ mod tests {
                 "split_stems",
                 "resynthesize_note",
                 "resynth_instrument",
+                "sculpt_resynth",
+                "set_resynth_morph_target",
                 "cancel_job",
                 "hum_to_notes",
                 "transcribe_audio",

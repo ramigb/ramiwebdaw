@@ -271,6 +271,27 @@
           }
         ]
       },
+      "PartialGainEdit": {
+        "description": "One per-partial gain edit for `sculpt_resynth`.",
+        "properties": {
+          "gain": {
+            "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+            "format": "double",
+            "type": "number"
+          },
+          "index": {
+            "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "gain"
+        ],
+        "type": "object"
+      },
       "SecRange": {
         "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
         "properties": {
@@ -4739,6 +4760,139 @@
           },
           "cmd": {
             "const": "resynth_instrument",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Sculpt a `resynth` instrument's model in ONE undo step: adjust\nper-partial gains, spectral brightness tilt (`-12..=12` dB/oct),\ndecay stretch (`0.25..=4.0`), envelope freeze time (`0..=duration_sec`\nor `unfreeze: true`), attack splice length (`0..=100` ms), or morph\nblend (`0..=1`). Omit any field to leave it unchanged.\n\nExample: `{\"cmd\":\"sculpt_resynth\",\"args\":{\"track\":\"t2\",\"brightness\":3.0,\"decay_stretch\":1.5}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "attack_ms": {
+                "description": "Attack splice length in ms (`0.0..=100.0`).",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "brightness": {
+                "description": "Spectral brightness tilt in dB/octave (`-12.0..=12.0`).",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "decay_stretch": {
+                "description": "Decay time stretch factor (`0.25..=4.0`, `2.0` doubles decay).",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "freeze_sec": {
+                "description": "Freeze the partial/noise envelopes at this time in seconds\n(`0.0..=duration_sec`).",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "morph_amount": {
+                "description": "Morph blend toward the track's morph target (`0.0..=1.0`).",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "partial_gains": {
+                "description": "Per-partial gain edits (`index` 0-based, `gain` `0.0..=4.0`).",
+                "items": {
+                  "$ref": "#/$defs/PartialGainEdit"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "track": {
+                "description": "Id of an instrument track whose instrument is `resynth`.",
+                "type": "string"
+              },
+              "unfreeze": {
+                "description": "Set `true` to clear `freeze_sec` and resume normal envelope decay.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "track"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "sculpt_resynth",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Analyze a second pitched note (audio id or clip id) and attach it as\nthe morph target of an existing `resynth` instrument track in ONE undo\nstep. Never modifies the source audio file. Served by the host.\n\nExample: `{\"cmd\":\"set_resynth_morph_target\",\"args\":{\"track\":\"t2\",\"audio\":\"a9b1c2\",\"amount\":0.5}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "amount": {
+                "description": "Optional initial morph blend (`0.0..=1.0`).",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "audio": {
+                "description": "Audio id or audio clip id of the second note to morph toward.",
+                "type": "string"
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SecRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start_sec, end_sec}` slice in seconds."
+              },
+              "track": {
+                "description": "Id of an instrument track whose instrument is `resynth`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "audio"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_resynth_morph_target",
             "type": "string"
           }
         },
