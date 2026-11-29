@@ -6,6 +6,8 @@
 
 Hip hop and electronic music. Open source. Made with love (and a lot of agents).
 
+**[Website](https://ramigb.github.io/ramiwebdaw/)** · [Try the beat sketch](https://ramigb.github.io/ramiwebdaw/#toy) · [Pandora guide](docs/pandora.md)
+
 <img src="docs/screenshots/01-arrangement.png" alt="The playlist: drums, keys, bass and pad clips under a section and an energy curve" width="100%">
 
 </div>
