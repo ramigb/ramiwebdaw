@@ -4030,6 +4030,16 @@ impl Core {
             Some(r) => sec_range_bounds(mono.len(), rate, r)?,
             None => (0, mono.len()),
         };
+        // Refuse before the (slow) model: the result must fit one pattern.
+        let max_sec = ticks_to_secs(PATTERN_LEN_MAX, project.tempo_bpm);
+        let dur = (hi - lo) as f64 / f64::from(rate);
+        if dur > max_sec + 1e-6 {
+            return Err(invalid_args(format!(
+                "the source is {dur:.1} s but one transcription holds at most {} bars = {max_sec:.1} s at {} BPM — pass a range of at most that, e.g. {{\"start_sec\":0,\"end_sec\":{max_sec:.1}}}, then transcribe the rest with later ranges",
+                PATTERN_LEN_MAX / BAR_TICKS,
+                project.tempo_bpm
+            )));
+        }
         let at = tick0 + secs_to_ticks(lo as f64 / f64::from(rate), project.tempo_bpm);
         Ok((
             mono[lo..hi].to_vec(),

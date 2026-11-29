@@ -342,6 +342,38 @@ describe("playlist transcribe to notes", () => {
     // behavior — e2e/transcribe.spec.ts checks it; the fake has no tx.
   });
 
+  it("a clip longer than 64 bars transcribes its first 64 bars and says so in plain words", async () => {
+    const transport = new FakeTransport();
+    const { track_id } = await dispatch(transport, {
+      cmd: "add_track",
+      args: { kind: "audio" },
+    });
+    const audio = transport.seedAudio({
+      name: "song.mp3",
+      sample_rate: 44100,
+      channels: 2,
+      frames: 44100 * 240,
+    });
+    const clip = (
+      await dispatch(transport, {
+        cmd: "add_audio_clip",
+        args: { track: track_id, audio, start: 0, len: 70 * BAR },
+      })
+    ).clip_id as string;
+    const utils = await renderPlaylist(transport);
+    selectClip(utils, clip);
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(await vi.waitFor(() => utils.getByTestId("clip-transcribe")));
+    const note = await vi.waitFor(() => utils.getByTestId("clip-transcribe-note"));
+    expect(note.textContent).toContain("first 64 bars");
+    const args = (callsOf(spy, "transcribe_audio")[0][0] as {
+      args: { range?: { start_sec: number; end_sec: number } };
+    }).args;
+    // 64 bars at the default 90 BPM: 64 × 4 beats × 60/90 s.
+    expect(args.range?.start_sec).toBe(0);
+    expect(args.range?.end_sec).toBeCloseTo((64 * 4 * 60) / 90, 6);
+  });
+
   it("the clip menu offers the same Transcribe to notes", async () => {
     const transport = new FakeTransport();
     const { clip } = await seedAudioClip(transport);

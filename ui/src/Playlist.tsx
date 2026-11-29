@@ -152,6 +152,9 @@ const STRIP_FADE_MS = 5;
 const STRIP_FADE_MAX_MS = 5000;
 /** PPQ — ticks per beat, for the fade fields' ms↔ticks conversion. */
 const PPQ = 960;
+/** `PATTERN_LEN_MAX` in crates/core/src/model.rs: 64 bars — the most one
+ * transcription can hold. */
+const TRANSCRIBE_MAX_TICKS = 64 * 4 * PPQ;
 /** `STRIP_*`/`SEND_*`/`STRIP_PAN_*` in model.rs — the volume/send dB
  * and pan ranges automation lanes map onto. */
 const AUTO_DB_MIN = -120;
@@ -1550,9 +1553,14 @@ export default function Playlist(props: {
   // on it — the new pattern clip sits right under the audio. A failed
   // transcription removes the track again; errors dock in the stems row.
   const [transcribing, setTranscribing] = createSignal(false);
+  const [transcribeNote, setTranscribeNote] = createSignal<string | null>(null);
   const transcribeClip = async (clip: ClipView) => {
     if (readOnly() || transcribing() || clip.audio === undefined) return;
     const t = props.transport;
+    // A clip longer than one pattern: transcribe its first 64 bars and
+    // say so, instead of an error on the first click.
+    const capped = clip.len > TRANSCRIBE_MAX_TICKS;
+    setTranscribeNote(null);
     const fail = (e: unknown) =>
       setStemRow({ kind: "error", error: uiError("transcribe the clip", e) });
     setTranscribing(true);
@@ -1574,11 +1582,27 @@ export default function Playlist(props: {
         }
         const r = await t.dispatch({
           cmd: "transcribe_audio",
-          args: { track, source: clip.id },
+          args: {
+            track,
+            source: clip.id,
+            ...(capped
+              ? {
+                  range: {
+                    start_sec: 0,
+                    end_sec: (TRANSCRIBE_MAX_TICKS * 60) / (PPQ * tempo()),
+                  },
+                }
+              : {}),
+          },
         });
         if (!r.ok) {
           await t.dispatch({ cmd: "remove_track", args: { track } });
           return fail(r.error);
+        }
+        if (capped) {
+          setTranscribeNote(
+            "Transcribed the first 64 bars — split the clip to transcribe the rest.",
+          );
         }
       } finally {
         await t.dispatch({ cmd: "end_tx", args: {} }).catch(() => {});
@@ -3889,6 +3913,17 @@ export default function Playlist(props: {
                   >
                     {transcribing() ? "Transcribing…" : "Transcribe to notes"}
                   </button>
+                  <Show when={transcribeNote()}>
+                    {(note) => (
+                      <span
+                        class="pl-stems-dl"
+                        role="status"
+                        data-testid="clip-transcribe-note"
+                      >
+                        {note()}
+                      </span>
+                    )}
+                  </Show>
                   <button
                     type="button"
                     data-testid="clip-replace-audio"

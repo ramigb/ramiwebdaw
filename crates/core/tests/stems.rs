@@ -391,3 +391,69 @@ fn validate_split_stems_clip_and_range_make_a_partial_split() {
     assert!(e.message.contains("duration"), "{}", e.message);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `transcribe_audio` refuses a source longer than one pattern holds
+/// BEFORE the model runs (64 bars = 51.2 s at 300 BPM), naming the
+/// max seconds so the caller can pass a `range`; a range that fits
+/// passes validation and lands at the clip start + range start.
+#[test]
+fn validate_transcribe_audio_caps_length_and_places_the_range() {
+    let dir = temp_dir("transcribe-cap");
+    let mut core = Core::new_empty();
+    dispatch(&mut core, Command::SetTempo { bpm: 300.0 }).unwrap();
+    let audio = dispatch(
+        &mut core,
+        Command::ImportAudio {
+            path: write_wav(&dir, "long", 48_000 * 55, 0.01)
+                .to_string_lossy()
+                .into_owned(),
+        },
+    )
+    .unwrap()["audio_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let track = dispatch(
+        &mut core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: Some("synth_basic".to_string()),
+            name: None,
+            index: None,
+        },
+    )
+    .unwrap()["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let e = core
+        .validate_transcribe_audio(&track, &audio, None, None, None, None, None)
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("51.2"), "{}", e.message);
+    assert!(e.message.contains("range"), "{}", e.message);
+
+    let r = rdaw_core::SecRange {
+        start_sec: 10.0,
+        end_sec: 20.0,
+    };
+    let (mono, rate, opts) = core
+        .validate_transcribe_audio(
+            &track,
+            &audio,
+            Some(r),
+            Some("off"),
+            Some(28),
+            Some(55),
+            None,
+        )
+        .unwrap();
+    assert_eq!(mono.len(), 10 * rate as usize);
+    assert_eq!(
+        (opts.grid, opts.min_key, opts.max_key, opts.key_snap),
+        (0, 28, 55, false)
+    );
+    // No clip plays the audio: second 10 at 300 BPM (4800 ticks/s).
+    assert_eq!(opts.at, 48_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
