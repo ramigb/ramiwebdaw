@@ -307,6 +307,7 @@ mod tests {
                 "list_audio_devices",
                 "list_library_folders",
                 "list_library_dir",
+                "read_midi_file",
                 "get_taste",
                 "search_samples",
                 "scale_notes",

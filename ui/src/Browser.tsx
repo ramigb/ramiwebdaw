@@ -152,7 +152,7 @@ function parseHits(reply: unknown): SampleHit[] {
 interface DirEntry {
   name: string;
   path: string;
-  kind: "dir" | "file";
+  kind: "dir" | "file" | "midi";
 }
 
 /** `list_library_dir` reply → entries (untrusted: keep well-formed). */
@@ -164,7 +164,7 @@ function parseDirEntries(reply: unknown): DirEntry[] {
     return v !== null &&
       typeof v.name === "string" &&
       typeof v.path === "string" &&
-      (v.kind === "dir" || v.kind === "file")
+      (v.kind === "dir" || v.kind === "file" || v.kind === "midi")
       ? [{ name: v.name, path: v.path, kind: v.kind }]
       : [];
   });
@@ -1131,6 +1131,17 @@ export default function Browser(props: {
               {(e) =>
                 e.kind === "dir" ? (
                   dirNode(e.path, e.name, depth + 1)
+                ) : e.kind === "midi" ? (
+                  // MIDI files are for the agent (read_midi_file): no
+                  // preview or drag, just a visible next step.
+                  <li
+                    class="browser-item browser-midi"
+                    style={{ "padding-left": `${(depth + 1) * 12}px` }}
+                    data-testid={`folder-midi-${e.name}`}
+                    title={`MIDI file. Ask the agent (Ctrl+K) to use it, e.g. "recreate the bassline from ${e.name}".`}
+                  >
+                    {e.name}
+                  </li>
                 ) : (
                   <div style={{ "padding-left": `${(depth + 1) * 12}px` }}>
                     {folderFile(
