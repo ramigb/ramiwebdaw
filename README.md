@@ -6,13 +6,16 @@
 
 Hip hop and electronic music. Open source. Made with love (and a lot of agents).
 
-**[Website](https://ramigb.github.io/ramiwebdaw/)** · [Try the beat sketch](https://ramigb.github.io/ramiwebdaw/#toy) · [Pandora guide](docs/pandora.md)
+**[Website](https://ramigb.github.io/ramiwebdaw/)** · [Try the beat sketch](https://ramigb.github.io/ramiwebdaw/#toy) · **[Pandora: write your own effects](docs/pandora.md)**
 
 <img src="docs/screenshots/01-arrangement.png" alt="The playlist: drums, keys, bass and pad clips under a section and an energy curve" width="100%">
 
 </div>
 
-> **Status: early (0.1.0).** It is in active development, targets Windows first (with a community macOS build), and has no release builds yet. Expect rough edges. See [Known limits](#known-limits).
+> [!WARNING]
+> **This is an experimental project.** It has not been tested much on different machines or with different audio setups (sound cards, drivers, plugins, MIDI gear). It may crash, sound wrong, or lose work. A lot of things will change, including the project file format. Keep backups, and keep your volume low when you try something new.
+
+> **Status: early (0.1.0).** It targets Windows first (with a community macOS build). **Binaries are coming soon**; for now you build it yourself (see [Run it](#run-it)). Expect rough edges. See [Known limits](#known-limits).
 >
 > "RamiWebDAW" is a working name.
 
@@ -31,7 +34,32 @@ Most DAWs make you choose: keep this version, or try that one. RamiWebDAW never 
 - **Keep every idea.** A pattern or clip can hold a stack of alternatives. Flip between them while the beat plays; the switch lands on the next bar.
 - **Go back in time.** The history bar at the bottom holds every moment of the session. Click one to hear it, restore it, or branch from it.
 - **Branch like code.** Try a wild idea on a branch, then switch back or merge it in.
+- **Write your own effects.** [Pandora](#pandora-write-your-own-effects) is a tiny language built into the mixer. Type a few lines, hear them while the song plays, and every `param` becomes a knob.
 - **Bring an agent, or don't.** Every button you press is also a tool an AI agent can call. Same commands, same undo, nothing hidden.
+
+## Pandora: write your own effects
+
+**This is the big one.** Pandora is a small programming language for audio effects, built right into the mixer. Most DAWs only let you use effects someone else made. Here you can make your own. Add it to any track, return or the master, write a few lines, and hear the result while the song plays.
+
+```pandora
+name "Warm Crush";
+param drive "Drive" = 2.0 [1.0..10.0] "x";
+param mix   "Mix"   = 0.5 [0.0..1.0] "";
+
+fn process(in_l, in_r) {
+    out_l = lerp(in_l, tanh(in_l * drive) / tanh(drive), mix);
+    out_r = lerp(in_r, tanh(in_r * drive) / tanh(drive), mix);
+}
+```
+
+- **Every `param` becomes a knob** in the FX strip, and you can automate it in the Playlist.
+- **Live coding.** A good edit swaps in with a short crossfade, no click. A typo keeps the old sound playing and points at the line and column.
+- **Safe by design.** Code is compiled off the audio thread and runs in a sandbox with an op budget. A runaway program is stopped and reported, not crashed into your speakers.
+- **Four starters to learn from:** Tape Grit & Tilt, Shimmer Pitch Delay, Spectral Gate & Tilt (a real FFT) and Stereo Auto-Filter. Save your own to a library shared by all your projects.
+- **Agents can write effects too.** An agent can draft code, check that it compiles, apply it, render a bar, and read live CPU and peak numbers to see if it sounds right.
+- It is part of the project, so it has undo, branches, history and multiplayer sync like everything else.
+
+The full guide and language reference (written for humans and LLMs) is in [docs/pandora.md](docs/pandora.md).
 
 ## A quick tour
 
@@ -61,30 +89,6 @@ Most DAWs make you choose: keep this version, or try that one. RamiWebDAW never 
     <td><b>The agent.</b> "Make a lo-fi beat at 85 BPM." Each reply is one undo step, so you can just try things.</td>
   </tr>
 </table>
-
-## Pandora: write your own effects
-
-Pandora is a small programming language for audio effects, built into the mixer. Add it to any track, return or the master, write a few lines, and hear the result while the song plays.
-
-```pandora
-name "Warm Crush";
-param drive "Drive" = 2.0 [1.0..10.0] "x";
-param mix   "Mix"   = 0.5 [0.0..1.0] "";
-
-fn process(in_l, in_r) {
-    out_l = lerp(in_l, tanh(in_l * drive) / tanh(drive), mix);
-    out_r = lerp(in_r, tanh(in_r * drive) / tanh(drive), mix);
-}
-```
-
-- **Every `param` becomes a knob** in the FX strip, and you can automate it in the Playlist.
-- **Live coding.** A good edit swaps in with a short crossfade, no click. A typo keeps the old sound playing and points at the line and column.
-- **Safe by design.** Code is compiled off the audio thread and runs in a sandbox with an op budget. A runaway program is stopped and reported, not crashed into your speakers.
-- **Four starters to learn from:** Tape Grit & Tilt, Shimmer Pitch Delay, Spectral Gate & Tilt (a real FFT) and Stereo Auto-Filter. Save your own to a library shared by all your projects.
-- **Agents can write effects too.** An agent can draft code, check that it compiles, apply it, render a bar, and read live CPU and peak numbers to see if it sounds right.
-- It is part of the project, so it has undo, branches, history and multiplayer sync like everything else.
-
-The full guide and language reference (written for humans and LLMs) is in [docs/pandora.md](docs/pandora.md).
 
 ## Made for agents (and humans)
 
@@ -127,6 +131,8 @@ RamiWebDAW was built on one rule: **anything you can do, an agent can do, and th
 - Peer-to-peer sessions by invite link, with no account. The connection uses [iroh](https://www.iroh.computer/) and may go through relay servers.
 
 ## Run it
+
+**Ready-made binaries are coming soon.** Until then, build it from source:
 
 You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml`), Node.js 20+ and a C compiler.
 
@@ -264,6 +270,10 @@ Both need Linux or WSL, and neither builds `src-tauri`: the manual Windows steps
 Where the code differs from the plan is logged, with reasons, under "Deviations" in [docs/architecture.md](docs/architecture.md). The main ones: live output is WASAPI only (no ASIO), local AI runs on the CPU only, audio clips don't time-stretch, the limiter has no look-ahead, multiplayer is a host-relay star with a hand-rolled file transfer instead of `iroh-blobs`, and the project is rebuilt from the document on every call.
 
 `evals/` can call paid LLM APIs; see [evals/README.md](evals/README.md) before running it. Notes from the autonomous agent harness are in `.epoptes/`.
+
+## Disclaimer
+
+This software is provided "as is", without warranty of any kind, express or implied. It is experimental. You use it at your own risk. The authors and contributors are not liable for any claim, damage or loss arising from its use, including lost or corrupted projects or files, damage to speakers, headphones or hearing, plugin or system crashes, or costs from third-party services (such as LLM APIs) you connect to it. You are responsible for having the rights to any samples, plugins or other material you use with it. See sections 15 and 16 of the [license](LICENSE) for the full terms.
 
 ## License
 

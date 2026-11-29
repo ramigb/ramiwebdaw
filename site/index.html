@@ -23,9 +23,9 @@
   <a class="brand" href="#top"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#c084fc"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="#161b28"/><g fill="url(#lg)"><rect x="7" y="13" width="3" height="6" rx="1.5"/><rect x="12" y="8" width="3" height="16" rx="1.5"/><rect x="17" y="11" width="3" height="10" rx="1.5"/><rect x="22" y="14" width="3" height="4" rx="1.5"/></g></svg><span>RamiWebDAW</span></a>
   <nav aria-label="Sections">
     <a href="#explore">Explore</a>
+    <a href="#pandora">Pandora</a>
     <a href="#agents">Agents</a>
     <a href="#sculpt">Sculpt</a>
-    <a href="#pandora">Pandora</a>
     <a href="#tour">Tour</a>
     <a href="#start">Get it</a>
   </nav>
@@ -40,7 +40,7 @@
   <div class="hero-copy">
     <p class="eyebrow"><span class="dot"></span> Open source · Early 0.1 · Made with love</p>
     <h1>Never choose.<br><span class="grad">Keep every idea.</span></h1>
-    <p class="lede">A music studio for hip hop and electronic music where you <b>explore instead of edit</b>. Stack alternatives, scrub back through time, branch like code. And if you want, an AI agent can play along.</p>
+    <p class="lede">A music studio for hip hop and electronic music where you <b>explore instead of edit</b>. Stack alternatives, scrub back through time, branch like code. Write your own effects in <b>Pandora</b>, live, while the song plays. And if you want, an AI agent can play along.</p>
     <div class="cta">
       <a class="btn btn-primary" href="#toy" data-play><svg class="i i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/></svg><span>Try it right here</span></a>
       <a class="btn btn-ghost" href="https://github.com/ramigb/ramiwebdaw"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg><span>Star on GitHub</span></a>
@@ -133,6 +133,39 @@
     <img src="img/arrangement.webp" alt="The playlist: drums, keys, bass and pad clips under a section and an energy curve" loading="lazy" width="1920" height="1032">
   </figure>
   <p class="caption">Dark, calm and compact. Built to keep you in the music.</p>
+</section>
+
+<!-- PANDORA -->
+<section class="section" id="pandora">
+  <div class="split rev">
+    <div class="code reveal">
+      <div class="code-head"><span>warm_crush.pandora</span><span class="live"><i></i> live</span></div>
+<pre><code><span class="k">name</span> <span class="s">"Warm Crush"</span>;
+<span class="k">param</span> <span class="v">drive</span> <span class="s">"Drive"</span> = <span class="n">2.0</span> [<span class="n">1.0</span>..<span class="n">10.0</span>] <span class="s">"x"</span>;
+<span class="k">param</span> <span class="v">mix</span>   <span class="s">"Mix"</span>   = <span class="n">0.5</span> [<span class="n">0.0</span>..<span class="n">1.0</span>] <span class="s">""</span>;
+
+<span class="k">fn</span> <span class="f">process</span>(in_l, in_r) {
+    out_l = <span class="f">lerp</span>(in_l, <span class="f">tanh</span>(in_l * <span class="v">drive</span>) / <span class="f">tanh</span>(<span class="v">drive</span>), <span class="v">mix</span>);
+    out_r = <span class="f">lerp</span>(in_r, <span class="f">tanh</span>(in_r * <span class="v">drive</span>) / <span class="f">tanh</span>(<span class="v">drive</span>), <span class="v">mix</span>);
+}</code></pre>
+      <div class="knobs" aria-hidden="true">
+        <div class="knob"><div class="dial" style="--v:.2"></div><span>DRIVE</span><b>2.0 x</b></div>
+        <div class="knob"><div class="dial" style="--v:.5"></div><span>MIX</span><b>0.50</b></div>
+      </div>
+    </div>
+    <div class="reveal">
+      <p class="kicker">Pandora · the big one</p>
+      <h2>Write your own effects.<br>While the song plays.</h2>
+      <p class="sub">Pandora is a small language for audio effects, built into the mixer. Most DAWs only let you use effects someone else made. Here you write a few lines and hear your own right away.</p>
+      <ul class="ticks-list">
+        <li><b>Every <code>param</code> becomes a knob</b> you can turn and automate.</li>
+        <li><b>Live coding.</b> A good edit crossfades in, no click. A typo keeps the old sound and points at the line.</li>
+        <li><b>Safe by design.</b> Compiled off the audio thread, run in a sandbox with a budget. A runaway program is stopped, not blasted into your speakers.</li>
+        <li><b>Agents can write effects too</b>, then render a bar and check how it sounds.</li>
+      </ul>
+      <a class="link cyan" href="https://github.com/ramigb/ramiwebdaw/blob/main/docs/pandora.md">Read the Pandora guide and language reference <svg class="i i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+    </div>
+  </div>
 </section>
 
 <!-- AGENTS -->
@@ -236,39 +269,6 @@
   </div>
 </section>
 
-<!-- PANDORA -->
-<section class="section" id="pandora">
-  <div class="split rev">
-    <div class="code reveal">
-      <div class="code-head"><span>warm_crush.pandora</span><span class="live"><i></i> live</span></div>
-<pre><code><span class="k">name</span> <span class="s">"Warm Crush"</span>;
-<span class="k">param</span> <span class="v">drive</span> <span class="s">"Drive"</span> = <span class="n">2.0</span> [<span class="n">1.0</span>..<span class="n">10.0</span>] <span class="s">"x"</span>;
-<span class="k">param</span> <span class="v">mix</span>   <span class="s">"Mix"</span>   = <span class="n">0.5</span> [<span class="n">0.0</span>..<span class="n">1.0</span>] <span class="s">""</span>;
-
-<span class="k">fn</span> <span class="f">process</span>(in_l, in_r) {
-    out_l = <span class="f">lerp</span>(in_l, <span class="f">tanh</span>(in_l * <span class="v">drive</span>) / <span class="f">tanh</span>(<span class="v">drive</span>), <span class="v">mix</span>);
-    out_r = <span class="f">lerp</span>(in_r, <span class="f">tanh</span>(in_r * <span class="v">drive</span>) / <span class="f">tanh</span>(<span class="v">drive</span>), <span class="v">mix</span>);
-}</code></pre>
-      <div class="knobs" aria-hidden="true">
-        <div class="knob"><div class="dial" style="--v:.2"></div><span>DRIVE</span><b>2.0 x</b></div>
-        <div class="knob"><div class="dial" style="--v:.5"></div><span>MIX</span><b>0.50</b></div>
-      </div>
-    </div>
-    <div class="reveal">
-      <p class="kicker">Pandora</p>
-      <h2>Write your own effects.<br>While the song plays.</h2>
-      <p class="sub">Pandora is a small language for audio effects, built into the mixer. Write a few lines and hear them right away.</p>
-      <ul class="ticks-list">
-        <li><b>Every <code>param</code> becomes a knob</b> you can turn and automate.</li>
-        <li><b>Live coding.</b> A good edit crossfades in, no click. A typo keeps the old sound and points at the line.</li>
-        <li><b>Safe by design.</b> Compiled off the audio thread, run in a sandbox with a budget. A runaway program is stopped, not blasted into your speakers.</li>
-        <li><b>Agents can write effects too</b>, then render a bar and check how it sounds.</li>
-      </ul>
-      <a class="link cyan" href="https://github.com/ramigb/ramiwebdaw/blob/main/docs/pandora.md">Read the Pandora guide and language reference <svg class="i i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
-    </div>
-  </div>
-</section>
-
 <!-- TOUR -->
 <section class="section" id="tour">
   <div class="head reveal">
@@ -322,7 +322,7 @@
   <div class="head reveal">
     <p class="kicker">Get it</p>
     <h2>Build it, play with it, make it yours.</h2>
-    <p class="sub">It's early (0.1.0) and there are no release builds yet. Windows comes first, with a community macOS build. Expect rough edges, and tell us about them.</p>
+    <p class="sub">It's early (0.1.0) and experimental: not tested much on different machines or audio setups, and a lot will change. Binaries are coming soon; for now you build it yourself. Windows comes first, with a community macOS build. Expect rough edges, and tell us about them.</p>
   </div>
   <div class="start reveal">
     <div class="steps">
