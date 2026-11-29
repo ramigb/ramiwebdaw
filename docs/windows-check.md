@@ -22,7 +22,7 @@ or Settings → audio device in `npm run tauri dev` (WASAPI only, no ASIO).
 
 ## Every milestone — the UI check (since 2026-11-22)
 
-    cd D:\web\ramiwebdaw-win
+    cd <your Windows checkout>
     git pull   # if git says "dubious ownership", run the safe.directory command it prints, once
     npm install
     npm run tauri dev
