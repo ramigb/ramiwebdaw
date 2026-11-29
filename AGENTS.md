@@ -6,7 +6,7 @@ Claude is the reviewer: it reviews and merges every agent's work. These rules ke
 ## Read first
 1. `CLAUDE.md`: the project rules. They apply to **every** agent, not just Claude.
 2. `docs/product.md` (what), `docs/architecture.md` (how), `docs/milestones.md` (order).
-3. `AGENTS.local.md`, if it exists: facts about **this** machine (where the main clone is, which OS builds what, test devices). It is gitignored, so it is never published.
+3. `AGENTS.local.md`, if it exists: facts about **this** machine (where the main clone is, which OS builds what, test devices). It is gitignored, so it is never published. It lives only in the **main clone's root** (the first path in `git worktree list`); worktrees don't get a copy, so read it from there.
 
 ## This machine
 The repo describes no one's computer. If `AGENTS.local.md` is missing, don't guess paths or setups:
