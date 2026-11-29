@@ -4661,6 +4661,43 @@
         "type": "object"
       },
       {
+        "description": "Analyze a single pitched note from an audio file or clip and rebuild it\nfrom additive sine partials + shaped band noise (pure deterministic DSP,\nno ML). Never modifies the source file.\n\nLands a new derived audio file and audio track `\"Resynth: <name>\"` in\nONE undo step, aligned to the source clip's start (or tick 0 when given\nan audio id with no clip), and scores the rebuild with a loudness-matched\nmulti-resolution STFT ruler. Returns\n`{\"audio_id\",\"track_id\",\"f0_hz\",\"partials\",\"ruler\",\"summary\"}`.\nServed by the host (the app or `rdaw-headless`) — a document-only core\nanswers `engine_required`.\n\nExample: `{\"cmd\":\"resynthesize_note\",\"args\":{\"audio\":\"a4f2c1\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "audio": {
+                "description": "Audio id from `get_context` → `project.audio`, or an audio clip id\nto analyze only the region that clip plays.",
+                "type": "string"
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SecRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start_sec, end_sec}` slice in seconds (into the file for\nan audio id, or into the clip's played region for a clip id)."
+              }
+            },
+            "required": [
+              "audio"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "resynthesize_note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Cancel a running background job — a `split_stems` stem split\nor a `record_bars` take (`hum_to_notes`/`beatbox_to_pattern`\nreturn `job_id`s like `\"capture-<n>\"`).\n\n`job_id`: the id the background command returned. A\nstill-running job stops and this returns\n`{\"job_id\",\"state\":\"cancelled\"}`; a job that already ended\nreturns its final state (`\"done\"`, `\"cancelled\"` or `\"error\"`)\ninstead — check `job_status` for the full record. Cancelling\na running `record_bars` take also returns the transport to the\nstate it had when the take armed (the `stop` transport command\ndoes the same). Cancelling a finished job never removes what\nalready landed — `undo` does. Runtime only, NOT undoable.\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"cmd\":\"cancel_job\",\"args\":{\"job_id\":\"capture-1\"}}`",
         "properties": {
           "args": {

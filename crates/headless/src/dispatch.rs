@@ -1954,6 +1954,13 @@ impl Dispatcher {
                         changed: landed,
                     });
                 }
+                if let Command::ResynthesizeNote { audio, range } = &cmd {
+                    let value = self.run_resynthesize_note(audio, *range, &origin, before)?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: true,
+                    });
+                }
                 if let Command::CancelJob { job_id } = &cmd {
                     // Capture jobs are the dispatcher's own table —
                     // checked first so a running take is aborted (its
@@ -2740,6 +2747,74 @@ impl Dispatcher {
         // recompiles.
         self.push_project_change(before)?;
         Ok(true)
+    }
+
+    /// Host-served `resynthesize_note`: analyze a single pitched note from an
+    /// audio file or clip, rebuild it from additive sine partials + shaped
+    /// band noise, score with the multi-resolution STFT ruler, and land a new
+    /// derived audio track `"Resynth: <name>"` in one undo step.
+    fn run_resynthesize_note(
+        &mut self,
+        audio: &str,
+        range: Option<rdaw_core::SecRange>,
+        origin: &Origin,
+        before: Option<TransportState>,
+    ) -> Result<Value, CoreError> {
+        let region = self.core.validate_audio_region(audio, range)?;
+        let (rate, samples) = decode_audio_region_mono(&region)?;
+        let model = rdaw_analysis::analyze_note(&samples, rate).map_err(|msg| {
+            CoreError::new(
+                "invalid_args",
+                format!(
+                    "resynthesize_note failed on \"{}\" ({}): {msg}. Pass a single pitched note or narrow `range` {{start_sec,end_sec}} to one note",
+                    region.name, region.audio_id
+                ),
+            )
+        })?;
+        let rendered = rdaw_analysis::render_note(&model, rate);
+        let score = rdaw_analysis::ruler(&samples, &rendered, rate);
+
+        let wav_name = format!("resynth_{}.wav", region.name);
+        let tmp_wav = write_temp_mono_wav(&rendered, rate, &wav_name)?;
+        let track_name = format!("Resynth: {}", region.name);
+        let commit_label = format!("Resynthesize note: {}", region.name);
+        let landed = self.core.add_derived_audio_track(
+            &region.audio_id,
+            "resynth",
+            &track_name,
+            &tmp_wav,
+            region.at,
+            &commit_label,
+            origin,
+        );
+        if let Some(dir) = tmp_wav.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let (audio_id, track_id, _clip_id) = landed?;
+        self.push_project_change(before)?;
+
+        let f0_hz = (f64::from(model.f0_hz) * 100.0).round() / 100.0;
+        let dist = (f64::from(score.distance) * 1000.0).round() / 1000.0;
+        let partials = model.partials.len();
+        let summary = format!(
+            "Resynthesized \"{}\" ({f0_hz:.1} Hz, {partials} partials, ruler distance {dist:.3}, {})",
+            region.name,
+            if score.passed { "passed" } else { "guard tripped" }
+        );
+        Ok(json!({
+            "audio_id": audio_id,
+            "track_id": track_id,
+            "f0_hz": f0_hz,
+            "partials": partials,
+            "ruler": {
+                "distance": dist,
+                "passed": score.passed,
+                "clipping": score.clipping,
+                "non_finite": score.non_finite,
+                "dc_offset": score.dc_offset,
+            },
+            "summary": summary,
+        }))
     }
 
     /// `set_keeper` on a kit-sampler slot (M14-5): fold each pad's
@@ -4589,6 +4664,78 @@ fn warn(value: &mut Value, msg: &str) {
 /// it exists, otherwise returns a fresh project. Nothing is created on disk
 /// here — the dir is only used as `save_project {}`'s fallback target until
 /// the first save.
+/// Decode an [`rdaw_core::AudioRegion`] to mono `f32` samples at the file's
+/// native sample rate, slicing to `region.file_range` when set.
+fn decode_audio_region_mono(region: &rdaw_core::AudioRegion) -> Result<(u32, Vec<f32>), CoreError> {
+    let (rate, channels, interleaved) = rdaw_core::media::decode(&region.path).map_err(|e| {
+        CoreError::new(
+            "io_error",
+            format!(
+                "could not decode \"{}\" ({}): {e}",
+                region.name, region.audio_id
+            ),
+        )
+    })?;
+    let ch = usize::from(channels.max(1));
+    let frames = interleaved.len() / ch;
+    let mut mono = Vec::with_capacity(frames);
+    let inv_ch = 1.0 / ch as f32;
+    for f in 0..frames {
+        let mut s = 0.0f32;
+        for c in 0..ch {
+            s += interleaved[f * ch + c];
+        }
+        mono.push(s * inv_ch);
+    }
+    if let Some((start_sec, end_sec)) = region.file_range {
+        let lo = ((start_sec * f64::from(rate)).floor().max(0.0) as usize).min(mono.len());
+        let hi = ((end_sec * f64::from(rate)).ceil().max(lo as f64) as usize).min(mono.len());
+        mono = mono[lo..hi].to_vec();
+    }
+    Ok((rate, mono))
+}
+
+/// Write mono `f32` samples to a unique temporary 32-bit float WAV file.
+fn write_temp_mono_wav(
+    samples: &[f32],
+    rate: u32,
+    file_name: &str,
+) -> Result<std::path::PathBuf, CoreError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let safe_name: String = file_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dir = std::env::temp_dir().join(format!("rdaw-resynth-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| CoreError::new("io_error", format!("create temp dir failed: {e}")))?;
+    let path = dir.join(safe_name);
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(&path, spec)
+        .map_err(|e| CoreError::new("io_error", format!("write temp wav failed: {e}")))?;
+    for &s in samples {
+        let v = if s.is_finite() { s } else { 0.0 };
+        w.write_sample(v)
+            .map_err(|e| CoreError::new("io_error", format!("write wav sample failed: {e}")))?;
+    }
+    w.finalize()
+        .map_err(|e| CoreError::new("io_error", format!("finalize wav failed: {e}")))?;
+    Ok(path)
+}
+
 pub fn project_core(dir: &Path) -> Result<Core, CoreError> {
     let mut core = Core::new();
     if dir.join("project.loro").is_file() {
@@ -4789,6 +4936,7 @@ mod tests {
                 "import_taste",
                 "download_model",
                 "split_stems",
+                "resynthesize_note",
                 "cancel_job",
                 "hum_to_notes",
                 "transcribe_audio",
@@ -8657,5 +8805,119 @@ mod tests {
         for leak in [&tmp_str, ".wav", "fav_kick"] {
             assert!(!file.contains(leak), "export leaks {leak:?}:\n{file}");
         }
+    }
+
+    #[test]
+    fn resynthesize_note_lands_in_one_undo_and_errors_teach_fix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav_path = tmp.path().join("piano_c4.wav");
+        let sr = 48_000u32;
+        let f0 = 261.6256f64;
+        {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: sr,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(&wav_path, spec).unwrap();
+            for i in 0..(sr / 2) {
+                let t = i as f64 / f64::from(sr);
+                let mut s = 0.0;
+                for k in 1..=6 {
+                    let kf = k as f64;
+                    let amp = 0.45 / kf;
+                    let tau = 0.45 / (1.0 + 0.2 * (kf - 1.0));
+                    s += amp * (-t / tau).exp() * (2.0 * std::f64::consts::PI * kf * f0 * t).sin();
+                }
+                w.write_sample(s as f32).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let orig_bytes = std::fs::read(&wav_path).unwrap();
+
+        let mut d = Dispatcher::new(Core::new(), None, OriginKind::User);
+        let imp = d
+            .call("import_audio", json!({"path": wav_path.to_string_lossy()}))
+            .unwrap()
+            .value;
+        let audio_id = imp["audio_id"].as_str().unwrap().to_string();
+        let tr = d
+            .call("add_track", json!({"kind": "audio", "name": "Piano"}))
+            .unwrap()
+            .value;
+        let track_id = tr["track_id"].as_str().unwrap().to_string();
+        let clip = d
+            .call(
+                "add_audio_clip",
+                json!({"track": track_id, "audio": audio_id, "start": 0}),
+            )
+            .unwrap()
+            .value;
+        let clip_id = clip["clip_id"].as_str().unwrap().to_string();
+        let tracks_before = d.core.project().tracks.len();
+
+        let res = d
+            .call("resynthesize_note", json!({"audio": clip_id}))
+            .unwrap();
+        assert!(res.changed);
+        let v = res.value;
+        assert!(v["audio_id"].as_str().is_some(), "{v:?}");
+        assert!(v["track_id"].as_str().is_some(), "{v:?}");
+        let measured_f0 = v["f0_hz"].as_f64().unwrap();
+        assert!((measured_f0 - f0).abs() < 2.0, "f0_hz={measured_f0}");
+        assert!(v["partials"].as_u64().unwrap() >= 6, "{v:?}");
+        assert_eq!(v["ruler"]["passed"], json!(true), "{v:?}");
+        assert!(v["summary"].as_str().unwrap().contains("piano_c4"));
+
+        // New track named "Resynth: piano_c4" landed and source file untouched.
+        let proj = d.core.project();
+        assert_eq!(proj.tracks.len(), tracks_before + 1);
+        assert_eq!(proj.tracks.last().unwrap().name, "Resynth: piano_c4");
+        assert_eq!(std::fs::read(&wav_path).unwrap(), orig_bytes);
+
+        // One undo removes the resynth track.
+        d.call("undo", json!({})).unwrap();
+        assert_eq!(d.core.project().tracks.len(), tracks_before);
+
+        // Errors teach the fix: unknown audio id lists valid ids.
+        let err = d
+            .call("resynthesize_note", json!({"audio": "bogus"}))
+            .unwrap_err();
+        assert!(err.message.contains(&audio_id), "{}", err.message);
+
+        // Silent audio explains why pitch detection failed.
+        let silent_path = tmp.path().join("silent.wav");
+        {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: sr,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(&silent_path, spec).unwrap();
+            for _ in 0..(sr / 2) {
+                w.write_sample(0.0f32).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let s_id = d
+            .call(
+                "import_audio",
+                json!({"path": silent_path.to_string_lossy()}),
+            )
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let err = d
+            .call("resynthesize_note", json!({"audio": s_id}))
+            .unwrap_err();
+        assert!(
+            err.message.contains("pitch") && err.message.contains("range"),
+            "{}",
+            err.message
+        );
     }
 }

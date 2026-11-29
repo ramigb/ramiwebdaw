@@ -279,6 +279,7 @@ mod tests {
                 "import_taste",
                 "download_model",
                 "split_stems",
+                "resynthesize_note",
                 "cancel_job",
                 "hum_to_notes",
                 "transcribe_audio",

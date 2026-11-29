@@ -2898,6 +2898,29 @@ pub enum Command {
         range: Option<SecRange>,
     },
 
+    /// Analyze a single pitched note from an audio file or clip and rebuild it
+    /// from additive sine partials + shaped band noise (pure deterministic DSP,
+    /// no ML). Never modifies the source file.
+    ///
+    /// Lands a new derived audio file and audio track `"Resynth: <name>"` in
+    /// ONE undo step, aligned to the source clip's start (or tick 0 when given
+    /// an audio id with no clip), and scores the rebuild with a loudness-matched
+    /// multi-resolution STFT ruler. Returns
+    /// `{"audio_id","track_id","f0_hz","partials","ruler","summary"}`.
+    /// Served by the host (the app or `rdaw-headless`) — a document-only core
+    /// answers `engine_required`.
+    ///
+    /// Example: `{"cmd":"resynthesize_note","args":{"audio":"a4f2c1"}}`
+    ResynthesizeNote {
+        /// Audio id from `get_context` → `project.audio`, or an audio clip id
+        /// to analyze only the region that clip plays.
+        audio: String,
+        /// Optional `{start_sec, end_sec}` slice in seconds (into the file for
+        /// an audio id, or into the clip's played region for a clip id).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+    },
+
     /// Cancel a running background job — a `split_stems` stem split
     /// or a `record_bars` take (`hum_to_notes`/`beatbox_to_pattern`
     /// return `job_id`s like `"capture-<n>"`).
@@ -3493,6 +3516,7 @@ impl Command {
             Command::ImportTaste { .. } => "import_taste",
             Command::DownloadModel { .. } => "download_model",
             Command::SplitStems { .. } => "split_stems",
+            Command::ResynthesizeNote { .. } => "resynthesize_note",
             Command::CancelJob { .. } => "cancel_job",
             Command::HumToNotes { .. } => "hum_to_notes",
             Command::TranscribeAudio { .. } => "transcribe_audio",
@@ -3597,6 +3621,7 @@ impl Command {
                 | Command::RemoveAutomationLane { .. }
                 | Command::ImportAudio { .. }
                 | Command::ReplaceAudio { .. }
+                | Command::ResynthesizeNote { .. }
         )
     }
 }
@@ -5145,6 +5170,13 @@ mod tests {
                     range: None,
                 },
                 "split_stems",
+            ),
+            (
+                Command::ResynthesizeNote {
+                    audio: String::new(),
+                    range: None,
+                },
+                "resynthesize_note",
             ),
             (
                 Command::CancelJob {

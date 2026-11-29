@@ -165,6 +165,17 @@ pub struct StemSplit {
     pub at: Option<u64>,
 }
 
+/// Resolved audio source + optional time window for single-note resynthesis
+/// and synth matching.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioRegion {
+    pub path: PathBuf,
+    pub audio_id: String,
+    pub name: String,
+    pub file_range: Option<(f64, f64)>,
+    pub at: Option<u64>,
+}
+
 /// How [`Core::land_transcription`] lands notes:
 /// [`Core::validate_transcribe_audio`] builds it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1913,6 +1924,10 @@ impl Core {
             Command::SplitStems { .. } => Err(CoreError::new(
                 "engine_required",
                 "split_stems needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::ResynthesizeNote { .. } => Err(CoreError::new(
+                "engine_required",
+                "resynthesize_note needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
             Command::CancelJob { .. } => Err(CoreError::new(
                 "engine_required",
@@ -3863,6 +3878,220 @@ impl Core {
             },
         )?;
         Ok(result)
+    }
+
+    /// Resolve an audio id or audio clip id + optional `range` into a local
+    /// blob path, audio id, display stem name, file window in seconds, and
+    /// timeline start tick. Shared by `resynthesize_note`, `resynth_instrument`,
+    /// and `match_synth`.
+    pub fn validate_audio_region(
+        &self,
+        audio: &str,
+        range: Option<SecRange>,
+    ) -> Result<AudioRegion, CoreError> {
+        let project = self.doc.materialize().project;
+        let clip = match find_clip(&project, audio) {
+            Some((
+                _,
+                Clip::AudioClip {
+                    takes,
+                    active,
+                    start,
+                    len,
+                    ..
+                },
+            )) => {
+                let take = &takes[(*active).min(takes.len() - 1)];
+                Some((take.clone(), *start, ticks_to_secs(*len, project.tempo_bpm)))
+            }
+            _ => None,
+        };
+        let audio_id = clip.as_ref().map_or(audio, |(t, _, _)| t.audio.as_str());
+        let file = project.audio.get(audio_id).ok_or_else(|| {
+            let known = project
+                .audio
+                .values()
+                .map(|a| format!("{} (\"{}\")", a.id, a.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            invalid_args(if known.is_empty() {
+                format!(
+                    "unknown audio \"{audio}\": the project has no audio yet. Import a file with import_audio, then pass its id from get_context → project.audio"
+                )
+            } else {
+                format!(
+                    "unknown audio \"{audio}\". Valid audio ids (get_context → project.audio): {known} — or pass an audio clip id. {}",
+                    audio_clip_groups(&project)
+                )
+            })
+        })?;
+        let path = self.audio_path(audio_id).ok_or_else(|| {
+            CoreError::new(
+                "audio_not_synced",
+                format!(
+                    "audio \"{audio_id}\" (\"{}\") has not synced to this machine yet — retry once sync finishes",
+                    file.name
+                ),
+            )
+        })?;
+        let rate = file.sample_rate.max(1);
+        let (file_range, at) = match (&clip, range) {
+            (None, None) => (None, None),
+            (None, Some(r)) => {
+                let (lo, hi) = sec_range_bounds(file.frames as usize, rate, r)?;
+                let (s, e) = (lo as f64 / f64::from(rate), hi as f64 / f64::from(rate));
+                (Some((s, e)), Some(audio_sec_to_tick(&project, audio_id, s)))
+            }
+            (Some((take, start, clip_sec)), r) => {
+                let n = (clip_sec * f64::from(rate)).round() as usize;
+                let (lo, hi) = match r {
+                    Some(r) => sec_range_bounds(n, rate, r)?,
+                    None => (0, n),
+                };
+                let (s, e) = (lo as f64 / f64::from(rate), hi as f64 / f64::from(rate));
+                let off = take.src_offset_sec;
+                (
+                    Some((off + s, off + e)),
+                    Some(start + secs_to_ticks(s, project.tempo_bpm)),
+                )
+            }
+        };
+        let name = Path::new(&file.name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "audio".to_string());
+        Ok(AudioRegion {
+            path,
+            audio_id: audio_id.to_string(),
+            name,
+            file_range,
+            at,
+        })
+    }
+
+    /// Sibling of [`Core::add_stem_tracks`] for landing a single derived audio
+    /// file (such as `resynthesize_note`) as a new audio track + clip in ONE
+    /// undo step. Returns `(audio_id, track_id, clip_id)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_derived_audio_track(
+        &mut self,
+        source_audio: &str,
+        kind: &str,
+        track_name: &str,
+        wav_path: &Path,
+        at: Option<u64>,
+        commit_label: &str,
+        origin: &Origin,
+    ) -> Result<(String, String, String), CoreError> {
+        let project = self.doc.materialize().project;
+        if !project.audio.contains_key(source_audio) {
+            return Err(unknown_audio_err(&project, source_audio));
+        }
+        if !wav_path.is_file() {
+            return Err(invalid_args(format!(
+                "derived audio file \"{}\" does not exist",
+                wav_path.display()
+            )));
+        }
+        let prepared = self.prepare_audio(wav_path, "land derived audio")?;
+        let start = at.unwrap_or_else(|| {
+            project
+                .tracks
+                .iter()
+                .flat_map(|t| t.clips.iter())
+                .filter_map(|c| match c {
+                    Clip::AudioClip { start, takes, .. }
+                        if takes.iter().any(|t| t.audio == source_audio) =>
+                    {
+                        Some(*start)
+                    }
+                    _ => None,
+                })
+                .min()
+                .unwrap_or(0)
+        });
+        let reuse = prepared
+            .existing_id
+            .as_ref()
+            .and_then(|id| project.audio.get(id))
+            .is_some_and(|a| {
+                a.derived_from
+                    .as_ref()
+                    .is_some_and(|d| d.audio == source_audio && d.kind == kind)
+            });
+        let audio_id = if reuse {
+            prepared
+                .existing_id
+                .clone()
+                .expect("reuse implies existing_id")
+        } else {
+            self.next_id()
+        };
+        let write_entry = !reuse;
+        let order = if write_entry { prepared.next_order } else { 0 };
+        let name: String = track_name.chars().take(NAME_MAX_CHARS).collect();
+        let len = ((prepared.info.frames as f64 / f64::from(prepared.info.sample_rate))
+            * project.tempo_bpm
+            * f64::from(PPQ)
+            / 60.0)
+            .round()
+            .clamp(1.0, i64::MAX as f64) as u64;
+        let track_id = self.next_id();
+        let clip_id = self.next_id();
+        let track_count = project.tracks.len();
+        let source_id = source_audio.to_string();
+        let kind_owned = kind.to_string();
+        let audio_id_ret = audio_id.clone();
+        let track_id_ret = track_id.clone();
+        let clip_id_ret = clip_id.clone();
+        self.commit(origin.clone(), commit_label, move |root| {
+            if write_entry {
+                write_audio_entry(
+                    root,
+                    &audio_id,
+                    &prepared.hash,
+                    &prepared.name,
+                    &prepared.info,
+                    Some((&source_id, &kind_owned)),
+                    order,
+                )?;
+            }
+            let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+            let tm = tracks.insert_container(tracks.len(), LoroMap::new())?;
+            tm.insert("id", track_id)?;
+            tm.insert("name", name)?;
+            tm.insert(
+                "color",
+                i64::from((track_count % TRACK_COLOR_COUNT as usize) as u8),
+            )?;
+            tm.insert("role", "other")?;
+            tm.insert("kind", "audio")?;
+            tm.insert("arm", false)?;
+            tm.insert("monitor", false)?;
+            let clips = tm.insert_container("clips", LoroList::new())?;
+            tm.insert("mute", false)?;
+            tm.insert("solo", false)?;
+            let sm = tm.ensure_mergeable_map(K_STRIP)?;
+            write_strip(&sm, &Strip::default(), false)?;
+            let cm = clips.push_container(LoroMap::new())?;
+            cm.insert("type", "audio_clip")?;
+            cm.insert("id", clip_id)?;
+            cm.insert("start", start as i64)?;
+            cm.insert("len", len as i64)?;
+            cm.insert("gain_db", 0.0_f64)?;
+            cm.insert("fade_in", 0_i64)?;
+            cm.insert("fade_out", 0_i64)?;
+            cm.insert("fade_curve", "linear")?;
+            cm.insert("muted", false)?;
+            cm.insert("active", 0_i64)?;
+            let takes = cm.insert_container("takes", LoroList::new())?;
+            let tk = takes.push_container(LoroMap::new())?;
+            tk.insert("audio", audio_id)?;
+            tk.insert("src_offset_sec", 0.0_f64)?;
+            Ok(())
+        })?;
+        Ok((audio_id_ret, track_id_ret, clip_id_ret))
     }
 
     /// `hum_to_notes` validation every host shares: exactly one of
@@ -12157,6 +12386,7 @@ impl Core {
                 | Command::ExportMix { .. }
                 | Command::DownloadModel { .. }
                 | Command::SplitStems { .. }
+                | Command::ResynthesizeNote { .. }
                 | Command::CancelJob { .. }
                 | Command::HumToNotes { .. }
                 | Command::TranscribeAudio { .. }
