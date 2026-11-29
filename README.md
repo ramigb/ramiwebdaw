@@ -15,7 +15,7 @@ Hip hop and electronic music. Open source. Made with love (and a lot of agents).
 > [!WARNING]
 > **This is an experimental project.** It has not been tested much on different machines or with different audio setups (sound cards, drivers, plugins, MIDI gear). It may crash, sound wrong, or lose work. A lot of things will change, including the project file format. Keep backups, and keep your volume low when you try something new.
 
-> **Status: early (0.1.0).** It targets Windows first (with a community macOS build). **Binaries are coming soon**; for now you build it yourself (see [Run it](#run-it)). Expect rough edges. See [Known limits](#known-limits).
+> **Status: early (0.1.0).** It targets Windows first (with a community macOS build). **Download it from [Releases](https://github.com/ramigb/ramiwebdaw/releases)** (Windows installer, Mac for Apple Silicon), or build it yourself (see [Run it](#run-it-from-source)). Expect rough edges. See [Known limits](#known-limits).
 >
 > "RamiWebDAW" is a working name.
 
@@ -130,9 +130,25 @@ RamiWebDAW was built on one rule: **anything you can do, an agent can do, and th
 **Together**
 - Peer-to-peer sessions by invite link, with no account. The connection uses [iroh](https://www.iroh.computer/) and may go through relay servers.
 
-## Run it
+## Download
 
-**Ready-made binaries are coming soon.** Until then, build it from source:
+Get the latest build from **[Releases](https://github.com/ramigb/ramiwebdaw/releases)**:
+
+- **Windows:** `RamiWebDAW_<version>_x64-setup.exe`
+- **macOS (Apple Silicon only, no Intel build yet):** `RamiWebDAW_<version>_aarch64.dmg`
+
+**Your computer will warn you the first time. That is expected.** The builds are not *code-signed*. Signing means paying Microsoft and Apple (a yearly certificate or developer account) so they can vouch for who made the app. Without it, your system only knows the app comes from an unknown publisher, so it warns you. It does not mean the app is broken or harmful, and all the code is here for you to read. To get past the warning:
+
+- **Windows:** if SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
+- **macOS:** open the `.dmg` and drag the app to Applications. If macOS blocks it, open **System Settings → Privacy & Security** and click **Open Anyway**. If it says the app "is damaged", run this in Terminal:
+
+  ```sh
+  xattr -dr com.apple.quarantine /Applications/RamiWebDAW.app
+  ```
+
+Local AI models are not included; they download the first time you use them. MIDI controllers don't work on Mac yet.
+
+## Run it from source
 
 You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml`), Node.js 20+ and a C compiler.
 
