@@ -4004,25 +4004,32 @@ pub enum Query {
     ///
     /// `path`: a `"midi"` entry from `list_library_dir` (any .mid/.midi
     /// file under a library folder; other paths error and list the
-    /// folders). Returns `{"ppq":960,"source_ppq","tempo_bpm"|null,
+    /// folders). Without `part` it returns an overview:
+    /// `{"path","ppq":960,"source_ppq","tempo_bpm"|null,
     /// "time_signature":"4/4"|null,"length_ticks","pattern_length_ticks",
-    /// "note_count","tracks":[{"track","name"|null,"channel":1-16,
-    /// "drums":bool,"program":0-127|null,"notes":[{"key","start","len",
-    /// "vel"}]}]}` — one entry per file track and channel. Note times
-    /// are already in project ticks (PPQ 960, 1 bar of 4/4 = 3840) from
-    /// the file start, `vel` is 0–1: pass them to `add_notes` as-is on
-    /// a pattern of `pattern_length_ticks` (whole bars, at most 64; for a
+    /// "parts":[{"part","track","name"|null,"channel":1-16,"drums":bool,
+    /// "program":0-127|null,"note_count","low","high"}]}` — one part per
+    /// file track and channel. Call again with `part` (an index from
+    /// that list) for that part's `"notes":[{"key","start","len","vel"}]`,
+    /// already in project ticks (PPQ 960, 1 bar of 4/4 = 3840) from the
+    /// file start with `vel` 0–1: pass them to `add_notes` as-is on a
+    /// pattern of `pattern_length_ticks` (whole bars, at most 64; for a
     /// longer file subtract a bar offset and use several patterns).
     /// `drums:true` (channel 10) uses General MIDI drum keys — put it on
     /// a kit track. `program` is the General MIDI instrument (0 = piano)
     /// for picking a preset. Set `tempo_bpm` with `set_tempo` to match
-    /// the file. At most 20000 notes (`"truncated":true` past that);
-    /// files over 8 MiB and frame-timed (SMPTE) files error. Read-only.
+    /// the file. At most 20000 notes per part (`"truncated":true` past
+    /// that); files over 8 MiB and frame-timed (SMPTE) files error.
+    /// Read-only.
     ///
-    /// Example: `{"query":"read_midi_file","args":{"path":"/home/ada/samples/midi/song.mid"}}`
+    /// Example: `{"query":"read_midi_file","args":{"path":"/home/ada/samples/midi/song.mid","part":0}}`
     ReadMidiFile {
         /// Absolute path of a .mid/.midi file under a library folder.
         path: String,
+        /// Which part's notes to return (`parts[].part` from the
+        /// overview). Omit for the overview without notes.
+        #[serde(default)]
+        part: Option<u64>,
     },
 
     /// Read the taste memory: the active profile plus every known

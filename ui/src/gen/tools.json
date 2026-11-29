@@ -9853,10 +9853,20 @@
       "name": "list_library_dir"
     },
     {
-      "description": "Read a MIDI file (.mid/.midi) from a library folder as notes,\nwithout importing anything — to recreate, borrow from or study a\nsong's parts with `create_pattern` + `add_notes`.\n\n`path`: a `\"midi\"` entry from `list_library_dir` (any .mid/.midi\nfile under a library folder; other paths error and list the\nfolders). Returns `{\"ppq\":960,\"source_ppq\",\"tempo_bpm\"|null,\n\"time_signature\":\"4/4\"|null,\"length_ticks\",\"pattern_length_ticks\",\n\"note_count\",\"tracks\":[{\"track\",\"name\"|null,\"channel\":1-16,\n\"drums\":bool,\"program\":0-127|null,\"notes\":[{\"key\",\"start\",\"len\",\n\"vel\"}]}]}` — one entry per file track and channel. Note times\nare already in project ticks (PPQ 960, 1 bar of 4/4 = 3840) from\nthe file start, `vel` is 0–1: pass them to `add_notes` as-is on\na pattern of `pattern_length_ticks` (whole bars, at most 64; for a\nlonger file subtract a bar offset and use several patterns).\n`drums:true` (channel 10) uses General MIDI drum keys — put it on\na kit track. `program` is the General MIDI instrument (0 = piano)\nfor picking a preset. Set `tempo_bpm` with `set_tempo` to match\nthe file. At most 20000 notes (`\"truncated\":true` past that);\nfiles over 8 MiB and frame-timed (SMPTE) files error. Read-only.\n\nExample: `{\"query\":\"read_midi_file\",\"args\":{\"path\":\"/home/ada/samples/midi/song.mid\"}}`",
+      "description": "Read a MIDI file (.mid/.midi) from a library folder as notes,\nwithout importing anything — to recreate, borrow from or study a\nsong's parts with `create_pattern` + `add_notes`.\n\n`path`: a `\"midi\"` entry from `list_library_dir` (any .mid/.midi\nfile under a library folder; other paths error and list the\nfolders). Without `part` it returns an overview:\n`{\"path\",\"ppq\":960,\"source_ppq\",\"tempo_bpm\"|null,\n\"time_signature\":\"4/4\"|null,\"length_ticks\",\"pattern_length_ticks\",\n\"parts\":[{\"part\",\"track\",\"name\"|null,\"channel\":1-16,\"drums\":bool,\n\"program\":0-127|null,\"note_count\",\"low\",\"high\"}]}` — one part per\nfile track and channel. Call again with `part` (an index from\nthat list) for that part's `\"notes\":[{\"key\",\"start\",\"len\",\"vel\"}]`,\nalready in project ticks (PPQ 960, 1 bar of 4/4 = 3840) from the\nfile start with `vel` 0–1: pass them to `add_notes` as-is on a\npattern of `pattern_length_ticks` (whole bars, at most 64; for a\nlonger file subtract a bar offset and use several patterns).\n`drums:true` (channel 10) uses General MIDI drum keys — put it on\na kit track. `program` is the General MIDI instrument (0 = piano)\nfor picking a preset. Set `tempo_bpm` with `set_tempo` to match\nthe file. At most 20000 notes per part (`\"truncated\":true` past\nthat); files over 8 MiB and frame-timed (SMPTE) files error.\nRead-only.\n\nExample: `{\"query\":\"read_midi_file\",\"args\":{\"path\":\"/home/ada/samples/midi/song.mid\",\"part\":0}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
+          "part": {
+            "default": null,
+            "description": "Which part's notes to return (`parts[].part` from the\noverview). Omit for the overview without notes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "path": {
             "description": "Absolute path of a .mid/.midi file under a library folder.",
             "type": "string"

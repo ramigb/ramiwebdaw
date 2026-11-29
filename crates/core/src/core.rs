@@ -1344,7 +1344,7 @@ impl Core {
                 "folders": self.library_folders,
             })),
             Query::ListLibraryDir { path } => self.list_library_dir(&path),
-            Query::ReadMidiFile { path } => self.read_midi_file(&path),
+            Query::ReadMidiFile { path, part } => self.read_midi_file(&path, part),
             Query::GetTaste {} => Ok(self.get_taste()),
             Query::SearchSamples {
                 query,
@@ -11887,7 +11887,7 @@ impl Core {
 
     /// `read_midi_file`: a .mid/.midi file under a library folder as
     /// notes in project ticks ([`crate::midi_file`]). Read-only.
-    fn read_midi_file(&self, path: &str) -> Result<Value, CoreError> {
+    fn read_midi_file(&self, path: &str, part: Option<u64>) -> Result<Value, CoreError> {
         let canon = self.library_path(path, "read")?;
         let is_midi = canon
             .extension()
@@ -11906,7 +11906,8 @@ impl Core {
         }
         let bytes =
             fs::read(&canon).map_err(|e| invalid_args(format!("cannot read \"{path}\": {e}")))?;
-        let mut v = crate::midi_file::read_smf(&bytes)
+        let part = part.map(|p| usize::try_from(p).unwrap_or(usize::MAX));
+        let mut v = crate::midi_file::read_smf(&bytes, part)
             .map_err(|why| invalid_args(format!("cannot read \"{path}\": {why}")))?;
         v["path"] = json!(canon.to_string_lossy());
         Ok(v)

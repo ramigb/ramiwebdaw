@@ -370,21 +370,35 @@ fn read_midi_file_reads_library_midi_only() {
     assert_eq!(v["entries"][1]["kind"], "midi");
 
     let path = v["entries"][1]["path"].as_str().unwrap().to_string();
-    let m = core.query(Query::ReadMidiFile { path }).unwrap();
+    let m = core
+        .query(Query::ReadMidiFile {
+            path: path.clone(),
+            part: None,
+        })
+        .unwrap();
+    assert_eq!(m["parts"][0]["note_count"], 1);
+    let m = core
+        .query(Query::ReadMidiFile {
+            path,
+            part: Some(0),
+        })
+        .unwrap();
     assert_eq!(
-        m["tracks"][0]["notes"],
+        m["parts"][0]["notes"],
         serde_json::json!([{ "key": 60, "start": 0, "len": 960, "vel": 0.63 }])
     );
 
     let e = core
         .query(Query::ReadMidiFile {
             path: outside.path().join("x.mid").to_string_lossy().into_owned(),
+            part: None,
         })
         .unwrap_err();
     assert!(e.message.contains(&root), "{}", e.message);
     let e = core
         .query(Query::ReadMidiFile {
             path: dir.path().join("b.wav").to_string_lossy().into_owned(),
+            part: None,
         })
         .unwrap_err();
     assert!(e.message.contains("list_library_dir"), "{}", e.message);

@@ -427,6 +427,7 @@ export default function App(props: { transport?: Transport }) {
   const onMidiNote = (n: MidiNote) => {
     const code = `midi:${n.key}`;
     if (!n.on) return releaseCode(code);
+    if (busyLocks().length > 0) return;
     setHeldCodes((h) => ({ ...h, [code]: n.key }));
     auditionKey(n.key, n.vel);
   };
@@ -612,8 +613,20 @@ export default function App(props: { transport?: Transport }) {
   const onKeyUp = (event: KeyboardEvent) => releaseCode(event.code);
   const clearHeld = () => setHeldCodes({});
 
+  // While a long job locks the DAW, keys change nothing either (no undo
+  // or edits under a running split); only the lock banner keeps them.
+  const onLockedKey = (event: KeyboardEvent) => {
+    if (busyLocks().length === 0) return;
+    if (event.target instanceof Element && event.target.closest(".lock-banner")) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+
   onMount(() => {
     onCleanup(connectMidi(onMidiNote, setMidiDevices));
+    // Registered first: capture listeners on window run in order.
+    window.addEventListener("keydown", onLockedKey, { capture: true });
+    onCleanup(() => window.removeEventListener("keydown", onLockedKey, { capture: true }));
     window.addEventListener("keydown", onViewKey, { capture: true });
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);

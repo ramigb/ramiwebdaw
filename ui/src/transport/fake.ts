@@ -3032,18 +3032,22 @@ export class FakeTransport implements Transport {
         }
         const dirs = new Set<string>();
         const files: string[] = [];
+        const midi: string[] = [];
         for (const p of this.libraryFiles) {
           if (!p.startsWith(dir + "/")) continue;
           const rest = p.slice(dir.length + 1).split("/");
           if (rest.length > 1) dirs.add(rest[0]);
           else if (/\.(wav|mp3)$/i.test(rest[0])) files.push(rest[0]);
+          else if (/\.midi?$/i.test(rest[0])) midi.push(rest[0]);
         }
         const entry = (n: string, kind: string) => ({ name: n, path: `${dir}/${n}`, kind });
         return {
           path: dir,
           entries: [
             ...[...dirs].sort().map((n) => entry(n, "dir")),
-            ...files.sort().map((n) => entry(n, "file")),
+            ...[...files.map((n) => [n, "file"]), ...midi.map((n) => [n, "midi"])]
+              .sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()))
+              .map(([n, k]) => entry(n, k)),
           ],
         };
       });

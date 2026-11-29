@@ -16,7 +16,7 @@ Hip hop and electronic music. Open source. Made with love (and a lot of agents).
 
 ## Why this exists
 
-This is not a replacement for your DAW. It could be, if you want it to be. But I am not trying to compete with the DAWs I love (and have already bought, to support their makers). I just wanted my own personal DAW, hence the name.
+This is not a replacement for your DAW. It could be, if you want it to be. But I am not trying to compete with the DAWs I love (and have already bought, to support their makers). I just want to have my own personal DAW, hence the name.
 
 Everyone is welcome to use it, with love from me.
 
@@ -217,7 +217,7 @@ bash scripts/fetch-models.sh
 - Audio uses WASAPI only (no ASIO), and local AI runs on the CPU only.
 - VST3 plugins: an agent has driven FM8 on Windows over MCP (params, paging, undo); the full Windows checklist in `docs/windows-check.md` is not done yet. Known limits:
   - A plugin runs inside the app: if it crashes, the app crashes (the scan is safe, it runs each plugin apart).
-  - Loading a heavy plugin (Kontakt) freezes the app until it is loaded.
+  - Loading a heavy plugin (Kontakt) freezes the app until it is loaded (the "Loading the plugin" banner shows meanwhile).
   - No delay compensation: plugins with look-ahead or linear-phase sound slightly late.
   - Plugin knobs can't be automated. No sidechain into plugins, only the main stereo output, no per-note pitch (detune) into instruments.
   - What you change in a plugin's own window is stored when you do the next thing in the app. Changes the plugin doesn't announce (like picking a Kontakt library) are only caught when you close its window.
@@ -225,7 +225,7 @@ bash scripts/fetch-models.sh
   - In a shared session, a plugin someone else adds stays silent until you click Allow. Opening a project file loads its plugins without asking.
   - Waves shells (and other files with several plugins and no `moduleinfo.json`) may list some instruments as effects.
   - VST2 and CLAP are not supported.
-- MIDI controllers use Web MIDI: they work in the Windows app (WebView2) but not in the Mac build (WebKit has no Web MIDI). No MIDI clock, CC mapping, VST2/CLAP plugins, tempo changes or meters other than 4/4. Mac and Linux desktop builds are untested.
+- MIDI controllers use Web MIDI: wired up but **not yet checked on a Windows machine**, and the Mac build has none (WebKit has no Web MIDI). A held key plays a fixed-length note, and recorded notes are one 16th long, like the computer keyboard. No MIDI clock, CC mapping, VST2/CLAP plugins, tempo changes or meters other than 4/4. Mac and Linux desktop builds are untested.
 - An invite gives full edit rights. Share it only with people you trust.
 
 ## How it works

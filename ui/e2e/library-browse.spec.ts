@@ -1,5 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cleanup, expectNoRawError, freshDefaultProject } from "./firstTime.helpers";
@@ -10,6 +17,7 @@ declare module "node:fs" {
   export function mkdirSync(path: string): void;
   export function mkdtempSync(prefix: string): string;
   export function realpathSync(path: string): string;
+  export function writeFileSync(path: string, data: Uint8Array): void;
   export function rmSync(
     path: string,
     options?: { force?: boolean; recursive?: boolean },
@@ -112,5 +120,42 @@ test("drop a sample below the Steps rows to add a new pad", async ({
 
   await expect(page.locator('[data-testid^="step-row-"]')).toHaveCount(rowsBefore + 1);
   await expect(page.locator('[data-testid^="pad-name-"]').last()).toContainText("Big Tom");
+  await expectNoRawError(page);
+});
+
+// Rami, 2026-11-29: "give the agent access to files like MIDI". A .mid
+// in my library folder shows in the browser with the next step: ask the
+// agent (it reads it with read_midi_file).
+test("a MIDI file in a library folder shows with a hint to ask the agent", async ({
+  page,
+}) => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "rdaw-midi-")));
+  const track = [0x00, 0x90, 0x3c, 0x50, 0x60, 0x80, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00];
+  writeFileSync(
+    join(dir, "song.mid"),
+    new Uint8Array([
+      ...Array.from("MThd", (c) => c.charCodeAt(0)),
+      0, 0, 0, 6, 0, 0, 0, 1, 0, 0x60,
+      ...Array.from("MTrk", (c) => c.charCodeAt(0)),
+      0, 0, 0, track.length,
+      ...track,
+    ]),
+  );
+
+  await freshDefaultProject(page);
+  await page.getByTestId("browser-add-folder").click();
+  await page.getByTestId("browser-folder-input").fill(dir);
+  await page.getByTestId("browser-folder-submit").click();
+  const name = dir.split("/").pop()!;
+  await page
+    .getByTestId("browser-folder-list")
+    .getByRole("button", { name: new RegExp(name) })
+    .first()
+    .click();
+
+  const midi = page.getByTestId("folder-midi-song.mid");
+  await expect(midi).toBeVisible();
+  await expect(midi).toHaveAttribute("title", /Ask the agent/);
+  await midi.click();
   await expectNoRawError(page);
 });

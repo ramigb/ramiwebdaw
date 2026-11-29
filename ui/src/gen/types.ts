@@ -2674,6 +2674,11 @@ export type Query =
   | {
       args: {
         /**
+         * Which part's notes to return (`parts[].part` from the
+         * overview). Omit for the overview without notes.
+         */
+        part?: number | null;
+        /**
          * Absolute path of a .mid/.midi file under a library folder.
          */
         path: string;

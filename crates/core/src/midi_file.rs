@@ -11,7 +11,7 @@ use crate::model::PPQ;
 
 /// Largest file `read_midi_file` reads (real MIDI files are KBs).
 pub(crate) const MIDI_FILE_MAX_BYTES: u64 = 8 << 20;
-/// Most notes one reply carries; past it the reply says `truncated`.
+/// Most notes one part carries; past it the part says `truncated`.
 pub(crate) const MIDI_NOTES_MAX: usize = 20_000;
 /// One 4/4 bar and the longest pattern, in project ticks.
 const BAR: u64 = PPQ as u64 * 4;
@@ -27,7 +27,9 @@ struct Chan {
 }
 
 /// Parses `bytes`; `Err` is the reason, for an `invalid_args` message.
-pub(crate) fn read_smf(bytes: &[u8]) -> Result<Value, String> {
+/// Without `part` every part is a summary (no notes) so a whole song
+/// never floods an agent's context; `Some(i)` returns part i's notes.
+pub(crate) fn read_smf(bytes: &[u8], part: Option<usize>) -> Result<Value, String> {
     let smf = Smf::parse(bytes).map_err(|e| format!("not a readable MIDI file ({e})"))?;
     let src_ppq = match smf.header.timing {
         Timing::Metrical(t) if t.as_int() > 0 => u64::from(t.as_int()),
@@ -40,7 +42,8 @@ pub(crate) fn read_smf(bytes: &[u8]) -> Result<Value, String> {
     };
     let to_ticks = |t: u64| t.saturating_mul(u64::from(PPQ)) / src_ppq;
     let (mut tempo_bpm, mut time_sig) = (None::<f64>, None::<String>);
-    let (mut tracks, mut total, mut truncated, mut end) = (Vec::new(), 0usize, false, 0u64);
+    let mut parts = Vec::new();
+    let mut end = 0u64;
     for (ti, track) in smf.tracks.iter().enumerate() {
         let (mut name, mut abs) = (None::<String>, 0u64);
         let mut chans: BTreeMap<u8, Chan> = BTreeMap::new();
@@ -96,55 +99,73 @@ pub(crate) fn read_smf(bytes: &[u8]) -> Result<Value, String> {
                 c.notes
                     .extend(held.into_iter().map(|(s, v)| (k, s, abs, v)));
             }
-            if c.notes.is_empty() {
-                continue;
+            if !c.notes.is_empty() {
+                c.notes.sort_by_key(|n| (n.1, n.0));
+                parts.push((ti, name.clone(), ch, c));
             }
-            c.notes.sort_by_key(|n| (n.1, n.0));
-            let room = MIDI_NOTES_MAX - total;
-            if c.notes.len() > room {
-                truncated = true;
-                c.notes.truncate(room);
-            }
-            if c.notes.is_empty() {
-                continue;
-            }
-            total += c.notes.len();
-            let notes: Vec<Value> = c
-                .notes
-                .iter()
-                .map(|&(k, s, e, v)| {
-                    let start = to_ticks(s);
-                    let len = to_ticks(e).saturating_sub(start).max(1);
-                    let vel = (f64::from(v) / 127.0 * 100.0).round() / 100.0;
-                    json!({ "key": k, "start": start, "len": len, "vel": vel })
-                })
-                .collect();
-            tracks.push(json!({
-                "track": ti,
-                "name": name,
-                "channel": ch + 1,
-                "drums": ch == 9,
-                "program": c.program,
-                "notes": notes,
-            }));
         }
     }
+    let summary = |i: usize, (ti, name, ch, c): &(usize, Option<String>, u8, Chan)| {
+        json!({
+            "part": i,
+            "track": ti,
+            "name": name,
+            "channel": ch + 1,
+            "drums": *ch == 9,
+            "program": c.program,
+            "note_count": c.notes.len(),
+            "low": c.notes.iter().map(|n| n.0).min(),
+            "high": c.notes.iter().map(|n| n.0).max(),
+        })
+    };
+    let out: Vec<Value> = match part {
+        None => parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| summary(i, p))
+            .collect(),
+        Some(i) => {
+            let Some(p) = parts.get(i) else {
+                return Err(if parts.is_empty() {
+                    "the file has no notes".to_string()
+                } else {
+                    format!("no part {i}: valid parts are 0..={}", parts.len() - 1)
+                });
+            };
+            let mut s = summary(i, p);
+            let notes: Vec<Value> =
+                p.3.notes
+                    .iter()
+                    .take(MIDI_NOTES_MAX)
+                    .map(|&(k, st, e, v)| {
+                        let start = to_ticks(st);
+                        let len = to_ticks(e).saturating_sub(start).max(1);
+                        let vel = (f64::from(v) / 127.0 * 100.0).round() / 100.0;
+                        json!({ "key": k, "start": start, "len": len, "vel": vel })
+                    })
+                    .collect();
+            if p.3.notes.len() > MIDI_NOTES_MAX {
+                s["truncated"] = json!(true);
+            }
+            s["notes"] = json!(notes);
+            vec![s]
+        }
+    };
     let length_ticks = to_ticks(end);
-    let mut v = json!({
+    Ok(json!({
         "ppq": PPQ,
         "source_ppq": src_ppq,
         "tempo_bpm": tempo_bpm,
         "time_signature": time_sig,
         "length_ticks": length_ticks,
         // Whole 4/4 bars, ready for create_pattern (patterns hold ≤ 64 bars).
-        "pattern_length_ticks": length_ticks.div_ceil(BAR).max(1).saturating_mul(BAR).min(PATTERN_MAX_TICKS),
-        "note_count": total,
-        "tracks": tracks,
-    });
-    if truncated {
-        v["truncated"] = json!(true);
-    }
-    Ok(v)
+        "pattern_length_ticks": length_ticks
+            .div_ceil(BAR)
+            .max(1)
+            .saturating_mul(BAR)
+            .min(PATTERN_MAX_TICKS),
+        "parts": out,
+    }))
 }
 
 #[cfg(test)]
@@ -173,13 +194,17 @@ mod tests {
 
     #[test]
     fn reads_notes_in_project_ticks() {
-        let v = read_smf(&smf()).unwrap();
+        let all = read_smf(&smf(), None).unwrap();
+        assert_eq!(all["parts"][0]["note_count"], 1);
+        assert!(all["parts"][0].get("notes").is_none(), "summary only");
+        assert!(read_smf(&smf(), Some(2)).unwrap_err().contains("0..=1"));
+        let v = read_smf(&smf(), Some(0)).unwrap();
         assert_eq!(v["tempo_bpm"], 120.0);
         assert_eq!(v["time_signature"], "4/4");
         assert_eq!(v["length_ticks"], 960);
         assert_eq!(v["pattern_length_ticks"], 3840);
-        let t = v["tracks"].as_array().unwrap();
-        assert_eq!(t.len(), 2);
+        let t = v["parts"].as_array().unwrap();
+        assert_eq!(t.len(), 1);
         assert_eq!(t[0]["name"], "Lead");
         assert_eq!(t[0]["program"], 5);
         assert_eq!(t[0]["drums"], false);
@@ -187,17 +212,18 @@ mod tests {
             t[0]["notes"],
             json!([{ "key": 60, "start": 0, "len": 960, "vel": 0.79 }])
         );
-        assert_eq!(t[1]["drums"], true);
+        let kick = &read_smf(&smf(), Some(1)).unwrap()["parts"][0];
+        assert_eq!(kick["drums"], true);
         assert_eq!(
-            t[1]["notes"][0]["len"], 960,
+            kick["notes"][0]["len"], 960,
             "held note closes at track end"
         );
     }
 
     #[test]
     fn rejects_garbage_without_panicking() {
-        assert!(read_smf(b"RIFF....").is_err());
+        assert!(read_smf(b"RIFF....", None).is_err());
         // midly is lenient with a cut-off track: any answer, never a panic.
-        let _ = read_smf(&smf()[..20]);
+        let _ = read_smf(&smf()[..20], None);
     }
 }
