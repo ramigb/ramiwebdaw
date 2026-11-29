@@ -205,6 +205,57 @@ addEventListener('keydown', (e) => {
 
 renderGrid(); renderAlts(); snap();
 
+/* ---------- Sculptor: 24 overtones, additive synthesis ---------- */
+const P = 24, F0 = 261.63;
+const base = () => Array.from({ length: P }, (_, k) => Math.min(1, 0.95 / Math.pow(k + 1, 0.85)) * (k % 7 === 6 ? 0.4 : 1));
+let gains = base();
+const pBox = $('#partials');
+for (let k = 0; k < P; k++) pBox.append(document.createElement('i'));
+const bright = () => +$('#sBright').value, decayX = () => +$('#sDecay').value / 100;
+// Brightness tilts the bars by dB per octave above the fundamental.
+const shown = (k) => Math.min(1, gains[k] * Math.pow(10, (bright() * Math.log2(k + 1)) / 20));
+function drawPartials() { [...pBox.children].forEach((b, k) => b.style.setProperty('--a', Math.max(0.02, shown(k)).toFixed(3))); }
+let dragging = false;
+function sculptAt(e) {
+  const r = pBox.getBoundingClientRect();
+  const k = Math.floor(((e.clientX - r.left) / r.width) * P);
+  if (k < 0 || k >= P) return;
+  const want = Math.max(0, Math.min(1, (r.bottom - e.clientY) / (r.height - 20)));
+  gains[k] = want / Math.max(0.05, Math.pow(10, (bright() * Math.log2(k + 1)) / 20));
+  drawPartials();
+}
+pBox.addEventListener('pointerdown', (e) => { pBox.classList.remove('ring'); dragging = true; pBox.setPointerCapture(e.pointerId); sculptAt(e); });
+pBox.addEventListener('pointermove', (e) => dragging && sculptAt(e));
+pBox.addEventListener('pointerup', () => { if (dragging) { dragging = false; hear(); } });
+$('#sBright').oninput = drawPartials;
+$('#sBright').onchange = $('#sDecay').onchange = () => hear();
+$('#sReset').onclick = () => { gains = base(); $('#sBright').value = 0; $('#sDecay').value = 100; drawPartials(); hear(); };
+function hear() {
+  if (!ctx) initAudio();
+  ctx.resume();
+  const t = ctx.currentTime + 0.02, out = ctx.createGain();
+  out.gain.value = 0.22; out.connect(master);
+  for (let k = 0; k < P; k++) {
+    const a = shown(k);
+    const f = F0 * (k + 1) * Math.sqrt(1 + 0.0004 * (k + 1) * (k + 1)); // piano partials run a little sharp
+    if (a < 0.01 || f > 16000) continue;
+    const dec = (2.6 / (1 + k * 0.35)) * decayX(); // high partials die faster
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(a / Math.sqrt(k + 1), t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dec);
+    o.connect(g).connect(out); o.start(t); o.stop(t + dec + 0.05);
+  }
+  noise(t, 0.05, 'bandpass', 1200, 0.7, 0.12); // a little hammer thump
+  if (!reduced) {
+    [...pBox.children].forEach((b, k) => b.style.setProperty('--d', ((2.6 / (1 + k * 0.35)) * decayX()).toFixed(2) + 's'));
+    pBox.classList.remove('ring'); void pBox.offsetWidth; pBox.classList.add('ring');
+    clearTimeout(hear.t); hear.t = setTimeout(() => pBox.classList.remove('ring'), 2700 * decayX() + 100);
+  }
+}
+$('#sPlay').onclick = hear;
+drawPartials();
+
 /* ---------- Page effects ---------- */
 const nav = $('#nav');
 addEventListener('scroll', () => nav.classList.toggle('scrolled', scrollY > 8), { passive: true });

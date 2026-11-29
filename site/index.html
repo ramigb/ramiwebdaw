@@ -24,6 +24,7 @@
   <nav aria-label="Sections">
     <a href="#explore">Explore</a>
     <a href="#agents">Agents</a>
+    <a href="#sculpt">Sculpt</a>
     <a href="#pandora">Pandora</a>
     <a href="#tour">Tour</a>
     <a href="#start">Get it</a>
@@ -173,6 +174,68 @@
   </div>
 </section>
 
+<!-- VOICE -->
+<section class="section" id="voice">
+  <div class="head reveal">
+    <p class="kicker">Your voice is an instrument</p>
+    <h2>Hum it. Beatbox it.<br>Get notes back.</h2>
+    <p class="sub">Have an idea in your head? Sing it into the mic. Small AI models on your own machine turn it into notes you can edit, and the result goes on the stack, so the old pattern is still there.</p>
+  </div>
+  <div class="cards three">
+    <article class="card reveal">
+      <div class="art art-hum" aria-hidden="true">
+        <svg viewBox="0 0 240 90" preserveAspectRatio="none"><path class="hum-line" d="M8 62 C30 60 34 40 56 42 S82 58 100 56 S128 24 150 26 S176 50 196 46 S222 30 232 32"/>
+        <rect class="hn" x="10" y="56" width="40" height="9" rx="2"/><rect class="hn" x="56" y="38" width="34" height="9" rx="2"/><rect class="hn" x="96" y="52" width="40" height="9" rx="2"/><rect class="hn" x="142" y="22" width="40" height="9" rx="2"/><rect class="hn" x="188" y="42" width="44" height="9" rx="2"/></svg>
+      </div>
+      <h3>Hum a melody</h3>
+      <p>Press <b>Hum</b> on a synth track and sing. Your humming becomes notes, snapped to the grid and, if you want, to the song's key.</p>
+    </article>
+    <article class="card reveal">
+      <div class="art art-bb" aria-hidden="true">
+        <div class="bb-wave"><i style="--h:.9"></i><i style="--h:.2"></i><i style="--h:.5"></i><i style="--h:.25"></i><i style="--h:.75"></i><i style="--h:.2"></i><i style="--h:.5"></i><i style="--h:.3"></i></div>
+        <div class="bb-steps"><b class="k">K</b><b class="h">H</b><b class="s">S</b><b class="h">H</b><b class="k">K</b><b class="h">H</b><b class="s">S</b><b class="h">H</b></div>
+      </div>
+      <h3>Beatbox a beat</h3>
+      <p>Press <b>Beatbox</b> on a drum track and go "boots and cats". Each sound is heard as a kick, snare or hat and lands on the right drum pad.</p>
+    </article>
+    <article class="card reveal">
+      <div class="art art-tr" aria-hidden="true"><span class="tr-wave"></span><span class="tr-arrow"><svg class="i i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span><span class="tr-roll"><i style="--y:20%;--x:4%;--w:22%"></i><i style="--y:50%;--x:4%;--w:22%"></i><i style="--y:70%;--x:4%;--w:22%"></i><i style="--y:30%;--x:30%;--w:30%"></i><i style="--y:60%;--x:30%;--w:30%"></i><i style="--y:40%;--x:64%;--w:30%"></i><i style="--y:75%;--x:64%;--w:30%"></i></span></div>
+      <h3>Transcribe a recording</h3>
+      <p>Select any audio clip and click <b>Transcribe to notes</b>. It hears several notes at once, so chords and a bass under a melody come through too.</p>
+    </article>
+  </div>
+  <p class="note reveal"><svg class="i i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11 12 4l9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg> Runs locally with Basic Pitch and CLAP. Your voice never leaves your computer.</p>
+</section>
+
+<!-- SCULPT -->
+<section class="section" id="sculpt">
+  <div class="split">
+    <div class="reveal">
+      <p class="kicker">Sound sculpting</p>
+      <h2>Take one note.<br><span class="grad">Make it yours.</span></h2>
+      <p class="sub">Pick a single note in any recording, say a piano C. The app measures what it is made of and rebuilds it from scratch: its pitch, up to 64 overtones (each with its own fade), and the breathy noise around them.</p>
+      <ol class="sculpt-steps">
+        <li><b>Resynthesize note.</b> Rebuild it and get a score for how close the copy is.</li>
+        <li><b>Play as instrument.</b> Play it on any key. The body of the sound stays put, so a low note never turns into a chipmunk, and the real attack is kept.</li>
+        <li><b>Sculpt it.</b> Drag the overtone bars, tilt the brightness, stretch the decay, freeze a moment, or morph between two sounds.</li>
+        <li><b>Match a synth.</b> Ask the Osmium synth to copy it, and get a normal patch with knobs you can keep turning.</li>
+      </ol>
+      <p class="fine">No machine learning: plain, repeatable sound maths that an agent can read and edit too. Your source recording is never changed.</p>
+    </div>
+    <div class="sculptor reveal" id="sculptor">
+      <div class="code-head"><span>Resynth · Piano C4</span><span class="live"><i></i> drag to sculpt</span></div>
+      <div class="partials" id="partials" role="group" aria-label="Overtone loudness. Drag across the bars to sculpt."></div>
+      <div class="sculpt-ctl">
+        <button class="tbtn play" id="sPlay" type="button" title="Hear the note"><svg class="i i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/></svg><span class="sr">Hear it</span></button>
+        <label class="readout"><span>Brightness</span><input id="sBright" type="range" min="-12" max="12" value="0" aria-label="Brightness"></label>
+        <label class="readout"><span>Decay</span><input id="sDecay" type="range" min="25" max="400" value="100" aria-label="Decay stretch"></label>
+        <button class="chip" id="sReset" type="button">Reset</button>
+      </div>
+      <p class="toy-note">A browser sketch with 24 overtones. The real one measures them from your recording.</p>
+    </div>
+  </div>
+</section>
+
 <!-- PANDORA -->
 <section class="section" id="pandora">
   <div class="split rev">
@@ -201,6 +264,7 @@
         <li><b>Safe by design.</b> Compiled off the audio thread, run in a sandbox with a budget. A runaway program is stopped, not blasted into your speakers.</li>
         <li><b>Agents can write effects too</b>, then render a bar and check how it sounds.</li>
       </ul>
+      <a class="link cyan" href="https://github.com/ramigb/ramiwebdaw/blob/main/docs/pandora.md">Read the Pandora guide and language reference <svg class="i i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
     </div>
   </div>
 </section>
@@ -229,7 +293,7 @@
   <div class="cards four">
     <article class="card mini reveal"><svg class="i i-music" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><h3>Make music</h3><p>Step sequencer and piano roll over the same notes. Sampler, Slicer, 808, synths, a General MIDI set, VST3 on Windows. Play on your computer keys or a MIDI controller.</p></article>
     <article class="card mini reveal"><svg class="i i-wave" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h2l2-6 3 12 3-15 3 18 3-12 2 3h2"/></svg><h3>Never destructive</h3><p>Record, split, fade, normalize, strip silence. Your source audio files are never changed. Export to WAV or MP3.</p></article>
-    <article class="card mini ai reveal"><svg class="i i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg><h3>Local AI</h3><p>Search samples by vibe ("dusty snare"), split a song into stems, hum a melody and get notes. All on your machine.</p></article>
+    <article class="card mini ai reveal"><svg class="i i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg><h3>Local AI</h3><p>Search samples by vibe ("dusty snare"), split a song into stems, and turn humming, beatboxing or a whole song into notes. All on your machine.</p></article>
     <article class="card mini reveal"><svg class="i i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/></svg><h3>Together</h3><p>Send an invite link and a friend joins, peer to peer. No server, no account. Everyone brings their own agent.</p></article>
   </div>
 </section>
