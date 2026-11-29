@@ -1136,9 +1136,12 @@ export default function Browser(props: {
     }
     next.add(path);
     setOpenDirs(next);
+    // Re-read on every open: files added since the last look must show.
+    // The old list stays on screen until the new one lands.
     const cur = dirLists()[path];
-    if (cur !== undefined && cur !== "error") return;
-    setDirLists({ ...dirLists(), [path]: "loading" });
+    if (cur === undefined || cur === "error") {
+      setDirLists({ ...dirLists(), [path]: "loading" });
+    }
     props.transport.query({ query: "list_library_dir", args: { path } }).then(
       (v) => setDirLists({ ...dirLists(), [path]: parseDirEntries(v) }),
       () => setDirLists({ ...dirLists(), [path]: "error" }),
