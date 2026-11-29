@@ -4682,12 +4682,12 @@
         "type": "object"
       },
       {
-        "description": "Analyze a single pitched note from an audio file or clip and rebuild it\nfrom additive sine partials + shaped band noise (pure deterministic DSP,\nno ML). Never modifies the source file.\n\nLands a new derived audio file and audio track `\"Resynth: <name>\"` in\nONE undo step, aligned to the source clip's start (or tick 0 when given\nan audio id with no clip), and scores the rebuild with a loudness-matched\nmulti-resolution STFT ruler. Returns\n`{\"audio_id\",\"track_id\",\"f0_hz\",\"partials\",\"ruler\",\"summary\"}`.\nServed by the host (the app or `rdaw-headless`) — a document-only core\nanswers `engine_required`.\n\nExample: `{\"cmd\":\"resynthesize_note\",\"args\":{\"audio\":\"a4f2c1\"}}`",
+        "description": "Analyze one pitched note and rebuild it from additive sine partials +\nband noise on a new `\"Resynth: <name>\"` audio track (one undo step,\nsource untouched). Returns `{audio_id,track_id,f0_hz,partials,ruler,summary}`.\n\nExample: `{\"cmd\":\"resynthesize_note\",\"args\":{\"audio\":\"a4f2c1\"}}`",
         "properties": {
           "args": {
             "properties": {
               "audio": {
-                "description": "Audio id from `get_context` → `project.audio`, or an audio clip id\nto analyze only the region that clip plays.",
+                "description": "Audio id or audio clip id.",
                 "type": "string"
               },
               "range": {
@@ -4699,7 +4699,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Optional `{start_sec, end_sec}` slice in seconds (into the file for\nan audio id, or into the clip's played region for a clip id)."
+                "description": "Optional `{start_sec, end_sec}` slice."
               }
             },
             "required": [
@@ -4719,16 +4719,16 @@
         "type": "object"
       },
       {
-        "description": "Build a playable additive + band-noise resynthesis instrument from a\nsingle pitched note in an audio file or clip. Preserves the source's\nspectral envelope across pitches (no chipmunk effect) and splices a\nderived ~30 ms attack blob into the rebuilt body without modifying the\nsource file.\n\nLands in ONE undo step: either creates a new instrument track with a\ndefault pattern and clip at bar 1 (when `track` is omitted) or replaces\nthe instrument on an existing instrument track `track`. Returns\n`{\"track_id\",\"attack_audio_id\",\"pattern_id\",\"slot_id\",\"clip_id\",\"f0_hz\",\"root_key\",\"partials\",\"summary\"}`.\nServed by the host (the app or `rdaw-headless`).\n\nExample: `{\"cmd\":\"resynth_instrument\",\"args\":{\"audio\":\"a4f2c1\"}}`",
+        "description": "Build a playable formant-preserving `resynth` instrument with a ~30 ms\nderived attack splice from one pitched note (one undo step, source\nuntouched). Omit `track` to create a new track + pattern + clip.\n\nExample: `{\"cmd\":\"resynth_instrument\",\"args\":{\"audio\":\"a4f2c1\"}}`",
         "properties": {
           "args": {
             "properties": {
               "audio": {
-                "description": "Audio id from `get_context` → `project.audio`, or an audio clip id\nto analyze only the region that clip plays.",
+                "description": "Audio id or audio clip id.",
                 "type": "string"
               },
               "name": {
-                "description": "Optional track name when creating a new track (defaults to\n`\"Resynth: <source>\"`).",
+                "description": "Optional new track name.",
                 "type": [
                   "string",
                   "null"
@@ -4743,10 +4743,10 @@
                     "type": "null"
                   }
                 ],
-                "description": "Optional `{start_sec, end_sec}` slice in seconds."
+                "description": "Optional `{start_sec, end_sec}` slice."
               },
               "track": {
-                "description": "Optional existing instrument track id to load the resynth instrument\nonto; omit to create a new instrument track with a pattern and clip.",
+                "description": "Optional existing instrument track id.",
                 "type": [
                   "string",
                   "null"
@@ -4770,12 +4770,12 @@
         "type": "object"
       },
       {
-        "description": "Sculpt a `resynth` instrument's model in ONE undo step: adjust\nper-partial gains, spectral brightness tilt (`-12..=12` dB/oct),\ndecay stretch (`0.25..=4.0`), envelope freeze time (`0..=duration_sec`\nor `unfreeze: true`), attack splice length (`0..=100` ms), or morph\nblend (`0..=1`). Omit any field to leave it unchanged.\n\nExample: `{\"cmd\":\"sculpt_resynth\",\"args\":{\"track\":\"t2\",\"brightness\":3.0,\"decay_stretch\":1.5}}`",
+        "description": "Sculpt a `resynth` instrument in one undo step: per-partial gains\n(`0..=4`), brightness (`-12..=12` dB/oct), decay stretch (`0.25..=4`),\nfreeze time (`0..=duration_sec` or `unfreeze: true`), attack (`0..=100`\nms), or morph blend (`0..=1`). Omit fields to keep unchanged.\n\nExample: `{\"cmd\":\"sculpt_resynth\",\"args\":{\"track\":\"t2\",\"brightness\":3.0,\"decay_stretch\":1.5}}`",
         "properties": {
           "args": {
             "properties": {
               "attack_ms": {
-                "description": "Attack splice length in ms (`0.0..=100.0`).",
+                "description": "Attack splice ms (`0..=100`).",
                 "format": "double",
                 "type": [
                   "number",
@@ -4783,7 +4783,7 @@
                 ]
               },
               "brightness": {
-                "description": "Spectral brightness tilt in dB/octave (`-12.0..=12.0`).",
+                "description": "Brightness tilt (`-12..=12` dB/oct).",
                 "format": "double",
                 "type": [
                   "number",
@@ -4791,7 +4791,7 @@
                 ]
               },
               "decay_stretch": {
-                "description": "Decay time stretch factor (`0.25..=4.0`, `2.0` doubles decay).",
+                "description": "Decay stretch (`0.25..=4.0`).",
                 "format": "double",
                 "type": [
                   "number",
@@ -4799,7 +4799,7 @@
                 ]
               },
               "freeze_sec": {
-                "description": "Freeze the partial/noise envelopes at this time in seconds\n(`0.0..=duration_sec`).",
+                "description": "Freeze time in seconds (`0..=duration_sec`).",
                 "format": "double",
                 "type": [
                   "number",
@@ -4807,7 +4807,7 @@
                 ]
               },
               "morph_amount": {
-                "description": "Morph blend toward the track's morph target (`0.0..=1.0`).",
+                "description": "Morph blend (`0..=1`).",
                 "format": "double",
                 "type": [
                   "number",
@@ -4815,7 +4815,7 @@
                 ]
               },
               "partial_gains": {
-                "description": "Per-partial gain edits (`index` 0-based, `gain` `0.0..=4.0`).",
+                "description": "Per-partial `{index, gain}` edits (`0..=4`).",
                 "items": {
                   "$ref": "#/$defs/PartialGainEdit"
                 },
@@ -4825,11 +4825,11 @@
                 ]
               },
               "track": {
-                "description": "Id of an instrument track whose instrument is `resynth`.",
+                "description": "Resynth instrument track id.",
                 "type": "string"
               },
               "unfreeze": {
-                "description": "Set `true` to clear `freeze_sec` and resume normal envelope decay.",
+                "description": "Set `true` to clear freeze.",
                 "type": [
                   "boolean",
                   "null"
@@ -4853,12 +4853,12 @@
         "type": "object"
       },
       {
-        "description": "Analyze a second pitched note (audio id or clip id) and attach it as\nthe morph target of an existing `resynth` instrument track in ONE undo\nstep. Never modifies the source audio file. Served by the host.\n\nExample: `{\"cmd\":\"set_resynth_morph_target\",\"args\":{\"track\":\"t2\",\"audio\":\"a9b1c2\",\"amount\":0.5}}`",
+        "description": "Analyze a second note and attach it as a `resynth` track's morph target\n(one undo step, source untouched).\n\nExample: `{\"cmd\":\"set_resynth_morph_target\",\"args\":{\"track\":\"t2\",\"audio\":\"a9b1c2\",\"amount\":0.5}}`",
         "properties": {
           "args": {
             "properties": {
               "amount": {
-                "description": "Optional initial morph blend (`0.0..=1.0`).",
+                "description": "Optional initial morph blend (`0..=1`).",
                 "format": "double",
                 "type": [
                   "number",
@@ -4866,7 +4866,7 @@
                 ]
               },
               "audio": {
-                "description": "Audio id or audio clip id of the second note to morph toward.",
+                "description": "Second note's audio id or clip id.",
                 "type": "string"
               },
               "range": {
@@ -4878,10 +4878,10 @@
                     "type": "null"
                   }
                 ],
-                "description": "Optional `{start_sec, end_sec}` slice in seconds."
+                "description": "Optional `{start_sec, end_sec}` slice."
               },
               "track": {
-                "description": "Id of an instrument track whose instrument is `resynth`.",
+                "description": "Resynth instrument track id.",
                 "type": "string"
               }
             },
@@ -4893,6 +4893,66 @@
           },
           "cmd": {
             "const": "set_resynth_morph_target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Fit an Osmium (`synth_model = 1`) track's params to a target single note\nusing measurement initialization + seeded evolutionary search scored by\nthe STFT ruler (one undo step, source untouched).\n\nExample: `{\"cmd\":\"match_synth\",\"args\":{\"track\":\"t2\",\"target\":\"a4f2c1\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "max_renders": {
+                "description": "Render budget (`8..=120`, default `48`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SecRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start_sec, end_sec}` slice."
+              },
+              "seed": {
+                "description": "Optional RNG seed.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "target": {
+                "description": "Target audio id or audio clip id.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Osmium synth track id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "target"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "match_synth",
             "type": "string"
           }
         },

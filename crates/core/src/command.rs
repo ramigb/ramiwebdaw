@@ -2898,109 +2898,106 @@ pub enum Command {
         range: Option<SecRange>,
     },
 
-    /// Analyze a single pitched note from an audio file or clip and rebuild it
-    /// from additive sine partials + shaped band noise (pure deterministic DSP,
-    /// no ML). Never modifies the source file.
-    ///
-    /// Lands a new derived audio file and audio track `"Resynth: <name>"` in
-    /// ONE undo step, aligned to the source clip's start (or tick 0 when given
-    /// an audio id with no clip), and scores the rebuild with a loudness-matched
-    /// multi-resolution STFT ruler. Returns
-    /// `{"audio_id","track_id","f0_hz","partials","ruler","summary"}`.
-    /// Served by the host (the app or `rdaw-headless`) — a document-only core
-    /// answers `engine_required`.
+    /// Analyze one pitched note and rebuild it from additive sine partials +
+    /// band noise on a new `"Resynth: <name>"` audio track (one undo step,
+    /// source untouched). Returns `{audio_id,track_id,f0_hz,partials,ruler,summary}`.
     ///
     /// Example: `{"cmd":"resynthesize_note","args":{"audio":"a4f2c1"}}`
     ResynthesizeNote {
-        /// Audio id from `get_context` → `project.audio`, or an audio clip id
-        /// to analyze only the region that clip plays.
+        /// Audio id or audio clip id.
         audio: String,
-        /// Optional `{start_sec, end_sec}` slice in seconds (into the file for
-        /// an audio id, or into the clip's played region for a clip id).
+        /// Optional `{start_sec, end_sec}` slice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         range: Option<SecRange>,
     },
 
-    /// Build a playable additive + band-noise resynthesis instrument from a
-    /// single pitched note in an audio file or clip. Preserves the source's
-    /// spectral envelope across pitches (no chipmunk effect) and splices a
-    /// derived ~30 ms attack blob into the rebuilt body without modifying the
-    /// source file.
-    ///
-    /// Lands in ONE undo step: either creates a new instrument track with a
-    /// default pattern and clip at bar 1 (when `track` is omitted) or replaces
-    /// the instrument on an existing instrument track `track`. Returns
-    /// `{"track_id","attack_audio_id","pattern_id","slot_id","clip_id","f0_hz","root_key","partials","summary"}`.
-    /// Served by the host (the app or `rdaw-headless`).
+    /// Build a playable formant-preserving `resynth` instrument with a ~30 ms
+    /// derived attack splice from one pitched note (one undo step, source
+    /// untouched). Omit `track` to create a new track + pattern + clip.
     ///
     /// Example: `{"cmd":"resynth_instrument","args":{"audio":"a4f2c1"}}`
     ResynthInstrument {
-        /// Audio id from `get_context` → `project.audio`, or an audio clip id
-        /// to analyze only the region that clip plays.
+        /// Audio id or audio clip id.
         audio: String,
-        /// Optional `{start_sec, end_sec}` slice in seconds.
+        /// Optional `{start_sec, end_sec}` slice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         range: Option<SecRange>,
-        /// Optional existing instrument track id to load the resynth instrument
-        /// onto; omit to create a new instrument track with a pattern and clip.
+        /// Optional existing instrument track id.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         track: Option<String>,
-        /// Optional track name when creating a new track (defaults to
-        /// `"Resynth: <source>"`).
+        /// Optional new track name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
 
-    /// Sculpt a `resynth` instrument's model in ONE undo step: adjust
-    /// per-partial gains, spectral brightness tilt (`-12..=12` dB/oct),
-    /// decay stretch (`0.25..=4.0`), envelope freeze time (`0..=duration_sec`
-    /// or `unfreeze: true`), attack splice length (`0..=100` ms), or morph
-    /// blend (`0..=1`). Omit any field to leave it unchanged.
+    /// Sculpt a `resynth` instrument in one undo step: per-partial gains
+    /// (`0..=4`), brightness (`-12..=12` dB/oct), decay stretch (`0.25..=4`),
+    /// freeze time (`0..=duration_sec` or `unfreeze: true`), attack (`0..=100`
+    /// ms), or morph blend (`0..=1`). Omit fields to keep unchanged.
     ///
     /// Example: `{"cmd":"sculpt_resynth","args":{"track":"t2","brightness":3.0,"decay_stretch":1.5}}`
     SculptResynth {
-        /// Id of an instrument track whose instrument is `resynth`.
+        /// Resynth instrument track id.
         track: String,
-        /// Per-partial gain edits (`index` 0-based, `gain` `0.0..=4.0`).
+        /// Per-partial `{index, gain}` edits (`0..=4`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         partial_gains: Option<Vec<PartialGainEdit>>,
-        /// Spectral brightness tilt in dB/octave (`-12.0..=12.0`).
+        /// Brightness tilt (`-12..=12` dB/oct).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brightness: Option<f64>,
-        /// Decay time stretch factor (`0.25..=4.0`, `2.0` doubles decay).
+        /// Decay stretch (`0.25..=4.0`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decay_stretch: Option<f64>,
-        /// Freeze the partial/noise envelopes at this time in seconds
-        /// (`0.0..=duration_sec`).
+        /// Freeze time in seconds (`0..=duration_sec`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         freeze_sec: Option<f64>,
-        /// Set `true` to clear `freeze_sec` and resume normal envelope decay.
+        /// Set `true` to clear freeze.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unfreeze: Option<bool>,
-        /// Morph blend toward the track's morph target (`0.0..=1.0`).
+        /// Morph blend (`0..=1`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         morph_amount: Option<f64>,
-        /// Attack splice length in ms (`0.0..=100.0`).
+        /// Attack splice ms (`0..=100`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attack_ms: Option<f64>,
     },
 
-    /// Analyze a second pitched note (audio id or clip id) and attach it as
-    /// the morph target of an existing `resynth` instrument track in ONE undo
-    /// step. Never modifies the source audio file. Served by the host.
+    /// Analyze a second note and attach it as a `resynth` track's morph target
+    /// (one undo step, source untouched).
     ///
     /// Example: `{"cmd":"set_resynth_morph_target","args":{"track":"t2","audio":"a9b1c2","amount":0.5}}`
     SetResynthMorphTarget {
-        /// Id of an instrument track whose instrument is `resynth`.
+        /// Resynth instrument track id.
         track: String,
-        /// Audio id or audio clip id of the second note to morph toward.
+        /// Second note's audio id or clip id.
         audio: String,
-        /// Optional `{start_sec, end_sec}` slice in seconds.
+        /// Optional `{start_sec, end_sec}` slice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         range: Option<SecRange>,
-        /// Optional initial morph blend (`0.0..=1.0`).
+        /// Optional initial morph blend (`0..=1`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         amount: Option<f64>,
+    },
+
+    /// Fit an Osmium (`synth_model = 1`) track's params to a target single note
+    /// using measurement initialization + seeded evolutionary search scored by
+    /// the STFT ruler (one undo step, source untouched).
+    ///
+    /// Example: `{"cmd":"match_synth","args":{"track":"t2","target":"a4f2c1"}}`
+    MatchSynth {
+        /// Osmium synth track id.
+        track: String,
+        /// Target audio id or audio clip id.
+        target: String,
+        /// Optional `{start_sec, end_sec}` slice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+        /// Render budget (`8..=120`, default `48`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_renders: Option<u32>,
+        /// Optional RNG seed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
     },
 
     /// Cancel a running background job — a `split_stems` stem split
@@ -3602,6 +3599,7 @@ impl Command {
             Command::ResynthInstrument { .. } => "resynth_instrument",
             Command::SculptResynth { .. } => "sculpt_resynth",
             Command::SetResynthMorphTarget { .. } => "set_resynth_morph_target",
+            Command::MatchSynth { .. } => "match_synth",
             Command::CancelJob { .. } => "cancel_job",
             Command::HumToNotes { .. } => "hum_to_notes",
             Command::TranscribeAudio { .. } => "transcribe_audio",
@@ -3710,6 +3708,7 @@ impl Command {
                 | Command::ResynthInstrument { .. }
                 | Command::SculptResynth { .. }
                 | Command::SetResynthMorphTarget { .. }
+                | Command::MatchSynth { .. }
         )
     }
 }
@@ -5305,6 +5304,16 @@ mod tests {
                     amount: None,
                 },
                 "set_resynth_morph_target",
+            ),
+            (
+                Command::MatchSynth {
+                    track: String::new(),
+                    target: String::new(),
+                    range: None,
+                    max_renders: None,
+                    seed: None,
+                },
+                "match_synth",
             ),
             (
                 Command::CancelJob {

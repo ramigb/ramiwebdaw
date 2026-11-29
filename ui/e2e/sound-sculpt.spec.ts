@@ -292,4 +292,45 @@ test.describe("Sound sculpt: Phase 1 — resynthesize a one-note sample", () => 
       await cleanup(page);
     }
   });
+
+  test("Phase 4: match Osmium to a target note from the Instrument panel", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("playlist")).toBeVisible({
+      timeout: 15_000,
+    });
+
+    try {
+      const imp = (await engine(page, {
+        cmd: "import_audio",
+        args: { path: wavPath },
+      })) as { audio_id: string };
+      const tr = (await engine(page, {
+        cmd: "add_track",
+        args: {
+          kind: "instrument",
+          instrument_preset: "osmium",
+          name: "Osmium Fit",
+        },
+      })) as { track_id: string };
+      await engine(page, {
+        cmd: "show",
+        args: { view: "playlist", target: tr.track_id },
+      });
+
+      const matchRow = page.getByTestId("osmium-match-row");
+      await expect(matchRow).toBeVisible({ timeout: 10_000 });
+
+      await page.getByTestId("osmium-match-target").selectOption(imp.audio_id);
+      await page.getByTestId("osmium-match-btn").click();
+
+      const status = page.getByTestId("osmium-match-status");
+      await expect(status).toBeVisible({ timeout: 20_000 });
+      await expect(status).toContainText("Matched Osmium");
+      await expectNoRawError(page);
+    } finally {
+      await cleanup(page);
+    }
+  });
 });

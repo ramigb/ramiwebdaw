@@ -1996,6 +1996,28 @@ impl Dispatcher {
                         changed: true,
                     });
                 }
+                if let Command::MatchSynth {
+                    track,
+                    target,
+                    range,
+                    max_renders,
+                    seed,
+                } = &cmd
+                {
+                    let value = self.run_match_synth(
+                        track,
+                        target,
+                        *range,
+                        *max_renders,
+                        *seed,
+                        &origin,
+                        before,
+                    )?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: true,
+                    });
+                }
                 if let Command::CancelJob { job_id } = &cmd {
                     // Capture jobs are the dispatcher's own table —
                     // checked first so a running take is aborted (its
@@ -2959,6 +2981,74 @@ impl Dispatcher {
             .land_resynth_morph_target(track, target, amount, origin)?;
         self.push_project_change(before)?;
         Ok(v)
+    }
+
+    /// Host-served `match_synth`: fit an Osmium (`synth_model = 1`) track's
+    /// params to a target audio file/clip using a measurement-based first guess
+    /// and seeded evolution search scored by the STFT ruler, landing all fitted
+    /// params in ONE undo step.
+    #[allow(clippy::too_many_arguments)]
+    fn run_match_synth(
+        &mut self,
+        track: &str,
+        target: &str,
+        range: Option<rdaw_core::SecRange>,
+        max_renders: Option<u32>,
+        seed: Option<u64>,
+        origin: &Origin,
+        before: Option<TransportState>,
+    ) -> Result<Value, CoreError> {
+        let current_params = self.core.validate_osmium_track(track)?;
+        let region = self.core.validate_audio_region(target, range)?;
+        let (rate, samples) = decode_audio_region_mono(&region)?;
+        let cap = max_renders.unwrap_or(48);
+        if !(8..=120).contains(&cap) {
+            return Err(CoreError::new(
+                "invalid_args",
+                format!("max_renders {cap} out of range — must be in 8..=120 (default 48)"),
+            ));
+        }
+        let fit = crate::match_synth::fit_osmium(
+            &current_params,
+            &samples,
+            rate,
+            cap,
+            seed.unwrap_or(0x051A_0001),
+        )
+        .map_err(|msg| {
+            CoreError::new(
+                "invalid_args",
+                format!(
+                    "match_synth failed on \"{}\" ({}): {msg}. Pass a single pitched note or narrow `range`",
+                    region.name, region.audio_id
+                ),
+            )
+        })?;
+        self.core.set_synth_params_batch(
+            track,
+            &fit.params,
+            &format!("Match Osmium: {}", region.name),
+            origin,
+        )?;
+        self.push_project_change(before)?;
+
+        let f0_hz = (f64::from(fit.f0_hz) * 100.0).round() / 100.0;
+        let dist_before = (f64::from(fit.distance_before) * 1000.0).round() / 1000.0;
+        let dist_after = (f64::from(fit.distance_after) * 1000.0).round() / 1000.0;
+        let summary = format!(
+            "Matched Osmium to \"{}\" ({f0_hz:.1} Hz, {} renders): ruler distance {dist_before:.3} → {dist_after:.3}",
+            region.name, fit.renders
+        );
+        Ok(json!({
+            "track_id": track,
+            "f0_hz": f0_hz,
+            "midi_key": fit.midi_key,
+            "renders": fit.renders,
+            "distance_before": dist_before,
+            "distance_after": dist_after,
+            "ruler_passed": fit.ruler_passed,
+            "summary": summary,
+        }))
     }
 
     /// `set_keeper` on a kit-sampler slot (M14-5): fold each pad's
@@ -5088,6 +5178,7 @@ mod tests {
                 "resynth_instrument",
                 "sculpt_resynth",
                 "set_resynth_morph_target",
+                "match_synth",
                 "cancel_job",
                 "hum_to_notes",
                 "transcribe_audio",
@@ -9264,5 +9355,97 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.message.contains("partials"), "{}", err.message);
+    }
+
+    #[test]
+    fn match_synth_beats_first_guess_by_2x_and_undoes_in_one_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sr = 48_000u32;
+
+        // Render a target note directly from Osmium with known distinctive params
+        // (square wave, low resonant filter, fast pluck decay).
+        let mut d = Dispatcher::new(Core::new(), None, OriginKind::User);
+        let tr = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "osmium", "name": "Osmium"}),
+            )
+            .unwrap()
+            .value;
+        let track_id = tr["track_id"].as_str().unwrap().to_string();
+        let base_params = d.core.validate_osmium_track(&track_id).unwrap();
+
+        let mut truth_params = base_params.clone();
+        truth_params.insert("wave".to_string(), 2.0); // square
+        truth_params.insert("cutoff_hz".to_string(), 500.0);
+        truth_params.insert("resonance".to_string(), 0.6);
+        truth_params.insert("filter_env_oct".to_string(), 3.0);
+        truth_params.insert("filt_decay_ms".to_string(), 110.0);
+        truth_params.insert("filt_sustain".to_string(), 0.1);
+        truth_params.insert("amp_decay_ms".to_string(), 160.0);
+        truth_params.insert("amp_sustain".to_string(), 0.15);
+        truth_params.insert("os_osc2_level".to_string(), 0.0);
+        truth_params.insert("os_sub_level".to_string(), 0.35);
+        truth_params.insert("os_drift".to_string(), 0.0);
+        truth_params.insert("os_spread".to_string(), 0.0);
+
+        let target_samples =
+            crate::match_synth::render_osmium_note(&truth_params, 60, 0.0, (sr / 2) as usize, sr);
+        let wav_path = tmp.path().join("osmium_target.wav");
+        {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: sr,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(&wav_path, spec).unwrap();
+            for &s in &target_samples {
+                w.write_sample(s).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let orig_bytes = std::fs::read(&wav_path).unwrap();
+
+        let audio_id = d
+            .call("import_audio", json!({"path": wav_path.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let res = d
+            .call(
+                "match_synth",
+                json!({"track": track_id, "target": audio_id, "max_renders": 64, "seed": 42}),
+            )
+            .unwrap();
+        assert!(res.changed);
+        let v = res.value;
+        let before = v["distance_before"].as_f64().unwrap();
+        let after = v["distance_after"].as_f64().unwrap();
+        assert_eq!(v["ruler_passed"], json!(true), "{v:?}");
+        assert!(v["renders"].as_u64().unwrap() <= 64, "{v:?}");
+        assert!(
+            before >= 2.0 * after,
+            "expected match_synth distance_after ({after:.3}) <= 0.5x distance_before ({before:.3})"
+        );
+        assert_eq!(std::fs::read(&wav_path).unwrap(), orig_bytes);
+
+        // One undo restores all Osmium params back to default.
+        d.call("undo", json!({})).unwrap();
+        let restored = d.core.validate_osmium_track(&track_id).unwrap();
+        assert_eq!(restored, base_params);
+
+        // Non-Osmium track error tells the user/LLM how to load Osmium.
+        let drums_id = d.core.project().tracks[0].id.clone();
+        let err = d
+            .call(
+                "match_synth",
+                json!({"track": drums_id, "target": audio_id}),
+            )
+            .unwrap_err();
+        assert!(err.message.contains("osmium"), "{}", err.message);
     }
 }

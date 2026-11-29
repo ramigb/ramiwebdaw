@@ -283,6 +283,7 @@ mod tests {
                 "resynth_instrument",
                 "sculpt_resynth",
                 "set_resynth_morph_target",
+                "match_synth",
                 "cancel_job",
                 "hum_to_notes",
                 "transcribe_audio",

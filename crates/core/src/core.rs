@@ -1941,6 +1941,10 @@ impl Core {
                 "engine_required",
                 "set_resynth_morph_target needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            Command::MatchSynth { .. } => Err(CoreError::new(
+                "engine_required",
+                "match_synth needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
             Command::SculptResynth {
                 track,
                 partial_gains,
@@ -4522,6 +4526,108 @@ impl Core {
             "target_partials": target_partials,
             "morph_amount": morph_amount,
         }))
+    }
+
+    /// Validate that `track` exists and uses the DVN-1 Osmium voice
+    /// (`Instrument::Synth` with `synth_model == 1.0`), returning its current
+    /// param map. Errors list valid Osmium tracks or how to load Osmium.
+    pub fn validate_osmium_track(&self, track: &str) -> Result<BTreeMap<String, f64>, CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = project
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        if let TrackKind::Instrument {
+            instrument: Instrument::Synth { params },
+        } = &tr.kind
+        {
+            if params.get("synth_model").copied().unwrap_or(0.0) >= 0.5 {
+                return Ok(params.clone());
+            }
+        }
+        let osmium_tracks: Vec<String> = project
+            .tracks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    &t.kind,
+                    TrackKind::Instrument {
+                        instrument: Instrument::Synth { params }
+                    } if params.get("synth_model").copied().unwrap_or(0.0) >= 0.5
+                )
+            })
+            .map(|t| format!("{} (\"{}\")", t.id, t.name))
+            .collect();
+        Err(invalid_args(if osmium_tracks.is_empty() {
+            format!(
+                "track \"{track}\" (\"{}\") does not use the DVN-1 Osmium voice. Load Osmium first with set_instrument {{\"track\":\"{track}\",\"preset\":\"osmium\"}} (or add_track with instrument_preset \"osmium\")",
+                tr.name
+            )
+        } else {
+            format!(
+                "track \"{track}\" (\"{}\") does not use the DVN-1 Osmium voice. Valid Osmium tracks: {} — or load Osmium on \"{track}\" with set_instrument {{\"track\":\"{track}\",\"preset\":\"osmium\"}}",
+                tr.name,
+                osmium_tracks.join(", ")
+            )
+        }))
+    }
+
+    /// Write a batch of validated synth params onto `track` in ONE undo step
+    /// (used by `match_synth`).
+    pub fn set_synth_params_batch(
+        &mut self,
+        track: &str,
+        updates: &BTreeMap<String, f64>,
+        commit_label: &str,
+        origin: &Origin,
+    ) -> Result<(), CoreError> {
+        let project = self.doc.materialize().project;
+        let idx = project
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .ok_or_else(|| unknown_track_err(&project, track))?;
+        let TrackKind::Instrument {
+            instrument: Instrument::Synth { .. },
+        } = &project.tracks[idx].kind
+        else {
+            return Err(invalid_args(format!(
+                "track \"{track}\" is not a synth track"
+            )));
+        };
+        let mut clamped: Vec<(String, f64)> = Vec::with_capacity(updates.len());
+        for (id, &val) in updates {
+            let Some(desc) = synth_param(id) else {
+                continue;
+            };
+            if !val.is_finite() {
+                continue;
+            }
+            let v = match desc.kind {
+                ParamKind::Int => val.round().clamp(desc.min, desc.max),
+                ParamKind::Float => val.clamp(desc.min, desc.max),
+            };
+            clamped.push((id.clone(), v));
+        }
+        self.commit(origin.clone(), commit_label, move |root| {
+            let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+            let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(idx) else {
+                return Ok(());
+            };
+            let Some(ValueOrContainer::Container(Container::Map(im))) = tm.get("instrument") else {
+                return Ok(());
+            };
+            let pm = match im.get("params") {
+                Some(ValueOrContainer::Container(Container::Map(m))) => m,
+                _ => im.insert_container("params", LoroMap::new())?,
+            };
+            for (k, v) in clamped {
+                pm.insert(&k, v)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// `hum_to_notes` validation every host shares: exactly one of
@@ -12826,6 +12932,7 @@ impl Core {
                 | Command::ResynthesizeNote { .. }
                 | Command::ResynthInstrument { .. }
                 | Command::SetResynthMorphTarget { .. }
+                | Command::MatchSynth { .. }
                 | Command::CancelJob { .. }
                 | Command::HumToNotes { .. }
                 | Command::TranscribeAudio { .. }
