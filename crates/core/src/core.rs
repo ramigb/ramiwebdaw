@@ -14958,8 +14958,8 @@ pub fn analyze_features(
 
 /// `render_and_analyze`'s `compare_to` reply: `rendered` against
 /// `reference` (same span, same rate) on onset timing, loudness,
-/// octave bands and key. Onsets chain-merge into hits, which match
-/// greedily, nearest first, within 50 ms. shortcut: no note-level pitch comparison (chroma) — add one
+/// octave bands and key. Onsets that rise ≥ 3 dB count as hits, which
+/// match greedily, nearest first, within 50 ms. shortcut: no note-level pitch comparison (chroma) — add one
 /// when agents need "which notes are wrong", not just the key.
 pub fn compare_features(
     rendered: &[f32],
@@ -14969,19 +14969,20 @@ pub fn compare_features(
 ) -> Value {
     const TOL_SEC: f64 = 0.05;
     const LIST_CAP: usize = 20;
-    // A decaying drum fires a run of onsets ~30 ms apart; chain-merge
-    // anything within 60 ms of the previous onset into one hit (a 32nd
-    // roll at 107 BPM is 70 ms apart, so rolls survive).
+    // A decaying drum fires a run of onsets ~30 ms apart: keep only
+    // onsets whose next 20 ms is ≥ 3 dB louder than the 20 ms before,
+    // so a decay drops out and a new hit (even in a fast roll) stays.
     let hits = |x: &[f32]| {
-        let mut out: Vec<f64> = Vec::new();
-        let mut prev = f64::NEG_INFINITY;
-        for t in rdaw_analysis::onsets(x, rate, opts.sensitivity as f32) {
-            if t - prev > 0.06 {
-                out.push(t);
-            }
-            prev = t;
-        }
-        out
+        let w = (rate as usize / 50).max(1);
+        rdaw_analysis::onsets(x, rate, opts.sensitivity as f32)
+            .into_iter()
+            .filter(|&t| {
+                let i = ((t * f64::from(rate)) as usize).min(x.len());
+                let before = rdaw_analysis::rms_db(&x[i.saturating_sub(w)..i]);
+                let after = rdaw_analysis::rms_db(&x[i..(i + w).min(x.len())]);
+                after - before >= 3.0
+            })
+            .collect::<Vec<f64>>()
     };
     let new_on = hits(rendered);
     let ref_on = hits(reference);

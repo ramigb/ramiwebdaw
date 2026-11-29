@@ -657,11 +657,26 @@ fn render_and_analyze_compare_to_scores_a_recreation() {
     let v = analyze(&mut d, json!({ "tracks": [new], "compare_to": same }));
     let c = &v["compare"];
     let hits = &c["hits"];
-    assert!(hits["reference"].as_u64().unwrap() >= 6, "{c}");
+    assert!(
+        (6..=10).contains(&hits["reference"].as_u64().unwrap()),
+        "{c}"
+    );
     assert_eq!(hits["matched"], hits["reference"], "{c}");
     assert!(hits["mean_offset_ms"].as_f64().unwrap().abs() < 5.0, "{c}");
     assert!(c["lufs"]["diff"].as_f64().unwrap().abs() < 0.5, "{c}");
     assert!(c["summary"].as_str().unwrap().starts_with("matched"), "{c}");
+
+    // 8th-note kicks (333 ms apart) stay separate hits, not one smear.
+    let eighths: Vec<u64> = (0..8).map(|i| i * 480).collect();
+    let mut core8 = Core::new_empty();
+    let e1 = add_kick_track(&mut core8, &eighths);
+    let e2 = add_kick_track(&mut core8, &eighths);
+    let mut d8 = Dispatcher::new(core8, None, OriginKind::Agent);
+    let v = analyze(&mut d8, json!({ "tracks": [e1], "compare_to": e2 }));
+    let hits = &v["compare"]["hits"];
+    assert!(hits["reference"].as_u64().unwrap() >= 14, "{hits}");
+    assert!(hits["reference"].as_u64().unwrap() <= 18, "{hits}");
+    assert_eq!(hits["matched"], hits["reference"], "{hits}");
 
     // Hits an 8th off (333 ms at 90 BPM): none match, all listed.
     let v = analyze(&mut d, json!({ "tracks": [new], "compare_to": late }));
@@ -669,10 +684,10 @@ fn render_and_analyze_compare_to_scores_a_recreation() {
     assert_eq!(hits["matched"], json!(0), "{hits}");
     assert!(!hits["missed_sec"].as_array().unwrap().is_empty(), "{hits}");
 
-    // Default mix leaves the reference out: only `new` and `late`
-    // play, so the reference's own hits are still in the mix.
-    let v = analyze(&mut d, json!({ "compare_to": same }));
-    assert!(v["compare"]["hits"]["matched"].as_u64().unwrap() >= 6);
+    // Default mix leaves the reference out: `new` + `same` play, no
+    // hit lands on `late`'s offbeats (a leak would match all of them).
+    let v = analyze(&mut d, json!({ "compare_to": late }));
+    assert_eq!(v["compare"]["hits"]["matched"], json!(0), "{v}");
 
     // The reference can't be in `tracks`; an unknown id lists tracks.
     let e = d

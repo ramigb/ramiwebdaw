@@ -2089,17 +2089,18 @@ impl Dispatcher {
                         *key_snap,
                     )?;
                     let notes = ml::transcribe_mono(&self.ml, &mono, rate)?;
-                    let (pattern_id, count) = self
-                        .core
-                        .land_transcription(track, &notes, &opts, &origin)?;
-                    let mut value = json!({ "pattern_id": pattern_id, "notes": count });
-                    let bpm = &analyze_features(
+                    let source_bpm = analyze_features(
                         &mono,
                         rate,
                         &["bpm".to_string()],
                         AnalyzeOpts::resolve(None, None, None),
-                    )?["bpm"];
-                    if let Some(src) = bpm.as_f64() {
+                    )?["bpm"]
+                        .as_f64();
+                    let (pattern_id, count) = self
+                        .core
+                        .land_transcription(track, &notes, &opts, &origin)?;
+                    let mut value = json!({ "pattern_id": pattern_id, "notes": count });
+                    if let Some(src) = source_bpm {
                         value["source_bpm"] = json!(src);
                         let project_bpm = self.project_for_engine().tempo_bpm;
                         if let Some(w) = tempo_warning(src, project_bpm) {
