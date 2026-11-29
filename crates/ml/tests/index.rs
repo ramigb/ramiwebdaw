@@ -303,3 +303,70 @@ fn index_spawn_builds_in_background() {
     assert_eq!(p.done, 5);
     assert_eq!(p.total, 5);
 }
+
+/// A restart over an unchanged library must not re-read the files: an
+/// unreadable file with a matching size + mtime keeps its cached vector.
+#[cfg(unix)]
+#[test]
+fn index_unchanged_stamp_skips_reading() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("samples");
+    let index_file = tmp.path().join("index").join("samples.ridx");
+    make_library(&folder);
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let kick = folder.join("kick.wav");
+    fs::File::options()
+        .write(true)
+        .open(&kick)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let mut progress = |_p: IndexProgress| {};
+    let mut emb = FakeEmbedder { calls: 0 };
+    FolderIndex::build(&folder, &index_file, &mut emb, &mut progress, &cancel).unwrap();
+
+    fs::set_permissions(&kick, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&kick).is_ok() {
+        return; // running as root: permissions can't make it unreadable
+    }
+    let mut emb = FakeEmbedder { calls: 0 };
+    let index = FolderIndex::build(&folder, &index_file, &mut emb, &mut progress, &cancel).unwrap();
+    fs::set_permissions(&kick, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(emb.calls, 0);
+    assert!(
+        index.paths().any(|p| p == Path::new("kick.wav")),
+        "kick must be reused from its stamp"
+    );
+}
+
+/// An index written by the v1 format (no stamps) still loads, so the
+/// upgrade never re-embeds a whole library.
+#[test]
+fn index_v1_file_still_reused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("samples");
+    let index_file = tmp.path().join("samples.ridx");
+    fs::create_dir_all(&folder).unwrap();
+    write_file(&folder, "kick.wav", b"kick-one");
+    let mut v1 = Vec::new();
+    v1.extend_from_slice(b"RdAwIDX\0");
+    v1.extend_from_slice(&1u32.to_le_bytes());
+    v1.extend_from_slice(&1u32.to_le_bytes());
+    v1.extend_from_slice(&8u32.to_le_bytes());
+    v1.extend_from_slice(b"kick.wav");
+    v1.extend_from_slice(blake3::hash(b"kick-one").as_bytes());
+    for x in vec_from_bytes(b"kick-one") {
+        v1.extend_from_slice(&half::f16::from_f32(x).to_bits().to_le_bytes());
+    }
+    fs::write(&index_file, v1).unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let mut progress = |_p: IndexProgress| {};
+    let mut emb = FakeEmbedder { calls: 0 };
+    let index = FolderIndex::build(&folder, &index_file, &mut emb, &mut progress, &cancel).unwrap();
+    assert_eq!(emb.calls, 0, "a v1 entry with the same hash must be reused");
+    assert_eq!(index.len(), 1);
+}

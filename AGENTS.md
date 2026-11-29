@@ -19,7 +19,7 @@ Set its `Status:` line to `review` in your handoff commit.
    ```
    Example: `git worktree add ../ramiwebdaw-gemini-drum-fills -b gemini/drum-fills vst3`. Work only in that folder.
 2. **Work in the WSL clone** (`~/code/ramiwebdaw` and its worktrees). Rami's Windows checkout is for building and testing only. Commits made there never reach the reviewer.
-3. **`scripts/check.sh` must pass before every commit.** No skipping, no `--no-verify`, no deleting or weakening tests to make it pass. **Exception:** don't run `scripts/check.sh` when the changes don't involve source code and only touch assets or markdown/HTML repo files.
+3. **`scripts/check.sh --fast` must pass before every commit** (everything but Playwright). Run any Playwright spec you added or touched on its own (`cd ui && npx playwright test e2e/<file>`). The full `scripts/check.sh` runs once a day and before every merge (Rami, 2026-11-29). No skipping, no `--no-verify`, no deleting or weakening tests to make it pass. **Exception:** don't run `scripts/check.sh` when the changes don't involve source code and only touch assets or markdown/HTML repo files.
 4. **Commit your work.** The reviewer only sees git. Uncommitted work does not exist.
 5. **Never** merge, push, force-push, rebase shared branches, or rewrite history. Never edit `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`. Suggest rule changes to Rami instead.
 6. **Never run real-LLM evals (`evals/`)** without Rami's explicit OK. They cost real money.

@@ -115,7 +115,7 @@ fn add_stem_tracks_lands_four_tracks_in_one_commit() {
     let before = core.project();
 
     let landed: Vec<StemTrack> = core
-        .add_stem_tracks(&source, &stems, &origin())
+        .add_stem_tracks(&source, &stems, None, &origin())
         .expect("add_stem_tracks");
 
     assert_eq!(landed.len(), 4);
@@ -185,7 +185,7 @@ fn add_stem_tracks_without_source_clip_lands_at_tick_zero() {
     let stems = vec![("drums".to_string(), write_wav(&dir, "drums", 24_000, 0.02))];
 
     let landed = core
-        .add_stem_tracks(&source, &stems, &origin())
+        .add_stem_tracks(&source, &stems, None, &origin())
         .expect("add_stem_tracks");
     let project = core.project();
     let track = project
@@ -206,23 +206,24 @@ fn validate_split_stems_normalizes_and_teaches_fixes() {
     let (core, source) = core_with_source(&dir, 0);
 
     // None → all four in model order; a subset is sorted to model order.
-    let (path, stems) = core.validate_split_stems(&source, None).unwrap();
-    assert_eq!(stems, vec!["drums", "bass", "other", "vocals"]);
-    assert_eq!(path, core.audio_path(&source).unwrap());
-    let (_, stems) = core
-        .validate_split_stems(&source, Some(&["vocals".into(), "drums".into()]))
+    let split = core.validate_split_stems(&source, None, None).unwrap();
+    assert_eq!(split.stems, vec!["drums", "bass", "other", "vocals"]);
+    assert_eq!(split.path, core.audio_path(&source).unwrap());
+    assert_eq!((split.file_range, split.at), (None, None));
+    let split = core
+        .validate_split_stems(&source, Some(&["vocals".into(), "drums".into()]), None)
         .unwrap();
-    assert_eq!(stems, vec!["drums", "vocals"]);
+    assert_eq!(split.stems, vec!["drums", "vocals"]);
 
     // Unknown audio id → lists the valid one.
-    let e = core.validate_split_stems("nope", None).unwrap_err();
+    let e = core.validate_split_stems("nope", None, None).unwrap_err();
     assert_eq!(e.code, "invalid_args");
     assert!(e.message.contains(&source), "{}", e.message);
     assert!(e.message.contains("project.audio"), "{}", e.message);
 
     // Bad stem name → lists the valid names.
     let e = core
-        .validate_split_stems(&source, Some(&["guitar".into()]))
+        .validate_split_stems(&source, Some(&["guitar".into()]), None)
         .unwrap_err();
     assert_eq!(e.code, "invalid_args");
     for s in ["drums", "bass", "other", "vocals"] {
@@ -231,11 +232,13 @@ fn validate_split_stems_normalizes_and_teaches_fixes() {
 
     // Duplicates and empty lists error.
     let e = core
-        .validate_split_stems(&source, Some(&["drums".into(), "drums".into()]))
+        .validate_split_stems(&source, Some(&["drums".into(), "drums".into()]), None)
         .unwrap_err();
     assert_eq!(e.code, "invalid_args");
     assert!(e.message.contains("duplicate"), "{}", e.message);
-    let e = core.validate_split_stems(&source, Some(&[])).unwrap_err();
+    let e = core
+        .validate_split_stems(&source, Some(&[]), None)
+        .unwrap_err();
     assert_eq!(e.code, "invalid_args");
 
     // A doc entry whose blob is gone → audio_not_synced.
@@ -255,7 +258,7 @@ fn validate_split_stems_normalizes_and_teaches_fixes() {
         .to_string();
     let blob = core2.audio_path(&aid).unwrap();
     std::fs::remove_file(&blob).unwrap();
-    let e = core2.validate_split_stems(&aid, None).unwrap_err();
+    let e = core2.validate_split_stems(&aid, None, None).unwrap_err();
     assert_eq!(e.code, "audio_not_synced", "{}", e.message);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&missing);
@@ -268,6 +271,7 @@ fn bare_core_answers_engine_required_for_stem_tools() {
         Command::SplitStems {
             audio: "a1".to_string(),
             stems: None,
+            range: None,
         },
         Command::CancelJob {
             job_id: "j1".to_string(),
@@ -299,6 +303,7 @@ fn add_stem_tracks_bad_input_leaves_doc_untouched() {
                 ("drums".to_string(), write_wav(&dir, "drums", 24_000, 0.02)),
                 ("bass".to_string(), dir.join("nope.wav")),
             ],
+            None,
             &origin(),
         )
         .unwrap_err();
@@ -309,7 +314,7 @@ fn add_stem_tracks_bad_input_leaves_doc_untouched() {
     let fake = dir.join("fake.wav");
     std::fs::write(&fake, b"not audio").unwrap();
     let e = core
-        .add_stem_tracks(&source, &[("vocals".to_string(), fake)], &origin())
+        .add_stem_tracks(&source, &[("vocals".to_string(), fake)], None, &origin())
         .unwrap_err();
     assert_eq!(e.code, "unsupported_audio", "{}", e.message);
     assert_eq!(core.project(), before);
@@ -324,14 +329,131 @@ fn add_stem_tracks_bad_input_leaves_doc_untouched() {
         ],
         vec![],
     ] {
-        assert!(core.add_stem_tracks(&source, &stems, &origin()).is_err());
+        assert!(core
+            .add_stem_tracks(&source, &stems, None, &origin())
+            .is_err());
         assert_eq!(core.project(), before);
     }
     let e = core
-        .add_stem_tracks("nope", &write_stems(&dir), &origin())
+        .add_stem_tracks("nope", &write_stems(&dir), None, &origin())
         .unwrap_err();
     assert_eq!(e.code, "invalid_args");
     assert!(e.message.contains(&source), "{}", e.message);
     assert_eq!(core.project(), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A clip id splits only the region it plays; `range` slices that
+/// region, and the stems land where that audio plays.
+#[test]
+fn validate_split_stems_clip_and_range_make_a_partial_split() {
+    let dir = temp_dir("partial");
+    let (core, source) = core_with_source(&dir, 3840);
+    let project = core.project();
+    let tps = project.tempo_bpm * f64::from(PPQ) / 60.0;
+    let clip_id = project
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find_map(|c| match c {
+            Clip::AudioClip { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let r = rdaw_core::SecRange {
+        start_sec: 0.25,
+        end_sec: 0.5,
+    };
+
+    let s = core.validate_split_stems(&clip_id, None, Some(r)).unwrap();
+    assert_eq!(s.audio, source);
+    assert_eq!(s.file_range, Some((0.25, 0.5)));
+    assert_eq!(s.at, Some(3840 + (0.25 * tps).round() as u64));
+
+    // The whole clip: its played region, landing at its start.
+    let s = core.validate_split_stems(&clip_id, None, None).unwrap();
+    assert_eq!(s.at, Some(3840));
+    assert_eq!(s.file_range.unwrap().0, 0.0);
+
+    // An audio id + range: seconds into the file, placed via the clip.
+    let s = core.validate_split_stems(&source, None, Some(r)).unwrap();
+    assert_eq!(s.file_range, Some((0.25, 0.5)));
+    assert_eq!(s.at, Some(3840 + (0.25 * tps).round() as u64));
+
+    // A range past the 1 s file names the duration.
+    let bad = rdaw_core::SecRange {
+        start_sec: 5.0,
+        end_sec: 6.0,
+    };
+    let e = core
+        .validate_split_stems(&source, None, Some(bad))
+        .unwrap_err();
+    assert!(e.message.contains("duration"), "{}", e.message);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `transcribe_audio` refuses a source longer than one pattern holds
+/// BEFORE the model runs (64 bars = 51.2 s at 300 BPM), naming the
+/// max seconds so the caller can pass a `range`; a range that fits
+/// passes validation and lands at the clip start + range start.
+#[test]
+fn validate_transcribe_audio_caps_length_and_places_the_range() {
+    let dir = temp_dir("transcribe-cap");
+    let mut core = Core::new_empty();
+    dispatch(&mut core, Command::SetTempo { bpm: 300.0 }).unwrap();
+    let audio = dispatch(
+        &mut core,
+        Command::ImportAudio {
+            path: write_wav(&dir, "long", 48_000 * 55, 0.01)
+                .to_string_lossy()
+                .into_owned(),
+        },
+    )
+    .unwrap()["audio_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let track = dispatch(
+        &mut core,
+        Command::AddTrack {
+            kind: "instrument".to_string(),
+            instrument_preset: Some("synth_basic".to_string()),
+            name: None,
+            index: None,
+        },
+    )
+    .unwrap()["track_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let e = core
+        .validate_transcribe_audio(&track, &audio, None, None, None, None, None)
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_args");
+    assert!(e.message.contains("51.2"), "{}", e.message);
+    assert!(e.message.contains("range"), "{}", e.message);
+
+    let r = rdaw_core::SecRange {
+        start_sec: 10.0,
+        end_sec: 20.0,
+    };
+    let (mono, rate, opts) = core
+        .validate_transcribe_audio(
+            &track,
+            &audio,
+            Some(r),
+            Some("off"),
+            Some(28),
+            Some(55),
+            None,
+        )
+        .unwrap();
+    assert_eq!(mono.len(), 10 * rate as usize);
+    assert_eq!(
+        (opts.grid, opts.min_key, opts.max_key, opts.key_snap),
+        (0, 28, 55, false)
+    );
+    // No clip plays the audio: second 10 at 300 BPM (4800 ticks/s).
+    assert_eq!(opts.at, 48_000);
     let _ = std::fs::remove_dir_all(&dir);
 }

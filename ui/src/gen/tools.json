@@ -876,6 +876,26 @@
               }
             ]
           },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
             "properties": {
@@ -1221,6 +1241,26 @@
                 "type": "string"
               }
             ]
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
           },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
@@ -2531,6 +2571,26 @@
               }
             ]
           },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
             "properties": {
@@ -2874,6 +2934,26 @@
                 "type": "string"
               }
             ]
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
           },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
@@ -3301,6 +3381,26 @@
                 "type": "string"
               }
             ]
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
           },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
@@ -3851,6 +3951,26 @@
                 "type": "string"
               }
             ]
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
           },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
@@ -4754,6 +4874,26 @@
               }
             ]
           },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
             "properties": {
@@ -5070,6 +5210,26 @@
                 "type": "string"
               }
             ]
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
           },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
@@ -5681,6 +5841,26 @@
               }
             ]
           },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
             "properties": {
@@ -5985,13 +6165,338 @@
       "name": "download_model"
     },
     {
-      "description": "Split an imported audio file into stems — `\"drums\"`, `\"bass\"`,\n`\"other\"`, `\"vocals\"` — with the local HT-Demucs model.\n\n`audio`: an audio id from `get_context` → `project.audio` — the\nfile to split (the source audio is never modified). `stems`:\nwhich stems to keep — a non-empty subset of\n`[\"drums\",\"bass\",\"other\",\"vocals\"]` with no duplicates; omit\nfor all four.\n\nThe model must be downloaded first:\n`download_model {\"name\":\"htdemucs\"}` (watch progress with\n`ml_status`). The split then runs in the background and this\ncall returns at once with `{\"job_id\":\"<id>\"}` — poll\n`job_status` with that id until `state` is not `\"running\"`\n(about 3 s per 8 s of audio on CPU), or stop it with\n`cancel_job`. When it finishes, the stems land as new audio\ntracks named `\"<source name without extension> <stem>\"`, each\nholding one clip that starts at the source's first clip start\n(tick 0 when the source has no clip) and covers the stem's\nfull length. Every stem file is a new `project.audio` entry\nwith `derived_from {audio:<source>, kind:\"stem:<stem>\"}` and\nthe whole result is ONE undo step (\"Split stems: <source\nname>\") — a single `undo` removes all the stem tracks.\nTypical next step: point an instrument track's Slicer at the\ndrums stem — `set_instrument` `{\"preset\":\"slicer\",\"audio\":\n\"<stem audio_id>\"}` — then `auto_slice`. Runtime only, NOT\nundoable itself. Served by the host (the app or\n`rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"cmd\":\"split_stems\",\"args\":{\"audio\":\"a4f2c1\",\"stems\":[\"drums\",\"vocals\"]}}`",
+      "description": "Split an imported audio file into stems — `\"drums\"`, `\"bass\"`,\n`\"other\"`, `\"vocals\"` — with the local HT-Demucs model.\n\n`audio`: an audio id from `get_context` → `project.audio` — the\nfile to split (the source audio is never modified). `stems`:\nwhich stems to keep — a non-empty subset of\n`[\"drums\",\"bass\",\"other\",\"vocals\"]` with no duplicates; omit\nfor all four.\n\nThe model must be downloaded first:\n`download_model {\"name\":\"htdemucs\"}` (watch progress with\n`ml_status`). The split then runs in the background and this\ncall returns at once with `{\"job_id\":\"<id>\"}` — poll\n`job_status` with that id until `state` is not `\"running\"`\n(about 3 s per 8 s of audio on CPU), or stop it with\n`cancel_job`. When it finishes, the stems land as new audio\ntracks named `\"<source name without extension> <stem>\"`, each\nholding one clip that starts at the source's first clip start\n(tick 0 when the source has no clip) and covers the stem's\nfull length. Every stem file is a new `project.audio` entry\nwith `derived_from {audio:<source>, kind:\"stem:<stem>\"}` and\nthe whole result is ONE undo step (\"Split stems: <source\nname>\") — a single `undo` removes all the stem tracks.\nTypical next step: point an instrument track's Slicer at the\ndrums stem — `set_instrument` `{\"preset\":\"slicer\",\"audio\":\n\"<stem audio_id>\"}` — then `auto_slice`. Runtime only, NOT\nundoable itself. Served by the host (the app or\n`rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nSplit only part of it (much faster: a few bars split in\nseconds): pass an audio CLIP id as `audio` to split just the\nregion that clip plays, and/or `range` `{start_sec,end_sec}`\nto slice it further (seconds into the file for an audio id,\ninto the clip's played region for a clip id). A partial split\nlands its stem clips exactly where that audio plays on the\ntimeline (the clip's start + `range.start_sec`). 4 bars at 120\nBPM from a clip's start: `\"range\":{\"start_sec\":0,\"end_sec\":8}`.\n\nExample: `{\"cmd\":\"split_stems\",\"args\":{\"audio\":\"a4f2c1\",\"stems\":[\"drums\",\"vocals\"]}}`",
       "input_schema": {
+        "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
+          "AutomationPoint": {
+            "description": "One breakpoint of an [`AutomationLane`]: the target's value at a\ntick, linear to the next point.",
+            "properties": {
+              "ticks": {
+                "description": "Position on the track timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "The target's value at `ticks` — in the target's native units\n(dB for volume/send, −1–1 for pan, the param's units otherwise).",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "ticks",
+              "value"
+            ],
+            "type": "object"
+          },
+          "AutomationTarget": {
+            "description": "What an [`AutomationLane`] drives — serde-tagged by `\"kind\"`\n(`\"volume\"`, `\"pan\"`, `\"send\"`, `\"instrument_param\"`,\n`\"effect_param\"`). Every target lives on the lane's own track;\n`send` resolves against `project.returns` by id.",
+            "oneOf": [
+              {
+                "description": "The track's strip volume in dB\n([`STRIP_VOLUME_MIN_DB`]..=[`STRIP_VOLUME_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "volume",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The track's strip pan ([`STRIP_PAN_MIN`]..=[`STRIP_PAN_MAX`]).",
+                "properties": {
+                  "kind": {
+                    "const": "pan",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The send level into one return bus in dB\n([`SEND_MIN_DB`]..=[`SEND_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "send",
+                    "type": "string"
+                  },
+                  "return_id": {
+                    "description": "The return bus the send feeds (a `project.returns[].id`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "return_id"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One numeric param of the track's instrument: a\n[`crate::params::SYNTH_PARAMS`] id on a synth, or `\"root\"`\n(0–127) on a melodic sampler. Kits, slicers and audio tracks\nhave no automatable instrument params.",
+                "properties": {
+                  "kind": {
+                    "const": "instrument_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "The param id — the valid ids depend on the instrument kind\n(`list_param_descriptors` reports them).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One param of an effect on the track's strip.",
+                "properties": {
+                  "effect": {
+                    "description": "The effect id (a `strip.fx[].id` on the same track).",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "effect_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "A param id of that effect's kind (`list_effect_kinds`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "effect",
+                  "param"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "EnergyPoint": {
+            "description": "One breakpoint of the project's energy curve (see\n[`Project::energy`]): the value at `tick`, linear to the next point.\nValidity invariants (kept by `set_energy_points` and materialize):\nsorted by `tick`, unique ticks, `value` in 0..=1, at most\n[`ENERGY_POINTS_MAX`] points.",
+            "properties": {
+              "tick": {
+                "description": "Position on the song timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "Energy at `tick`, 0..=1: 0 = sparse (little playing), 1 = full\n(everything playing).",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "tick",
+              "value"
+            ],
+            "type": "object"
+          },
+          "NewNote": {
+            "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "len": {
+                "description": "Note length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Start offset in ticks from the pattern start, < the pattern's\n`length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "start",
+              "len"
+            ],
+            "type": "object"
+          },
+          "NoteUpdate": {
+            "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "New pitch offset in semitones.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Id of the note to change (from `add_notes` → `note_ids` or\n`get_pattern` → `notes[].id`).",
+                "type": "string"
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "len": {
+                "default": null,
+                "description": "New length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New start offset in ticks, < the pattern's `length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "vel": {
+                "default": null,
+                "description": "New velocity, 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "PadMode": {
+            "description": "How a pad plays its sample. Serializes as `\"one_shot\"` or `\"gated\"`.",
+            "oneOf": [
+              {
+                "const": "one_shot",
+                "description": "Play the sample to the end regardless of the note length (default).",
+                "type": "string"
+              },
+              {
+                "const": "gated",
+                "description": "Stop the sample at note-off (the release stage still applies).",
+                "type": "string"
+              }
+            ]
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "audio": {
-            "description": "Audio id from `get_context` → `project.audio` to split.",
+            "description": "Audio id from `get_context` → `project.audio` to split, or\nan audio clip id to split only the region it plays.",
             "type": "string"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SecRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional `{start_sec, end_sec}` slice in seconds."
           },
           "stems": {
             "default": null,
@@ -6032,7 +6537,7 @@
       "name": "cancel_job"
     },
     {
-      "description": "Turn a hummed take into notes: a local pitch model transcribes\nthe take, the notes quantize to the 16th grid and land as a\nNEW alternative in the track's slot — the previous pattern\nstays on the stack (flip back with `[` `]` or the stack badge).\n\n`track`: id of a melodic instrument track — a synth, melodic\nsampler or slicer. A kit or audio track errors and lists the\nmelodic track ids with their kinds.\n\nPass exactly one of `audio` or `record_bars` (sending both or\nneither errors saying which to pass):\n- `audio`: an audio id from `get_context` → `project.audio`\n  whose take is transcribed (the source file is never\n  modified). Synchronous: returns `{\"pattern_id\":\"<id>\"}`.\n- `record_bars`: a BACKGROUND job — record this many bars\n  (1–16) from the input while the transport rolls from the\n  playhead at the project tempo (hum along to the song). The\n  call returns at once with `{\"job_id\":\"capture-<n>\",\"bars\":\n  <n>}` — poll `job_status {\"job_id\":\"capture-<n>\"}` until\n  `state` is not `\"running\"` (it reports `bars_done` of\n  `bars_total` as the take rolls), then read\n  `result.pattern_id` — or `error` when it failed.\n  `cancel_job` or the `stop` transport command ends the take\n  early and lands nothing. When the take ends the transport\n  goes back the way it was: stopped at the take's start tick\n  when it was not already playing, left rolling when it was.\n  Needs the audio engine — a document-only host answers\n  `engine_required` and suggests `audio` instead. If nobody\n  polls, the take still finishes (and lands or fails) at the\n  next command or `job_status` call.\n\n`key_snap`: snap every detected note to the nearest pitch in\nthe project key (default true) — pass false to keep the\ntranscription chromatic.\n\nThe result lands in the slot of the track's earliest clip as\nthe new active alternative — a track with no clip gets a slot\nand a clip at tick 0. The landing is ONE undo step (\"Hum to\nnotes\"). Served by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"cmd\":\"hum_to_notes\",\"args\":{\"track\":\"t3f9k1\",\"record_bars\":4}}`",
+      "description": "Turn a hummed take into notes: a local pitch model transcribes\nthe take, the notes quantize to the 16th grid and land as a\nNEW alternative in the track's slot — the previous pattern\nstays on the stack (flip back with `[` `]` or the stack badge).\n\n`track`: id of a melodic instrument track — a synth, melodic\nsampler or slicer. A kit or audio track errors and lists the\nmelodic track ids with their kinds.\n\nPass exactly one of `audio` or `record_bars` (sending both or\nneither errors saying which to pass):\n- `audio`: an audio id from `get_context` → `project.audio`\n  whose take is transcribed (the source file is never\n  modified). Synchronous: returns `{\"pattern_id\":\"<id>\"}`.\n- `record_bars`: a BACKGROUND job — record this many bars\n  (1–16) from the input while the transport rolls from the\n  playhead at the project tempo (hum along to the song). The\n  call returns at once with `{\"job_id\":\"capture-<n>\",\"bars\":\n  <n>}` — poll `job_status {\"job_id\":\"capture-<n>\"}` until\n  `state` is not `\"running\"` (it reports `bars_done` of\n  `bars_total` as the take rolls), then read\n  `result.pattern_id` — or `error` when it failed.\n  `cancel_job` or the `stop` transport command ends the take\n  early and lands nothing. When the take ends the transport\n  goes back the way it was: stopped at the take's start tick\n  when it was not already playing, left rolling when it was.\n  Needs the audio engine — a document-only host answers\n  `engine_required` and suggests `audio` instead. If nobody\n  polls, the take still finishes (and lands or fails) at the\n  next command or `job_status` call.\n\n`key_snap`: snap every detected note to the nearest pitch in\nthe project key (default true) — pass false to keep the\ntranscription chromatic.\n\nThe result lands in the slot of the track's earliest clip as\nthe new active alternative — a track with no clip gets a slot\nand a clip at tick 0. The landing is ONE undo step (\"Hum to\nnotes\"). Served by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nFor a recording of real instruments (a song, a stem, a played\npart) use `transcribe_audio` instead: it takes a clip and a\nrange, keeps chromatic notes and can skip quantizing.\n\nExample: `{\"cmd\":\"hum_to_notes\",\"args\":{\"track\":\"t3f9k1\",\"record_bars\":4}}`",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -6074,6 +6579,392 @@
       },
       "kind": "command",
       "name": "hum_to_notes"
+    },
+    {
+      "description": "Transcribe recorded music — a song, a stem, a played part, not\njust humming — into notes with the local Basic Pitch model,\nwhich hears several notes at once (chords, bass under a\nmelody). The notes land as a NEW alternative in the track's\nslot — the previous pattern stays on the stack. ONE undo step\n(\"Transcribe audio\"). The source is never modified and no media\nis added.\n\n`track`: id of a melodic instrument track (synth, GM program,\nmelodic sampler or slicer); a kit or audio track errors and\nlists the melodic track ids. Chords need a polyphonic\ninstrument — e.g. make one with `add_track`\n`{\"kind\":\"instrument\",\"instrument_preset\":\"gm_000\"}`. On a\ntrack with no pattern clip yet the new clip is placed where the\nsource plays (an audio clip's start + `range.start_sec`), so\nthe notes line up with the recording; a track that already has\na clip gets the notes in its earliest clip, measured from that\nclip's start.\n\n`source`: an audio id (`get_context` → `project.audio`) or an\naudio clip id (the region it plays, active take). `range`:\noptional `{start_sec,end_sec}` slice into that material (4 bars\nat 120 BPM = 8 s). The result is capped at 64 bars — a longer\nsource errors asking for a `range`.\n\n`quantize`: `\"16th\"` (default, 240 ticks), `\"16th_triplet\"`\n(160), `\"8th_triplet\"` (320), or `\"off\"` to keep the played\ntiming. `min_key`/`max_key`: keep only notes in this MIDI range\n(0–127; e.g. 28–55 pulls out a bass line). `key_snap`: snap\nnotes into the project key — default false, so passing tones\nsurvive. Velocity follows the detected loudness.\n\nTips: transcribe a stem (`split_stems` with a clip id or\n`range` is quick) for much cleaner parts than a full mix; run\n`analyze_audio` with `[\"bpm\",\"key\"]` and `set_tempo` first so\nthe grid matches the recording. Returns\n`{\"pattern_id\",\"notes\":<count>}`, plus `\"source_bpm\"` when the\nsource is long enough to measure (about 4 s) and a\n`\"tempo_warning\"` when it differs from the project tempo by\nmore than 3% (half/double time counts as a match) — the notes\nthen sit on the wrong grid: `set_tempo` to `source_bpm` and\ntranscribe again. Served by the host (the app\nor `rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"cmd\":\"transcribe_audio\",\"args\":{\"track\":\"t3f9k1\",\"source\":\"c7d2e1\",\"range\":{\"start_sec\":0,\"end_sec\":8},\"min_key\":28,\"max_key\":55}}`",
+      "input_schema": {
+        "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
+          "AutomationPoint": {
+            "description": "One breakpoint of an [`AutomationLane`]: the target's value at a\ntick, linear to the next point.",
+            "properties": {
+              "ticks": {
+                "description": "Position on the track timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "The target's value at `ticks` — in the target's native units\n(dB for volume/send, −1–1 for pan, the param's units otherwise).",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "ticks",
+              "value"
+            ],
+            "type": "object"
+          },
+          "AutomationTarget": {
+            "description": "What an [`AutomationLane`] drives — serde-tagged by `\"kind\"`\n(`\"volume\"`, `\"pan\"`, `\"send\"`, `\"instrument_param\"`,\n`\"effect_param\"`). Every target lives on the lane's own track;\n`send` resolves against `project.returns` by id.",
+            "oneOf": [
+              {
+                "description": "The track's strip volume in dB\n([`STRIP_VOLUME_MIN_DB`]..=[`STRIP_VOLUME_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "volume",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The track's strip pan ([`STRIP_PAN_MIN`]..=[`STRIP_PAN_MAX`]).",
+                "properties": {
+                  "kind": {
+                    "const": "pan",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The send level into one return bus in dB\n([`SEND_MIN_DB`]..=[`SEND_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "send",
+                    "type": "string"
+                  },
+                  "return_id": {
+                    "description": "The return bus the send feeds (a `project.returns[].id`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "return_id"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One numeric param of the track's instrument: a\n[`crate::params::SYNTH_PARAMS`] id on a synth, or `\"root\"`\n(0–127) on a melodic sampler. Kits, slicers and audio tracks\nhave no automatable instrument params.",
+                "properties": {
+                  "kind": {
+                    "const": "instrument_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "The param id — the valid ids depend on the instrument kind\n(`list_param_descriptors` reports them).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One param of an effect on the track's strip.",
+                "properties": {
+                  "effect": {
+                    "description": "The effect id (a `strip.fx[].id` on the same track).",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "effect_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "A param id of that effect's kind (`list_effect_kinds`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "effect",
+                  "param"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "EnergyPoint": {
+            "description": "One breakpoint of the project's energy curve (see\n[`Project::energy`]): the value at `tick`, linear to the next point.\nValidity invariants (kept by `set_energy_points` and materialize):\nsorted by `tick`, unique ticks, `value` in 0..=1, at most\n[`ENERGY_POINTS_MAX`] points.",
+            "properties": {
+              "tick": {
+                "description": "Position on the song timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "Energy at `tick`, 0..=1: 0 = sparse (little playing), 1 = full\n(everything playing).",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "tick",
+              "value"
+            ],
+            "type": "object"
+          },
+          "NewNote": {
+            "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "len": {
+                "description": "Note length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Start offset in ticks from the pattern start, < the pattern's\n`length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "start",
+              "len"
+            ],
+            "type": "object"
+          },
+          "NoteUpdate": {
+            "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "New pitch offset in semitones.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Id of the note to change (from `add_notes` → `note_ids` or\n`get_pattern` → `notes[].id`).",
+                "type": "string"
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "len": {
+                "default": null,
+                "description": "New length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New start offset in ticks, < the pattern's `length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "vel": {
+                "default": null,
+                "description": "New velocity, 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "PadMode": {
+            "description": "How a pad plays its sample. Serializes as `\"one_shot\"` or `\"gated\"`.",
+            "oneOf": [
+              {
+                "const": "one_shot",
+                "description": "Play the sample to the end regardless of the note length (default).",
+                "type": "string"
+              },
+              {
+                "const": "gated",
+                "description": "Stop the sample at note-off (the release stage still applies).",
+                "type": "string"
+              }
+            ]
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "key_snap": {
+            "default": null,
+            "description": "Snap notes into the project key; default false.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_key": {
+            "default": null,
+            "description": "Highest MIDI note kept, 0–127; default 127.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_key": {
+            "default": null,
+            "description": "Lowest MIDI note kept, 0–127; default 0.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "quantize": {
+            "default": null,
+            "description": "`\"16th\"` (default), `\"16th_triplet\"`, `\"8th_triplet\"` or `\"off\"`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SecRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional `{start_sec, end_sec}` slice in seconds."
+          },
+          "source": {
+            "description": "Audio id or audio clip id to transcribe.",
+            "type": "string"
+          },
+          "track": {
+            "description": "Id of a melodic instrument track.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "source"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "transcribe_audio"
     },
     {
       "description": "Turn a beatboxed take into a drum pattern: a local onset\ndetector + classifier labels each hit kick, snare or hat, the\nhits map onto the kit's pads and quantize to 16th steps,\nlanding as a NEW alternative in the track's slot — the\nprevious pattern stays on the stack.\n\n`track`: id of a kit track (a kit-sampler instrument — make\none with `add_track` preset `\"starter_kit\"`). A synth, slicer\nor audio track errors and lists the kit track ids.\n\nPass exactly one of `audio` or `record_bars` (sending both or\nneither errors saying which to pass):\n- `audio`: an audio id from `get_context` → `project.audio`\n  whose take is transcribed (the source file is never\n  modified). Synchronous: returns `{\"pattern_id\":\"<id>\",\n  \"hits\":<n>,\"labeler\":\"<which labeler ran>\"}`.\n- `record_bars`: a BACKGROUND job — record this many bars\n  (1–16) from the input while the transport rolls from the\n  playhead at the project tempo (beatbox along to the song).\n  The call returns at once with `{\"job_id\":\"capture-<n>\",\n  \"bars\":<n>}` — poll `job_status {\"job_id\":\"capture-<n>\"}`\n  until `state` is not `\"running\"` (it reports `bars_done` of\n  `bars_total` as the take rolls), then read\n  `result.pattern_id` (plus `result.hits`/`result.labeler`) —\n  or `error` when it failed. `cancel_job` or the `stop`\n  transport command ends the take early and lands nothing.\n  When the take ends the transport goes back the way it was:\n  stopped at the take's start tick when it was not already\n  playing, left rolling when it was. Needs the audio engine —\n  a document-only host answers `engine_required` and suggests\n  `audio` instead. If nobody polls, the take still finishes\n  (and lands or fails) at the next command or `job_status`\n  call.\n\nHits land as one-step notes on the kit's kick/snare/hat pads —\nmatched by sample name (`kit:kick`, `kit:snare`,\n`kit:hat_closed`, …); a kit missing a needed pad errors and\nlists its pads. The result is the new active alternative in\nthe slot of the track's earliest clip — a track with no clip\ngets a slot and a clip at tick 0. The landing is ONE undo step\n(\"Beatbox to pattern\"). Served by the host (the app or\n`rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"cmd\":\"beatbox_to_pattern\",\"args\":{\"track\":\"t3f9k1\",\"audio\":\"a4f2c1\"}}`",
@@ -6489,6 +7380,26 @@
                 "type": "string"
               }
             ]
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
           },
           "TickRange": {
             "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
@@ -7245,7 +8156,7 @@
       "name": "analyze_audio"
     },
     {
-      "description": "Offline-render the project (or a subset of tracks) and analyze\nwhat it sounds like — the same engine code path as playback, so\nthe result is exactly what you would hear. Nothing is touched:\nnot the live engine, not the transport, not the document, not\nundo history.\n\n`range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar\n= 3840, one 16th step = 240), `end` > `start`; default `0` ..\nthe end of the last clip in the project (a project with no\nclips errors — add one with `add_pattern_clip` or\n`add_audio_clip`). The rendered span is capped at 600 s (10\nmin); a longer one errors asking for a narrower range.\n`tracks`: optional list of track ids — only those play, their\ndoc mute/solo overridden for this render only (never written);\nomit it to render the mix as the project is set. An empty list\nand an unknown id both error (the latter lists the valid track\nids).\n\n`features`, `threshold_db`, `min_silence_ms`, `sensitivity`:\nexactly like `analyze_audio`. Returns\n`{\"range\",\"tracks\",\"sample_rate\", <features>}` with the same\ncompact JSON shape — a silent render reads `null` levels.\n\n`per_track`: optional bool, default false. When true every\ntrack in the render set (the `tracks` arg, else all tracks) is\nadditionally rendered alone and the reply gains\n`\"per_track\":[{\"track\",\"name\",\"lufs\",\"peak_db\"}, ...]` sorted\nloudest first by `lufs` (silent tracks last, `null` levels) —\n\"which track is loud?\" is one call. The mix-level keys are\nunchanged. Per-track call: `{\"query\":\"render_and_analyze\",\"args\":{\"per_track\":true}}`.\n\n`moment`: optional `id` from `list_history` (a live-branch,\nnon-hidden moment, like `preview_moment`) — renders the\nproject exactly as it was at that moment without previewing or\nrestoring it. `branch`: optional branch id or name from\n`list_branches` — renders that branch's project without\nswitching to it. Passing both `moment` and `branch` is an\nerror — drop one; passing neither renders the project as it is\ntoday (the live project, or the active `preview_moment`\nsnapshot). Everything else — `range`, `tracks`, `per_track`,\nthe reply shape — applies to the chosen project.\n\nExample: `{\"query\":\"render_and_analyze\",\"args\":{\"features\":[\"onsets\",\"peak_db\",\"lufs\"]}}`",
+      "description": "Offline-render the project (or a subset of tracks) and analyze\nwhat it sounds like — the same engine code path as playback, so\nthe result is exactly what you would hear. Nothing is touched:\nnot the live engine, not the transport, not the document, not\nundo history.\n\n`range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar\n= 3840, one 16th step = 240), `end` > `start`; default `0` ..\nthe end of the last clip in the project (a project with no\nclips errors — add one with `add_pattern_clip` or\n`add_audio_clip`). The rendered span is capped at 600 s (10\nmin); a longer one errors asking for a narrower range.\n`tracks`: optional list of track ids — only those play, their\ndoc mute/solo overridden for this render only (never written);\nomit it to render the mix as the project is set. An empty list\nand an unknown id both error (the latter lists the valid track\nids).\n\n`features`, `threshold_db`, `min_silence_ms`, `sensitivity`:\nexactly like `analyze_audio`. Returns\n`{\"range\",\"tracks\",\"sample_rate\", <features>}` with the same\ncompact JSON shape — a silent render reads `null` levels.\n\n`per_track`: optional bool, default false. When true every\ntrack in the render set (the `tracks` arg, else all tracks) is\nadditionally rendered alone and the reply gains\n`\"per_track\":[{\"track\",\"name\",\"lufs\",\"peak_db\"}, ...]` sorted\nloudest first by `lufs` (silent tracks last, `null` levels) —\n\"which track is loud?\" is one call. The mix-level keys are\nunchanged. Per-track call: `{\"query\":\"render_and_analyze\",\"args\":{\"per_track\":true}}`.\n\n`moment`: optional `id` from `list_history` (a live-branch,\nnon-hidden moment, like `preview_moment`) — renders the\nproject exactly as it was at that moment without previewing or\nrestoring it. `branch`: optional branch id or name from\n`list_branches` — renders that branch's project without\nswitching to it. Passing both `moment` and `branch` is an\nerror — drop one; passing neither renders the project as it is\ntoday (the live project, or the active `preview_moment`\nsnapshot). Everything else — `range`, `tracks`, `per_track`,\nthe reply shape — applies to the chosen project.\n\n`compare_to`: optional track id of a reference — e.g. the\noriginal recording you are recreating, muted. It renders alone\nover the same range (its mute overridden for this render only)\nand is left out of the main render, and the reply gains\n`\"compare\":{\"summary\", \"hits\":{\"reference\",\"rendered\",\"matched\",\n\"recall\",\"precision\",\"mean_offset_ms\",\"max_abs_offset_ms\",\n\"missed_sec\",\"extra_sec\"}, \"lufs\":{\"rendered\",\"reference\",\n\"diff\"}, \"bands\":{\"center_hz\",\"diff_db\"}, \"key\":{\"rendered\",\n\"reference\"}}` — hits are onsets matched within 50 ms (a\npositive offset means the render is late; `missed_sec`/\n`extra_sec` list up to 20 unmatched hit times, seconds from the\nrange start), `diff`s are rendered minus reference in dB. This\nis how you check a recreation against its source without\nlistening. It cannot be one of `tracks`.\n\nExample: `{\"query\":\"render_and_analyze\",\"args\":{\"features\":[\"onsets\",\"peak_db\",\"lufs\"]}}`",
       "input_schema": {
         "$defs": {
           "SecRange": {
@@ -7295,6 +8206,13 @@
         "properties": {
           "branch": {
             "description": "Render this `list_branches` id or name instead of the live\nbranch. Cannot be combined with `moment`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compare_to": {
+            "description": "Track id of a reference to compare the render against\n(hits, loudness, bands, key).",
             "type": [
               "string",
               "null"

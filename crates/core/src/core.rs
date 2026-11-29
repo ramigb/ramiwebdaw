@@ -151,6 +151,35 @@ const SILENCES_CAP: usize = 200;
 /// flags the rest).
 const ONSETS_CAP: usize = 500;
 
+/// What [`Core::validate_split_stems`] resolved: the source file, the
+/// audio id the stems derive from, the model-order stem list, an
+/// optional `[start, end)` window in seconds into the file, and the
+/// tick where the stem clips start (`None`: the source's first clip
+/// start, as for a whole-file split).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StemSplit {
+    pub path: PathBuf,
+    pub audio: String,
+    pub stems: Vec<String>,
+    pub file_range: Option<(f64, f64)>,
+    pub at: Option<u64>,
+}
+
+/// How [`Core::land_transcription`] lands notes:
+/// [`Core::validate_transcribe_audio`] builds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TranscribeOpts {
+    /// Snap into the project key.
+    pub key_snap: bool,
+    /// Quantize grid in ticks; 0 = off.
+    pub grid: u64,
+    /// Inclusive MIDI range kept.
+    pub min_key: u8,
+    pub max_key: u8,
+    /// Where a new pattern clip starts when the track has none.
+    pub at: u64,
+}
+
 /// Options `analyze_audio`/`render_and_analyze` share — how the
 /// silence and onset detectors behave. Defaults match the doc comments
 /// on both queries; [`analyze_features`] validates the ranges so both
@@ -1898,6 +1927,10 @@ impl Core {
                 "engine_required",
                 "hum_to_notes needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            Command::TranscribeAudio { .. } => Err(CoreError::new(
+                "engine_required",
+                "transcribe_audio needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
             Command::BeatboxToPattern { .. } => Err(CoreError::new(
                 "engine_required",
                 "beatbox_to_pattern needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
@@ -3468,12 +3501,36 @@ impl Core {
     /// `project.audio`); a doc entry whose blob has not synced to this
     /// machine is `audio_not_synced`; a bad, duplicated or empty stem
     /// list names the four valid stems.
+    ///
+    /// `audio` may also be an audio clip id: the split covers the
+    /// region that clip's active take plays. `range` slices the file
+    /// (audio id) or that region (clip id); either makes the split
+    /// partial, landing its clips where that audio plays.
     pub fn validate_split_stems(
         &self,
         audio: &str,
         stems: Option<&[String]>,
-    ) -> Result<(PathBuf, Vec<String>), CoreError> {
+        range: Option<SecRange>,
+    ) -> Result<StemSplit, CoreError> {
         let project = self.doc.materialize().project;
+        // A clip id → its take's audio and the seconds window it plays.
+        let clip = match find_clip(&project, audio) {
+            Some((
+                _,
+                Clip::AudioClip {
+                    takes,
+                    active,
+                    start,
+                    len,
+                    ..
+                },
+            )) => {
+                let take = &takes[(*active).min(takes.len() - 1)];
+                Some((take.clone(), *start, ticks_to_secs(*len, project.tempo_bpm)))
+            }
+            _ => None,
+        };
+        let audio = clip.as_ref().map_or(audio, |(t, _, _)| t.audio.as_str());
         let file = project.audio.get(audio).ok_or_else(|| {
             let known = project
                 .audio
@@ -3487,7 +3544,8 @@ impl Core {
                 )
             } else {
                 format!(
-                    "unknown audio \"{audio}\". Valid audio ids (get_context → project.audio): {known}"
+                    "unknown audio \"{audio}\". Valid audio ids (get_context → project.audio): {known} — or pass an audio clip id to split just its region. {}",
+                    audio_clip_groups(&project)
                 )
             })
         })?;
@@ -3532,7 +3590,36 @@ impl Core {
                     .collect()
             }
         };
-        Ok((path, picked))
+        // Window in seconds into the file + where the stem clips land.
+        let rate = file.sample_rate.max(1);
+        let (file_range, at) = match (&clip, range) {
+            (None, None) => (None, None),
+            (None, Some(r)) => {
+                let (lo, hi) = sec_range_bounds(file.frames as usize, rate, r)?;
+                let (s, e) = (lo as f64 / f64::from(rate), hi as f64 / f64::from(rate));
+                (Some((s, e)), Some(audio_sec_to_tick(&project, audio, s)))
+            }
+            (Some((take, start, clip_sec)), r) => {
+                let n = (clip_sec * f64::from(rate)).round() as usize;
+                let (lo, hi) = match r {
+                    Some(r) => sec_range_bounds(n, rate, r)?,
+                    None => (0, n),
+                };
+                let (s, e) = (lo as f64 / f64::from(rate), hi as f64 / f64::from(rate));
+                let off = take.src_offset_sec;
+                (
+                    Some((off + s, off + e)),
+                    Some(start + secs_to_ticks(s, project.tempo_bpm)),
+                )
+            }
+        };
+        Ok(StemSplit {
+            path,
+            audio: audio.to_string(),
+            stems: picked,
+            file_range,
+            at,
+        })
     }
 
     /// The host-side landing of a finished `split_stems` job: every
@@ -3563,6 +3650,7 @@ impl Core {
         &mut self,
         source_audio: &str,
         stems: &[(String, PathBuf)],
+        at: Option<u64>,
         origin: &Origin,
     ) -> Result<Vec<StemTrack>, CoreError> {
         let project = self.doc.materialize().project;
@@ -3609,20 +3697,23 @@ impl Core {
         }
         // The source's earliest clip start on any track (any take in a
         // clip's stack counts — the source was placed there), else 0.
-        let start = project
-            .tracks
-            .iter()
-            .flat_map(|t| t.clips.iter())
-            .filter_map(|c| match c {
-                Clip::AudioClip { start, takes, .. }
-                    if takes.iter().any(|t| t.audio == source_audio) =>
-                {
-                    Some(*start)
-                }
-                _ => None,
-            })
-            .min()
-            .unwrap_or(0);
+        // A partial split passes its own `at`.
+        let start = at.unwrap_or_else(|| {
+            project
+                .tracks
+                .iter()
+                .flat_map(|t| t.clips.iter())
+                .filter_map(|c| match c {
+                    Clip::AudioClip { start, takes, .. }
+                        if takes.iter().any(|t| t.audio == source_audio) =>
+                    {
+                        Some(*start)
+                    }
+                    _ => None,
+                })
+                .min()
+                .unwrap_or(0)
+        });
         // Ids, names and clip lengths up front — still before any write.
         struct Landing {
             stem: String,
@@ -3896,7 +3987,116 @@ impl Core {
                 "the take produced no usable notes — nothing survived quantize (empty detection, out-of-range pitches or negative times). Pass a clearer take or a different audio",
             ));
         }
-        self.land_capture(&project, tr, notes, CaptureKind::Hum, origin)
+        self.land_capture(&project, tr, notes, CaptureKind::Hum, 0, origin)
+    }
+
+    /// `transcribe_audio` validation every host shares, run BEFORE the
+    /// model: `track` is melodic, `quantize`/`min_key`/`max_key`
+    /// parse, then `source` (audio id or audio clip id) decodes and
+    /// `range` slices it. Returns the mono material, its rate and the
+    /// landing options for [`Core::land_transcription`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn validate_transcribe_audio(
+        &self,
+        track: &str,
+        source: &str,
+        range: Option<SecRange>,
+        quantize: Option<&str>,
+        min_key: Option<u8>,
+        max_key: Option<u8>,
+        key_snap: Option<bool>,
+    ) -> Result<(Vec<f32>, u32, TranscribeOpts), CoreError> {
+        let project = self.doc.materialize().project;
+        melodic_track(&project, track)?;
+        let grid = match quantize.unwrap_or("16th") {
+            "16th" => STEP_TICKS,
+            "16th_triplet" => 160,
+            "8th_triplet" => 320,
+            "off" => 0,
+            other => {
+                return Err(invalid_args(format!(
+                    "unknown quantize \"{other}\" — pass \"16th\" (default), \"16th_triplet\", \"8th_triplet\" or \"off\""
+                )))
+            }
+        };
+        let (min_key, max_key) = (min_key.unwrap_or(0), max_key.unwrap_or(127));
+        if max_key > 127 || min_key > max_key {
+            return Err(invalid_args(format!(
+                "min_key/max_key must satisfy 0 <= min_key <= max_key <= 127 (got {min_key}..{max_key}) — e.g. 28..55 for a bass line"
+            )));
+        }
+        let (mono, rate, tick0) = self.decode_source(&project, source, "transcribe_audio")?;
+        let (lo, hi) = match range {
+            Some(r) => sec_range_bounds(mono.len(), rate, r)?,
+            None => (0, mono.len()),
+        };
+        // Refuse before the (slow) model: the result must fit one pattern.
+        let max_sec = ticks_to_secs(PATTERN_LEN_MAX, project.tempo_bpm);
+        let dur = (hi - lo) as f64 / f64::from(rate);
+        if dur > max_sec + 1e-6 {
+            return Err(invalid_args(format!(
+                "the source is {dur:.1} s but one transcription holds at most {} bars = {max_sec:.1} s at {} BPM — pass a range of at most that, e.g. {{\"start_sec\":0,\"end_sec\":{max_sec:.1}}}, then transcribe the rest with later ranges",
+                PATTERN_LEN_MAX / BAR_TICKS,
+                project.tempo_bpm
+            )));
+        }
+        let at = tick0 + secs_to_ticks(lo as f64 / f64::from(rate), project.tempo_bpm);
+        Ok((
+            mono[lo..hi].to_vec(),
+            rate,
+            TranscribeOpts {
+                key_snap: key_snap.unwrap_or(false),
+                grid,
+                min_key,
+                max_key,
+                at,
+            },
+        ))
+    }
+
+    /// The host-side landing of `transcribe_audio`: keeps the notes in
+    /// `min_key..=max_key`, quantizes on `grid` (optionally snapping
+    /// into the project key) and lands them like [`Core::land_hum`] —
+    /// a new alternative, ONE undo step — except that a track without a
+    /// pattern clip gets its new clip at `at`. Returns the pattern id
+    /// and the note count.
+    pub fn land_transcription(
+        &mut self,
+        track: &str,
+        notes: &[HumNote],
+        opts: &TranscribeOpts,
+        origin: &Origin,
+    ) -> Result<(String, usize), CoreError> {
+        let project = self.doc.materialize().project;
+        let tr = melodic_track(&project, track)?;
+        let (root_pc, _) =
+            theory::parse_root(&project.key.root).expect("materialized key root is always valid");
+        let (_, scale) = theory::parse_scale(&project.key.scale)
+            .expect("materialized key scale is always valid");
+        let key_pcs: Vec<u8> = scale.iter().map(|i| (root_pc + i) % 12).collect();
+        let kept: Vec<HumNote> = notes
+            .iter()
+            .filter(|n| (opts.min_key..=opts.max_key).contains(&n.midi))
+            .copied()
+            .collect();
+        let notes =
+            capture::notes_on_grid(&kept, project.tempo_bpm, opts.key_snap, &key_pcs, opts.grid);
+        if notes.is_empty() {
+            return Err(invalid_args(format!(
+                "no notes detected in MIDI {}..{} — widen min_key/max_key, pick a louder range, or transcribe a stem (split_stems) instead of the full mix",
+                opts.min_key, opts.max_key
+            )));
+        }
+        let count = notes.len();
+        let id = self.land_capture(
+            &project,
+            tr,
+            notes,
+            CaptureKind::Transcribe,
+            opts.at,
+            origin,
+        )?;
+        Ok((id, count))
     }
 
     /// The host-side landing of `beatbox_to_pattern`: the host's
@@ -3933,7 +4133,7 @@ impl Core {
                 "the take produced no usable hits — nothing survived quantize (empty detection or negative times). Pass a clearer take or a different audio",
             ));
         }
-        self.land_capture(&project, tr, notes, CaptureKind::Beatbox, origin)
+        self.land_capture(&project, tr, notes, CaptureKind::Beatbox, 0, origin)
     }
 
     /// `land_hum`/`land_beatbox`'s shared write: `notes` (already
@@ -3951,6 +4151,7 @@ impl Core {
         tr: &Track,
         mut notes: Vec<Note>,
         kind: CaptureKind,
+        at: u64,
         origin: &Origin,
     ) -> Result<String, CoreError> {
         // The slot of the track's earliest clip — only a pattern clip
@@ -3978,7 +4179,7 @@ impl Core {
         let pat_id = self.next_id();
         let too_long = || {
             invalid_args(format!(
-                "the take's notes run to {} bars — past the {}-bar pattern cap. Pass a shorter audio (or fewer record_bars) so the result fits",
+                "the take's notes run to {} bars — past the {}-bar pattern cap. Pass a shorter audio, a `range` (transcribe_audio) or fewer record_bars so the result fits",
                 need_len / BAR_TICKS,
                 PATTERN_LEN_MAX / BAR_TICKS
             ))
@@ -4045,7 +4246,7 @@ impl Core {
                     cm.insert("type", "pattern_clip")?;
                     cm.insert("id", clip_id)?;
                     cm.insert("slot", sid)?;
-                    cm.insert("start", 0_i64)?;
+                    cm.insert("start", at as i64)?;
                     cm.insert("len", length as i64)?;
                     cm.insert("offset", 0_i64)?;
                     cm.insert("muted", false)?;
@@ -11487,46 +11688,7 @@ impl Core {
         opts: AnalyzeOpts,
     ) -> Result<Value, CoreError> {
         let project = self.doc.materialize().project;
-        let (mono, rate) = if let Some(file) = project.audio.get(source) {
-            self.decode_audio_blob(file, source)?
-        } else {
-            match find_clip(&project, source) {
-                Some((_, clip @ Clip::AudioClip { .. })) => {
-                    let Clip::AudioClip {
-                        id,
-                        takes,
-                        active,
-                        len,
-                        gain_db,
-                        ..
-                    } = clip
-                    else {
-                        unreachable!("matched AudioClip above")
-                    };
-                    let take = &takes[(*active).min(takes.len() - 1)];
-                    let (region, rate) = self.decode_played_region(&project, id, take, *len)?;
-                    let gain = 10f64.powf(f64::from(*gain_db) / 20.0) as f32;
-                    let mono = if (gain - 1.0).abs() > f32::EPSILON {
-                        region.iter().map(|s| s * gain).collect()
-                    } else {
-                        region
-                    };
-                    (mono, rate)
-                }
-                Some((_, Clip::PatternClip { .. })) => {
-                    return Err(invalid_args(format!(
-                        "clip \"{source}\" is a pattern clip — analyze_audio needs an audio id or an audio clip id. {}",
-                        analyze_sources(&project)
-                    )));
-                }
-                None => {
-                    return Err(invalid_args(format!(
-                        "unknown source \"{source}\". {}",
-                        analyze_sources(&project)
-                    )));
-                }
-            }
-        };
+        let (mono, rate, _) = self.decode_source(&project, source, "analyze_audio")?;
         let (lo, hi) = match range {
             Some(r) => sec_range_bounds(mono.len(), rate, r)?,
             None => (0, mono.len()),
@@ -11535,6 +11697,56 @@ impl Core {
         out["source"] = json!(source);
         out["sample_rate"] = json!(rate);
         Ok(out)
+    }
+
+    /// An `analyze_audio`-style source → mono samples, their rate and
+    /// the timeline tick where sample 0 plays: an audio id's decoded
+    /// blob (tick: [`audio_sec_to_tick`] of second 0) or an audio
+    /// clip's played region of its active take with `gain_db`
+    /// applied (tick: the clip's start). `cmd` names the caller in
+    /// errors, which list the valid sources.
+    fn decode_source(
+        &self,
+        project: &Project,
+        source: &str,
+        cmd: &str,
+    ) -> Result<(Vec<f32>, u32, u64), CoreError> {
+        if let Some(file) = project.audio.get(source) {
+            let (mono, rate) = self.decode_audio_blob(file, source)?;
+            return Ok((mono, rate, audio_sec_to_tick(project, source, 0.0)));
+        }
+        match find_clip(project, source) {
+            Some((
+                _,
+                Clip::AudioClip {
+                    id,
+                    takes,
+                    active,
+                    start,
+                    len,
+                    gain_db,
+                    ..
+                },
+            )) => {
+                let take = &takes[(*active).min(takes.len() - 1)];
+                let (region, rate) = self.decode_played_region(project, id, take, *len)?;
+                let gain = 10f64.powf(f64::from(*gain_db) / 20.0) as f32;
+                let mono = if (gain - 1.0).abs() > f32::EPSILON {
+                    region.iter().map(|s| s * gain).collect()
+                } else {
+                    region
+                };
+                Ok((mono, rate, *start))
+            }
+            Some((_, Clip::PatternClip { .. })) => Err(invalid_args(format!(
+                "clip \"{source}\" is a pattern clip — {cmd} needs an audio id or an audio clip id. {}",
+                analyze_sources(project)
+            ))),
+            None => Err(invalid_args(format!(
+                "unknown source \"{source}\". {}",
+                analyze_sources(project)
+            ))),
+        }
     }
 
     /// `view_spectrogram` for the two sources a document core answers
@@ -11947,6 +12159,7 @@ impl Core {
                 | Command::SplitStems { .. }
                 | Command::CancelJob { .. }
                 | Command::HumToNotes { .. }
+                | Command::TranscribeAudio { .. }
                 | Command::BeatboxToPattern { .. }
                 | Command::Show { .. }
                 | Command::Select { .. }
@@ -12721,13 +12934,15 @@ fn not_kit_track_err(project: &Project, tr: &Track) -> CoreError {
 #[derive(Clone, Copy)]
 enum CaptureKind {
     Hum,
+    Transcribe,
     Beatbox,
 }
 
 impl CaptureKind {
     fn origin(self) -> PatternOrigin {
         match self {
-            CaptureKind::Hum => PatternOrigin::Hum,
+            // shortcut: transcriptions reuse the Hum origin; add a variant if the UI needs to tell them apart.
+            CaptureKind::Hum | CaptureKind::Transcribe => PatternOrigin::Hum,
             CaptureKind::Beatbox => PatternOrigin::Beatbox,
         }
     }
@@ -12735,6 +12950,7 @@ impl CaptureKind {
     fn name_prefix(self) -> &'static str {
         match self {
             CaptureKind::Hum => "Hum",
+            CaptureKind::Transcribe => "Transcribed",
             CaptureKind::Beatbox => "Beatbox",
         }
     }
@@ -12742,6 +12958,7 @@ impl CaptureKind {
     fn commit_label(self) -> &'static str {
         match self {
             CaptureKind::Hum => "Hum to notes",
+            CaptureKind::Transcribe => "Transcribe audio",
             CaptureKind::Beatbox => "Beatbox to pattern",
         }
     }
@@ -14459,6 +14676,36 @@ fn analyze_sources(project: &Project) -> String {
     format!("{audio} · {}", audio_clip_groups(project))
 }
 
+/// Seconds → ticks at `tempo_bpm`, rounded, never negative.
+fn secs_to_ticks(secs: f64, tempo_bpm: f64) -> u64 {
+    (secs * tempo_bpm * f64::from(PPQ) / 60.0).round().max(0.0) as u64
+}
+
+/// The timeline tick where second `sec` of audio `audio` plays: its
+/// earliest clip's start shifted by `sec - src_offset_sec` (clamped at
+/// 0), or just `sec` as ticks when no clip plays it.
+fn audio_sec_to_tick(project: &Project, audio: &str, sec: f64) -> u64 {
+    let first = project
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .filter_map(|c| match c {
+            Clip::AudioClip { start, takes, .. } => takes
+                .iter()
+                .find(|t| t.audio == audio)
+                .map(|t| (*start, t.src_offset_sec)),
+            _ => None,
+        })
+        .min_by_key(|(start, _)| *start);
+    match first {
+        Some((start, off)) => {
+            let delta = (sec - off) * project.tempo_bpm * f64::from(PPQ) / 60.0;
+            (start as f64 + delta).round().max(0.0) as u64
+        }
+        None => secs_to_ticks(sec, project.tempo_bpm),
+    }
+}
+
 /// `analyze_audio`'s `range` → a `[lo, hi)` sample window of the
 /// decoded material. `end_sec` past the end clamps to it; a
 /// `start_sec` at or past the end errors naming the duration so an
@@ -14707,6 +14954,137 @@ pub fn analyze_features(
         }
     }
     Ok(Value::Object(out))
+}
+
+/// `render_and_analyze`'s `compare_to` reply: `rendered` against
+/// `reference` (same span, same rate) on onset timing, loudness,
+/// octave bands and key. Onsets that rise ≥ 3 dB count as hits, which
+/// match greedily, nearest first, within 50 ms. shortcut: no note-level pitch comparison (chroma) — add one
+/// when agents need "which notes are wrong", not just the key.
+pub fn compare_features(
+    rendered: &[f32],
+    reference: &[f32],
+    rate: u32,
+    opts: AnalyzeOpts,
+) -> Value {
+    const TOL_SEC: f64 = 0.05;
+    const LIST_CAP: usize = 20;
+    // A decaying drum fires a run of onsets ~30 ms apart: keep only
+    // onsets whose next 20 ms is ≥ 3 dB louder than the 20 ms before,
+    // so a decay drops out and a new hit (even in a fast roll) stays.
+    let hits = |x: &[f32]| {
+        let w = (rate as usize / 50).max(1);
+        rdaw_analysis::onsets(x, rate, opts.sensitivity as f32)
+            .into_iter()
+            .filter(|&t| {
+                let i = ((t * f64::from(rate)) as usize).min(x.len());
+                let before = rdaw_analysis::rms_db(&x[i.saturating_sub(w)..i]);
+                let after = rdaw_analysis::rms_db(&x[i..(i + w).min(x.len())]);
+                after - before >= 3.0
+            })
+            .collect::<Vec<f64>>()
+    };
+    let new_on = hits(rendered);
+    let ref_on = hits(reference);
+    let mut used = vec![false; new_on.len()];
+    let mut offsets = Vec::new();
+    let mut missed = Vec::new();
+    for &r in &ref_on {
+        let best = new_on
+            .iter()
+            .enumerate()
+            .filter(|&(i, &n)| !used[i] && (n - r).abs() <= TOL_SEC)
+            .min_by(|a, b| (a.1 - r).abs().total_cmp(&(b.1 - r).abs()));
+        match best {
+            Some((i, &n)) => {
+                used[i] = true;
+                offsets.push(n - r);
+            }
+            None => missed.push(r),
+        }
+    }
+    let extra: Vec<f64> = new_on
+        .iter()
+        .zip(&used)
+        .filter(|(_, &u)| !u)
+        .map(|(&n, _)| n)
+        .collect();
+    let matched = offsets.len();
+    let ratio = |n: usize, d: usize| (d > 0).then(|| round_dec(n as f64 / d as f64, 2));
+    let mean_ms =
+        (matched > 0).then(|| round_dec(offsets.iter().sum::<f64>() / matched as f64 * 1000.0, 1));
+    let max_ms = (matched > 0).then(|| {
+        round_dec(
+            offsets.iter().fold(0.0f64, |m, o| m.max(o.abs())) * 1000.0,
+            1,
+        )
+    });
+    let times = |v: &[f64]| {
+        v.iter()
+            .take(LIST_CAP)
+            .map(|&t| round_dec(t, 3))
+            .collect::<Vec<_>>()
+    };
+
+    let floor = rdaw_analysis::DB_FLOOR;
+    let lufs_new = rdaw_analysis::lufs_integrated(rendered, rate);
+    let lufs_ref = rdaw_analysis::lufs_integrated(reference, rate);
+    let lufs_diff = (lufs_new > floor && lufs_ref > floor)
+        .then(|| round_dec(f64::from(lufs_new - lufs_ref), 1));
+    let bands_new = rdaw_analysis::spectrum_bands(rendered, rate);
+    let bands_ref = rdaw_analysis::spectrum_bands(reference, rate);
+    let diff_db: Vec<Option<f64>> = bands_new
+        .iter()
+        .zip(&bands_ref)
+        .map(|(&n, &r)| (n > floor && r > floor).then(|| round_dec(f64::from(n - r), 1)))
+        .collect();
+    let key_name = |x: &[f32]| {
+        rdaw_analysis::key(x, rate)
+            .map(|k| format!("{} {}", theory::ROOT_NAMES[usize::from(k.root)], k.scale))
+    };
+
+    // One line an agent can act on: hits, loudness, the band most off.
+    let mut summary = match ratio(matched, ref_on.len()) {
+        Some(_) => format!("matched {matched} of {} reference hits", ref_on.len()),
+        None => "the reference has no hits".to_string(),
+    };
+    if let Some(m) = mean_ms {
+        summary += &format!(" (mean offset {m:+} ms)");
+    }
+    if !extra.is_empty() {
+        summary += &format!(", {} extra hits", extra.len());
+    }
+    if let Some(d) = lufs_diff {
+        summary += &format!("; {d:+} dB loudness vs reference");
+    }
+    if let Some((i, d)) = diff_db
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| d.map(|d| (i, d)))
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+    {
+        summary += &format!(
+            "; biggest band gap {d:+} dB at {} Hz",
+            rdaw_analysis::BAND_CENTERS[i]
+        );
+    }
+    json!({
+        "summary": summary,
+        "hits": {
+            "reference": ref_on.len(),
+            "rendered": new_on.len(),
+            "matched": matched,
+            "recall": ratio(matched, ref_on.len()),
+            "precision": ratio(matched, new_on.len()),
+            "mean_offset_ms": mean_ms,
+            "max_abs_offset_ms": max_ms,
+            "missed_sec": times(&missed),
+            "extra_sec": times(&extra),
+        },
+        "lufs": { "rendered": db_json(lufs_new), "reference": db_json(lufs_ref), "diff": lufs_diff },
+        "bands": { "center_hz": rdaw_analysis::BAND_CENTERS, "diff_db": diff_db },
+        "key": { "rendered": key_name(rendered), "reference": key_name(reference) },
+    })
 }
 
 /// `open_project`'s branch half: reads `branches.json` +
@@ -17585,6 +17963,7 @@ mod tests {
             Command::SplitStems {
                 audio: "a1".to_string(),
                 stems: None,
+                range: None,
             },
             Command::CancelJob {
                 job_id: "j1".to_string(),

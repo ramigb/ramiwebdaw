@@ -84,6 +84,48 @@ fn extra_dirs() -> Vec<PathBuf> {
     for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
         dirs.push(PathBuf::from(d));
     }
+    dirs.extend(windows_dirs(
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("APPDATA").map(PathBuf::from),
+    ));
+    dirs
+}
+
+/// Windows spots a running app's stale PATH misses: WinGet installs
+/// (`Links` + each `Packages\*` dir, added to PATH only for new logins), then
+/// last the Claude desktop app's own bundled CLI (`%APPDATA%\Claude\claude-code\<ver>`,
+/// newest first). Never `%LOCALAPPDATA%\AnthropicClaude`: that claude.exe is the desktop GUI.
+fn windows_dirs(local: Option<PathBuf>, roaming: Option<PathBuf>) -> Vec<PathBuf> {
+    let subdirs = |d: PathBuf| -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        v.sort();
+        v
+    };
+    let mut dirs = Vec::new();
+    if let Some(l) = local {
+        let winget = l.join("Microsoft").join("WinGet");
+        dirs.push(winget.join("Links"));
+        dirs.extend(subdirs(winget.join("Packages")));
+    }
+    if let Some(r) = roaming {
+        let mut versions = subdirs(r.join("Claude").join("claude-code"));
+        let key = |p: &PathBuf| -> Vec<u64> {
+            let name = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            name.split('.').map(|n| n.parse().unwrap_or(0)).collect()
+        };
+        versions.sort_by_key(|p| std::cmp::Reverse(key(p)));
+        dirs.extend(versions);
+    }
     dirs
 }
 
@@ -463,6 +505,33 @@ mod tests {
             mcp_url: "http://127.0.0.1:4848/mcp".into(),
             mcp_token: "tok123".into(),
         }
+    }
+
+    #[test]
+    fn windows_dirs_find_winget_and_newest_desktop_cli() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (local, roaming) = (tmp.path().join("Local"), tmp.path().join("Roaming"));
+        let pkg = local.join("Microsoft/WinGet/Packages/Anthropic.ClaudeCode_x");
+        std::fs::create_dir_all(&pkg).unwrap();
+        for v in ["2.1.4", "2.1.32", "2.0.99"] {
+            std::fs::create_dir_all(roaming.join("Claude/claude-code").join(v)).unwrap();
+        }
+        let dirs = windows_dirs(Some(local.clone()), Some(roaming.clone()));
+        let names: Vec<String> = dirs
+            .iter()
+            .map(|d| d.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Links",
+                "Anthropic.ClaudeCode_x",
+                "2.1.32",
+                "2.1.4",
+                "2.0.99"
+            ]
+        );
+        assert_eq!(windows_dirs(None, None), Vec::<PathBuf>::new());
     }
 
     #[test]
