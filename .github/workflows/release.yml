@@ -1,0 +1,57 @@
+# Builds the desktop app and attaches it to a DRAFT GitHub release.
+# Nothing is public until someone opens the draft on GitHub and clicks Publish.
+# Run it from the Actions tab (Release → Run workflow) or push a tag like v0.1.0.
+name: Release
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: --bundles nsis
+          - os: macos-latest # Apple Silicon (arm64) only
+            args: --bundles app,dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Install npm packages (root postinstall also installs ui/)
+        run: npm install
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: ${{ matrix.args }}
+          tagName: v__VERSION__
+          releaseName: RamiWebDAW v__VERSION__ (experimental)
+          releaseDraft: true
+          prerelease: true
+          releaseBody: |
+            **Experimental.** Not tested much on different machines or audio setups. It may crash, sound wrong or lose work, and a lot will change (including the project file format). Keep backups and keep your volume low.
+
+            These builds are **not signed**, so your computer will warn you the first time:
+            - **Windows:** download the `-setup.exe`. If SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
+            - **macOS (Apple Silicon only, no Intel build yet):** download the `.dmg` and drag the app to Applications. If macOS blocks it, open **System Settings → Privacy & Security** and click **Open Anyway**. If it says the app "is damaged", run `xattr -dr com.apple.quarantine /Applications/RamiWebDAW.app` in Terminal. MIDI controllers don't work on Mac (no Web MIDI in WebKit).
+
+            Local AI models are not included; they download on first use. See the [README](https://github.com/ramigb/ramiwebdaw#readme) for known limits.

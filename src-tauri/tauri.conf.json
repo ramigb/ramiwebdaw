@@ -28,7 +28,7 @@
     "active": true,
     "targets": ["nsis", "app", "dmg"],
     "publisher": "RamiWebDAW contributors",
-    "copyright": "Copyright (C) 2026 RamiWebDAW contributors. AGPL-3.0-or-later.",
+    "copyright": "Copyright (C) 2026 RamiWebDAW contributors. AGPL-3.0-only.",
     "category": "Music",
     "shortDescription": "An agent-native DAW: explore, don't edit.",
     "licenseFile": "../LICENSE",
