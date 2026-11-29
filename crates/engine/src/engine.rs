@@ -532,6 +532,7 @@ pub struct Engine {
     cursor: usize,
     /// Same as `cursor`, for `project.synth_events`.
     synth_cursor: usize,
+    resynth_cursor: usize,
     /// Same as `cursor`, for `project.plugin_events`.
     plugin_cursor: usize,
     /// This block's `(bus, note)` pairs for plugin instruments —
@@ -545,6 +546,8 @@ pub struct Engine {
     /// The synth voice pool (`Instrument::Synth` tracks): fixed-size,
     /// POD voices — a steal or kill never frees anything.
     synth: SynthPool,
+    /// Polyphonic additive + band-noise resynth voice pool (`Instrument::Resynth`).
+    resynth: crate::resynth::ResynthPool,
     /// Preview voices (sample browser, key audition): a dedicated pool
     /// rendered even while stopped, never touched by transport
     /// commands — `stop`/`set_playhead` don't cut a sounding preview.
@@ -625,12 +628,14 @@ impl Engine {
             playhead_tick: 0,
             cursor: 0,
             synth_cursor: 0,
+            resynth_cursor: 0,
             plugin_cursor: 0,
             plugin_notes: Vec::with_capacity(PLUGIN_BLOCK_NOTES),
             plugin_panic: false,
             audio_cursor: 0,
             voices: std::array::from_fn(|_| Voice::default()),
             synth: SynthPool::new(),
+            resynth: crate::resynth::ResynthPool::new(sample_rate),
             preview_voices: std::array::from_fn(|_| Voice::default()),
             seq: 0,
             choke_frames: ((u64::from(sample_rate) * 5) / 1000).max(1) as u32,
@@ -1167,6 +1172,7 @@ impl Engine {
                     }
                     self.schedule_events(&project, pos, seg_end, written);
                     self.schedule_synth_events(&project, pos, seg_end, written);
+                    self.schedule_resynth_events(&project, pos, seg_end, written);
                     self.schedule_plugin_events(&project, pos, seg_end, written);
                     self.schedule_audio_events(&project, pos, seg_end, written);
                     if project.metronome_enabled {
@@ -1352,6 +1358,33 @@ impl Engine {
         }
         self.synth.render_into(scratch, stride, frames, out);
         if let Some(project) = &self.project {
+            if !project.resynth_patches.is_empty() {
+                let retired_bufs = &mut self.retired_buffers;
+                let retired_len = &mut self.retired_buffers_len;
+                let mut retire = |buffer: Arc<[f32]>| {
+                    if *retired_len < RETIRED_BUFFER_CAP {
+                        retired_bufs[*retired_len] = Some(buffer);
+                        *retired_len += 1;
+                    } else {
+                        mem::forget(buffer);
+                    }
+                };
+                for f in 0..frames {
+                    self.resynth.render_sample(
+                        &project.resynth_patches,
+                        |bus, s| {
+                            let base = bus * stride + f * 2;
+                            if base + 1 < scratch.len() {
+                                scratch[base] += s;
+                                scratch[base + 1] += s;
+                            }
+                        },
+                        &mut retire,
+                    );
+                }
+            }
+        }
+        if let Some(project) = &self.project {
             let clock = PluginClock {
                 tempo_bpm: project.tempo_bpm,
                 frame: if self.playing {
@@ -1476,6 +1509,51 @@ impl Engine {
                 }
             }
             self.synth_cursor += 1;
+        }
+    }
+
+    fn schedule_resynth_events(
+        &mut self,
+        project: &EngineProject,
+        seg_start: u64,
+        seg_end: u64,
+        written: u64,
+    ) {
+        let events = &project.resynth_events[..];
+        let retired_bufs = &mut self.retired_buffers;
+        let retired_len = &mut self.retired_buffers_len;
+        let mut retire = |buffer: Arc<[f32]>| {
+            if *retired_len < RETIRED_BUFFER_CAP {
+                retired_bufs[*retired_len] = Some(buffer);
+                *retired_len += 1;
+            } else {
+                mem::forget(buffer);
+            }
+        };
+        while self.resynth_cursor < events.len() && events[self.resynth_cursor].frame < seg_end {
+            let event = &events[self.resynth_cursor];
+            if event.frame >= seg_start {
+                if let Some(patch) = project.resynth_patches.get(event.patch as usize) {
+                    let delay = (written + (event.frame - seg_start)) as u32;
+                    let off = event
+                        .off_frame
+                        .saturating_sub(event.frame)
+                        .saturating_add(u64::from(delay))
+                        .min(u64::from(u32::MAX)) as u32;
+                    self.resynth.trigger(
+                        event.bus as usize,
+                        event.patch as usize,
+                        patch,
+                        delay,
+                        off,
+                        event.key,
+                        event.vel,
+                        event.detune,
+                        &mut retire,
+                    );
+                }
+            }
+            self.resynth_cursor += 1;
         }
     }
 
@@ -1840,12 +1918,14 @@ impl Engine {
             Some(project) => {
                 self.cursor = project.events.partition_point(|e| e.frame < frame);
                 self.synth_cursor = project.synth_events.partition_point(|e| e.frame < frame);
+                self.resynth_cursor = project.resynth_events.partition_point(|e| e.frame < frame);
                 self.plugin_cursor = project.plugin_events.partition_point(|e| e.frame < frame);
                 self.audio_cursor = project.audio_events.partition_point(|e| e.frame < frame);
             }
             None => {
                 self.cursor = 0;
                 self.synth_cursor = 0;
+                self.resynth_cursor = 0;
                 self.plugin_cursor = 0;
                 self.audio_cursor = 0;
             }
@@ -1857,6 +1937,16 @@ impl Engine {
             voice.active = false;
         }
         self.synth.kill_all();
+        let retired_bufs = &mut self.retired_buffers;
+        let retired_len = &mut self.retired_buffers_len;
+        self.resynth.clear(|buffer| {
+            if *retired_len < RETIRED_BUFFER_CAP {
+                retired_bufs[*retired_len] = Some(buffer);
+                *retired_len += 1;
+            } else {
+                mem::forget(buffer);
+            }
+        });
         self.plugin_panic = true;
     }
 }

@@ -2921,6 +2921,36 @@ pub enum Command {
         range: Option<SecRange>,
     },
 
+    /// Build a playable additive + band-noise resynthesis instrument from a
+    /// single pitched note in an audio file or clip. Preserves the source's
+    /// spectral envelope across pitches (no chipmunk effect) and splices a
+    /// derived ~30 ms attack blob into the rebuilt body without modifying the
+    /// source file.
+    ///
+    /// Lands in ONE undo step: either creates a new instrument track with a
+    /// default pattern and clip at bar 1 (when `track` is omitted) or replaces
+    /// the instrument on an existing instrument track `track`. Returns
+    /// `{"track_id","attack_audio_id","pattern_id","slot_id","clip_id","f0_hz","root_key","partials","summary"}`.
+    /// Served by the host (the app or `rdaw-headless`).
+    ///
+    /// Example: `{"cmd":"resynth_instrument","args":{"audio":"a4f2c1"}}`
+    ResynthInstrument {
+        /// Audio id from `get_context` → `project.audio`, or an audio clip id
+        /// to analyze only the region that clip plays.
+        audio: String,
+        /// Optional `{start_sec, end_sec}` slice in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+        /// Optional existing instrument track id to load the resynth instrument
+        /// onto; omit to create a new instrument track with a pattern and clip.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<String>,
+        /// Optional track name when creating a new track (defaults to
+        /// `"Resynth: <source>"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+
     /// Cancel a running background job — a `split_stems` stem split
     /// or a `record_bars` take (`hum_to_notes`/`beatbox_to_pattern`
     /// return `job_id`s like `"capture-<n>"`).
@@ -3517,6 +3547,7 @@ impl Command {
             Command::DownloadModel { .. } => "download_model",
             Command::SplitStems { .. } => "split_stems",
             Command::ResynthesizeNote { .. } => "resynthesize_note",
+            Command::ResynthInstrument { .. } => "resynth_instrument",
             Command::CancelJob { .. } => "cancel_job",
             Command::HumToNotes { .. } => "hum_to_notes",
             Command::TranscribeAudio { .. } => "transcribe_audio",
@@ -3622,6 +3653,7 @@ impl Command {
                 | Command::ImportAudio { .. }
                 | Command::ReplaceAudio { .. }
                 | Command::ResynthesizeNote { .. }
+                | Command::ResynthInstrument { .. }
         )
     }
 }
@@ -5177,6 +5209,15 @@ mod tests {
                     range: None,
                 },
                 "resynthesize_note",
+            ),
+            (
+                Command::ResynthInstrument {
+                    audio: String::new(),
+                    range: None,
+                    track: None,
+                    name: None,
+                },
+                "resynth_instrument",
             ),
             (
                 Command::CancelJob {

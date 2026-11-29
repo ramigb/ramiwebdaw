@@ -24,3 +24,21 @@
 ### Risks / not checked
 - Full `scripts/check.sh` (all Playwright specs) not yet run; will run per-spec during phases and full/fast checks per `AGENTS.md`.
 - Windows `src-tauri` build not run (WSL).
+
+## Phase 2: Play it on any key (committed)
+### What changed and why
+- **`crates/core`**:
+  - Added `Instrument::Resynth { model: ResynthModel }` with compact Loro storage (capped at 48 partials × 16 envelope points + 10 noise bands) and defensive `read_resynth` materialization (`materialize_survives_bad_resynth_model` test: clamps NaN/out-of-range fields, caps oversized lists, drops dangling `attack_audio` with warning).
+  - Added `Command::ResynthInstrument { audio, range, track, name }` (undoable, host-served) and `Core::land_resynth_instrument` (lands derived 30 ms attack splice WAV blob + new instrument track/pattern/clip or updates existing track in ONE undo step).
+  - Logged `Instrument::Resynth` under "Deviations" in `docs/architecture.md`.
+- **`crates/engine`**:
+  - Added `crates/engine/src/resynth.rs` (`ResynthPatch`, `ResynthPool`): fixed-size zero-allocation voice pool with spectral-envelope (formant) preservation across pitches and ~30 ms attack splice crossfaded into the rebuilt body.
+  - Wired into `compile_with_audio`, `Engine::process`, and `audition_instrument` (`preview.rs`).
+  - Added `crates/engine/tests/resynth.rs` (verifies +7 semitone transposition keeps G4 f0 and 1 kHz formant shape; verifies attack splice crossfade) and `resynth_process_never_allocates` in `crates/engine/tests/no_alloc.rs`.
+- **`crates/headless` & `ui/`**:
+  - Host handler `run_resynth_instrument` + `instrument_audio` support for auditioning + headless test `resynth_instrument_lands_in_one_undo_and_auditions`.
+  - Added "Play as instrument" to Playlist clip toolbar + clip menu, `resynth` kind in `trackActions.ts` + `InstrumentPanel.tsx`, regenerated `ui/src/gen/`, and extended `ui/e2e/sound-sculpt.spec.ts`.
+
+### How it was tested
+- `scripts/check.sh --fast`: `check.sh: OK (fast mode; Playwright skipped, not a commit gate)`
+- `npx playwright test e2e/sound-sculpt.spec.ts`: `2 passed (18.1s)`

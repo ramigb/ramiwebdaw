@@ -946,6 +946,125 @@ fn cpal_error_record_never_allocates() {
     assert!(log.take().is_none(), "a second take() sees an empty log");
 }
 
+/// Sound sculpt Phase 2: `Instrument::Resynth` with attack splice + voice
+/// stealing (16 overlapping notes > 8 voices) must never allocate or free on
+/// the audio thread.
+#[test]
+fn resynth_process_never_allocates() {
+    use rdaw_core::{
+        Clip, Note, Pattern, PatternOrigin, ResynthModel, ResynthPartial, Slot, Strip, Track,
+        TrackRole,
+    };
+    use std::collections::BTreeMap;
+
+    let model = ResynthModel {
+        source_name: "noalloc".to_string(),
+        f0_hz: 261.6256,
+        root_key: 60,
+        duration_sec: 0.5,
+        partials: (1..=12)
+            .map(|k| ResynthPartial {
+                freq_ratio: k as f32,
+                gain: 1.0,
+                env: vec![0.4 / k as f32, 0.2 / k as f32, 0.05 / k as f32, 0.0],
+            })
+            .collect(),
+        noise_bands: vec![[0.02; 10]; 4],
+        attack_audio: Some("atk".to_string()),
+        attack_ms: 30.0,
+        brightness: 2.0,
+        decay_stretch: 1.0,
+        freeze_sec: None,
+        morph_amount: 0.0,
+        morph_target: None,
+    };
+    let mut audio = AudioBuffers::default();
+    audio.insert("atk".to_string(), Arc::from(vec![0.1f32; 1440]));
+
+    let notes: Vec<Note> = (0..16)
+        .map(|i| Note {
+            id: format!("n{i}"),
+            key: 55 + (i as u8),
+            start: i * 60,
+            len: 960,
+            vel: 0.8,
+            detune: 0.0,
+        })
+        .collect();
+    let mut patterns = BTreeMap::new();
+    patterns.insert(
+        "p1".to_string(),
+        Pattern {
+            id: "p1".to_string(),
+            name: "P1".to_string(),
+            length_ticks: BAR_TICKS,
+            swing: 0.0,
+            row_lengths: BTreeMap::new(),
+            notes,
+            origin: PatternOrigin::Manual,
+        },
+    );
+    let mut slots = BTreeMap::new();
+    slots.insert(
+        "s1".to_string(),
+        Slot {
+            id: "s1".to_string(),
+            track: "t1".to_string(),
+            variants: vec!["p1".to_string()],
+            active: 0,
+            keeper: None,
+        },
+    );
+    let project = Project {
+        tempo_bpm: 120.0,
+        tracks: vec![Track {
+            id: "t1".to_string(),
+            name: "Resynth".to_string(),
+            color: 0,
+            role: TrackRole::Lead,
+            kind: TrackKind::Instrument {
+                instrument: Instrument::Resynth { model },
+            },
+            clips: vec![Clip::PatternClip {
+                id: "c1".to_string(),
+                slot: "s1".to_string(),
+                start: 0,
+                len: BAR_TICKS,
+                offset: 0,
+                muted: false,
+            }],
+            strip: Strip::default(),
+            automation: Vec::new(),
+            mute: false,
+            solo: false,
+        }],
+        patterns,
+        slots,
+        ..Project::default()
+    };
+
+    let ep = Arc::new(compile_with_audio(&project, SR, &audio));
+    let mut engine = Engine::new(SR);
+    engine.set_project(Arc::clone(&ep));
+    engine.play();
+
+    let mut out = vec![0.0f32; 256 * 2];
+    reset_violation_count();
+    assert_no_alloc(|| {
+        for _ in 0..80 {
+            engine.process(&mut out);
+        }
+    });
+    assert_eq!(
+        violation_count(),
+        0,
+        "Instrument::Resynth allocated on the audio thread"
+    );
+    // Drain retired buffers outside the guard.
+    while engine.take_retired_buffer().is_some() {}
+    drop(audio);
+}
+
 /// Guard sanity check: the disabler is live, so an allocation inside
 /// `assert_no_alloc` IS counted.
 #[test]

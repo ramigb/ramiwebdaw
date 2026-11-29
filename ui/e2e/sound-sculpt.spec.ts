@@ -151,4 +151,72 @@ test.describe("Sound sculpt: Phase 1 — resynthesize a one-note sample", () => 
       await cleanup(page);
     }
   });
+
+  test("Phase 2: right-click clip -> Play as instrument creates playable Resynth instrument track", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("playlist")).toBeVisible({
+      timeout: 15_000,
+    });
+
+    try {
+      const imp = (await engine(page, {
+        cmd: "import_audio",
+        args: { path: wavPath },
+      })) as { audio_id: string };
+      const tr = (await engine(page, {
+        cmd: "add_track",
+        args: { kind: "audio", name: "Piano Note" },
+      })) as { track_id: string };
+      const clip = (await engine(page, {
+        cmd: "add_audio_clip",
+        args: { track: tr.track_id, audio: imp.audio_id, start: BAR },
+      })) as { clip_id: string };
+
+      const clipEl = page.getByTestId(`playlist-clip-${clip.clip_id}`);
+      await expect(clipEl).toBeVisible({ timeout: 10_000 });
+
+      await clipEl.click({ button: "right" });
+      const menu = page.getByTestId("clip-menu");
+      await expect(menu).toBeVisible();
+      await expectMenuInViewport(page, menu);
+
+      const instItem = page.getByTestId("clip-menu-resynth-instrument");
+      await expect(instItem).toBeVisible();
+      await expectMenuInViewport(page, instItem);
+      await instItem.click();
+
+      await expect(page.getByTestId("resynth-panel")).toBeVisible({
+        timeout: 10_000,
+      });
+      await expectNoRawError(page);
+
+      // Verify instrument track exists and one undo removes it.
+      await expect
+        .poll(async () => {
+          const ctx = await getContext(page);
+          return ctx.project.tracks.some(
+            (t) =>
+              t.name.startsWith("Resynth: piano_c4") &&
+              t.kind?.type === "instrument",
+          );
+        })
+        .toBe(true);
+
+      await engine(page, { cmd: "undo", args: {} });
+      await expect
+        .poll(async () => {
+          const ctx = await getContext(page);
+          return ctx.project.tracks.some(
+            (t) =>
+              t.name.startsWith("Resynth: piano_c4") &&
+              t.kind?.type === "instrument",
+          );
+        })
+        .toBe(false);
+    } finally {
+      await cleanup(page);
+    }
+  });
 });

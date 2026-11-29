@@ -280,6 +280,7 @@ mod tests {
                 "download_model",
                 "split_stems",
                 "resynthesize_note",
+                "resynth_instrument",
                 "cancel_job",
                 "hum_to_notes",
                 "transcribe_audio",

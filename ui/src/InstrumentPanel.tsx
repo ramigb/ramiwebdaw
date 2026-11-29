@@ -267,6 +267,7 @@ const KIND_LABELS: Record<InstrumentKind, string> = {
   gm_percussion: "GM percussion",
   slicer: "Slicer",
   plugin: "Plugin",
+  resynth: "Resynth",
   none: "Instrument",
 };
 
@@ -1358,6 +1359,8 @@ export default function InstrumentPanel(props: {
           : "Draw notes in Piano (F7). Drag another Browser sample here to swap it.";
       case "slicer":
         return "Double-click the waveform to add slice markers, or use Auto-slice — then play the slices from Steps (F6) or Piano (F7).";
+      case "resynth":
+        return "Play this resynthesized note on any key in Piano (F7) or on your computer keys (Z, X, C…) — formants stay fixed across pitches.";
       default:
         return "No instrument on this track yet: pick one from the list.";
     }
@@ -1754,6 +1757,20 @@ export default function InstrumentPanel(props: {
               >
                 <Trash2 />
               </button>
+            </div>
+          </Show>
+          <Show when={kind() === "resynth"}>
+            <div class="iparam" data-testid="resynth-panel">
+              <span class="iparam-hint">
+                Resynth:{" "}
+                {String(
+                  (
+                    track()?.kind?.instrument as
+                      | { model?: { source_name?: unknown } }
+                      | undefined
+                  )?.model?.source_name ?? "note",
+                )}
+              </span>
             </div>
           </Show>
           <Show when={kind() === "slicer"}>

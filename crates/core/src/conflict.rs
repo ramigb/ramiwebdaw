@@ -981,6 +981,9 @@ fn write_instrument(im: &LoroMap, instrument: &Instrument) -> LoroResult<()> {
                 pm.insert(id, *v)?;
             }
         }
+        Instrument::Resynth { model } => {
+            crate::core::write_resynth_instrument(im, model)?;
+        }
     }
     Ok(())
 }

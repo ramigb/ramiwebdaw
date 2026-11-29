@@ -1961,6 +1961,26 @@ impl Dispatcher {
                         changed: true,
                     });
                 }
+                if let Command::ResynthInstrument {
+                    audio,
+                    range,
+                    track,
+                    name,
+                } = &cmd
+                {
+                    let value = self.run_resynth_instrument(
+                        audio,
+                        *range,
+                        track.as_deref(),
+                        name.as_deref(),
+                        &origin,
+                        before,
+                    )?;
+                    return Ok(DispatchOk {
+                        value,
+                        changed: true,
+                    });
+                }
                 if let Command::CancelJob { job_id } = &cmd {
                     // Capture jobs are the dispatcher's own table —
                     // checked first so a running take is aborted (its
@@ -2817,6 +2837,79 @@ impl Dispatcher {
         }))
     }
 
+    /// Host-served `resynth_instrument`: analyze a single pitched note, splice
+    /// its first ~30 ms into a derived attack WAV blob (source untouched),
+    /// compress the model into a compact `ResynthModel`, and land a playable
+    /// `Instrument::Resynth` track (or update `track`) in ONE undo step.
+    fn run_resynth_instrument(
+        &mut self,
+        audio: &str,
+        range: Option<rdaw_core::SecRange>,
+        track: Option<&str>,
+        name: Option<&str>,
+        origin: &Origin,
+        before: Option<TransportState>,
+    ) -> Result<Value, CoreError> {
+        let region = self.core.validate_audio_region(audio, range)?;
+        let (rate, samples) = decode_audio_region_mono(&region)?;
+        let analysis = rdaw_analysis::analyze_note(&samples, rate).map_err(|msg| {
+            CoreError::new(
+                "invalid_args",
+                format!(
+                    "resynth_instrument failed on \"{}\" ({}): {msg}. Pass a single pitched note or narrow `range` {{start_sec,end_sec}} to one note",
+                    region.name, region.audio_id
+                ),
+            )
+        })?;
+
+        // Extract first ~30 ms as a derived attack splice WAV (with a 2 ms
+        // fade-out so the blob is click-free). Never modifies the source file.
+        let atk_len = ((0.030 * f64::from(rate)).round() as usize)
+            .min(samples.len())
+            .max(1);
+        let mut atk = samples[..atk_len].to_vec();
+        let fade = ((0.002 * f64::from(rate)).round() as usize)
+            .min(atk.len() / 2)
+            .max(1);
+        let fade_start = atk.len().saturating_sub(fade);
+        for (i, s) in atk[fade_start..].iter_mut().enumerate() {
+            let g = 1.0 - (i as f32 / fade as f32);
+            *s *= g;
+        }
+        let atk_wav = write_temp_mono_wav(&atk, rate, &format!("attack_{}.wav", region.name))?;
+
+        let model = rdaw_core::ResynthModel::from_analysis(region.name.clone(), &analysis, None);
+        let f0_hz = (f64::from(model.f0_hz) * 100.0).round() / 100.0;
+        let root_key = model.root_key;
+        let partials = model.partials.len();
+
+        let landed = self.core.land_resynth_instrument(
+            &region.audio_id,
+            model,
+            Some(&atk_wav),
+            track,
+            name,
+            origin,
+        );
+        if let Some(dir) = atk_wav.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let mut v = landed?;
+        self.push_project_change(before)?;
+
+        let summary = format!(
+            "Created playable resynth instrument from \"{}\" ({f0_hz:.1} Hz, root MIDI {root_key}, {partials} partials, 30 ms attack splice)",
+            region.name
+        );
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("f0_hz".to_string(), json!(f0_hz));
+            obj.insert("root_key".to_string(), json!(root_key));
+            obj.insert("partials".to_string(), json!(partials));
+            obj.insert("summary".to_string(), json!(summary));
+        }
+        Ok(v)
+    }
+
     /// `set_keeper` on a kit-sampler slot (M14-5): fold each pad's
     /// sample embedding — looked up in the loaded folder indexes — into
     /// the active taste profile's sound centroid for the slot's track
@@ -3136,10 +3229,14 @@ impl Dispatcher {
         instrument: &Instrument,
         sample_rate: u32,
     ) -> Option<Arc<[f32]>> {
-        let Instrument::Slicer { audio, .. } = instrument else {
-            return None;
-        };
-        self.audio_for(audio, sample_rate)
+        match instrument {
+            Instrument::Slicer { audio, .. } => self.audio_for(audio, sample_rate),
+            Instrument::Resynth { model } => model
+                .attack_audio
+                .as_deref()
+                .and_then(|id| self.audio_for(id, sample_rate)),
+            _ => None,
+        }
     }
 
     /// The decoded buffer of imported audio `id` (a slicer source or an
@@ -4937,6 +5034,7 @@ mod tests {
                 "download_model",
                 "split_stems",
                 "resynthesize_note",
+                "resynth_instrument",
                 "cancel_job",
                 "hum_to_notes",
                 "transcribe_audio",
@@ -8919,5 +9017,73 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn resynth_instrument_lands_in_one_undo_and_auditions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav_path = tmp.path().join("harp_c4.wav");
+        let sr = 48_000u32;
+        let f0 = 261.6256f64;
+        {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: sr,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(&wav_path, spec).unwrap();
+            for i in 0..(sr / 2) {
+                let t = i as f64 / f64::from(sr);
+                let mut s = 0.0;
+                for k in 1..=6 {
+                    let kf = k as f64;
+                    s += (0.4 / kf)
+                        * (-t / 0.4).exp()
+                        * (2.0 * std::f64::consts::PI * kf * f0 * t).sin();
+                }
+                w.write_sample(s as f32).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let orig_bytes = std::fs::read(&wav_path).unwrap();
+
+        let mut d = Dispatcher::new(Core::new(), None, OriginKind::User);
+        let audio_id = d
+            .call("import_audio", json!({"path": wav_path.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let tracks_before = d.core.project().tracks.len();
+
+        let res = d
+            .call("resynth_instrument", json!({"audio": audio_id}))
+            .unwrap();
+        assert!(res.changed);
+        let v = res.value;
+        let track_id = v["track_id"].as_str().unwrap().to_string();
+        assert!(v["attack_audio_id"].as_str().is_some(), "{v:?}");
+        assert!(v["pattern_id"].as_str().is_some(), "{v:?}");
+        assert_eq!(v["root_key"], json!(60), "{v:?}");
+        assert_eq!(std::fs::read(&wav_path).unwrap(), orig_bytes);
+
+        // Auditioning a transposed key (G4 = 67) succeeds.
+        d.call(
+            "audition_note",
+            json!({"track": track_id, "key": 67, "vel": 0.8}),
+        )
+        .unwrap();
+
+        // One undo removes the new instrument track.
+        d.call("undo", json!({})).unwrap();
+        assert_eq!(d.core.project().tracks.len(), tracks_before);
+
+        // Bad audio id lists valid ids.
+        let err = d
+            .call("resynth_instrument", json!({"audio": "nope"}))
+            .unwrap_err();
+        assert!(err.message.contains(&audio_id), "{}", err.message);
     }
 }

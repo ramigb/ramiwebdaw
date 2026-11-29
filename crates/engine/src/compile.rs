@@ -844,6 +844,10 @@ pub struct EngineProject {
     /// Synth note events sorted by `frame` — a separate list because the
     /// synth pool, not the sampler, consumes them.
     pub synth_events: Vec<SynthEvent>,
+    /// Resynth note events sorted by `frame` — consumed by `ResynthPool`.
+    pub resynth_events: Vec<SynthEvent>,
+    /// Compiled resynth patches indexed by `SynthEvent::patch`.
+    pub resynth_patches: Vec<crate::resynth::ResynthPatch>,
     /// Notes for hosted plugin instruments, sorted by `frame`. `patch`
     /// is unused; `bus` picks the instrument.
     pub plugin_events: Vec<SynthEvent>,
@@ -1494,6 +1498,8 @@ pub fn compile_with_audio(
         samples_per_tick,
         events: Vec::new(),
         synth_events: Vec::new(),
+        resynth_events: Vec::new(),
+        resynth_patches: Vec::new(),
         plugin_events: Vec::new(),
         plugin_instruments: Vec::new(),
         audio_events: Vec::new(),
@@ -1899,15 +1905,29 @@ pub fn compile_with_audio(
         let TrackKind::Instrument { instrument } = &track.kind else {
             continue;
         };
-        let patch = match instrument {
+        let (patch, is_resynth) = match instrument {
             Instrument::Synth { params } => {
                 let patch = ep.synth_patches.len() as u32;
                 ep.synth_patches.push(synth_patch(params, sample_rate));
                 synth_patch_of.insert(track_index as u32, patch);
-                patch
+                (patch, false)
+            }
+            Instrument::Resynth { model } => {
+                let patch = ep.resynth_patches.len() as u32;
+                let atk = model.attack_audio.as_ref().and_then(|id| {
+                    project
+                        .audio
+                        .get(id)
+                        .and_then(|f| audio.get(&f.hash))
+                        .or_else(|| audio.get(id))
+                        .cloned()
+                });
+                ep.resynth_patches
+                    .push(crate::resynth::ResynthPatch::compile(model, atk));
+                (patch, true)
             }
             // Same notes, delivered to the hosted plugin instead.
-            Instrument::Plugin { .. } => PLUGIN_PATCH,
+            Instrument::Plugin { .. } => (PLUGIN_PATCH, false),
             _ => continue,
         };
 
@@ -1978,7 +1998,9 @@ pub fn compile_with_audio(
                         Some(l) if frame < l.end => off.min(l.end),
                         _ => off,
                     };
-                    let events = if patch == PLUGIN_PATCH {
+                    let events = if is_resynth {
+                        &mut ep.resynth_events
+                    } else if patch == PLUGIN_PATCH {
                         &mut ep.plugin_events
                     } else {
                         &mut ep.synth_events
@@ -2208,6 +2230,7 @@ pub fn compile_with_audio(
 
     ep.events.sort_by_key(|e| e.frame);
     ep.synth_events.sort_by_key(|e| e.frame);
+    ep.resynth_events.sort_by_key(|e| e.frame);
     ep.plugin_events.sort_by_key(|e| e.frame);
     ep.audio_events.sort_by_key(|e| e.frame);
     ep

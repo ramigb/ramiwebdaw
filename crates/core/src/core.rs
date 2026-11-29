@@ -46,16 +46,16 @@ use crate::media;
 use crate::model::{
     mean_energy, slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget,
     ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument, Note, Pad, PadMode, Pattern,
-    PatternOrigin, PluginRef, PluginSlot, Project, ReturnBus, SamplerMode, Slot, Strip, Take,
-    Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, BAR_TICKS,
-    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
-    DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, ENERGY_POINTS_MAX, FADE_CURVES, MELODIC_ROOT_DEFAULT,
-    NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB,
-    PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN,
-    PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP,
-    PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS, SLICER_ROOT_DEFAULT,
-    STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB,
-    STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
+    PatternOrigin, PluginRef, PluginSlot, Project, ResynthModel, ResynthPartial, ReturnBus,
+    SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX,
+    AUTOMATION_POINTS_MAX, BAR_TICKS, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS,
+    CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY, ENERGY_POINTS_MAX,
+    FADE_CURVES, MELODIC_ROOT_DEFAULT, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
+    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, PPQ, SEND_MAX_DB, SEND_MIN_DB, SLICER_EDGE_MS, SLICER_MAX_MARKERS,
+    SLICER_ROOT_DEFAULT, STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN,
+    STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamDesc, ParamKind, SYNTH_PARAMS};
 use crate::taste::{self, TasteStore, TASTE_NOTES_MAX, TASTE_NOTE_MAX_CHARS};
@@ -1928,6 +1928,10 @@ impl Core {
             Command::ResynthesizeNote { .. } => Err(CoreError::new(
                 "engine_required",
                 "resynthesize_note needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
+            Command::ResynthInstrument { .. } => Err(CoreError::new(
+                "engine_required",
+                "resynth_instrument needs the app host (headless or desktop), not the bare core — it is served by `rdaw-headless` or the app (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
             Command::CancelJob { .. } => Err(CoreError::new(
                 "engine_required",
@@ -4092,6 +4096,191 @@ impl Core {
             Ok(())
         })?;
         Ok((audio_id_ret, track_id_ret, clip_id_ret))
+    }
+
+    /// Land a playable [`Instrument::Resynth`] from a host-analyzed note model
+    /// plus an optional derived ~30 ms attack WAV blob, all in ONE undo step.
+    ///
+    /// When `target_track` is `Some(id)`, replaces the instrument on that
+    /// existing instrument track. When `None`, appends a new instrument track
+    /// with a default pattern, slot, and bar-1 clip so a first-time user can
+    /// play it immediately.
+    #[allow(clippy::too_many_arguments)]
+    pub fn land_resynth_instrument(
+        &mut self,
+        source_audio: &str,
+        mut model: ResynthModel,
+        attack_wav: Option<&Path>,
+        target_track: Option<&str>,
+        track_name: Option<&str>,
+        origin: &Origin,
+    ) -> Result<Value, CoreError> {
+        let project = self.doc.materialize().project;
+        if !project.audio.contains_key(source_audio) {
+            return Err(unknown_audio_err(&project, source_audio));
+        }
+        let target_idx = if let Some(tid) = target_track {
+            let idx = project
+                .tracks
+                .iter()
+                .position(|t| t.id == tid)
+                .ok_or_else(|| unknown_track_err(&project, tid))?;
+            if !matches!(project.tracks[idx].kind, TrackKind::Instrument { .. }) {
+                return Err(not_instrument_track_err(&project, &project.tracks[idx]));
+            }
+            Some(idx)
+        } else {
+            None
+        };
+
+        let attack_prep = if let Some(wav_path) = attack_wav {
+            if !wav_path.is_file() {
+                return Err(invalid_args(format!(
+                    "attack splice WAV \"{}\" does not exist",
+                    wav_path.display()
+                )));
+            }
+            let p = self.prepare_audio(wav_path, "land resynth attack")?;
+            let reuse = p
+                .existing_id
+                .as_ref()
+                .and_then(|id| project.audio.get(id))
+                .is_some_and(|a| {
+                    a.derived_from
+                        .as_ref()
+                        .is_some_and(|d| d.audio == source_audio && d.kind == "resynth_attack")
+                });
+            let audio_id = if reuse {
+                p.existing_id.clone().expect("reuse implies existing_id")
+            } else {
+                self.next_id()
+            };
+            model.attack_audio = Some(audio_id.clone());
+            Some((audio_id, !reuse, p))
+        } else {
+            None
+        };
+
+        let attack_audio_id = model.attack_audio.clone();
+        let source_id = source_audio.to_string();
+        let label = format!("Resynth instrument: {}", model.source_name);
+
+        if let Some(idx) = target_idx {
+            let track_id = project.tracks[idx].id.clone();
+            let tid_ret = track_id.clone();
+            self.commit(origin.clone(), &label, move |root| {
+                if let Some((aid, write_entry, p)) = attack_prep {
+                    if write_entry {
+                        write_audio_entry(
+                            root,
+                            &aid,
+                            &p.hash,
+                            &p.name,
+                            &p.info,
+                            Some((&source_id, "resynth_attack")),
+                            p.next_order,
+                        )?;
+                    }
+                }
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                let Some(ValueOrContainer::Container(Container::Map(tm))) = tracks.get(idx) else {
+                    return Ok(());
+                };
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                write_resynth_instrument(&im, &model)?;
+                Ok(())
+            })?;
+            Ok(json!({
+                "track_id": tid_ret,
+                "attack_audio_id": attack_audio_id,
+                "pattern_id": Value::Null,
+                "slot_id": Value::Null,
+                "clip_id": Value::Null,
+            }))
+        } else {
+            let track_id = self.next_id();
+            let pattern_id = self.next_id();
+            let slot_id = self.next_id();
+            let clip_id = self.next_id();
+            let track_count = project.tracks.len();
+            let name: String = track_name
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Resynth: {}", model.source_name))
+                .chars()
+                .take(NAME_MAX_CHARS)
+                .collect();
+            let pat_name = format!("Pattern {}", project.patterns.len() + 1);
+            let tid_ret = track_id.clone();
+            let pid_ret = pattern_id.clone();
+            let sid_ret = slot_id.clone();
+            let cid_ret = clip_id.clone();
+
+            self.commit(origin.clone(), &label, move |root| {
+                if let Some((aid, write_entry, p)) = attack_prep {
+                    if write_entry {
+                        write_audio_entry(
+                            root,
+                            &aid,
+                            &p.hash,
+                            &p.name,
+                            &p.info,
+                            Some((&source_id, "resynth_attack")),
+                            p.next_order,
+                        )?;
+                    }
+                }
+                let patterns = root.ensure_mergeable_map(K_PATTERNS)?;
+                let pm = patterns.insert_container(&pattern_id, LoroMap::new())?;
+                pm.insert("id", pattern_id.as_str())?;
+                pm.insert("name", pat_name.as_str())?;
+                pm.insert("length_ticks", DEFAULT_PATTERN_LEN as i64)?;
+                pm.insert("swing", 0.0_f64)?;
+                pm.insert("origin", "manual")?;
+                pm.insert_container("notes", LoroList::new())?;
+                pm.insert_container("row_lengths", LoroMap::new())?;
+
+                let slots = root.ensure_mergeable_map(K_SLOTS)?;
+                let sl = slots.insert_container(&slot_id, LoroMap::new())?;
+                sl.insert("id", slot_id.as_str())?;
+                sl.insert("active", 0_i64)?;
+                let variants = sl.insert_container("variants", LoroList::new())?;
+                variants.push(pattern_id.as_str())?;
+
+                let tracks = root.ensure_mergeable_movable_list(K_TRACKS)?;
+                let tm = tracks.insert_container(tracks.len(), LoroMap::new())?;
+                tm.insert("id", track_id.as_str())?;
+                tm.insert("name", name.as_str())?;
+                tm.insert(
+                    "color",
+                    i64::from((track_count % TRACK_COLOR_COUNT as usize) as u8),
+                )?;
+                tm.insert("role", "lead")?;
+                tm.insert("kind", "instrument")?;
+                let im = tm.insert_container("instrument", LoroMap::new())?;
+                write_resynth_instrument(&im, &model)?;
+                let clips = tm.insert_container("clips", LoroList::new())?;
+                let cm = clips.push_container(LoroMap::new())?;
+                cm.insert("type", "pattern_clip")?;
+                cm.insert("id", clip_id.as_str())?;
+                cm.insert("slot", slot_id.as_str())?;
+                cm.insert("start", 0_i64)?;
+                cm.insert("len", DEFAULT_PATTERN_LEN as i64)?;
+                cm.insert("offset", 0_i64)?;
+                cm.insert("muted", false)?;
+                tm.insert("mute", false)?;
+                tm.insert("solo", false)?;
+                let sm = tm.ensure_mergeable_map(K_STRIP)?;
+                write_strip(&sm, &Strip::default(), false)?;
+                Ok(())
+            })?;
+            Ok(json!({
+                "track_id": tid_ret,
+                "attack_audio_id": attack_audio_id,
+                "pattern_id": pid_ret,
+                "slot_id": sid_ret,
+                "clip_id": cid_ret,
+            }))
+        }
     }
 
     /// `hum_to_notes` validation every host shares: exactly one of
@@ -10248,6 +10437,9 @@ impl Core {
             Instrument::Slicer { .. } => Err(invalid_args(format!(
                 "track \"{track}\" (\"{name}\") is a slicer — it has no set_instrument_param params yet. Its slices are set with set_slice_markers: {{\"track\":\"{track}\",\"markers_sec\":[0.0, 0.5]}}"
             ))),
+            Instrument::Resynth { .. } => Err(invalid_args(format!(
+                "track \"{track}\" (\"{name}\") is a resynth instrument — use sculpt_resynth to edit its partials, brightness, decay_stretch, freeze_sec, or morph"
+            ))),
         }
     }
 
@@ -11799,6 +11991,10 @@ impl Core {
                 // set with `set_slice_markers`.
                 json!([])
             }
+            Instrument::Resynth { .. } => {
+                reject_pad_arg(tr, instrument, pad)?;
+                json!([])
+            }
         };
         Ok(json!({ "params": params }))
     }
@@ -12387,6 +12583,7 @@ impl Core {
                 | Command::DownloadModel { .. }
                 | Command::SplitStems { .. }
                 | Command::ResynthesizeNote { .. }
+                | Command::ResynthInstrument { .. }
                 | Command::CancelJob { .. }
                 | Command::HumToNotes { .. }
                 | Command::TranscribeAudio { .. }
@@ -13022,7 +13219,87 @@ fn instrument_desc(instrument: &Instrument) -> &'static str {
         }
         Instrument::Slicer { .. } => "slicer",
         Instrument::Plugin { .. } => "plugin",
+        Instrument::Resynth { .. } => "resynth",
     }
+}
+
+fn resynth_partials_to_loro(partials: &[ResynthPartial]) -> LoroValue {
+    let list: Vec<LoroValue> = partials
+        .iter()
+        .map(|p| {
+            let mut m = HashMap::new();
+            m.insert(
+                "freq_ratio".to_string(),
+                LoroValue::Double(f64::from(p.freq_ratio)),
+            );
+            m.insert("gain".to_string(), LoroValue::Double(f64::from(p.gain)));
+            let env: Vec<LoroValue> = p
+                .env
+                .iter()
+                .map(|&v| LoroValue::Double(f64::from(v)))
+                .collect();
+            m.insert("env".to_string(), LoroValue::List(env.into()));
+            LoroValue::Map(m.into())
+        })
+        .collect();
+    LoroValue::List(list.into())
+}
+
+fn resynth_noise_to_loro(noise: &[[f32; crate::model::RESYNTH_NOISE_BANDS]]) -> LoroValue {
+    let list: Vec<LoroValue> = noise
+        .iter()
+        .map(|row| {
+            let vals: Vec<LoroValue> = row
+                .iter()
+                .map(|&v| LoroValue::Double(f64::from(v)))
+                .collect();
+            LoroValue::List(vals.into())
+        })
+        .collect();
+    LoroValue::List(list.into())
+}
+
+/// Write a [`ResynthModel`] into an instrument `LoroMap`.
+pub(crate) fn write_resynth_instrument(im: &LoroMap, model: &ResynthModel) -> LoroResult<()> {
+    im.insert("type", "resynth")?;
+    im.insert("source_name", model.source_name.as_str())?;
+    im.insert("f0_hz", f64::from(model.f0_hz))?;
+    im.insert("root_key", i64::from(model.root_key))?;
+    im.insert("duration_sec", f64::from(model.duration_sec))?;
+    im.insert("partials", resynth_partials_to_loro(&model.partials))?;
+    im.insert("noise_bands", resynth_noise_to_loro(&model.noise_bands))?;
+    match &model.attack_audio {
+        Some(id) => im.insert("attack_audio", id.as_str())?,
+        None => im.insert("attack_audio", LoroValue::Null)?,
+    }
+    im.insert("attack_ms", f64::from(model.attack_ms))?;
+    im.insert("brightness", f64::from(model.brightness))?;
+    im.insert("decay_stretch", f64::from(model.decay_stretch))?;
+    match model.freeze_sec {
+        Some(t) => im.insert("freeze_sec", f64::from(t))?,
+        None => im.insert("freeze_sec", LoroValue::Null)?,
+    }
+    im.insert("morph_amount", f64::from(model.morph_amount))?;
+    match &model.morph_target {
+        Some(mt) => {
+            let mut m = HashMap::new();
+            m.insert(
+                "source_name".to_string(),
+                LoroValue::String(mt.source_name.clone().into()),
+            );
+            m.insert(
+                "partials".to_string(),
+                resynth_partials_to_loro(&mt.partials),
+            );
+            m.insert(
+                "noise_bands".to_string(),
+                resynth_noise_to_loro(&mt.noise_bands),
+            );
+            im.insert("morph_target", LoroValue::Map(m.into()))?;
+        }
+        None => im.insert("morph_target", LoroValue::Null)?,
+    }
+    Ok(())
 }
 
 /// Whether the track's instrument is a kit sampler.

@@ -4698,6 +4698,57 @@
         "type": "object"
       },
       {
+        "description": "Build a playable additive + band-noise resynthesis instrument from a\nsingle pitched note in an audio file or clip. Preserves the source's\nspectral envelope across pitches (no chipmunk effect) and splices a\nderived ~30 ms attack blob into the rebuilt body without modifying the\nsource file.\n\nLands in ONE undo step: either creates a new instrument track with a\ndefault pattern and clip at bar 1 (when `track` is omitted) or replaces\nthe instrument on an existing instrument track `track`. Returns\n`{\"track_id\",\"attack_audio_id\",\"pattern_id\",\"slot_id\",\"clip_id\",\"f0_hz\",\"root_key\",\"partials\",\"summary\"}`.\nServed by the host (the app or `rdaw-headless`).\n\nExample: `{\"cmd\":\"resynth_instrument\",\"args\":{\"audio\":\"a4f2c1\"}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "audio": {
+                "description": "Audio id from `get_context` → `project.audio`, or an audio clip id\nto analyze only the region that clip plays.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Optional track name when creating a new track (defaults to\n`\"Resynth: <source>\"`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SecRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start_sec, end_sec}` slice in seconds."
+              },
+              "track": {
+                "description": "Optional existing instrument track id to load the resynth instrument\nonto; omit to create a new instrument track with a pattern and clip.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "audio"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "resynth_instrument",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Cancel a running background job — a `split_stems` stem split\nor a `record_bars` take (`hum_to_notes`/`beatbox_to_pattern`\nreturn `job_id`s like `\"capture-<n>\"`).\n\n`job_id`: the id the background command returned. A\nstill-running job stops and this returns\n`{\"job_id\",\"state\":\"cancelled\"}`; a job that already ended\nreturns its final state (`\"done\"`, `\"cancelled\"` or `\"error\"`)\ninstead — check `job_status` for the full record. Cancelling\na running `record_bars` take also returns the transport to the\nstate it had when the take armed (the `stop` transport command\ndoes the same). Cancelling a finished job never removes what\nalready landed — `undo` does. Runtime only, NOT undoable.\nServed by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"cmd\":\"cancel_job\",\"args\":{\"job_id\":\"capture-1\"}}`",
         "properties": {
           "args": {

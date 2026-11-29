@@ -18,6 +18,7 @@ export type InstrumentKind =
   | "gm_percussion"
   | "slicer"
   | "plugin"
+  | "resynth"
   | "none";
 
 /** What a track's instrument is, from the (untrusted) mirror. */
@@ -33,6 +34,7 @@ export const kindOf = (track: ContextTrack | undefined): InstrumentKind => {
       : "gm";
   }
   if (i?.type === "plugin") return "plugin";
+  if (i?.type === "resynth") return "resynth";
   return "none";
 };
 

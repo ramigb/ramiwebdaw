@@ -289,6 +289,43 @@ pub fn audition_instrument(
                 cuts: false,
             })
         }
+        Instrument::Resynth { model } => {
+            let patch = crate::resynth::ResynthPatch::compile(model, audio);
+            let dur_sec = (model.duration_sec * model.decay_stretch).clamp(0.15, 2.0);
+            let total = (f64::from(dur_sec) * f64::from(sr)).round().max(64.0) as usize;
+            let mut pool = crate::resynth::ResynthPool::new(sr);
+            pool.trigger(
+                0,
+                0,
+                &patch,
+                0,
+                total.saturating_sub((0.03 * sr as f32) as usize) as u32,
+                key,
+                vel,
+                0.0,
+                |_| {},
+            );
+            let patches = [patch];
+            let mut samples = vec![0.0f32; total];
+            for slot in &mut samples {
+                pool.render_sample(&patches, |_, s| *slot += s, |_| {});
+            }
+            let end = samples.len() as u32;
+            Some(Preview {
+                buffer: Arc::from(samples),
+                gain: 1.0,
+                pan_l: 1.0,
+                pan_r: 1.0,
+                rate: 1.0,
+                start: 0,
+                end,
+                attack: 0,
+                decay: 0,
+                sustain: 1.0,
+                release: MIN_FADE,
+                cuts: false,
+            })
+        }
         // A kit track auditions its pad — `audition` covers it.
         _ => None,
     }
