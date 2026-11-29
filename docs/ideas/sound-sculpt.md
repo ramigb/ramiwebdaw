@@ -1,6 +1,6 @@
 # Sound sculpting: shape our sound to match a real one
 
-**Status:** idea, step 1 briefed (`docs/tasks/gemini-sound-sculpt.md`). Rami + Claude, 2026-11-29.
+**Status:** idea, all steps briefed (`docs/tasks/gemini-sound-sculpt.md`). Rami + Claude, 2026-11-29.
 
 ## The idea
 Treat sound as raw material, not as ML input. Take one note from a recording (say a piano C), measure what it is made of,
@@ -27,7 +27,7 @@ One number for "how close is this to the target": multi-resolution log-magnitude
 plus guards (clipping, NaN, DC). A result that trips a guard counts as failed.
 
 ## Steps
-1. Analyse one note, render it back at the original pitch, score it with the ruler. One command, one clip-menu button. (briefed)
+1. Analyse one note, render it back at the original pitch, score it with the ruler. One command, one clip-menu button.
 2. Play it at other pitches: a new playable instrument whose model lives in the doc. Keep the body's resonance curve
    (spectral envelope) fixed while the pitch moves, so it never sounds like a chipmunk. Add the attack splice (C).
 3. Sculpting UI: a picture of the partials you can paint on, morph between two sounds, stretch only the decay.

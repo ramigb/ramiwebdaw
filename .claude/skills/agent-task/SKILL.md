@@ -17,13 +17,13 @@ Claude plans and reviews; other agents build. Everything passes through git file
 ## 1. Write the brief
 Read the code it touches first, so the brief names real files and functions.
 Before marking anything out of scope, `grep -rn` the ids and names you change across the whole repo, `src-tauri/` too: WSL can't build it, so nothing catches drift there (the OpenRouter brief missed the Tauri key allowlist). Sections, in this order:
-- Header: agent, branch `<agent>/<topic>` and its base, folder `../ramiwebdaw-<agent>-<topic>`, `Status: open`, size.
+- Header: agent, branch `<agent>/<topic>` and its base, folder `../ramiwebdaw-<agent>-<topic>`, `Status: open`. No size or time estimate: agents work much faster than human wall-clock habits suggest (Rami, 2026-11-29).
 - **Why** (one or two lines, the user-facing reason).
 - **What to build**: exact files, functions, values. Say what to verify rather than assume.
 - **Done when**: the tests that prove it (unit + a first-time-user Playwright story for UI) and `scripts/check.sh` passes.
 - **Out of scope**: what not to touch (always: real-LLM evals).
 
-Keep it one screen. One task per brief; split anything bigger than a day.
+Keep it one screen. One task per brief. A big task is fine: split it into ordered phases, each committed with its tests and noted in the handoff.
 Commit it on `main` (run `scripts/check.sh` first, as always). Then give Rami the one line to paste to the agent:
 
 > Read `AGENTS.md`, then do the task in `docs/tasks/<agent>-<topic>.md`.
