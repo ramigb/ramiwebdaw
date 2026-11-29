@@ -69,6 +69,7 @@ import { pickPaths } from "./pickPath";
 import {
   ChevronDown,
   ChevronUp,
+  Activity,
   Copy,
   Dices,
   FoldVertical,
@@ -682,6 +683,26 @@ export default function Playlist(props: {
   seek?: (ticks: number) => void;
 }) {
   const [snap, setSnap] = createSignal<SnapMode>("bar");
+  // Energy lane visibility is a UI layout preference (localStorage), not project state.
+  const ENERGY_KEY = "rdaw.energy.shown";
+  const [energyShown, setEnergyShown] = createSignal(
+    (() => {
+      try {
+        return localStorage.getItem(ENERGY_KEY) === "1";
+      } catch {
+        return false;
+      }
+    })(),
+  );
+  const toggleEnergy = () => {
+    const shown = !energyShown();
+    setEnergyShown(shown);
+    try {
+      localStorage.setItem(ENERGY_KEY, shown ? "1" : "0");
+    } catch {
+      // Storage unavailable: the choice lasts for this session.
+    }
+  };
   /** The track the editors and instrument panel are showing. */
   const focusedTrack = () => openPatternTarget(props.context()).trackId;
   const [error, setError] = createSignal<UiError | null>(null);
@@ -2798,6 +2819,16 @@ export default function Playlist(props: {
             <UnfoldVertical />
           </button>
         </span>
+        <button
+          type="button"
+          data-testid="playlist-energy-toggle"
+          aria-pressed={energyShown()}
+          title="Show or hide the energy lane: draw how intense the song should be, then Fill builds an arranged branch from it."
+          onClick={toggleEnergy}
+        >
+          <Activity />
+          Energy
+        </button>
         <span class="pl-actions" data-testid="playlist-clip-actions">
           <button
             type="button"
@@ -2940,62 +2971,64 @@ export default function Playlist(props: {
               }}
             />
           </Show>
-          <div class="pl-auto-row pl-energy" data-testid="energy-lane">
-            <div class="pl-auto-head">
-              <span
-                class="pl-auto-name pl-energy-name"
-                title="Energy curve 0–1: draw where the song should be intense. Used by Fill from curve."
-              >
-                <span class="pl-energy-dot" aria-hidden="true" />
-                energy
-              </span>
-              <button
-                type="button"
-                class="pl-auto-fill pl-energy-fill-btn"
-                data-testid="energy-fill"
-                disabled={fillUnavailableReason() !== null}
-                title={
-                  fillUnavailableReason() ??
-                  "Fill from curve: builds a NEW branch where high-energy sections get more tracks (drums → bass → chords → lead → fx). Your current arrangement is untouched."
-                }
-                onClick={fillFromCurve}
-              >
-                + Fill Branch
-              </button>
-            </div>
-            <div class="pl-auto-area">
-              <Show when={energyPoints().length === 0}>
-                <span class="pl-energy-empty" data-testid="energy-empty-hint">
-                  Draw the song's intensity here — Fill turns it into a new
-                  arranged branch.
+          <Show when={energyShown()}>
+            <div class="pl-auto-row pl-energy" data-testid="energy-lane">
+              <div class="pl-auto-head">
+                <span
+                  class="pl-auto-name pl-energy-name"
+                  title="Energy curve 0–1: draw where the song should be intense. Used by Fill from curve."
+                >
+                  <span class="pl-energy-dot" aria-hidden="true" />
+                  energy
                 </span>
-              </Show>
-              <AutomationLane
-                transport={props.transport}
-                laneId="energy"
-                points={energyPoints}
-                min={0}
-                max={1}
-                label="energy"
-                widthTicks={totalTicks}
-                ticksPerPx={ticksPerPx()}
-                snapTick={snapTick}
-                readOnly={readOnly}
-                onError={setError}
-                onCommit={(pts) =>
-                  run({
-                    cmd: "set_energy_points",
-                    args: {
-                      points: pts.map((p) => ({
-                        tick: p.ticks,
-                        value: p.value,
-                      })),
-                    },
-                  })
-                }
-              />
+                <button
+                  type="button"
+                  class="pl-auto-fill pl-energy-fill-btn"
+                  data-testid="energy-fill"
+                  disabled={fillUnavailableReason() !== null}
+                  title={
+                    fillUnavailableReason() ??
+                    "Fill from curve: builds a NEW branch where high-energy sections get more tracks (drums → bass → chords → lead → fx). Your current arrangement is untouched."
+                  }
+                  onClick={fillFromCurve}
+                >
+                  + Fill Branch
+                </button>
+              </div>
+              <div class="pl-auto-area">
+                <Show when={energyPoints().length === 0}>
+                  <span class="pl-energy-empty" data-testid="energy-empty-hint">
+                    Draw the song's intensity here — Fill turns it into a new
+                    arranged branch.
+                  </span>
+                </Show>
+                <AutomationLane
+                  transport={props.transport}
+                  laneId="energy"
+                  points={energyPoints}
+                  min={0}
+                  max={1}
+                  label="energy"
+                  widthTicks={totalTicks}
+                  ticksPerPx={ticksPerPx()}
+                  snapTick={snapTick}
+                  readOnly={readOnly}
+                  onError={setError}
+                  onCommit={(pts) =>
+                    run({
+                      cmd: "set_energy_points",
+                      args: {
+                        points: pts.map((p) => ({
+                          tick: p.ticks,
+                          value: p.value,
+                        })),
+                      },
+                    })
+                  }
+                />
+              </div>
             </div>
-          </div>
+          </Show>
           <div class="pl-sections" data-testid="playlist-sections">
             <div class="pl-lane-head pl-sections-head">
               <button

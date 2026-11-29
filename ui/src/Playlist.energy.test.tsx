@@ -5,7 +5,7 @@
  * on release — never per point.
  */
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import Playlist from "./Playlist";
 import type { ProjectContext } from "./store";
@@ -13,6 +13,8 @@ import type { Command, Transport } from "./transport";
 import { FakeTransport } from "./transport/fake";
 
 afterEach(cleanup);
+// The lane is hidden by default; these tests work with it shown.
+beforeEach(() => localStorage.setItem("rdaw.energy.shown", "1"));
 
 const dispatch = async (
   transport: FakeTransport,
@@ -45,6 +47,20 @@ const pointsOf = (call: [Command]) =>
     .points;
 
 describe("playlist energy lane", () => {
+  it("is hidden by default and the toolbar Energy button toggles it", async () => {
+    localStorage.removeItem("rdaw.energy.shown");
+    const transport = new FakeTransport();
+    const { getByTestId, queryByTestId } = await renderPlaylist(transport);
+    const toggle = getByTestId("playlist-energy-toggle");
+    expect(queryByTestId("energy-lane")).toBeNull();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    await waitFor(() => getByTestId("energy-lane"));
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(queryByTestId("energy-lane")).toBeNull());
+  });
+
   it("shows the empty-lane hint until a point commits", async () => {
     const transport = new FakeTransport();
     const { getByTestId, queryByTestId } = await renderPlaylist(transport);

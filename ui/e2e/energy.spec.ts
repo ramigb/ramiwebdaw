@@ -210,6 +210,8 @@ test("energy curve → Fill → new branch thickens the Hook (live engine)", asy
 
     // IN THE UI: draw the curve — one press+release per breakpoint on
     // the energy lane's svg (x = ticks, y = 0–1 over the lane height).
+    // The lane is hidden by default: the toolbar Energy button shows it.
+    await page.getByTestId("playlist-energy-toggle").click();
     const energySvg = page.getByTestId("auto-lane-energy");
     // The lane is already in view at the top; scrollIntoView would scroll
     // the timeline sideways and park bar 1 under the sticky track heads.
