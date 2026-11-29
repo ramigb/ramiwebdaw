@@ -8,7 +8,7 @@
  * progress — every state change through the transport, nothing
  * mutated locally.
  */
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { FakeTransport } from "./transport/fake";
@@ -100,7 +100,7 @@ const queriesOf = (spy: { mock: { calls: unknown[][] } }, name: string) =>
   spy.mock.calls.filter(([q]) => (q as { query?: string }).query === name);
 
 describe("playlist split stems", () => {
-  it("the button shows only for exactly one selected audio clip and dispatches split_stems with its audio id", async () => {
+  it("the button shows only for exactly one selected audio clip and dispatches split_stems with its clip id (core splits just that region)", async () => {
     const transport = new FakeTransport();
     await dispatch(transport, {
       cmd: "download_model",
@@ -131,7 +131,7 @@ describe("playlist split stems", () => {
     fireEvent.click(button);
     await vi.waitFor(() =>
       expect(callsOf(spy, "split_stems")).toEqual([
-        [{ cmd: "split_stems", args: { audio } }],
+        [{ cmd: "split_stems", args: { audio: audioClip } }],
       ]),
     );
   });
@@ -149,10 +149,10 @@ describe("playlist split stems", () => {
 
     // Pattern clips get no menu.
     fireEvent.contextMenu(getByTestId(`playlist-clip-${patternClip}`));
-    expect(queryByTestId("clip-menu")).toBeNull();
+    expect(screen.queryByTestId("clip-menu")).toBeNull();
 
     fireEvent.contextMenu(getByTestId(`playlist-clip-${audioClip}`));
-    const menu = await vi.waitFor(() => getByTestId("clip-menu"));
+    const menu = await vi.waitFor(() => screen.getByTestId("clip-menu"));
     // The click selected the clip it opened on.
     expect(
       getByTestId(`playlist-clip-${audioClip}`).getAttribute("aria-selected"),
@@ -164,11 +164,11 @@ describe("playlist split stems", () => {
     );
     await vi.waitFor(() =>
       expect(callsOf(spy, "split_stems")).toEqual([
-        [{ cmd: "split_stems", args: { audio } }],
+        [{ cmd: "split_stems", args: { audio: audioClip } }],
       ]),
     );
     // The menu closed on the pick.
-    expect(queryByTestId("clip-menu")).toBeNull();
+    expect(screen.queryByTestId("clip-menu")).toBeNull();
   });
 
   it("the progress row shows the polled percentage and Cancel dispatches one cancel_job", async () => {
@@ -311,5 +311,50 @@ describe("playlist split stems", () => {
     fireEvent.click(getByTestId("clip-split-stems"));
     await vi.waitFor(() => expect(callsOf(spy, "split_stems")).toHaveLength(1));
     await vi.waitFor(() => getByTestId("stem-split-progress"));
+  });
+});
+
+const tracksOf = async (t: FakeTransport) =>
+  (
+    (await t.query({ query: "get_context", args: {} })) as {
+      project: { tracks: { id: string; clips: unknown[] }[] };
+    }
+  ).project.tracks;
+
+describe("playlist transcribe to notes", () => {
+  it("a first-time user selects an audio clip, presses Transcribe to notes and gets a piano track of notes in one undo step", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    const tracksBefore = (await tracksOf(transport)).length;
+    selectClip(utils, clip);
+    const button = await vi.waitFor(() => utils.getByTestId("clip-transcribe"));
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(button);
+    await vi.waitFor(() => expect(callsOf(spy, "end_tx")).toHaveLength(1));
+    const t = callsOf(spy, "transcribe_audio");
+    expect(t).toHaveLength(1);
+    expect((t[0][0] as { args: { source: string } }).args.source).toBe(clip);
+    const tracks = await tracksOf(transport);
+    expect(tracks.length).toBe(tracksBefore + 1);
+    expect(tracks[tracks.length - 1].clips.length).toBe(1);
+    // The begin_tx…end_tx grouping (one undo step) is real-core
+    // behavior — e2e/transcribe.spec.ts checks it; the fake has no tx.
+  });
+
+  it("the clip menu offers the same Transcribe to notes", async () => {
+    const transport = new FakeTransport();
+    const { clip } = await seedAudioClip(transport);
+    const utils = await renderPlaylist(transport);
+    fireEvent.contextMenu(utils.getByTestId(`playlist-clip-${clip}`), {
+      clientX: 5,
+    });
+    const menu = await vi.waitFor(() => screen.getByTestId("clip-menu"));
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(menu.querySelector("[data-testid='clip-menu-transcribe']")!);
+    await vi.waitFor(() =>
+      expect(callsOf(spy, "transcribe_audio")).toHaveLength(1),
+    );
+    expect(screen.queryByTestId("clip-menu")).toBeNull();
   });
 });

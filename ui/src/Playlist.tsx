@@ -60,6 +60,7 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
+import { Portal } from "solid-js/web";
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import { TICKS_PER_BAR, TICKS_PER_BEAT, TICKS_PER_STEP } from "./position";
@@ -1510,7 +1511,9 @@ export default function Playlist(props: {
     if (readOnly() || stemRow()?.kind === "running") return;
     if (clip.audio === undefined) return;
     props.transport
-      .dispatch({ cmd: "split_stems", args: { audio: clip.audio } })
+      // The clip id: core splits just the region it plays and lands the
+      // stems right under it.
+      .dispatch({ cmd: "split_stems", args: { audio: clip.id } })
       .then(
         (r) => {
           if (!r.ok) {
@@ -1540,6 +1543,51 @@ export default function Playlist(props: {
             error: uiError("split the stems", e),
           }),
       );
+  };
+
+  // Transcribe to notes: ONE undo step (begin_tx…end_tx) that adds a
+  // polyphonic GM piano track and lands `transcribe_audio` of the clip
+  // on it — the new pattern clip sits right under the audio. A failed
+  // transcription removes the track again; errors dock in the stems row.
+  const [transcribing, setTranscribing] = createSignal(false);
+  const transcribeClip = async (clip: ClipView) => {
+    if (readOnly() || transcribing() || clip.audio === undefined) return;
+    const t = props.transport;
+    const fail = (e: unknown) =>
+      setStemRow({ kind: "error", error: uiError("transcribe the clip", e) });
+    setTranscribing(true);
+    try {
+      const begun = await t.dispatch({
+        cmd: "begin_tx",
+        args: { label: "Transcribe to notes" },
+      });
+      if (!begun.ok) return fail(begun.error);
+      try {
+        const added = await t.dispatch({
+          cmd: "add_track",
+          args: { kind: "instrument", instrument_preset: "gm_000" },
+        });
+        if (!added.ok) return fail(added.error);
+        const track = (added.value as { track_id?: unknown } | null)?.track_id;
+        if (typeof track !== "string") {
+          return fail(new Error("add_track returned no track_id"));
+        }
+        const r = await t.dispatch({
+          cmd: "transcribe_audio",
+          args: { track, source: clip.id },
+        });
+        if (!r.ok) {
+          await t.dispatch({ cmd: "remove_track", args: { track } });
+          return fail(r.error);
+        }
+      } finally {
+        await t.dispatch({ cmd: "end_tx", args: {} }).catch(() => {});
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      setTranscribing(false);
+    }
   };
 
   // The poll chain's each reply decides: running → update the
@@ -3557,7 +3605,7 @@ export default function Playlist(props: {
                     >
                       {(clip) => (
                         <ClipMenu
-                          leftPx={clip().start / ticksPerPx()}
+                          clipId={clip().id}
                           onSplitStems={() => {
                             // Grab the clip BEFORE closing — the Show's
                             // render-prop accessor goes stale once its
@@ -3565,6 +3613,11 @@ export default function Playlist(props: {
                             const c = clip();
                             setClipMenuFor(null);
                             startStemSplit(c);
+                          }}
+                          onTranscribe={() => {
+                            const c = clip();
+                            setClipMenuFor(null);
+                            void transcribeClip(c);
                           }}
                           onReplaceFile={() => {
                             const aid = clip().audio;
@@ -3826,6 +3879,18 @@ export default function Playlist(props: {
                   </button>
                   <button
                     type="button"
+                    data-testid="clip-transcribe"
+                    disabled={
+                      clip().audio === undefined || readOnly() || transcribing()
+                    }
+                    aria-busy={transcribing()}
+                    title="Turn this clip's audio into notes on a new piano track, right under the clip — hears chords too. One undo step. Tip: split stems first for cleaner parts."
+                    onClick={() => void transcribeClip(clip())}
+                  >
+                    {transcribing() ? "Transcribing…" : "Transcribe to notes"}
+                  </button>
+                  <button
+                    type="button"
                     data-testid="clip-replace-audio"
                     disabled={clip().audio === undefined || readOnly()}
                     title="Replace this clip's audio file with another WAV or MP3 — keeps every clip, position, take and fade."
@@ -3915,7 +3980,7 @@ export default function Playlist(props: {
               <Show
                 when={
                   (stemRow() as { error: UiError }).error.detail?.includes(
-                    "download_model",
+                    "htdemucs",
                   ) === true
                 }
               >
@@ -3995,7 +4060,7 @@ export default function Playlist(props: {
         >
           <span class="pl-clipbar-hint" data-testid="clip-bar-hint">
             Select an audio clip to set its gain and fades, normalize it,
-            strip silence or split stems.
+            strip silence, split stems or transcribe it to notes.
           </span>
         </Show>
       </div>
@@ -4005,24 +4070,44 @@ export default function Playlist(props: {
 }
 
 /**
- * The clip context menu — one action row docked under the audio clip a
- * right-click opened it on (positioned inside the lane's clip area at
- * the clip's left edge, anchored like the stack popover): not a
- * floating window, no drag, Escape or a click outside closes it. The
- * item fires the same `split_stems` the toolbar button does, on the
- * clip the menu opened on — the right-click already selected it.
+ * The clip context menu — one action column docked under the audio
+ * clip a right-click opened it on (portaled, `position: fixed` at the
+ * clip's left edge): not a floating window, no drag, Escape or a click
+ * outside closes it. Its items fire the same commands the clip bar's
+ * buttons do, on the clip the menu opened on — the right-click already
+ * selected it.
  */
 function ClipMenu(props: {
-  /** px offset of the anchor clip's left edge inside the lane's clip
-   * area — the menu docks under that edge. */
-  leftPx: number;
+  /** The clip the menu docks under (its `playlist-clip-<id>` block). */
+  clipId: string;
   onSplitStems(): void;
+  onTranscribe(): void;
   onReplaceFile(): void;
   onClose(): void;
 }) {
   let rootEl: HTMLDivElement | undefined;
 
   onMount(() => {
+    // Portal + position: fixed (no panel clips it, no clip handle
+    // covers it): dock under the clip's left edge, kept on screen and
+    // flipped above the clip when it would overflow the bottom.
+    const anchor = document
+      .querySelector(`[data-testid="playlist-clip-${props.clipId}"]`)
+      ?.getBoundingClientRect();
+    if (rootEl !== undefined && anchor !== undefined) {
+      const r = rootEl.getBoundingClientRect();
+      const left = Math.min(
+        Math.max(8, anchor.left),
+        Math.max(8, window.innerWidth - r.width - 8),
+      );
+      const below = anchor.bottom - 2;
+      const top =
+        below + r.height > window.innerHeight - 8
+          ? Math.max(8, anchor.top - r.height)
+          : below;
+      rootEl.style.left = `${left}px`;
+      rootEl.style.top = `${top}px`;
+    }
     // Escape closes; a mousedown outside the menu closes — another
     // clip's contextmenu then re-opens it on that clip. Capture phase:
     // clip handlers stopPropagation before bubble.
@@ -4046,13 +4131,13 @@ function ClipMenu(props: {
   });
 
   return (
+    <Portal>
     <div
       ref={rootEl}
       class="clip-menu"
       data-testid="clip-menu"
       role="menu"
       aria-label="Clip actions"
-      style={{ left: `${props.leftPx}px` }}
       onMouseDown={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -4070,6 +4155,16 @@ function ClipMenu(props: {
         type="button"
         role="menuitem"
         class="clip-menu-item"
+        data-testid="clip-menu-transcribe"
+        title="Turn this clip's audio into notes on a new piano track, right under the clip — hears chords too."
+        onClick={() => props.onTranscribe()}
+      >
+        Transcribe to notes
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="clip-menu-item"
         data-testid="clip-menu-replace-audio"
         title="Replace this clip's audio file with another WAV or MP3 — keeps every clip, position, take and fade."
         onClick={() => props.onReplaceFile()}
@@ -4077,6 +4172,7 @@ function ClipMenu(props: {
         Replace file…
       </button>
     </div>
+    </Portal>
   );
 }
 

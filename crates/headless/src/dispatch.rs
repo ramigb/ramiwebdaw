@@ -1910,16 +1910,16 @@ impl Dispatcher {
                 // on-disk blob and normalizes the stem list); the job
                 // itself runs on an ml worker thread and lands through
                 // the harvest at the top of this dispatch.
-                if let Command::SplitStems { audio, stems } = &cmd {
-                    let (source_path, picked) =
-                        self.core.validate_split_stems(audio, stems.as_deref())?;
-                    let value = ml::split_stems(
-                        &self.ml,
-                        source_path,
-                        audio.clone(),
-                        picked,
-                        origin.clone(),
-                    )?;
+                if let Command::SplitStems {
+                    audio,
+                    stems,
+                    range,
+                } = &cmd
+                {
+                    let split = self
+                        .core
+                        .validate_split_stems(audio, stems.as_deref(), *range)?;
+                    let value = ml::split_stems(&self.ml, split, origin.clone())?;
                     return Ok(DispatchOk {
                         value,
                         changed: landed,
@@ -2030,6 +2030,41 @@ impl Dispatcher {
                     // stems landing does.
                     let ok = DispatchOk {
                         value: json!({ "pattern_id": pattern_id }),
+                        changed: true,
+                    };
+                    self.push_project_change(before)?;
+                    return Ok(ok);
+                }
+                // `transcribe_audio`: the core validates and decodes
+                // the source (+ range) BEFORE the model runs, Basic
+                // Pitch transcribes the samples, and `land_transcription`
+                // lands them — one commit, one undo step, pushed like
+                // `hum_to_notes`.
+                if let Command::TranscribeAudio {
+                    track,
+                    source,
+                    range,
+                    quantize,
+                    min_key,
+                    max_key,
+                    key_snap,
+                } = &cmd
+                {
+                    let (mono, rate, opts) = self.core.validate_transcribe_audio(
+                        track,
+                        source,
+                        *range,
+                        quantize.as_deref(),
+                        *min_key,
+                        *max_key,
+                        *key_snap,
+                    )?;
+                    let notes = ml::transcribe_mono(&self.ml, &mono, rate)?;
+                    let (pattern_id, count) = self
+                        .core
+                        .land_transcription(track, &notes, &opts, &origin)?;
+                    let ok = DispatchOk {
+                        value: json!({ "pattern_id": pattern_id, "notes": count }),
                         changed: true,
                     };
                     self.push_project_change(before)?;
@@ -2639,7 +2674,7 @@ impl Dispatcher {
         for job in ml::stems_take_ready(&self.ml) {
             match self
                 .core
-                .add_stem_tracks(&job.source_audio, &job.stems, &job.origin)
+                .add_stem_tracks(&job.source_audio, &job.stems, job.at, &job.origin)
             {
                 Ok(tracks) => {
                     ml::stems_landed(&self.ml, &job.job_id, tracks);
@@ -4686,6 +4721,7 @@ mod tests {
                 "split_stems",
                 "cancel_job",
                 "hum_to_notes",
+                "transcribe_audio",
                 "beatbox_to_pattern",
                 "preview_sample",
                 "audition_note",
@@ -6756,6 +6792,141 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// transcribe_audio end to end on the real Basic Pitch model
+    /// (skipped when missing): the hero-6 take on an audio clip at bar
+    /// 2, a 2.5–6.5 s range (notes 4..=11) onto a fresh GM piano track.
+    /// The new pattern clip lands where that range plays, notes are
+    /// measured from the range start, `max_key` filters, and each call
+    /// is ONE undo step.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn transcribe_audio_clip_range_lands_where_the_audio_plays() {
+        if !rdaw_ml::model_ready("basic-pitch", &rdaw_ml::models_dir())
+            || !rdaw_ml::runtime_available()
+        {
+            eprintln!(
+                "warning: skipping transcribe_audio_clip_range_lands_where_the_audio_plays: basic-pitch model or ONNX Runtime missing — run scripts/fetch-models.sh"
+            );
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let wav = tmp.path().join("hero6.wav");
+        hero6_wav(&wav);
+        let mut d = Dispatcher::new_ml(
+            Core::new(),
+            None,
+            OriginKind::Agent,
+            ml::MlDirs {
+                models_dir: rdaw_ml::models_dir(),
+                index_dir: tmp.path().join("index"),
+            },
+        );
+        d.call("set_tempo", json!({"bpm": 120})).unwrap();
+        let audio = d
+            .call("import_audio", json!({"path": wav.to_string_lossy()}))
+            .unwrap()
+            .value["audio_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let audio_track = d.call("add_track", json!({"kind": "audio"})).unwrap().value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let clip = d
+            .call(
+                "add_audio_clip",
+                json!({"track": audio_track, "audio": audio, "start": 3840}),
+            )
+            .unwrap()
+            .value["clip_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let piano = d
+            .call(
+                "add_track",
+                json!({"kind": "instrument", "instrument_preset": "gm_000"}),
+            )
+            .unwrap()
+            .value["track_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let undo_before = undo_depth(&mut d);
+        let v = d
+            .call(
+                "transcribe_audio",
+                json!({"track": piano, "source": clip, "range": {"start_sec": 2.5, "end_sec": 6.5}}),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(undo_depth(&mut d), undo_before + 1, "one undo step");
+        let pattern_id = v["pattern_id"].as_str().expect("pattern_id").to_string();
+        let notes = pattern_notes(&mut d, &pattern_id);
+        assert_eq!(v["notes"].as_u64(), Some(notes.len() as u64), "{v:?}");
+
+        // The new clip starts where 2.5 s of the clip plays: bar 2 +
+        // 2.5 s at 120 BPM (1920 ticks/s) = 3840 + 4800.
+        let project = d.core().project();
+        let tr = project.tracks.iter().find(|t| t.id == piano).unwrap();
+        let starts: Vec<u64> = tr
+            .clips
+            .iter()
+            .filter_map(|c| match c {
+                Clip::PatternClip { start, .. } => Some(*start),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, vec![8640], "{:?}", tr.clips);
+
+        // Notes 4..=11, note k at 960·(k−4) from the range start.
+        let mut matched = 0;
+        for (i, &midi) in HERO6_MIDIS[4..12].iter().enumerate() {
+            let want = 960.0 * i as f64;
+            if notes.iter().any(|n| {
+                n["key"].as_u64() == Some(u64::from(midi))
+                    && (n["start"].as_f64().unwrap() - want).abs() <= 240.0
+            }) {
+                matched += 1;
+            }
+        }
+        println!("transcribe_audio: matched {matched}/8");
+        assert!(matched >= 7, "matched {matched}/8: {notes:?}");
+
+        // max_key keeps only notes at or below E4 (64).
+        let v = d
+            .call(
+                "transcribe_audio",
+                json!({"track": piano, "source": audio, "max_key": 64, "quantize": "off"}),
+            )
+            .unwrap()
+            .value;
+        let low = pattern_notes(&mut d, v["pattern_id"].as_str().unwrap());
+        assert!(!low.is_empty());
+        assert!(
+            low.iter().all(|n| n["key"].as_u64().unwrap() <= 64),
+            "{low:?}"
+        );
+
+        // Bad args teach the fix.
+        let e = d
+            .call(
+                "transcribe_audio",
+                json!({"track": piano, "source": audio, "quantize": "32nd"}),
+            )
+            .unwrap_err();
+        assert!(e.message.contains("16th_triplet"), "{}", e.message);
+        let e = d
+            .call(
+                "transcribe_audio",
+                json!({"track": piano, "source": "nope"}),
+            )
+            .unwrap_err();
+        assert!(e.message.contains(&audio), "{}", e.message);
     }
 
     /// C-250 a) end to end on the real Basic Pitch model (skipped with

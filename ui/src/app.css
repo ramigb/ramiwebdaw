@@ -1290,15 +1290,15 @@ button.browser-folder:hover {
  * opened it on (positioned inside the lane's clip area) — anchored,
  * never a floating window; Escape or an outside click closes it. */
 .clip-menu {
-  position: absolute;
-  top: calc(100% - 2px);
+  /* Portaled to <body> (Playlist ClipMenu): never under a clip handle. */
+  position: fixed;
   display: flex;
   flex-direction: column;
   padding: var(--space-1);
   background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-2);
-  z-index: 10;
+  z-index: 100;
 }
 
 .clip-menu-item {

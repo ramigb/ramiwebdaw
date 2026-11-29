@@ -271,6 +271,26 @@
           }
         ]
       },
+      "SecRange": {
+        "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+        "properties": {
+          "end_sec": {
+            "description": "End in seconds (exclusive), > `start_sec`.",
+            "format": "double",
+            "type": "number"
+          },
+          "start_sec": {
+            "description": "Start in seconds (inclusive), ≥ 0.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "start_sec",
+          "end_sec"
+        ],
+        "type": "object"
+      },
       "TickRange": {
         "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
         "properties": {
@@ -4593,13 +4613,24 @@
         "type": "object"
       },
       {
-        "description": "Split an imported audio file into stems — `\"drums\"`, `\"bass\"`,\n`\"other\"`, `\"vocals\"` — with the local HT-Demucs model.\n\n`audio`: an audio id from `get_context` → `project.audio` — the\nfile to split (the source audio is never modified). `stems`:\nwhich stems to keep — a non-empty subset of\n`[\"drums\",\"bass\",\"other\",\"vocals\"]` with no duplicates; omit\nfor all four.\n\nThe model must be downloaded first:\n`download_model {\"name\":\"htdemucs\"}` (watch progress with\n`ml_status`). The split then runs in the background and this\ncall returns at once with `{\"job_id\":\"<id>\"}` — poll\n`job_status` with that id until `state` is not `\"running\"`\n(about 3 s per 8 s of audio on CPU), or stop it with\n`cancel_job`. When it finishes, the stems land as new audio\ntracks named `\"<source name without extension> <stem>\"`, each\nholding one clip that starts at the source's first clip start\n(tick 0 when the source has no clip) and covers the stem's\nfull length. Every stem file is a new `project.audio` entry\nwith `derived_from {audio:<source>, kind:\"stem:<stem>\"}` and\nthe whole result is ONE undo step (\"Split stems: <source\nname>\") — a single `undo` removes all the stem tracks.\nTypical next step: point an instrument track's Slicer at the\ndrums stem — `set_instrument` `{\"preset\":\"slicer\",\"audio\":\n\"<stem audio_id>\"}` — then `auto_slice`. Runtime only, NOT\nundoable itself. Served by the host (the app or\n`rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"cmd\":\"split_stems\",\"args\":{\"audio\":\"a4f2c1\",\"stems\":[\"drums\",\"vocals\"]}}`",
+        "description": "Split an imported audio file into stems — `\"drums\"`, `\"bass\"`,\n`\"other\"`, `\"vocals\"` — with the local HT-Demucs model.\n\n`audio`: an audio id from `get_context` → `project.audio` — the\nfile to split (the source audio is never modified). `stems`:\nwhich stems to keep — a non-empty subset of\n`[\"drums\",\"bass\",\"other\",\"vocals\"]` with no duplicates; omit\nfor all four.\n\nThe model must be downloaded first:\n`download_model {\"name\":\"htdemucs\"}` (watch progress with\n`ml_status`). The split then runs in the background and this\ncall returns at once with `{\"job_id\":\"<id>\"}` — poll\n`job_status` with that id until `state` is not `\"running\"`\n(about 3 s per 8 s of audio on CPU), or stop it with\n`cancel_job`. When it finishes, the stems land as new audio\ntracks named `\"<source name without extension> <stem>\"`, each\nholding one clip that starts at the source's first clip start\n(tick 0 when the source has no clip) and covers the stem's\nfull length. Every stem file is a new `project.audio` entry\nwith `derived_from {audio:<source>, kind:\"stem:<stem>\"}` and\nthe whole result is ONE undo step (\"Split stems: <source\nname>\") — a single `undo` removes all the stem tracks.\nTypical next step: point an instrument track's Slicer at the\ndrums stem — `set_instrument` `{\"preset\":\"slicer\",\"audio\":\n\"<stem audio_id>\"}` — then `auto_slice`. Runtime only, NOT\nundoable itself. Served by the host (the app or\n`rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nSplit only part of it (much faster: a few bars split in\nseconds): pass an audio CLIP id as `audio` to split just the\nregion that clip plays, and/or `range` `{start_sec,end_sec}`\nto slice it further (seconds into the file for an audio id,\ninto the clip's played region for a clip id). A partial split\nlands its stem clips exactly where that audio plays on the\ntimeline (the clip's start + `range.start_sec`). 4 bars at 120\nBPM from a clip's start: `\"range\":{\"start_sec\":0,\"end_sec\":8}`.\n\nExample: `{\"cmd\":\"split_stems\",\"args\":{\"audio\":\"a4f2c1\",\"stems\":[\"drums\",\"vocals\"]}}`",
         "properties": {
           "args": {
             "properties": {
               "audio": {
-                "description": "Audio id from `get_context` → `project.audio` to split.",
+                "description": "Audio id from `get_context` → `project.audio` to split, or\nan audio clip id to split only the region it plays.",
                 "type": "string"
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SecRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start_sec, end_sec}` slice in seconds."
               },
               "stems": {
                 "default": null,
@@ -4656,7 +4687,7 @@
         "type": "object"
       },
       {
-        "description": "Turn a hummed take into notes: a local pitch model transcribes\nthe take, the notes quantize to the 16th grid and land as a\nNEW alternative in the track's slot — the previous pattern\nstays on the stack (flip back with `[` `]` or the stack badge).\n\n`track`: id of a melodic instrument track — a synth, melodic\nsampler or slicer. A kit or audio track errors and lists the\nmelodic track ids with their kinds.\n\nPass exactly one of `audio` or `record_bars` (sending both or\nneither errors saying which to pass):\n- `audio`: an audio id from `get_context` → `project.audio`\n  whose take is transcribed (the source file is never\n  modified). Synchronous: returns `{\"pattern_id\":\"<id>\"}`.\n- `record_bars`: a BACKGROUND job — record this many bars\n  (1–16) from the input while the transport rolls from the\n  playhead at the project tempo (hum along to the song). The\n  call returns at once with `{\"job_id\":\"capture-<n>\",\"bars\":\n  <n>}` — poll `job_status {\"job_id\":\"capture-<n>\"}` until\n  `state` is not `\"running\"` (it reports `bars_done` of\n  `bars_total` as the take rolls), then read\n  `result.pattern_id` — or `error` when it failed.\n  `cancel_job` or the `stop` transport command ends the take\n  early and lands nothing. When the take ends the transport\n  goes back the way it was: stopped at the take's start tick\n  when it was not already playing, left rolling when it was.\n  Needs the audio engine — a document-only host answers\n  `engine_required` and suggests `audio` instead. If nobody\n  polls, the take still finishes (and lands or fails) at the\n  next command or `job_status` call.\n\n`key_snap`: snap every detected note to the nearest pitch in\nthe project key (default true) — pass false to keep the\ntranscription chromatic.\n\nThe result lands in the slot of the track's earliest clip as\nthe new active alternative — a track with no clip gets a slot\nand a clip at tick 0. The landing is ONE undo step (\"Hum to\nnotes\"). Served by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nExample: `{\"cmd\":\"hum_to_notes\",\"args\":{\"track\":\"t3f9k1\",\"record_bars\":4}}`",
+        "description": "Turn a hummed take into notes: a local pitch model transcribes\nthe take, the notes quantize to the 16th grid and land as a\nNEW alternative in the track's slot — the previous pattern\nstays on the stack (flip back with `[` `]` or the stack badge).\n\n`track`: id of a melodic instrument track — a synth, melodic\nsampler or slicer. A kit or audio track errors and lists the\nmelodic track ids with their kinds.\n\nPass exactly one of `audio` or `record_bars` (sending both or\nneither errors saying which to pass):\n- `audio`: an audio id from `get_context` → `project.audio`\n  whose take is transcribed (the source file is never\n  modified). Synchronous: returns `{\"pattern_id\":\"<id>\"}`.\n- `record_bars`: a BACKGROUND job — record this many bars\n  (1–16) from the input while the transport rolls from the\n  playhead at the project tempo (hum along to the song). The\n  call returns at once with `{\"job_id\":\"capture-<n>\",\"bars\":\n  <n>}` — poll `job_status {\"job_id\":\"capture-<n>\"}` until\n  `state` is not `\"running\"` (it reports `bars_done` of\n  `bars_total` as the take rolls), then read\n  `result.pattern_id` — or `error` when it failed.\n  `cancel_job` or the `stop` transport command ends the take\n  early and lands nothing. When the take ends the transport\n  goes back the way it was: stopped at the take's start tick\n  when it was not already playing, left rolling when it was.\n  Needs the audio engine — a document-only host answers\n  `engine_required` and suggests `audio` instead. If nobody\n  polls, the take still finishes (and lands or fails) at the\n  next command or `job_status` call.\n\n`key_snap`: snap every detected note to the nearest pitch in\nthe project key (default true) — pass false to keep the\ntranscription chromatic.\n\nThe result lands in the slot of the track's earliest clip as\nthe new active alternative — a track with no clip gets a slot\nand a clip at tick 0. The landing is ONE undo step (\"Hum to\nnotes\"). Served by the host (the app or `rdaw-headless`) — a\ndocument-only core answers `engine_required`.\n\nFor a recording of real instruments (a song, a stem, a played\npart) use `transcribe_audio` instead: it takes a clip and a\nrange, keeps chromatic notes and can skip quantizing.\n\nExample: `{\"cmd\":\"hum_to_notes\",\"args\":{\"track\":\"t3f9k1\",\"record_bars\":4}}`",
         "properties": {
           "args": {
             "properties": {
@@ -4698,6 +4729,86 @@
           },
           "cmd": {
             "const": "hum_to_notes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Transcribe recorded music — a song, a stem, a played part, not\njust humming — into notes with the local Basic Pitch model,\nwhich hears several notes at once (chords, bass under a\nmelody). The notes land as a NEW alternative in the track's\nslot — the previous pattern stays on the stack. ONE undo step\n(\"Transcribe audio\"). The source is never modified and no media\nis added.\n\n`track`: id of a melodic instrument track (synth, GM program,\nmelodic sampler or slicer); a kit or audio track errors and\nlists the melodic track ids. Chords need a polyphonic\ninstrument — e.g. make one with `add_track`\n`{\"kind\":\"instrument\",\"instrument_preset\":\"gm_000\"}`. On a\ntrack with no pattern clip yet the new clip is placed where the\nsource plays (an audio clip's start + `range.start_sec`), so\nthe notes line up with the recording; a track that already has\na clip gets the notes in its earliest clip, measured from that\nclip's start.\n\n`source`: an audio id (`get_context` → `project.audio`) or an\naudio clip id (the region it plays, active take). `range`:\noptional `{start_sec,end_sec}` slice into that material (4 bars\nat 120 BPM = 8 s). The result is capped at 64 bars — a longer\nsource errors asking for a `range`.\n\n`quantize`: `\"16th\"` (default, 240 ticks), `\"16th_triplet\"`\n(160), `\"8th_triplet\"` (320), or `\"off\"` to keep the played\ntiming. `min_key`/`max_key`: keep only notes in this MIDI range\n(0–127; e.g. 28–55 pulls out a bass line). `key_snap`: snap\nnotes into the project key — default false, so passing tones\nsurvive. Velocity follows the detected loudness.\n\nTips: transcribe a stem (`split_stems` with a clip id or\n`range` is quick) for much cleaner parts than a full mix; run\n`analyze_audio` with `[\"bpm\",\"key\"]` and `set_tempo` first so\nthe grid matches the recording. Returns\n`{\"pattern_id\",\"notes\":<count>}`. Served by the host (the app\nor `rdaw-headless`) — a document-only core answers\n`engine_required`.\n\nExample: `{\"cmd\":\"transcribe_audio\",\"args\":{\"track\":\"t3f9k1\",\"source\":\"c7d2e1\",\"range\":{\"start_sec\":0,\"end_sec\":8},\"min_key\":28,\"max_key\":55}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "key_snap": {
+                "default": null,
+                "description": "Snap notes into the project key; default false.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "max_key": {
+                "default": null,
+                "description": "Highest MIDI note kept, 0–127; default 127.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "min_key": {
+                "default": null,
+                "description": "Lowest MIDI note kept, 0–127; default 0.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "quantize": {
+                "default": null,
+                "description": "`\"16th\"` (default), `\"16th_triplet\"`, `\"8th_triplet\"` or `\"off\"`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SecRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional `{start_sec, end_sec}` slice in seconds."
+              },
+              "source": {
+                "description": "Audio id or audio clip id to transcribe.",
+                "type": "string"
+              },
+              "track": {
+                "description": "Id of a melodic instrument track.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "track",
+              "source"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "transcribe_audio",
             "type": "string"
           }
         },

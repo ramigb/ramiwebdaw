@@ -259,7 +259,7 @@ describe("settings AI models", () => {
       "Stem splitting: Not downloaded",
     );
     expect(getByTestId("model-status-basic-pitch").textContent).toBe(
-      "Hum to notes: Not downloaded",
+      "Hum + transcribe to notes: Not downloaded",
     );
     expect(getByTestId("model-status-future-model").textContent).toBe(
       "future-model: Not downloaded",

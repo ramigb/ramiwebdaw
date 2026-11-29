@@ -2875,14 +2875,27 @@ pub enum Command {
     /// `rdaw-headless`) — a document-only core answers
     /// `engine_required`.
     ///
+    /// Split only part of it (much faster: a few bars split in
+    /// seconds): pass an audio CLIP id as `audio` to split just the
+    /// region that clip plays, and/or `range` `{start_sec,end_sec}`
+    /// to slice it further (seconds into the file for an audio id,
+    /// into the clip's played region for a clip id). A partial split
+    /// lands its stem clips exactly where that audio plays on the
+    /// timeline (the clip's start + `range.start_sec`). 4 bars at 120
+    /// BPM from a clip's start: `"range":{"start_sec":0,"end_sec":8}`.
+    ///
     /// Example: `{"cmd":"split_stems","args":{"audio":"a4f2c1","stems":["drums","vocals"]}}`
     SplitStems {
-        /// Audio id from `get_context` → `project.audio` to split.
+        /// Audio id from `get_context` → `project.audio` to split, or
+        /// an audio clip id to split only the region it plays.
         audio: String,
         /// Subset of `["drums","bass","other","vocals"]` to keep;
         /// omit for all four. No duplicates; non-empty when given.
         #[serde(default)]
         stems: Option<Vec<String>>,
+        /// Optional `{start_sec, end_sec}` slice in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
     },
 
     /// Cancel a running background job — a `split_stems` stem split
@@ -2949,6 +2962,10 @@ pub enum Command {
     /// notes"). Served by the host (the app or `rdaw-headless`) — a
     /// document-only core answers `engine_required`.
     ///
+    /// For a recording of real instruments (a song, a stem, a played
+    /// part) use `transcribe_audio` instead: it takes a clip and a
+    /// range, keeps chromatic notes and can skip quantizing.
+    ///
     /// Example: `{"cmd":"hum_to_notes","args":{"track":"t3f9k1","record_bars":4}}`
     HumToNotes {
         /// Id of a melodic instrument track (synth, melodic sampler
@@ -2966,6 +2983,69 @@ pub enum Command {
         #[serde(default)]
         record_bars: Option<u32>,
         /// Snap detected notes into the project key; default true.
+        #[serde(default)]
+        key_snap: Option<bool>,
+    },
+
+    /// Transcribe recorded music — a song, a stem, a played part, not
+    /// just humming — into notes with the local Basic Pitch model,
+    /// which hears several notes at once (chords, bass under a
+    /// melody). The notes land as a NEW alternative in the track's
+    /// slot — the previous pattern stays on the stack. ONE undo step
+    /// ("Transcribe audio"). The source is never modified and no media
+    /// is added.
+    ///
+    /// `track`: id of a melodic instrument track (synth, GM program,
+    /// melodic sampler or slicer); a kit or audio track errors and
+    /// lists the melodic track ids. Chords need a polyphonic
+    /// instrument — e.g. make one with `add_track`
+    /// `{"kind":"instrument","instrument_preset":"gm_000"}`. On a
+    /// track with no pattern clip yet the new clip is placed where the
+    /// source plays (an audio clip's start + `range.start_sec`), so
+    /// the notes line up with the recording; a track that already has
+    /// a clip gets the notes in its earliest clip, measured from that
+    /// clip's start.
+    ///
+    /// `source`: an audio id (`get_context` → `project.audio`) or an
+    /// audio clip id (the region it plays, active take). `range`:
+    /// optional `{start_sec,end_sec}` slice into that material (4 bars
+    /// at 120 BPM = 8 s). The result is capped at 64 bars — a longer
+    /// source errors asking for a `range`.
+    ///
+    /// `quantize`: `"16th"` (default, 240 ticks), `"16th_triplet"`
+    /// (160), `"8th_triplet"` (320), or `"off"` to keep the played
+    /// timing. `min_key`/`max_key`: keep only notes in this MIDI range
+    /// (0–127; e.g. 28–55 pulls out a bass line). `key_snap`: snap
+    /// notes into the project key — default false, so passing tones
+    /// survive. Velocity follows the detected loudness.
+    ///
+    /// Tips: transcribe a stem (`split_stems` with a clip id or
+    /// `range` is quick) for much cleaner parts than a full mix; run
+    /// `analyze_audio` with `["bpm","key"]` and `set_tempo` first so
+    /// the grid matches the recording. Returns
+    /// `{"pattern_id","notes":<count>}`. Served by the host (the app
+    /// or `rdaw-headless`) — a document-only core answers
+    /// `engine_required`.
+    ///
+    /// Example: `{"cmd":"transcribe_audio","args":{"track":"t3f9k1","source":"c7d2e1","range":{"start_sec":0,"end_sec":8},"min_key":28,"max_key":55}}`
+    TranscribeAudio {
+        /// Id of a melodic instrument track.
+        track: String,
+        /// Audio id or audio clip id to transcribe.
+        source: String,
+        /// Optional `{start_sec, end_sec}` slice in seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<SecRange>,
+        /// `"16th"` (default), `"16th_triplet"`, `"8th_triplet"` or `"off"`.
+        #[serde(default)]
+        quantize: Option<String>,
+        /// Lowest MIDI note kept, 0–127; default 0.
+        #[serde(default)]
+        min_key: Option<u8>,
+        /// Highest MIDI note kept, 0–127; default 127.
+        #[serde(default)]
+        max_key: Option<u8>,
+        /// Snap notes into the project key; default false.
         #[serde(default)]
         key_snap: Option<bool>,
     },
@@ -3410,6 +3490,7 @@ impl Command {
             Command::SplitStems { .. } => "split_stems",
             Command::CancelJob { .. } => "cancel_job",
             Command::HumToNotes { .. } => "hum_to_notes",
+            Command::TranscribeAudio { .. } => "transcribe_audio",
             Command::BeatboxToPattern { .. } => "beatbox_to_pattern",
             Command::PreviewSample { .. } => "preview_sample",
             Command::AuditionNote { .. } => "audition_note",
@@ -5037,6 +5118,7 @@ mod tests {
                 Command::SplitStems {
                     audio: String::new(),
                     stems: None,
+                    range: None,
                 },
                 "split_stems",
             ),
@@ -5054,6 +5136,18 @@ mod tests {
                     key_snap: None,
                 },
                 "hum_to_notes",
+            ),
+            (
+                Command::TranscribeAudio {
+                    track: String::new(),
+                    source: String::new(),
+                    range: None,
+                    quantize: None,
+                    min_key: None,
+                    max_key: None,
+                    key_snap: None,
+                },
+                "transcribe_audio",
             ),
             (
                 Command::BeatboxToPattern {
@@ -5399,6 +5493,7 @@ mod tests {
             Command::SplitStems {
                 audio: String::new(),
                 stems: None,
+                range: None,
             },
             Command::CancelJob {
                 job_id: String::new(),
@@ -5407,6 +5502,15 @@ mod tests {
                 track: String::new(),
                 audio: None,
                 record_bars: None,
+                key_snap: None,
+            },
+            Command::TranscribeAudio {
+                track: String::new(),
+                source: String::new(),
+                range: None,
+                quantize: None,
+                min_key: None,
+                max_key: None,
                 key_snap: None,
             },
             Command::BeatboxToPattern {

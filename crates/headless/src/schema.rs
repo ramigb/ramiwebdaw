@@ -281,6 +281,7 @@ mod tests {
                 "split_stems",
                 "cancel_job",
                 "hum_to_notes",
+                "transcribe_audio",
                 "beatbox_to_pattern",
                 "preview_sample",
                 "audition_note",

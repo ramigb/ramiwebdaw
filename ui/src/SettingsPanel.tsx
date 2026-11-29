@@ -66,7 +66,7 @@ const BUFFER_SIZES = [64, 128, 256, 512, 1024, 2048];
 const MODEL_LABELS: Record<string, string> = {
   clap: "Vibe search",
   htdemucs: "Stem splitting",
-  "basic-pitch": "Hum to notes",
+  "basic-pitch": "Hum + transcribe to notes",
 };
 
 const modelLabel = (name: string) => MODEL_LABELS[name] ?? name;

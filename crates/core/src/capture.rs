@@ -91,7 +91,23 @@ fn velocity(v: f32) -> f64 {
 /// - Exact duplicates (same key + start) merge into one note; the
 ///   output sorts by (start, key).
 pub fn hum_to_notes(notes: &[HumNote], bpm: f64, key_snap: bool, key_pcs: &[u8]) -> Vec<Note> {
+    notes_on_grid(notes, bpm, key_snap, key_pcs, STEP_TICKS)
+}
+
+/// [`hum_to_notes`] on any grid: `grid` ticks per cell (240 = 16th,
+/// 160 = 16th triplet, 320 = 8th triplet), or 0 for no quantize —
+/// start and len round to the nearest tick, len ≥ 1 tick. Same key
+/// snap, drop and merge rules.
+pub fn notes_on_grid(
+    notes: &[HumNote],
+    bpm: f64,
+    key_snap: bool,
+    key_pcs: &[u8],
+    grid: u64,
+) -> Vec<Note> {
     let tps = ticks_per_sec(bpm);
+    let cell = grid.max(1) as f64;
+    let q = |ticks: f64| (ticks / cell).round() as i64;
     let snap = key_snap && !key_pcs.is_empty();
     let mut out: Vec<Note> = notes
         .iter()
@@ -99,11 +115,11 @@ pub fn hum_to_notes(notes: &[HumNote], bpm: f64, key_snap: bool, key_pcs: &[u8])
             if !n.start_sec.is_finite() || !n.end_sec.is_finite() || n.midi > 127 {
                 return None;
             }
-            let start = quantize_step(n.start_sec * tps);
+            let start = q(n.start_sec * tps);
             if start < 0 {
                 return None;
             }
-            let len = quantize_step((n.end_sec - n.start_sec) * tps).max(1);
+            let len = q((n.end_sec - n.start_sec) * tps).max(1);
             let key = if snap {
                 snap_to_key(n.midi, key_pcs)
             } else {
@@ -112,8 +128,8 @@ pub fn hum_to_notes(notes: &[HumNote], bpm: f64, key_snap: bool, key_pcs: &[u8])
             Some(Note {
                 id: String::new(),
                 key,
-                start: start as u64 * STEP_TICKS,
-                len: len as u64 * STEP_TICKS,
+                start: start as u64 * grid.max(1),
+                len: len as u64 * grid.max(1),
                 vel: velocity(n.velocity),
                 detune: 0.0,
             })
@@ -246,6 +262,18 @@ mod tests {
         // Snapping stays inside 0..=127: key 0 in pcs {1} snaps up to 1.
         let notes = hum_to_notes(&[hum(0.0, 0.2, 0, 0.8)], 120.0, true, &[1]);
         assert_eq!(notes[0].key, 1);
+    }
+
+    /// 120 BPM: 1920 ticks/s. Triplet 16ths (160) and no grid.
+    #[test]
+    fn notes_on_grid_triplet_and_off() {
+        let n = [hum(0.09, 0.2, 60, 0.8)]; // start 172.8 ticks, dur 211.2
+        let t = notes_on_grid(&n, 120.0, false, &[], 160);
+        assert_eq!((t[0].start, t[0].len), (160, 160));
+        let off = notes_on_grid(&n, 120.0, false, &[], 0);
+        assert_eq!((off[0].start, off[0].len), (173, 211));
+        let tiny = notes_on_grid(&[hum(0.0, 0.0, 60, 0.8)], 120.0, false, &[], 0);
+        assert_eq!(tiny[0].len, 1);
     }
 
     #[test]

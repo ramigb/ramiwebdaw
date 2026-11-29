@@ -355,7 +355,7 @@ const TICKET_PARSE_HINT =
 const FAKE_PEER_ID = "fakehost";
 
 const COMMANDS =
-  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, duplicate_range, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, replace_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
+  "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, duplicate_range, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, replace_audio, add_library_folder, remove_library_folder, download_model, split_stems, cancel_job, hum_to_notes, transcribe_audio, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
   "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, list_library_dir, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers, get_mcp_server, describe_tool";
 
@@ -4701,7 +4701,13 @@ export class FakeTransport implements Transport {
           args.instrument_preset === null
             ? "starter_kit"
             : args.instrument_preset;
-        const preset = INSTRUMENT_PRESETS.find((p) => p.id === presetId);
+        // shortcut: the fake has no GM sound — a `gm_NNN` program plays
+        // the synth_basic body (enough for transcribe/landing tests).
+        const preset = INSTRUMENT_PRESETS.find(
+          (p) =>
+            p.id ===
+            (/^gm_\d{3}$/.test(String(presetId)) ? "synth_basic" : presetId),
+        );
         if (preset === undefined) {
           return err(
             "invalid_args",
@@ -7953,6 +7959,57 @@ export class FakeTransport implements Transport {
         if (!this.playing) this.playing = true;
         return ok({ job_id: jobId, bars: args.record_bars }, false);
       }
+      // `transcribe_audio`: core validates (melodic track, quantize,
+      // key range, an audio id or audio CLIP id) and lands like
+      // hum_to_notes. The fake's stand-in for Basic Pitch is HUM_TAKE;
+      // shortcut: it always lands at tick 0 (core places a new clip
+      // where the source plays) — model it if a UI test needs it.
+      case "transcribe_audio": {
+        const track = this.melodicTrack(args.track);
+        if (!("id" in track)) return track;
+        const quantize = args.quantize ?? "16th";
+        if (
+          !["16th", "16th_triplet", "8th_triplet", "off"].includes(
+            quantize as string,
+          )
+        ) {
+          return err(
+            "invalid_args",
+            `unknown quantize ${JSON.stringify(quantize)} — pass "16th" (default), "16th_triplet", "8th_triplet" or "off"`,
+          );
+        }
+        const src = args.source;
+        const clipHit = this.findClip(src);
+        const isAudio =
+          typeof src === "string" && this.project.audio[src] !== undefined;
+        if (!isAudio && clipHit?.clip.type !== "audio_clip") {
+          return err("invalid_args", this.unknownAudioMessage(src));
+        }
+        const lo = typeof args.min_key === "number" ? args.min_key : 0;
+        const hi = typeof args.max_key === "number" ? args.max_key : 127;
+        const notes: FakeNote[] = HUM_TAKE.filter(
+          ([key]) => key >= lo && key <= hi,
+        ).map(([key, start, len]) => ({
+          id: "",
+          key,
+          start,
+          len,
+          vel: DEFAULT_VELOCITY,
+          detune: 0,
+        }));
+        if (notes.length === 0) {
+          return err(
+            "invalid_args",
+            `no notes detected in MIDI ${lo}..${hi} — widen min_key/max_key`,
+          );
+        }
+        const landed = this.landCapture(track, notes, "hum");
+        if (!landed.ok) return landed;
+        return ok(
+          { ...(landed.value as object), notes: notes.length },
+          landed.changed,
+        );
+      }
       case "beatbox_to_pattern": {
         const badSource = this.captureSource(
           "beatbox_to_pattern",
@@ -8016,9 +8073,16 @@ export class FakeTransport implements Transport {
       // one undo step). Runtime only: this call changes nothing in the
       // doc, changed:false like download_model.
       case "split_stems": {
+        // `audio` may be an audio clip id: its active take's audio.
+        // shortcut: the fake splits the whole file, never just the clip.
+        const stemClip = this.findClip(args.audio)?.clip;
+        const audioId =
+          stemClip?.type === "audio_clip"
+            ? stemClip.takes[stemClip.active]?.audio
+            : args.audio;
         const file =
-          typeof args.audio === "string"
-            ? this.project.audio[args.audio]
+          typeof audioId === "string"
+            ? this.project.audio[audioId]
             : undefined;
         if (file === undefined) {
           return err("invalid_args", this.unknownAudioMessage(args.audio));

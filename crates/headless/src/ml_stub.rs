@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rdaw_core::{BeatHit, CoreError, HumNote, Origin, StemTrack};
+use rdaw_core::{BeatHit, CoreError, HumNote, Origin, StemSplit, StemTrack};
 use serde_json::Value;
 
 /// Same fields as `ml::MlDirs` so `Dispatcher::new`/`new_ml` keep one
@@ -78,9 +78,7 @@ pub(crate) fn search_samples(
 /// but this host cannot serve it — same answer as `download_model`.
 pub(crate) fn split_stems(
     _state: &Arc<Mutex<MlState>>,
-    _source_path: PathBuf,
-    _source_audio: String,
-    _stems: Vec<String>,
+    _split: StemSplit,
     _origin: Origin,
 ) -> Result<Value, CoreError> {
     Err(feature_missing())
@@ -114,6 +112,8 @@ pub(crate) struct StemsLanding {
     /// Unused without `ml`.
     pub(crate) origin: Origin,
     /// Unused without `ml`.
+    pub(crate) at: Option<u64>,
+    /// Unused without `ml`.
     pub(crate) stems: Vec<(String, PathBuf)>,
     /// Unused without `ml`.
     pub(crate) dir: PathBuf,
@@ -139,6 +139,15 @@ pub(crate) fn hum_to_notes(
     Err(feature_missing())
 }
 
+/// `transcribe_mono` without `ml`: same answer as `hum_to_notes`.
+pub(crate) fn transcribe_mono(
+    _state: &Arc<Mutex<MlState>>,
+    _mono: &[f32],
+    _rate: u32,
+) -> Result<Vec<HumNote>, CoreError> {
+    Err(feature_missing())
+}
+
 /// `beatbox_hits` without `ml`: the call is understood (validation
 /// ran) but this host cannot label hits — same answer as
 /// `hum_to_notes`.
@@ -153,7 +162,7 @@ fn feature_missing() -> CoreError {
     CoreError::new(
         "engine_required",
         "this rdaw-headless was built without local AI (the `ml` feature); \
-         download_model/ml_status/split_stems/cancel_job/job_status/hum_to_notes/beatbox_to_pattern \
+         download_model/ml_status/split_stems/cancel_job/job_status/hum_to_notes/transcribe_audio/beatbox_to_pattern \
          are unavailable — use search_samples with mode \"name\"",
     )
 }

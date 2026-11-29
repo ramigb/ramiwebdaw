@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rdaw_analysis::{label_hits, DrumClass};
 use rdaw_core::core::sample_kind;
-use rdaw_core::{media, BeatHit, BeatLabel, CoreError, HumNote, Origin, StemTrack};
+use rdaw_core::{media, BeatHit, BeatLabel, CoreError, HumNote, Origin, StemSplit, StemTrack};
 use rdaw_engine::decode_mono_prefix;
 use rdaw_ml::{
     index_file_for, model_ready, resample_linear, spawn_index, BasicPitch, Clap, Demucs,
@@ -1122,6 +1122,8 @@ struct StemsJob {
     /// commit is tagged with — `add_stem_tracks`' other two arguments.
     source_audio: String,
     origin: Origin,
+    /// Where a partial split's clips land (`add_stem_tracks`' `at`).
+    at: Option<u64>,
     /// `add_stem_tracks`' result once `phase` is Done — `job_status`
     /// reports it as `result.tracks`.
     tracks: Option<Vec<StemTrack>>,
@@ -1151,6 +1153,8 @@ pub(crate) struct StemsLanding {
     pub(crate) source_audio: String,
     /// The origin the landing commit is tagged with.
     pub(crate) origin: Origin,
+    /// `add_stem_tracks`' `at`: where a partial split's clips land.
+    pub(crate) at: Option<u64>,
     /// `(stem, wav path)` pairs — `add_stem_tracks`' `stems` argument.
     pub(crate) stems: Vec<(String, PathBuf)>,
     /// The job's temp dir — deleted after the landing attempt.
@@ -1165,11 +1169,16 @@ pub(crate) struct StemsLanding {
 /// `{"job_id":"stems-<n>"}` returns at once — poll `job_status`.
 pub(crate) fn split_stems(
     state: &Arc<Mutex<MlState>>,
-    source_path: PathBuf,
-    source_audio: String,
-    stems: Vec<String>,
+    split: StemSplit,
     origin: Origin,
 ) -> Result<Value, CoreError> {
+    let StemSplit {
+        path: source_path,
+        audio: source_audio,
+        stems,
+        file_range,
+        at,
+    } = split;
     // Two-phase like maybe_spawn: the (one-time, possibly slow)
     // runtime check never happens under the mutex.
     let models_dir = { lock(state).models_dir.clone() };
@@ -1215,6 +1224,7 @@ pub(crate) fn split_stems(
         std::thread::spawn(move || {
             let outcome = stems_work(
                 &source_path,
+                file_range,
                 &stems,
                 &dir,
                 &model_dir,
@@ -1240,6 +1250,7 @@ pub(crate) fn split_stems(
             dir,
             source_audio,
             origin,
+            at,
             tracks: None,
             error: None,
         },
@@ -1346,6 +1357,7 @@ pub(crate) fn stems_take_ready(state: &Arc<Mutex<MlState>>) -> Vec<StemsLanding>
                 job_id: job_id.clone(),
                 source_audio: job.source_audio.clone(),
                 origin: job.origin.clone(),
+                at: job.at,
                 stems,
                 dir: job.dir.clone(),
             }),
@@ -1388,6 +1400,7 @@ pub(crate) fn stems_land_failed(state: &Arc<Mutex<MlState>>, job_id: &str, messa
 #[allow(clippy::too_many_arguments)]
 fn stems_work(
     source_path: &Path,
+    file_range: Option<(f64, f64)>,
     stems: &[String],
     dir: &Path,
     model_dir: &Path,
@@ -1408,6 +1421,22 @@ fn stems_work(
     // Planar stereo: mono duplicates onto both channels, anything past
     // the first two channels is dropped.
     let ch = usize::from(channels).max(1);
+    // A partial split: only the frames in `file_range` (seconds).
+    let interleaved = match file_range {
+        Some((s, e)) => {
+            let frames = interleaved.len() / ch;
+            let at = |sec: f64| ((sec * f64::from(rate)).round().max(0.0) as usize).min(frames);
+            let (lo, hi) = (at(s), at(e).max(at(s)));
+            if lo == hi {
+                return StemsOutcome::Failed(format!(
+                    "the range {s:.3}..{e:.3} s holds no audio in \"{}\" — pass a range inside the file",
+                    source_path.display()
+                ));
+            }
+            interleaved[lo * ch..hi * ch].to_vec()
+        }
+        None => interleaved,
+    };
     let mut left = Vec::with_capacity(interleaved.len() / ch);
     let mut right = Vec::with_capacity(interleaved.len() / ch);
     for frame in interleaved.chunks_exact(ch) {
@@ -1590,12 +1619,8 @@ pub(crate) fn hum_to_notes(
     state: &Arc<Mutex<MlState>>,
     source_path: &Path,
 ) -> Result<Vec<HumNote>, CoreError> {
-    // Two-phase like split_stems: the (one-time, possibly slow)
-    // runtime check never happens under the mutex.
-    let (models_dir, cache) = {
-        let s = lock(state);
-        (s.models_dir.clone(), Arc::clone(&s.basic_pitch))
-    };
+    // Model check first (never under the mutex), like split_stems.
+    let models_dir = { lock(state).models_dir.clone() };
     if !model_ready(HUM_MODEL, &models_dir) || !rdaw_ml::runtime_available() {
         return Err(hum_model_missing());
     }
@@ -1614,6 +1639,25 @@ pub(crate) fn hum_to_notes(
         .chunks_exact(ch)
         .map(|frame| frame.iter().sum::<f32>() / ch as f32)
         .collect();
+    transcribe_mono(state, &mono, rate)
+}
+
+/// Basic Pitch over mono samples at `rate` (any rate — the model
+/// resamples) through the cached session: the shared half of
+/// `hum_to_notes` and `transcribe_audio` (whose core already decoded
+/// and sliced the source). Same model-missing / load-error answers.
+pub(crate) fn transcribe_mono(
+    state: &Arc<Mutex<MlState>>,
+    mono: &[f32],
+    rate: u32,
+) -> Result<Vec<HumNote>, CoreError> {
+    let (models_dir, cache) = {
+        let s = lock(state);
+        (s.models_dir.clone(), Arc::clone(&s.basic_pitch))
+    };
+    if !model_ready(HUM_MODEL, &models_dir) || !rdaw_ml::runtime_available() {
+        return Err(hum_model_missing());
+    }
     // Take the cached session (never loaded under the lock); a cold
     // cache pays the ~1 s graph compile here on the dispatch thread. A
     // load failure means the on-disk model is untrusted — record it so
@@ -1640,7 +1684,7 @@ pub(crate) fn hum_to_notes(
     };
     let cancel = AtomicBool::new(false);
     let events = bp.transcribe(
-        &mono,
+        mono,
         rate,
         &TranscribeOptions::default(),
         &mut |_| {},
@@ -1670,9 +1714,9 @@ pub(crate) fn hum_to_notes(
 fn hum_model_missing() -> CoreError {
     CoreError::new(
         "model_missing",
-        "hum_to_notes needs the local Basic Pitch model and the ONNX Runtime, which are not ready \
+        "hum_to_notes/transcribe_audio need the local Basic Pitch model and the ONNX Runtime, which are not ready \
          on this machine: call download_model {\"name\":\"basic-pitch\"}, poll ml_status until the \
-         model is ready, then retry hum_to_notes",
+         model is ready, then retry",
     )
 }
 
@@ -2149,6 +2193,7 @@ mod tests {
 
         let outcome = stems_work(
             &wav,
+            None,
             &["drums".to_string()],
             &stems_dir,
             &model_dir,
