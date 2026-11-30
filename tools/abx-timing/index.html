@@ -109,7 +109,11 @@
         </select>
       </div>
     </div>
-    <button id="startBtn" class="primary">Start Blind Test</button>
+    <div class="row">
+      <button id="startBtn" class="primary">Start Blind Test</button>
+      <button id="demoRefBtn">Warm-up: Tight Ref</button>
+      <button id="demoLateBtn">Warm-up: Most Late Snare</button>
+    </div>
     <div id="loadErr" class="warn" style="margin-top:10px;"></div>
   </div>
 
@@ -248,6 +252,23 @@ async function init() {
     document.getElementById("startBtn").disabled = true;
   }
 }
+
+document.getElementById("demoRefBtn").onclick = async () => {
+  const cond = manifest.conditions.find(c => c.id === document.getElementById("condition").value);
+  audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+  await loadBuf(cond.ref_file);
+  playUrl(cond.ref_file, document.getElementById("demoRefBtn"));
+};
+
+document.getElementById("demoLateBtn").onclick = async () => {
+  const cond = manifest.conditions.find(c => c.id === document.getElementById("condition").value);
+  const biggest = cond.levels[cond.levels.length - 1];
+  audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+  await loadBuf(biggest.file);
+  playUrl(biggest.file, document.getElementById("demoLateBtn"));
+};
 
 document.getElementById("startBtn").onclick = async () => {
   const condId = document.getElementById("condition").value;

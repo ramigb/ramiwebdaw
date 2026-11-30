@@ -27,6 +27,16 @@ fn build_condition(full_groove: bool, snare_shift_ms: f64) -> (Dispatcher, f64) 
     let core = Core::new();
     let project = core.project();
     let drums_id = project.tracks[0].id.clone();
+    let snare_pad_id = match &project.tracks[0].kind {
+        rdaw_core::TrackKind::Instrument {
+            instrument:
+                rdaw_core::Instrument::Sampler {
+                    mode: rdaw_core::SamplerMode::Kit { pads },
+                    ..
+                },
+        } => pads.iter().find(|p| p.key == 38).map(|p| p.id.clone()),
+        _ => None,
+    };
     let pat_id = project.patterns.keys().next().unwrap().clone();
     let clip_id = match &project.tracks[0].clips[0] {
         rdaw_core::Clip::PatternClip { id, .. } | rdaw_core::Clip::AudioClip { id, .. } => {
@@ -58,13 +68,22 @@ fn build_condition(full_groove: bool, snare_shift_ms: f64) -> (Dispatcher, f64) 
         }
     }
     if full_groove {
+        // Put the snare front-and-center like a real boom-bap mix: boost snare
+        // pad +6 dB, keep kick & hats supportive, and tuck the 808 under the drums.
+        if let Some(pad_id) = snare_pad_id {
+            call(
+                &mut d,
+                "update_pad",
+                json!({ "track": drums_id, "pad": pad_id, "gain_db": 6.0 }),
+            );
+        }
         for &k in &[0u64, 720, 1920, 2400] {
-            notes.push(json!({ "key": 36, "start": k, "len": 240, "vel": 0.92 }));
+            notes.push(json!({ "key": 36, "start": k, "len": 240, "vel": 0.45 }));
         }
     }
     for beat_tick in [960i64, 2880i64] {
         let start = (beat_tick + shift_ticks).max(0) as u64;
-        notes.push(json!({ "key": 38, "start": start, "len": 240, "vel": 0.90 }));
+        notes.push(json!({ "key": 38, "start": start, "len": 240, "vel": 1.0 }));
     }
     call(
         &mut d,
@@ -110,6 +129,13 @@ fn build_condition(full_groove: bool, snare_shift_ms: f64) -> (Dispatcher, f64) 
             &mut d,
             "add_pattern_clip",
             json!({ "track": bass_id, "slot": bslot_id, "start": 0, "len": 3840 * BARS }),
+        );
+        // Balance the sustained 808 under the starter kit so the drums stay loud
+        // and crisp on top of the groove instead of being buried under the sub.
+        call(
+            &mut d,
+            "set_track_volume",
+            json!({ "track": bass_id, "volume_db": -22.0 }),
         );
     }
 
