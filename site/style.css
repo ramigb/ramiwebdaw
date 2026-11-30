@@ -267,6 +267,10 @@ h3{font-size:20px;letter-spacing:-.015em;font-weight:650;margin-bottom:8px}
 .tabs button{font:600 14px "Inter";color:var(--text-2);background:var(--bg-1);border:1px solid var(--border);padding:9px 16px;border-radius:10px;cursor:pointer;transition:all .2s}
 .tabs button:hover{color:var(--text);border-color:var(--border-strong)}
 .tabs button[aria-selected=true]{color:var(--accent);border-color:var(--accent);background:var(--accent-dim)}
+.videos{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:32px;max-width:960px;margin:0 auto}
+.video .shot{aspect-ratio:16/9}
+.video iframe{display:block;width:100%;height:100%;border:0}
+.video figcaption{margin-top:14px;font-size:15px;color:var(--text-2);text-align:center}
 .tour figure{position:relative}
 .tour img{transition:opacity .25s}
 .tour img.fade{opacity:0}

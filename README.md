@@ -6,7 +6,7 @@
 
 Hip hop and electronic music. Open source. Made with love (and a lot of agents).
 
-**[Website](https://ramigb.github.io/ramiwebdaw/)** · [Try the beat sketch](https://ramigb.github.io/ramiwebdaw/#toy) · **[Pandora: write your own effects](docs/pandora.md)**
+**[Website](https://ramigb.github.io/ramiwebdaw/)** · [Try the beat sketch](https://ramigb.github.io/ramiwebdaw/#toy) · **[Pandora: write your own effects](docs/pandora.md)** · [Videos](#videos)
 
 <img src="docs/screenshots/01-arrangement.png" alt="The playlist: drums, keys, bass and pad clips under a section and an energy curve" width="100%">
 
@@ -36,6 +36,12 @@ Most DAWs make you choose: keep this version, or try that one. RamiWebDAW never 
 - **Branch like code.** Try a wild idea on a branch, then switch back or merge it in.
 - **Write your own effects.** [Pandora](#pandora-write-your-own-effects) is a tiny language built into the mixer. Type a few lines, hear them while the song plays, and every `param` becomes a knob.
 - **Bring an agent, or don't.** Every button you press is also a tool an AI agent can call. Same commands, same undo, nothing hidden.
+
+## Videos
+
+[<img src="https://img.youtube.com/vi/oDLHsCQdwc4/hqdefault.jpg" alt="Watch: RamiWebDAW MIDI agentic workflow example" width="480">](https://www.youtube.com/watch?v=oDLHsCQdwc4)
+
+**MIDI in, remix out.** An agent (Claude Sonnet) reads a MIDI file and remixes it into a song.
 
 ## Pandora: write your own effects
 
