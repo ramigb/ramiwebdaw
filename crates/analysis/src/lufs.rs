@@ -167,6 +167,65 @@ pub fn true_peak_db_stereo(lr: &[f32]) -> f32 {
     }
 }
 
+/// EBU Tech 3342 Loudness Range (LRA) in LU for interleaved stereo `lr` at
+/// `rate` Hz: 3 s K-weighted sliding blocks hopped every 100 ms, absolute gate
+/// at −70 LUFS, relative gate −20 LU below ungated mean, then 95th − 10th
+/// percentile. Returns `None` if input is shorter than 3 s or silent.
+pub fn lra_stereo(lr: &[f32], rate: u32) -> Option<f32> {
+    let frames = lr.len() / 2;
+    let block = rate as usize * 3;
+    if rate == 0 || block == 0 || frames < block {
+        return None;
+    }
+    let hop = (rate as usize / 10).max(1); // 100 ms
+
+    let (mut shelf_l, mut rlb_l) = k_weighting(rate);
+    let (mut shelf_r, mut rlb_r) = k_weighting(rate);
+    let mut prefix = Vec::with_capacity(frames + 1);
+    prefix.push(0.0f64);
+    for ch in lr.chunks_exact(2) {
+        let l = if ch[0].is_finite() {
+            f64::from(ch[0])
+        } else {
+            0.0
+        };
+        let r = if ch[1].is_finite() {
+            f64::from(ch[1])
+        } else {
+            0.0
+        };
+        let yl = rlb_l.process(shelf_l.process(l));
+        let yr = rlb_r.process(shelf_r.process(r));
+        prefix.push(prefix.last().copied().unwrap_or(0.0) + yl * yl + yr * yr);
+    }
+
+    let mut gated_z = Vec::new();
+    let mut start = 0usize;
+    while start + block <= frames {
+        let z = (prefix[start + block] - prefix[start]) / block as f64;
+        if z > 0.0 && block_loudness(z) > ABS_GATE {
+            gated_z.push(z);
+        }
+        start += hop;
+    }
+    if gated_z.len() < 2 {
+        return None;
+    }
+    let ungated = block_loudness(gated_z.iter().sum::<f64>() / gated_z.len() as f64);
+    let mut l_vals: Vec<f64> = gated_z
+        .into_iter()
+        .map(block_loudness)
+        .filter(|&l| l >= ungated - 20.0)
+        .collect();
+    if l_vals.len() < 2 {
+        return None;
+    }
+    l_vals.sort_by(f64::total_cmp);
+    let p10 = l_vals[((l_vals.len() - 1) as f64 * 0.10).round() as usize];
+    let p95 = l_vals[((l_vals.len() - 1) as f64 * 0.95).round() as usize];
+    Some((p95 - p10).max(0.0) as f32)
+}
+
 /// BS.1770 block loudness from a mean square: `−0.691 + 10·log10(z)`
 /// (mono channel weight 1.0).
 fn block_loudness(z: f64) -> f64 {

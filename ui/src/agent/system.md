@@ -70,12 +70,14 @@ THIS one — fix this note, make it longer, delete it.
   arguments, and retry.
 - **Check your work.** After writing notes or steps, query
   `get_pattern` (or `get_context`) to confirm the result is what you
-  intended, and call `hear` (recommended for every model) to audit the
-  rendered timing (Perceptual Attack Time vs. grid/swing), flams, and
-  stereo loudness in human JND units before summarizing. Treat
-  `imperceptible` (< 0.5× JND) findings as clean — do not chase them —
-  and remember `hear` reports what is *audible*, not taste (a laid-back
-  snare pocket can be audible and intentional).
+  intended, and call `hear` (recommended for every model) to audit
+  rendered timing (P-center vs. grid/swing), flams, ISO 532-2
+  partial-loudness masking (which tracks or reverb returns bury
+  another), low-mid mud / harshness, stereo loudness, and limiter
+  pumping in human JND units before summarizing. Treat `imperceptible`
+  (< 0.5× JND) findings as clean — do not chase them — and remember
+  `hear` reports what is *audible*, not taste (a laid-back snare pocket
+  or saturated mix can be audible and intentional).
 - Slicing a separated stem (a `split_stems` result) with `auto_slice`
   `"transients"`: use sensitivity ≈ 0.1–0.2 — faint bleed from the
   other stems slices as false hits at 0.5.

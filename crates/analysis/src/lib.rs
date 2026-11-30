@@ -6,6 +6,7 @@
 //! [`DB_FLOOR`], `None` or an empty vec, never a panic. NaN and ±∞
 //! samples count as 0.
 
+pub mod auditory;
 mod bands;
 mod biquad;
 mod bpm;
@@ -13,6 +14,7 @@ pub mod drums;
 mod key;
 mod levels;
 mod lufs;
+pub mod masking;
 mod onsets;
 mod pitch;
 mod png;
@@ -21,12 +23,22 @@ mod silences;
 mod spectrogram;
 pub mod timing;
 
+pub use auditory::{
+    cam_to_hz, erb_hz, hz_to_cam, outer_middle_ear_db, quiet_threshold_excitation, sones_to_phons,
+    AuditoryConfig, AuditoryModel, AuditoryRepresentation, AUDITORY_HOP_SEC, NOMINAL_SPL_AT_0DBFS,
+    N_ERB,
+};
 pub use bands::{spectrum_bands, BAND_CENTERS};
 pub use bpm::bpm;
 pub use drums::{classify_hit, label_hits, DrumClass};
 pub use key::{key, Key};
 pub use levels::{duration, peak_db, peaks, rms_db};
-pub use lufs::{lufs_integrated, lufs_integrated_stereo, true_peak_db_stereo};
+pub use lufs::{lra_stereo, lufs_integrated, lufs_integrated_stereo, true_peak_db_stereo};
+pub use masking::{
+    analyze_masking, analyze_pumping, analyze_tonal_balance, FreqRegion, MaskingCulprit,
+    PumpingReport, StemAuditory, TonalBalanceReport, TrackMasking, MASKING_JND_DB, N_REGIONS,
+    PUMPING_JND_DB, TONAL_EXCESS_JND_DB,
+};
 pub use onsets::{onset_strength, onsets};
 pub use pitch::{pitch, pitch_track, Pitch};
 pub use resynth::{

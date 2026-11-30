@@ -4587,19 +4587,26 @@ pub enum Query {
     /// (recommended for every model).
     ///
     /// Renders `range` offline in a single stem-tapped pass (plus per-pad
-    /// isolation on drum kits), measures Perceptual Attack Time (P-center) via
-    /// a 16-channel ERB Gammatone filterbank against the project's ground-truth
-    /// grid and intentional swing, detects cross-voice flams (≥ 5 ms), and
-    /// reports stereo BS.1770-4 loudness, true peak, and master limiter
-    /// reduction. Never touches the live engine, transport, or document.
+    /// isolation on drum kits), then evaluates:
+    /// - **Microtiming & flams:** Perceptual Attack Time (P-center) via a
+    ///   16-channel ERB Gammatone bank against ground-truth grid + swing,
+    ///   decomposed into `midi_ms`, `swing_ms`, `physical_lag_ms`, and
+    ///   `acoustic_ms`, plus cross-voice flams (≥ 5 ms) and `masked_in_mix`
+    ///   scaling.
+    /// - **Loudness & pumping:** stereo BS.1770-4 LUFS, EBU LRA, true peak,
+    ///   ISO 532-2 sones/phons per track, and master-limiter 1.5–12 Hz pumping.
+    /// - **Masking:** exact ground-truth Moore–Glasberg / ISO 532-2 partial
+    ///   loudness per track vs. all other tracks + wet returns, reporting
+    ///   `masked_pct`, `effective_attenuation_db`, `top_masked_region`, and
+    ///   top masking `culprits`.
+    /// - **Tonal balance:** 5-region ERB balance vs. neutral pink noise,
+    ///   low-mid mud (150–500 Hz + stem crowding), and presence harshness
+    ///   (2–6 kHz), each with `culprits`.
     ///
-    /// Every timing deviation reports physical ms (`midi_ms`, `swing_ms`,
-    /// `physical_lag_ms`, `acoustic_ms`) and human-calibrated audibility:
-    /// `audibility_ratio = |deviation| / jnd_ms` (Friberg & Sundberg 1995
-    /// provisional floor 6 ms / 2.5% IOI), `d_prime`, and `tier`
-    /// (`"imperceptible"`, `"borderline"`, `"clear"`, `"obvious"`). Reports
-    /// what is audible; never dictates taste (a laid-back pocket can be
-    /// intentional).
+    /// Every metric reports physical units alongside human-calibrated
+    /// `audibility_ratio`, `d_prime`, and `tier` (`"imperceptible"`,
+    /// `"borderline"`, `"clear"`, `"obvious"`). Reports what is audible; never
+    /// dictates taste. Never touches the live engine, transport, or document.
     ///
     /// `range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip.
     /// `tracks`: optional track ids; omit for all audible tracks.

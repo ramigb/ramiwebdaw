@@ -352,3 +352,260 @@ fn hear_detects_cross_track_flam_and_history_moment() {
         "tight moment should have no flams: {past}"
     );
 }
+
+fn add_synth_track(
+    d: &mut Dispatcher,
+    preset: &str,
+    name: &str,
+    notes: Value,
+    bars: u64,
+) -> String {
+    let tr = call(
+        d,
+        "add_track",
+        json!({ "kind": "instrument", "instrument_preset": preset, "name": name }),
+    );
+    let track_id = tr["track_id"].as_str().unwrap().to_owned();
+    let pat = call(
+        d,
+        "create_pattern",
+        json!({ "track": track_id, "name": name, "length_ticks": 3840 }),
+    );
+    let pat_id = pat["pattern_id"].as_str().unwrap().to_owned();
+    let slot_id = pat["slot_id"].as_str().unwrap().to_owned();
+    call(d, "add_notes", json!({ "pattern": pat_id, "notes": notes }));
+    call(
+        d,
+        "add_pattern_clip",
+        json!({ "track": track_id, "slot": slot_id, "start": 0, "len": 3840 * bars }),
+    );
+    track_id
+}
+
+#[test]
+fn hear_m1_masking_tracks_pad_burial_and_culprit_attribution() {
+    let (mut d, drums_id, _, _) = setup_beat(90.0, 0, 0.0, None);
+    // Mute drums so we test pure Lead vs Chords masking cleanly.
+    call(
+        &mut d,
+        "set_track_mute",
+        json!({ "track": drums_id, "mute": true }),
+    );
+
+    let lead_id = add_synth_track(
+        &mut d,
+        "synth_basic",
+        "Lead",
+        json!([
+            { "key": 64, "start": 0, "len": 960, "vel": 0.65 },
+            { "key": 67, "start": 960, "len": 960, "vel": 0.65 },
+            { "key": 69, "start": 1920, "len": 960, "vel": 0.65 },
+            { "key": 67, "start": 2880, "len": 960, "vel": 0.65 }
+        ]),
+        2,
+    );
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": lead_id, "volume_db": -12.0 }),
+    );
+
+    let pad_id = add_synth_track(
+        &mut d,
+        "osmium_pad",
+        "Chords",
+        json!([
+            { "key": 60, "start": 0, "len": 3840, "vel": 0.9 },
+            { "key": 64, "start": 0, "len": 3840, "vel": 0.9 },
+            { "key": 67, "start": 0, "len": 3840, "vel": 0.9 }
+        ]),
+        2,
+    );
+
+    let mut prev_survival = 101.0f64;
+    for &pad_db in &[-24.0, -12.0, -2.0, 6.0] {
+        call(
+            &mut d,
+            "set_track_volume",
+            json!({ "track": pad_id, "volume_db": pad_db }),
+        );
+        let heard = call(&mut d, "hear", json!({}));
+        let lead_mask = heard["masking"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["track"].as_str() == Some(lead_id.as_str()))
+            .unwrap_or_else(|| panic!("lead missing from masking: {heard}"));
+        let surv = lead_mask["survival_pct"].as_f64().unwrap();
+        assert!(
+            surv <= prev_survival + 0.5,
+            "lead survival should drop as Chords rises (pad_db={pad_db}, surv={surv}, prev={prev_survival})"
+        );
+        prev_survival = surv;
+        if pad_db >= 6.0 {
+            let tier = lead_mask["tier"].as_str().unwrap();
+            assert!(
+                tier == "clear" || tier == "obvious",
+                "loud Chords should clearly mask Lead: {lead_mask}"
+            );
+            assert_eq!(
+                lead_mask["culprits"][0]["label"].as_str().unwrap(),
+                "Chords"
+            );
+        }
+    }
+}
+
+#[test]
+fn hear_m1_eq_low_mid_mud_boost_and_reverb_masking_attribution() {
+    let (mut d, _, _, _) = setup_beat(90.0, 0, 0.0, None);
+    let chords_id = add_synth_track(
+        &mut d,
+        "osmium",
+        "Chords",
+        json!([
+            { "key": 55, "start": 0, "len": 3840, "vel": 0.85 },
+            { "key": 60, "start": 0, "len": 3840, "vel": 0.85 },
+            { "key": 62, "start": 0, "len": 3840, "vel": 0.85 }
+        ]),
+        2,
+    );
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": chords_id, "volume_db": -10.0 }),
+    );
+
+    // Add EQ to Chords at 280 Hz (Q=1.2) and measure baseline vs +12 dB mud boost.
+    let eq = call(
+        &mut d,
+        "add_effect",
+        json!({ "track": chords_id, "kind": "eq" }),
+    );
+    let eq_id = eq["effect_id"].as_str().unwrap().to_owned();
+    call(
+        &mut d,
+        "set_effect_param",
+        json!({ "track": chords_id, "effect": eq_id, "param": "peak1_hz", "value": 280.0 }),
+    );
+    call(
+        &mut d,
+        "set_effect_param",
+        json!({ "track": chords_id, "effect": eq_id, "param": "peak1_q", "value": 1.2 }),
+    );
+
+    let clean = call(&mut d, "hear", json!({}));
+    let base_mud = clean["tonal_balance"]["mud"]["excess_db"].as_f64().unwrap();
+
+    call(
+        &mut d,
+        "set_effect_param",
+        json!({ "track": chords_id, "effect": eq_id, "param": "peak1_db", "value": 12.0 }),
+    );
+    let muddy = call(&mut d, "hear", json!({}));
+    let boosted_mud = muddy["tonal_balance"]["mud"]["excess_db"].as_f64().unwrap();
+    assert!(
+        boosted_mud > base_mud + 3.0,
+        "280 Hz +12 dB EQ boost must raise mud excess_db (base={base_mud}, boosted={boosted_mud})"
+    );
+    let mud_culprits = muddy["tonal_balance"]["mud"]["culprits"]
+        .as_array()
+        .unwrap();
+    assert!(
+        mud_culprits
+            .iter()
+            .any(|c| c["label"].as_str() == Some("Chords")),
+        "mud culprits should include Chords: {mud_culprits:?}"
+    );
+
+    // Send Chords hot into Return:Reverb and verify wet return appears in masking culprits.
+    let ctx = call(&mut d, "get_context", json!({}));
+    if let Some(ret_id) = ctx["project"]["returns"][0]["id"].as_str() {
+        call(
+            &mut d,
+            "set_send",
+            json!({ "track": chords_id, "return_id": ret_id, "level_db": 0.0 }),
+        );
+        let wet = call(&mut d, "hear", json!({}));
+        let any_reverb_culprit = wet["masking"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["culprits"].as_array().into_iter().flatten())
+            .any(|c| {
+                c["label"]
+                    .as_str()
+                    .is_some_and(|l| l.starts_with("Return:"))
+            });
+        assert!(
+            any_reverb_culprit,
+            "hot reverb send should attribute wet masking to Return:Reverb: {}",
+            wet["masking"]
+        );
+    }
+}
+
+#[test]
+fn hear_l1_buried_snare_scales_mix_timing_and_detects_hot_limiter() {
+    // Plant a +20 ms late snare at 90 BPM (~29 ticks), then bury drums under a
+    // hot sustained 808 bass driving the stock master limiter.
+    let (mut d, drums_id, _, _) = setup_beat(90.0, 29, 0.0, None);
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": drums_id, "volume_db": -12.0 }),
+    );
+
+    let bass_id = add_synth_track(
+        &mut d,
+        "808",
+        "Bass",
+        json!([
+            { "key": 43, "start": 0, "len": 1920, "vel": 1.0 },
+            { "key": 45, "start": 1920, "len": 1920, "vel": 1.0 }
+        ]),
+        2,
+    );
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": bass_id, "volume_db": 6.0 }),
+    );
+    // Push master fader +6 dB into the stock -0.3 dBFS master limiter so the
+    // limiter actively trims the hot 808.
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": "master", "volume_db": 6.0 }),
+    );
+
+    let heard = call(&mut d, "hear", json!({}));
+    let drums_mask = heard["masking"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["track"].as_str() == Some(drums_id.as_str()))
+        .unwrap();
+    assert!(
+        drums_mask["masked_pct"].as_f64().unwrap() > 20.0,
+        "buried drums should register masking loss: {drums_mask}"
+    );
+    assert_eq!(drums_mask["culprits"][0]["label"].as_str().unwrap(), "Bass");
+
+    // Snare timing on the stem is clearly +20 ms late, while mix_audibility_ratio
+    // scales down by the track's partial-loudness survival.
+    let snare = find_pad(&heard, 38);
+    let stem_ratio = snare["audibility_ratio"].as_f64().unwrap();
+    let mix_ratio = snare["mix_audibility_ratio"].as_f64().unwrap();
+    assert!(
+        mix_ratio < stem_ratio,
+        "masked snare mix_audibility_ratio ({mix_ratio}) must be scaled below stem ratio ({stem_ratio}): {snare}"
+    );
+
+    // Hot 808 driving the stock -0.3 dBFS master limiter produces measurable GR.
+    assert!(
+        heard["loudness"]["pumping"]["max_gr_db"].as_f64().unwrap() > 1.0,
+        "hot 808 into master limiter should register max_gr_db > 1 dB: {}",
+        heard["loudness"]
+    );
+}

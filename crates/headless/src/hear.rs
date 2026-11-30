@@ -1,18 +1,23 @@
 //! Perceptually calibrated machine "hearing" query (`hear`).
 //!
 //! Renders the requested span in a single stem-tapped offline pass (plus
-//! per-pad isolation on multi-voice drum kits), extracts ground-truth
-//! intended hit times (honoring `swing_warp` and clip looping identically to
-//! `rdaw_engine::compile`), measures each hit's Perceptual Attack Time
-//! (P-center) via `rdaw_analysis::timing`, detects cross-voice flams, and
-//! computes stereo BS.1770-4 loudness + master limiter reduction.
+//! per-pad isolation on multi-voice drum kits), then evaluates:
+//! - Microtiming & Perceptual Attack Time (P-center) via Gammatone bank vs.
+//!   ground-truth MIDI grid + intentional swing, plus cross-voice flams
+//! - Stereo BS.1770-4 loudness, EBU LRA, true peak, master limiter pumping
+//! - ISO 532-2 / Moore–Glasberg ERB time-varying loudness & exact ground-truth
+//!   partial-loudness masking with per-stem/return culprit attribution
+//! - Tonal balance, low-mid mud (150–500 Hz), and presence harshness (2–6 kHz)
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rdaw_analysis::{
-    analyze_stem_timing, detect_flams, lufs_integrated_stereo, onsets, ratio_to_d_prime,
-    timing_jnd_ms, true_peak_db_stereo, AudibilityTier, ExpectedHit, GammatoneBank, HitTiming,
-    TimingReport, DB_FLOOR,
+    analyze_masking, analyze_pumping, analyze_stem_timing, analyze_tonal_balance, detect_flams,
+    lra_stereo, lufs_integrated_stereo, onsets, ratio_to_d_prime, timing_jnd_ms,
+    true_peak_db_stereo, AudibilityTier, AuditoryConfig, AuditoryModel, AuditoryRepresentation,
+    ExpectedHit, GammatoneBank, HitTiming, MaskingCulprit, PumpingReport, StemAuditory,
+    TimingReport, TonalBalanceReport, TrackMasking, DB_FLOOR, MASKING_JND_DB, NOMINAL_SPL_AT_0DBFS,
+    PUMPING_JND_DB, TONAL_EXCESS_JND_DB,
 };
 use rdaw_core::model::swing_warp;
 use rdaw_core::{
@@ -41,8 +46,8 @@ pub struct HearOpts<'a> {
     pub audio: &'a AudioBuffers,
 }
 
-/// Run the full Step-1 perceptual hearing pipeline on `project` without
-/// touching any live document, transport, or audio thread.
+/// Run the perceptual hearing pipeline on `project` without touching any live
+/// document, transport, or audio thread.
 pub fn hear_project<F>(
     project: &Project,
     opts: HearOpts<'_>,
@@ -122,16 +127,91 @@ where
     // 1. Single-pass offline stem render (exact sidechain, sends, master FX).
     let stems: OfflineStems = render_offline_stems(&ep, HEAR_RATE, start, frames, BLOCK_FRAMES);
 
-    // 2. Stereo loudness & master limiter telemetry from the single pass.
+    // 2. Stereo loudness, LRA, true peak, and master-limiter pumping.
     let mix_lufs = opt_db(lufs_integrated_stereo(&stems.master, HEAR_RATE));
+    let mix_lra = lra_stereo(&stems.master, HEAR_RATE).map(|v| round2(f64::from(v)));
     let mix_tp = opt_db(true_peak_db_stereo(&stems.master));
     let pre_tp = opt_db(true_peak_db_stereo(&stems.pre_master_fx));
     let limiter_gr_db = match (pre_tp, mix_tp) {
         (Some(pre), Some(post)) => Some(round2((pre - post).max(0.0))),
         _ => None,
     };
+    let pumping = analyze_pumping(&stems.pre_master_fx, &stems.master, HEAR_RATE);
+
+    // 3. Shared ERB / ISO 532-2 auditory representation for mix, every active
+    //    track stem, and every active wet return bus.
+    let auditory_model = AuditoryModel::new(HEAR_RATE, AuditoryConfig::default());
+    let mix_rep = auditory_model.analyze_stereo(&stems.master);
 
     let selected_set: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
+    struct OwnedStemRep {
+        id: String,
+        label: String,
+        is_return: bool,
+        rep: AuditoryRepresentation,
+    }
+    let mut stem_reps: Vec<OwnedStemRep> = Vec::new();
+    let mut track_sones: HashMap<String, (f64, f64)> = HashMap::new();
+
+    for (idx, track) in render.tracks.iter().enumerate() {
+        if !selected_set.contains(track.id.as_str()) {
+            continue;
+        }
+        let stem_lr = stems.tracks.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+        let rep = auditory_model.analyze_stereo(stem_lr);
+        track_sones.insert(
+            track.id.clone(),
+            (rep.mean_active_sones, rep.mean_active_phons),
+        );
+        stem_reps.push(OwnedStemRep {
+            id: track.id.clone(),
+            label: track.name.clone(),
+            is_return: false,
+            rep,
+        });
+    }
+    for (r_idx, ret) in render.returns.iter().enumerate() {
+        let ret_lr = stems.returns.get(r_idx).map(Vec::as_slice).unwrap_or(&[]);
+        if ret_lr.is_empty() {
+            continue;
+        }
+        let rep = auditory_model.analyze_stereo(ret_lr);
+        if rep.max_short_term_sones >= 0.05 {
+            let label = if ret.name.is_empty() {
+                format!("Return {}", r_idx + 1)
+            } else {
+                format!("Return:{}", ret.name)
+            };
+            stem_reps.push(OwnedStemRep {
+                id: format!("return:{}", ret.id),
+                label,
+                is_return: true,
+                rep,
+            });
+        }
+    }
+
+    let stem_views: Vec<StemAuditory<'_>> = stem_reps
+        .iter()
+        .map(|s| StemAuditory {
+            id: s.id.clone(),
+            label: s.label.clone(),
+            is_return: s.is_return,
+            rep: &s.rep,
+        })
+        .collect();
+
+    // 4. Exact ground-truth partial-loudness masking & tonal balance (mud/harshness).
+    let masking_reports = analyze_masking(&auditory_model, &stem_views);
+    let tonal_report = analyze_tonal_balance(&auditory_model, &mix_rep, &stem_views);
+
+    let survival_by_track: HashMap<&str, f64> = masking_reports
+        .iter()
+        .map(|m| (m.id.as_str(), m.survival))
+        .collect();
+
+    // Per-track loudness rows (BS.1770 LUFS + true peak + ISO 532-2 sones/phons/share).
+    let total_track_sones: f64 = track_sones.values().map(|(s, _)| *s).sum();
     let mut per_track_loudness = Vec::new();
     for (idx, track) in render.tracks.iter().enumerate() {
         if !selected_set.contains(track.id.as_str()) {
@@ -140,12 +220,21 @@ where
         let stem = stems.tracks.get(idx).map(Vec::as_slice).unwrap_or(&[]);
         let lufs = opt_db(lufs_integrated_stereo(stem, HEAR_RATE));
         let tp = opt_db(true_peak_db_stereo(stem));
+        let (sones, phons) = track_sones.get(&track.id).copied().unwrap_or((0.0, 0.0));
+        let share_pct = if total_track_sones > 1e-6 {
+            100.0 * sones / total_track_sones
+        } else {
+            0.0
+        };
         per_track_loudness.push(json!({
             "track": track.id,
             "name": track.name,
             "role": format!("{:?}", track.role).to_lowercase(),
             "lufs": lufs.map(round2),
             "true_peak_db": tp.map(round2),
+            "sones": round2(sones),
+            "phons": round2(phons),
+            "loudness_share_pct": round2(share_pct),
         }));
     }
     per_track_loudness.sort_by(|a, b| {
@@ -154,11 +243,10 @@ where
         lb.total_cmp(&la)
     });
 
-    // 3. Determine active groove pulse IOI across selected tracks for JND.
+    // 5. Microtiming per track (and per drum pad for kit tracks).
     let ref_ioi_ms = infer_reference_ioi_ms(&render, &selected_set, start, end, tempo_bpm);
     let jnd_ms = timing_jnd_ms(ref_ioi_ms);
 
-    // 4. Analyze microtiming per track (and per drum pad for kit tracks).
     let mut voice_results: Vec<VoiceTimingEntry> = Vec::new();
     let samples_per_tick = ep.samples_per_tick;
     let ms_per_tick = 60_000.0 / (tempo_bpm * f64::from(PPQ));
@@ -252,8 +340,6 @@ where
         }
     }
 
-    // 5. Compute inter-voice pulse anchor (median offset across voices with hits)
-    // so relative pocket lag is visible even when every sample has slight attack rise.
     let mut active_means: Vec<f64> = voice_results
         .iter()
         .filter(|v| !v.report.hits.is_empty())
@@ -274,7 +360,6 @@ where
         .collect();
     let flams = detect_flams(&flam_inputs);
 
-    // Sort timing voices: highest audibility_ratio first.
     voice_results.sort_by(|a, b| {
         b.report
             .audibility_ratio
@@ -282,13 +367,29 @@ where
     });
 
     // 7. Build compact JSON & plain-English summary.
-    let summary = build_summary(&voice_results, &flams, mix_lufs, limiter_gr_db);
+    let summary = build_summary(
+        &voice_results,
+        &flams,
+        &masking_reports,
+        &tonal_report,
+        &pumping,
+        mix_lufs,
+        limiter_gr_db,
+    );
 
     let timing_json: Vec<Value> = voice_results
         .iter()
         .map(|v| {
             let r = &v.report;
             let rel_ms = r.mean_offset_ms - pulse_anchor_ms;
+            let survival = survival_by_track
+                .get(v.track_id.as_str())
+                .copied()
+                .unwrap_or(1.0);
+            let masked_in_mix = survival < 0.35;
+            let mix_ratio = r.audibility_ratio * survival.clamp(0.15, 1.0);
+            let mix_tier = AudibilityTier::from_ratio(mix_ratio);
+
             let mut worst: Vec<&HitTiming> = r.hits.iter().collect();
             worst.sort_by(|a, b| b.total_offset_ms.abs().total_cmp(&a.total_offset_ms.abs()));
             let worst_json: Vec<Value> = worst
@@ -318,6 +419,10 @@ where
                 "audibility_ratio": round2(r.audibility_ratio),
                 "d_prime": round2(r.d_prime),
                 "tier": r.tier.as_str(),
+                "mix_survival_pct": round2(survival * 100.0),
+                "masked_in_mix": masked_in_mix,
+                "mix_audibility_ratio": round2(mix_ratio),
+                "mix_tier": mix_tier.as_str(),
                 "pattern": r.pattern.as_str(),
                 "worst_hits": worst_json,
             });
@@ -357,6 +462,67 @@ where
         })
         .collect();
 
+    let masking_json: Vec<Value> = masking_reports
+        .iter()
+        .map(|m| {
+            json!({
+                "track": m.id,
+                "name": m.label,
+                "survival_pct": round2(m.survival * 100.0),
+                "masked_pct": round2(m.masked_pct),
+                "effective_attenuation_db": round2(m.effective_attenuation_db),
+                "unmasked_sones": round2(m.unmasked_sones),
+                "partial_sones": round2(m.partial_sones),
+                "top_masked_region": m.top_masked_region.map(|r| r.label()),
+                "culprits": culprits_to_json(&m.culprits),
+                "jnd_db": round2(m.jnd_db),
+                "audibility_ratio": round2(m.audibility_ratio),
+                "d_prime": round2(m.d_prime),
+                "tier": m.tier.as_str(),
+            })
+        })
+        .collect();
+
+    let tonal_json = json!({
+        "regions_vs_pink_db": {
+            "sub": round2(tonal_report.region_offset_db[0]),
+            "low_mid": round2(tonal_report.region_offset_db[1]),
+            "mid": round2(tonal_report.region_offset_db[2]),
+            "presence": round2(tonal_report.region_offset_db[3]),
+            "air": round2(tonal_report.region_offset_db[4]),
+        },
+        "mud": {
+            "band_hz": "150-500",
+            "excess_db": round2(tonal_report.mud_excess_db),
+            "crowding_stems": tonal_report.low_mid_crowding,
+            "jnd_db": round2(tonal_report.jnd_db),
+            "audibility_ratio": round2(tonal_report.mud_audibility_ratio),
+            "d_prime": round2(tonal_report.mud_d_prime),
+            "tier": tonal_report.mud_tier.as_str(),
+            "culprits": culprits_to_json(&tonal_report.mud_culprits),
+        },
+        "harshness": {
+            "band_hz": "2000-6000",
+            "excess_db": round2(tonal_report.harshness_excess_db),
+            "jnd_db": round2(tonal_report.jnd_db),
+            "audibility_ratio": round2(tonal_report.harshness_audibility_ratio),
+            "d_prime": round2(tonal_report.harshness_d_prime),
+            "tier": tonal_report.harshness_tier.as_str(),
+            "culprits": culprits_to_json(&tonal_report.harshness_culprits),
+        },
+    });
+
+    let pumping_json = json!({
+        "max_gr_db": round2(pumping.max_gain_reduction_db),
+        "mean_gr_db": round2(pumping.mean_gain_reduction_db),
+        "pumping_depth_db": round2(pumping.pumping_depth_db),
+        "dominant_rate_hz": pumping.dominant_rate_hz.map(round2),
+        "jnd_db": round2(pumping.jnd_db),
+        "audibility_ratio": round2(pumping.audibility_ratio),
+        "d_prime": round2(pumping.d_prime),
+        "tier": pumping.tier.as_str(),
+    });
+
     Ok(json!({
         "summary": summary,
         "range": { "start": start, "end": end },
@@ -366,16 +532,26 @@ where
             "timing_jnd_ms": round2(jnd_ms),
             "ref_ioi_ms": round2(ref_ioi_ms),
             "pulse_anchor_ms": round2(pulse_anchor_ms),
-            "basis": "Friberg & Sundberg (1995) provisional floor 6 ms / 2.5% IOI",
+            "spl_at_0dbfs": NOMINAL_SPL_AT_0DBFS,
+            "masking_jnd_db": MASKING_JND_DB,
+            "tonal_jnd_db": TONAL_EXCESS_JND_DB,
+            "pumping_jnd_db": PUMPING_JND_DB,
+            "basis": "Friberg & Sundberg (1995) timing; Moore-Glasberg / ISO 532-2 loudness & masking; Toole & Olive (1988) EQ; Viemeister (1979) pumping",
             "provisional": true,
         },
         "loudness": {
             "mix_lufs": mix_lufs.map(round2),
+            "mix_lra_lu": mix_lra,
             "mix_true_peak_db": mix_tp.map(round2),
             "pre_master_peak_db": pre_tp.map(round2),
             "master_limiter_reduction_db": limiter_gr_db,
+            "mix_sones": round2(mix_rep.mean_active_sones),
+            "mix_phons": round2(mix_rep.mean_active_phons),
+            "pumping": pumping_json,
             "per_track": per_track_loudness,
         },
+        "masking": masking_json,
+        "tonal_balance": tonal_json,
         "timing": timing_json,
         "flams": flams_json,
     }))
@@ -391,9 +567,24 @@ struct VoiceTimingEntry {
     report: TimingReport,
 }
 
+fn culprits_to_json(cs: &[MaskingCulprit]) -> Vec<Value> {
+    cs.iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "label": c.label,
+                "share_pct": round2(c.share_pct),
+            })
+        })
+        .collect()
+}
+
 fn build_summary(
     voices: &[VoiceTimingEntry],
     flams: &[rdaw_analysis::FlamEvent],
+    masking: &[TrackMasking],
+    tonal: &TonalBalanceReport,
+    pumping: &PumpingReport,
     mix_lufs: Option<f64>,
     limiter_gr_db: Option<f64>,
 ) -> String {
@@ -436,6 +627,72 @@ fn build_summary(
             ));
         }
     }
+    for m in masking.iter().take(2) {
+        if matches!(m.tier, AudibilityTier::Clear | AudibilityTier::Obvious) {
+            let reg = m
+                .top_masked_region
+                .map(|r| r.label())
+                .unwrap_or("broadband");
+            let culprit = m
+                .culprits
+                .first()
+                .map(|c| format!("{} ({:.0}%)", c.label, c.share_pct))
+                .unwrap_or_else(|| "mix".to_string());
+            notes.push(format!(
+                "{} is {:.0}% masked ({:.1} dB, {}) in {} by {}",
+                m.label,
+                m.masked_pct,
+                m.effective_attenuation_db,
+                m.tier.as_str(),
+                reg,
+                culprit
+            ));
+        }
+    }
+    if matches!(
+        tonal.mud_tier,
+        AudibilityTier::Clear | AudibilityTier::Obvious
+    ) {
+        let culprit = tonal
+            .mud_culprits
+            .first()
+            .map(|c| format!(" (led by {})", c.label))
+            .unwrap_or_default();
+        notes.push(format!(
+            "low-mid mud {:+.1} dB in 150-500 Hz ({}){culprit}",
+            tonal.mud_excess_db,
+            tonal.mud_tier.as_str(),
+        ));
+    }
+    if matches!(
+        tonal.harshness_tier,
+        AudibilityTier::Clear | AudibilityTier::Obvious
+    ) {
+        let culprit = tonal
+            .harshness_culprits
+            .first()
+            .map(|c| format!(" (led by {})", c.label))
+            .unwrap_or_default();
+        notes.push(format!(
+            "presence harshness {:+.1} dB in 2-6 kHz ({}){culprit}",
+            tonal.harshness_excess_db,
+            tonal.harshness_tier.as_str(),
+        ));
+    }
+    if matches!(
+        pumping.tier,
+        AudibilityTier::Clear | AudibilityTier::Obvious
+    ) {
+        let rate_str = pumping
+            .dominant_rate_hz
+            .map(|r| format!(" @ {r:.1} Hz"))
+            .unwrap_or_default();
+        notes.push(format!(
+            "master limiter pumping {:.1} dB{rate_str} ({})",
+            pumping.pumping_depth_db,
+            pumping.tier.as_str(),
+        ));
+    }
     let level_note = match (mix_lufs, limiter_gr_db) {
         (Some(l), Some(gr)) if gr >= 1.0 => {
             format!("Mix {l:.1} LUFS (master limiter trimming {gr:.1} dB)")
@@ -444,9 +701,7 @@ fn build_summary(
         (None, _) => "Mix is silent".to_string(),
     };
     if notes.is_empty() {
-        format!(
-            "No timing deviations above human threshold (all measured voices imperceptible). {level_note}."
-        )
+        format!("No timing, masking, tonal, or pumping issues above human threshold. {level_note}.")
     } else {
         format!("{}. {level_note}.", notes.join("; "))
     }
@@ -568,9 +823,6 @@ fn extract_pattern_hits_by_key(
                     continue;
                 }
 
-                // Nearest musical grid inside the pattern: keep exact triplet
-                // multiples (160 ticks = 1/16T) un-snapped so intentional
-                // triplets aren't misread as off-grid 16ths.
                 let step_tick =
                     if note.start.is_multiple_of(160) && !note.start.is_multiple_of(STEP_TICKS) {
                         note.start
@@ -605,8 +857,6 @@ fn extract_pattern_hits_by_key(
     by_key
 }
 
-/// Extract deduplicated onset times for a melodic/chordal track (simultaneous
-/// chord notes at the same tick collapse into one onset).
 fn extract_melodic_hits(
     project: &Project,
     track: &Track,
@@ -640,8 +890,6 @@ fn extract_melodic_hits(
     dedup
 }
 
-/// Render a single drum pad (`pad_key`) on `track_id` isolated from every other
-/// pad on the same kit track, preserving the track's insert FX chain.
 #[allow(clippy::too_many_arguments)]
 fn render_isolated_pad_mono<F>(
     project: &Project,
@@ -657,12 +905,10 @@ where
     F: FnMut(&Project, &mut EngineProject),
 {
     let mut iso = project.clone();
-    // Mute every other track so only this track renders.
     for t in &mut iso.tracks {
         t.mute = t.id != track_id;
         t.solo = false;
     }
-    // Keep only notes matching `pad_key` in patterns referenced by this track.
     let mut used_patterns: BTreeSet<String> = BTreeSet::new();
     if let Some(track) = iso.tracks.get(track_idx) {
         for clip in &track.clips {
@@ -692,7 +938,6 @@ where
     stereo_to_mono(stem_lr)
 }
 
-/// Fallback audio-clip timing when a track holds only audio clips (no MIDI).
 fn analyze_audio_clip_timing(
     mono: &[f32],
     rate: u32,
@@ -773,9 +1018,6 @@ fn analyze_audio_clip_timing(
     }
 }
 
-/// Infer the active groove pulse IOI (ms) from note subdivisions in the range.
-/// When 16ths are active, uses 16th IOI; when 8ths are active, uses 8th IOI;
-/// otherwise uses 8th-note half-beat IOI (at 120 BPM = 250 ms → 6.25 ms JND).
 fn infer_reference_ioi_ms(
     project: &Project,
     selected: &BTreeSet<&str>,
@@ -826,8 +1068,6 @@ fn infer_reference_ioi_ms(
     } else if has_8th {
         step_ms * 2.0
     } else {
-        // Quarter-note beat pulse capped at 8th-note comparison floor so sparse
-        // 2-and-4 snare patterns keep a musical groove reference.
         (step_ms * 2.0).max(240.0)
     }
 }
