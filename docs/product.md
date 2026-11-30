@@ -249,3 +249,13 @@ CLAP plugins · AI mastering (Phase 1) · stems and MIDI export · tempo changes
 ## 9. Later phases (from idea.md)
 - **Phase 1:** VST3 hosting (first version built 2026-11-25, see architecture.md Deviations) + CLAP hosting (VST3 SDK is MIT since v3.8, Oct 2025; Rust hosting: `clack-host` for CLAP, VST3 via the SDK over FFI), AI mastering, MIDI keyboard, Mac build.
 - **Someday:** audio generation (cloud or local), audio-to-audio.
+
+## Agent Studio (alternate workspace)
+
+An optional conversation-first workspace for the same editable project. The
+classic DAW stays the default and remains one click away. Agent Studio puts the
+shared chat, live project playback and real history previews first; it uses the
+existing Project menu for new/open/save. Listening to a past moment is
+read-only until the user restores it. Model replies can optionally present
+interactive musical suggestions; the user chooses whether to send a suggestion.
+No separate audio generation service or duplicate project format.

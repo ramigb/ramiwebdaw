@@ -23,6 +23,7 @@ import { hero5Plan } from "./plans/hero5";
 import { hero6Plan } from "./plans/hero6";
 import { hero4Plan } from "./plans/hero4";
 import { anotherBasslinePlan } from "./plans/anotherBassline";
+import { STUDIO_UI_PROMPT } from "./a2ui";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart =
@@ -295,6 +296,10 @@ export const SCRIPTED_PLANS: Record<string, ScriptedPlanSource> = {
   hero5: hero5Plan,
   hero6: hero6Plan,
   "another-bassline": anotherBasslinePlan,
+  "studio-demo": [
+    { toolCalls: [{ name: "set_tempo", args: { bpm: 96 } }] },
+    { text: "Tempo set to 96. Choose a groove.\n" + STUDIO_UI_PROMPT.match(/```a2ui\n[\s\S]+?\n```/)![0] },
+  ],
   demo: [
     { toolCalls: [{ name: "set_tempo", args: { bpm: 100 } }] },
     { text: "Tempo set to 100." },
