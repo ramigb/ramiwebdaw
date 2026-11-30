@@ -22,6 +22,7 @@ Read before working: `docs/product.md` (what), `docs/architecture.md` (how), `do
 - Regenerate `ui/src/gen/` after changing commands (`rdaw-headless --dump-schema`). Never hand-edit it.
 - Changing the architecture? Log it under "Deviations" in `docs/architecture.md`.
 - **Real-LLM evals (`evals/`) cost quota/money: never run them without Rami's explicit OK** (state calls × model first).
+- **Before every release** (Rami, 2026-11-30): bump the version (`src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, its line in `src-tauri/Cargo.lock`), then check `README.md` and `site/` for the old version number and features that changed (`rg -n "<old version>" README.md site/ docs/`), and add a plain "What's new" to the draft release notes. Same checklist sits at the top of `.github/workflows/release.yml`.
 - Machine facts (which OS builds what, other checkouts, test devices) are in `AGENTS.local.md` (gitignored; see `AGENTS.md` "This machine"). Rami checks the desktop app on Windows per milestone.
 
 ## Several agents, one reviewer

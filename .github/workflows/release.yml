@@ -1,6 +1,9 @@
 # Builds the desktop app and attaches it to a DRAFT GitHub release.
 # Nothing is public until someone opens the draft on GitHub and clicks Publish.
 # Run it from the Actions tab (Release → Run workflow) or push a tag like v0.1.0.
+# Before a release: bump the version (src-tauri/tauri.conf.json, src-tauri/Cargo.toml,
+# its line in src-tauri/Cargo.lock), then grep README.md and site/ for the old version
+# and stale feature text; add "What's new" to the draft notes.
 name: Release
 on:
   workflow_dispatch:

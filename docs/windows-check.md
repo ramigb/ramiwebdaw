@@ -45,7 +45,7 @@ npm install
 npm run tauri build
 ```
 
-The installer lands in `src-tauri/target/release/bundle/nsis/RamiWebDAW_0.1.0_x64-setup.exe`.
+The installer lands in `src-tauri/target/release/bundle/nsis/RamiWebDAW_<version>_x64-setup.exe`.
 It installs per user (no admin prompt) and shows the AGPL-3.0 license page.
 Then run the M16 Windows check: install on a clean user, make a track with and
 without the agent, use dice + history + a branch, invite a friend, export, share.
