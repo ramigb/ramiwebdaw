@@ -185,6 +185,7 @@ From lowest to highest precedence:
 | `block_size` | read-only | Frame count of the current audio block |
 | `sample_index` | read-only | Monotonic sample counter since VM creation (`0, 1, 2, ...`) |
 | `time_sec` | read-only | `sample_index / sample_rate` in seconds |
+| `playing` | read-only | `1.0` while the transport plays, `0.0` when stopped. Effects keep running when stopped (so reverb and delay tails ring out); multiply any sound the program makes on its own (`noise()` hiss, crackle, oscillators) by a smoothed `playing` so it stops with the beat |
 | `out_l`, `out_r` | read/write | Current stereo output frame (pre-initialized to `in_l`, `in_r` each sample) |
 
 ### 3.7 Built-in Functions & Intrinsics
@@ -446,7 +447,7 @@ Top-level:
 
 Statements: let x = e; | x =/+=/-=/*=//= e; | buf[i] = e; | if c {} else {} | while c {} | for (init; c; step) {} | break; | continue; | return [e];
 Consts: pi, tau, e
-Globals: sample_rate, tempo_bpm (20..400), block_size, sample_index, time_sec, out_l, out_r
+Globals: sample_rate, tempo_bpm (20..400), block_size, sample_index, time_sec, playing (1 playing / 0 stopped), out_l, out_r
 Built-ins:
   noise()
   sin cos tan asin acos atan sinh cosh tanh

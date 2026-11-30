@@ -108,7 +108,11 @@ Pandora DSP syntax:
 - `state <id> = 0.0;` (persistent scalar) and `state <buf>[N];` (persistent ring/FFT buffer)
 - Helper functions `fn foo(a, b) { return ...; }`, optional `fn init() { ... }`,
   and required `fn process(in_l, in_r) { out_l = ...; out_r = ...; }`.
-- Globals: `sample_rate`, `tempo_bpm`, `block_size`, `sample_index`, `time_sec`, `pi`, `tau`, `e`.
+- Globals: `sample_rate`, `tempo_bpm`, `block_size`, `sample_index`, `time_sec`, `playing`, `pi`, `tau`, `e`.
+- Effects keep running when the beat is stopped. Any sound a program makes on its own
+  (`noise()` hiss or crackle, an oscillator) must be multiplied by a smoothed `playing`
+  (1 while playing, 0 when stopped) so it stops with the beat: `state gate = 0.0;` at the
+  top, `gate += 0.001 * (playing - gate);` in `process`, then `noise() * amt * gate`. Never gate the dry signal or a reverb/delay tail.
 - Built-ins: `sin`, `cos`, `tan`, `tanh`, `exp`, `log`, `log2`, `log10`, `pow`, `sqrt`,
   `abs`, `floor`, `ceil`, `round`, `fract`, `sign`, `min`, `max`, `clamp`, `lerp`,
   `smoothstep`, `mod`, `hypot`, `atan2`, `db2lin`, `lin2db`, `mtof`, `ftom`, `noise`,

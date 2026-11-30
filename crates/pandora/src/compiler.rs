@@ -131,6 +131,7 @@ pub enum GlobalVar {
     TimeSec,
     OutL,
     OutR,
+    Playing,
 }
 
 /// One VM bytecode instruction.
@@ -362,6 +363,11 @@ pub fn compile_ast(src: &str, ast: &ProgramAst) -> Result<CompiledProgram, Compi
         symbols.insert(a.name.clone(), TopSymbol::Array(i as u16));
         array_sizes.push(a.size);
     }
+
+    // Added after user names: programs saved before `playing` existed may declare their own.
+    symbols
+        .entry("playing".into())
+        .or_insert(TopSymbol::Global(GlobalVar::Playing));
 
     // Register user functions first (so functions can call each other, though we compile in order and patch calls)
     let mut fn_index: HashMap<String, usize> = HashMap::new();
