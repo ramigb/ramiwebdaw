@@ -23,6 +23,7 @@ import {
 } from "solid-js";
 import { runTurn, type AgentEvent } from "./agent/loop";
 import {
+  CLI_EFFORTS,
   CLI_MODELS,
   CLI_PREFIX,
   runCliTurn,
@@ -130,6 +131,7 @@ export default function AgentPanel(props: {
   const [cliAgents, setCliAgents] = createSignal<CliAgentInfo[]>([]);
   const [model, setModel] = createSignal(saved?.model ?? "");
   const [baseURL, setBaseURL] = createSignal(saved?.baseURL ?? "");
+  const [effort, setEffort] = createSignal(saved?.effort ?? "");
   const [messages, setMessages] = createSignal<ChatMessage[]>([]);
   const [prompt, setPrompt] = createSignal("");
   const [error, setError] = createSignal<UiError | null>(null);
@@ -259,6 +261,7 @@ export default function AgentPanel(props: {
       provider: provider(),
       model: model(),
       ...(baseURL() !== "" ? { baseURL: baseURL() } : {}),
+      ...(effort() !== "" ? { effort: effort() } : {}),
     });
 
   const pickProvider = (id: string) => {
@@ -373,6 +376,7 @@ export default function AgentPanel(props: {
             agent: cli.id,
             label: cli.label,
             model: model() === "" ? undefined : model(),
+            effort: effort() === "" ? undefined : effort(),
             system: systemPrompt,
             history: history.map((h) => ({ role: h.role, content: String(h.content) })),
             prompt: text,
@@ -551,6 +555,31 @@ export default function AgentPanel(props: {
               </select>
             </Show>
           </label>
+          <Show when={cliAgent()}>
+            <label class="agent-field">
+              Effort
+              <select
+                data-testid="agent-effort"
+                title="How hard the agent thinks and how much it does. Higher = more steps, slower, uses more of your plan."
+                value={effort()}
+                onChange={(e) => {
+                  setEffort(e.currentTarget.value);
+                  persist();
+                }}
+              >
+                <option value="" selected={effort() === ""}>
+                  Default
+                </option>
+                <For each={CLI_EFFORTS}>
+                  {(l) => (
+                    <option value={l} selected={effort() === l}>
+                      {l}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+          </Show>
           <Show when={info()?.needsBaseUrl === true}>
             <label class="agent-field">
               Base URL

@@ -9,6 +9,7 @@
  * the browser.
  */
 import { chipText } from "./chips";
+import { withPromptContext } from "./promptContext";
 import type { AgentEvent } from "./loop";
 import type { Command, Transport } from "../transport/transport";
 
@@ -25,7 +26,7 @@ export interface CliRunner {
   list(): Promise<CliAgentInfo[]>;
   /** Resolves when the CLI exits (code null = stopped or timed out). */
   start(
-    o: { run: number; agent: string; prompt: string; system: string; model?: string },
+    o: { run: number; agent: string; prompt: string; system: string; model?: string; effort?: string },
     onLine: (line: string) => void,
   ): Promise<{ code: number | null; stderr: string }>;
   stop(run: number): Promise<void>;
@@ -39,6 +40,9 @@ export const CLI_MODELS: Record<string, { models: string[]; defaultModel?: strin
   claude: { models: ["sonnet", "opus", "haiku"], defaultModel: "sonnet" },
   codex: { models: [] },
 };
+
+/** Effort levels both CLIs accept (cli_agent.rs EFFORTS); "" = the CLI's default. */
+export const CLI_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (typeof v === "object" && v !== null ? (v as Obj) : {});
@@ -161,6 +165,7 @@ export async function runCliTurn(o: {
   agent: string;
   label: string;
   model?: string;
+  effort?: string;
   system: string;
   history: { role: string; content: string }[];
   prompt: string;
@@ -169,6 +174,11 @@ export async function runCliTurn(o: {
 }): Promise<void> {
   const run = Date.now() * 1000 + Math.floor(Math.random() * 1000);
   const parser = cliParser(o.agent);
+  const prompt = await withPromptContext(o.transport, cliPrompt(o.history, o.prompt));
+  if (o.signal.aborted) {
+    o.onEvent({ type: "done", stopped: true });
+    return;
+  }
   const stop = () => void o.runner.stop(run).catch(() => {});
   // MCP edits share the in-app agent's origin, so this tx makes the whole reply one undo step.
   const tx = (cmd: string, args: Record<string, unknown>) =>
@@ -185,11 +195,15 @@ export async function runCliTurn(o: {
   }
   o.signal.addEventListener("abort", stop, { once: true });
   try {
+    if (o.signal.aborted) {
+      o.onEvent({ type: "done", stopped: true });
+      return;
+    }
     let exit: { code: number | null; stderr: string };
     try {
       exit = await o.runner.start(
-      { run, agent: o.agent, prompt: cliPrompt(o.history, o.prompt), system: o.system + CLI_SYSTEM_NOTE, model: o.model },
-      (line) => parser.feed(line).forEach(o.onEvent),
+        { run, agent: o.agent, prompt, system: o.system + CLI_SYSTEM_NOTE, model: o.model, effort: o.effort },
+        (line) => parser.feed(line).forEach(o.onEvent),
       );
     } catch (e) {
       // Not installed, MCP failed to start: the host's message says how to fix it.

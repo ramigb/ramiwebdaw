@@ -316,8 +316,23 @@ pub struct RunSpec {
     pub system: String,
     /// Model alias/id; None = the CLI's own default.
     pub model: Option<String>,
+    /// Effort level (one of EFFORTS); None = the CLI's own default.
+    pub effort: Option<String>,
     pub mcp_url: String,
     pub mcp_token: String,
+}
+
+/// Levels both CLIs accept (Claude `--effort`, Codex `model_reasoning_effort`).
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn check_effort(effort: &Option<String>) -> Result<(), String> {
+    match effort {
+        Some(e) if !EFFORTS.contains(&e.as_str()) => Err(format!(
+            "\"effort\" must be one of {} (or omitted for the CLI's default); got \"{e}\".",
+            EFFORTS.join(", ")
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn check_model(model: &Option<String>) -> Result<(), String> {
@@ -343,8 +358,12 @@ pub type Built = (Vec<String>, Vec<(String, String)>, String);
 pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
     agent(&spec.agent)?;
     check_model(&spec.model)?;
+    check_effort(&spec.effort)?;
     let s = |v: &str| v.to_string();
     let io = |e: std::io::Error| format!("could not write the agent's temp files: {e}");
+    // Both clients receive the DAW rules as instructions, not chat history.
+    let system = dir.join("system.md");
+    std::fs::write(&system, &spec.system).map_err(io)?;
     match spec.agent.as_str() {
         "claude" => {
             let mcp = dir.join("mcp.json");
@@ -358,8 +377,6 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
                 .to_string(),
             )
             .map_err(io)?;
-            let system = dir.join("system.md");
-            std::fs::write(&system, &spec.system).map_err(io)?;
             let mut args = vec![
                 s("-p"),
                 s("--output-format"),
@@ -386,6 +403,9 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
             if let Some(m) = &spec.model {
                 args.extend([s("--model"), m.clone()]);
             }
+            if let Some(e) = &spec.effort {
+                args.extend([s("--effort"), e.clone()]);
+            }
             Ok((args, vec![], spec.prompt.clone()))
         }
         "codex" => {
@@ -400,6 +420,11 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
                 s("read-only"),
                 s("-c"),
                 s("approval_policy=never"),
+                // Give Codex its own DAW-specific base instructions. Using a
+                // file rather than a multiline -c value keeps Windows .cmd
+                // shims from mangling the prompt or hitting argv length limits.
+                s("-c"),
+                format!("model_instructions_file={}", system.display()),
                 s("-c"),
                 format!("mcp_servers.rdaw.url={}", spec.mcp_url),
                 s("-c"),
@@ -418,12 +443,14 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
             if let Some(m) = &spec.model {
                 args.extend([s("-m"), m.clone()]);
             }
+            if let Some(e) = &spec.effort {
+                args.extend([s("-c"), format!("model_reasoning_effort={e}")]);
+            }
             args.push(s("-"));
-            let stdin = format!("{}\n\n---\n\n{}", spec.system, spec.prompt);
             Ok((
                 args,
                 vec![(s("RDAW_MCP_TOKEN"), spec.mcp_token.clone())],
-                stdin,
+                spec.prompt.clone(),
             ))
         }
         _ => unreachable!("agent() validated the id"),
@@ -681,6 +708,7 @@ mod tests {
             prompt: "make a beat".into(),
             system: "SYS".into(),
             model: Some("sonnet".into()),
+            effort: Some("high".into()),
             mcp_url: "http://127.0.0.1:4848/mcp".into(),
             mcp_token: "tok123".into(),
         }
@@ -727,22 +755,32 @@ mod tests {
         let deny = &args[args.iter().position(|a| a == "--disallowedTools").unwrap() + 1];
         assert!(deny.contains("mcp__rdaw__set_mcp_server") && deny.contains("mcp__rdaw__end_tx"));
         assert!(args.windows(2).any(|w| w == ["--model", "sonnet"]));
+        assert!(args.windows(2).any(|w| w == ["--effort", "high"]));
         assert!(
             !args.iter().any(|a| a.contains("tok123")),
             "token never on argv"
         );
         assert!(env.is_empty());
         assert_eq!(stdin, "make a beat");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("system.md")).unwrap(),
+            "SYS"
+        );
         let mcp = std::fs::read_to_string(dir.join("mcp.json")).unwrap();
         assert!(mcp.contains("Bearer tok123") && mcp.contains("4848/mcp"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn codex_gets_token_by_env_and_system_on_stdin() {
-        let dir = std::env::temp_dir().join("rdaw-cli-test-codex");
+    fn codex_gets_token_by_env_and_system_from_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("rdaw cli test codex");
         std::fs::create_dir_all(&dir).unwrap();
-        let (args, env, stdin) = build(&spec("codex"), &dir).unwrap();
+        let spec = RunSpec {
+            system: "Make music.\nUse \"rdaw\" only.\n".into(),
+            ..spec("codex")
+        };
+        let (args, env, stdin) = build(&spec, &dir).unwrap();
         assert_eq!(args.last().unwrap(), "-");
         assert!(args
             .iter()
@@ -763,8 +801,20 @@ mod tests {
             env,
             vec![("RDAW_MCP_TOKEN".to_string(), "tok123".to_string())]
         );
-        assert!(stdin.starts_with("SYS") && stdin.ends_with("make a beat"));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(stdin, "make a beat");
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["-c", "model_reasoning_effort=high"]));
+        assert!(args.iter().any(|a| a
+            == &format!(
+                "model_instructions_file={}",
+                dir.join("system.md").display()
+            )));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("system.md")).unwrap(),
+            spec.system
+        );
+        assert!(!args.iter().any(|a| a.contains("Make music.")));
     }
 
     #[test]
@@ -788,6 +838,15 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("\"model\" must be"), "{e}");
+        let e = build(
+            &RunSpec {
+                effort: Some("turbo".into()),
+                ..spec("codex")
+            },
+            &dir,
+        )
+        .unwrap_err();
+        assert!(e.contains("low, medium, high, xhigh, max"), "{e}");
     }
 
     /// A fake CLI (a shell script) streams lines, reads stdin, and exits.

@@ -84,6 +84,8 @@ export interface AgentModelChoice {
   provider: string;
   model: string;
   baseURL?: string;
+  /** CLI agents only; absent = the CLI's own default. */
+  effort?: string;
 }
 
 /** The saved provider/model choice, or null if unset or unreadable. */
@@ -102,6 +104,7 @@ export function loadModelChoice(): AgentModelChoice | null {
       provider: parsed.provider,
       model: parsed.model,
       baseURL: typeof parsed.baseURL === "string" ? parsed.baseURL : undefined,
+      effort: typeof parsed.effort === "string" ? parsed.effort : undefined,
     };
   } catch {
     return null;

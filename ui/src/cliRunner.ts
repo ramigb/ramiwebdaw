@@ -22,7 +22,7 @@ export class TauriCliRunner implements CliRunner {
   }
 
   async start(
-    o: { run: number; agent: string; prompt: string; system: string; model?: string },
+    o: { run: number; agent: string; prompt: string; system: string; model?: string; effort?: string },
     onLine: (line: string) => void,
   ): Promise<{ code: number | null; stderr: string }> {
     let resolve!: (r: { code: number | null; stderr: string }) => void;
@@ -43,7 +43,7 @@ export class TauriCliRunner implements CliRunner {
       },
     );
     try {
-      await invoke("cli_agent_start", { ...o, model: o.model ?? null });
+      await invoke("cli_agent_start", { ...o, model: o.model ?? null, effort: o.effort ?? null });
       return await done;
     } finally {
       off();

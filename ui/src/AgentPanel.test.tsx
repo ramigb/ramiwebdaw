@@ -274,8 +274,10 @@ describe("CLI agents (Claude Code / Codex on this computer)", () => {
   it("picks Claude Code, needs no key, and saves its reply in the chat", async () => {
     const transport = new FakeTransport();
     vi.spyOn(transport, "dispatch");
+    const r = runner(true);
+    const start = vi.spyOn(r, "start");
     const { getByTestId, queryByTestId } = render(() => (
-      <AgentPanel transport={transport} open={() => true} keyStore={new MemoryKeyStore()} cliRunner={runner(true)} />
+      <AgentPanel transport={transport} open={() => true} keyStore={new MemoryKeyStore()} cliRunner={r} />
     ));
     const select = getByTestId("agent-provider") as HTMLSelectElement;
     await waitFor(() => expect(select.querySelector('option[value="cli:claude"]')).not.toBeNull());
@@ -283,6 +285,8 @@ describe("CLI agents (Claude Code / Codex on this computer)", () => {
     await waitFor(() => expect(getByTestId("agent-cli-note").textContent).toContain("your own subscription"));
     expect(queryByTestId("agent-key-state")).toBeNull();
     expect((getByTestId("agent-model") as HTMLInputElement).value).toBe("sonnet");
+    expect((getByTestId("agent-effort") as HTMLSelectElement).value).toBe("");
+    fireEvent.change(getByTestId("agent-effort"), { target: { value: "high" } });
 
     fireEvent.input(getByTestId("agent-prompt"), { target: { value: "slower please" } });
     fireEvent.click(getByTestId("agent-send"));
@@ -291,6 +295,7 @@ describe("CLI agents (Claude Code / Codex on this computer)", () => {
       text: "Tempo set.",
       chips: ["Set tempo to 85 BPM"],
     });
+    expect(start.mock.calls[0][0]).toMatchObject({ model: "sonnet", effort: "high" });
   });
 
   it("says plainly when the CLI is not installed", async () => {
