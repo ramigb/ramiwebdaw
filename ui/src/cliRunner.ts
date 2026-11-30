@@ -6,10 +6,19 @@ import type { CliAgentInfo, CliRunner } from "./agent/cli";
 export class TauriCliRunner implements CliRunner {
   async list(): Promise<CliAgentInfo[]> {
     const v = await invoke<unknown>("cli_agents");
-    return (Array.isArray(v) ? v : []).filter(
-      (a): a is CliAgentInfo =>
-        typeof a?.id === "string" && typeof a?.label === "string" && typeof a?.installed === "boolean",
-    );
+    return (Array.isArray(v) ? v : [])
+      .filter(
+        (a) => typeof a?.id === "string" && typeof a?.label === "string" && typeof a?.installed === "boolean",
+      )
+      .map((a) => ({
+        id: a.id,
+        label: a.label,
+        installed: a.installed,
+        ...(Array.isArray(a.models) && a.models.length > 0
+          ? { models: a.models.filter((m: unknown) => typeof m === "string") }
+          : {}),
+        ...(typeof a.default_model === "string" ? { defaultModel: a.default_model } : {}),
+      }));
   }
 
   async start(

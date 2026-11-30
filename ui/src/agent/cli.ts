@@ -16,6 +16,9 @@ export interface CliAgentInfo {
   id: string;
   label: string;
   installed: boolean;
+  /** The CLI's own model list (Codex reads its models cache). */
+  models?: string[];
+  defaultModel?: string;
 }
 
 export interface CliRunner {

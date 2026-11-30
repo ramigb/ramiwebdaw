@@ -304,6 +304,25 @@ describe("CLI agents (Claude Code / Codex on this computer)", () => {
     expect(getByTestId("agent-status").textContent).toBe("Not installed");
   });
 
+  it("Codex's own model list fills the model dropdown, its default picked", async () => {
+    const r: CliRunner = {
+      ...runner(true),
+      list: async () => [
+        { id: "codex", label: "Codex CLI", installed: true, models: ["gpt-a", "gpt-b"], defaultModel: "gpt-b" },
+      ],
+    };
+    const { getByTestId } = render(() => (
+      <AgentPanel transport={new FakeTransport()} open={() => true} keyStore={new MemoryKeyStore()} cliRunner={r} />
+    ));
+    const select = getByTestId("agent-provider") as HTMLSelectElement;
+    await waitFor(() => expect(select.querySelector('option[value="cli:codex"]')).not.toBeNull());
+    fireEvent.change(select, { target: { value: "cli:codex" } });
+    await waitFor(() => expect(getByTestId("agent-model").tagName).toBe("SELECT"));
+    const model = getByTestId("agent-model") as HTMLSelectElement;
+    expect([...model.options].map((o) => o.value)).toEqual(["gpt-a", "gpt-b"]);
+    expect(model.value).toBe("gpt-b");
+  });
+
   it("finds a CLI installed after the app started (Check again)", async () => {
     let installed = false;
     const r: CliRunner = { ...runner(true), list: async () => [{ id: "claude", label: "Claude Code", installed }] };

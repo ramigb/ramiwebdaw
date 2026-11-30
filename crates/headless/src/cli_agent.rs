@@ -229,14 +229,81 @@ fn expand_env(s: &str, get: impl Fn(&str) -> Option<String>) -> String {
     out
 }
 
-/// `[{id, label, installed}]` for the agent picker.
+/// `[{id, label, installed, models?, default_model?}]` for the agent picker.
+/// Codex's models come from its own cache, so the picker matches what
+/// `codex` offers this account.
 pub fn list() -> Value {
     Value::Array(
         AGENTS
             .iter()
-            .map(|(id, label, _)| json!({"id": id, "label": label, "installed": find_bin(id).is_some()}))
+            .map(|(id, label, _)| {
+                let mut v = json!({"id": id, "label": label, "installed": find_bin(id).is_some()});
+                if *id == "codex" {
+                    let home = codex_home();
+                    let models = home
+                        .as_ref()
+                        .and_then(|h| std::fs::read_to_string(h.join("models_cache.json")).ok())
+                        .map(|s| codex_models(&s))
+                        .unwrap_or_default();
+                    if !models.is_empty() {
+                        v["models"] = json!(models);
+                    }
+                    let default = home
+                        .and_then(|h| std::fs::read_to_string(h.join("config.toml")).ok())
+                        .and_then(|s| codex_default_model(&s));
+                    if let Some(m) = default {
+                        v["default_model"] = json!(m);
+                    }
+                }
+                v
+            })
             .collect(),
     )
+}
+
+/// `$CODEX_HOME`, else `~/.codex`.
+fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".codex"))
+        })
+}
+
+/// Listed model slugs from Codex's `models_cache.json` (untrusted: only
+/// ids `check_model` accepts, `visibility:"list"`, by `priority`, max 40).
+fn codex_models(cache: &str) -> Vec<String> {
+    let v: Value = serde_json::from_str(cache).unwrap_or(Value::Null);
+    let mut ms: Vec<(i64, String)> = v["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| {
+            let slug = m["slug"].as_str()?.to_string();
+            check_model(&Some(slug.clone())).ok()?;
+            Some((m["priority"].as_i64().unwrap_or(i64::MAX), slug))
+        })
+        .collect();
+    ms.sort_by_key(|(p, _)| *p);
+    ms.into_iter().map(|(_, s)| s).take(40).collect()
+}
+
+/// The top-level `model = "..."` in Codex's `config.toml` (before any
+/// `[table]`), if it is a valid id.
+fn codex_default_model(config: &str) -> Option<String> {
+    config
+        .lines()
+        .map(str::trim)
+        .take_while(|l| !l.starts_with('['))
+        .find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            (k.trim() == "model")
+                .then(|| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+        })
+        .filter(|m| check_model(&Some(m.clone())).is_ok())
 }
 
 /// One run request from the UI.
@@ -571,6 +638,20 @@ pub async fn mcp_endpoint(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn reads_codex_models_and_default() {
+        let cache = r#"{"models":[
+            {"slug":"gpt-b","visibility":"list","priority":2},
+            {"slug":"hidden","visibility":"hide","priority":0},
+            {"slug":"gpt-a","visibility":"list","priority":1},
+            {"slug":"bad id;rm","visibility":"list","priority":3}]}"#;
+        assert_eq!(super::codex_models(cache), ["gpt-a", "gpt-b"]);
+        assert!(super::codex_models("not json").is_empty());
+        let cfg = "model = \"gpt-a\"\nmodel_reasoning_effort = \"medium\"\n[profiles.x]\nmodel = \"other\"\n";
+        assert_eq!(super::codex_default_model(cfg).as_deref(), Some("gpt-a"));
+        assert_eq!(super::codex_default_model("[t]\nmodel = \"x\""), None);
+    }
+
     #[test]
     fn reads_the_registry_path_line() {
         let out = "\r\nHKEY_CURRENT_USER\\Environment\r\n    PathExt    REG_SZ    .COM\r\n    Path    REG_EXPAND_SZ    %LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin;C:\\Tools\r\n\r\n";

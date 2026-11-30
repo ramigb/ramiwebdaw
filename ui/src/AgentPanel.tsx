@@ -149,9 +149,10 @@ export default function AgentPanel(props: {
     label: `${a.label} (your subscription)${a.id === "codex" ? " · experimental" : ""}${a.installed ? "" : " · not installed"}`,
     needsKey: false,
     needsBaseUrl: false,
-    suggestedModels: CLI_MODELS[a.id]?.models ?? [],
-    defaultModel: CLI_MODELS[a.id]?.defaultModel,
-    freeModel: true,
+    suggestedModels: a.models ?? CLI_MODELS[a.id]?.models ?? [],
+    defaultModel: a.defaultModel ?? CLI_MODELS[a.id]?.defaultModel,
+    // A list the CLI gave us is a real dropdown; otherwise type any id.
+    freeModel: a.models === undefined,
   });
   const providers = (): ProviderInfo[] => {
     const s = scripted();
