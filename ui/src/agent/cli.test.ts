@@ -93,8 +93,62 @@ describe("runCliTurn", () => {
     expect(cmds).toEqual(["begin_tx", "end_tx"]);
     expect(dispatch.mock.calls[0][1]).toEqual({ origin: "agent" });
     expect(events).toEqual([{ type: "text", delta: "Hi" }, { type: "done", stopped: false }]);
-    expect(runner.started[0]).toMatchObject({ agent: "claude", prompt: "make a beat" });
+    expect(runner.started[0]).toMatchObject({
+      agent: "claude",
+      prompt: expect.stringMatching(/^<context>[\s\S]*make a beat$/),
+    });
     expect((runner.started[0] as { system: string }).system).toMatch(/^SYS[\s\S]*Never call begin_tx/);
+  });
+
+  it.each(["claude", "codex"])("sends fresh context and taste to %s, ahead of chat history", async (agent) => {
+    const transport = new FakeTransport();
+    const context = { project: { name: "Hejaz sketch", tempo_bpm: 96 }, selection: { track: "tr1" } };
+    const taste = { active: { name: "My taste", notes: ["Swing the hats"], stats: { swing: 0.6 } } };
+    const query = vi.spyOn(transport, "query").mockImplementation(async (q) =>
+      (q as { query: string }).query === "get_context" ? context : taste,
+    );
+    const runner = fakeRunner([]);
+    await runCliTurn({
+      transport, runner, agent, label: agent, system: "SYS",
+      history: [{ role: "user", content: "make a beat" }],
+      prompt: "make this track louder", signal: new AbortController().signal, onEvent: () => {},
+    });
+    expect(query.mock.calls.map(([q]) => (q as { query: string }).query)).toEqual(["get_context", "get_taste"]);
+    expect(runner.started[0]).toMatchObject({
+      agent,
+      prompt: `<context>\n${j(context)}\n</context>\n\n<taste>\n${j({ name: "My taste", notes: ["Swing the hats"] })}\n</taste>\n\nConversation so far:\nUser: make a beat\n\nNew message from the user:\nmake this track louder`,
+      system: expect.stringMatching(/^SYS[\s\S]*Never call begin_tx/),
+    });
+  });
+
+  it("still runs if context and taste queries fail", async () => {
+    const transport = new FakeTransport();
+    vi.spyOn(transport, "query").mockRejectedValue(new Error("unavailable"));
+    const runner = fakeRunner([]);
+    await runCliTurn({
+      transport, runner, agent: "codex", label: "Codex CLI", system: "SYS",
+      history: [], prompt: "make a beat", signal: new AbortController().signal, onEvent: () => {},
+    });
+    expect(runner.started[0]).toMatchObject({ prompt: "make a beat" });
+  });
+
+  it("does not launch the CLI if stopped while collecting context", async () => {
+    const transport = new FakeTransport();
+    const dispatch = vi.spyOn(transport, "dispatch");
+    const ac = new AbortController();
+    vi.spyOn(transport, "query").mockImplementation(async () => {
+      ac.abort();
+      return null;
+    });
+    const runner = fakeRunner([]);
+    const events: AgentEvent[] = [];
+    await runCliTurn({
+      transport, runner, agent: "codex", label: "Codex CLI", system: "SYS",
+      history: [], prompt: "make a beat", signal: ac.signal, onEvent: (e) => events.push(e),
+    });
+    expect(runner.started).toEqual([]);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(events).toEqual([{ type: "done", stopped: true }]);
   });
 
   it("reports a failed exit and a start that cannot happen", async () => {

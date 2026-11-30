@@ -345,6 +345,9 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
     check_model(&spec.model)?;
     let s = |v: &str| v.to_string();
     let io = |e: std::io::Error| format!("could not write the agent's temp files: {e}");
+    // Both clients receive the DAW rules as instructions, not chat history.
+    let system = dir.join("system.md");
+    std::fs::write(&system, &spec.system).map_err(io)?;
     match spec.agent.as_str() {
         "claude" => {
             let mcp = dir.join("mcp.json");
@@ -358,8 +361,6 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
                 .to_string(),
             )
             .map_err(io)?;
-            let system = dir.join("system.md");
-            std::fs::write(&system, &spec.system).map_err(io)?;
             let mut args = vec![
                 s("-p"),
                 s("--output-format"),
@@ -400,6 +401,11 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
                 s("read-only"),
                 s("-c"),
                 s("approval_policy=never"),
+                // Give Codex its own DAW-specific base instructions. Using a
+                // file rather than a multiline -c value keeps Windows .cmd
+                // shims from mangling the prompt or hitting argv length limits.
+                s("-c"),
+                format!("model_instructions_file={}", system.display()),
                 s("-c"),
                 format!("mcp_servers.rdaw.url={}", spec.mcp_url),
                 s("-c"),
@@ -419,11 +425,10 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
                 args.extend([s("-m"), m.clone()]);
             }
             args.push(s("-"));
-            let stdin = format!("{}\n\n---\n\n{}", spec.system, spec.prompt);
             Ok((
                 args,
                 vec![(s("RDAW_MCP_TOKEN"), spec.mcp_token.clone())],
-                stdin,
+                spec.prompt.clone(),
             ))
         }
         _ => unreachable!("agent() validated the id"),
@@ -733,16 +738,25 @@ mod tests {
         );
         assert!(env.is_empty());
         assert_eq!(stdin, "make a beat");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("system.md")).unwrap(),
+            "SYS"
+        );
         let mcp = std::fs::read_to_string(dir.join("mcp.json")).unwrap();
         assert!(mcp.contains("Bearer tok123") && mcp.contains("4848/mcp"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn codex_gets_token_by_env_and_system_on_stdin() {
-        let dir = std::env::temp_dir().join("rdaw-cli-test-codex");
+    fn codex_gets_token_by_env_and_system_from_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("rdaw cli test codex");
         std::fs::create_dir_all(&dir).unwrap();
-        let (args, env, stdin) = build(&spec("codex"), &dir).unwrap();
+        let spec = RunSpec {
+            system: "Make music.\nUse \"rdaw\" only.\n".into(),
+            ..spec("codex")
+        };
+        let (args, env, stdin) = build(&spec, &dir).unwrap();
         assert_eq!(args.last().unwrap(), "-");
         assert!(args
             .iter()
@@ -763,8 +777,17 @@ mod tests {
             env,
             vec![("RDAW_MCP_TOKEN".to_string(), "tok123".to_string())]
         );
-        assert!(stdin.starts_with("SYS") && stdin.ends_with("make a beat"));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(stdin, "make a beat");
+        assert!(args.iter().any(|a| a
+            == &format!(
+                "model_instructions_file={}",
+                dir.join("system.md").display()
+            )));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("system.md")).unwrap(),
+            spec.system
+        );
+        assert!(!args.iter().any(|a| a.contains("Make music.")));
     }
 
     #[test]
