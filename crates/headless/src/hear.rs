@@ -8,16 +8,24 @@
 //! - ISO 532-2 / Moore–Glasberg ERB time-varying loudness & exact ground-truth
 //!   partial-loudness masking with per-stem/return culprit attribution
 //! - Tonal balance, low-mid mud (150–500 Hz), and presence harshness (2–6 kHz)
+//! - Pitch & tuning vs. MIDI ground truth (plus audio-clip 12-TET tuning and
+//!   cross-track sustained unison/octave beating)
+//! - Stereo image, mono phase compatibility (< 150 Hz low-end check), and
+//!   technical artifacts (clipping, DC offset, clicks/discontinuities)
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rdaw_analysis::{
-    analyze_masking, analyze_pumping, analyze_stem_timing, analyze_tonal_balance, detect_flams,
-    lra_stereo, lufs_integrated_stereo, onsets, ratio_to_d_prime, timing_jnd_ms,
-    true_peak_db_stereo, AudibilityTier, AuditoryConfig, AuditoryModel, AuditoryRepresentation,
-    ExpectedHit, GammatoneBank, HitTiming, MaskingCulprit, PumpingReport, StemAuditory,
-    TimingReport, TonalBalanceReport, TrackMasking, DB_FLOOR, MASKING_JND_DB, NOMINAL_SPL_AT_0DBFS,
-    PUMPING_JND_DB, TONAL_EXCESS_JND_DB,
+    analyze_artifacts, analyze_audio_clip_tuning, analyze_masking, analyze_pumping,
+    analyze_stem_timing, analyze_stem_tuning, analyze_stereo, analyze_tonal_balance, detect_flams,
+    detect_unison_beating, lra_stereo, lufs_integrated_stereo, midi_note_name, onsets,
+    ratio_to_d_prime, timing_jnd_ms, true_peak_db_stereo, ArtifactReport, AudibilityTier,
+    AuditoryConfig, AuditoryModel, AuditoryRepresentation, ExpectedHit, ExpectedNote,
+    GammatoneBank, HitTiming, MaskingCulprit, NoteTuning, PumpingReport, StemAuditory,
+    StereoReport, TimingReport, TonalBalanceReport, TrackMasking, TuningReport, UnisonBeatingEvent,
+    CLICK_JND_AMP, DB_FLOOR, DC_OFFSET_JND, LOW_END_MONO_JND_DB, MASKING_JND_DB,
+    NOMINAL_SPL_AT_0DBFS, PHASE_CANCEL_JND_DB, PUMPING_JND_DB, STEREO_BALANCE_JND_DB,
+    TONAL_EXCESS_JND_DB, TUNING_JND_CENTS, UNISON_BEATING_JND_CENTS,
 };
 use rdaw_core::model::swing_warp;
 use rdaw_core::{
@@ -37,6 +45,8 @@ const BLOCK_FRAMES: usize = 512;
 const HITS_CAP: usize = 200;
 const WORST_HITS_CAP: usize = 5;
 const FLAMS_CAP: usize = 20;
+const BEATING_CAP: usize = 20;
+const ARTIFACT_CULPRITS_CAP: usize = 3;
 
 /// Options for [`hear_project`].
 pub struct HearOpts<'a> {
@@ -366,13 +376,124 @@ where
             .total_cmp(&a.report.audibility_ratio)
     });
 
-    // 7. Build compact JSON & plain-English summary.
+    // 7. Pitch & tuning vs. MIDI ground truth (or audio-only 12-TET) + cross-track beating.
+    let mut tuning_results: Vec<TrackTuningEntry> = Vec::new();
+    for (idx, track) in render.tracks.iter().enumerate() {
+        if !selected_set.contains(track.id.as_str()) || is_percussion_kit(track) {
+            continue;
+        }
+        let stem_lr = stems.tracks.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+        let expected_notes = extract_expected_notes(
+            &render,
+            track,
+            start,
+            end,
+            start_frame,
+            frames,
+            samples_per_tick,
+        );
+        if !expected_notes.is_empty() {
+            let mono = stereo_to_mono(stem_lr);
+            let report = analyze_stem_tuning(&mono, HEAR_RATE, &expected_notes);
+            if !report.notes.is_empty() {
+                tuning_results.push(TrackTuningEntry {
+                    track_id: track.id.clone(),
+                    track_name: track.name.clone(),
+                    ground_truth: "midi_notes",
+                    report,
+                });
+            }
+        } else if has_audio_clips(track) {
+            let mono = stereo_to_mono(stem_lr);
+            let report = analyze_audio_clip_tuning(&mono, HEAR_RATE);
+            if !report.notes.is_empty() {
+                tuning_results.push(TrackTuningEntry {
+                    track_id: track.id.clone(),
+                    track_name: track.name.clone(),
+                    ground_truth: "audio_only",
+                    report,
+                });
+            }
+        }
+    }
+
+    let beating_inputs: Vec<(&str, &[NoteTuning])> = tuning_results
+        .iter()
+        .filter(|t| !t.report.notes.is_empty())
+        .map(|t| (t.track_name.as_str(), t.report.notes.as_slice()))
+        .collect();
+    let beating = detect_unison_beating(&beating_inputs);
+
+    tuning_results.sort_by(|a, b| {
+        b.report
+            .audibility_ratio
+            .total_cmp(&a.report.audibility_ratio)
+    });
+
+    // 8. Stereo image, mono phase compatibility, and technical artifacts (mix + per-track).
+    let mix_stereo = analyze_stereo(&stems.master, HEAR_RATE);
+    let mix_artifacts = analyze_artifacts(&stems.master, HEAR_RATE);
+
+    let mut per_track_stereo: Vec<(String, String, StereoReport)> = Vec::new();
+    let mut clip_culprits: Vec<(String, String, f64, usize, f64)> = Vec::new();
+    let mut dc_culprits: Vec<(String, String, f64)> = Vec::new();
+    let mut click_culprits: Vec<(String, String, usize, f64)> = Vec::new();
+
+    for (idx, track) in render.tracks.iter().enumerate() {
+        if !selected_set.contains(track.id.as_str()) {
+            continue;
+        }
+        let stem_lr = stems.tracks.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+        let st = analyze_stereo(stem_lr, HEAR_RATE);
+        per_track_stereo.push((track.id.clone(), track.name.clone(), st));
+
+        let art = analyze_artifacts(stem_lr, HEAR_RATE);
+        if art.clipping.clip_events > 0 || art.clipping.true_peak_overshoot_db > 0.0 {
+            clip_culprits.push((
+                track.id.clone(),
+                track.name.clone(),
+                art.clipping.audibility_ratio,
+                art.clipping.clipped_samples,
+                art.clipping.true_peak_overshoot_db,
+            ));
+        }
+        if art.dc_offset.linear >= 0.5 * DC_OFFSET_JND {
+            dc_culprits.push((track.id.clone(), track.name.clone(), art.dc_offset.linear));
+        }
+        if art.clicks.count > 0 {
+            click_culprits.push((
+                track.id.clone(),
+                track.name.clone(),
+                art.clicks.count,
+                art.clicks.max_amp,
+            ));
+        }
+    }
+
+    per_track_stereo.sort_by(|a, b| {
+        b.2.phase_audibility_ratio
+            .total_cmp(&a.2.phase_audibility_ratio)
+            .then_with(|| b.2.width.total_cmp(&a.2.width))
+    });
+    clip_culprits.sort_by(|a, b| b.2.total_cmp(&a.2));
+    clip_culprits.truncate(ARTIFACT_CULPRITS_CAP);
+    dc_culprits.sort_by(|a, b| b.2.total_cmp(&a.2));
+    dc_culprits.truncate(ARTIFACT_CULPRITS_CAP);
+    click_culprits.sort_by(|a, b| b.3.total_cmp(&a.3));
+    click_culprits.truncate(ARTIFACT_CULPRITS_CAP);
+
+    // 9. Build compact JSON & plain-English summary.
     let summary = build_summary(
         &voice_results,
         &flams,
         &masking_reports,
         &tonal_report,
         &pumping,
+        &tuning_results,
+        &beating,
+        &mix_stereo,
+        &mix_artifacts,
+        &survival_by_track,
         mix_lufs,
         limiter_gr_db,
     );
@@ -523,6 +644,191 @@ where
         "tier": pumping.tier.as_str(),
     });
 
+    let tuning_json: Vec<Value> = tuning_results
+        .iter()
+        .map(|t| {
+            let r = &t.report;
+            let survival = survival_by_track
+                .get(t.track_id.as_str())
+                .copied()
+                .unwrap_or(1.0);
+            let masked_in_mix = survival < 0.35;
+            let mix_ratio = r.audibility_ratio * survival.clamp(0.15, 1.0);
+            let mix_tier = AudibilityTier::from_ratio(mix_ratio);
+
+            let mut worst: Vec<&NoteTuning> = r.notes.iter().collect();
+            worst.sort_by(|a, b| b.total_cents.abs().total_cmp(&a.total_cents.abs()));
+            let worst_json: Vec<Value> = worst
+                .into_iter()
+                .take(WORST_HITS_CAP)
+                .map(note_tuning_to_json)
+                .collect();
+
+            let mut entry = json!({
+                "track": t.track_id,
+                "name": t.track_name,
+                "ground_truth": t.ground_truth,
+                "notes_measured": r.notes.len(),
+                "notes_unpitched": r.unpitched_notes,
+                "mean_cents": round2(r.mean_cents),
+                "std_cents": round2(r.std_cents),
+                "max_abs_cents": round2(r.max_abs_cents),
+                "decomposition": {
+                    "midi_detune_cents": round2(r.mean_midi_detune_cents),
+                    "instrument_cents": round2(r.mean_instrument_cents),
+                },
+                "jnd_cents": round2(r.jnd_cents),
+                "audibility_ratio": round2(r.audibility_ratio),
+                "d_prime": round2(r.d_prime),
+                "tier": r.tier.as_str(),
+                "mix_survival_pct": round2(survival * 100.0),
+                "masked_in_mix": masked_in_mix,
+                "mix_audibility_ratio": round2(mix_ratio),
+                "mix_tier": mix_tier.as_str(),
+                "worst_notes": worst_json,
+            });
+            if opts.include_hits {
+                let all_notes: Vec<Value> = r
+                    .notes
+                    .iter()
+                    .take(HITS_CAP)
+                    .map(note_tuning_to_json)
+                    .collect();
+                entry["notes"] = Value::Array(all_notes);
+            }
+            entry
+        })
+        .collect();
+
+    let beating_json: Vec<Value> = beating
+        .iter()
+        .take(BEATING_CAP)
+        .map(|b| {
+            json!({
+                "bar_beat": format_bar_beat(b.tick),
+                "tick": b.tick,
+                "a": b.label_a,
+                "b": b.label_b,
+                "relation": b.relation.as_str(),
+                "delta_cents": round2(b.delta_cents),
+                "beat_rate_hz": round2(b.beat_rate_hz),
+                "overlap_ms": round2(b.overlap_ms),
+                "jnd_cents": round2(b.jnd_cents),
+                "audibility_ratio": round2(b.audibility_ratio),
+                "d_prime": round2(b.d_prime),
+                "tier": b.tier.as_str(),
+            })
+        })
+        .collect();
+
+    let per_track_stereo_json: Vec<Value> = per_track_stereo
+        .iter()
+        .map(|(id, name, st)| {
+            json!({
+                "track": id,
+                "name": name,
+                "correlation": round2(st.correlation),
+                "width": round2(st.width),
+                "lr_balance_db": round2(st.lr_balance_db),
+                "mono_loss_db": round2(st.mono_loss_db),
+                "phase_cancel_db": round2(st.phase_cancel_db),
+                "audibility_ratio": round2(st.phase_audibility_ratio),
+                "d_prime": round2(st.phase_d_prime),
+                "tier": st.phase_tier.as_str(),
+            })
+        })
+        .collect();
+
+    let stereo_json = json!({
+        "correlation": round2(mix_stereo.correlation),
+        "width": round2(mix_stereo.width),
+        "lr_balance_db": round2(mix_stereo.lr_balance_db),
+        "mono_loss_db": round2(mix_stereo.mono_loss_db),
+        "phase_cancel_db": round2(mix_stereo.phase_cancel_db),
+        "phase_audibility_ratio": round2(mix_stereo.phase_audibility_ratio),
+        "phase_d_prime": round2(mix_stereo.phase_d_prime),
+        "phase_tier": mix_stereo.phase_tier.as_str(),
+        "balance_audibility_ratio": round2(mix_stereo.balance_audibility_ratio),
+        "balance_d_prime": round2(mix_stereo.balance_d_prime),
+        "balance_tier": mix_stereo.balance_tier.as_str(),
+        "low_end": {
+            "cutoff_hz": round2(mix_stereo.low_end.cutoff_hz),
+            "active": mix_stereo.low_end.active,
+            "correlation": round2(mix_stereo.low_end.correlation),
+            "width": round2(mix_stereo.low_end.width),
+            "mono_loss_db": round2(mix_stereo.low_end.mono_loss_db),
+            "audibility_ratio": round2(mix_stereo.low_end.audibility_ratio),
+            "d_prime": round2(mix_stereo.low_end.d_prime),
+            "tier": mix_stereo.low_end.tier.as_str(),
+        },
+        "per_track": per_track_stereo_json,
+    });
+
+    let artifacts_json = json!({
+        "clipping": {
+            "clipped_samples": mix_artifacts.clipping.clipped_samples,
+            "clip_events": mix_artifacts.clipping.clip_events,
+            "max_clip_run": mix_artifacts.clipping.max_clip_run,
+            "true_peak_overshoot_db": round2(mix_artifacts.clipping.true_peak_overshoot_db),
+            "audibility_ratio": round2(mix_artifacts.clipping.audibility_ratio),
+            "d_prime": round2(mix_artifacts.clipping.d_prime),
+            "tier": mix_artifacts.clipping.tier.as_str(),
+            "culprits": clip_culprits
+                .iter()
+                .map(|(id, name, _, samples, tp)| json!({
+                    "track": id,
+                    "name": name,
+                    "clipped_samples": samples,
+                    "true_peak_overshoot_db": round2(*tp),
+                }))
+                .collect::<Vec<_>>(),
+        },
+        "dc_offset": {
+            "linear": round4(mix_artifacts.dc_offset.linear),
+            "db": mix_artifacts.dc_offset.db.map(round2),
+            "jnd_linear": mix_artifacts.dc_offset.jnd_linear,
+            "audibility_ratio": round2(mix_artifacts.dc_offset.audibility_ratio),
+            "d_prime": round2(mix_artifacts.dc_offset.d_prime),
+            "tier": mix_artifacts.dc_offset.tier.as_str(),
+            "culprits": dc_culprits
+                .iter()
+                .map(|(id, name, dc)| json!({
+                    "track": id,
+                    "name": name,
+                    "linear": round4(*dc),
+                }))
+                .collect::<Vec<_>>(),
+        },
+        "clicks": {
+            "count": mix_artifacts.clicks.count,
+            "max_amp": round4(mix_artifacts.clicks.max_amp),
+            "jnd_amp": mix_artifacts.clicks.jnd_amp,
+            "audibility_ratio": round2(mix_artifacts.clicks.audibility_ratio),
+            "d_prime": round2(mix_artifacts.clicks.d_prime),
+            "tier": mix_artifacts.clicks.tier.as_str(),
+            "events": mix_artifacts
+                .clicks
+                .events
+                .iter()
+                .map(|e| json!({
+                    "time_sec": round3(e.time_sec),
+                    "amp": round4(e.amp),
+                    "crest": round2(e.crest),
+                    "channel": e.channel,
+                }))
+                .collect::<Vec<_>>(),
+            "culprits": click_culprits
+                .iter()
+                .map(|(id, name, count, amp)| json!({
+                    "track": id,
+                    "name": name,
+                    "count": count,
+                    "max_amp": round4(*amp),
+                }))
+                .collect::<Vec<_>>(),
+        },
+    });
+
     Ok(json!({
         "summary": summary,
         "range": { "start": start, "end": end },
@@ -536,7 +842,14 @@ where
             "masking_jnd_db": MASKING_JND_DB,
             "tonal_jnd_db": TONAL_EXCESS_JND_DB,
             "pumping_jnd_db": PUMPING_JND_DB,
-            "basis": "Friberg & Sundberg (1995) timing; Moore-Glasberg / ISO 532-2 loudness & masking; Toole & Olive (1988) EQ; Viemeister (1979) pumping",
+            "tuning_jnd_cents": TUNING_JND_CENTS,
+            "unison_beating_jnd_cents": UNISON_BEATING_JND_CENTS,
+            "phase_cancel_jnd_db": PHASE_CANCEL_JND_DB,
+            "low_end_mono_jnd_db": LOW_END_MONO_JND_DB,
+            "stereo_balance_jnd_db": STEREO_BALANCE_JND_DB,
+            "dc_offset_jnd": DC_OFFSET_JND,
+            "click_jnd_amp": CLICK_JND_AMP,
+            "basis": "Friberg & Sundberg (1995) timing; Moore-Glasberg / ISO 532-2 loudness & masking; Toole & Olive (1988) EQ; Viemeister (1979) pumping; Wier/Vurma tuning & unison beating; mono/phase & artifact JNDs",
             "provisional": true,
         },
         "loudness": {
@@ -554,6 +867,10 @@ where
         "tonal_balance": tonal_json,
         "timing": timing_json,
         "flams": flams_json,
+        "tuning": tuning_json,
+        "unison_beating": beating_json,
+        "stereo": stereo_json,
+        "artifacts": artifacts_json,
     }))
 }
 
@@ -565,6 +882,13 @@ struct VoiceTimingEntry {
     pad_name: Option<String>,
     ground_truth: &'static str,
     report: TimingReport,
+}
+
+struct TrackTuningEntry {
+    track_id: String,
+    track_name: String,
+    ground_truth: &'static str,
+    report: TuningReport,
 }
 
 fn culprits_to_json(cs: &[MaskingCulprit]) -> Vec<Value> {
@@ -579,12 +903,18 @@ fn culprits_to_json(cs: &[MaskingCulprit]) -> Vec<Value> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_summary(
     voices: &[VoiceTimingEntry],
     flams: &[rdaw_analysis::FlamEvent],
     masking: &[TrackMasking],
     tonal: &TonalBalanceReport,
     pumping: &PumpingReport,
+    tuning: &[TrackTuningEntry],
+    beating: &[UnisonBeatingEvent],
+    stereo: &StereoReport,
+    artifacts: &ArtifactReport,
+    survival_by_track: &HashMap<&str, f64>,
     mix_lufs: Option<f64>,
     limiter_gr_db: Option<f64>,
 ) -> String {
@@ -693,6 +1023,140 @@ fn build_summary(
             pumping.tier.as_str(),
         ));
     }
+    for t in tuning.iter().take(2) {
+        if matches!(
+            t.report.tier,
+            AudibilityTier::Clear | AudibilityTier::Obvious
+        ) {
+            let dir = if t.report.mean_cents >= 0.0 {
+                "sharp"
+            } else {
+                "flat"
+            };
+            let cause =
+                if t.report.mean_midi_detune_cents.abs() >= t.report.mean_instrument_cents.abs() {
+                    "MIDI detune"
+                } else {
+                    "instrument/sample tuning"
+                };
+            let masked_note = if survival_by_track
+                .get(t.track_id.as_str())
+                .copied()
+                .unwrap_or(1.0)
+                < 0.35
+            {
+                ", masked in mix"
+            } else {
+                ""
+            };
+            notes.push(format!(
+                "{} is {:+.1} cents {} ({}, {:.1}× JND, via {}{})",
+                t.track_name,
+                t.report.mean_cents,
+                dir,
+                t.report.tier.as_str(),
+                t.report.audibility_ratio,
+                cause,
+                masked_note,
+            ));
+        }
+    }
+    if let Some(top_beat) = beating.first() {
+        if matches!(
+            top_beat.tier,
+            AudibilityTier::Clear | AudibilityTier::Obvious
+        ) {
+            notes.push(format!(
+                "{} beating between {} and {} at {} ({:.1} cents, {:.1} Hz, {})",
+                top_beat.relation.as_str(),
+                top_beat.label_a,
+                top_beat.label_b,
+                format_bar_beat(top_beat.tick),
+                top_beat.delta_cents,
+                top_beat.beat_rate_hz,
+                top_beat.tier.as_str(),
+            ));
+        }
+    }
+    if matches!(
+        stereo.phase_tier,
+        AudibilityTier::Clear | AudibilityTier::Obvious
+    ) {
+        notes.push(format!(
+            "mix phase cancellation {:.1} dB in mono (r={:+.2}, {})",
+            stereo.phase_cancel_db,
+            stereo.correlation,
+            stereo.phase_tier.as_str(),
+        ));
+    }
+    if stereo.low_end.active
+        && matches!(
+            stereo.low_end.tier,
+            AudibilityTier::Clear | AudibilityTier::Obvious
+        )
+    {
+        notes.push(format!(
+            "low-end (<{:.0} Hz) loses {:.1} dB in mono (r={:+.2}, {})",
+            stereo.low_end.cutoff_hz,
+            stereo.low_end.mono_loss_db,
+            stereo.low_end.correlation,
+            stereo.low_end.tier.as_str(),
+        ));
+    }
+    if matches!(
+        stereo.balance_tier,
+        AudibilityTier::Clear | AudibilityTier::Obvious
+    ) {
+        let side = if stereo.lr_balance_db >= 0.0 {
+            "right"
+        } else {
+            "left"
+        };
+        notes.push(format!(
+            "mix stereo balance leans {:+.1} dB {} ({})",
+            stereo.lr_balance_db,
+            side,
+            stereo.balance_tier.as_str(),
+        ));
+    }
+    if matches!(
+        artifacts.clipping.tier,
+        AudibilityTier::Clear | AudibilityTier::Obvious
+    ) {
+        notes.push(format!(
+            "digital clipping ({} samples, max run {}, {:+.1} dBTP, {})",
+            artifacts.clipping.clipped_samples,
+            artifacts.clipping.max_clip_run,
+            artifacts.clipping.true_peak_overshoot_db,
+            artifacts.clipping.tier.as_str(),
+        ));
+    }
+    if matches!(
+        artifacts.dc_offset.tier,
+        AudibilityTier::Clear | AudibilityTier::Obvious
+    ) {
+        let db_str = artifacts
+            .dc_offset
+            .db
+            .map(|d| format!(" ({d:.1} dBFS)"))
+            .unwrap_or_default();
+        notes.push(format!(
+            "DC offset {:.3}{db_str} ({})",
+            artifacts.dc_offset.linear,
+            artifacts.dc_offset.tier.as_str(),
+        ));
+    }
+    if matches!(
+        artifacts.clicks.tier,
+        AudibilityTier::Clear | AudibilityTier::Obvious
+    ) {
+        notes.push(format!(
+            "{} click/discontinuity event(s) (max amp {:.2}, {})",
+            artifacts.clicks.count,
+            artifacts.clicks.max_amp,
+            artifacts.clicks.tier.as_str(),
+        ));
+    }
     let level_note = match (mix_lufs, limiter_gr_db) {
         (Some(l), Some(gr)) if gr >= 1.0 => {
             format!("Mix {l:.1} LUFS (master limiter trimming {gr:.1} dB)")
@@ -701,7 +1165,9 @@ fn build_summary(
         (None, _) => "Mix is silent".to_string(),
     };
     if notes.is_empty() {
-        format!("No timing, masking, tonal, or pumping issues above human threshold. {level_note}.")
+        format!(
+            "No timing, masking, tonal, pumping, tuning, stereo, or artifact issues above human threshold. {level_note}."
+        )
     } else {
         format!("{}. {level_note}.", notes.join("; "))
     }
@@ -1123,6 +1589,14 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round() / 10_000.0
+}
+
 fn format_bar_beat(tick: u64) -> String {
     let bar = tick / BAR_TICKS + 1;
     let rem = tick % BAR_TICKS;
@@ -1140,4 +1614,131 @@ fn hit_to_json(h: &HitTiming, _tempo_bpm: f64) -> Value {
         "swing_ms": round2(h.swing_ms),
         "acoustic_ms": round2(h.acoustic_attack_ms),
     })
+}
+
+fn note_tuning_to_json(n: &NoteTuning) -> Value {
+    json!({
+        "bar_beat": format_bar_beat(n.tick),
+        "tick": n.tick,
+        "expected_midi": n.expected_midi,
+        "expected_note": midi_note_name(n.expected_midi),
+        "measured_hz": round2(n.measured_hz),
+        "cents": round2(n.total_cents),
+        "midi_detune_cents": round2(n.midi_detune_cents),
+        "instrument_cents": round2(n.instrument_cents),
+    })
+}
+
+fn is_mono_synth(track: &Track) -> bool {
+    matches!(
+        &track.kind,
+        TrackKind::Instrument {
+            instrument: Instrument::Synth { params },
+        } if params.get("mono").copied().unwrap_or(0.0) >= 0.5
+    )
+}
+
+/// Extract expected pitched notes (with duration and detune) for tuning analysis.
+fn extract_expected_notes(
+    project: &Project,
+    track: &Track,
+    range_start: u64,
+    range_end: u64,
+    start_frame: u64,
+    frames: usize,
+    samples_per_tick: f64,
+) -> Vec<ExpectedNote> {
+    let mut notes: Vec<ExpectedNote> = Vec::new();
+    let rate_f = f64::from(HEAR_RATE);
+    let total_sec = frames as f64 / rate_f;
+
+    for clip in &track.clips {
+        let Clip::PatternClip {
+            slot,
+            start: clip_start,
+            len,
+            offset,
+            muted,
+            ..
+        } = clip
+        else {
+            continue;
+        };
+        if *muted || *len == 0 {
+            continue;
+        }
+        let Some(slot_obj) = project.slots.get(slot) else {
+            continue;
+        };
+        let Some(pat_id) = slot_obj.variants.get(slot_obj.active) else {
+            continue;
+        };
+        let Some(pattern) = project.patterns.get(pat_id) else {
+            continue;
+        };
+        if pattern.length_ticks == 0 {
+            continue;
+        }
+        let swing_d = if pattern.swing.is_finite() {
+            pattern.swing.clamp(0.0, 1.0) * 80.0
+        } else {
+            0.0
+        };
+        let offset = offset % pattern.length_ticks;
+        let span_end = offset.saturating_add(*len);
+
+        for rep in 0..span_end.div_ceil(pattern.length_ticks) {
+            let rep_base = rep.saturating_mul(pattern.length_ticks);
+            for note in &pattern.notes {
+                if note.start >= pattern.length_ticks || note.vel <= 0.0 || note.len == 0 {
+                    continue;
+                }
+                let pos = rep_base as f64 + swing_warp(note.start, swing_d);
+                if pos < offset as f64 || pos >= span_end as f64 {
+                    continue;
+                }
+                let end_pos = (pos + note.len as f64).min(span_end as f64);
+                let start_tick_f = *clip_start as f64 + pos - offset as f64;
+                let end_tick_f = *clip_start as f64 + end_pos - offset as f64;
+                let abs_start = start_tick_f.round() as u64;
+                let abs_end = end_tick_f.round() as u64;
+                if abs_end <= range_start || abs_start >= range_end {
+                    continue;
+                }
+                let s_frame = (start_tick_f * samples_per_tick).round();
+                let e_frame = (end_tick_f * samples_per_tick).round();
+                let start_sec = ((s_frame - start_frame as f64) / rate_f).clamp(0.0, total_sec);
+                let end_sec = ((e_frame - start_frame as f64) / rate_f).clamp(start_sec, total_sec);
+                if end_sec <= start_sec {
+                    continue;
+                }
+                notes.push(ExpectedNote {
+                    start_sec,
+                    end_sec,
+                    tick: abs_start,
+                    key: note.key,
+                    detune_semis: f64::from(note.detune),
+                });
+            }
+        }
+    }
+
+    notes.sort_by(|a, b| {
+        a.start_sec
+            .total_cmp(&b.start_sec)
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    // On monophonic synths (e.g. 808 legato), a new note takes over the voice,
+    // so cap the previous note's analysis window at the next note's onset.
+    if is_mono_synth(track) && notes.len() > 1 {
+        for i in 0..notes.len() - 1 {
+            let next_start = notes[i + 1].start_sec;
+            if next_start > notes[i].start_sec + 0.005 {
+                notes[i].end_sec = notes[i].end_sec.min(next_start);
+            }
+        }
+    }
+
+    notes
 }

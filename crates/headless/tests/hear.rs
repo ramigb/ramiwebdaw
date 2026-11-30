@@ -9,6 +9,10 @@ use rdaw_core::Core;
 use rdaw_headless::dispatch::{Dispatcher, OriginKind};
 use serde_json::{json, Value};
 
+fn fresh() -> Dispatcher {
+    Dispatcher::new(Core::new(), None, OriginKind::User)
+}
+
 fn call(d: &mut Dispatcher, name: &str, args: Value) -> Value {
     d.call(name, args)
         .unwrap_or_else(|e| panic!("{name} failed: {e:?}"))
@@ -607,5 +611,371 @@ fn hear_l1_buried_snare_scales_mix_timing_and_detects_hot_limiter() {
         heard["loudness"]["pumping"]["max_gr_db"].as_f64().unwrap() > 1.0,
         "hot 808 into master limiter should register max_gr_db > 1 dB: {}",
         heard["loudness"]
+    );
+}
+
+#[test]
+fn hear_p1_tuning_grid_and_decomposition() {
+    let mut d = fresh();
+    call(&mut d, "set_tempo", json!({ "bpm": 120.0 }));
+
+    // Add an Osmium lead track with zero osc drift/detune so we can plant exact
+    // instrument-level cents offsets via `os_osc1_detune` + `os_osc2_detune`.
+    let lead_id = add_synth_track(
+        &mut d,
+        "osmium",
+        "Lead",
+        json!([
+            { "key": 60, "start": 0, "len": 1440, "vel": 0.85 },
+            { "key": 64, "start": 1920, "len": 1440, "vel": 0.85 }
+        ]),
+        1,
+    );
+    for (param, val) in [
+        ("os_spread", 0.0),
+        ("os_osc2_level", 0.0),
+        ("os_osc1_detune", 0.0),
+        ("os_osc2_detune", 0.0),
+    ] {
+        call(
+            &mut d,
+            "set_instrument_param",
+            json!({ "track": lead_id, "param": param, "value": val }),
+        );
+    }
+
+    for &planted in &[0.0_f64, 5.0, 10.0, 25.0] {
+        call(
+            &mut d,
+            "set_instrument_param",
+            json!({ "track": lead_id, "param": "os_osc1_detune", "value": planted }),
+        );
+        let heard = call(&mut d, "hear", json!({ "tracks": [lead_id] }));
+        let row = heard["tuning"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["track"].as_str() == Some(lead_id.as_str()))
+            .expect("Lead tuning row");
+        let measured = row["mean_cents"].as_f64().unwrap();
+        assert!(
+            (measured - planted).abs() <= 2.0,
+            "planted={planted}c measured={measured}c: {row}"
+        );
+        assert!(
+            row["decomposition"]["midi_detune_cents"]
+                .as_f64()
+                .unwrap()
+                .abs()
+                < 0.1
+        );
+        assert!(
+            (row["decomposition"]["instrument_cents"].as_f64().unwrap() - planted).abs() <= 2.0
+        );
+    }
+
+    // Reset instrument detune to 0, then verify MIDI detune (+0.20 semis = +20c)
+    // vs. whole-semitone step pitch (+7.0 semis = G4 in tune).
+    call(
+        &mut d,
+        "set_instrument_param",
+        json!({ "track": lead_id, "param": "os_osc1_detune", "value": 0.0 }),
+    );
+    let midi_detuned = add_synth_track(
+        &mut d,
+        "synth_basic",
+        "DetunedMidi",
+        json!([
+            { "key": 60, "start": 0, "len": 1440, "vel": 0.85, "detune": 0.20 },
+            { "key": 64, "start": 1920, "len": 1440, "vel": 0.85, "detune": 0.20 }
+        ]),
+        1,
+    );
+    let step_mel = add_synth_track(
+        &mut d,
+        "synth_basic",
+        "StepMel",
+        json!([
+            { "key": 60, "start": 0, "len": 1440, "vel": 0.85, "detune": 7.0 }
+        ]),
+        1,
+    );
+    let heard = call(
+        &mut d,
+        "hear",
+        json!({ "tracks": [midi_detuned, step_mel] }),
+    );
+    let dm = heard["tuning"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["track"].as_str() == Some(midi_detuned.as_str()))
+        .unwrap();
+    assert!(
+        (dm["mean_cents"].as_f64().unwrap() - 20.0).abs() <= 2.0,
+        "MIDI +0.20 semis should read +20c: {dm}"
+    );
+    assert!((dm["decomposition"]["midi_detune_cents"].as_f64().unwrap() - 20.0).abs() <= 0.1);
+    assert!(
+        dm["decomposition"]["instrument_cents"]
+            .as_f64()
+            .unwrap()
+            .abs()
+            <= 2.0
+    );
+    assert_eq!(dm["tier"].as_str().unwrap(), "clear");
+
+    let sm = heard["tuning"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["track"].as_str() == Some(step_mel.as_str()))
+        .unwrap();
+    assert!(
+        sm["mean_cents"].as_f64().unwrap().abs() <= 1.5,
+        "whole-semitone +7.0 step offset should read in tune: {sm}"
+    );
+    assert_eq!(sm["tier"].as_str().unwrap(), "imperceptible");
+}
+
+#[test]
+fn hear_p2_unison_beating_across_tracks() {
+    let mut d = fresh();
+    call(&mut d, "set_tempo", json!({ "bpm": 120.0 }));
+
+    let a_id = add_synth_track(
+        &mut d,
+        "synth_basic",
+        "SynthA",
+        json!([{ "key": 57, "start": 0, "len": 2880, "vel": 0.85 }]),
+        1,
+    );
+    let b_id = add_synth_track(
+        &mut d,
+        "synth_basic",
+        "SynthB",
+        json!([{ "key": 57, "start": 0, "len": 2880, "vel": 0.85, "detune": 0.15 }]),
+        1,
+    );
+
+    let heard = call(&mut d, "hear", json!({ "tracks": [a_id, b_id] }));
+    let beats = heard["unison_beating"].as_array().unwrap();
+    assert!(
+        !beats.is_empty(),
+        "sustained 15-cent unison clash must be flagged: {heard}"
+    );
+    assert_eq!(beats[0]["relation"].as_str().unwrap(), "unison");
+    assert!(
+        (beats[0]["delta_cents"].as_f64().unwrap() - 15.0).abs() <= 2.0,
+        "expected ~15c delta: {}",
+        beats[0]
+    );
+    assert_eq!(beats[0]["tier"].as_str().unwrap(), "obvious");
+    assert!(
+        heard["summary"].as_str().unwrap().contains("beating"),
+        "summary should mention unison beating: {}",
+        heard["summary"]
+    );
+}
+
+#[test]
+fn hear_s1_clean_beat_no_false_artifacts_and_phase_inversion_via_pandora() {
+    let (mut d, _, _, _) = setup_beat(90.0, 0, 0.0, None);
+    let bass_id = add_synth_track(
+        &mut d,
+        "808",
+        "Bass",
+        json!([
+            { "key": 43, "start": 0, "len": 1920, "vel": 0.85 },
+            { "key": 45, "start": 1920, "len": 1920, "vel": 0.85 }
+        ]),
+        2,
+    );
+
+    // 1. Clean starter kit + 808 must have zero phase issues and zero false artifacts.
+    let clean = call(&mut d, "hear", json!({}));
+    assert_eq!(clean["stereo"]["phase_tier"], json!("imperceptible"));
+    assert_eq!(clean["stereo"]["low_end"]["tier"], json!("imperceptible"));
+    assert_eq!(
+        clean["artifacts"]["clipping"]["tier"],
+        json!("imperceptible")
+    );
+    assert_eq!(
+        clean["artifacts"]["dc_offset"]["tier"],
+        json!("imperceptible")
+    );
+    assert_eq!(
+        clean["artifacts"]["clicks"]["count"].as_u64().unwrap(),
+        0,
+        "clean starter kit + 808 must not false-trigger clicks: {}",
+        clean["artifacts"]["clicks"]
+    );
+
+    // 2. Hard-panning Bass right shifts L/R balance without causing phase cancellation.
+    call(
+        &mut d,
+        "set_track_pan",
+        json!({ "track": bass_id, "pan": 1.0 }),
+    );
+    let panned = call(&mut d, "hear", json!({ "tracks": [bass_id] }));
+    assert_eq!(panned["stereo"]["phase_tier"], json!("imperceptible"));
+    assert_eq!(panned["stereo"]["balance_tier"], json!("obvious"));
+    assert!(panned["stereo"]["lr_balance_db"].as_f64().unwrap() > 10.0);
+
+    // 3. Center Bass and invert R polarity via Pandora → caught as obvious phase
+    //    cancellation AND low-end mono collapse attributed to Bass!
+    call(
+        &mut d,
+        "set_track_pan",
+        json!({ "track": bass_id, "pan": 0.0 }),
+    );
+    let fx = call(
+        &mut d,
+        "add_effect",
+        json!({ "track": bass_id, "kind": "pandora" }),
+    )["effect_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &mut d,
+        "set_pandora_code",
+        json!({
+            "track": bass_id,
+            "effect": fx,
+            "source": "name \"InvertR\"; fn process(in_l, in_r) { out_l = in_l; out_r = -in_r; }"
+        }),
+    );
+
+    let inverted = call(&mut d, "hear", json!({ "tracks": [bass_id] }));
+    assert!(
+        inverted["stereo"]["correlation"].as_f64().unwrap() < -0.9,
+        "inverted Bass should have r < -0.9: {}",
+        inverted["stereo"]
+    );
+    assert_eq!(inverted["stereo"]["phase_tier"], json!("obvious"));
+    assert_eq!(inverted["stereo"]["low_end"]["tier"], json!("obvious"));
+    assert_eq!(
+        inverted["stereo"]["per_track"][0]["name"].as_str().unwrap(),
+        "Bass"
+    );
+    assert!(
+        inverted["summary"]
+            .as_str()
+            .unwrap()
+            .contains("phase cancellation"),
+        "summary should flag phase cancellation: {}",
+        inverted["summary"]
+    );
+}
+
+#[test]
+fn hear_a1_artifacts_dc_clipping_and_clicks_via_pandora() {
+    let mut d = fresh();
+    call(&mut d, "set_tempo", json!({ "bpm": 120.0 }));
+    let track_id = add_synth_track(
+        &mut d,
+        "synth_basic",
+        "Lead",
+        json!([{ "key": 60, "start": 0, "len": 3840, "vel": 0.85 }]),
+        1,
+    );
+
+    // Bypass the stock master limiter so clipping/overshoot reaches master cleanly.
+    let ctx = call(&mut d, "get_context", json!({ "full": true }));
+    let lim_id = ctx["project"]["master"]["fx"][0]["id"]
+        .as_str()
+        .expect("stock master limiter id");
+    call(
+        &mut d,
+        "set_effect_bypass",
+        json!({ "track": "master", "effect": lim_id, "bypass": true }),
+    );
+
+    let fx = call(
+        &mut d,
+        "add_effect",
+        json!({ "track": track_id, "kind": "pandora" }),
+    )["effect_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 1. DC offset +0.08
+    call(
+        &mut d,
+        "set_pandora_code",
+        json!({
+            "track": track_id,
+            "effect": fx,
+            "source": "name \"AddDC\"; fn process(in_l, in_r) { out_l = in_l * 0.2 + 0.08; out_r = in_r * 0.2 + 0.08; }"
+        }),
+    );
+    let dc_heard = call(&mut d, "hear", json!({ "tracks": [track_id] }));
+    assert!(
+        (dc_heard["artifacts"]["dc_offset"]["linear"]
+            .as_f64()
+            .unwrap()
+            - 0.08)
+            .abs()
+            < 0.005,
+        "expected ~0.08 DC: {}",
+        dc_heard["artifacts"]["dc_offset"]
+    );
+    assert_eq!(dc_heard["artifacts"]["dc_offset"]["tier"], json!("obvious"));
+    assert_eq!(
+        dc_heard["artifacts"]["dc_offset"]["culprits"][0]["name"],
+        json!("Lead")
+    );
+
+    // 2. Hard digital clipping
+    call(
+        &mut d,
+        "set_pandora_code",
+        json!({
+            "track": track_id,
+            "effect": fx,
+            "source": "name \"HardClip\"; fn process(in_l, in_r) { out_l = clamp(in_l * 40.0, -1.0, 1.0); out_r = clamp(in_r * 40.0, -1.0, 1.0); }"
+        }),
+    );
+    let clip_heard = call(&mut d, "hear", json!({ "tracks": [track_id] }));
+    assert!(
+        clip_heard["artifacts"]["clipping"]["clipped_samples"]
+            .as_u64()
+            .unwrap()
+            > 100
+    );
+    assert_eq!(
+        clip_heard["artifacts"]["clipping"]["tier"],
+        json!("obvious")
+    );
+    assert_eq!(
+        clip_heard["artifacts"]["clipping"]["culprits"][0]["name"],
+        json!("Lead")
+    );
+
+    // 3. Sample-level click pop injected mid-note
+    call(
+        &mut d,
+        "set_pandora_code",
+        json!({
+            "track": track_id,
+            "effect": fx,
+            "source": "name \"Pop\"; state n = 0.0; fn process(in_l, in_r) { n = n + 1.0; let p = 0.0; if n == 24000.0 { p = 0.4; } out_l = in_l * 0.15 + p; out_r = in_r * 0.15 + p; }"
+        }),
+    );
+    let click_heard = call(&mut d, "hear", json!({ "tracks": [track_id] }));
+    assert!(
+        click_heard["artifacts"]["clicks"]["count"]
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "expected injected 0.4 pop to be caught: {}",
+        click_heard["artifacts"]["clicks"]
+    );
+    assert_eq!(click_heard["artifacts"]["clicks"]["tier"], json!("obvious"));
+    assert_eq!(
+        click_heard["artifacts"]["clicks"]["culprits"][0]["name"],
+        json!("Lead")
     );
 }

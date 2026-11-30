@@ -4588,30 +4588,27 @@ pub enum Query {
     ///
     /// Renders `range` offline in a single stem-tapped pass (plus per-pad
     /// isolation on drum kits), then evaluates:
-    /// - **Microtiming & flams:** Perceptual Attack Time (P-center) via a
-    ///   16-channel ERB Gammatone bank against ground-truth grid + swing,
-    ///   decomposed into `midi_ms`, `swing_ms`, `physical_lag_ms`, and
-    ///   `acoustic_ms`, plus cross-voice flams (≥ 5 ms) and `masked_in_mix`
-    ///   scaling.
+    /// - **Microtiming & flams:** Gammatone P-center vs. grid + swing
+    ///   (`midi_ms`, `swing_ms`, `physical_lag_ms`, `acoustic_ms`), cross-voice
+    ///   flams (≥ 5 ms), and `masked_in_mix` scaling.
     /// - **Loudness & pumping:** stereo BS.1770-4 LUFS, EBU LRA, true peak,
     ///   ISO 532-2 sones/phons per track, and master-limiter 1.5–12 Hz pumping.
-    /// - **Masking:** exact ground-truth Moore–Glasberg / ISO 532-2 partial
-    ///   loudness per track vs. all other tracks + wet returns, reporting
-    ///   `masked_pct`, `effective_attenuation_db`, `top_masked_region`, and
-    ///   top masking `culprits`.
-    /// - **Tonal balance:** 5-region ERB balance vs. neutral pink noise,
-    ///   low-mid mud (150–500 Hz + stem crowding), and presence harshness
-    ///   (2–6 kHz), each with `culprits`.
+    /// - **Masking & tonal balance:** Moore–Glasberg / ISO 532-2 partial
+    ///   loudness vs. other tracks + wet returns (`culprits`), 5-region pink
+    ///   balance, low-mid mud (150–500 Hz), and presence harshness (2–6 kHz).
+    /// - **Tuning & beating:** per-note cents vs. MIDI 12-TET (`midi_detune`
+    ///   vs. `instrument` tuning) + cross-track sustained unison/octave beating.
+    /// - **Stereo & artifacts:** L/R correlation, width, balance, mono/low-end
+    ///   (<150 Hz) phase cancellation, clipping, DC offset, and clicks/glitches.
     ///
-    /// Every metric reports physical units alongside human-calibrated
-    /// `audibility_ratio`, `d_prime`, and `tier` (`"imperceptible"`,
-    /// `"borderline"`, `"clear"`, `"obvious"`). Reports what is audible; never
-    /// dictates taste. Never touches the live engine, transport, or document.
+    /// Every metric pairs physical units with `audibility_ratio`, `d_prime`,
+    /// and `tier` (`"imperceptible"`, `"borderline"`, `"clear"`, `"obvious"`).
+    /// Reports what is audible; never dictates taste. Read-only.
     ///
     /// `range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip.
     /// `tracks`: optional track ids; omit for all audible tracks.
     /// `moment` / `branch`: optional history moment or branch (not both).
-    /// `include_hits`: include per-hit detail (cap 200); default false.
+    /// `include_hits`: include per-hit/note records (cap 200); default false.
     ///
     /// Example: `{"query":"hear","args":{}}`
     Hear {
