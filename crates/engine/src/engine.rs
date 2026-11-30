@@ -2295,7 +2295,15 @@ fn run_fx_slots(
             }
             continue;
         }
-        process_fx(slot, state, buf, key, sample_rate, clock.tempo_bpm);
+        process_fx(
+            slot,
+            state,
+            buf,
+            key,
+            sample_rate,
+            clock.tempo_bpm,
+            clock.playing,
+        );
     }
 }
 

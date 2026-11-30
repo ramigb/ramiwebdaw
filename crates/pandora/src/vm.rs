@@ -148,6 +148,8 @@ pub struct PandoraVm {
     rng_state: u64,
     out_l: f64,
     out_r: f64,
+    /// Transport state for the `playing` global: 1.0 playing, 0.0 stopped.
+    playing: f64,
     unstable_streak: u32,
     tripped: bool,
 }
@@ -182,6 +184,7 @@ impl PandoraVm {
             rng_state: 0x9e37_79b9_7f4a_7c15 ^ program.hash.max(1),
             out_l: 0.0,
             out_r: 0.0,
+            playing: 1.0,
             unstable_streak: 0,
             tripped: false,
         };
@@ -191,6 +194,11 @@ impl PandoraVm {
             let _ = vm.exec_fn(&init_fn, &[], 120.0, 0, &mut fuel);
         }
         vm
+    }
+
+    /// Set the `playing` global (transport running or stopped). Audio-thread safe.
+    pub fn set_playing(&mut self, playing: bool) {
+        self.playing = if playing { 1.0 } else { 0.0 };
     }
 
     pub fn program_hash(&self) -> u64 {
@@ -489,6 +497,7 @@ impl PandoraVm {
                         GlobalVar::TimeSec => self.sample_index as f64 / self.sample_rate,
                         GlobalVar::OutL => self.out_l,
                         GlobalVar::OutR => self.out_r,
+                        GlobalVar::Playing => self.playing,
                     };
                     if self.stack.len() >= MAX_STACK {
                         return Err(RuntimeFault::StackOverflow);

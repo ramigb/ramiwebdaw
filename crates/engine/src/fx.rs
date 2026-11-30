@@ -1182,13 +1182,17 @@ impl PandoraState {
         }
     }
 
-    fn process(&mut self, buf: &mut [f32], slot: &FxSlot, tempo_bpm: f64) {
+    fn process(&mut self, buf: &mut [f32], slot: &FxSlot, tempo_bpm: f64, playing: bool) {
         if slot.bypass || buf.len() < 2 {
             return;
         }
         let Some(active) = self.active.as_mut() else {
             return;
         };
+        active.set_playing(playing);
+        if let Some(old) = self.fading_out.as_mut() {
+            old.set_playing(playing);
+        }
         let n_params = active.program().params.len().min(self.param_scratch.len());
         for i in 0..n_params {
             let decl = &active.program().params[i];
@@ -1393,7 +1397,8 @@ impl FxStates {
 /// track the slot's own build rate). `tempo_bpm` is the sounding
 /// project's compiled tempo — the synced delay resolves its time
 /// against it every block, and an untrusted non-finite value is
-/// clamped away by the DSP.
+/// clamped away by the DSP. `playing` is the transport state, read by
+/// Pandora programs as the `playing` global.
 pub fn process_fx(
     slot: &FxSlot,
     state: Option<&mut FxState>,
@@ -1401,6 +1406,7 @@ pub fn process_fx(
     key: Option<&[f32]>,
     sample_rate: u32,
     tempo_bpm: f64,
+    playing: bool,
 ) {
     let Some(state) = state else {
         return;
@@ -1424,7 +1430,7 @@ pub fn process_fx(
             limiter.process(buf, &slot.params, f64::from(sample_rate), slot.bypass);
         }
         (EffectKind::Pandora, FxState::Pandora(pandora)) => {
-            pandora.process(buf, slot, tempo_bpm);
+            pandora.process(buf, slot, tempo_bpm, playing);
         }
         _ => {}
     }
