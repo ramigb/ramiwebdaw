@@ -404,6 +404,10 @@ pub fn build(spec: &RunSpec, dir: &Path) -> Result<Built, String> {
                 format!("mcp_servers.rdaw.url={}", spec.mcp_url),
                 s("-c"),
                 s("mcp_servers.rdaw.bearer_token_env_var=RDAW_MCP_TOKEN"),
+                // approval_policy=never DENIES MCP calls that need approval;
+                // our server only exposes DAW commands, so allow them.
+                s("-c"),
+                s("mcp_servers.rdaw.default_tools_approval_mode=approve"),
                 // TOML literal strings ('…'): no double quotes to mangle.
                 s("-c"),
                 format!(
@@ -746,6 +750,10 @@ mod tests {
         assert!(args
             .iter()
             .any(|a| a.starts_with("mcp_servers.rdaw.disabled_tools=['begin_tx','end_tx',")));
+        // Without this, approval_policy=never denies every MCP tool call.
+        assert!(args
+            .iter()
+            .any(|a| a == "mcp_servers.rdaw.default_tools_approval_mode=approve"));
         assert!(
             !args.iter().any(|a| a.contains('"')),
             "no double quotes through .cmd shims"
