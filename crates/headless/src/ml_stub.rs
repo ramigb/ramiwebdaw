@@ -55,6 +55,9 @@ pub(crate) fn status(_state: &Arc<Mutex<MlState>>) -> Result<Value, CoreError> {
 /// No folder index jobs exist without `ml` — nothing to reconcile.
 pub(crate) fn sync_folders(_state: &Arc<Mutex<MlState>>, _folders: &[String]) {}
 
+/// Without `ml` there is no index to rescan.
+pub(crate) fn rescan_folder(_state: &Arc<Mutex<MlState>>, _folder: &str) {}
+
 /// No indexes exist without `ml` — a pad sample lookup never finds an
 /// embedding. Same signature as `ml::sample_embedding`.
 pub(crate) fn sample_embedding(_state: &Arc<Mutex<MlState>>, _sample: &Path) -> Option<Vec<f32>> {
@@ -136,6 +139,11 @@ pub(crate) fn hum_to_notes(
     _state: &Arc<Mutex<MlState>>,
     _source_path: &Path,
 ) -> Result<Vec<HumNote>, CoreError> {
+    Err(feature_missing())
+}
+
+/// `hum_ready` without `ml`: same answer as `hum_to_notes`.
+pub(crate) fn hum_ready(_state: &Arc<Mutex<MlState>>) -> Result<(), CoreError> {
     Err(feature_missing())
 }
 

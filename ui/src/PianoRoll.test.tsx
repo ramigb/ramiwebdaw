@@ -824,6 +824,16 @@ describe("Piano view", () => {
     );
   });
 
+  it("mouse wheel over the key column scrolls the keys", async () => {
+    const { getByTestId } = await renderRoll();
+    const grid = getByTestId("piano-scroll");
+    const before = grid.scrollTop;
+    const ev = new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
+    getByTestId("piano-keys").dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(grid.scrollTop).toBe(before + 120);
+  });
+
   it("clicking a piano key dispatches audition_note on a synth track", async () => {
     const transport = new FakeTransport();
     const tr = await transport.dispatch({

@@ -59,6 +59,7 @@ import {
   FolderPlus,
   KeyboardMusic,
   Plus,
+  RefreshCw,
   Scissors,
 } from "lucide-solid";
 import { createPluginList, type InstalledPlugin } from "./PluginControls";
@@ -1101,8 +1102,11 @@ export default function Browser(props: {
     }
     next.add(path);
     setOpenDirs(next);
-    // Re-read on every open: files added since the last look must show.
-    // The old list stays on screen until the new one lands.
+    readDir(path);
+  };
+  // Re-read on every open: files added since the last look must show.
+  // The old list stays on screen until the new one lands.
+  const readDir = (path: string) => {
     const cur = dirLists()[path];
     if (cur === undefined || cur === "error") {
       setDirLists({ ...dirLists(), [path]: "loading" });
@@ -1112,6 +1116,19 @@ export default function Browser(props: {
       () => setDirLists({ ...dirLists(), [path]: "error" }),
     );
   };
+  /** Refresh: the folder list, every open folder, and the current search. */
+  const refreshLibrary = () => {
+    // Re-adding a folder already there rescans it for vibe search.
+    for (const path of folders()) {
+      void props.transport.dispatch({ cmd: "add_library_folder", args: { path } });
+    }
+    refreshFolders();
+    for (const p of openDirs()) readDir(p);
+    const q = searchText().trim();
+    if (q !== "") runSearch(q);
+    kickMlPoll();
+  };
+
   const dirNode = (path: string, label: string, depth: number) => {
     const open = () => openDirs().has(path);
     const list = () => dirLists()[path];
@@ -1848,6 +1865,18 @@ export default function Browser(props: {
             <FolderPlus />
             Add folder
           </button>
+          <Show when={folders().length > 0}>
+            <button
+              type="button"
+              class="browser-action"
+              data-testid="browser-refresh-folders"
+              title="Look for files added to your folders since you opened them."
+              onClick={refreshLibrary}
+            >
+              <RefreshCw />
+              Refresh folders
+            </button>
+          </Show>
           <Show when={folderFieldOpen()}>
             <div class="browser-field" data-testid="browser-folder-row">
               <input

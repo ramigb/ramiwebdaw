@@ -18,7 +18,7 @@
 use std::fmt;
 use std::mem;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -731,6 +731,10 @@ struct RecShared {
     captured: AtomicU64,
     /// Frames the audio thread lost to a full ring (never blocks).
     dropped: AtomicU64,
+    /// Loudest |sample| captured since the last [`Recording::take_input_peak`],
+    /// as f32 bits (for non-negative floats bit order is value order, so
+    /// `fetch_max` works).
+    peak: AtomicU32,
     /// Capture is over: set by the audio thread when the stop drains,
     /// or forced by the control side on timeout/abort so the writer
     /// always finishes.
@@ -795,6 +799,12 @@ impl Recording {
     /// calibration poll watches (it never grows past the stop ack).
     pub fn captured_frames(&self) -> u64 {
         self.shared.captured.load(Ordering::Relaxed)
+    }
+
+    /// Loudest input sample (linear, 0..) since the last call — the live
+    /// level a "can we hear you?" meter polls. Resets on read.
+    pub fn take_input_peak(&self) -> f32 {
+        f32::from_bits(self.shared.peak.swap(0, Ordering::Relaxed))
     }
 
     /// End the writer without an audio-side ack (drop, send failure,
@@ -1270,6 +1280,7 @@ impl AudioRenderer {
         let Some(cap) = &mut self.recording else {
             return;
         };
+        let mut peak = 0.0f32;
         for k in 0..frames {
             let sample = match self.input.as_mut() {
                 // Already popped into the scratch this chunk —
@@ -1289,6 +1300,7 @@ impl AudioRenderer {
             if cap.pulled <= cap.skip {
                 continue;
             }
+            peak = peak.max(sample.abs());
             match cap.tx.push(sample) {
                 Ok(()) => cap.frames += 1,
                 // Ring full: count the loss — never block the callback.
@@ -1299,6 +1311,7 @@ impl AudioRenderer {
         }
         // Publish the live count — the calibration poll watches it.
         cap.shared.captured.store(cap.frames, Ordering::Relaxed);
+        cap.shared.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
     }
 
     /// Publish the readouts `EngineHandle` reads. Three relaxed stores

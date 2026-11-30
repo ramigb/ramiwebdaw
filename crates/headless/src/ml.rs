@@ -590,6 +590,22 @@ pub(crate) fn sync_folders(state: &Arc<Mutex<MlState>>, folders: &[String]) {
     maybe_spawn(state);
 }
 
+/// `add_library_folder` on a folder already in the library: forget its
+/// finished job so the next [`sync_folders`] re-indexes it (new files show
+/// in vibe search; unchanged files reuse their cached embeddings). The old
+/// index keeps serving searches until the new one lands. A running job, or
+/// a folder with no job yet, is left alone.
+pub(crate) fn rescan_folder(state: &Arc<Mutex<MlState>>, folder: &str) {
+    let Ok(canon) = Path::new(folder).canonicalize() else {
+        return;
+    };
+    let mut s = lock(state);
+    harvest(&mut s);
+    if s.indexing.get(&canon).is_some_and(|e| e.job.is_none()) {
+        s.indexing.remove(&canon);
+    }
+}
+
 /// The finished index for `folder` (matched by canonical path) —
 /// `search_samples`' vibe mode reads these.
 pub(crate) fn folder_index(state: &Arc<Mutex<MlState>>, folder: &Path) -> Option<Arc<FolderIndex>> {
@@ -1709,6 +1725,16 @@ pub(crate) fn transcribe_mono(
         .collect())
 }
 
+/// `Ok` when Basic Pitch and the ONNX runtime are ready — the arm-time
+/// gate for a `hum_to_notes` `record_bars` take.
+pub(crate) fn hum_ready(state: &Arc<Mutex<MlState>>) -> Result<(), CoreError> {
+    let models_dir = { lock(state).models_dir.clone() };
+    if !model_ready(HUM_MODEL, &models_dir) || !rdaw_ml::runtime_available() {
+        return Err(hum_model_missing());
+    }
+    Ok(())
+}
+
 /// The `model_missing` answer for `hum_to_notes` when basic-pitch or
 /// the ONNX runtime is not ready — names the fix exactly.
 fn hum_model_missing() -> CoreError {
@@ -2069,6 +2095,34 @@ mod tests {
         model_entry(state, name)["error"]
             .as_str()
             .map(str::to_string)
+    }
+
+    /// Re-adding a folder forgets its finished job (so the next sync
+    /// re-indexes it) but leaves a running one and the old index alone.
+    #[test]
+    fn rescan_folder_forgets_only_a_finished_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = shared(dirs(&tmp));
+        let folder = tmp.path().canonicalize().unwrap();
+        let entry = |st| FolderEntry {
+            state: st,
+            job: None,
+            progress: IndexProgress::default(),
+            error: None,
+        };
+        {
+            let mut s = lock(&state);
+            s.indexing.insert(folder.clone(), entry(FolderState::Ready));
+            s.indexes
+                .insert(folder.clone(), index(&[("kick.wav", 1.0)]));
+        }
+        rescan_folder(&state, tmp.path().to_str().unwrap());
+        let s = lock(&state);
+        assert!(!s.indexing.contains_key(&folder));
+        assert!(s.indexes.contains_key(&folder), "old index keeps serving");
+        drop(s);
+        // A missing path is a quiet no-op.
+        rescan_folder(&state, "/definitely/not/here");
     }
 
     fn dirs(tmp: &tempfile::TempDir) -> MlDirs {

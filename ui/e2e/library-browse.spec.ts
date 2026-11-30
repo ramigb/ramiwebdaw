@@ -159,3 +159,32 @@ test("a MIDI file in a library folder shows with a hint to ask the agent", async
   await midi.click();
   await expectNoRawError(page);
 });
+
+// Rami, 2026-11-30: "Sample library also should have its own refresh".
+// I open my folder, drop a new file into it outside the app, click
+// Refresh folders, and the new file shows without reopening anything.
+test("Refresh folders shows a file added after the folder was opened", async ({
+  page,
+}, testInfo) => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "rdaw-refresh-")));
+  const kit = join(dirname(testInfo.file), "..", "..", "assets", "kit");
+  copyFileSync(join(kit, "snare.wav"), join(dir, "Old Snare.wav"));
+
+  await freshDefaultProject(page);
+  await page.getByTestId("browser-add-folder").click();
+  await page.getByTestId("browser-folder-input").fill(dir);
+  await page.getByTestId("browser-folder-submit").click();
+  const name = dir.split("/").pop()!;
+  await page
+    .getByTestId("browser-folder-list")
+    .getByRole("button", { name: new RegExp(name) })
+    .first()
+    .click();
+  await expect(page.getByTestId("folder-file-Old Snare.wav")).toBeVisible();
+
+  copyFileSync(join(kit, "snare.wav"), join(dir, "New Snare.wav"));
+  await expect(page.getByTestId("folder-file-New Snare.wav")).toHaveCount(0);
+  await page.getByTestId("browser-refresh-folders").click();
+  await expect(page.getByTestId("folder-file-New Snare.wav")).toBeVisible();
+  await expectNoRawError(page);
+});

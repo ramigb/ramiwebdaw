@@ -197,6 +197,21 @@ describe("browser", () => {
     expect(utils.queryByTestId("folder-file-k.wav")).toBeNull();
   });
 
+  it("Refresh folders shows files added to an open folder", async () => {
+    const library = { folders: ["/samples"], files: ["/samples/a.mp3"] };
+    const transport = new FakeTransport({ library });
+    const utils = render(() => <Browser transport={transport} />);
+    fireEvent.click(await waitFor(() => utils.getByTestId("folder-node-samples")));
+    await waitFor(() => utils.getByTestId("folder-file-a.mp3"));
+    // A file lands on disk after the folder was opened.
+    (transport as unknown as { libraryFiles: string[] }).libraryFiles.push("/samples/new.wav");
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(utils.getByTestId("browser-refresh-folders"));
+    await waitFor(() => utils.getByTestId("folder-file-new.wav"));
+    // Re-adding each folder asks the host to rescan it for vibe search.
+    expect(spy).toHaveBeenCalledWith({ cmd: "add_library_folder", args: { path: "/samples" } });
+  });
+
   it("lists library folders and dispatches add_library_folder", async () => {
     const transport = new FakeTransport({ library: LIBRARY });
     const utils = render(() => <Browser transport={transport} />);

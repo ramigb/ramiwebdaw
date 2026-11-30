@@ -166,8 +166,15 @@ export default function AgentPanel(props: {
   // The scripted provider is dev-only: the dynamic import inside the
   // `import.meta.env.DEV` guard is dead-code-eliminated in production
   // builds, so `ai/test` never reaches the shipped bundle.
+  /** Re-check which CLIs are installed: a CLI installed after the app
+   * started must show up without a restart. */
+  const refreshCli = () => cliRunner?.list().then(setCliAgents, () => {});
+  const onFocus = () => void refreshCli();
+  window.addEventListener("focus", onFocus);
+  onCleanup(() => window.removeEventListener("focus", onFocus));
+
   onMount(() => {
-    cliRunner?.list().then(setCliAgents, () => {});
+    void refreshCli();
     // A provider without a saved model starts on its default.
     if (model() === "") {
       const d = providers().find((p) => p.id === provider())?.defaultModel;
@@ -304,9 +311,10 @@ export default function AgentPanel(props: {
     if (text === "" || running()) return;
     setError(null);
     try {
+      if (cliAgent()?.installed === false) await refreshCli();
       const cli = cliAgent();
       if (cli !== undefined && !cli.installed) {
-        throw new Error(`${cli.label} isn't installed on this computer. Install it and sign in once in a terminal, then reopen the app.`);
+        throw new Error(`${cli.label} isn't installed on this computer. Install it and sign in once in a terminal, then click Check again.`);
       }
       const lm = cli === undefined ? await buildModel() : null;
       // History comes from the doc state BEFORE this prompt — runTurn
@@ -563,7 +571,19 @@ export default function AgentPanel(props: {
               <p class="agent-key-state" data-testid="agent-cli-note">
                 {a().installed
                   ? `Runs ${a().label} on this computer with your own subscription. It edits this project through the app's MCP server.${a().id === "codex" ? " Experimental: Codex can also read files on this computer." : ""}`
-                  : `${a().label} isn't installed on this computer. Install it and sign in once in a terminal, then reopen the app.`}
+                  : `${a().label} isn't installed on this computer. Install it and sign in once in a terminal, then click Check again.`}
+                <Show when={!a().installed}>
+                  {" "}
+                  <button
+                    type="button"
+                    class="first-run-hint-link"
+                    data-testid="agent-cli-recheck"
+                    title={`Look for ${a().label} again (no restart needed).`}
+                    onClick={() => void refreshCli()}
+                  >
+                    Check again
+                  </button>
+                </Show>
               </p>
             )}
           </Show>

@@ -2719,8 +2719,10 @@ pub enum Command {
     /// `path`: a directory on this machine; must exist (a missing or
     /// non-directory path errors and echoes the path back). Stored
     /// canonicalized, so adding the same folder twice — even through a
-    /// different spelling — is a no-op. `search_samples` then indexes
-    /// audio files under it recursively. Runtime setting only: not
+    /// different spelling — adds nothing, but rescans that folder so
+    /// files added since show in vibe search (unchanged files are not
+    /// re-embedded). `search_samples` then indexes audio files under it
+    /// recursively. Runtime setting only: not
     /// saved in the project, NOT undoable, never synced to peers.
     /// Returns `{"folders":[...]}` — every library folder as a
     /// canonical absolute path.
@@ -3080,7 +3082,9 @@ pub enum Command {
     ///   goes back the way it was: stopped at the take's start tick
     ///   when it was not already playing, left rolling when it was.
     ///   Needs the audio engine — a document-only host answers
-    ///   `engine_required` and suggests `audio` instead. If nobody
+    ///   `engine_required` and suggests `audio` instead. Without the
+    ///   Basic Pitch model the call fails at once with `model_missing`
+    ///   (before recording). If nobody
     ///   polls, the take still finishes (and lands or fails) at the
     ///   next command or `job_status` call.
     ///
@@ -4670,7 +4674,9 @@ pub enum Query {
     /// on the job. Returns
     /// `{"job_id","kind","state","progress","error"?,"result"?}`
     /// plus, for a capture job, `bars_done`/`bars_total` (whole bars
-    /// captured so far):
+    /// captured so far) and, while running, `input_peak_db` (loudest
+    /// input since the last poll, -96 = silence; near -96 means the mic
+    /// hears nothing):
     /// - `kind`: `"split_stems"`, `"hum_to_notes"` or
     ///   `"beatbox_to_pattern"`.
     /// - `state`: `"running"`, `"done"`, `"cancelled"` or `"error"`.

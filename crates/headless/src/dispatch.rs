@@ -2447,7 +2447,11 @@ impl Dispatcher {
                 }
                 // Library folder set changed: reconcile index jobs —
                 // spawn for added folders, cancel+dropped for removed
-                // ones (cheap: never waits on a job).
+                // ones (cheap: never waits on a job). Re-adding a folder
+                // already there rescans it for new files.
+                if let Command::AddLibraryFolder { path } = &cmd {
+                    ml::rescan_folder(&self.ml, path);
+                }
                 if matches!(
                     cmd,
                     Command::AddLibraryFolder { .. } | Command::RemoveLibraryFolder { .. }
@@ -3617,6 +3621,11 @@ impl Dispatcher {
                 ),
             ));
         };
+        // Hum needs Basic Pitch: refuse before the user hums a whole take
+        // into a model that isn't there.
+        if kind == CaptureJobKind::Hum {
+            ml::hum_ready(&self.ml)?;
+        }
         let was_playing = link.playing;
         // The engine-published playhead — where the capture rolls from.
         let start_tick = link.handle.playhead_ticks();
@@ -3974,6 +3983,20 @@ impl Dispatcher {
             "bars_done": bars_done,
             "bars_total": job.bars,
         });
+        // Live input level since the last poll, so the UI can show a meter
+        // and say when it hears nothing.
+        if let Some(rec) = job
+            .recording
+            .as_ref()
+            .filter(|_| job.phase == CapturePhase::Running)
+        {
+            let peak = rec.take_input_peak();
+            v["input_peak_db"] = json!(if peak > 0.0 {
+                (20.0 * peak.log10()).max(-96.0)
+            } else {
+                -96.0
+            });
+        }
         if let Some(error) = &job.error {
             v["error"] = json!(error);
         }
@@ -8149,6 +8172,27 @@ mod tests {
         );
     }
 
+    /// A hum take with no Basic Pitch model is refused at arm time (the
+    /// user never hums into nothing); the error names the download fix.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn hum_take_without_model_is_refused_before_recording() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (mut d, _renderer, _kit, _slot) = capture_rig(&tmp);
+        let (synth, _, _) = seed_track(&mut d, "synth_basic");
+        let e = d
+            .call("hum_to_notes", json!({"track": synth, "record_bars": 2}))
+            .unwrap_err();
+        assert_eq!(e.code, "model_missing", "{e:?}");
+        assert!(e.message.contains("download_model"), "{}", e.message);
+        let t = d.call("get_transport", json!({})).unwrap().value;
+        assert_eq!(
+            t["playing"],
+            json!(false),
+            "the refusal rolled the transport: {t:?}"
+        );
+    }
+
     /// C-260: the arming call returns `{"job_id","bars"}` well before
     /// the take's length — nothing holds the dispatcher any more.
     /// While the take rolls, `get_transport` honestly says `playing`,
@@ -8219,6 +8263,8 @@ mod tests {
         // is not making. The render thread starts once growth is seen.
         let mut buf = vec![0.0f32; 512];
         let mut rendered = 0u64;
+        // Each poll reports the input peak since the last one.
+        let mut loudest = -96.0f64;
         loop {
             for _ in 0..64 {
                 renderer.render(&mut buf, 2);
@@ -8229,6 +8275,11 @@ mod tests {
                 .call("job_status", json!({"job_id": job_id}))
                 .unwrap()
                 .value;
+            loudest = loudest.max(
+                st["input_peak_db"]
+                    .as_f64()
+                    .expect("input_peak_db while running"),
+            );
             if st["bars_done"].as_u64().unwrap_or(0) >= 1 {
                 break;
             }
@@ -8237,6 +8288,11 @@ mod tests {
                 "bars_done never grew: {st:?} (rendered {rendered})"
             );
         }
+
+        assert!(
+            loudest > -40.0,
+            "the beatbox take read as silence: {loudest} dB"
+        );
 
         // Finish on a live render thread, then poll the take out.
         let (quit, render) = spawn_renderer(renderer);

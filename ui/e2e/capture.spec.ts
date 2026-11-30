@@ -289,6 +289,8 @@ test("hum button records 2 bars into a new active alternative", async ({
   });
   // The docked Stop shows while the take runs — nothing floats.
   await expect(page.getByTestId("capture-stop")).toBeVisible();
+  // So does the live input level, so I can see the app hears me.
+  await expect(page.getByTestId("capture-meter")).toBeVisible();
 
   // The host records 2 bars from the fake input, transcribes and lands
   // — the take runs in real time (~4 s + model), so wait long.

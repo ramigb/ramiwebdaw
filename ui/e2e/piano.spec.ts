@@ -146,6 +146,17 @@ test("piano draw shows in steps", async ({ page }) => {
   );
   await expect(page.getByTestId("piano-error")).toHaveCount(0);
 
+  // The real mouse wheel over the key column scrolls the keys (and
+  // the grid with them).
+  await page.mouse.move(keysBox!.x + geo.keyColW / 2, keysBox!.y + 40);
+  await page.mouse.wheel(0, 200);
+  await expect
+    .poll(() => scroll.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(scrollTop0);
+  expect(await keys.evaluate((el) => el.scrollTop)).toBe(
+    await scroll.evaluate((el) => el.scrollTop),
+  );
+
   // The roll opens scrolled to C4; scroll the grid (what the wheel
   // would do) so the snare row sits inside the viewport.
   await scroll.evaluate((el, y) => {

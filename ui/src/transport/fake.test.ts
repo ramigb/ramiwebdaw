@@ -3968,7 +3968,7 @@ describe("FakeTransport ML (download_model / ml_status)", () => {
     const t = new FakeTransport({ library: ML_LIBRARY });
     const s = await mlStatus(t);
     expect(s.runtime_available).toBe(true);
-    expect(s.models).toHaveLength(2);
+    expect(s.models).toHaveLength(3);
     const m = s.models[0];
     expect(m.name).toBe("clap");
     expect(m.ready).toBe(false);

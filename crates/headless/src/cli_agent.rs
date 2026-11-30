@@ -353,6 +353,9 @@ pub fn start(
         }
     };
     let mut cmd = Command::new(&bin);
+    // shortcut: PATH is the app's launch-time PATH; on Windows a Node installed
+    // after launch stays invisible to an npm `.cmd` shim until the app restarts.
+    // Read the user/machine PATH from the registry if that bites.
     // npm/nvm installs are `#!/usr/bin/env node` scripts and a macOS GUI app
     // has a bare PATH: node usually sits next to the CLI, so put its dir first.
     if let Some(bin_dir) = bin.parent() {

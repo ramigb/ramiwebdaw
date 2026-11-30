@@ -1702,7 +1702,21 @@ export default function PianoRoll(props: {
             />
           </div>
           <div
-            ref={keysWrapEl}
+            ref={(el) => {
+              keysWrapEl = el;
+              // The key column hides its overflow and only follows the grid,
+              // so a wheel here scrolls the grid (Ctrl/Alt still zoom).
+              el.addEventListener(
+                "wheel",
+                (e) => {
+                  onZoomWheel(e);
+                  if (e.defaultPrevented || scrollEl === undefined) return;
+                  e.preventDefault();
+                  scrollEl.scrollTop += e.deltaY * (e.deltaMode === 1 ? rowH() : 1);
+                },
+                { passive: false },
+              );
+            }}
             class="piano-keys"
             data-testid="piano-keys"
             role="group"

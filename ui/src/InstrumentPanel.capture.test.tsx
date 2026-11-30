@@ -57,6 +57,91 @@ const callsOf = (spy: { mock: { calls: unknown[][] } }, name: string) =>
 const queriesOf = (spy: { mock: { calls: unknown[][] } }, name: string) =>
   spy.mock.calls.filter(([q]) => (q as { query?: string }).query === name);
 
+describe("hum onboarding + input meter", () => {
+  it("a first-time user without the hum model sees a Download step, then the Hum button", async () => {
+    const transport = new FakeTransport({ humModel: false });
+    await seedClippedTrack(transport, "synth_basic");
+    const utils = render(() => <App transport={transport} />);
+    const hint = await waitFor(() => utils.getByTestId("capture-model-hint"));
+    expect(hint.textContent).toContain("Download it once");
+    expect(utils.queryByTestId("capture-start")).toBeNull();
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(utils.getByTestId("capture-download-model"));
+    expect(callsOf(spy, "download_model")).toEqual([
+      [{ cmd: "download_model", args: { name: "basic-pitch" } }],
+    ]);
+    await waitFor(() => utils.getByTestId("capture-start"));
+    expect(utils.queryByTestId("capture-model-hint")).toBeNull();
+  });
+
+  it("a failed hum model download says why; no runtime says so instead of offering a download", async () => {
+    const transport = new FakeTransport({ humModel: false });
+    await seedClippedTrack(transport, "synth_basic");
+    const status = transport.query.bind(transport);
+    let downloads = 0;
+    let runtime = true;
+    vi.spyOn(transport, "query").mockImplementation(async (q) => {
+      const v = await status(q);
+      if ((q as { query?: string }).query !== "ml_status") return v;
+      const s = v as { models: { name: string }[] };
+      return {
+        ...s,
+        runtime_available: runtime,
+        models: s.models.map((m) =>
+          m.name !== "basic-pitch"
+            ? m
+            : downloads === 0
+              ? { ...m, ready: false }
+              : { ...m, ready: false, downloading: false, error: "checksum mismatch" },
+        ),
+      };
+    });
+    vi.spyOn(transport, "dispatch").mockImplementation(async (c) => {
+      if ((c as { cmd?: string }).cmd === "download_model") {
+        downloads++;
+        return { ok: true, value: { status: "downloading" }, changed: false } as DispatchResult;
+      }
+      throw new Error("unexpected dispatch");
+    });
+    const utils = render(() => <App transport={transport} />);
+    fireEvent.click(await waitFor(() => utils.getByTestId("capture-download-model")));
+    await waitFor(() => expect(utils.getByTestId("capture-status").textContent).toMatch(/download the hum model/i));
+    expect(utils.getByTestId("capture-download-model")).toBeTruthy();
+    cleanup();
+
+    runtime = false;
+    const u2 = render(() => <App transport={transport} />);
+    await waitFor(() => expect(u2.getByTestId("capture-model-hint").textContent).toContain("no AI runtime"));
+    expect(u2.queryByTestId("capture-download-model")).toBeNull();
+  });
+
+  it("shows the live input level while recording, and says when it hears nothing", async () => {
+    const transport = new FakeTransport();
+    await seedClippedTrack(transport, "synth_basic");
+    const utils = render(() => <App transport={transport} />);
+    await waitFor(() => utils.getByTestId("capture-start"));
+    fireEvent.click(utils.getByTestId("capture-start"));
+    const meter = await waitFor(() => utils.getByTestId("capture-meter"));
+    await waitFor(() => expect(meter.getAttribute("aria-valuenow")).toBe("-12"));
+    expect(utils.queryByTestId("capture-quiet")).toBeNull();
+    cleanup();
+
+    // A silent mic: the take says so after the first bar.
+    const quiet = new FakeTransport();
+    await seedClippedTrack(quiet, "synth_basic");
+    const query = quiet.query.bind(quiet);
+    vi.spyOn(quiet, "query").mockImplementation(async (q) => {
+      const v = await query(q);
+      return (q as { query?: string }).query === "job_status" && (v as { state?: string }).state === "running"
+        ? { ...(v as object), input_peak_db: -90 }
+        : v;
+    });
+    const u2 = render(() => <App transport={quiet} />);
+    fireEvent.click(await waitFor(() => u2.getByTestId("capture-start")));
+    await waitFor(() => u2.getByTestId("capture-quiet"), { timeout: 3000 });
+  });
+});
+
 describe("instrument panel capture (hum / beatbox)", () => {
   it("Hum on a synth track starts a capture job; polls count bars until the take lands — one undo step", async () => {
     vi.useFakeTimers();

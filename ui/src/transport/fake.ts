@@ -633,7 +633,7 @@ const SEARCH_MAX_LIMIT = 200;
  * `clap` powers vibe search, `htdemucs` powers `split_stems`.
  * `FAKE_MODEL_BYTES` is the fixed size `ml_status` reports once the
  * instant fake download lands. */
-const FAKE_MODELS = ["clap", "htdemucs"];
+const FAKE_MODELS = ["clap", "htdemucs", "basic-pitch"];
 const FAKE_MODEL_BYTES = 409600;
 /** `STEM_NAMES` in crates/core/src/core.rs — the stems `split_stems`
  * can keep, in HT-Demucs model order (a requested subset normalizes
@@ -2753,8 +2753,13 @@ export class FakeTransport implements Transport {
       devices?: FakeAudioDevice[];
       inputs?: FakeAudioDevice[];
       library?: FakeLibrary;
+      /** false = Basic Pitch is not downloaded yet (hum refuses to arm
+       * until `download_model {"name":"basic-pitch"}`). Default ready, so
+       * hum tests need no download step. */
+      humModel?: boolean;
     } = {},
   ) {
+    if (opts.humModel !== false) this.readyModels.add("basic-pitch");
     this.devices = opts.devices ?? DEFAULT_DEVICES.map((d) => ({ ...d }));
     this.inputs = opts.inputs ?? DEFAULT_INPUTS.map((d) => ({ ...d }));
     this.libraryFolders = [...(opts.library?.folders ?? [])];
@@ -7951,6 +7956,13 @@ export class FakeTransport implements Transport {
         }
         const busy = this.captureBusy();
         if (busy !== null) return busy;
+        // Arm-time gate, like the host: never record into a missing model.
+        if (!this.modelReady("basic-pitch")) {
+          return err(
+            "model_missing",
+            'hum_to_notes/transcribe_audio need the local Basic Pitch model and the ONNX Runtime, which are not ready on this machine: call download_model {"name":"basic-pitch"}, poll ml_status until the model is ready, then retry',
+          );
+        }
         const jobId = `capture-${++this.captureCounter}`;
         this.jobs.set(jobId, {
           id: jobId,
@@ -10197,6 +10209,8 @@ export class FakeTransport implements Transport {
         ? {
             bars_done: Math.min(job.barsDone, job.barsTotal),
             bars_total: job.barsTotal,
+            // A steady, clearly audible stand-in level while the take rolls.
+            ...(job.state === "running" ? { input_peak_db: -12 } : {}),
           }
         : {}),
       ...(job.error !== null ? { error: job.error } : {}),

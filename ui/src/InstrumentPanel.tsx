@@ -136,7 +136,14 @@ interface CaptureTake {
   kind: "hum" | "beatbox";
   barsDone: number;
   barsTotal: number;
+  /** Input level from the last poll (dBFS, -96 = silence). */
+  peakDb: number;
+  /** Loudest level heard so far in this take. */
+  loudestDb: number;
 }
+
+/** Below this the take is close to silence: say so while it rolls. */
+const CAPTURE_QUIET_DB = -45;
 
 /** `job_status` for a capture take → the fields the block shows
  * (untrusted: keep only the four known states, clamp the bar
@@ -146,12 +153,14 @@ function parseCaptureJob(reply: unknown): {
   barsDone: number;
   barsTotal: number | null;
   error: string | null;
+  peakDb: number | null;
 } | null {
   const o = reply as {
     state?: unknown;
     bars_done?: unknown;
     bars_total?: unknown;
     error?: unknown;
+    input_peak_db?: unknown;
   } | null;
   if (
     o === null ||
@@ -173,6 +182,10 @@ function parseCaptureJob(reply: unknown): {
         ? o.bars_total
         : null,
     error: typeof o.error === "string" ? o.error : null,
+    peakDb:
+      typeof o.input_peak_db === "number" && Number.isFinite(o.input_peak_db)
+        ? Math.max(-96, Math.min(0, o.input_peak_db))
+        : null,
   };
 }
 
@@ -983,6 +996,8 @@ export default function InstrumentPanel(props: {
           const here = trackId() === tid;
           if (!r.ok) {
             if (here) setCaptureStatus(uiError(action, r.error));
+            // A missing model: swap the button for the download step.
+            if (capture === "hum") checkHumModel();
             return;
           }
           const v = r.value as {
@@ -1007,6 +1022,8 @@ export default function InstrumentPanel(props: {
                 v.bars >= 1
                   ? v.bars
                   : bars,
+              peakDb: -96,
+              loudestDb: -96,
             });
             setCaptureStopSent(false);
             setCaptureStatus(null);
@@ -1049,7 +1066,92 @@ export default function InstrumentPanel(props: {
   onCleanup(() => {
     captureDisposed = true;
     if (captureTimer !== undefined) clearTimeout(captureTimer);
+    if (humTimer !== undefined) clearTimeout(humTimer);
   });
+
+  /** Hum needs the Basic Pitch model. A first-time user doesn't know
+   * that, so the block checks `ml_status` and offers the download in
+   * place of the Hum button. A host without a basic-pitch row stays
+   * "ready" (the command's own error still teaches the fix). */
+  const [humModel, setHumModel] = createSignal<
+    "ready" | "missing" | "downloading" | "no_runtime"
+  >("ready");
+  const [humDlPct, setHumDlPct] = createSignal(0);
+  let humTimer: ReturnType<typeof setTimeout> | undefined;
+  const checkHumModel = () => {
+    if (humTimer !== undefined) clearTimeout(humTimer);
+    humTimer = undefined;
+    props.transport.query({ query: "ml_status", args: {} }).then(
+      (v) => {
+        if (captureDisposed) return;
+        const o = v as { runtime_available?: unknown; models?: unknown } | null;
+        const m = (Array.isArray(o?.models) ? o.models : []).find(
+          (x) => (x as { name?: unknown } | null)?.name === "basic-pitch",
+        ) as
+          | {
+              ready?: unknown;
+              downloading?: unknown;
+              bytes_done?: unknown;
+              bytes_total?: unknown;
+              error?: unknown;
+            }
+          | undefined;
+        if (m === undefined) return void setHumModel("ready");
+        // Model files on disk don't help without the runtime.
+        if (o?.runtime_available === false) return void setHumModel("no_runtime");
+        if (m.ready === true) return void setHumModel("ready");
+        if (m.downloading !== true) {
+          // A download that just failed says why, not just "Download" again.
+          if (humModel() === "downloading" && typeof m.error === "string") {
+            setCaptureStatus(uiError("download the hum model", m.error));
+          }
+          return void setHumModel("missing");
+        }
+        setHumModel("downloading");
+        const done = typeof m.bytes_done === "number" ? m.bytes_done : 0;
+        const total = typeof m.bytes_total === "number" ? m.bytes_total : 0;
+        setHumDlPct(total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0);
+        humTimer = setTimeout(checkHumModel, 1000);
+      },
+      () => {
+        // Unknown: leave the button usable; its own error teaches the fix.
+      },
+    );
+  };
+  createEffect(
+    on(captureKind, (k) => {
+      if (k === "hum") checkHumModel();
+    }),
+  );
+  const downloadHumModel = () => {
+    if (humModel() === "downloading") return;
+    setHumModel("downloading");
+    setHumDlPct(0);
+    setCaptureStatus(null);
+    props.transport
+      .dispatch({ cmd: "download_model", args: { name: "basic-pitch" } })
+      .then(
+        (r) => {
+          if (captureDisposed) return;
+          if (!r.ok) {
+            setHumModel("missing");
+            setCaptureStatus(uiError("download the hum model", r.error));
+            return;
+          }
+          checkHumModel();
+        },
+        (e) => {
+          if (captureDisposed) return;
+          setHumModel("missing");
+          setCaptureStatus(uiError("download the hum model", e));
+        },
+      );
+  };
+  /** Shown under the meter when the take is close to silence. */
+  const captureTooQuiet = () => {
+    const job = captureTake();
+    return job !== null && job.barsDone >= 1 && job.loudestDb < CAPTURE_QUIET_DB;
+  };
 
   const pollCaptureJob = (jobId: string) => {
     props.transport
@@ -1078,6 +1180,8 @@ export default function InstrumentPanel(props: {
               ...job,
               barsDone: Math.min(st.barsDone, job.barsTotal),
               barsTotal: st.barsTotal ?? job.barsTotal,
+              peakDb: st.peakDb ?? job.peakDb,
+              loudestDb: Math.max(job.loudestDb, st.peakDb ?? -96),
             });
             captureTimer = setTimeout(
               () => pollCaptureJob(jobId),
@@ -1638,6 +1742,9 @@ export default function InstrumentPanel(props: {
                   <span class="iparam-name">Snap to key</span>
                 </label>
               </Show>
+              <Show
+                when={captureKind() === "hum" && humModel() !== "ready"}
+                fallback={
               <button
                 data-testid="capture-start"
                 disabled={capturePending() || captureTake() !== null}
@@ -1650,6 +1757,26 @@ export default function InstrumentPanel(props: {
               >
                 {captureKind() === "hum" ? "Hum" : "Beatbox"}
               </button>
+                }
+              >
+                <p class="icapture-status" data-testid="capture-model-hint">
+                  {humModel() === "no_runtime"
+                    ? "Hum can't run here: no AI runtime. See Settings → AI models."
+                    : humModel() === "downloading"
+                      ? `Downloading the hum model… ${humDlPct()}%`
+                      : "Hum needs a small AI model. Download it once (free)."}
+                </p>
+                <Show when={humModel() === "missing"}>
+                  <button
+                    type="button"
+                    data-testid="capture-download-model"
+                    title="Download the Basic Pitch model (free, one time). Then the Hum button appears."
+                    onClick={downloadHumModel}
+                  >
+                    Download hum model
+                  </button>
+                </Show>
+              </Show>
               <Show when={captureStatusText() !== null}>
                 <p
                   class="icapture-status"
@@ -1666,6 +1793,28 @@ export default function InstrumentPanel(props: {
                 </p>
               </Show>
               <Show when={captureTake() !== null}>
+                <div
+                  class="icapture-meter"
+                  data-testid="capture-meter"
+                  role="meter"
+                  aria-label="Input level"
+                  aria-valuemin={-60}
+                  aria-valuemax={0}
+                  aria-valuenow={Math.round(captureTake()!.peakDb)}
+                  title="How loud the input is right now. Hum or beatbox and the bar moves."
+                >
+                  <div
+                    class="icapture-meter-fill"
+                    style={{
+                      width: `${Math.max(0, Math.min(1, (captureTake()!.peakDb + 60) / 60)) * 100}%`,
+                    }}
+                  />
+                </div>
+                <Show when={captureTooQuiet()}>
+                  <p class="icapture-status" data-testid="capture-quiet">
+                    Barely hearing you. Check Settings → Input device.
+                  </p>
+                </Show>
                 <button
                   type="button"
                   data-testid="capture-stop"

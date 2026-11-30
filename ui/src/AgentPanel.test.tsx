@@ -303,5 +303,20 @@ describe("CLI agents (Claude Code / Codex on this computer)", () => {
     await waitFor(() => expect(getByTestId("agent-cli-note").textContent).toContain("isn't installed"));
     expect(getByTestId("agent-status").textContent).toBe("Not installed");
   });
+
+  it("finds a CLI installed after the app started (Check again)", async () => {
+    let installed = false;
+    const r: CliRunner = { ...runner(true), list: async () => [{ id: "claude", label: "Claude Code", installed }] };
+    const { getByTestId } = render(() => (
+      <AgentPanel transport={new FakeTransport()} open={() => true} keyStore={new MemoryKeyStore()} cliRunner={r} />
+    ));
+    const select = getByTestId("agent-provider") as HTMLSelectElement;
+    await waitFor(() => expect(select.querySelector('option[value="cli:claude"]')).not.toBeNull());
+    fireEvent.change(select, { target: { value: "cli:claude" } });
+    await waitFor(() => expect(getByTestId("agent-status").textContent).toBe("Not installed"));
+    installed = true;
+    fireEvent.click(getByTestId("agent-cli-recheck"));
+    await waitFor(() => expect(getByTestId("agent-cli-note").textContent).toContain("your own subscription"));
+  });
 });
 
