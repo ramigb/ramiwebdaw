@@ -289,40 +289,6 @@ function parseMlStatus(reply: unknown): {
   };
 }
 
-/** A free SoundFont the SoundFonts tab recommends. The app never
- * downloads these itself (links can move): it shows where to get each
- * one and how to add it. Sources and licenses: assets/soundfonts.md. */
-const FREE_FONTS: {
-  name: string;
-  what: string;
-  size: string;
-  license: string;
-  credit: string;
-  url: string;
-  steps: string;
-}[] = [
-  {
-    name: "MuseScore General",
-    what: "A full General MIDI set: 128 instruments plus drum kits.",
-    size: "215 MB",
-    license: "MIT",
-    credit:
-      "FluidR3 by Frank Wen; FluidR3Mono by Michael Cowgill; MuseScore_General by S. Christian Collins; Temple Blocks by Ethan Winer; Drumline Cymbals by Michael Schorsch",
-    url: "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/",
-    steps: "Download MuseScore_General.sf2 from this page.",
-  },
-  {
-    name: "YDP Grand Piano",
-    what: "A Yamaha Disklavier Pro grand piano.",
-    size: "37 MB download, 118 MB unpacked",
-    license: "CC-BY 3.0",
-    credit:
-      "FreePats project, from the Zenph Studios Yamaha Disklavier Pro samples for OLPC",
-    url: "https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html",
-    steps: "Download the YDP Grand Piano SF2 file and unpack it (it is a .tar.bz2).",
-  },
-];
-
 /** A `search_samples` reply's `vibe_status`, or null when absent. */
 function vibeStatus(reply: unknown): string | null {
   const s = (reply as { vibe_status?: unknown } | null)?.vibe_status;
@@ -425,7 +391,6 @@ export default function Browser(props: {
   const [searchText, setSearchText] = createSignal("");
   const [indexingLines, setIndexingLines] = createSignal<string[]>([]);
   const [fontError, setFontError] = createSignal<UiError | null>(null);
-  const [fontCopied, setFontCopied] = createSignal<string | null>(null);
   const [instruments, setInstruments] = createSignal<
     { kind: string; presets: PresetRow[] }[]
   >([]);
@@ -1661,79 +1626,6 @@ export default function Browser(props: {
 
       <section
         class="browser-section"
-        data-testid="browser-soundfonts"
-        aria-label="SoundFonts"
-      >
-        <button
-          type="button"
-          class="browser-heading-btn"
-          data-testid="browser-toggle-soundfonts"
-          aria-expanded={isOpen("soundfonts")}
-          onClick={() => toggleSection("soundfonts")}
-        >
-          {isOpen("soundfonts") ? (
-            <ChevronDown class="browser-chevron" />
-          ) : (
-            <ChevronRight class="browser-chevron" />
-          )}
-          <span class="browser-heading">SoundFonts</span>
-          <span class="browser-count">{FREE_FONTS.length}</span>
-        </button>
-        <Show when={isOpen("soundfonts")}>
-          <p class="browser-note">
-            Play any .sf2 file: put it in a folder, add that folder under Your
-            folders, then click the file. Free ones to try:
-          </p>
-          <ul class="browser-list">
-            <For each={FREE_FONTS}>
-              {(f) => (
-                <li class="browser-font" data-testid={`browser-font-${f.name}`}>
-                  <span class="browser-item-name">
-                    {f.name} · {f.size}
-                  </span>
-                  <p class="browser-font-credit">{f.what} {f.steps}</p>
-                  <div class="browser-font-row">
-                    <span class="browser-font-credit browser-font-url">{f.url}</span>
-                    <button
-                      type="button"
-                      class="browser-action"
-                      data-testid={`browser-font-copy-${f.name}`}
-                      title="Copy the link, then open it in your web browser."
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(f.url).then(
-                          () => setFontCopied(f.name),
-                          () => setFontCopied(null),
-                        );
-                      }}
-                    >
-                      {fontCopied() === f.name ? "Copied" : "Copy link"}
-                    </button>
-                  </div>
-                  <p class="browser-font-credit">
-                    {f.license} · {f.credit}
-                  </p>
-                </li>
-              )}
-            </For>
-          </ul>
-          <p class="browser-note">
-            If a link stops working, search the web for the font's name.
-          </p>
-          <Show when={fontError() !== null}>
-            <p
-              class="field-error"
-              data-testid="browser-font-error"
-              role="alert"
-              title={fontError()!.detail}
-            >
-              {fontError()!.text}
-            </p>
-          </Show>
-        </Show>
-      </section>
-
-      <section
-        class="browser-section"
         data-testid="browser-plugins"
         aria-label="VST plugins"
       >
@@ -1929,6 +1821,20 @@ export default function Browser(props: {
           <Show when={folders().length === 0}>
             <p class="browser-note">
               No folders yet — add one to index its audio files.
+            </p>
+          </Show>
+          <p class="browser-note" data-testid="browser-sf2-hint">
+            SoundFonts (.sf2) work too: click one to play it. Free ones:
+            Settings → Free sounds.
+          </p>
+          <Show when={fontError() !== null}>
+            <p
+              class="field-error"
+              data-testid="browser-font-error"
+              role="alert"
+              title={fontError()!.detail}
+            >
+              {fontError()!.text}
             </p>
           </Show>
           <button

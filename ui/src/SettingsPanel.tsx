@@ -26,6 +26,7 @@ import {
   Cpu,
   Heart,
   FolderOpen,
+  KeyboardMusic,
   Plug,
   RefreshCw,
   SlidersHorizontal,
@@ -33,6 +34,7 @@ import {
   Volume2,
   X,
 } from "lucide-solid";
+import { FREE_FONTS } from "./freeFonts";
 import {
   createEffect,
   createSignal,
@@ -172,6 +174,7 @@ export default function SettingsPanel(props: {
   onClose?: () => void;
 }) {
   const [devices, setDevices] = createSignal<AudioDeviceInfo[]>([]);
+  const [fontCopied, setFontCopied] = createSignal<string | null>(null);
   const [current, setCurrent] = createSignal<string | null>(null);
   const [inputs, setInputs] = createSignal<AudioDeviceInfo[]>([]);
   const [currentInput, setCurrentInput] = createSignal<string | null>(null);
@@ -914,6 +917,50 @@ export default function SettingsPanel(props: {
               ONNX runtime missing: run scripts/fetch-models.sh
             </p>
           )}
+        </section>
+
+        <section class="settings-card" aria-label="Free sounds" data-testid="free-sounds">
+          <header class="settings-card-head">
+            <KeyboardMusic class="icon" />
+            <h3>Free Sounds</h3>
+          </header>
+          <p class="settings-note">
+            Free SoundFonts (.sf2) to play in RamiWebDAW. Download one, put it
+            in a folder, add that folder under Sample folders (or Your folders
+            in the Browser), then click the file in the Browser. If a link
+            stops working, search the web for the font's name.
+          </p>
+          <ul class="browser-list">
+            <For each={FREE_FONTS}>
+              {(f) => (
+                <li class="browser-font" data-testid={`free-font-${f.name}`}>
+                  <span class="browser-item-name">
+                    {f.name} · {f.size}
+                  </span>
+                  <p class="browser-font-credit">{f.what} {f.steps}</p>
+                  <div class="browser-font-row">
+                    <span class="browser-font-credit browser-font-url">{f.url}</span>
+                    <button
+                      type="button"
+                      data-testid={`free-font-copy-${f.name}`}
+                      title="Copy the link, then open it in your web browser."
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(f.url).then(
+                          () => setFontCopied(f.name),
+                          () => setFontCopied(null),
+                        );
+                      }}
+                    >
+                      {fontCopied() === f.name ? "Copied" : "Copy link"}
+                    </button>
+                  </div>
+                  <p class="browser-font-credit">
+                    {f.license} · {f.credit}
+                  </p>
+                </li>
+              )}
+            </For>
+          </ul>
         </section>
 
         <ApiKeysSection open={props.open} />

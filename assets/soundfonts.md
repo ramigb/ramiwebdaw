@@ -1,7 +1,7 @@
-# Free SoundFonts recommended in the Browser
+# Free SoundFonts recommended in Settings → Free Sounds
 
-These are **not bundled and not downloaded by the app**. The Browser's
-SoundFonts tab lists them with their license, credit and source page, and
+These are **not bundled and not downloaded by the app**. Settings → Free
+Sounds lists them (`ui/src/freeFonts.ts`) with their license, credit and source page, and
 tells the user to download one, put it in a folder, and add that folder
 (Rami, 2026-11-30: links can move, so the app must not depend on them).
 The hashes below are the files we tested.

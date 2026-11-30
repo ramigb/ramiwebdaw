@@ -171,6 +171,17 @@ const stubMl = (ml: unknown): Transport => ({
   onChange: () => () => {},
 });
 
+describe("settings free sounds", () => {
+  it("lists the free SoundFonts with license, credit and source link", async () => {
+    const { getByTestId } = renderPanel(new FakeTransport());
+    const row = await waitFor(() => getByTestId("free-font-MuseScore General"));
+    expect(row.textContent).toContain("MIT");
+    expect(row.textContent).toContain("Frank Wen");
+    expect(row.textContent).toContain("https://ftp.osuosl.org/");
+    expect(getByTestId("free-font-YDP Grand Piano").textContent).toContain("CC-BY 3.0");
+  });
+});
+
 describe("settings AI models", () => {
   it("Download AI models dispatches download_model once per missing model and every row turns Ready", async () => {
     const transport = new FakeTransport();
