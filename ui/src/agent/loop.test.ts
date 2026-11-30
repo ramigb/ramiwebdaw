@@ -791,4 +791,58 @@ describe("runTurn", () => {
     // for good, not just hidden from this one call.
     expect(JSON.stringify(returned)).not.toContain("SPECTROGRAM_PNG_BASE64");
   });
+
+  it("strips listen audio payloads from past turns in history", async () => {
+    const t = new RecordingTransport();
+    const history: ModelMessage[] = [
+      { role: "user", content: "listen to the beat" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "c2",
+            toolName: "listen",
+            input: {},
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "c2",
+            toolName: "listen",
+            output: {
+              type: "content",
+              value: [
+                { type: "text", text: '{"caption":"Stereo WAV (4.00 s)"}' },
+                {
+                  type: "file",
+                  mediaType: "audio/wav",
+                  data: { type: "data", data: "LISTEN_WAV_BASE64" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      { role: "assistant", content: "Sounds punchy." },
+    ];
+    const model = scriptedModel([stepResult(...textOut("ok"), fin())]);
+    const returned = await runTurn({
+      transport: t,
+      model: model as unknown as LanguageModel,
+      system: "sys",
+      history,
+      prompt: "next edit",
+    });
+
+    const sent = JSON.stringify(model.doStreamCalls[0].prompt);
+    expect(sent).not.toContain("LISTEN_WAV_BASE64");
+    expect(sent).toContain("[audio clip omitted from history]");
+    expect(sent).toContain("Stereo WAV (4.00 s)");
+    expect(JSON.stringify(returned)).not.toContain("LISTEN_WAV_BASE64");
+  });
 });

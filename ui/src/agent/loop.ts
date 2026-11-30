@@ -53,6 +53,11 @@ export interface RunTurnOptions {
    * (PNG image part vs. a note to use `analyze_audio`).
    */
   vision?: boolean;
+  /**
+   * Whether the model accepts raw audio input — drives `listen`
+   * (WAV file part vs. a note to use `hear`).
+   */
+  audioInput?: boolean;
 }
 
 const errorMessage = (e: unknown): string =>
@@ -90,39 +95,41 @@ const toolCallsSoFar = (steps: ReadonlyArray<StepResult<ToolSet>>): number =>
 
 const SPECTROGRAM_IMAGE_PLACEHOLDER =
   "[spectrogram image omitted from history]";
+const LISTEN_AUDIO_PLACEHOLDER = "[audio clip omitted from history]";
 
-/** The part variants that can carry the spectrogram's PNG bytes. */
-const isImagePart = (part: { type: string }): boolean =>
+/** The part variants that can carry heavy binary media bytes (PNG / WAV). */
+const isMediaPart = (part: { type: string }): boolean =>
   part.type === "file" || part.type.startsWith("image-");
 
 /**
- * History hygiene: a `view_spectrogram` image is only useful while the
- * turn that produced it is running. On the next turn the image part in
- * any past `view_spectrogram` tool result becomes a short text
- * placeholder — the model still sees that a spectrogram was rendered,
- * but megabytes of base64 are not re-sent every turn. The current turn's
- * images are untouched: they are generated after this runs, and the
- * sanitized messages are also what the returned history keeps.
+ * History hygiene: heavy media tool results (`view_spectrogram` PNGs and
+ * `listen` WAVs) are only useful while the turn that produced them is
+ * running. On the next turn, media parts in past tool results become a
+ * short text placeholder so megabytes of base64 are not re-sent every turn.
  */
-const stripSpectrogramImages = (history: ModelMessage[]): ModelMessage[] =>
+const stripMediaToolOutputs = (history: ModelMessage[]): ModelMessage[] =>
   history.map((m) => {
     if (m.role !== "tool") return m;
     const content = m.content.map((part) => {
       if (
         part.type !== "tool-result" ||
-        part.toolName !== "view_spectrogram" ||
+        (part.toolName !== "view_spectrogram" && part.toolName !== "listen") ||
         part.output.type !== "content" ||
-        !part.output.value.some(isImagePart)
+        !part.output.value.some(isMediaPart)
       ) {
         return part;
       }
+      const placeholder =
+        part.toolName === "listen"
+          ? LISTEN_AUDIO_PLACEHOLDER
+          : SPECTROGRAM_IMAGE_PLACEHOLDER;
       return {
         ...part,
         output: {
           type: "content" as const,
           value: part.output.value.map((p) =>
-            isImagePart(p)
-              ? { type: "text" as const, text: SPECTROGRAM_IMAGE_PLACEHOLDER }
+            isMediaPart(p)
+              ? { type: "text" as const, text: placeholder }
               : p,
           ),
         },
@@ -145,12 +152,13 @@ export async function runTurn(
     maxToolCalls = DEFAULT_MAX_TOOL_CALLS,
     toolsJson = toolsJsonData as ToolsJson,
     vision = false,
+    audioInput = false,
   } = options;
 
   // 1. Context injection is shared with the CLI adapter.
   const userText = await withPromptContext(transport, prompt);
   const messages: ModelMessage[] = [
-    ...stripSpectrogramImages(history),
+    ...stripMediaToolOutputs(history),
     { role: "user", content: userText },
   ];
 
@@ -195,6 +203,7 @@ export async function runTurn(
   let toolCalls = 0;
   const tools = buildTools(toolsJson, transport, {
     vision,
+    audioInput,
     refuse: () =>
       ++toolCalls > maxToolCalls
         ? `This turn is limited to ${maxToolCalls} tool calls and the limit was reached. Stop calling tools and summarize what was done.`

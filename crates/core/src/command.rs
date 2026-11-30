@@ -4629,6 +4629,38 @@ pub enum Query {
         include_hits: Option<bool>,
     },
 
+    /// Render a short stereo WAV snippet for audio-capable models (optional;
+    /// prefer `hear` for calibrated JND measurements on every model).
+    ///
+    /// Offline read-only render (max 30 s, 16-bit PCM WAV, default 24 kHz).
+    /// Returns `{"mime":"audio/wav","wav_base64","sample_rate","channels",
+    /// "bits_per_sample","duration_sec","bytes","range","tempo_bpm","tracks",
+    /// "caption"}` — over MCP the WAV arrives as audio content.
+    ///
+    /// `range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip (max 30 s).
+    /// `tracks`: optional track ids; omit for the whole mix.
+    /// `moment` / `branch`: optional history moment or branch (not both).
+    /// `sample_rate`: optional `16000`, `24000` (default), or `48000` Hz.
+    ///
+    /// Example: `{"query":"listen","args":{"range":{"start":0,"end":7680}}}`
+    Listen {
+        /// Tick range; default whole song (max 30 s).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<TickRange>,
+        /// Track ids; default whole mix.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracks: Option<Vec<String>>,
+        /// History moment id (mutually exclusive with `branch`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moment: Option<String>,
+        /// Branch id or name (mutually exclusive with `moment`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// WAV sample rate: `16000`, `24000` (default), or `48000` Hz.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sample_rate: Option<u32>,
+    },
+
     /// Render a labeled mel spectrogram to PNG — this is how you SEE
     /// what audio or the project sounds like: brightness = loudness,
     /// the y axis is frequency in Hz (log/mel, labeled at
@@ -4853,6 +4885,7 @@ impl Query {
             Query::AnalyzeAudio { .. } => "analyze_audio",
             Query::RenderAndAnalyze { .. } => "render_and_analyze",
             Query::Hear { .. } => "hear",
+            Query::Listen { .. } => "listen",
             Query::ViewSpectrogram { .. } => "view_spectrogram",
             Query::MlStatus {} => "ml_status",
             Query::JobStatus { .. } => "job_status",

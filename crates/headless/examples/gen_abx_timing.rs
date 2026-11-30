@@ -229,8 +229,14 @@ fn main() {
     for &(cid, title, full_groove, shifts) in specs {
         let (mut d_ref, _) = build_condition(full_groove, 0.0);
         let ref_file = format!("c{clip_counter:02}.wav");
+        let ref_hear_file = format!("c{clip_counter:02}.hear.json");
         clip_counter += 1;
         let (ref_lufs, ref_heard) = render_matched_wav(&mut d_ref, &out_dir.join(&ref_file));
+        fs::write(
+            out_dir.join(&ref_hear_file),
+            serde_json::to_string_pretty(&ref_heard).unwrap(),
+        )
+        .expect("write ref hear.json");
         let ref_snare = ref_heard["timing"]
             .as_array()
             .unwrap()
@@ -243,8 +249,14 @@ fn main() {
         for &nom_ms in shifts {
             let (mut d, actual_ms) = build_condition(full_groove, nom_ms);
             let fname = format!("c{clip_counter:02}.wav");
+            let hear_fname = format!("c{clip_counter:02}.hear.json");
             clip_counter += 1;
             let (lufs, heard) = render_matched_wav(&mut d, &out_dir.join(&fname));
+            fs::write(
+                out_dir.join(&hear_fname),
+                serde_json::to_string_pretty(&heard).unwrap(),
+            )
+            .expect("write level hear.json");
             let snare = heard["timing"]
                 .as_array()
                 .unwrap()
@@ -256,6 +268,7 @@ fn main() {
                 "nominal_ms": nom_ms,
                 "actual_ms": (actual_ms * 100.0).round() / 100.0,
                 "file": format!("stimuli/{fname}"),
+                "hear_file": format!("stimuli/{hear_fname}"),
                 "lufs": (lufs * 100.0).round() / 100.0,
                 "machine": {
                     "mean_offset_ms": snare["mean_offset_ms"],
@@ -272,6 +285,7 @@ fn main() {
             "title": title,
             "bpm": BPM,
             "ref_file": format!("stimuli/{ref_file}"),
+            "ref_hear_file": format!("stimuli/{ref_hear_file}"),
             "ref_lufs": (ref_lufs * 100.0).round() / 100.0,
             "ref_machine": {
                 "mean_offset_ms": ref_snare["mean_offset_ms"],

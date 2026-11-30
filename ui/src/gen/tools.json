@@ -10676,6 +10676,105 @@
       "name": "hear"
     },
     {
+      "description": "Render a short stereo WAV snippet for audio-capable models (optional;\nprefer `hear` for calibrated JND measurements on every model).\n\nOffline read-only render (max 30 s, 16-bit PCM WAV, default 24 kHz).\nReturns `{\"mime\":\"audio/wav\",\"wav_base64\",\"sample_rate\",\"channels\",\n\"bits_per_sample\",\"duration_sec\",\"bytes\",\"range\",\"tempo_bpm\",\"tracks\",\n\"caption\"}` — over MCP the WAV arrives as audio content.\n\n`range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip (max 30 s).\n`tracks`: optional track ids; omit for the whole mix.\n`moment` / `branch`: optional history moment or branch (not both).\n`sample_rate`: optional `16000`, `24000` (default), or `48000` Hz.\n\nExample: `{\"query\":\"listen\",\"args\":{\"range\":{\"start\":0,\"end\":7680}}}`",
+      "input_schema": {
+        "$defs": {
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "description": "Branch id or name (mutually exclusive with `moment`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "moment": {
+            "description": "History moment id (mutually exclusive with `branch`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TickRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tick range; default whole song (max 30 s)."
+          },
+          "sample_rate": {
+            "description": "WAV sample rate: `16000`, `24000` (default), or `48000` Hz.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tracks": {
+            "description": "Track ids; default whole mix.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "kind": "query",
+      "name": "listen"
+    },
+    {
       "description": "Render a labeled mel spectrogram to PNG — this is how you SEE\nwhat audio or the project sounds like: brightness = loudness,\nthe y axis is frequency in Hz (log/mel, labeled at\n50/100/200/500/1k/2k/5k/10k) and the x axis is bar numbers for\nclip/track/mix sources or seconds for a raw audio id.\n\n`source`: omit or pass `\"mix\"` to render the whole mix; a track\nid renders just that track (its doc mute/solo overridden for\nthis render only — never written); an audio id (a key of\n`get_context` → `project.audio`) decodes the file itself; an\naudio clip id decodes its played region of the active take\nwith `gain_db` applied, like `analyze_audio`. An unknown id\nerrors listing the valid audio ids, audio clip ids and track\nids; a pattern clip id errors saying so (it holds no audio —\npass its track id or `\"mix\"`).\n\n`range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar\n= 3840), `end` > `start` — the timeline span for clip, track\nand mix sources; a clip's default is its own span. `sec_range`:\noptional `{start_sec, end_sec}` seconds into a raw audio id's\nmaterial — the only source it applies to; `end_sec` past the\nfile's end clamps, a `start_sec` at or past it errors naming\nthe duration. `range` with an audio id, or `sec_range` with a\nclip/track/mix, errors naming the right arg.\n\n`width`/`height`: image size in pixels, default 1024×512,\nclamped to 64–1024 / 64–512.\n\nTrack and mix sources are offline renders: they need a host\nwith the engine (the app or `rdaw-headless`) and answer\n`engine_required` on a document-only core. Returns\n`{\"mime\":\"image/png\",\"png_base64\",\"width\",\"height\",\"x_axis\":\n\"seconds\"|\"bars\",\"source\",\"y_ticks_hz\":[...],\"caption\"}` — over\nMCP the PNG arrives as image content.\n\nExample: `{\"query\":\"view_spectrogram\",\"args\":{\"source\":\"mix\",\"range\":{\"start\":0,\"end\":7680}}}`",
       "input_schema": {
         "$defs": {

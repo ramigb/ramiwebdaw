@@ -320,3 +320,69 @@ describe("view_spectrogram", () => {
     expect(resultChip).toBe("Spectrogram mix 1024×512");
   });
 });
+
+describe("listen", () => {
+  const WAV_B64 = "UklGRiQAAABXQVZFZm10IBAAAAABAAI=";
+  const listenReply = {
+    mime: "audio/wav",
+    wav_base64: WAV_B64,
+    sample_rate: 24000,
+    channels: 2,
+    bits_per_sample: 16,
+    duration_sec: 4.0,
+    bytes: 384044,
+    range: { start: 0, end: 7680 },
+    tempo_bpm: 120,
+    tracks: ["t1"],
+    caption: "Stereo WAV (4.00 s, 24000 Hz, 16-bit, bars 1.0–3.0, mix)",
+  };
+
+  it("sends an audio file part to an audio-capable model", async () => {
+    const t = new StubTransport();
+    t.queryReply = listenReply;
+    const tools = buildTools(realToolsJson, t, { audioInput: true });
+    const result = await callTool(tools, "listen", {});
+    expect(t.queries).toEqual([{ query: "listen", args: {} }]);
+    const out = (await modelOutput(tools, "listen", result)) as {
+      type: string;
+      value: Array<Record<string, unknown>>;
+    };
+    expect(out.type).toBe("content");
+    const text = out.value.find((p) => p.type === "text") as
+      | { text: string }
+      | undefined;
+    const file = out.value.find((p) => p.type === "file");
+    expect(text?.text).toContain('"sample_rate":24000');
+    expect(text?.text).not.toContain(WAV_B64);
+    expect(text?.text).not.toContain("wav_base64");
+    expect(file).toMatchObject({
+      mediaType: "audio/wav",
+      data: { type: "data", data: WAV_B64 },
+    });
+  });
+
+  it("gives a non-audio model the hear note without calling transport", async () => {
+    const t = new StubTransport();
+    t.queryReply = listenReply;
+    const tools = buildTools(realToolsJson, t, { audioInput: false });
+    const result = (await callTool(tools, "listen", {})) as { note?: string };
+    expect(t.queries).toHaveLength(0);
+    expect(result.note).toContain("hear");
+    expect(isToolError(result)).toBe(false);
+    const listenTool = tools.listen as unknown as {
+      toModelOutput?: unknown;
+    };
+    expect(listenTool.toModelOutput).toBeUndefined();
+  });
+
+  it("chip never contains wav_base64", () => {
+    const callChip = chipText("listen", {});
+    const resultChip = chipText("listen", {}, listenReply);
+    for (const chip of [callChip, resultChip]) {
+      expect(chip).not.toContain(WAV_B64);
+      expect(chip).not.toContain("wav_base64");
+    }
+    expect(callChip).toBe("Rendering audio snippet (mix)");
+    expect(resultChip).toBe("Listened to mix (4.0s)");
+  });
+});

@@ -75,6 +75,13 @@ export interface ToolHooks {
    */
   vision?: boolean;
   /**
+   * Whether the target model accepts raw audio input (`audio/wav`); only
+   * `listen` consults it. When true the WAV goes to the model as an audio
+   * file content part; when false the transport call is skipped entirely
+   * and the tool returns a note pointing at `hear` instead.
+   */
+  audioInput?: boolean;
+  /**
    * Gate checked before each tool execution. Return a refusal message to
    * reject the call — the model receives it as an error result — or
    * null/undefined to let it run. Used by the turn loop for the
@@ -119,6 +126,7 @@ const normalizeError = (e: unknown): ToolErrorResult =>
       : toolError("transport", String(e));
 
 const SPECTROGRAM_TOOL = "view_spectrogram";
+const LISTEN_TOOL = "listen";
 
 /**
  * What a text-only model gets for `view_spectrogram`: a pointer to the
@@ -126,6 +134,45 @@ const SPECTROGRAM_TOOL = "view_spectrogram";
  */
 const SPECTROGRAM_NO_VISION_RESULT = {
   note: "This model can't see images. Use analyze_audio (spectrum_bands, onsets, pitch …) or render_and_analyze to inspect the audio instead.",
+};
+
+/**
+ * What a non-audio-input model gets for `listen`: a pointer to `hear`,
+ * never a raw WAV payload it cannot hear.
+ */
+const LISTEN_NO_AUDIO_RESULT = {
+  note: "This model can't hear raw audio. Use hear (calibrated perceptual audit: timing, masking, mud, tuning, stereo, artifacts, and before/after diff) or render_and_analyze instead.",
+};
+
+/**
+ * `listen` output for an audio-capable model: the WAV goes as a file
+ * content part (`audio/wav`) and the JSON metadata (caption, sample_rate,
+ * duration_sec, range, tracks) as text — minus `wav_base64`.
+ */
+const listenModelOutput: NonNullable<Tool["toModelOutput"]> = ({ output }) => {
+  const o =
+    typeof output === "object" && output !== null
+      ? (output as Record<string, unknown>)
+      : {};
+  const wav =
+    typeof o.wav_base64 === "string" && o.wav_base64 !== ""
+      ? o.wav_base64
+      : null;
+  if (wav === null) {
+    return { type: "json", value: (output ?? null) as JSONValue };
+  }
+  const { wav_base64: _wav, ...meta } = o;
+  return {
+    type: "content",
+    value: [
+      { type: "text", text: JSON.stringify(meta) },
+      {
+        type: "file",
+        mediaType: typeof o.mime === "string" ? o.mime : "audio/wav",
+        data: { type: "data", data: wav },
+      },
+    ],
+  };
 };
 
 /**
@@ -196,14 +243,17 @@ export function buildTools(
   for (const def of toolsJson.tools) {
     if (HIDDEN_TOOLS.has(def.name)) continue;
     const spectrogram = def.name === SPECTROGRAM_TOOL;
+    const listen = def.name === LISTEN_TOOL;
     tools[def.name] = tool({
       description: def.description,
       inputSchema: jsonSchema(def.input_schema),
-      // Only a vision model gets the image conversion — a text-only model
-      // has no content channel that could carry the PNG.
+      // Only a vision model gets the image conversion, and only an
+      // audio-capable model gets the WAV audio conversion.
       ...(spectrogram && hooks.vision === true
         ? { toModelOutput: spectrogramModelOutput }
-        : {}),
+        : listen && hooks.audioInput === true
+          ? { toModelOutput: listenModelOutput }
+          : {}),
       execute: (input, { toolCallId }) => {
         hooks.onCall?.({
           id: toolCallId,
@@ -225,6 +275,17 @@ export function buildTools(
           // Skip the transport call: rendering a PNG for a model that
           // cannot see it is wasted work — return the note instead.
           const result = SPECTROGRAM_NO_VISION_RESULT;
+          hooks.onResult?.({
+            id: toolCallId,
+            ok: true,
+            chip: chipText(def.name, input, result),
+          });
+          return result;
+        }
+        if (listen && hooks.audioInput !== true) {
+          // Skip the transport call: rendering a WAV for a model that
+          // cannot hear raw audio is wasted work — point it to `hear`.
+          const result = LISTEN_NO_AUDIO_RESULT;
           hooks.onResult?.({
             id: toolCallId,
             ok: true,

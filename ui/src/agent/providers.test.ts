@@ -83,6 +83,17 @@ describe("PROVIDERS", () => {
     expect(providerById("scripted")?.vision?.("demo")).toBe(false);
     expect(providerById("scripted")?.vision?.("spectrogram-vision")).toBe(true);
   });
+
+  it("flags audioInput support: google true, anthropic false, others by model hint", () => {
+    expect(providerById("google")?.audioInput?.("gemini-2.5-pro")).toBe(true);
+    expect(providerById("anthropic")?.audioInput?.("claude-sonnet-5-5")).toBe(false);
+    expect(providerById("openai")?.audioInput?.("gpt-4o")).toBe(false);
+    expect(providerById("openai")?.audioInput?.("gpt-4o-audio-preview")).toBe(true);
+    expect(providerById("openrouter")?.audioInput?.("google/gemini-2.5-pro")).toBe(true);
+    expect(providerById("openrouter")?.audioInput?.("anthropic/claude-haiku-5.5")).toBe(false);
+    expect(providerById("scripted")?.audioInput?.("demo")).toBe(false);
+    expect(providerById("scripted")?.audioInput?.("listen-audio")).toBe(true);
+  });
 });
 
 describe("createModel", () => {

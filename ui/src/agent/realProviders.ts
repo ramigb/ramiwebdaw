@@ -37,6 +37,13 @@ export interface ProviderInfo {
    * of looking at a picture.
    */
   vision?: (model: string) => boolean;
+  /**
+   * Whether the given model id accepts raw audio input (`audio/wav`) —
+   * `listen` sends its WAV as audio file content when this returns true,
+   * otherwise the model gets a note pointing at `hear` (calibrated JND
+   * audit that works for every model).
+   */
+  audioInput?: (model: string) => boolean;
 }
 
 /**
@@ -46,6 +53,13 @@ export interface ProviderInfo {
  * `qwen2-vl`, `InternVL-…`, `gemma-3-…`. Deliberately simple.
  */
 export const VISION_MODEL_HINT = /vision|vl|llava|gemma-3|qwen.*vl/i;
+
+/**
+ * Cheap raw-audio-input heuristic for providers we cannot probe.
+ * Matches ids such as `…-audio`, `gemini-2…`, `gemini-3…`, `gemini-4…`,
+ * `gpt-4o-audio`, `qwen2-audio`.
+ */
+export const AUDIO_INPUT_MODEL_HINT = /audio|gemini-[2-9]/i;
 
 /** Providers that call real APIs — the full list minus "scripted". */
 export const REAL_PROVIDERS: ProviderInfo[] = [
@@ -61,6 +75,7 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     ],
     defaultModel: "claude-sonnet-5-5",
     vision: () => true, // Current Claude models are all multimodal.
+    audioInput: () => false, // Claude does not accept raw audio input; use `hear`.
   },
   {
     id: "openai",
@@ -69,6 +84,7 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     needsBaseUrl: false,
     suggestedModels: [],
     vision: () => true, // Current GPT models are multimodal.
+    audioInput: (model) => /audio/i.test(model),
   },
   {
     id: "google",
@@ -77,6 +93,7 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     needsBaseUrl: false,
     suggestedModels: [],
     vision: () => true, // Current Gemini models are multimodal.
+    audioInput: () => true, // Gemini models natively accept inline audio/wav.
   },
   {
     id: "openrouter",
@@ -91,6 +108,7 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     defaultModel: "deepseek/deepseek-v4.1-flash",
     freeModel: true,
     vision: (model) => VISION_MODEL_HINT.test(model),
+    audioInput: (model) => AUDIO_INPUT_MODEL_HINT.test(model),
   },
   {
     id: "openai_compatible",
@@ -101,6 +119,7 @@ export const REAL_PROVIDERS: ProviderInfo[] = [
     // A local server cannot be probed for model capabilities — trust an
     // obvious vision hint in the model id, assume text-only otherwise.
     vision: (model) => VISION_MODEL_HINT.test(model),
+    audioInput: (model) => AUDIO_INPUT_MODEL_HINT.test(model),
   },
 ];
 

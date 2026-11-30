@@ -84,7 +84,9 @@ THIS one — fix this note, make it longer, delete it.
   Treat `imperceptible` (< 0.5× JND) findings as clean — do not chase
   them — and remember `hear` reports what is *audible*, not taste (a
   laid-back snare pocket, wide stereo synth, or saturated mix can be
-  audible and intentional).
+  audible and intentional). Audio-capable models may also call `listen`
+  for a short (≤ 30 s) raw stereo WAV snippet, but `hear` remains the
+  primary calibrated check.
 - Slicing a separated stem (a `split_stems` result) with `auto_slice`
   `"transients"`: use sensitivity ≈ 0.1–0.2 — faint bleed from the
   other stems slices as false hits at 0.5.

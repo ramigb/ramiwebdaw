@@ -11,3 +11,13 @@ Keys come from env only: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATI
 Exit codes: `0` all pass, `1` an eval failed, `2` refused before any LLM call (set `RDAW_EVAL_OK=1`, or `--max-usd` on an untracked provider), `3` the batch stopped early on an auth/usage-limit/billing error (ANY 4xx status carried on the error, or message phrasing like "insufficient credits", "api key", "billing", "usage limit", "quota"), the `--max-usd` cap, or an unreadable spend check.
 `turns.mjs` proves against real `rdaw-headless` that a turn (5 tool calls, or stopped mid-turn) lands as exactly one undo step, and that the scripted hero2 + hero3-part1/part2 evals pass.
 Run it: `cd ui && node ../evals/turns.mjs` — no LLM, free; also runs inside `scripts/check.sh`.
+
+## Blind Hearing Eval (`hearing-abx.mjs`)
+Compares **text ears** (anonymized `hear` JSON reports only) vs. **raw ears** (loudness-matched stereo WAVs only) on Astra's blind late-snare 2AFC stimulus pairs (`docs/ideas/machine-hearing.md` §4c):
+1. Generate stimuli + `hear` reports (offline, free):
+   `cargo run -p rdaw-headless --example gen_abx_timing -- tools/abx-timing/stimuli`
+2. Verify the harness offline with the scripted baseline (no LLM, free):
+   `node evals/hearing-abx.mjs --mode text-ears --provider scripted --condition all --trials 10`
+3. Real-LLM runs (refused unless `RDAW_EVAL_OK=1`; use `--dry-run` first to inspect call count):
+   - Text ears: `RDAW_EVAL_OK=1 ANTHROPIC_API_KEY=… node evals/hearing-abx.mjs --mode text-ears --provider anthropic --model claude-sonnet-5-5 --condition groove_90 --trials 10`
+   - Raw ears: `RDAW_EVAL_OK=1 GOOGLE_GENERATIVE_AI_API_KEY=… node evals/hearing-abx.mjs --mode raw-ears --provider google --model gemini-2.5-pro --condition groove_90 --trials 10`

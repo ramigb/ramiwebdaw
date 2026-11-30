@@ -162,6 +162,15 @@ export function chipText(
       }
       return `Heard mix: ${summary.slice(0, 64)}`;
     }
+    case "listen": {
+      // Never stringify the result: it carries wav_base64.
+      const r = obj(result);
+      const dur = num(r.duration_sec);
+      const tracks = Array.isArray(a.tracks) ? a.tracks.length : null;
+      const scope = tracks !== null ? plural(tracks, "track") : "mix";
+      if (dur === null) return `Rendering audio snippet (${scope})`;
+      return `Listened to ${scope} (${dur.toFixed(1)}s)`;
+    }
     case "audition_note": {
       const key = num(a.key);
       return key === null ? "Auditioned a note" : `Auditioned key ${key}`;
