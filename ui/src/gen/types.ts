@@ -3029,6 +3029,14 @@ export type Query =
          */
         branch?: string | null;
         /**
+         * Baseline branch id or name to diff against (mutually exclusive with `compare_moment`).
+         */
+        compare_branch?: string | null;
+        /**
+         * Baseline moment id to diff against (mutually exclusive with `compare_branch`).
+         */
+        compare_moment?: string | null;
+        /**
          * Include per-hit records (up to 200 per voice).
          */
         include_hits?: boolean | null;

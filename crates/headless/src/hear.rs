@@ -16,16 +16,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rdaw_analysis::{
-    analyze_artifacts, analyze_audio_clip_tuning, analyze_masking, analyze_pumping,
-    analyze_stem_timing, analyze_stem_tuning, analyze_stereo, analyze_tonal_balance, detect_flams,
-    detect_unison_beating, lra_stereo, lufs_integrated_stereo, midi_note_name, onsets,
-    ratio_to_d_prime, timing_jnd_ms, true_peak_db_stereo, ArtifactReport, AudibilityTier,
-    AuditoryConfig, AuditoryModel, AuditoryRepresentation, ExpectedHit, ExpectedNote,
-    GammatoneBank, HitTiming, MaskingCulprit, NoteTuning, PumpingReport, StemAuditory,
-    StereoReport, TimingReport, TonalBalanceReport, TrackMasking, TuningReport, UnisonBeatingEvent,
-    CLICK_JND_AMP, DB_FLOOR, DC_OFFSET_JND, LOW_END_MONO_JND_DB, MASKING_JND_DB,
-    NOMINAL_SPL_AT_0DBFS, PHASE_CANCEL_JND_DB, PUMPING_JND_DB, STEREO_BALANCE_JND_DB,
-    TONAL_EXCESS_JND_DB, TUNING_JND_CENTS, UNISON_BEATING_JND_CENTS,
+    analyze_artifacts, analyze_audio_clip_tuning, analyze_audio_diff, analyze_masking,
+    analyze_pumping, analyze_stem_timing, analyze_stem_tuning, analyze_stereo,
+    analyze_tonal_balance, detect_flams, detect_unison_beating, lra_stereo, lufs_integrated_stereo,
+    midi_note_name, onsets, ratio_to_d_prime, timing_jnd_ms, true_peak_db_stereo, ArtifactReport,
+    AudibilityTier, AudioDiffReport, AuditoryConfig, AuditoryModel, AuditoryRepresentation,
+    ExpectedHit, ExpectedNote, FreqRegion, GammatoneBank, HitTiming, MaskingCulprit, NoteTuning,
+    PumpingReport, StemAuditory, StereoReport, TimingReport, TonalBalanceReport, TrackMasking,
+    TuningReport, UnisonBeatingEvent, CLICK_JND_AMP, DB_FLOOR, DC_OFFSET_JND, LEVEL_DIFF_JND_DB,
+    LOW_END_MONO_JND_DB, MASKING_JND_DB, NOMINAL_SPL_AT_0DBFS, PHASE_CANCEL_JND_DB, PUMPING_JND_DB,
+    SPECTRAL_DIFF_JND_DB, STEREO_BALANCE_JND_DB, TONAL_EXCESS_JND_DB, TUNING_JND_CENTS,
+    UNISON_BEATING_JND_CENTS,
 };
 use rdaw_core::model::swing_warp;
 use rdaw_core::{
@@ -56,6 +57,41 @@ pub struct HearOpts<'a> {
     pub audio: &'a AudioBuffers,
 }
 
+/// Baseline project snapshot for before/after perceptual diffing in [`hear_project_diff`].
+pub struct CompareTarget<'a> {
+    pub project: &'a Project,
+    pub audio: &'a AudioBuffers,
+    pub moment: Option<&'a str>,
+    pub branch: Option<&'a str>,
+}
+
+/// Structured per-track snapshot retained for before/after diffing.
+struct TrackSnapshot {
+    name: String,
+    lufs: Option<f64>,
+    sones: f64,
+    survival_pct: Option<f64>,
+    masking_attenuation_db: Option<f64>,
+    top_culprit: Option<String>,
+    timing_offset_ms: Option<f64>,
+    tuning_cents: Option<f64>,
+}
+
+/// Internal bundle returned by [`hear_snapshot`] so [`hear_project_diff`] can
+/// compare two renders without duplicating the render pipeline.
+struct HearSnapshot {
+    report: Value,
+    range: TickRange,
+    tempo_bpm: f64,
+    master: Vec<f32>,
+    mix_sones: f64,
+    mix_lra_lu: Option<f64>,
+    pumping: PumpingReport,
+    stereo: StereoReport,
+    artifacts: ArtifactReport,
+    tracks: BTreeMap<String, TrackSnapshot>,
+}
+
 /// Run the perceptual hearing pipeline on `project` without touching any live
 /// document, transport, or audio thread.
 pub fn hear_project<F>(
@@ -63,6 +99,74 @@ pub fn hear_project<F>(
     opts: HearOpts<'_>,
     mut attach_plugins: F,
 ) -> Result<Value, CoreError>
+where
+    F: FnMut(&Project, &mut EngineProject),
+{
+    Ok(hear_snapshot(project, opts, &mut attach_plugins)?.report)
+}
+
+/// Run the perceptual hearing pipeline on `project` (`after`) and diff it
+/// against `baseline` (`before`, from `compare_moment` or `compare_branch`).
+///
+/// Attaches a `"diff"` object (loudness-matched spectral & residual diff,
+/// per-track deltas, and collateral-damage flags) and prepends a concise
+/// verdict to `"summary"`. Strictly read-only.
+pub fn hear_project_diff<F>(
+    project: &Project,
+    opts: HearOpts<'_>,
+    baseline: CompareTarget<'_>,
+    mut attach_plugins: F,
+) -> Result<Value, CoreError>
+where
+    F: FnMut(&Project, &mut EngineProject),
+{
+    let explicit_range = opts.range;
+    let explicit_tracks = opts.tracks.clone();
+    let mut after = hear_snapshot(project, opts, &mut attach_plugins)?;
+
+    // Match the baseline's track filter to IDs that actually existed in the
+    // baseline project (a newly added track simply appears as `status: "added"`).
+    let baseline_tracks = explicit_tracks.map(|ids| {
+        ids.into_iter()
+            .filter(|id| baseline.project.tracks.iter().any(|t| t.id == *id))
+            .collect::<Vec<_>>()
+    });
+    let baseline_opts = HearOpts {
+        range: Some(explicit_range.unwrap_or(after.range)),
+        tracks: baseline_tracks.filter(|v| !v.is_empty()),
+        include_hits: false,
+        audio: baseline.audio,
+    };
+    let before = hear_snapshot(baseline.project, baseline_opts, &mut attach_plugins)?;
+
+    let auditory_model = AuditoryModel::new(HEAR_RATE, AuditoryConfig::default());
+    let audio_diff = analyze_audio_diff(&auditory_model, &before.master, &after.master, HEAR_RATE);
+
+    let (diff_json, diff_summary) = build_diff_report(&before, &after, &audio_diff, &baseline);
+
+    if let Some(obj) = after.report.as_object_mut() {
+        let existing_summary = obj
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let combined = if existing_summary.is_empty() {
+            diff_summary
+        } else {
+            format!("{diff_summary} | Current mix: {existing_summary}")
+        };
+        obj.insert("summary".to_string(), Value::String(combined));
+        obj.insert("diff".to_string(), diff_json);
+    }
+
+    Ok(after.report)
+}
+
+fn hear_snapshot<F>(
+    project: &Project,
+    opts: HearOpts<'_>,
+    attach_plugins: &mut F,
+) -> Result<HearSnapshot, CoreError>
 where
     F: FnMut(&Project, &mut EngineProject),
 {
@@ -294,7 +398,7 @@ where
                         start,
                         frames,
                         opts.audio,
-                        &mut attach_plugins,
+                        attach_plugins,
                     )
                 };
                 let pad_name = pad_display_name(track, pad_key);
@@ -829,7 +933,52 @@ where
         },
     });
 
-    Ok(json!({
+    let mut track_snapshots: BTreeMap<String, TrackSnapshot> = BTreeMap::new();
+    for (idx, track) in render.tracks.iter().enumerate() {
+        if !selected_set.contains(track.id.as_str()) {
+            continue;
+        }
+        let stem = stems.tracks.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+        let lufs = opt_db(lufs_integrated_stereo(stem, HEAR_RATE));
+        let (sones, _) = track_sones.get(&track.id).copied().unwrap_or((0.0, 0.0));
+        let mask_entry = masking_reports.iter().find(|m| m.id == track.id);
+        let survival_pct = mask_entry.map(|m| 100.0 * m.survival);
+        let masking_attenuation_db = mask_entry.map(|m| m.effective_attenuation_db);
+        let top_culprit = mask_entry
+            .and_then(|m| m.culprits.first())
+            .map(|c| c.label.clone());
+        // Aggregate timing offset for this track (worst-offset voice if multi-pad kit).
+        let timing_offset_ms = voice_results
+            .iter()
+            .filter(|v| v.track_id == track.id && !v.report.hits.is_empty())
+            .max_by(|a, b| {
+                a.report
+                    .mean_offset_ms
+                    .abs()
+                    .total_cmp(&b.report.mean_offset_ms.abs())
+            })
+            .map(|v| v.report.mean_offset_ms);
+        let tuning_cents = tuning_results
+            .iter()
+            .find(|t| t.track_id == track.id && !t.report.notes.is_empty())
+            .map(|t| t.report.mean_cents);
+
+        track_snapshots.insert(
+            track.id.clone(),
+            TrackSnapshot {
+                name: track.name.clone(),
+                lufs,
+                sones,
+                survival_pct,
+                masking_attenuation_db,
+                top_culprit,
+                timing_offset_ms,
+                tuning_cents,
+            },
+        );
+    }
+
+    let report = json!({
         "summary": summary,
         "range": { "start": start, "end": end },
         "tempo_bpm": round2(tempo_bpm),
@@ -849,7 +998,9 @@ where
             "stereo_balance_jnd_db": STEREO_BALANCE_JND_DB,
             "dc_offset_jnd": DC_OFFSET_JND,
             "click_jnd_amp": CLICK_JND_AMP,
-            "basis": "Friberg & Sundberg (1995) timing; Moore-Glasberg / ISO 532-2 loudness & masking; Toole & Olive (1988) EQ; Viemeister (1979) pumping; Wier/Vurma tuning & unison beating; mono/phase & artifact JNDs",
+            "level_diff_jnd_db": LEVEL_DIFF_JND_DB,
+            "spectral_diff_jnd_db": SPECTRAL_DIFF_JND_DB,
+            "basis": "Friberg & Sundberg (1995) timing; Moore-Glasberg / ISO 532-2 loudness & masking; Toole & Olive (1988) EQ; Viemeister (1979) pumping; Wier/Vurma tuning & unison beating; mono/phase & artifact JNDs; Jesteadt (1977) level diff",
             "provisional": true,
         },
         "loudness": {
@@ -871,7 +1022,400 @@ where
         "unison_beating": beating_json,
         "stereo": stereo_json,
         "artifacts": artifacts_json,
-    }))
+    });
+
+    Ok(HearSnapshot {
+        report,
+        range: TickRange { start, end },
+        tempo_bpm,
+        master: stems.master,
+        mix_sones: mix_rep.mean_active_sones,
+        mix_lra_lu: mix_lra,
+        pumping,
+        stereo: mix_stereo,
+        artifacts: mix_artifacts,
+        tracks: track_snapshots,
+    })
+}
+
+fn build_diff_report(
+    before: &HearSnapshot,
+    after: &HearSnapshot,
+    audio_diff: &AudioDiffReport,
+    baseline: &CompareTarget<'_>,
+) -> (Value, String) {
+    let mut per_track_json = Vec::new();
+    let mut collateral_json = Vec::new();
+    let mut max_collateral_ratio = 0.0f64;
+    let mut collateral_notes: Vec<String> = Vec::new();
+    let mut notable_track_notes: Vec<String> = Vec::new();
+
+    // Tracks present in `after` (kept or added).
+    for (id, a) in &after.tracks {
+        if let Some(b) = before.tracks.get(id) {
+            let level_delta_db = match (b.lufs, a.lufs) {
+                (Some(bl), Some(al)) => Some(al - bl),
+                _ => None,
+            };
+            let sones_delta = a.sones - b.sones;
+            let survival_delta_pct = match (b.survival_pct, a.survival_pct) {
+                (Some(bs), Some(as_)) => Some(as_ - bs),
+                _ => None,
+            };
+            let masking_atten_delta_db = match (b.masking_attenuation_db, a.masking_attenuation_db)
+            {
+                (Some(bm), Some(am)) => Some(am - bm),
+                _ => None,
+            };
+            let timing_delta_ms = match (b.timing_offset_ms, a.timing_offset_ms) {
+                (Some(bt), Some(at)) => Some(at - bt),
+                _ => None,
+            };
+            let tuning_delta_cents = match (b.tuning_cents, a.tuning_cents) {
+                (Some(bc), Some(ac)) => Some(ac - bc),
+                _ => None,
+            };
+
+            if let (Some(surv_d), Some(atten_d)) = (survival_delta_pct, masking_atten_delta_db) {
+                // Only flag as *collateral* masking when the track wasn't itself
+                // turned down (> 1 dB) by the edit.
+                let track_turned_down = level_delta_db.is_some_and(|d| d < -1.0);
+                if !track_turned_down && surv_d <= -5.0 && atten_d >= 1.0 {
+                    let ratio = atten_d / MASKING_JND_DB;
+                    max_collateral_ratio = max_collateral_ratio.max(ratio);
+                    let tier = AudibilityTier::from_ratio(ratio);
+                    let culprit = a.top_culprit.as_deref().unwrap_or("mix");
+                    let detail = format!(
+                        "{} survival dropped {:.1}% ({:+.1} dB masking, led by {})",
+                        a.name, surv_d, atten_d, culprit
+                    );
+                    collateral_notes.push(detail.clone());
+                    collateral_json.push(json!({
+                        "kind": "masking",
+                        "track": id,
+                        "target": a.name,
+                        "survival_delta_pct": round2(surv_d),
+                        "masking_attenuation_delta_db": round2(atten_d),
+                        "culprit": a.top_culprit,
+                        "audibility_ratio": round2(ratio),
+                        "tier": tier.as_str(),
+                        "detail": detail,
+                    }));
+                } else if surv_d >= 5.0 && atten_d <= -1.0 {
+                    notable_track_notes.push(format!("{} survival {:+.1}%", a.name, surv_d));
+                }
+            }
+
+            per_track_json.push(json!({
+                "track": id,
+                "name": a.name,
+                "status": "kept",
+                "level_delta_db": level_delta_db.map(round2),
+                "sones_delta": round2(sones_delta),
+                "survival_delta_pct": survival_delta_pct.map(round2),
+                "masking_attenuation_delta_db": masking_atten_delta_db.map(round2),
+                "timing_delta_ms": timing_delta_ms.map(round2),
+                "tuning_delta_cents": tuning_delta_cents.map(round2),
+            }));
+        } else {
+            notable_track_notes.push(format!("added {}", a.name));
+            per_track_json.push(json!({
+                "track": id,
+                "name": a.name,
+                "status": "added",
+                "level_delta_db": Value::Null,
+                "sones_delta": round2(a.sones),
+                "survival_delta_pct": a.survival_pct.map(round2),
+                "masking_attenuation_delta_db": Value::Null,
+                "timing_delta_ms": Value::Null,
+                "tuning_delta_cents": Value::Null,
+            }));
+        }
+    }
+    // Tracks removed since `before`.
+    for (id, b) in &before.tracks {
+        if !after.tracks.contains_key(id) {
+            notable_track_notes.push(format!("removed {}", b.name));
+            per_track_json.push(json!({
+                "track": id,
+                "name": b.name,
+                "status": "removed",
+                "level_delta_db": Value::Null,
+                "sones_delta": round2(-b.sones),
+                "survival_delta_pct": Value::Null,
+                "masking_attenuation_delta_db": Value::Null,
+                "timing_delta_ms": Value::Null,
+                "tuning_delta_cents": Value::Null,
+            }));
+        }
+    }
+
+    // Collateral: master-limiter pumping regression.
+    let pumping_delta_db = after.pumping.pumping_depth_db - before.pumping.pumping_depth_db;
+    if pumping_delta_db >= 0.75 && after.pumping.audibility_ratio >= 1.0 {
+        let ratio = (pumping_delta_db / PUMPING_JND_DB).max(after.pumping.audibility_ratio);
+        max_collateral_ratio = max_collateral_ratio.max(ratio);
+        let tier = AudibilityTier::from_ratio(ratio);
+        let rate_str = after
+            .pumping
+            .dominant_rate_hz
+            .map(|hz| format!(" at {hz:.1} Hz"))
+            .unwrap_or_default();
+        let detail = format!(
+            "master limiter pumping increased {:+.1} dB (now {:.1} dB{rate_str})",
+            pumping_delta_db, after.pumping.pumping_depth_db
+        );
+        collateral_notes.push(detail.clone());
+        collateral_json.push(json!({
+            "kind": "pumping",
+            "target": "master",
+            "delta_db": round2(pumping_delta_db),
+            "audibility_ratio": round2(ratio),
+            "tier": tier.as_str(),
+            "detail": detail,
+        }));
+    }
+
+    // Collateral: new or worsened digital clipping.
+    if after.artifacts.clipping.audibility_ratio >= 1.0
+        && after.artifacts.clipping.audibility_ratio
+            > before.artifacts.clipping.audibility_ratio + 0.5
+    {
+        let ratio = after.artifacts.clipping.audibility_ratio;
+        max_collateral_ratio = max_collateral_ratio.max(ratio);
+        let detail = format!(
+            "new clipping ({} clipped samples, +{:.2} dBTP overshoot)",
+            after.artifacts.clipping.clipped_samples,
+            after.artifacts.clipping.true_peak_overshoot_db
+        );
+        collateral_notes.push(detail.clone());
+        collateral_json.push(json!({
+            "kind": "clipping",
+            "target": "master",
+            "clipped_samples_delta": after.artifacts.clipping.clipped_samples as i64
+                - before.artifacts.clipping.clipped_samples as i64,
+            "audibility_ratio": round2(ratio),
+            "tier": after.artifacts.clipping.tier.as_str(),
+            "detail": detail,
+        }));
+    }
+
+    // Collateral: new or worsened DC offset.
+    if after.artifacts.dc_offset.audibility_ratio >= 1.0
+        && after.artifacts.dc_offset.audibility_ratio
+            > before.artifacts.dc_offset.audibility_ratio + 0.5
+    {
+        let ratio = after.artifacts.dc_offset.audibility_ratio;
+        max_collateral_ratio = max_collateral_ratio.max(ratio);
+        let detail = format!(
+            "new DC offset ({:.4} linear)",
+            after.artifacts.dc_offset.linear
+        );
+        collateral_notes.push(detail.clone());
+        collateral_json.push(json!({
+            "kind": "dc_offset",
+            "target": "master",
+            "linear_delta": round4(after.artifacts.dc_offset.linear - before.artifacts.dc_offset.linear),
+            "audibility_ratio": round2(ratio),
+            "tier": after.artifacts.dc_offset.tier.as_str(),
+            "detail": detail,
+        }));
+    }
+
+    // Collateral: new clicks/discontinuities.
+    if after.artifacts.clicks.audibility_ratio >= 1.0
+        && after.artifacts.clicks.count > before.artifacts.clicks.count
+    {
+        let ratio = after.artifacts.clicks.audibility_ratio;
+        max_collateral_ratio = max_collateral_ratio.max(ratio);
+        let added = after.artifacts.clicks.count - before.artifacts.clicks.count;
+        let detail = format!(
+            "new click/glitch artifact (+{added} events, peak {:.3})",
+            after.artifacts.clicks.max_amp
+        );
+        collateral_notes.push(detail.clone());
+        collateral_json.push(json!({
+            "kind": "clicks",
+            "target": "master",
+            "count_delta": added,
+            "audibility_ratio": round2(ratio),
+            "tier": after.artifacts.clicks.tier.as_str(),
+            "detail": detail,
+        }));
+    }
+
+    // Collateral: phase cancellation or low-end mono collapse regression.
+    let phase_delta = after.stereo.phase_cancel_db - before.stereo.phase_cancel_db;
+    if phase_delta >= 1.0 && after.stereo.phase_audibility_ratio >= 1.0 {
+        let ratio = after.stereo.phase_audibility_ratio;
+        max_collateral_ratio = max_collateral_ratio.max(ratio);
+        let detail = format!(
+            "mono phase cancellation worsened {:+.1} dB (now {:.1} dB)",
+            phase_delta, after.stereo.phase_cancel_db
+        );
+        collateral_notes.push(detail.clone());
+        collateral_json.push(json!({
+            "kind": "phase_cancellation",
+            "target": "master",
+            "delta_db": round2(phase_delta),
+            "audibility_ratio": round2(ratio),
+            "tier": after.stereo.phase_tier.as_str(),
+            "detail": detail,
+        }));
+    }
+    let low_mono_delta = after.stereo.low_end.mono_loss_db - before.stereo.low_end.mono_loss_db;
+    if after.stereo.low_end.active
+        && low_mono_delta >= 1.0
+        && after.stereo.low_end.audibility_ratio >= 1.0
+    {
+        let ratio = after.stereo.low_end.audibility_ratio;
+        max_collateral_ratio = max_collateral_ratio.max(ratio);
+        let detail = format!(
+            "low-end (<150 Hz) mono loss worsened {:+.1} dB (now {:.1} dB)",
+            low_mono_delta, after.stereo.low_end.mono_loss_db
+        );
+        collateral_notes.push(detail.clone());
+        collateral_json.push(json!({
+            "kind": "low_end_mono",
+            "target": "master",
+            "delta_db": round2(low_mono_delta),
+            "audibility_ratio": round2(ratio),
+            "tier": after.stereo.low_end.tier.as_str(),
+            "detail": detail,
+        }));
+    }
+
+    let overall_ratio = audio_diff
+        .overall_audibility_ratio
+        .max(max_collateral_ratio);
+    let overall_d_prime = ratio_to_d_prime(overall_ratio);
+    let overall_tier = AudibilityTier::from_ratio(overall_ratio);
+    let audible = overall_ratio >= 1.0;
+
+    let baseline_label = match (baseline.moment, baseline.branch) {
+        (Some(m), _) => format!("moment {m}"),
+        (_, Some(b)) => format!("branch {b}"),
+        _ => "baseline".to_string(),
+    };
+
+    let mut highlights = Vec::new();
+    if audio_diff.level_audibility_ratio >= 0.5 {
+        highlights.push(format!("level {:+.1} dB", audio_diff.level_delta_db));
+    }
+    if audio_diff.spectral_audibility_ratio >= 0.5 {
+        if let Some(reg) = audio_diff.top_changed_region {
+            highlights.push(format!(
+                "{} {:+.1} dB (loudness-matched)",
+                reg.as_str(),
+                audio_diff.max_region_delta_db
+            ));
+        } else {
+            highlights.push(format!(
+                "ERB spectral RMS {:.1} dB",
+                audio_diff.erb_rms_diff_db
+            ));
+        }
+    }
+    if audio_diff.diff_audibility_ratio >= 0.5 && highlights.is_empty() {
+        highlights.push(format!(
+            "localized loudness diff {:.1}% (p95)",
+            audio_diff.diff_p95_pct
+        ));
+    }
+    for n in notable_track_notes.iter().take(2) {
+        highlights.push(n.clone());
+    }
+
+    let mut summary = if !audible || highlights.is_empty() {
+        format!(
+            "Diff vs {baseline_label}: {} change (ratio {:.2}, d'={:.2}).",
+            overall_tier.as_str(),
+            overall_ratio,
+            overall_d_prime
+        )
+    } else {
+        format!(
+            "Diff vs {baseline_label}: {} change (ratio {:.2}, d'={:.2}; {}).",
+            overall_tier.as_str(),
+            overall_ratio,
+            overall_d_prime,
+            highlights.join(", ")
+        )
+    };
+    if !collateral_notes.is_empty() {
+        summary.push_str(&format!(
+            " Collateral: {}.",
+            collateral_notes
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+
+    let mut regions_map = serde_json::Map::new();
+    for (i, reg) in FreqRegion::ALL.iter().enumerate() {
+        regions_map.insert(
+            reg.as_str().to_string(),
+            json!(round2(audio_diff.region_deltas_db[i])),
+        );
+    }
+
+    let mix_lra_delta_lu = match (before.mix_lra_lu, after.mix_lra_lu) {
+        (Some(b), Some(a)) => Some(round2(a - b)),
+        _ => None,
+    };
+
+    let diff_json = json!({
+        "summary": summary,
+        "baseline": {
+            "moment": baseline.moment,
+            "branch": baseline.branch,
+            "range": { "start": before.range.start, "end": before.range.end },
+            "tempo_bpm": round2(before.tempo_bpm),
+            "tempo_delta_bpm": round2(after.tempo_bpm - before.tempo_bpm),
+        },
+        "verdict": {
+            "audible": audible,
+            "audibility_ratio": round2(overall_ratio),
+            "d_prime": round2(overall_d_prime),
+            "tier": overall_tier.as_str(),
+        },
+        "loudness": {
+            "before_lufs": audio_diff.before_lufs.map(round2),
+            "after_lufs": audio_diff.after_lufs.map(round2),
+            "level_delta_db": round2(audio_diff.level_delta_db),
+            "level_audibility_ratio": round2(audio_diff.level_audibility_ratio),
+            "level_d_prime": round2(audio_diff.level_d_prime),
+            "level_tier": audio_diff.level_tier.as_str(),
+            "mix_sones_delta": round2(after.mix_sones - before.mix_sones),
+            "mix_lra_delta_lu": mix_lra_delta_lu,
+            "pumping_delta_db": round2(pumping_delta_db),
+        },
+        "spectral": {
+            "loudness_match_gain_db": round2(audio_diff.loudness_match_gain_db),
+            "erb_rms_diff_db": round2(audio_diff.erb_rms_diff_db),
+            "max_region_delta_db": round2(audio_diff.max_region_delta_db),
+            "top_changed_region": audio_diff.top_changed_region.map(|r| r.as_str()),
+            "regions_delta_db": regions_map,
+            "audibility_ratio": round2(audio_diff.spectral_audibility_ratio),
+            "d_prime": round2(audio_diff.spectral_d_prime),
+            "tier": audio_diff.spectral_tier.as_str(),
+        },
+        "residual": {
+            "mean_sones": round2(audio_diff.diff_mean_sones),
+            "mean_pct": round2(audio_diff.diff_mean_pct),
+            "p95_pct": round2(audio_diff.diff_p95_pct),
+            "audibility_ratio": round2(audio_diff.diff_audibility_ratio),
+            "d_prime": round2(audio_diff.diff_d_prime),
+            "tier": audio_diff.diff_tier.as_str(),
+        },
+        "per_track": per_track_json,
+        "collateral": collateral_json,
+    });
+
+    (diff_json, summary)
 }
 
 struct VoiceTimingEntry {

@@ -429,6 +429,8 @@ fn hear_in_core_says_engine_required() {
             tracks: None,
             moment: None,
             branch: None,
+            compare_moment: None,
+            compare_branch: None,
             include_hits: None,
         })
         .unwrap_err();

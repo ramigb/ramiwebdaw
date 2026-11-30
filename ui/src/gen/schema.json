@@ -6508,12 +6508,26 @@
         "type": "object"
       },
       {
-        "description": "Perceptually calibrated hearing audit of the rendered mix and stems\n(recommended for every model).\n\nRenders `range` offline in a single stem-tapped pass (plus per-pad\nisolation on drum kits), then evaluates:\n- **Microtiming & flams:** Gammatone P-center vs. grid + swing\n  (`midi_ms`, `swing_ms`, `physical_lag_ms`, `acoustic_ms`), cross-voice\n  flams (≥ 5 ms), and `masked_in_mix` scaling.\n- **Loudness & pumping:** stereo BS.1770-4 LUFS, EBU LRA, true peak,\n  ISO 532-2 sones/phons per track, and master-limiter 1.5–12 Hz pumping.\n- **Masking & tonal balance:** Moore–Glasberg / ISO 532-2 partial\n  loudness vs. other tracks + wet returns (`culprits`), 5-region pink\n  balance, low-mid mud (150–500 Hz), and presence harshness (2–6 kHz).\n- **Tuning & beating:** per-note cents vs. MIDI 12-TET (`midi_detune`\n  vs. `instrument` tuning) + cross-track sustained unison/octave beating.\n- **Stereo & artifacts:** L/R correlation, width, balance, mono/low-end\n  (<150 Hz) phase cancellation, clipping, DC offset, and clicks/glitches.\n\nEvery metric pairs physical units with `audibility_ratio`, `d_prime`,\nand `tier` (`\"imperceptible\"`, `\"borderline\"`, `\"clear\"`, `\"obvious\"`).\nReports what is audible; never dictates taste. Read-only.\n\n`range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip.\n`tracks`: optional track ids; omit for all audible tracks.\n`moment` / `branch`: optional history moment or branch (not both).\n`include_hits`: include per-hit/note records (cap 200); default false.\n\nExample: `{\"query\":\"hear\",\"args\":{}}`",
+        "description": "Perceptually calibrated hearing audit of the rendered mix and stems\n(recommended for every model).\n\nRenders `range` offline in one stem-tapped pass, then evaluates:\n- **Microtiming & flams:** Gammatone P-center vs. grid + swing, flams, `masked_in_mix`.\n- **Loudness & pumping:** stereo LUFS, LRA, true peak, ISO 532-2 sones/phons, 1.5–12 Hz pumping.\n- **Masking & tonal balance:** partial-loudness masking vs. stems/returns (`culprits`), mud (150–500 Hz), harshness (2–6 kHz).\n- **Tuning & beating:** per-note cents vs. 12-TET + cross-track unison/octave beating.\n- **Stereo & artifacts:** L/R correlation, width, balance, low-end (<150 Hz) mono loss, clipping, DC, clicks.\n- **Edit diff (`compare_moment` / `compare_branch`):** loudness-matched ERB & residual diff, per-track deltas, and collateral regressions.\n\nEvery metric pairs physical units with `audibility_ratio`, `d_prime`,\nand `tier` (`\"imperceptible\"`, `\"borderline\"`, `\"clear\"`, `\"obvious\"`).\nReports what is audible; never dictates taste. Read-only.\n\n`range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip.\n`tracks`: optional track ids; omit for all audible tracks.\n`moment` / `branch`: optional target history moment or branch (not both).\n`compare_moment` / `compare_branch`: optional baseline to diff against (not both).\n`include_hits`: include per-hit/note records (cap 200); default false.\n\nExample: `{\"query\":\"hear\",\"args\":{}}`",
         "properties": {
           "args": {
             "properties": {
               "branch": {
                 "description": "Branch id or name (mutually exclusive with `moment`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "compare_branch": {
+                "description": "Baseline branch id or name to diff against (mutually exclusive with `compare_moment`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "compare_moment": {
+                "description": "Baseline moment id to diff against (mutually exclusive with `compare_branch`).",
                 "type": [
                   "string",
                   "null"

@@ -3205,7 +3205,16 @@ export class FakeTransport implements Transport {
       return Promise.resolve().then(() => this.tasteReply());
     }
     if (name === "hear") {
-      return Promise.resolve({
+      const compareMoment =
+        typeof args.compare_moment === "string" ? args.compare_moment : null;
+      const compareBranch =
+        typeof args.compare_branch === "string" ? args.compare_branch : null;
+      if (compareMoment !== null && compareBranch !== null) {
+        return Promise.reject(
+          new Error("pass either compare_moment or compare_branch, not both"),
+        );
+      }
+      const baseReport: Record<string, unknown> = {
         summary:
           "No timing, masking, tonal, pumping, tuning, stereo, or artifact issues above human threshold. Mix -16.0 LUFS.",
         range: { start: 0, end: 3840 },
@@ -3226,8 +3235,10 @@ export class FakeTransport implements Transport {
           stereo_balance_jnd_db: 1.5,
           dc_offset_jnd: 0.01,
           click_jnd_amp: 0.05,
+          level_diff_jnd_db: 1.0,
+          spectral_diff_jnd_db: 1.5,
           basis:
-            "Friberg & Sundberg (1995) timing; Moore-Glasberg / ISO 532-2 loudness & masking; Toole & Olive (1988) EQ; Viemeister (1979) pumping; Wier/Vurma tuning & unison beating; mono/phase & artifact JNDs",
+            "Friberg & Sundberg (1995) timing; Moore-Glasberg / ISO 532-2 loudness & masking; Toole & Olive (1988) EQ; Viemeister (1979) pumping; Wier/Vurma tuning & unison beating; mono/phase & artifact JNDs; Jesteadt (1977) level diff",
           provisional: true,
         },
         loudness: {
@@ -3338,7 +3349,69 @@ export class FakeTransport implements Transport {
             culprits: [],
           },
         },
-      });
+      };
+      if (compareMoment !== null || compareBranch !== null) {
+        const label =
+          compareMoment !== null
+            ? `moment ${compareMoment}`
+            : `branch ${compareBranch}`;
+        const diffSummary = `Diff vs ${label}: imperceptible change (ratio 0.00, d'=0.00).`;
+        baseReport.summary = `${diffSummary} | Current mix: ${baseReport.summary}`;
+        baseReport.diff = {
+          summary: diffSummary,
+          baseline: {
+            moment: compareMoment,
+            branch: compareBranch,
+            range: { start: 0, end: 3840 },
+            tempo_bpm: this.project.tempo_bpm,
+            tempo_delta_bpm: 0.0,
+          },
+          verdict: {
+            audible: false,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+          },
+          loudness: {
+            before_lufs: -16.0,
+            after_lufs: -16.0,
+            level_delta_db: 0.0,
+            level_audibility_ratio: 0.0,
+            level_d_prime: 0.0,
+            level_tier: "imperceptible",
+            mix_sones_delta: 0.0,
+            mix_lra_delta_lu: null,
+            pumping_delta_db: 0.0,
+          },
+          spectral: {
+            loudness_match_gain_db: 0.0,
+            erb_rms_diff_db: 0.0,
+            max_region_delta_db: 0.0,
+            top_changed_region: null,
+            regions_delta_db: {
+              sub: 0.0,
+              low_mid: 0.0,
+              mid: 0.0,
+              presence: 0.0,
+              air: 0.0,
+            },
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+          },
+          residual: {
+            mean_sones: 0.0,
+            mean_pct: 0.0,
+            p95_pct: 0.0,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+          },
+          per_track: [],
+          collateral: [],
+        };
+      }
+      return Promise.resolve(baseReport);
     }
     return Promise.reject(
       new Error(

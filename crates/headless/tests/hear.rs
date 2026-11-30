@@ -979,3 +979,284 @@ fn hear_a1_artifacts_dc_clipping_and_clicks_via_pandora() {
         json!("Lead")
     );
 }
+
+fn latest_moment_id(d: &mut Dispatcher) -> String {
+    let hist = call(d, "list_history", json!({ "limit": 5 }));
+    hist["entries"][0]["id"]
+        .as_str()
+        .expect("history entry id")
+        .to_owned()
+}
+
+/// Helper: 2-track harmonic mix (Chords pad + Lead synth, 1 bar @ 120 BPM) for
+/// Suite E1 before/after edit diff tests.
+fn two_track_mix(d: &mut Dispatcher, chords_vol_db: f64, lead_vol_db: f64) -> (String, String) {
+    call(d, "set_tempo", json!({ "bpm": 120.0 }));
+
+    let chords = call(
+        d,
+        "add_track",
+        json!({ "kind": "instrument", "name": "Chords" }),
+    );
+    let chords_id = chords["track_id"].as_str().unwrap().to_owned();
+    call(
+        d,
+        "set_instrument",
+        json!({ "track": chords_id, "preset": "osmium_pad" }),
+    );
+    let cp = call(
+        d,
+        "create_pattern",
+        json!({ "track": chords_id, "name": "Pad", "length_ticks": 3840 }),
+    );
+    let cpat = cp["pattern_id"].as_str().unwrap().to_owned();
+    let cslot = cp["slot_id"].as_str().unwrap().to_owned();
+    call(
+        d,
+        "add_notes",
+        json!({
+            "pattern": cpat,
+            "notes": [
+                { "key": 60, "start": 0, "len": 3600, "vel": 0.9 },
+                { "key": 64, "start": 0, "len": 3600, "vel": 0.9 },
+                { "key": 67, "start": 0, "len": 3600, "vel": 0.9 }
+            ]
+        }),
+    );
+    call(
+        d,
+        "add_pattern_clip",
+        json!({ "track": chords_id, "slot": cslot, "start": 0, "len": 3840 }),
+    );
+    call(
+        d,
+        "set_track_volume",
+        json!({ "track": chords_id, "volume_db": chords_vol_db }),
+    );
+
+    let lead = call(
+        d,
+        "add_track",
+        json!({ "kind": "instrument", "name": "Lead" }),
+    );
+    let lead_id = lead["track_id"].as_str().unwrap().to_owned();
+    call(
+        d,
+        "set_instrument",
+        json!({ "track": lead_id, "preset": "synth_basic" }),
+    );
+    let lp = call(
+        d,
+        "create_pattern",
+        json!({ "track": lead_id, "name": "Melody", "length_ticks": 3840 }),
+    );
+    let lpat = lp["pattern_id"].as_str().unwrap().to_owned();
+    let lslot = lp["slot_id"].as_str().unwrap().to_owned();
+    call(
+        d,
+        "add_notes",
+        json!({
+            "pattern": lpat,
+            "notes": [
+                { "key": 72, "start": 0, "len": 1800, "vel": 0.85 },
+                { "key": 76, "start": 1920, "len": 1800, "vel": 0.85 }
+            ]
+        }),
+    );
+    call(
+        d,
+        "add_pattern_clip",
+        json!({ "track": lead_id, "slot": lslot, "start": 0, "len": 3840 }),
+    );
+    call(
+        d,
+        "set_track_volume",
+        json!({ "track": lead_id, "volume_db": lead_vol_db }),
+    );
+
+    (chords_id, lead_id)
+}
+
+#[test]
+fn hear_e1_placebo_and_helpful_edit_diff_via_moment() {
+    let mut d = Dispatcher::new(Core::new(), None, OriginKind::Agent);
+    let (chords_id, lead_id) = two_track_mix(&mut d, 2.0, -10.0);
+    let baseline = latest_moment_id(&mut d);
+
+    // 1. Sub-JND placebo edit (-0.15 dB on Chords) -> imperceptible, no collateral.
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": chords_id, "volume_db": 1.85 }),
+    );
+    let placebo = call(&mut d, "hear", json!({ "compare_moment": baseline }));
+    assert_eq!(placebo["diff"]["baseline"]["moment"], json!(baseline));
+    assert_eq!(
+        placebo["diff"]["verdict"]["audible"],
+        json!(false),
+        "0.15 dB tweak should be imperceptible: {}",
+        placebo["diff"]
+    );
+    assert_eq!(
+        placebo["diff"]["verdict"]["tier"],
+        json!("imperceptible"),
+        "expected imperceptible tier: {}",
+        placebo["diff"]
+    );
+    assert!(
+        placebo["diff"]["collateral"].as_array().unwrap().is_empty(),
+        "placebo tweak should have no collateral: {}",
+        placebo["diff"]["collateral"]
+    );
+
+    // 2. Helpful edit: pull Chords down 12 dB to unmask Lead -> clearly audible,
+    //    Lead survival improves strongly, zero collateral.
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": chords_id, "volume_db": -10.0 }),
+    );
+    let helpful = call(&mut d, "hear", json!({ "compare_moment": baseline }));
+    assert_eq!(helpful["diff"]["verdict"]["audible"], json!(true));
+    let lead_row = helpful["diff"]["per_track"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["track"] == json!(lead_id))
+        .expect("Lead row in per_track diff");
+    assert!(
+        lead_row["survival_delta_pct"].as_f64().unwrap() > 5.0,
+        "pulling Chords down should unmask Lead: {lead_row}"
+    );
+    assert!(
+        helpful["diff"]["collateral"].as_array().unwrap().is_empty(),
+        "unmasking edit should not flag collateral: {}",
+        helpful["diff"]["collateral"]
+    );
+}
+
+#[test]
+fn hear_e1_collateral_masking_and_artifact_regressions() {
+    let mut d = Dispatcher::new(Core::new(), None, OriginKind::Agent);
+    let (chords_id, lead_id) = two_track_mix(&mut d, -14.0, -6.0);
+    let clean_moment = latest_moment_id(&mut d);
+
+    // 1. Harmful edit: boost Chords by +18 dB -> buries Lead (collateral masking).
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": chords_id, "volume_db": 4.0 }),
+    );
+    let buried = call(&mut d, "hear", json!({ "compare_moment": clean_moment }));
+    assert_eq!(buried["diff"]["verdict"]["audible"], json!(true));
+    let coll = buried["diff"]["collateral"].as_array().unwrap();
+    assert!(
+        coll.iter()
+            .any(|c| c["kind"] == json!("masking") && c["target"] == json!("Lead")),
+        "expected collateral masking on Lead, got: {}",
+        buried["diff"]["collateral"]
+    );
+
+    // 2. Collateral artifact regression: restore Chords, bypass stock master limiter,
+    //    and add hard-clipping Pandora FX on Lead.
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": chords_id, "volume_db": -14.0 }),
+    );
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": lead_id, "volume_db": 0.0 }),
+    );
+    let ctx = call(&mut d, "get_context", json!({ "full": true }));
+    let lim_id = ctx["project"]["master"]["fx"][0]["id"]
+        .as_str()
+        .expect("stock master limiter id")
+        .to_owned();
+    call(
+        &mut d,
+        "set_effect_bypass",
+        json!({ "track": "master", "effect": lim_id, "bypass": true }),
+    );
+    let fx = call(
+        &mut d,
+        "add_effect",
+        json!({ "track": lead_id, "kind": "pandora" }),
+    )["effect_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &mut d,
+        "set_pandora_code",
+        json!({
+            "track": lead_id,
+            "effect": fx,
+            "source": "name \"Clip\"; fn process(in_l, in_r) { out_l = clamp(in_l * 40.0, -1.0, 1.0); out_r = clamp(in_r * 40.0, -1.0, 1.0); }"
+        }),
+    );
+    let clipped = call(&mut d, "hear", json!({ "compare_moment": clean_moment }));
+    let coll_clip = clipped["diff"]["collateral"].as_array().unwrap();
+    assert!(
+        coll_clip.iter().any(|c| c["kind"] == json!("clipping")),
+        "expected collateral clipping flag, got: {}",
+        clipped["diff"]["collateral"]
+    );
+}
+
+#[test]
+fn hear_e1_compare_branch_and_validation_errors() {
+    let mut d = Dispatcher::new(Core::new(), None, OriginKind::Agent);
+    let (chords_id, _lead_id) = two_track_mix(&mut d, -6.0, -6.0);
+    let main_branch = call(&mut d, "list_branches", json!({}))["current"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let alt = call(&mut d, "create_branch", json!({ "name": "muddy-alt" }));
+    let alt_id = alt["branch_id"].as_str().unwrap().to_owned();
+    call(&mut d, "switch_branch", json!({ "branch": alt_id }));
+
+    // Add a +9 dB low-mid EQ boost at 280 Hz on Chords in the alt branch.
+    let eq = call(
+        &mut d,
+        "add_effect",
+        json!({ "track": chords_id, "kind": "eq" }),
+    )["effect_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &mut d,
+        "set_effect_param",
+        json!({ "track": chords_id, "effect": eq, "param": "peak1_hz", "value": 280.0 }),
+    );
+    call(
+        &mut d,
+        "set_effect_param",
+        json!({ "track": chords_id, "effect": eq, "param": "peak1_db", "value": 9.0 }),
+    );
+
+    let compared = call(&mut d, "hear", json!({ "compare_branch": main_branch }));
+    assert_eq!(compared["diff"]["baseline"]["branch"], json!(main_branch));
+    assert_eq!(compared["diff"]["verdict"]["audible"], json!(true));
+    assert!(
+        compared["diff"]["spectral"]["regions_delta_db"]["low_mid"]
+            .as_f64()
+            .unwrap()
+            > 1.5,
+        "expected positive low_mid delta vs main: {}",
+        compared["diff"]["spectral"]
+    );
+
+    // Passing both compare_moment and compare_branch must return invalid_args.
+    let err = d
+        .call(
+            "hear",
+            json!({ "compare_moment": "m1", "compare_branch": main_branch }),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_args");
+    assert!(err.message.contains("not both"), "{}", err.message);
+}

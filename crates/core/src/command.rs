@@ -4586,20 +4586,13 @@ pub enum Query {
     /// Perceptually calibrated hearing audit of the rendered mix and stems
     /// (recommended for every model).
     ///
-    /// Renders `range` offline in a single stem-tapped pass (plus per-pad
-    /// isolation on drum kits), then evaluates:
-    /// - **Microtiming & flams:** Gammatone P-center vs. grid + swing
-    ///   (`midi_ms`, `swing_ms`, `physical_lag_ms`, `acoustic_ms`), cross-voice
-    ///   flams (≥ 5 ms), and `masked_in_mix` scaling.
-    /// - **Loudness & pumping:** stereo BS.1770-4 LUFS, EBU LRA, true peak,
-    ///   ISO 532-2 sones/phons per track, and master-limiter 1.5–12 Hz pumping.
-    /// - **Masking & tonal balance:** Moore–Glasberg / ISO 532-2 partial
-    ///   loudness vs. other tracks + wet returns (`culprits`), 5-region pink
-    ///   balance, low-mid mud (150–500 Hz), and presence harshness (2–6 kHz).
-    /// - **Tuning & beating:** per-note cents vs. MIDI 12-TET (`midi_detune`
-    ///   vs. `instrument` tuning) + cross-track sustained unison/octave beating.
-    /// - **Stereo & artifacts:** L/R correlation, width, balance, mono/low-end
-    ///   (<150 Hz) phase cancellation, clipping, DC offset, and clicks/glitches.
+    /// Renders `range` offline in one stem-tapped pass, then evaluates:
+    /// - **Microtiming & flams:** Gammatone P-center vs. grid + swing, flams, `masked_in_mix`.
+    /// - **Loudness & pumping:** stereo LUFS, LRA, true peak, ISO 532-2 sones/phons, 1.5–12 Hz pumping.
+    /// - **Masking & tonal balance:** partial-loudness masking vs. stems/returns (`culprits`), mud (150–500 Hz), harshness (2–6 kHz).
+    /// - **Tuning & beating:** per-note cents vs. 12-TET + cross-track unison/octave beating.
+    /// - **Stereo & artifacts:** L/R correlation, width, balance, low-end (<150 Hz) mono loss, clipping, DC, clicks.
+    /// - **Edit diff (`compare_moment` / `compare_branch`):** loudness-matched ERB & residual diff, per-track deltas, and collateral regressions.
     ///
     /// Every metric pairs physical units with `audibility_ratio`, `d_prime`,
     /// and `tier` (`"imperceptible"`, `"borderline"`, `"clear"`, `"obvious"`).
@@ -4607,7 +4600,8 @@ pub enum Query {
     ///
     /// `range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip.
     /// `tracks`: optional track ids; omit for all audible tracks.
-    /// `moment` / `branch`: optional history moment or branch (not both).
+    /// `moment` / `branch`: optional target history moment or branch (not both).
+    /// `compare_moment` / `compare_branch`: optional baseline to diff against (not both).
     /// `include_hits`: include per-hit/note records (cap 200); default false.
     ///
     /// Example: `{"query":"hear","args":{}}`
@@ -4624,6 +4618,12 @@ pub enum Query {
         /// Branch id or name (mutually exclusive with `moment`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
+        /// Baseline moment id to diff against (mutually exclusive with `compare_branch`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare_moment: Option<String>,
+        /// Baseline branch id or name to diff against (mutually exclusive with `compare_moment`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare_branch: Option<String>,
         /// Include per-hit records (up to 200 per voice).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         include_hits: Option<bool>,

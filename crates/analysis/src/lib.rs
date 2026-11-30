@@ -10,6 +10,7 @@ pub mod auditory;
 mod bands;
 mod biquad;
 mod bpm;
+pub mod diff;
 pub mod drums;
 mod key;
 mod levels;
@@ -32,6 +33,10 @@ pub use auditory::{
 };
 pub use bands::{spectrum_bands, BAND_CENTERS};
 pub use bpm::bpm;
+pub use diff::{
+    analyze_audio_diff, AudioDiffReport, DIFF_MEAN_LOUDNESS_JND_PCT, DIFF_P95_LOUDNESS_JND_PCT,
+    LEVEL_DIFF_JND_DB, SPECTRAL_DIFF_JND_DB,
+};
 pub use drums::{classify_hit, label_hits, DrumClass};
 pub use key::{key, Key};
 pub use levels::{duration, peak_db, peaks, rms_db};

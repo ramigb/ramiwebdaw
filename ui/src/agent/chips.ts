@@ -154,9 +154,13 @@ export function chipText(
     case "hear": {
       const r = obj(result);
       const summary = str(r.summary);
-      return summary === null
-        ? "Listening to mix (perceptual audit)"
-        : `Heard mix: ${summary.slice(0, 64)}`;
+      const cmp = str(a.compare_moment) ?? str(a.compare_branch);
+      if (summary === null) {
+        return cmp === null
+          ? "Listening to mix (perceptual audit)"
+          : `Comparing mix vs ${cmp}`;
+      }
+      return `Heard mix: ${summary.slice(0, 64)}`;
     }
     case "audition_note": {
       const key = num(a.key);

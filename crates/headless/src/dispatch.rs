@@ -799,32 +799,65 @@ impl Dispatcher {
     /// `hear`: perceptually calibrated hearing audit on the rendered mix and
     /// isolated stems (`crate::hear::hear_project`). Never touches the live
     /// engine, transport, or document.
+    #[allow(clippy::too_many_arguments)]
     fn hear(
         &mut self,
         range: Option<TickRange>,
         tracks: Option<Vec<String>>,
         moment: Option<String>,
         branch: Option<String>,
+        compare_moment: Option<String>,
+        compare_branch: Option<String>,
         include_hits: Option<bool>,
     ) -> Result<Value, CoreError> {
+        if compare_moment.is_some() && compare_branch.is_some() {
+            return Err(CoreError::new(
+                "invalid_args",
+                "pass either compare_moment or compare_branch, not both",
+            ));
+        }
         let project = match self.core.project_at(moment.as_deref(), branch.as_deref())? {
             Some(project) => project,
             None => self.project_for_engine(),
         };
         let audio = self.engine_audio(&project, crate::hear::HEAR_RATE);
-        let rack = &self.rack;
-        crate::hear::hear_project(
-            &project,
-            crate::hear::HearOpts {
-                range,
-                tracks,
-                include_hits: include_hits == Some(true),
-                audio: &audio,
-            },
-            |p, ep| {
+        let opts = crate::hear::HearOpts {
+            range,
+            tracks,
+            include_hits: include_hits == Some(true),
+            audio: &audio,
+        };
+        if compare_moment.is_some() || compare_branch.is_some() {
+            let baseline_project = self
+                .core
+                .project_at(compare_moment.as_deref(), compare_branch.as_deref())?
+                .ok_or_else(|| {
+                    CoreError::new(
+                        "invalid_args",
+                        "compare_moment or compare_branch did not resolve to a project snapshot",
+                    )
+                })?;
+            let baseline_audio = self.engine_audio(&baseline_project, crate::hear::HEAR_RATE);
+            let rack = &self.rack;
+            crate::hear::hear_project_diff(
+                &project,
+                opts,
+                crate::hear::CompareTarget {
+                    project: &baseline_project,
+                    audio: &baseline_audio,
+                    moment: compare_moment.as_deref(),
+                    branch: compare_branch.as_deref(),
+                },
+                |p, ep| {
+                    ep.attach_plugins(p, &rack.offline(p, crate::hear::HEAR_RATE));
+                },
+            )
+        } else {
+            let rack = &self.rack;
+            crate::hear::hear_project(&project, opts, |p, ep| {
                 ep.attach_plugins(p, &rack.offline(p, crate::hear::HEAR_RATE));
-            },
-        )
+            })
+        }
     }
 
     /// `render_and_analyze`'s `per_track` pass: each track in the
@@ -2671,8 +2704,18 @@ impl Dispatcher {
                         tracks,
                         moment,
                         branch,
+                        compare_moment,
+                        compare_branch,
                         include_hits,
-                    } => self.hear(range, tracks, moment, branch, include_hits)?,
+                    } => self.hear(
+                        range,
+                        tracks,
+                        moment,
+                        branch,
+                        compare_moment,
+                        compare_branch,
+                        include_hits,
+                    )?,
                     // `view_spectrogram` on a track or the mix is an
                     // offline render — served here like
                     // `render_and_analyze`, never touching the live

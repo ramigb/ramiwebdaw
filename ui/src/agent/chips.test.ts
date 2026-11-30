@@ -8,6 +8,9 @@ describe("chipText", () => {
 
   it("describes hear queries in flight and completed", () => {
     expect(chipText("hear", {})).toBe("Listening to mix (perceptual audit)");
+    expect(chipText("hear", { compare_moment: "m1" })).toBe(
+      "Comparing mix vs m1",
+    );
     expect(
       chipText("hear", {}, { summary: "Drums:Snare is +18.0 ms late (obvious)" }),
     ).toBe("Heard mix: Drums:Snare is +18.0 ms late (obvious)");
