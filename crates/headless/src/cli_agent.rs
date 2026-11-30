@@ -109,6 +109,8 @@ fn windows_dirs(local: Option<PathBuf>, roaming: Option<PathBuf>) -> Vec<PathBuf
     };
     let mut dirs = Vec::new();
     if let Some(l) = local {
+        // Codex's own Windows installer.
+        dirs.push(l.join("Programs").join("OpenAI").join("Codex").join("bin"));
         let winget = l.join("Microsoft").join("WinGet");
         dirs.push(winget.join("Links"));
         dirs.extend(subdirs(winget.join("Packages")));
@@ -142,14 +144,89 @@ pub fn find_bin(id: &str) -> Option<PathBuf> {
     } else {
         &[""]
     };
-    let path_dirs = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let path_dirs = std::env::split_paths(&current_path()).collect::<Vec<_>>();
     path_dirs
         .into_iter()
         .chain(extra_dirs())
         .flat_map(|d| exts.iter().map(move |e| d.join(format!("{bin}{e}"))))
         .find(|p| p.is_file())
+}
+
+/// PATH as it is now, not as it was when the app started: on Windows an
+/// installer writes the new PATH to the registry and running apps never see
+/// it, so the machine + user registry values are read fresh (then the
+/// process PATH). Elsewhere, the process PATH.
+pub fn current_path() -> std::ffi::OsString {
+    let own = std::env::var_os("PATH").unwrap_or_default();
+    if !cfg!(windows) {
+        return own;
+    }
+    let mut parts: Vec<String> = [
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        r"HKCU\Environment",
+    ]
+    .iter()
+    .filter_map(|key| reg_path(key))
+    .collect();
+    parts.push(own.to_string_lossy().into_owned());
+    parts.join(";").into()
+}
+
+/// One registry PATH value via `reg query` (no extra crate), %VARS% expanded.
+fn reg_path(key: &str) -> Option<String> {
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", key, "/v", "Path"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_reg_path(&text).map(|v| expand_env(&v, |k| std::env::var(k).ok()))
+}
+
+/// The data of the `Path` line in `reg query ... /v Path` output.
+fn parse_reg_path(out: &str) -> Option<String> {
+    out.lines().find_map(|l| {
+        let t = l.trim_start();
+        let rest = t.get(4..).filter(|_| t[..4].eq_ignore_ascii_case("path"))?;
+        let rest = rest.trim_start().strip_prefix("REG_")?;
+        let (_, v) = rest.split_once(char::is_whitespace)?;
+        Some(v.trim().to_string())
+    })
+}
+
+/// Expands `%NAME%` from `get`; unknown names stay as written.
+fn expand_env(s: &str, get: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%') {
+            Some(j) => {
+                let name = &after[..j];
+                match get(name) {
+                    Some(v) if !name.is_empty() => out.push_str(&v),
+                    _ => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `[{id, label, installed}]` for the agent picker.
@@ -353,13 +430,11 @@ pub fn start(
         }
     };
     let mut cmd = Command::new(&bin);
-    // shortcut: PATH is the app's launch-time PATH; on Windows a Node installed
-    // after launch stays invisible to an npm `.cmd` shim until the app restarts.
-    // Read the user/machine PATH from the registry if that bites.
     // npm/nvm installs are `#!/usr/bin/env node` scripts and a macOS GUI app
     // has a bare PATH: node usually sits next to the CLI, so put its dir first.
     if let Some(bin_dir) = bin.parent() {
-        let rest = std::env::var_os("PATH").unwrap_or_default();
+        // The fresh PATH: a Node installed after the app started still runs.
+        let rest = current_path();
         if let Ok(path) = std::env::join_paths(
             std::iter::once(bin_dir.to_path_buf()).chain(std::env::split_paths(&rest)),
         ) {
@@ -496,6 +571,22 @@ pub async fn mcp_endpoint(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn reads_the_registry_path_line() {
+        let out = "\r\nHKEY_CURRENT_USER\\Environment\r\n    PathExt    REG_SZ    .COM\r\n    Path    REG_EXPAND_SZ    %LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin;C:\\Tools\r\n\r\n";
+        let v = super::parse_reg_path(out).unwrap();
+        assert_eq!(v, "%LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin;C:\\Tools");
+        let get =
+            |k: &str| (k == "LOCALAPPDATA").then(|| "C:\\Users\\a\\AppData\\Local".to_string());
+        assert_eq!(
+            super::expand_env(&v, get),
+            "C:\\Users\\a\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin;C:\\Tools"
+        );
+        // Unknown names and a lone % stay as written.
+        assert_eq!(super::expand_env("%NOPE%;50%", |_| None), "%NOPE%;50%");
+        assert_eq!(super::parse_reg_path("ERROR: not found"), None);
+    }
+
     use super::*;
     use std::sync::mpsc;
 
@@ -527,6 +618,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "bin", // Programs\OpenAI\Codex\bin
                 "Links",
                 "Anthropic.ClaudeCode_x",
                 "2.1.32",
