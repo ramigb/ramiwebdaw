@@ -109,13 +109,14 @@ describe("runCliTurn", () => {
     );
     const runner = fakeRunner([]);
     await runCliTurn({
-      transport, runner, agent, label: agent, system: "SYS",
+      transport, runner, agent, label: agent, system: "SYS", effort: "high",
       history: [{ role: "user", content: "make a beat" }],
       prompt: "make this track louder", signal: new AbortController().signal, onEvent: () => {},
     });
     expect(query.mock.calls.map(([q]) => (q as { query: string }).query)).toEqual(["get_context", "get_taste"]);
     expect(runner.started[0]).toMatchObject({
       agent,
+      effort: "high",
       prompt: `<context>\n${j(context)}\n</context>\n\n<taste>\n${j({ name: "My taste", notes: ["Swing the hats"] })}\n</taste>\n\nConversation so far:\nUser: make a beat\n\nNew message from the user:\nmake this track louder`,
       system: expect.stringMatching(/^SYS[\s\S]*Never call begin_tx/),
     });

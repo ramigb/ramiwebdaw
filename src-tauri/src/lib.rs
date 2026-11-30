@@ -252,9 +252,10 @@ async fn cli_agent_start(
     prompt: String,
     system: String,
     model: Option<String>,
+    effort: Option<String>,
 ) -> Result<(), String> {
     let (mcp_url, mcp_token) = cli_agent::mcp_endpoint(&state.dispatcher).await?;
-    let spec = cli_agent::RunSpec { agent, prompt, system, model, mcp_url, mcp_token };
+    let spec = cli_agent::RunSpec { agent, prompt, system, model, effort, mcp_url, mcp_token };
     let on_line = {
         let app = app.clone();
         move |line: String| {

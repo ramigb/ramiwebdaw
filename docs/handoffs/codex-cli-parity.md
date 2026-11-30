@@ -47,6 +47,13 @@ the API turn loop, despite its instructions expecting those blocks.
 - The model/default reasoning effort, CLI-native tool availability, MCP
   allowlists, auth and transaction ownership are unchanged.
 
+## Added in review (Claude)
+
+- Effort picker for CLI agents (Agent panel → Effort): Default sends
+  nothing; low/medium/high/xhigh/max go to Claude as `--effort` and to
+  Codex as `-c model_reasoning_effort=`. Without it, Opus/Haiku ran at
+  medium and Sonnet at high, so model comparisons were not fair.
+
 Suggested follow-up: run identical fresh-project prompts on both CLIs,
 record the exact models/settings, and score tempo, key, track roles,
 rhythm/notes, clip coverage, requested length and audibility from

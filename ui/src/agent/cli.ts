@@ -26,7 +26,7 @@ export interface CliRunner {
   list(): Promise<CliAgentInfo[]>;
   /** Resolves when the CLI exits (code null = stopped or timed out). */
   start(
-    o: { run: number; agent: string; prompt: string; system: string; model?: string },
+    o: { run: number; agent: string; prompt: string; system: string; model?: string; effort?: string },
     onLine: (line: string) => void,
   ): Promise<{ code: number | null; stderr: string }>;
   stop(run: number): Promise<void>;
@@ -40,6 +40,9 @@ export const CLI_MODELS: Record<string, { models: string[]; defaultModel?: strin
   claude: { models: ["sonnet", "opus", "haiku"], defaultModel: "sonnet" },
   codex: { models: [] },
 };
+
+/** Effort levels both CLIs accept (cli_agent.rs EFFORTS); "" = the CLI's default. */
+export const CLI_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (typeof v === "object" && v !== null ? (v as Obj) : {});
@@ -162,6 +165,7 @@ export async function runCliTurn(o: {
   agent: string;
   label: string;
   model?: string;
+  effort?: string;
   system: string;
   history: { role: string; content: string }[];
   prompt: string;
@@ -198,7 +202,7 @@ export async function runCliTurn(o: {
     let exit: { code: number | null; stderr: string };
     try {
       exit = await o.runner.start(
-        { run, agent: o.agent, prompt, system: o.system + CLI_SYSTEM_NOTE, model: o.model },
+        { run, agent: o.agent, prompt, system: o.system + CLI_SYSTEM_NOTE, model: o.model, effort: o.effort },
         (line) => parser.feed(line).forEach(o.onEvent),
       );
     } catch (e) {
