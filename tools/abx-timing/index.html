@@ -102,10 +102,12 @@
         <select id="condition"></select>
       </div>
       <div>
-        <label>Trials per lag size</label>
+        <label>Mode</label>
         <select id="trialsPer">
-          <option value="10">10 (Quick — 50 trials, ~4 min)</option>
-          <option value="20" selected>20 (Full — 100 trials, ~8 min, p≈0.02 @ 15/20)</option>
+          <option value="staircase" selected>Adaptive Staircase (20 trials, ~2 min — recommended)</option>
+          <option value="4">Short Grid (4/size — 20 trials, ~2 min)</option>
+          <option value="10">Medium Grid (10/size — 50 trials, ~4 min)</option>
+          <option value="20">Full Grid (20/size — 100 trials, ~8 min)</option>
         </select>
       </div>
     </div>
@@ -124,13 +126,15 @@
     </div>
     <div class="progress"><div id="progBar" style="width:0%"></div></div>
     <p style="margin:0 0 12px; color:var(--muted);">
-      Play <strong>Ref</strong> (tight), then compare <strong>A</strong> and <strong>B</strong>. You can replay freely before choosing.
+      Play <strong>Ref</strong> (tight), then compare <strong>A</strong> and <strong>B</strong>.
+      Tip: you don't have to wait for the clip to finish — press <strong>A</strong>, <strong>B</strong>, <strong>1</strong>, or <strong>2</strong> as soon as you hear beats 2 &amp; 4.
     </p>
     <div class="row" style="margin-bottom:16px;">
       <button id="playRef">Play Ref <span class="kbd">R</span></button>
       <button id="playA">Play A <span class="kbd">A</span></button>
       <button id="playB">Play B <span class="kbd">B</span></button>
       <button id="stopBtn">Stop <span class="kbd">Space</span></button>
+      <button id="finishEarlyBtn" style="margin-left:auto; color:var(--muted);">Finish Early &amp; See Results</button>
     </div>
     <div class="row">
       <button id="pickA" class="choice primary">A has the late snare <span class="kbd">1</span></button>
@@ -273,7 +277,9 @@ document.getElementById("demoLateBtn").onclick = async () => {
 document.getElementById("startBtn").onclick = async () => {
   const condId = document.getElementById("condition").value;
   const cond = manifest.conditions.find(c => c.id === condId);
-  const trialsPer = Number(document.getElementById("trialsPer").value);
+  const modeVal = document.getElementById("trialsPer").value;
+  const isStaircase = modeVal === "staircase";
+  const trialsPer = isStaircase ? 0 : Number(modeVal);
   audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
   if (audioCtx.state === "suspended") await audioCtx.resume();
 
@@ -283,15 +289,21 @@ document.getElementById("startBtn").onclick = async () => {
   document.getElementById("startBtn").textContent = "Start Blind Test";
 
   const trials = [];
-  for (let li = 0; li < cond.levels.length; li++) {
-    for (let t = 0; t < trialsPer; t++) {
-      const lateIsA = Math.random() < 0.5;
-      trials.push({ levelIndex: li, lateIsA, chosenA: null, correct: null, plays: 0 });
+  if (isStaircase) {
+    // Levitt (1971) 2-down / 1-up adaptive staircase (converges to ~70.7% JND in 20 trials).
+    const startIdx = Math.min(cond.levels.length - 1, 3);
+    trials.push({ levelIndex: startIdx, lateIsA: Math.random() < 0.5, chosenA: null, correct: null, plays: 0 });
+  } else {
+    for (let li = 0; li < cond.levels.length; li++) {
+      for (let t = 0; t < trialsPer; t++) {
+        const lateIsA = Math.random() < 0.5;
+        trials.push({ levelIndex: li, lateIsA, chosenA: null, correct: null, plays: 0 });
+      }
     }
-  }
-  for (let i = trials.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [trials[i], trials[j]] = [trials[j], trials[i]];
+    for (let i = trials.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [trials[i], trials[j]] = [trials[j], trials[i]];
+    }
   }
 
   state = {
@@ -299,9 +311,14 @@ document.getElementById("startBtn").onclick = async () => {
     background: document.getElementById("bg").value,
     gear: document.getElementById("gear").value.trim(),
     condition: cond,
+    mode: isStaircase ? "staircase_2d1u" : `grid_${trialsPer}`,
+    maxTrials: isStaircase ? 20 : trials.length,
     trialsPer,
     trials,
     idx: 0,
+    streakCorrect: 0,
+    lastDir: 0,
+    reversalsMs: [],
     startedAt: new Date().toISOString(),
   };
 
@@ -323,7 +340,7 @@ function currentUrls() {
 
 function renderTrial() {
   stopAudio();
-  const n = state.trials.length;
+  const n = state.maxTrials;
   document.getElementById("trialHeader").textContent = `Trial ${state.idx + 1} / ${n}`;
   document.getElementById("condBadge").textContent = state.condition.title;
   document.getElementById("progBar").style.width = `${(state.idx / n) * 100}%`;
@@ -336,6 +353,41 @@ function answer(choseA) {
   tr.chosenA = choseA;
   tr.correct = choseA === tr.lateIsA;
   state.idx++;
+
+  if (state.mode === "staircase_2d1u") {
+    if (state.idx >= state.maxTrials) {
+      showResults();
+      return;
+    }
+    let nextLevel = tr.levelIndex;
+    let dir = 0;
+    if (tr.correct) {
+      state.streakCorrect++;
+      if (state.streakCorrect >= 2) {
+        state.streakCorrect = 0;
+        if (nextLevel > 0) { nextLevel--; dir = -1; }
+      }
+    } else {
+      state.streakCorrect = 0;
+      if (nextLevel < state.condition.levels.length - 1) { nextLevel++; dir = 1; }
+    }
+    if (dir !== 0) {
+      if (state.lastDir !== 0 && dir !== state.lastDir) {
+        state.reversalsMs.push(state.condition.levels[tr.levelIndex].actual_ms);
+      }
+      state.lastDir = dir;
+    }
+    state.trials.push({
+      levelIndex: nextLevel,
+      lateIsA: Math.random() < 0.5,
+      chosenA: null,
+      correct: null,
+      plays: 0,
+    });
+    renderTrial();
+    return;
+  }
+
   if (state.idx >= state.trials.length) {
     showResults();
   } else {
@@ -344,10 +396,12 @@ function answer(choseA) {
 }
 
 function showResults() {
+  stopAudio();
   document.getElementById("trialCard").classList.add("hidden");
   document.getElementById("resultsCard").classList.remove("hidden");
+  const doneTrials = state.trials.filter(t => t.correct !== null);
   document.getElementById("resTitle").textContent =
-    `Results — ${state.condition.title} (${state.listener})`;
+    `Results — ${state.condition.title} (${state.listener}, ${doneTrials.length} trials)`;
 
   const tbody = document.getElementById("resBody");
   tbody.innerHTML = "";
@@ -355,22 +409,21 @@ function showResults() {
 
   for (let li = 0; li < state.condition.levels.length; li++) {
     const lv = state.condition.levels[li];
-    const group = state.trials.filter(t => t.levelIndex === li);
-    const k = group.filter(t => t.correct).length;
+    const group = doneTrials.filter(t => t.levelIndex === li);
     const n = group.length;
-    const pc = k / n;
-    // Hautus log-linear correction when pc hits 0 or 1 so d' stays finite.
-    const pcAdj = (k + 0.5) / (n + 1);
-    const humanDp = Math.max(0, Math.SQRT2 * invNorm(pcAdj));
-    const pval = binomP(k, n);
+    const k = group.filter(t => t.correct).length;
+    const pc = n > 0 ? k / n : null;
+    const pcAdj = n > 0 ? (k + 0.5) / (n + 1) : null;
+    const humanDp = pcAdj !== null ? Math.max(0, Math.SQRT2 * invNorm(pcAdj)) : null;
+    const pval = n > 0 ? binomP(k, n) : null;
     summaryRows.push({
       nominal_ms: lv.nominal_ms,
       actual_ms: lv.actual_ms,
       correct: k,
       trials: n,
-      pc: Number(pc.toFixed(3)),
-      binom_p: Number(pval.toFixed(4)),
-      human_d_prime: Number(humanDp.toFixed(2)),
+      pc: pc !== null ? Number(pc.toFixed(3)) : null,
+      binom_p: pval !== null ? Number(pval.toFixed(4)) : null,
+      human_d_prime: humanDp !== null ? Number(humanDp.toFixed(2)) : null,
       machine_d_prime: lv.machine.d_prime,
       machine_tier: lv.machine.tier,
     });
@@ -381,32 +434,43 @@ function showResults() {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td>+${lv.actual_ms.toFixed(1)} ms</td>
-      <td>${k} / ${n}</td>
-      <td>${(pc * 100).toFixed(0)}%</td>
-      <td>${pval < 0.001 ? "<0.001" : pval.toFixed(3)}</td>
-      <td>${humanDp.toFixed(2)}</td>
+      <td>${n > 0 ? `${k} / ${n}` : "—"}</td>
+      <td>${pc !== null ? `${(pc * 100).toFixed(0)}%` : "—"}</td>
+      <td>${pval !== null ? (pval < 0.001 ? "<0.001" : pval.toFixed(3)) : "—"}</td>
+      <td>${humanDp !== null ? humanDp.toFixed(2) : "—"}</td>
       <td>${lv.machine.d_prime.toFixed(2)}</td>
       <td><span class="pill ${tierCls}">${lv.machine.tier}</span></td>
     `;
     tbody.appendChild(tr);
   }
 
-  // Linearly interpolate 75% correct threshold (d' ≈ 0.95).
   let thr75 = null;
-  for (let i = 1; i < summaryRows.length; i++) {
-    const prev = summaryRows[i - 1], cur = summaryRows[i];
-    if (prev.pc < 0.75 && cur.pc >= 0.75) {
-      const f = (0.75 - prev.pc) / Math.max(1e-6, cur.pc - prev.pc);
-      thr75 = prev.actual_ms + f * (cur.actual_ms - prev.actual_ms);
-      break;
+  if (state.mode === "staircase_2d1u" && state.reversalsMs.length >= 2) {
+    const rev = state.reversalsMs.slice(1); // drop first reversal warm-up
+    thr75 = rev.reduce((a, b) => a + b, 0) / rev.length;
+  } else {
+    const valid = summaryRows.filter(r => r.trials >= 2);
+    for (let i = 1; i < valid.length; i++) {
+      const prev = valid[i - 1], cur = valid[i];
+      if (prev.pc < 0.75 && cur.pc >= 0.75) {
+        const f = (0.75 - prev.pc) / Math.max(1e-6, cur.pc - prev.pc);
+        thr75 = prev.actual_ms + f * (cur.actual_ms - prev.actual_ms);
+        break;
+      }
     }
   }
   const jndMach = state.condition.levels[0].machine.jnd_ms;
   document.getElementById("resSummary").textContent = thr75 !== null
-    ? `Estimated 75% human threshold: ~${thr75.toFixed(1)} ms (machine provisional JND: ${jndMach.toFixed(1)} ms, ratio ${(thr75 / jndMach).toFixed(2)}×).`
-    : `Could not bracket 75% threshold within tested lags (machine provisional JND: ${jndMach.toFixed(1)} ms).`;
+    ? `Estimated human threshold: ~${thr75.toFixed(1)} ms (machine provisional JND: ${jndMach.toFixed(1)} ms, ratio ${(thr75 / jndMach).toFixed(2)}×).`
+    : `Not enough reversals/brackets yet to estimate threshold (machine provisional JND: ${jndMach.toFixed(1)} ms).`;
 
-  state.summary = { threshold_75_ms: thr75, rows: summaryRows };
+  state.summary = {
+    mode: state.mode,
+    completed_trials: doneTrials.length,
+    reversals_ms: state.reversalsMs,
+    threshold_ms: thr75,
+    rows: summaryRows,
+  };
 }
 
 document.getElementById("playRef").onclick = () => {
@@ -425,6 +489,10 @@ document.getElementById("playB").onclick = () => {
   playUrl(currentUrls().b, document.getElementById("playB"));
 };
 document.getElementById("stopBtn").onclick = stopAudio;
+document.getElementById("finishEarlyBtn").onclick = () => {
+  if (!state) return;
+  showResults();
+};
 document.getElementById("pickA").onclick = () => answer(true);
 document.getElementById("pickB").onclick = () => answer(false);
 document.getElementById("againBtn").onclick = () => {
