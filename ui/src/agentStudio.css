@@ -3,6 +3,7 @@
   color: var(--accent-ai-bright);
   border-color: color-mix(in srgb, var(--accent-ai-bright) 40%, var(--border));
   white-space: nowrap;
+  flex: none;
 }
 .studio-mode-toggle[aria-pressed="true"] {
   color: var(--accent-ai-bright);
@@ -23,7 +24,7 @@
 }
 .app[data-agent-studio] .agent-panel {
   width: auto;
-  padding: var(--space-5) clamp(24px, 6vw, 88px);
+  padding: var(--space-5) clamp(var(--space-5), 6vw, 88px);
   gap: var(--space-4);
   background: var(--bg-0);
 }
@@ -32,23 +33,23 @@
 .app[data-agent-studio] .agent-head { max-width: 640px; }
 .app[data-agent-studio] .agent-messages { gap: var(--space-5); }
 .app[data-agent-studio] .agent-empty { gap: var(--space-3); }
-.app[data-agent-studio] .agent-empty-title { font-size: 24px; }
-.app[data-agent-studio] .agent-empty-text { font-size: 14px; max-width: 440px; }
+.app[data-agent-studio] .agent-empty-title { font-size: var(--text-xl); }
+.app[data-agent-studio] .agent-empty-text { font-size: var(--text-md); max-width: 440px; }
 .app[data-agent-studio] .agent-examples {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   max-width: 560px;
   gap: var(--space-2);
 }
-.app[data-agent-studio] .agent-example { min-height: 56px; padding: var(--space-3); font-size: 13px; }
-.app[data-agent-studio] .agent-message { font-size: 14px; gap: var(--space-3); }
+.app[data-agent-studio] .agent-example { min-height: 56px; padding: var(--space-3); font-size: var(--text-md); }
+.app[data-agent-studio] .agent-message { font-size: var(--text-md); gap: var(--space-3); }
 .app[data-agent-studio] .agent-bubble { padding: var(--space-3) var(--space-4); max-width: 85%; }
 .app[data-agent-studio] .agent-message[data-role="user"] .agent-bubble {
   background: var(--accent-ai-dim);
   border-color: color-mix(in srgb, var(--accent-ai-bright) 35%, var(--border));
 }
 .app[data-agent-studio] .agent-composer { padding: var(--space-2); }
-.app[data-agent-studio] .agent-composer textarea { min-height: 56px; font-size: 14px; }
+.app[data-agent-studio] .agent-composer textarea { min-height: 56px; font-size: var(--text-md); }
 .app[data-agent-studio] .agent-send { width: 40px; height: 40px; }
 .app[data-agent-studio] .agent-hint { font-size: var(--text-xs); }
 .studio-session {
@@ -76,7 +77,7 @@
   flex-direction: column;
   gap: var(--space-2);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-2);
   background: var(--bg-2);
 }
 .studio-project-art {
@@ -84,14 +85,14 @@
   color: var(--accent-ai-bright); background: var(--accent-ai-dim);
   border-radius: var(--radius-2);
 }
-.studio-playback h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
-.studio-playback p { margin: 0; font-size: 12px; color: var(--text-secondary); }
+.studio-playback h2 { margin: 0; font-size: var(--text-lg); overflow-wrap: anywhere; }
+.studio-playback p { margin: 0; font-size: var(--text-xs); color: var(--text-secondary); }
 .studio-play {
   display: flex; align-items: center; justify-content: center; gap: var(--space-2);
-  background: var(--accent-ai); color: white; min-height: 38px;
+  background: var(--accent-ai); color: var(--text-primary); min-height: 38px;
   border-color: var(--accent-ai-bright); margin-top: var(--space-2);
 }
-.studio-progress { background: var(--bg-0); border-radius: 8px; height: 6px; overflow: hidden; }
+.studio-progress { background: var(--bg-0); border-radius: var(--radius-2); height: 6px; overflow: hidden; }
 .studio-progress > div { height: 100%; background: var(--accent-ai-bright); }
 .studio-playback .studio-position { text-align: right; font-variant-numeric: tabular-nums; }
 .studio-versions { display: flex; flex-direction: column; gap: var(--space-1); min-height: 80px; overflow-y: auto; }
@@ -148,6 +149,6 @@
   background: var(--accent-ai-dim);
   color: var(--accent-ai-bright);
 }
-.studio-inline-info { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 4px; }
+.studio-inline-info { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: var(--space-1); }
 .studio-inline-info strong { overflow-wrap: anywhere; }
 .studio-inline-info span { color: var(--text-secondary); font-size: var(--text-xs); }

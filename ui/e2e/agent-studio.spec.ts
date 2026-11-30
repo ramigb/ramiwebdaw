@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { cleanup, engine } from "./firstTime.helpers";
+import { cleanup, engine, expectMenuInViewport } from "./firstTime.helpers";
 
 test.afterEach(async ({ page }) => { await cleanup(page); });
 
@@ -8,10 +8,16 @@ test("chat-first studio changes the editable session and offers A2UI choices", a
   await page.goto("/");
   // Wait for the client before resetting the shared engine. The existing
   // context mirror refreshes on new_project, so no second navigation is needed.
-  await page.getByTestId("studio-mode-toggle").waitFor();
+  await page.getByTestId("agent-buddy").waitFor();
   await engine(page, { cmd: "end_tx", args: {} }).catch(() => {});
   await engine(page, { cmd: "new_project", args: {} });
-  await page.getByTestId("studio-mode-toggle").click();
+  // Keep the crowded 1280px transport bar unchanged: the layout switch
+  // belongs to the existing Agent dock, not the transport.
+  await expect(page.getByTestId("transport-bar").getByTestId("studio-mode-toggle")).toHaveCount(0);
+  await page.getByTestId("agent-buddy").click();
+  const toggle = page.getByTestId("agent-panel").getByTestId("studio-mode-toggle");
+  await expectMenuInViewport(page, toggle);
+  await toggle.click();
   await expect(page.getByTestId("studio-session")).toBeVisible();
   await expect(page.getByTestId("main-view")).toBeHidden();
   await expect(page.getByTestId("agent-prompt")).toBeVisible();
@@ -33,12 +39,16 @@ test("chat-first studio changes the editable session and offers A2UI choices", a
   const session = page.getByTestId("studio-session");
   await session.locator(".studio-version").nth(1).click();
   await expect(page.getByTestId("agent-prompt")).toBeDisabled();
+  await toggle.click();
+  await expect(page.getByTestId("main-view")).toBeVisible();
+  await expect(page.getByTestId("agent-prompt")).toBeDisabled();
+  await toggle.click();
   await session.getByRole("button", { name: "Back to now" }).click();
   await expect(page.getByTestId("agent-prompt")).toBeEnabled();
   await page.getByRole("button", { name: "Open full DAW" }).click();
   await expect(page.getByTestId("main-view")).toBeVisible();
   await expect(page.getByTestId("tempo-input")).toHaveValue("96");
-  await page.getByTestId("studio-mode-toggle").click();
+  await toggle.click();
   await expect(page.getByTestId("agent-prompt")).toHaveValue("Make the drums more laid-back, keeping the melody.");
   await expect(page.getByTestId("a2ui-surface")).toBeVisible();
 });

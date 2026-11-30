@@ -114,6 +114,7 @@ export default function AgentPanel(props: {
   open: Accessor<boolean>;
   keyStore?: KeyStore;
   studio?: Accessor<boolean>;
+  onToggleStudio?: () => void;
   readOnly?: Accessor<boolean>;
   studioPlayback?: {
     playing: Accessor<boolean>;
@@ -479,6 +480,18 @@ export default function AgentPanel(props: {
             {status()}
           </p>
         </div>
+        <Show when={props.onToggleStudio !== undefined}>
+          <button
+            type="button"
+            class="studio-mode-toggle"
+            data-testid="studio-mode-toggle"
+            aria-pressed={props.studio?.() === true}
+            title="Switch between the conversational Agent Studio and full DAW."
+            onClick={() => props.onToggleStudio?.()}
+          >
+            {props.studio?.() ? "Full DAW" : "Agent Studio"}
+          </button>
+        </Show>
         <button
           type="button"
           class="icon-btn agent-setup-toggle"

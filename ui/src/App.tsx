@@ -713,12 +713,6 @@ export default function App(props: { transport?: Transport }) {
           </span>
           <h1 class="transport-title">RamiWebDAW</h1>
         </div>
-        <button type="button" class="studio-mode-toggle"
-          data-testid="studio-mode-toggle" aria-pressed={studioVisible()}
-          title="Switch between the conversational Agent Studio and full DAW."
-          onClick={toggleStudio}>
-          {studioVisible() ? "Full DAW" : "Agent Studio"}
-        </button>
         <ProjectMenu
           transport={transport}
           context={context}
@@ -1204,6 +1198,7 @@ export default function App(props: { transport?: Transport }) {
           transport={transport}
           open={agentVisible}
           studio={studioVisible}
+          onToggleStudio={toggleStudio}
           readOnly={previewing}
           studioPlayback={{
             playing,
