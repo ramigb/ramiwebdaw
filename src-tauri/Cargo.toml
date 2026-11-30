@@ -1,6 +1,6 @@
 [package]
 name = "ramiwebdaw"
-version = "0.1.0"
+version = "0.1.1"
 description = "RamiWebDAW desktop shell: Tauri v2 host for the Rust core"
 license = "AGPL-3.0-only"
 edition = "2021"
