@@ -21,7 +21,7 @@ Implements **Step 1 (the vertical proof slice)** of the perceptually calibrated 
    - Added end-to-end integration tests `crates/headless/tests/hear.rs` covering read-only safety, **T1a** (planted MIDI delays across 70/90/120/174 BPM dry/reverb/limiter with p95 error ≤ 1.0 ms), **T1b** (18 ms leading silence on snare sample with MIDI strictly on grid), **T1c** (50% intentional swing not flagged as error), cross-track flams, and history `moment` queries.
 
 4. **Local Blind 2AFC Listening Test Kit (`tools/abx-timing/` + `crates/headless/examples/gen_abx_timing.rs`):**
-   - Generates 12 loudness-matched (−22.00 ± 0.01 LUFS, verified by assertion) 2-bar stereo WAVs from RamiWebDAW's own offline renderer across Condition 1 (`hats_snare_90`, Friberg–Sundberg anchor) and Condition 2 (`groove_90`, Astra's late-snare test, with snare boosted +6 dB and 808 tucked at −22 dB so beats 2 & 4 hit −9.0 dBFS peak alongside the kick), plus `tools/abx-timing/index.html` (with Warm-up Tight vs. Late preview buttons) and `tools/abx-timing/README.md` (with `stimuli/` gitignored).
+   - Generates 12 loudness-matched (−22.00 ± 0.01 LUFS, verified by assertion) 2-bar stereo WAVs from RamiWebDAW's own offline renderer across Condition 1 (`hats_snare_90`, Friberg–Sundberg anchor) and Condition 2 (`groove_90`, Astra's late-snare test, with snare boosted +6 dB and 808 tucked at −22 dB so beats 2 & 4 hit −9.0 dBFS peak alongside the kick), plus `tools/abx-timing/index.html` (default 20-trial Levitt 2-down/1-up adaptive staircase + Warm-up preview + Finish Early button) and `tools/abx-timing/README.md` (with `stimuli/` gitignored).
 
 ## How it was tested
 
