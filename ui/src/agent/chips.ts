@@ -151,6 +151,13 @@ export function chipText(
       const h = num(r.height) ?? num(a.height);
       return `Spectrogram ${source}${w !== null && h !== null ? ` ${w}×${h}` : ""}`;
     }
+    case "hear": {
+      const r = obj(result);
+      const summary = str(r.summary);
+      return summary === null
+        ? "Listening to mix (perceptual audit)"
+        : `Heard mix: ${summary.slice(0, 64)}`;
+    }
     case "audition_note": {
       const key = num(a.key);
       return key === null ? "Auditioned a note" : `Auditioned key ${key}`;

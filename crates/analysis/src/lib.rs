@@ -19,13 +19,14 @@ mod png;
 pub mod resynth;
 mod silences;
 mod spectrogram;
+pub mod timing;
 
 pub use bands::{spectrum_bands, BAND_CENTERS};
 pub use bpm::bpm;
 pub use drums::{classify_hit, label_hits, DrumClass};
 pub use key::{key, Key};
 pub use levels::{duration, peak_db, peaks, rms_db};
-pub use lufs::lufs_integrated;
+pub use lufs::{lufs_integrated, lufs_integrated_stereo, true_peak_db_stereo};
 pub use onsets::{onset_strength, onsets};
 pub use pitch::{pitch, pitch_track, Pitch};
 pub use resynth::{
@@ -33,6 +34,11 @@ pub use resynth::{
 };
 pub use silences::silences;
 pub use spectrogram::{spectrogram_png, PlotRect, Spectrogram, SpectrogramOpts, XAxis, PPQ};
+pub use timing::{
+    analyze_stem_timing, detect_flams, ratio_to_d_prime, timing_jnd_ms, AudibilityTier,
+    ExpectedHit, FlamEvent, GammatoneBank, HitTiming, TimingPattern, TimingReport, FLAM_FUSION_MS,
+    FLAM_JND_MS, PROVISIONAL_TIMING_JND_FLOOR_MS,
+};
 
 /// Level returned when a measurement has no finite answer — empty or
 /// silent input, an all-gated loudness, a band above Nyquist.

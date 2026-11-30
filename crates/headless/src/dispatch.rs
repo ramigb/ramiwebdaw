@@ -796,6 +796,37 @@ impl Dispatcher {
         Ok(out)
     }
 
+    /// `hear`: perceptually calibrated hearing audit on the rendered mix and
+    /// isolated stems (`crate::hear::hear_project`). Never touches the live
+    /// engine, transport, or document.
+    fn hear(
+        &mut self,
+        range: Option<TickRange>,
+        tracks: Option<Vec<String>>,
+        moment: Option<String>,
+        branch: Option<String>,
+        include_hits: Option<bool>,
+    ) -> Result<Value, CoreError> {
+        let project = match self.core.project_at(moment.as_deref(), branch.as_deref())? {
+            Some(project) => project,
+            None => self.project_for_engine(),
+        };
+        let audio = self.engine_audio(&project, crate::hear::HEAR_RATE);
+        let rack = &self.rack;
+        crate::hear::hear_project(
+            &project,
+            crate::hear::HearOpts {
+                range,
+                tracks,
+                include_hits: include_hits == Some(true),
+                audio: &audio,
+            },
+            |p, ep| {
+                ep.attach_plugins(p, &rack.offline(p, crate::hear::HEAR_RATE));
+            },
+        )
+    }
+
     /// `render_and_analyze`'s `per_track` pass: each track in the
     /// render set is rendered alone over the mix's resolved span
     /// (same clone-and-override path — the doc, the transport and the
@@ -2635,6 +2666,13 @@ impl Dispatcher {
                         branch,
                         compare_to,
                     )?,
+                    Query::Hear {
+                        range,
+                        tracks,
+                        moment,
+                        branch,
+                        include_hits,
+                    } => self.hear(range, tracks, moment, branch, include_hits)?,
                     // `view_spectrogram` on a track or the mix is an
                     // offline render — served here like
                     // `render_and_analyze`, never touching the live
@@ -5293,6 +5331,7 @@ mod tests {
                 "audio_peaks",
                 "analyze_audio",
                 "render_and_analyze",
+                "hear",
                 "view_spectrogram",
                 "ml_status",
                 "job_status",

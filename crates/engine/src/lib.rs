@@ -35,7 +35,10 @@ pub use compile::{
     Event, FadeCurve, FxSlot, LoopFrames, Mixer, MonitorTrack, Send, SynthEvent, SynthField,
     SynthPatch, DIRECT_BUS, MIX_CHUNK_FRAMES,
 };
-pub use engine::{render_offline, render_offline_with_switch, Engine, LiveGraph};
+pub use engine::{
+    render_offline, render_offline_stems, render_offline_with_switch, Engine, LiveGraph,
+    OfflineStems, StemTap,
+};
 pub use fx::{FxState, FxStates};
 pub use host::{
     channel, AudioRenderer, ControlSendError, EngineHandle, InputSource, LoopbackLine, NullOutput,

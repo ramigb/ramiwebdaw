@@ -421,6 +421,24 @@ fn render_and_analyze_in_core_says_engine_required() {
 }
 
 #[test]
+fn hear_in_core_says_engine_required() {
+    let core = Core::new();
+    let e = core
+        .query(Query::Hear {
+            range: None,
+            tracks: None,
+            moment: None,
+            branch: None,
+            include_hits: None,
+        })
+        .unwrap_err();
+    assert_eq!(e.code, "engine_required");
+    assert!(e.message.contains("headless"), "{}", e.message);
+    let q: Query = serde_json::from_value(json!({"query":"hear","args":{}})).unwrap();
+    assert_eq!(q.name(), "hear");
+}
+
+#[test]
 fn wire_names_are_the_tool_names() {
     let a = Query::AnalyzeAudio {
         source: "x".to_string(),

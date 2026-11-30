@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RamiWebDAW — Blind Late-Snare Timing Test (2AFC)</title>
+<style>
+  :root {
+    --bg: #0c0d10;
+    --panel: #15171d;
+    --border: #252833;
+    --text: #e6e8ef;
+    --muted: #8b92a5;
+    --accent: #22d3ee;
+    --ai: #a78bfa;
+    --ok: #34d399;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: Inter, system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  main { max-width: 780px; margin: 28px auto; padding: 0 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  p.sub { color: var(--muted); margin: 0 0 20px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  label { color: var(--muted); font-size: 12px; display: block; margin-bottom: 4px; }
+  input, select {
+    background: #0e1015; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px; font-size: 13px;
+  }
+  button {
+    background: #1d212b; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer;
+    font-weight: 500;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: rgba(34,211,238,0.14); border-color: var(--accent); color: var(--accent); }
+  button.playing { border-color: var(--ai); box-shadow: 0 0 10px rgba(167,139,250,0.35); color: var(--ai); }
+  button.choice { flex: 1; min-width: 160px; padding: 12px 16px; font-size: 14px; }
+  .progress { height: 6px; background: #1e222c; border-radius: 3px; overflow: hidden; margin: 10px 0 14px; }
+  .progress > div { height: 100%; background: var(--accent); transition: width 0.15s; }
+  .kbd {
+    display: inline-block; padding: 1px 5px; font-size: 11px; border-radius: 4px;
+    border: 1px solid var(--border); color: var(--muted); margin-left: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  .pill { display: inline-block; padding: 2px 7px; border-radius: 99px; font-size: 11px; }
+  .p-imp { background: #1f232e; color: var(--muted); }
+  .p-bor { background: rgba(251,191,36,0.15); color: var(--warn); }
+  .p-clr { background: rgba(34,211,238,0.15); color: var(--accent); }
+  .p-obv { background: rgba(52,211,153,0.15); color: var(--ok); }
+  .hidden { display: none; }
+  .warn { color: var(--warn); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Blind Late-Snare Timing Calibration (2AFC)</h1>
+  <p class="sub">
+    Loudness-matched 2-bar clips rendered by RamiWebDAW. Use headphones at a comfortable level.
+    <strong>Ref</strong> is on-grid. Listen to <strong>A</strong> and <strong>B</strong>, then pick which clip has the <strong>late snare</strong>.
+  </p>
+
+  <div id="setup" class="card">
+    <div class="row" style="margin-bottom:12px;">
+      <div>
+        <label>Listener name / ID</label>
+        <input id="listener" value="rami" />
+      </div>
+      <div>
+        <label>Background</label>
+        <select id="bg">
+          <option value="producer_musician">Producer / Musician</option>
+          <option value="non_musician">Non-musician</option>
+        </select>
+      </div>
+      <div>
+        <label>Headphones / Monitors</label>
+        <input id="gear" placeholder="e.g. HD650 / AirPods" />
+      </div>
+    </div>
+    <div class="row" style="margin-bottom:14px;">
+      <div>
+        <label>Condition</label>
+        <select id="condition"></select>
+      </div>
+      <div>
+        <label>Trials per lag size</label>
+        <select id="trialsPer">
+          <option value="10">10 (Quick — 50 trials, ~4 min)</option>
+          <option value="20" selected>20 (Full — 100 trials, ~8 min, p≈0.02 @ 15/20)</option>
+        </select>
+      </div>
+    </div>
+    <button id="startBtn" class="primary">Start Blind Test</button>
+    <div id="loadErr" class="warn" style="margin-top:10px;"></div>
+  </div>
+
+  <div id="trialCard" class="card hidden">
+    <div class="row" style="justify-content:space-between;">
+      <strong id="trialHeader">Trial 1 / 100</strong>
+      <span id="condBadge" style="color:var(--muted); font-size:12px;"></span>
+    </div>
+    <div class="progress"><div id="progBar" style="width:0%"></div></div>
+    <p style="margin:0 0 12px; color:var(--muted);">
+      Play <strong>Ref</strong> (tight), then compare <strong>A</strong> and <strong>B</strong>. You can replay freely before choosing.
+    </p>
+    <div class="row" style="margin-bottom:16px;">
+      <button id="playRef">Play Ref <span class="kbd">R</span></button>
+      <button id="playA">Play A <span class="kbd">A</span></button>
+      <button id="playB">Play B <span class="kbd">B</span></button>
+      <button id="stopBtn">Stop <span class="kbd">Space</span></button>
+    </div>
+    <div class="row">
+      <button id="pickA" class="choice primary">A has the late snare <span class="kbd">1</span></button>
+      <button id="pickB" class="choice primary">B has the late snare <span class="kbd">2</span></button>
+    </div>
+  </div>
+
+  <div id="resultsCard" class="card hidden">
+    <div class="row" style="justify-content:space-between; margin-bottom:12px;">
+      <strong id="resTitle">Results</strong>
+      <div class="row">
+        <button id="downloadBtn" class="primary">Download Results JSON</button>
+        <button id="againBtn">Run Another Condition</button>
+      </div>
+    </div>
+    <p id="resSummary" style="margin:0 0 12px;"></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Planted Lag</th>
+          <th>Correct</th>
+          <th>Pc</th>
+          <th>Binom p</th>
+          <th>Human d'</th>
+          <th>Machine d'</th>
+          <th>Machine Tier</th>
+        </tr>
+      </thead>
+      <tbody id="resBody"></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+let manifest = null;
+let audioCtx = null;
+const buffers = new Map();
+let activeSrc = null;
+let activeBtn = null;
+
+let state = null;
+
+// Inverse standard normal CDF (Acklam rational approximation) for d' = sqrt(2) * z(Pc).
+function invNorm(p) {
+  const c = Math.min(Math.max(p, 1e-6), 1 - 1e-6);
+  const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.3577518672690, -30.66479806614716, 2.506628277459239];
+  const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+  const d = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const e = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+  const pLow = 0.02425, pHigh = 1 - pLow;
+  let q, r;
+  if (c < pLow) {
+    q = Math.sqrt(-2 * Math.log(c));
+    return (((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+d[4])*q+d[5]) / ((((e[0]*q+e[1])*q+e[2])*q+e[3])*q+1);
+  }
+  if (c <= pHigh) {
+    q = c - 0.5; r = q * q;
+    return (((((a[0]*r+a[1])*r+a[2])*r+a[3])*r+a[4])*r+a[5])*q / (((((b[0]*r+b[1])*r+b[2])*r+b[3])*r+b[4])*r+1);
+  }
+  q = Math.sqrt(-2 * Math.log(1 - c));
+  return -(((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+d[4])*q+d[5]) / ((((e[0]*q+e[1])*q+e[2])*q+e[3])*q+1);
+}
+
+// One-sided binomial p-value P(X >= k | n, 0.5).
+function binomP(k, n) {
+  let sum = 0;
+  let logFact = [0];
+  for (let i = 1; i <= n; i++) logFact[i] = logFact[i - 1] + Math.log(i);
+  for (let x = k; x <= n; x++) {
+    sum += Math.exp(logFact[n] - logFact[x] - logFact[n - x] - n * Math.LN2);
+  }
+  return Math.min(1, sum);
+}
+
+function stopAudio() {
+  if (activeSrc) { try { activeSrc.stop(); } catch {} activeSrc = null; }
+  if (activeBtn) { activeBtn.classList.remove("playing"); activeBtn = null; }
+}
+
+async function loadBuf(url) {
+  if (buffers.has(url)) return buffers.get(url);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Failed to fetch ${url} (${res.status})`);
+  const arr = await res.arrayBuffer();
+  const buf = await audioCtx.decodeAudioData(arr);
+  buffers.set(url, buf);
+  return buf;
+}
+
+function playUrl(url, btn) {
+  stopAudio();
+  const buf = buffers.get(url);
+  if (!buf) return;
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(audioCtx.destination);
+  src.onended = () => { if (activeSrc === src) stopAudio(); };
+  src.start();
+  activeSrc = src;
+  activeBtn = btn;
+  btn.classList.add("playing");
+}
+
+async function init() {
+  try {
+    const res = await fetch("stimuli/manifest.json");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    manifest = await res.json();
+    const sel = document.getElementById("condition");
+    for (const c of manifest.conditions) {
+      const opt = document.createElement("option");
+      opt.value = c.id;
+      opt.textContent = c.title;
+      sel.appendChild(opt);
+    }
+  } catch (err) {
+    document.getElementById("loadErr").textContent =
+      "Could not load stimuli/manifest.json. Generate stimuli first with: cargo run -p rdaw-headless --example gen_abx_timing -- tools/abx-timing/stimuli, then serve tools/abx-timing over localhost (e.g. python3 -m http.server 8099).";
+    document.getElementById("startBtn").disabled = true;
+  }
+}
+
+document.getElementById("startBtn").onclick = async () => {
+  const condId = document.getElementById("condition").value;
+  const cond = manifest.conditions.find(c => c.id === condId);
+  const trialsPer = Number(document.getElementById("trialsPer").value);
+  audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+
+  document.getElementById("startBtn").textContent = "Loading WAVs...";
+  await loadBuf(cond.ref_file);
+  for (const lv of cond.levels) await loadBuf(lv.file);
+  document.getElementById("startBtn").textContent = "Start Blind Test";
+
+  const trials = [];
+  for (let li = 0; li < cond.levels.length; li++) {
+    for (let t = 0; t < trialsPer; t++) {
+      const lateIsA = Math.random() < 0.5;
+      trials.push({ levelIndex: li, lateIsA, chosenA: null, correct: null, plays: 0 });
+    }
+  }
+  for (let i = trials.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [trials[i], trials[j]] = [trials[j], trials[i]];
+  }
+
+  state = {
+    listener: document.getElementById("listener").value.trim() || "anon",
+    background: document.getElementById("bg").value,
+    gear: document.getElementById("gear").value.trim(),
+    condition: cond,
+    trialsPer,
+    trials,
+    idx: 0,
+    startedAt: new Date().toISOString(),
+  };
+
+  document.getElementById("setup").classList.add("hidden");
+  document.getElementById("resultsCard").classList.add("hidden");
+  document.getElementById("trialCard").classList.remove("hidden");
+  renderTrial();
+};
+
+function currentUrls() {
+  const tr = state.trials[state.idx];
+  const lv = state.condition.levels[tr.levelIndex];
+  return {
+    ref: state.condition.ref_file,
+    a: tr.lateIsA ? lv.file : state.condition.ref_file,
+    b: tr.lateIsA ? state.condition.ref_file : lv.file,
+  };
+}
+
+function renderTrial() {
+  stopAudio();
+  const n = state.trials.length;
+  document.getElementById("trialHeader").textContent = `Trial ${state.idx + 1} / ${n}`;
+  document.getElementById("condBadge").textContent = state.condition.title;
+  document.getElementById("progBar").style.width = `${(state.idx / n) * 100}%`;
+}
+
+function answer(choseA) {
+  if (!state) return;
+  stopAudio();
+  const tr = state.trials[state.idx];
+  tr.chosenA = choseA;
+  tr.correct = choseA === tr.lateIsA;
+  state.idx++;
+  if (state.idx >= state.trials.length) {
+    showResults();
+  } else {
+    renderTrial();
+  }
+}
+
+function showResults() {
+  document.getElementById("trialCard").classList.add("hidden");
+  document.getElementById("resultsCard").classList.remove("hidden");
+  document.getElementById("resTitle").textContent =
+    `Results — ${state.condition.title} (${state.listener})`;
+
+  const tbody = document.getElementById("resBody");
+  tbody.innerHTML = "";
+  const summaryRows = [];
+
+  for (let li = 0; li < state.condition.levels.length; li++) {
+    const lv = state.condition.levels[li];
+    const group = state.trials.filter(t => t.levelIndex === li);
+    const k = group.filter(t => t.correct).length;
+    const n = group.length;
+    const pc = k / n;
+    // Hautus log-linear correction when pc hits 0 or 1 so d' stays finite.
+    const pcAdj = (k + 0.5) / (n + 1);
+    const humanDp = Math.max(0, Math.SQRT2 * invNorm(pcAdj));
+    const pval = binomP(k, n);
+    summaryRows.push({
+      nominal_ms: lv.nominal_ms,
+      actual_ms: lv.actual_ms,
+      correct: k,
+      trials: n,
+      pc: Number(pc.toFixed(3)),
+      binom_p: Number(pval.toFixed(4)),
+      human_d_prime: Number(humanDp.toFixed(2)),
+      machine_d_prime: lv.machine.d_prime,
+      machine_tier: lv.machine.tier,
+    });
+
+    const tierCls = lv.machine.tier === "obvious" ? "p-obv" :
+                    lv.machine.tier === "clear" ? "p-clr" :
+                    lv.machine.tier === "borderline" ? "p-bor" : "p-imp";
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>+${lv.actual_ms.toFixed(1)} ms</td>
+      <td>${k} / ${n}</td>
+      <td>${(pc * 100).toFixed(0)}%</td>
+      <td>${pval < 0.001 ? "<0.001" : pval.toFixed(3)}</td>
+      <td>${humanDp.toFixed(2)}</td>
+      <td>${lv.machine.d_prime.toFixed(2)}</td>
+      <td><span class="pill ${tierCls}">${lv.machine.tier}</span></td>
+    `;
+    tbody.appendChild(tr);
+  }
+
+  // Linearly interpolate 75% correct threshold (d' ≈ 0.95).
+  let thr75 = null;
+  for (let i = 1; i < summaryRows.length; i++) {
+    const prev = summaryRows[i - 1], cur = summaryRows[i];
+    if (prev.pc < 0.75 && cur.pc >= 0.75) {
+      const f = (0.75 - prev.pc) / Math.max(1e-6, cur.pc - prev.pc);
+      thr75 = prev.actual_ms + f * (cur.actual_ms - prev.actual_ms);
+      break;
+    }
+  }
+  const jndMach = state.condition.levels[0].machine.jnd_ms;
+  document.getElementById("resSummary").textContent = thr75 !== null
+    ? `Estimated 75% human threshold: ~${thr75.toFixed(1)} ms (machine provisional JND: ${jndMach.toFixed(1)} ms, ratio ${(thr75 / jndMach).toFixed(2)}×).`
+    : `Could not bracket 75% threshold within tested lags (machine provisional JND: ${jndMach.toFixed(1)} ms).`;
+
+  state.summary = { threshold_75_ms: thr75, rows: summaryRows };
+}
+
+document.getElementById("playRef").onclick = () => {
+  if (!state) return;
+  state.trials[state.idx].plays++;
+  playUrl(currentUrls().ref, document.getElementById("playRef"));
+};
+document.getElementById("playA").onclick = () => {
+  if (!state) return;
+  state.trials[state.idx].plays++;
+  playUrl(currentUrls().a, document.getElementById("playA"));
+};
+document.getElementById("playB").onclick = () => {
+  if (!state) return;
+  state.trials[state.idx].plays++;
+  playUrl(currentUrls().b, document.getElementById("playB"));
+};
+document.getElementById("stopBtn").onclick = stopAudio;
+document.getElementById("pickA").onclick = () => answer(true);
+document.getElementById("pickB").onclick = () => answer(false);
+document.getElementById("againBtn").onclick = () => {
+  stopAudio();
+  document.getElementById("resultsCard").classList.add("hidden");
+  document.getElementById("setup").classList.remove("hidden");
+};
+document.getElementById("downloadBtn").onclick = () => {
+  const payload = {
+    listener: state.listener,
+    background: state.background,
+    gear: state.gear,
+    condition_id: state.condition.id,
+    started_at: state.startedAt,
+    finished_at: new Date().toISOString(),
+    summary: state.summary,
+    trials: state.trials,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `abx-${state.condition.id}-${state.listener}.json`;
+  a.click();
+};
+
+window.addEventListener("keydown", (e) => {
+  if (!state || document.getElementById("trialCard").classList.contains("hidden")) return;
+  if (e.key === "r" || e.key === "R") document.getElementById("playRef").click();
+  else if (e.key === "a" || e.key === "A") document.getElementById("playA").click();
+  else if (e.key === "b" || e.key === "B") document.getElementById("playB").click();
+  else if (e.key === " ") { e.preventDefault(); stopAudio(); }
+  else if (e.key === "1") answer(true);
+  else if (e.key === "2") answer(false);
+});
+
+init();
+</script>
+</body>
+</html>

@@ -6,6 +6,13 @@ describe("chipText", () => {
     expect(chipText("set_tempo", { bpm: 90 })).toBe("Set tempo to 90 BPM");
   });
 
+  it("describes hear queries in flight and completed", () => {
+    expect(chipText("hear", {})).toBe("Listening to mix (perceptual audit)");
+    expect(
+      chipText("hear", {}, { summary: "Drums:Snare is +18.0 ms late (obvious)" }),
+    ).toBe("Heard mix: Drums:Snare is +18.0 ms late (obvious)");
+  });
+
   it("describes a step toggle with a 1-based step number", () => {
     expect(chipText("toggle_step", { pattern: "p1", key: 36, step: 4 })).toBe(
       "Step 5 on key 36 toggled",

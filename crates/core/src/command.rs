@@ -4583,6 +4583,48 @@ pub enum Query {
         compare_to: Option<String>,
     },
 
+    /// Perceptually calibrated hearing audit of the rendered mix and stems
+    /// (recommended for every model).
+    ///
+    /// Renders `range` offline in a single stem-tapped pass (plus per-pad
+    /// isolation on drum kits), measures Perceptual Attack Time (P-center) via
+    /// a 16-channel ERB Gammatone filterbank against the project's ground-truth
+    /// grid and intentional swing, detects cross-voice flams (≥ 5 ms), and
+    /// reports stereo BS.1770-4 loudness, true peak, and master limiter
+    /// reduction. Never touches the live engine, transport, or document.
+    ///
+    /// Every timing deviation reports physical ms (`midi_ms`, `swing_ms`,
+    /// `physical_lag_ms`, `acoustic_ms`) and human-calibrated audibility:
+    /// `audibility_ratio = |deviation| / jnd_ms` (Friberg & Sundberg 1995
+    /// provisional floor 6 ms / 2.5% IOI), `d_prime`, and `tier`
+    /// (`"imperceptible"`, `"borderline"`, `"clear"`, `"obvious"`). Reports
+    /// what is audible; never dictates taste (a laid-back pocket can be
+    /// intentional).
+    ///
+    /// `range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip.
+    /// `tracks`: optional track ids; omit for all audible tracks.
+    /// `moment` / `branch`: optional history moment or branch (not both).
+    /// `include_hits`: include per-hit detail (cap 200); default false.
+    ///
+    /// Example: `{"query":"hear","args":{}}`
+    Hear {
+        /// Tick range; default whole song.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<TickRange>,
+        /// Track ids; default all audible.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracks: Option<Vec<String>>,
+        /// History moment id (mutually exclusive with `branch`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moment: Option<String>,
+        /// Branch id or name (mutually exclusive with `moment`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// Include per-hit records (up to 200 per voice).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_hits: Option<bool>,
+    },
+
     /// Render a labeled mel spectrogram to PNG — this is how you SEE
     /// what audio or the project sounds like: brightness = loudness,
     /// the y axis is frequency in Hz (log/mel, labeled at
@@ -4806,6 +4848,7 @@ impl Query {
             Query::AudioPeaks { .. } => "audio_peaks",
             Query::AnalyzeAudio { .. } => "analyze_audio",
             Query::RenderAndAnalyze { .. } => "render_and_analyze",
+            Query::Hear { .. } => "hear",
             Query::ViewSpectrogram { .. } => "view_spectrogram",
             Query::MlStatus {} => "ml_status",
             Query::JobStatus { .. } => "job_status",

@@ -1404,6 +1404,10 @@ impl Core {
                 "engine_required",
                 "render_and_analyze needs the engine's offline renderer — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
             )),
+            Query::Hear { .. } => Err(CoreError::new(
+                "engine_required",
+                "hear needs the engine's offline renderer — it is served by a host with an engine: the app or `rdaw-headless` (the websocket and MCP transports already route it). This call reached a document-only core; retry through the running host's tool surface",
+            )),
             Query::ViewSpectrogram {
                 source,
                 range,
