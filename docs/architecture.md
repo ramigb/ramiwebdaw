@@ -273,3 +273,25 @@ _(Build sessions: log any change from this doc here: date, what, why.)_
 - 2026-11-29 · Long jobs lock the UI through one transport wrapper (`ui/src/busyLock.ts`) around every dispatch from the window (panels and the in-app agent) · per-component busy flags missed the agent and died with their view. Jobs an external MCP client starts are not announced (the host has no job list to watch).
 
 - 2026-11-30 · CLI prompt parity: Codex loads the DAW rules from a per-run `system.md` via `model_instructions_file` (replaces its default coding instructions); Claude continues to append the same rules to its system prompt. Stdin contains only current project/taste context, chat history and the user request. This fixes instruction placement without changing MCP permissions, authentication or model selection.
+
+### Agent Studio workspace and A2UI (2026-11-30)
+
+An alternate layout of the existing SolidJS shell, not a new agent or music
+engine. `App` retains one mounted `AgentPanel` as users switch between Studio
+and the full DAW. Its chat, model/provider setup, streaming, cancellation and
+undo transactions continue through the existing transport. The session panel
+reads the same context and transport mirrors and uses the existing
+`list_history`, `preview_moment`, and `restore_moment` commands.
+
+For generative UI, the Studio prompt advertises a deliberately limited A2UI
+v0.9.1 Basic catalog (https://a2ui.org/specification/v0.9-a2ui/).
+`agent/a2ui.ts` validates paired `createSurface` and `updateComponents` JSONL
+messages embedded in fenced assistant replies; `AgentStudioReply` renders only
+literal Text, Card, Row, Column and Button components as native Solid nodes.
+The only event, `suggestPrompt`, fills the existing composer without submitting
+or dispatching a command. The original reply (including its optional surface)
+is persisted by the existing chat command. Invalid/partial surfaces degrade to
+plain chat; no scripts, HTML, network resources, dynamic bindings or arbitrary
+commands are accepted. This is a scoped protocol adapter rather than a claim of
+full A2UI renderer conformance. Future components should extend this allowlist
+with explicit typed interactions.

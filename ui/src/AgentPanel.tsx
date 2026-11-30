@@ -38,6 +38,8 @@ import {
   type ProviderInfo,
 } from "./agent/realProviders";
 import systemPrompt from "./agent/system.md?raw";
+import { STUDIO_UI_PROMPT } from "./agent/a2ui";
+import AgentStudioReply from "./AgentStudioReply";
 import {
   keysVersion,
   loadModelChoice,
@@ -47,7 +49,7 @@ import {
 } from "./keys";
 import type { Transport } from "./transport";
 import { uiError, type UiError } from "./uiError";
-import { ArrowUp, Check, LoaderCircle, SlidersHorizontal, Square, X } from "lucide-solid";
+import { ArrowUp, Check, LoaderCircle, Play, SlidersHorizontal, Square, X } from "lucide-solid";
 import { BuddyFace } from "./AgentBuddy";
 import { agentDid, idsIn, setAgentBusy } from "./agentActivity";
 
@@ -111,6 +113,14 @@ export default function AgentPanel(props: {
   transport: Transport;
   open: Accessor<boolean>;
   keyStore?: KeyStore;
+  studio?: Accessor<boolean>;
+  readOnly?: Accessor<boolean>;
+  studioPlayback?: {
+    playing: Accessor<boolean>;
+    projectName: Accessor<string>;
+    onToggle: () => void;
+    onOpenDaw: () => void;
+  };
   /** Opens Settings at the AI Provider Keys card. */
   onOpenSettings?: () => void;
   /** Runs Claude Code / Codex on this computer; null hides them (browser). */
@@ -312,7 +322,8 @@ export default function AgentPanel(props: {
 
   const send = async () => {
     const text = prompt().trim();
-    if (text === "" || running()) return;
+    if (text === "" || running() || props.readOnly?.()) return;
+    const system = props.studio?.() ? systemPrompt + STUDIO_UI_PROMPT : systemPrompt;
     setError(null);
     try {
       if (cliAgent()?.installed === false) await refreshCli();
@@ -377,7 +388,7 @@ export default function AgentPanel(props: {
             label: cli.label,
             model: model() === "" ? undefined : model(),
             effort: effort() === "" ? undefined : effort(),
-            system: systemPrompt,
+            system,
             history: history.map((h) => ({ role: h.role, content: String(h.content) })),
             prompt: text,
             signal: ac.signal,
@@ -386,7 +397,7 @@ export default function AgentPanel(props: {
         } else await runTurn({
           transport: props.transport,
           model: lm!,
-          system: systemPrompt,
+          system,
           history,
           prompt: text,
           signal: ac.signal,
@@ -463,7 +474,7 @@ export default function AgentPanel(props: {
           size={30}
         />
         <div class="agent-top-text">
-          <p class="agent-title">Agent</p>
+          <p class="agent-title">{props.studio?.() ? "Agent Studio" : "Agent"}</p>
           <p class="agent-status" data-testid="agent-status">
             {status()}
           </p>
@@ -676,11 +687,33 @@ export default function AgentPanel(props: {
               <div class="agent-bubble">
                 <Show when={m.text !== ""}>
                   <div class="agent-message-text">
-                    <RichText text={m.text} />
+                    <Show when={m.role === "assistant"} fallback={<RichText text={m.text} />}>
+                      <AgentStudioReply text={m.text} disabled={running() || props.readOnly?.() === true}
+                        onSuggest={useExample} renderText={(text) => <RichText text={text} />} />
+                    </Show>
                   </div>
                 </Show>
                 <Show when={m.chips.length > 0}>
                   <ChipList chips={m.chips.map((text) => ({ text, ok: !text.startsWith("✗"), done: true }))} />
+                </Show>
+                <Show when={props.studio?.() && !running() && !props.readOnly?.() &&
+                  m.role === "assistant" && m === messages().at(-1) && props.studioPlayback}>
+                  {(session) => (
+                    <div class="studio-inline-player">
+                      <button type="button" class="studio-inline-play"
+                        aria-label={session().playing() ? "Stop current project" : "Listen to current project"}
+                        title="Listen to the current editable project."
+                        onClick={session().onToggle}>
+                        {session().playing() ? <Square /> : <Play />}
+                      </button>
+                      <div class="studio-inline-info">
+                        <strong>{session().projectName()}</strong>
+                        <span>Current editable project</span>
+                      </div>
+                      <button type="button" title="Open this project in the full DAW."
+                        onClick={session().onOpenDaw}>Edit in DAW</button>
+                    </div>
+                  )}
                 </Show>
               </div>
             </div>
@@ -710,7 +743,8 @@ export default function AgentPanel(props: {
                 }
               >
                 <div class="agent-message-text">
-                  <RichText text={draftText()} />
+                  <AgentStudioReply text={draftText()} streaming disabled
+                    onSuggest={useExample} renderText={(text) => <RichText text={text} />} />
                 </div>
               </Show>
               <Show when={draftChips().length > 0}>
@@ -732,7 +766,8 @@ export default function AgentPanel(props: {
           ref={promptEl}
           data-testid="agent-prompt"
           rows={1}
-          placeholder="Ask for a beat, a bassline, a mix fix…"
+          placeholder={props.studio?.() ? "Describe what you want to hear next…" : "Ask for a beat, a bassline, a mix fix…"}
+          disabled={props.readOnly?.() === true}
           title="Ask the agent to change the project. Enter sends; Shift+Enter adds a line."
           value={prompt()}
           onInput={(e) => {
@@ -754,7 +789,7 @@ export default function AgentPanel(props: {
               class="agent-send"
               data-testid="agent-send"
               aria-label="Send"
-              disabled={prompt().trim() === ""}
+              disabled={prompt().trim() === "" || props.readOnly?.() === true}
               title="Send the prompt to the agent (Enter)."
             >
               <ArrowUp />
@@ -773,7 +808,7 @@ export default function AgentPanel(props: {
           </button>
         </Show>
       </form>
-      <p class="agent-hint">Enter sends · Shift+Enter new line · Ctrl+Z undoes a whole reply</p>
+      <p class="agent-hint">{props.readOnly?.() ? "Return to the current session to chat." : "Enter sends · Shift+Enter new line · Ctrl+Z undoes a whole reply"}</p>
       <Show when={error() !== null}>
         <p
           class="field-error"

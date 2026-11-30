@@ -30,6 +30,8 @@ import {
 } from "./keyboard";
 import { formatPosition, TICKS_PER_BAR, TICKS_PER_STEP } from "./position";
 import AgentPanel from "./AgentPanel";
+import AgentStudioSession from "./AgentStudioSession";
+import "./agentStudio.css";
 import AgentBuddy from "./AgentBuddy";
 import SettingsPanel from "./SettingsPanel";
 import StepSequencer from "./StepSequencer";
@@ -91,6 +93,16 @@ export default function App(props: { transport?: Transport }) {
   // center view inside the main workspace when open.
   const [agentOpen, setAgentOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // Agent Studio is a layout preference, not a new project or agent.
+  // Keep the existing dock mounted so switching mid-turn never restarts it.
+  const [studio, setStudio] = createSignal(false);
+  const studioVisible = () => studio() && !settingsOpen();
+  const agentVisible = () => studioVisible() || agentOpen();
+  const toggleStudio = () => {
+    const next = !studioVisible();
+    setSettingsOpen(false);
+    setStudio(next);
+  };
   // Bottom detail strip tabs: Instrument (default) and FX Inspector.
   const [detailTab, setDetailTab] = createSignal<"instrument" | "fx">(
     "instrument",
@@ -111,7 +123,11 @@ export default function App(props: { transport?: Transport }) {
       setDetailTab("fx");
     }
   };
-  const toggleAgent = () => setAgentOpen((open) => !open);
+  const toggleAgent = () => {
+    if (studioVisible()) {
+      document.querySelector<HTMLElement>('[data-testid="agent-prompt"]')?.focus();
+    } else setAgentOpen((open) => !open);
+  };
   // Browser visibility is a UI layout preference (localStorage), not project state.
   const BROWSER_KEY = "rdaw.browser.hidden";
   const [browserOpen, setBrowserOpen] = createSignal(
@@ -462,6 +478,7 @@ export default function App(props: { transport?: Transport }) {
     testid: string,
   ) => {
     setSettingsOpen(false);
+    setStudio(false);
     showView(view);
     focusTestId(testid);
     setTimeout(() => focusTestId(testid), 0);
@@ -554,13 +571,14 @@ export default function App(props: { transport?: Transport }) {
     ) {
       // R is also a piano key (FL layout); while any audio track is
       // armed it toggles audio recording instead and plays no note.
-      if (event.code === "KeyR" && anyAudioArmed()) {
+      if (!studioVisible() && event.code === "KeyR" && anyAudioArmed()) {
         event.preventDefault();
         toggleAudioRecording();
         return;
       }
     }
     if (
+      !studioVisible() &&
       pcKeys() &&
       !event.ctrlKey &&
       !event.metaKey &&
@@ -643,6 +661,7 @@ export default function App(props: { transport?: Transport }) {
     <div
       class="app"
       data-browser-hidden={browserOpen() ? undefined : ""}
+      data-agent-studio={studioVisible() ? "" : undefined}
       onDragStart={(e) => {
         if (
           !(e.target instanceof Element) ||
@@ -694,6 +713,12 @@ export default function App(props: { transport?: Transport }) {
           </span>
           <h1 class="transport-title">RamiWebDAW</h1>
         </div>
+        <button type="button" class="studio-mode-toggle"
+          data-testid="studio-mode-toggle" aria-pressed={studioVisible()}
+          title="Switch between the conversational Agent Studio and full DAW."
+          onClick={toggleStudio}>
+          {studioVisible() ? "Full DAW" : "Agent Studio"}
+        </button>
         <ProjectMenu
           transport={transport}
           context={context}
@@ -1119,6 +1144,12 @@ export default function App(props: { transport?: Transport }) {
         <HistoryScrubber transport={transport} context={context} />
       </section>
 
+      <Show when={studioVisible()}>
+        <AgentStudioSession context={context} transport={transport}
+          playing={playing} playhead={playheadTicks} onTogglePlay={togglePlay}
+          onOpenDaw={() => setStudio(false)} />
+      </Show>
+
       <Show when={busyLocks()[0]}>
         {(lock) => (
           // Lock-down layer over the workspace (below the top bar): blocks
@@ -1166,12 +1197,20 @@ export default function App(props: { transport?: Transport }) {
         class="region agent-panel"
         data-testid="agent-panel"
         data-dock="side"
-        data-collapsed={agentOpen() ? undefined : ""}
-        aria-label="Agent panel"
+        data-collapsed={agentVisible() ? undefined : ""}
+        aria-label={studioVisible() ? "Agent Studio" : "Agent panel"}
       >
         <AgentPanel
           transport={transport}
-          open={agentOpen}
+          open={agentVisible}
+          studio={studioVisible}
+          readOnly={previewing}
+          studioPlayback={{
+            playing,
+            projectName: () => context()?.project.name ?? "Your project",
+            onToggle: togglePlay,
+            onOpenDaw: () => setStudio(false),
+          }}
           onOpenSettings={() => {
             setSettingsOpen(true);
             setTimeout(() =>
