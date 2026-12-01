@@ -1,5 +1,19 @@
 # Blind Late-Snare Timing Calibration (2AFC)
 
+**Want to help?** `hear` tells agents whether a late snare is audible, using a
+threshold from published studies. This test checks that threshold on real
+people and our own sounds. You listen to pairs of short clips and pick the one
+where the snare is late. It takes about 8 minutes per condition. Then you send
+us the results file. Thank you!
+
+**You need:** headphones, a quiet room, [Rust](https://rustup.rs) and
+[Python 3](https://www.python.org), and a copy of this repo:
+
+```bash
+git clone https://github.com/ramigb/ramiwebdaw.git
+cd ramiwebdaw
+```
+
 Generates loudness-matched (±0.1 LUFS) 2-bar stereo clips directly from
 RamiWebDAW's offline engine and runs a double-blind 2AFC listening test in your
 browser to measure your empirical human timing JND and compare it with `hear`.
@@ -23,3 +37,8 @@ browser to measure your empirical human timing JND and compare it with `hear`.
 3. Run **Condition 1** (Hats + Snare, 90 BPM — Friberg & Sundberg calibration
    anchor) and **Condition 2** (Full Boom-Bap Groove, 90 BPM — Astra's
    late-snare test), then click **Download Results JSON**.
+
+4. Send us the file(s): [open a GitHub issue](https://github.com/ramigb/ramiwebdaw/issues/new?title=Timing%20test%20results) named
+   "Timing test results", attach the JSON, and say which headphones you used.
+   The file includes the listener name you typed, and the issue is public, so
+   use a nickname.

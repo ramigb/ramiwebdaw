@@ -311,6 +311,8 @@ h3{font-size:20px;letter-spacing:-.015em;font-weight:650;margin-bottom:8px}
 .js .reveal.in{opacity:1;transform:none}
 
 /* Hearing */
+.fine.tiny{font-size:12.5px;line-height:1.5}
+.fine a{color:var(--text-2)}
 #hearing .ticks-list li::before{background:var(--ai-dim);border-color:var(--ai-bright)}
 .report{background:var(--bg-1);border:1px solid rgba(192,132,252,.3);border-radius:18px;overflow:hidden;box-shadow:0 30px 100px -30px var(--ai-glow)}
 .findings{padding:12px 18px 18px;display:grid;gap:4px}
