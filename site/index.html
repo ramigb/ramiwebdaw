@@ -182,11 +182,11 @@
         <li><b>178 tools</b>, each with a doc written so a model understands it.</li>
         <li><b>One reply, one undo.</b> Didn't like it? <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes it all back.</li>
         <li><b>Errors that teach.</b> A wrong call tells the model the valid IDs and ranges.</li>
-        <li><b>Agents can hear.</b> <code>hear</code> audits timing, masking, mud, tuning, stereo/phase, artifacts and loudness-matched before/after diffs in human JND units for every model — plus <code>listen</code> for audio-input models.</li>
+        <li><b>Agents can hear.</b> Before an agent says "done", it checks the sound: a late snare, a buried lead, muddy low end, clipping. Each finding is scored against what people can actually hear, so it fixes what matters and leaves the rest alone. Works with every model; audio models can also <code>listen</code>.</li>
         <li><b>Bring your own brain.</b> Anthropic, OpenAI, Google, OpenRouter or a local model. Or drive it over MCP from Claude Code, Codex or any MCP client.</li>
         <li><b>Optional, always.</b> The app is fully usable with no API key at all.</li>
       </ul>
-      <a class="link cyan" href="https://github.com/ramigb/ramiwebdaw/blob/main/docs/hearing.md">Read the Machine Hearing guide and JND reference <svg class="i i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+      <a class="link cyan" href="https://github.com/ramigb/ramiwebdaw/blob/main/docs/hearing.md">Read how agents hear <svg class="i i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
     </div>
     <div class="chat reveal" id="chat" aria-label="An example agent session">
       <div class="chat-head"><span class="bot" aria-hidden="true"></span><div><b>Agent</b><small>Ready</small></div><span class="example">Example session</span></div>
@@ -196,8 +196,9 @@
         <div class="tool"><code>add_track</code><span>{ "kind": "instrument", "instrument_preset": "starter_kit" }</span><em>ok</em></div>
         <div class="tool"><code>toggle_step</code><span>× 14  kick, snare, hats</span><em>ok</em></div>
         <div class="tool"><code>set_swing</code><span>{ "pattern": "p1", "amount": 0.18 }</span><em>ok</em></div>
-        <div class="tool"><code>render_and_analyze</code><span>{ }  whole song</span><em>−14.2 LUFS</em></div>
-        <div class="msg bot-msg">Done: a dusty 85 BPM groove with a lazy swing. It sits at −14 LUFS, so there's room for keys. One undo takes it all back.</div>
+        <div class="tool"><code>hear</code><span>bars 1–4, every track</span><em>1 clear</em></div>
+        <div class="tool"><code>update_pad</code><span>{ "pad": "hat", "gain_db": -2 }</span><em>ok</em></div>
+        <div class="msg bot-msg">Done: a dusty 85 BPM groove with a lazy swing. I listened back: the hats cover the snare a little, enough that you'd notice, so I turned them down 2 dB. One undo takes it all back.</div>
         <div class="msg user">Now a busier version, but keep this one.</div>
         <div class="tool"><code>dice</code><span>{ "slot": "sl1", "move": "busier", "strength": 0.6 }</span><em>alt B</em></div>
         <div class="msg bot-msg">Added it as alternative B on the stack. Flip back to A whenever you like.</div>
