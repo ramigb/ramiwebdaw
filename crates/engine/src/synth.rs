@@ -23,6 +23,7 @@
 
 use crate::compile::{SynthField, SynthPatch, DIRECT_BUS};
 use crate::osmium::OsmiumState;
+use crate::perform::{Follower, Gestures};
 
 /// Fixed synth voice pool size. On overflow the oldest voice (lowest
 /// `seq`) is stolen — same policy as the sampler pool.
@@ -93,6 +94,8 @@ struct Pending {
     /// The mixer bus the retriggered voice renders into (same track
     /// → same bus; kept so `start` re-inits it, not 0).
     bus: u32,
+    /// This note's performed gestures (they replace the old note's).
+    gestures: Option<Gestures>,
 }
 
 /// Phase increment for `key`+`detune` at `sample_rate`
@@ -302,6 +305,8 @@ pub(crate) struct SynthVoice {
     /// ([`crate::compile::Mixer::buses`]); [`DIRECT_BUS`] bypasses the
     /// graph.
     bus: u32,
+    /// The sounding note's performed pitch/loudness gestures.
+    follow: Follower,
 }
 
 impl SynthVoice {
@@ -320,6 +325,7 @@ impl SynthVoice {
         sample_rate: u32,
         seq: u64,
         bus: u32,
+        gestures: Option<Gestures>,
     ) {
         // Untrusted note fields: a hand-built EngineProject may carry
         // non-finite scalars — sanitize, never panic.
@@ -342,6 +348,7 @@ impl SynthVoice {
             gain: patch.gain * vel,
             vel,
             bus,
+            follow: Follower::new(gestures, sample_rate),
             ..Self::default()
         };
         self.amp.start(
@@ -378,6 +385,7 @@ impl SynthVoice {
         sample_rate: u32,
         seq: u64,
         bus: u32,
+        gestures: Option<Gestures>,
     ) {
         self.seq = seq;
         let held = if self.pending_len > 0 {
@@ -397,6 +405,7 @@ impl SynthVoice {
             detune,
             seq,
             bus,
+            gestures,
         });
     }
 
@@ -418,6 +427,7 @@ impl SynthVoice {
             // target and the held note change.
             self.key = p.key;
             self.off = Some(p.off_rel);
+            self.follow = Follower::new(p.gestures, self.sample_rate);
             self.begin_glide(p.step);
         } else {
             // Full retrigger in this slot; the rest of the queue
@@ -440,6 +450,7 @@ impl SynthVoice {
                 sample_rate,
                 p.seq,
                 p.bus,
+                p.gestures,
             );
             self.pending = pending;
             self.pending_len = pending_len;
@@ -527,17 +538,19 @@ impl SynthVoice {
         // semitones on top of key+detune; the glide rides inside
         // `osc_step`. Skip the exp2 when the patch has no pitch env
         // (the common case and the 440 Hz test path).
-        let step = if self.patch.pitch_env_semis == 0.0 {
-            self.osc_step()
-        } else {
-            let step =
-                self.osc_step() * (self.penv * f64::from(self.patch.pitch_env_semis) / 12.0).exp2();
-            self.penv *= self.patch.pitch_env_coeff;
-            if self.penv < 1e-20 {
-                self.penv = 0.0;
-            }
-            step
-        };
+        let (ratio, expr) = self.follow.next();
+        let step = ratio
+            * if self.patch.pitch_env_semis == 0.0 {
+                self.osc_step()
+            } else {
+                let step = self.osc_step()
+                    * (self.penv * f64::from(self.patch.pitch_env_semis) / 12.0).exp2();
+                self.penv *= self.patch.pitch_env_coeff;
+                if self.penv < 1e-20 {
+                    self.penv = 0.0;
+                }
+                step
+            };
 
         let fenv = self.filt.next();
         if self.patch.model == 1 {
@@ -546,7 +559,7 @@ impl SynthVoice {
                 &self.patch,
                 self.key,
                 self.vel,
-                self.gain,
+                self.gain * expr,
                 step,
                 fenv,
                 amp,
@@ -598,7 +611,7 @@ impl SynthVoice {
             y = (y * (1.0 + 14.0 * self.patch.drive)).tanh();
         }
 
-        let s = y * self.amp.next() * self.gain;
+        let s = y * self.amp.next() * self.gain * expr;
         if self.amp.is_done() {
             self.active = false;
         }
@@ -609,14 +622,16 @@ impl SynthVoice {
 /// The synth voice pool: [`SYNTH_VOICES`] preallocated voices, oldest
 /// stolen on overflow. Voices are POD — a steal never drops resources.
 pub(crate) struct SynthPool {
-    voices: [SynthVoice; SYNTH_VOICES],
+    /// Boxed: each voice carries its gesture curves (~3 KB), too much
+    /// for small thread stacks. Allocated once, at construction.
+    voices: Box<[SynthVoice]>,
     seq: u64,
 }
 
 impl SynthPool {
     pub(crate) fn new() -> Self {
         Self {
-            voices: std::array::from_fn(|_| SynthVoice::default()),
+            voices: (0..SYNTH_VOICES).map(|_| SynthVoice::default()).collect(),
             seq: 0,
         }
     }
@@ -641,6 +656,7 @@ impl SynthPool {
         detune: f32,
         sample_rate: u32,
         bus: u32,
+        gestures: Option<Gestures>,
     ) {
         let seq = self.seq;
         self.seq += 1;
@@ -659,6 +675,7 @@ impl SynthPool {
                     sample_rate,
                     seq,
                     bus,
+                    gestures,
                 );
                 return;
             }
@@ -686,6 +703,7 @@ impl SynthPool {
             sample_rate,
             seq,
             bus,
+            gestures,
         );
     }
 

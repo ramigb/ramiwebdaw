@@ -12,6 +12,8 @@
 use std::f32::consts::{PI, SQRT_2};
 use std::sync::Arc;
 
+use crate::perform::{Follower, Gestures};
+
 use rdaw_core::{ResynthModel, RESYNTH_MAX_ENV_POINTS, RESYNTH_MAX_PARTIALS, RESYNTH_NOISE_BANDS};
 
 /// Octave band centers matching `rdaw_analysis::BAND_CENTERS`.
@@ -272,6 +274,8 @@ struct ResynthVoice {
     noise_z1: [f32; RESYNTH_NOISE_BANDS],
     noise_z2: [f32; RESYNTH_NOISE_BANDS],
     attack_buf: Option<Arc<[f32]>>,
+    /// The note's performed pitch/loudness gestures.
+    follow: Follower,
 }
 
 impl Default for ResynthVoice {
@@ -296,6 +300,7 @@ impl Default for ResynthVoice {
             noise_z1: [0.0; RESYNTH_NOISE_BANDS],
             noise_z2: [0.0; RESYNTH_NOISE_BANDS],
             attack_buf: None,
+            follow: Follower::default(),
         }
     }
 }
@@ -344,6 +349,7 @@ impl ResynthPool {
         key: u8,
         vel: f32,
         detune_semis: f32,
+        gestures: Option<Gestures>,
         mut retire: impl FnMut(Arc<[f32]>),
     ) {
         self.seq = self.seq.wrapping_add(1);
@@ -388,6 +394,7 @@ impl ResynthPool {
         v.noise_z1 = [0.0; RESYNTH_NOISE_BANDS];
         v.noise_z2 = [0.0; RESYNTH_NOISE_BANDS];
         v.attack_buf = patch.attack_buf.clone();
+        v.follow = Follower::new(gestures, self.sample_rate as u32);
 
         for p in 0..v.num_partials {
             let part = &patch.partials[p];
@@ -426,6 +433,7 @@ impl ResynthPool {
         let sr = self.sample_rate;
         let inv_sr = 1.0 / sr;
         let release_step = 1.0 / (0.025 * sr).max(1.0); // 25 ms smooth release
+        let nyquist = sr * 0.48;
 
         for v in &mut self.voices {
             if !v.active {
@@ -448,6 +456,8 @@ impl ResynthPool {
                 continue;
             };
 
+            let (ratio, expr) = v.follow.next();
+            let ratio = ratio as f32;
             let t_sec = v.sample_idx as f32 * inv_sr;
             let stretch = patch.decay_stretch.max(0.05);
             let t_env = match patch.freeze_sec {
@@ -477,13 +487,19 @@ impl ResynthPool {
                 if scale <= 1e-6 {
                     continue;
                 }
+                // shortcut: a bend moves partial pitch only; formant scales stay at
+                // their trigger values (drift on big bends), revisit if bends sound thin.
+                let freq = v.partial_freqs[p] * ratio;
                 let env =
                     patch.partials[p].env[e0] * (1.0 - efrac) + patch.partials[p].env[e1] * efrac;
                 let amp = env * scale;
-                if amp > 1e-6 {
+                // A partial bent up to Nyquist would alias: mute it while it is there.
+                // shortcut: partials already past Nyquist at trigger stay silent even
+                // when a bend takes them back down; fine unless deep downward bends thin out.
+                if amp > 1e-6 && freq < nyquist {
                     body += amp * v.phases[p].sin();
                 }
-                v.phases[p] += 2.0 * PI * v.partial_freqs[p] * inv_sr;
+                v.phases[p] += 2.0 * PI * freq * inv_sr;
                 if v.phases[p] > 2.0 * PI {
                     v.phases[p] -= 2.0 * PI;
                 }
@@ -554,7 +570,7 @@ impl ResynthPool {
                 }
             }
 
-            let out = (sample * v.vel * v.release_gain).clamp(-1.5, 1.5);
+            let out = (sample * v.vel * v.release_gain * expr).clamp(-1.5, 1.5);
             v.sample_idx += 1;
             emit(v.bus, out);
         }

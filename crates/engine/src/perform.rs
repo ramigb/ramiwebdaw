@@ -1,7 +1,104 @@
 //! The performance layer's sound (docs/ideas/player-plan.md): pure curve
 //! math shared by the GM/SoundFont renderer and the `perform` example.
 
-use rdaw_core::{NotePerformance, Vibrato};
+use rdaw_core::{NotePerformance, Vibrato, PERF_CURVE_MAX_POINTS};
+
+/// Frames between control updates for the live voices (as GM's 64-frame
+/// blocks); values ramp linearly in between, so no zipper noise.
+const CTRL: u32 = 64;
+
+/// A note's sound-shaping gestures in fixed-size form, for the Synth and
+/// Resynth voices: `Copy`, no heap, so a voice holds it by value and it
+/// survives project swaps (an index into a per-project table would not).
+#[derive(Debug, Clone, Copy)]
+pub struct Gestures {
+    bend: [[f32; 2]; PERF_CURVE_MAX_POINTS],
+    bend_len: u8,
+    expr: [[f32; 2]; PERF_CURVE_MAX_POINTS],
+    expr_len: u8,
+    vibrato: Option<Vibrato>,
+    /// Sounding length in ms (the vibrato rate glide spans it).
+    len_ms: f64,
+}
+
+impl Gestures {
+    /// `None` when the note sounds as written (timing-only or no gestures).
+    pub fn new(p: Option<&NotePerformance>, len_ms: f64) -> Option<Self> {
+        let p = p.filter(|p| p.shapes_sound())?;
+        let pack = |src: &[[f32; 2]]| {
+            let mut a = [[0.0; 2]; PERF_CURVE_MAX_POINTS];
+            let n = src.len().min(PERF_CURVE_MAX_POINTS);
+            a[..n].copy_from_slice(&src[..n]);
+            (a, n as u8)
+        };
+        let (bend, bend_len) = pack(&p.bend);
+        let (expr, expr_len) = pack(&p.expr);
+        Some(Self {
+            bend,
+            bend_len,
+            expr,
+            expr_len,
+            vibrato: p.vibrato,
+            len_ms,
+        })
+    }
+
+    /// (pitch ratio, loudness 0–1) at `ms` from the onset.
+    fn at(&self, ms: f64) -> (f64, f64) {
+        let cents = curve(&self.bend[..usize::from(self.bend_len)], ms, 0.0)
+            + self
+                .vibrato
+                .as_ref()
+                .map_or(0.0, |v| vibrato_cents(v, ms, self.len_ms));
+        let expr = curve(&self.expr[..usize::from(self.expr_len)], ms, 1.0).clamp(0.0, 1.0);
+        ((cents / 1200.0).exp2(), expr)
+    }
+}
+
+/// Plays a voice's gestures frame by frame from its sounding onset.
+/// Audio-thread safe: no allocation; the curves are read every
+/// [`CTRL`] frames.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Follower {
+    g: Option<Gestures>,
+    frame: u32,
+    ms_per_frame: f64,
+    ratio: f64,
+    d_ratio: f64,
+    gain: f64,
+    d_gain: f64,
+}
+
+impl Follower {
+    pub(crate) fn new(g: Option<Gestures>, sample_rate: u32) -> Self {
+        let (ratio, gain) = g.map_or((1.0, 1.0), |g| g.at(0.0));
+        Self {
+            g,
+            ms_per_frame: 1000.0 / f64::from(sample_rate.max(1)),
+            ratio,
+            gain,
+            ..Self::default()
+        }
+    }
+
+    /// This sounding frame's (pitch ratio, loudness); (1, 1) without gestures.
+    #[inline]
+    pub(crate) fn next(&mut self) -> (f64, f32) {
+        let Some(g) = &self.g else {
+            return (1.0, 1.0);
+        };
+        if self.frame.is_multiple_of(CTRL) {
+            let (r, e) = g.at(f64::from(self.frame + CTRL) * self.ms_per_frame);
+            self.d_ratio = (r - self.ratio) / f64::from(CTRL);
+            self.d_gain = (e - self.gain) / f64::from(CTRL);
+        }
+        let out = (self.ratio, self.gain as f32);
+        self.ratio += self.d_ratio;
+        self.gain += self.d_gain;
+        self.frame = self.frame.saturating_add(1);
+        out
+    }
+}
 
 /// Piecewise-linear value of `[ms, value]` points at `ms`, holding the
 /// first/last value outside them; `default` when there are no points.
@@ -123,5 +220,18 @@ mod tests {
             sound_key(Some(&shifted)).is_none(),
             "timing alone keeps the cached sound"
         );
+        assert!(Gestures::new(Some(&shifted), 100.0).is_none());
+
+        // An octave bend reached after 10 ms, expr fading to half.
+        let up = NotePerformance {
+            bend: vec![[0.0, 0.0], [10.0, 1200.0]],
+            expr: vec![[0.0, 1.0], [10.0, 0.5]],
+            ..Default::default()
+        };
+        let mut f = Follower::new(Gestures::new(Some(&up), 1000.0), 48_000);
+        assert_eq!(f.next(), (1.0, 1.0));
+        let (r, e) = (0..1000).map(|_| f.next()).last().unwrap();
+        assert!((r - 2.0).abs() < 1e-9 && (e - 0.5).abs() < 1e-6, "{r} {e}");
+        assert_eq!(Follower::new(None, 48_000).next(), (1.0, 1.0));
     }
 }

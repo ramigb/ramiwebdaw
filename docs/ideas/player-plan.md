@@ -1,6 +1,6 @@
 # The player: performance as a layer over the notes
 
-**Status:** phase 1 built (branch `claude/player`). Outside the `docs/milestones.md` order, at Rami's request. Rami + Claude, 2026-12-01.
+**Status:** phase 1 merged; phase 2 (Synth/Osmium, Resynth) built on branch `claude/player-2`; plugins moved to 2b. Outside the `docs/milestones.md` order, at Rami's request. Rami + Claude, 2026-12-01.
 Why: `docs/ideas/instrument-from-thin-air.md` (3/3 blind wins for agent-played vs flat GM).
 
 ## Idea in one line
@@ -30,9 +30,12 @@ hear the plain notes again (the A/B switch).
 |---|---|---|---|---|
 | GM + SoundFont | yes | pitch bend in the per-note render (RPN range ±24) | CC11 | 1 |
 | Sampler / Slicer / kits | yes | no | no | 1 (timing only) |
-| Synth / Osmium | yes | oscillator pitch | amp | 2 |
-| Resynth | yes | partial pitch | amp (+ brightness later) | 2 |
-| VST3 plugins | yes | MIDI pitch bend (if the plugin listens) | CC11 | 2 |
+| Synth / Osmium | yes | oscillator pitch (mono legato swaps to the new note's gestures) | amp, linear | 2 |
+| Resynth | yes | partial pitch (formants stay put; partials bent past Nyquist go quiet) | amp, linear | 2 |
+| VST3 plugins | yes | not yet: the host sends only note on/off; needs pitch bend + CC (or MPE / note expression) | no | 2b |
+
+Live voices read the curves every 64 frames and ramp linearly in between. Expr is linear gain on Synth/Resynth
+but GM's CC11 response is not linear, so the same `expr` sounds a little different there.
 
 GM notes are pre-rendered per note and cached; the exact gestures join the cache key. `hear` judges timing against
 the written grid, so a performed shift reads as early/late there (the tool docs say so).
@@ -45,7 +48,7 @@ Each note renders alone, so bends never leak into other notes.
 ## Phases
 1. Data + commands + GM/SoundFont rendering + timing for every engine + toggle + tests (offline render shows bend,
    vibrato, timing; determinism; bypass = byte-identical to no performance).
-2. Synth/Osmium, Resynth, plugins; engine capability info in tool docs.
+2. Synth/Osmium, Resynth; engine capability info in tool docs. (2b: plugins.)
 3. Slurs (phrase rendering), agent style rules ("play this like a Balkan clarinet"), live input (no future notes),
    hand editing in the piano roll.
 4. Public listening test with the round-1–3 clips (push needs Rami's OK).
