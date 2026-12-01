@@ -1352,6 +1352,22 @@ fn hear_r1_builtin_synths_on_grid_read_on_time() {
         "osmium_pad detunes osc2 by design; its beating is the chorus: {}",
         heard["unison_beating"]
     );
+
+    // Diff: an untimed pad must not show a fake timing change.
+    let before = latest_moment_id(&mut d);
+    call(
+        &mut d,
+        "set_track_volume",
+        json!({ "track": pad, "volume_db": -6.0 }),
+    );
+    let diffed = call(&mut d, "hear", json!({ "compare_moment": before }));
+    let pad_row = diffed["diff"]["per_track"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Pad")
+        .unwrap_or_else(|| panic!("Pad row: {}", diffed["diff"]));
+    assert!(pad_row["timing_delta_ms"].is_null(), "{pad_row}");
 }
 
 /// A span whose stem buffers would pass ~1 GB is refused before rendering,

@@ -1011,7 +1011,7 @@ where
         // Aggregate timing offset for this track (worst-offset voice if multi-pad kit).
         let timing_offset_ms = voice_results
             .iter()
-            .filter(|v| v.track_id == track.id && !v.report.hits.is_empty())
+            .filter(|v| v.track_id == track.id && v.report.judged)
             .max_by(|a, b| {
                 a.report
                     .mean_offset_ms
