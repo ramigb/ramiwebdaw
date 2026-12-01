@@ -30,6 +30,7 @@ import {
   ZoomOut,
 } from "lucide-solid";
 import DiceBar, { slotOfPattern } from "./DiceBar";
+import type { NotePerformance, Vibrato } from "./gen/types";
 import type { Command, Transport } from "./transport";
 import type { ProjectContext } from "./store";
 import {
@@ -62,6 +63,7 @@ import {
 import { actionForCmd, uiError, type UiError } from "./uiError";
 
 const STEP_TICKS = 240; // 1/16 note at PPQ 960
+const PPQ = 960;
 const BAR_TICKS = 3840; // 4/4 bar
 const KEY_COUNT = 128;
 // Zoom: row height (vertical) and step width (horizontal). UI view
@@ -86,6 +88,15 @@ const DRAG_PX = 4;
 const VEL_H = 72;
 const VEL_PAD = 4;
 const VEL_BAR_MIN_W = 4;
+const PERF_H = 108;
+const PERF_BEND_H = 68;
+const PERF_EXPR_TOP = 76;
+const PERF_EXPR_H = 28;
+const PERF_PAD = 4;
+const PERF_POINT_HIT = 7;
+const PERF_MAX_POINTS = 32;
+const PERF_CURVE_MS_MAX = 12_000;
+const PERF_BEND_CENTS_MAX = 2400;
 const KEY_COL_W = 48;
 const RULER_H = 20;
 
@@ -109,6 +120,8 @@ const C_NOTE = "#4f8cff";
 const C_NOTE_SEL = "#8fb6ff";
 /** `--accent-ai-bright`: marks notes the performance layer plays. */
 const C_PERFORMED = "#c084fc";
+const C_ACCENT = "#22d3ee";
+const C_PERF_DIM = "rgba(192, 132, 252, 0.24)";
 const C_NOTE_HOV_EDGE = "rgba(231, 233, 238, 0.45)";
 const C_RESIZE_EDGE = "#e7e9ee";
 const C_HOVER_CELL = "rgba(79, 140, 255, 0.14)";
@@ -200,6 +213,121 @@ type Drag =
 const velFor = (v: number) =>
   Math.round(Math.max(0, Math.min(1, v)) * 1000) / 1000;
 
+const clamp = (v: number, lo: number, hi: number) =>
+  Math.min(hi, Math.max(lo, v));
+
+const curveValue = (
+  pts: [number, number][] | undefined,
+  ms: number,
+  fallback: number,
+) => {
+  if (pts === undefined || pts.length === 0) return fallback;
+  const first = pts[0];
+  if (ms <= first[0]) return first[1];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (ms <= b[0]) {
+      const k = b[0] > a[0] ? (ms - a[0]) / (b[0] - a[0]) : 1;
+      return a[1] + (b[1] - a[1]) * k;
+    }
+  }
+  return pts[pts.length - 1][1];
+};
+
+const vibratoCents = (v: Vibrato, ms: number, lenMs: number) => {
+  const delay = v.delay_ms ?? 0;
+  if (ms <= delay) return 0;
+  const rate = v.rate_hz;
+  const rateEnd = v.rate_end_hz ?? rate;
+  const t = (ms - delay) / 1000;
+  const span = Math.max((lenMs - delay) / 1000, 0.001);
+  const slope = (rateEnd - rate) / span;
+  const phase = 2 * Math.PI * (rate * t + 0.5 * slope * t * t);
+  const ramp = v.ramp_ms ?? 0;
+  const amp = ramp > 0 ? Math.min((ms - delay) / ramp, 1) : 1;
+  return v.depth_cents * amp * Math.sin(phase);
+};
+
+const pitchCents = (p: NotePerformance, ms: number, lenMs: number) =>
+  curveValue(p.bend, ms, 0) +
+  (p.vibrato === undefined || p.vibrato === null
+    ? 0
+    : vibratoCents(p.vibrato, ms, lenMs));
+
+const sortCurve = (pts: [number, number][]) =>
+  [...pts].sort((a, b) => a[0] - b[0]);
+
+const normalizePerformance = (p: NotePerformance): NotePerformance => {
+  const out: NotePerformance = {};
+  if (typeof p.shift_ms === "number" && p.shift_ms !== 0) {
+    out.shift_ms = clamp(p.shift_ms, -2000, 2000);
+  }
+  if (typeof p.gate === "number") out.gate = clamp(p.gate, 0.05, 16);
+  if (Array.isArray(p.bend) && p.bend.length > 0) {
+    out.bend = sortCurve(
+      p.bend.slice(0, PERF_MAX_POINTS).map(([ms, cents]) => [
+        clamp(Math.round(ms), 0, PERF_CURVE_MS_MAX),
+        clamp(Math.round(cents), -PERF_BEND_CENTS_MAX, PERF_BEND_CENTS_MAX),
+      ]),
+    );
+  }
+  if (p.vibrato != null) {
+    out.vibrato = {
+      rate_hz: clamp(p.vibrato.rate_hz, 0.5, 12),
+      depth_cents: clamp(p.vibrato.depth_cents, 0, 200),
+      delay_ms: clamp(p.vibrato.delay_ms ?? 0, 0, PERF_CURVE_MS_MAX),
+      ramp_ms: clamp(p.vibrato.ramp_ms ?? 0, 0, PERF_CURVE_MS_MAX),
+      ...(p.vibrato.rate_end_hz != null
+        ? { rate_end_hz: clamp(p.vibrato.rate_end_hz, 0.5, 12) }
+        : {}),
+    };
+  }
+  if (Array.isArray(p.expr) && p.expr.length > 0) {
+    out.expr = sortCurve(
+      p.expr.slice(0, PERF_MAX_POINTS).map(([ms, value]) => [
+        clamp(Math.round(ms), 0, PERF_CURVE_MS_MAX),
+        clamp(Math.round(value * 1000) / 1000, 0, 1),
+      ]),
+    );
+  }
+  return out;
+};
+
+const stablePerformance = (p: NotePerformance | null | undefined) => {
+  const q = p == null ? {} : normalizePerformance(p);
+  return JSON.stringify({
+    shift_ms: q.shift_ms ?? 0,
+    gate: q.gate ?? null,
+    bend: q.bend ?? [],
+    vibrato: q.vibrato ?? null,
+    expr: q.expr ?? [],
+  });
+};
+
+const samePerformance = (
+  a: NotePerformance | null | undefined,
+  b: NotePerformance | null | undefined,
+) => stablePerformance(a) === stablePerformance(b);
+
+const upsertCurvePoint = (
+  pts: [number, number][],
+  point: [number, number],
+): [number, number][] => {
+  const rest = pts.filter((p) => p[0] !== point[0]);
+  if (rest.length >= PERF_MAX_POINTS) return sortCurve(pts);
+  return sortCurve([...rest, point]);
+};
+
+type PerfCurve = "bend" | "expr";
+type PerfDrag = {
+  noteId: string;
+  curve: PerfCurve;
+  index: number;
+  orig: NotePerformance;
+  moved: boolean;
+};
+
 export default function PianoRoll(props: {
   transport: Transport;
   context: Accessor<ProjectContext | undefined>;
@@ -225,6 +353,9 @@ export default function PianoRoll(props: {
   // Gesture previews: field overrides applied on top of the mirror while
   // a drag is in flight; committed once, on release.
   const [preview, setPreview] = createSignal<PreviewMap>({});
+  const [perfPreview, setPerfPreview] = createSignal<
+    Record<string, NotePerformance | null>
+  >({});
   const [erasePreview, setErasePreview] = createSignal<ReadonlySet<string>>(
     new Set(),
   );
@@ -261,6 +392,8 @@ export default function PianoRoll(props: {
   let canvasEl: HTMLCanvasElement | undefined;
   let velCanvasEl: HTMLCanvasElement | undefined;
   let velWrapEl: HTMLDivElement | undefined;
+  let perfCanvasEl: HTMLCanvasElement | undefined;
+  let perfWrapEl: HTMLDivElement | undefined;
   let keysCanvasEl: HTMLCanvasElement | undefined;
   let keysWrapEl: HTMLDivElement | undefined;
   let rulerCanvasEl: HTMLCanvasElement | undefined;
@@ -311,6 +444,7 @@ export default function PianoRoll(props: {
   };
   let rootEl: HTMLDivElement | undefined;
   let drag: Drag | null = null;
+  let perfDrag: PerfDrag | null = null;
 
   // Switching tools retires tool-specific hover feedback immediately;
   // the next pointer move over the grid rebuilds it for the new tool.
@@ -396,6 +530,56 @@ export default function PianoRoll(props: {
     if (matches) dropCommittedPreview();
   };
 
+  let committedPerf: {
+    id: string;
+    gestures: NotePerformance | null;
+  } | null = null;
+  let committedPerfTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const removePerfOverride = (id: string) => {
+    setPerfPreview((pv) => {
+      if (!(id in pv)) return pv;
+      const next = { ...pv };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const clearCommittedPerf = () => {
+    committedPerf = null;
+    if (committedPerfTimer !== undefined) {
+      clearTimeout(committedPerfTimer);
+      committedPerfTimer = undefined;
+    }
+  };
+
+  const dropCommittedPerf = () => {
+    const id = committedPerf?.id;
+    clearCommittedPerf();
+    if (id !== undefined) removePerfOverride(id);
+  };
+
+  const holdCommittedPerf = (
+    id: string,
+    gestures: NotePerformance | null,
+  ) => {
+    clearCommittedPerf();
+    committedPerf = { id, gestures };
+    setPerfPreview((pv) => ({ ...pv, [id]: gestures }));
+    committedPerfTimer = setTimeout(dropCommittedPerf, 1200);
+  };
+
+  const reconcileCommittedPerf = (next: PatternView | null) => {
+    const pending = committedPerf;
+    if (pending === null) return;
+    const actual = next?.performance[pending.id];
+    const matches =
+      pending.gestures === null
+        ? actual === undefined
+        : samePerformance(actual, pending.gestures);
+    if (matches) dropCommittedPerf();
+  };
+
   // The mirrored pattern, re-queried on mount, id changes, every
   // transport change event, and after each dispatch below.
   let seq = 0;
@@ -415,6 +599,7 @@ export default function PianoRoll(props: {
           const next = parsePattern(v);
           setPattern(next);
           reconcileCommittedPreview(next);
+          reconcileCommittedPerf(next);
           // Notes removed elsewhere drop out of the UI-local selection.
           const live = new Set((next?.notes ?? []).map((n) => n.id));
           setSelected((s) => new Set([...s].filter((id) => live.has(id))));
@@ -519,7 +704,14 @@ export default function PianoRoll(props: {
   // Notes whose gestures sound now (performance on); drawn with a violet edge.
   const performedIds = createMemo(() => {
     const p = pattern();
-    return new Set(p?.perf_on ? p.performed : []);
+    const ids = new Set(p?.perf_on ? p.performed : []);
+    if (p?.perf_on === true) {
+      for (const [id, g] of Object.entries(perfPreview())) {
+        if (g === null) ids.delete(id);
+        else ids.add(id);
+      }
+    }
+    return ids;
   });
   const togglePerformance = () => {
     const p = pattern();
@@ -534,6 +726,65 @@ export default function PianoRoll(props: {
     return p.notes
       .filter((n) => !erased.has(n.id))
       .map((n) => ({ ...n, ...(pv[n.id] ?? {}) }));
+  });
+
+  const tempo = () => {
+    const bpm = props.context()?.project.tempo_bpm;
+    return typeof bpm === "number" && Number.isFinite(bpm) && bpm > 0 ? bpm : 90;
+  };
+  const msPerTick = () => 60000 / (tempo() * PPQ);
+  const msToTicks = (ms: number) => ms / msPerTick();
+  const ticksToMs = (ticks: number) => ticks * msPerTick();
+
+  const gesturesFor = (id: string): NotePerformance => {
+    const override = perfPreview()[id];
+    if (override !== undefined) return override === null ? {} : override;
+    return pattern()?.performance[id] ?? {};
+  };
+
+  const perfNote = createMemo<NoteView | null>(() => {
+    const sel = selected();
+    if (sel.size !== 1) return null;
+    const id = [...sel][0];
+    return notes().find((n) => n.id === id) ?? null;
+  });
+
+  const perfGestures = createMemo<NotePerformance>(() => {
+    const n = perfNote();
+    return n === null ? {} : gesturesFor(n.id);
+  });
+
+  const perfEntryExists = createMemo(() => {
+    const n = perfNote();
+    if (n === null) return false;
+    return (
+      pattern()?.performance[n.id] !== undefined || perfPreview()[n.id] != null
+    );
+  });
+
+  const noteOnsetMs = (note: NoteView, g: NotePerformance) =>
+    ticksToMs(note.start) + (g.shift_ms ?? 0);
+  const noteSoundLenMs = (note: NoteView, g: NotePerformance) =>
+    ticksToMs(note.len) * (g.gate ?? 1);
+  const xAtPerfMs = (note: NoteView, g: NotePerformance, ms: number) =>
+    (note.start + msToTicks((g.shift_ms ?? 0) + ms)) * pxPerTick();
+  const perfMsAtX = (note: NoteView, g: NotePerformance, x: number) =>
+    clamp(
+      Math.round((x / pxPerTick()) * msPerTick() - noteOnsetMs(note, g)),
+      0,
+      PERF_CURVE_MS_MAX,
+    );
+
+  const bendRange = createMemo(() => {
+    const g = perfGestures();
+    let max = 120;
+    for (const [, cents] of g.bend ?? []) {
+      max = Math.max(max, Math.abs(cents) + (g.vibrato?.depth_cents ?? 0));
+    }
+    if ((g.bend ?? []).length === 0) {
+      max = Math.max(max, g.vibrato?.depth_cents ?? 0);
+    }
+    return Math.min(2600, max * 1.15);
   });
 
   // Multiplayer presence (M15): note id → the connected peers holding
@@ -847,6 +1098,66 @@ export default function PianoRoll(props: {
         failed?.();
       },
     );
+  };
+
+  const performanceEmpty = (g: NotePerformance) =>
+    stablePerformance(g) === stablePerformance({});
+
+  const commitPerformance = (
+    id: string,
+    gestures: NotePerformance | null,
+  ) => {
+    const pid = patternId();
+    if (pid === undefined) return;
+    const clean = gestures === null ? null : normalizePerformance(gestures);
+    const outgoing = clean !== null && performanceEmpty(clean) ? null : clean;
+    holdCommittedPerf(id, outgoing);
+    run(
+      {
+        cmd: "set_performance",
+        args: { pattern: pid, notes: [{ id, gestures: outgoing }] },
+      },
+      undefined,
+      () => {
+        if (committedPerf?.id === id) dropCommittedPerf();
+      },
+    );
+  };
+
+  const clearSelectedPerformance = () => {
+    const n = perfNote();
+    if (n !== null) commitPerformance(n.id, null);
+  };
+
+  const updateVibrato = (
+    field: "rate_hz" | "depth_cents" | "delay_ms",
+    raw: string,
+  ) => {
+    const n = perfNote();
+    const value = Number(raw);
+    if (n === null || !Number.isFinite(value)) return;
+    const base = gesturesFor(n.id);
+    if (field === "depth_cents" && value === 0) {
+      const next = normalizePerformance({ ...base, vibrato: null });
+      commitPerformance(n.id, performanceEmpty(next) ? null : next);
+      return;
+    }
+    const old = base.vibrato ?? {
+      rate_hz: 5.5,
+      depth_cents: field === "depth_cents" ? 0 : 20,
+      delay_ms: 0,
+      ramp_ms: 0,
+    };
+    const vib: Vibrato = {
+      ...old,
+      [field]:
+        field === "rate_hz"
+          ? clamp(value, 0.5, 12)
+          : field === "depth_cents"
+            ? clamp(value, 0, 200)
+            : clamp(Math.round(value), 0, PERF_CURVE_MS_MAX),
+    };
+    commitPerformance(n.id, { ...base, vibrato: vib });
   };
 
   const addNoteAt = (x: number, y: number, bypass: boolean) => {
@@ -1361,6 +1672,217 @@ export default function PianoRoll(props: {
   const onVelPointerUp = (e: PointerEvent) => finishVelGesture(e, true);
   const onVelPointerCancel = (e: PointerEvent) => finishVelGesture(e, false);
 
+  const bendCenterY = PERF_PAD + (PERF_BEND_H - PERF_PAD * 2) / 2;
+  const bendHalfH = (PERF_BEND_H - PERF_PAD * 2) / 2;
+  const bendY = (cents: number) =>
+    bendCenterY - (cents / bendRange()) * bendHalfH;
+  const bendCentsAtY = (y: number) =>
+    clamp(
+      Math.round(((bendCenterY - y) / bendHalfH) * bendRange()),
+      -PERF_BEND_CENTS_MAX,
+      PERF_BEND_CENTS_MAX,
+    );
+  const exprY = (value: number) =>
+    PERF_EXPR_TOP + PERF_EXPR_H - PERF_PAD - value * (PERF_EXPR_H - PERF_PAD * 2);
+  const exprAtY = (y: number) =>
+    clamp(
+      Math.round(
+        ((PERF_EXPR_TOP + PERF_EXPR_H - PERF_PAD - y) /
+          (PERF_EXPR_H - PERF_PAD * 2)) *
+          1000,
+      ) / 1000,
+      0,
+      1,
+    );
+
+  const perfPos = (e: { clientX: number; clientY: number }) => {
+    const rect = perfCanvasEl?.getBoundingClientRect();
+    return {
+      x: e.clientX - (rect?.left ?? 0),
+      y: e.clientY - (rect?.top ?? 0),
+    };
+  };
+
+  const perfCurvePoints = (g: NotePerformance, curve: PerfCurve) =>
+    curve === "bend" ? (g.bend ?? []) : (g.expr ?? []);
+
+  const perfPointPos = (
+    note: NoteView,
+    g: NotePerformance,
+    curve: PerfCurve,
+    index: number,
+  ) => {
+    const point = perfCurvePoints(g, curve)[index];
+    if (point === undefined) return null;
+    return {
+      x: xAtPerfMs(note, g, point[0]),
+      y: curve === "bend" ? bendY(point[1]) : exprY(point[1]),
+      ms: point[0],
+      value: point[1],
+    };
+  };
+
+  const hitPerfPoint = (x: number, y: number) => {
+    const note = perfNote();
+    if (note === null) return null;
+    const g = gesturesFor(note.id);
+    for (const curve of ["expr", "bend"] as const) {
+      const pts = perfCurvePoints(g, curve);
+      for (let i = pts.length - 1; i >= 0; i--) {
+        const p = perfPointPos(note, g, curve, i);
+        if (
+          p !== null &&
+          Math.abs(p.x - x) <= PERF_POINT_HIT &&
+          Math.abs(p.y - y) <= PERF_POINT_HIT
+        ) {
+          return { curve, index: i };
+        }
+      }
+    }
+    return null;
+  };
+
+  const perfPointAtEvent = (d: PerfDrag, e: { clientX: number; clientY: number }) => {
+    const note = notes().find((n) => n.id === d.noteId);
+    if (note === undefined) return null;
+    const { x, y } = perfPos(e);
+    const pts = perfCurvePoints(d.orig, d.curve);
+    const prev = pts[d.index - 1];
+    const next = pts[d.index + 1];
+    const lo = prev === undefined ? 0 : Math.min(PERF_CURVE_MS_MAX, prev[0] + 1);
+    const hi = next === undefined ? PERF_CURVE_MS_MAX : Math.max(0, next[0] - 1);
+    const ms = clamp(perfMsAtX(note, d.orig, x), lo, hi);
+    const value =
+      d.curve === "bend" ? bendCentsAtY(y) : exprAtY(y);
+    return [ms, value] as [number, number];
+  };
+
+  const updatePerfDrag = (d: PerfDrag, e: { clientX: number; clientY: number }) => {
+    const point = perfPointAtEvent(d, e);
+    if (point === null) return;
+    d.moved = true;
+    const pts = perfCurvePoints(d.orig, d.curve).map((p, i) =>
+      i === d.index ? point : p,
+    );
+    const next = normalizePerformance({ ...d.orig, [d.curve]: pts });
+    setPerfPreview((pv) => ({ ...pv, [d.noteId]: next }));
+  };
+
+  const finishPerfDrag = (
+    d: PerfDrag,
+    e: { clientX: number; clientY: number },
+    commit: boolean,
+  ) => {
+    if (commit) updatePerfDrag(d, e);
+    perfDrag = null;
+    const next = perfPreview()[d.noteId];
+    if (!commit || next == null || samePerformance(next, d.orig)) {
+      if (committedPerf?.id !== d.noteId) removePerfOverride(d.noteId);
+      return;
+    }
+    commitPerformance(d.noteId, next);
+  };
+
+  const trackPerfGesture = (d: PerfDrag) => {
+    const move = (ev: PointerEvent) => updatePerfDrag(d, ev);
+    const up = (ev: PointerEvent) => {
+      end();
+      finishPerfDrag(d, ev, true);
+    };
+    const cancel = (ev: PointerEvent) => {
+      end();
+      finishPerfDrag(d, ev, false);
+    };
+    const end = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+  };
+
+  const commitCurvePoints = (
+    noteId: string,
+    base: NotePerformance,
+    curve: PerfCurve,
+    pts: [number, number][],
+  ) => {
+    const next = normalizePerformance({ ...base, [curve]: pts });
+    commitPerformance(noteId, performanceEmpty(next) ? null : next);
+  };
+
+  const onPerfPointerDown = (e: PointerEvent) => {
+    if ((e.button !== 0 && e.button !== 2) || readOnly()) return;
+    const note = perfNote();
+    if (note === null) return;
+    e.preventDefault();
+    rootEl?.focus();
+    const { x, y } = perfPos(e);
+    const hit = hitPerfPoint(x, y);
+    if (hit === null) return;
+    const base = gesturesFor(note.id);
+    if (e.button === 2) {
+      const pts = perfCurvePoints(base, hit.curve).filter((_, i) => i !== hit.index);
+      commitCurvePoints(note.id, base, hit.curve, pts);
+      return;
+    }
+    perfDrag = {
+      noteId: note.id,
+      curve: hit.curve,
+      index: hit.index,
+      orig: normalizePerformance(base),
+      moved: false,
+    };
+    trackPerfGesture(perfDrag);
+  };
+
+  const onPerfDblClick = (e: MouseEvent) => {
+    if (readOnly()) return;
+    const note = perfNote();
+    if (note === null) return;
+    e.preventDefault();
+    const { x, y } = perfPos(e);
+    if (hitPerfPoint(x, y) !== null) return;
+    const base = gesturesFor(note.id);
+    const curve: PerfCurve = y < PERF_EXPR_TOP ? "bend" : "expr";
+    const ms = perfMsAtX(note, base, x);
+    const value = curve === "bend" ? bendCentsAtY(y) : exprAtY(y);
+    const pts = upsertCurvePoint(perfCurvePoints(base, curve), [ms, value]);
+    if (
+      perfCurvePoints(base, curve).length >= PERF_MAX_POINTS &&
+      !perfCurvePoints(base, curve).some((p) => p[0] === ms)
+    ) {
+      return;
+    }
+    commitCurvePoints(note.id, base, curve, pts);
+  };
+
+  const perfPointMarks = createMemo(() => {
+    const note = perfNote();
+    if (note === null) return [];
+    const g = gesturesFor(note.id);
+    return (["bend", "expr"] as const).flatMap((curve) =>
+      perfCurvePoints(g, curve).flatMap((point, index) => {
+        const pos = perfPointPos(note, g, curve, index);
+        return pos === null
+          ? []
+          : [
+              {
+                noteId: note.id,
+                curve,
+                index,
+                ms: point[0],
+                value: point[1],
+                x: pos.x,
+                y: pos.y,
+              },
+            ];
+      }),
+    );
+  });
+
   const onKeyDown = (e: KeyboardEvent) => {
     const typing =
       e.target instanceof HTMLElement &&
@@ -1494,6 +2016,34 @@ export default function PianoRoll(props: {
       const nw = Math.max(2, n.len * pxPerTick());
       g.fillStyle = sel.has(n.id) ? C_NOTE_SEL : C_NOTE;
       g.fillRect(x, y + 1, nw, rowH() - 2);
+      const perfG = pattern()?.perf_on === true ? gesturesFor(n.id) : undefined;
+      if (
+        perfG !== undefined &&
+        ((perfG.bend ?? []).length > 0 || perfG.vibrato != null)
+      ) {
+        const lenMs = noteSoundLenMs(n, perfG);
+        if (lenMs > 0) {
+          const times = new Set<number>();
+          const segments = Math.max(12, Math.min(96, Math.ceil(lenMs / 25)));
+          for (let i = 0; i <= segments; i++) times.add((lenMs * i) / segments);
+          for (const [ms] of perfG.bend ?? []) {
+            if (ms >= 0 && ms <= lenMs) times.add(ms);
+          }
+          const sorted = [...times].sort((a, b) => a - b);
+          g.beginPath();
+          sorted.forEach((ms, i) => {
+            const px = xAtPerfMs(n, perfG, ms);
+            const cents = pitchCents(perfG, ms, lenMs);
+            const py = y + rowH() / 2 - (cents / 100) * rowH();
+            if (i === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          });
+          g.strokeStyle = C_PERFORMED;
+          g.lineWidth = 1.2;
+          g.stroke();
+          g.lineWidth = 1;
+        }
+      }
       if (performed.has(n.id)) {
         g.fillStyle = C_PERFORMED;
         g.fillRect(x, y + rowH() - 3, nw, 2);
@@ -1552,6 +2102,112 @@ export default function PianoRoll(props: {
       const h = n.vel * (VEL_H - VEL_PAD * 2);
       g.fillStyle = sel.has(n.id) ? C_NOTE_SEL : C_NOTE;
       g.fillRect(x, VEL_H - VEL_PAD - h, bw, Math.max(1, h));
+    }
+  };
+
+  const drawPerf = () => {
+    if (perfCanvasEl === undefined || import.meta.env.MODE === "test") {
+      return;
+    }
+    const g = perfCanvasEl.getContext("2d");
+    if (g === null) return;
+    const w = gridW();
+    const pw = patternW();
+    const len = patternLen();
+    g.fillStyle = C_PAST_END;
+    g.fillRect(0, 0, w, PERF_H);
+    g.fillStyle = C_VEL_BG;
+    g.fillRect(0, 0, pw, PERF_H);
+    for (let t = 0; t <= len; t += STEP_TICKS) {
+      const x = t * pxPerTick();
+      g.fillStyle =
+        t % BAR_TICKS === 0
+          ? C_BAR_LINE
+          : t % 960 === 0
+            ? C_BEAT_LINE
+            : C_STEP_LINE;
+      g.fillRect(x, 0, 1, PERF_H);
+    }
+    g.fillStyle = C_END_LINE;
+    g.fillRect(pw - 1, 0, 2, PERF_H);
+
+    g.fillStyle = C_C_LINE;
+    g.fillRect(0, PERF_BEND_H + 2, w, 1);
+    g.fillStyle = C_RULER_TEXT;
+    g.font = CANVAS_FONT;
+    g.textAlign = "left";
+    g.textBaseline = "middle";
+
+    const note = perfNote();
+    if (note === null) {
+      g.fillText(
+        selected().size === 0
+          ? "Select a note to edit its performance"
+          : "Select one note to edit its performance",
+        8,
+        PERF_H / 2,
+      );
+      return;
+    }
+
+    const perf = gesturesFor(note.id);
+    const lenMs = noteSoundLenMs(note, perf);
+    const x0 = xAtPerfMs(note, perf, 0);
+    const x1 = xAtPerfMs(note, perf, Math.max(0, lenMs));
+    if (x1 > x0) {
+      g.fillStyle = "rgba(192, 132, 252, 0.07)";
+      g.fillRect(x0, 0, x1 - x0, PERF_H);
+    }
+
+    g.fillText(`bend ±${Math.round(bendRange())}¢`, 6, 12);
+    g.fillText("expr", 6, PERF_EXPR_TOP + PERF_EXPR_H / 2);
+    g.strokeStyle = C_PERF_DIM;
+    g.beginPath();
+    g.moveTo(0, bendY(0));
+    g.lineTo(w, bendY(0));
+    g.stroke();
+    g.strokeStyle = "rgba(34, 211, 238, 0.18)";
+    g.beginPath();
+    g.moveTo(0, exprY(1));
+    g.lineTo(w, exprY(1));
+    g.moveTo(0, exprY(0));
+    g.lineTo(w, exprY(0));
+    g.stroke();
+
+    const drawLaneCurve = (
+      pts: [number, number][] | undefined,
+      fallback: number,
+      yOf: (value: number) => number,
+      color: string,
+    ) => {
+      if (lenMs <= 0) return;
+      const times = new Set<number>([0, lenMs]);
+      for (const [ms] of pts ?? []) {
+        if (ms > 0 && ms < lenMs) times.add(ms);
+      }
+      const sorted = [...times].sort((a, b) => a - b);
+      g.beginPath();
+      sorted.forEach((ms, i) => {
+        const x = xAtPerfMs(note, perf, ms);
+        const y = yOf(curveValue(pts, ms, fallback));
+        if (i === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      });
+      g.strokeStyle = color;
+      g.lineWidth = 1.4;
+      g.stroke();
+      g.lineWidth = 1;
+    };
+    drawLaneCurve(perf.bend, 0, bendY, C_PERFORMED);
+    drawLaneCurve(perf.expr, 1, exprY, C_ACCENT);
+
+    for (const mark of perfPointMarks()) {
+      g.beginPath();
+      g.arc(mark.x, mark.y, 4, 0, Math.PI * 2);
+      g.fillStyle = mark.curve === "bend" ? C_PERFORMED : C_ACCENT;
+      g.fill();
+      g.strokeStyle = C_KEY_BG;
+      g.stroke();
     }
   };
 
@@ -1640,8 +2296,12 @@ export default function PianoRoll(props: {
     gridW();
     rowH();
     pxPerStep();
+    tempo();
+    perfPointMarks();
+    bendRange();
     draw();
     drawVel();
+    drawPerf();
     drawKeys();
     drawRuler();
   });
@@ -1840,6 +2500,66 @@ export default function PianoRoll(props: {
               {pattern()?.perf_on ? "Performed" : "Flat"}
             </button>
           </Show>
+          <Show when={perfNote() !== null}>
+            <span
+              class="piano-perf-fields"
+              data-testid="piano-vibrato-fields"
+              title="Vibrato for the selected note. Depth 0 turns it off; rate and delay become editable once depth is above 0."
+            >
+              <span class="piano-value">Vibrato</span>
+              <label class="piano-field">
+                rate
+                <input
+                  type="number"
+                  data-testid="piano-vibrato-rate"
+                  min="0.5"
+                  max="12"
+                  step="0.1"
+                  value={perfGestures().vibrato?.rate_hz ?? 5.5}
+                  disabled={readOnly() || perfGestures().vibrato == null}
+                  title="Vibrato rate in Hz (0.5–12) for the selected note."
+                  onChange={(e) => updateVibrato("rate_hz", e.currentTarget.value)}
+                />
+              </label>
+              <label class="piano-field">
+                depth
+                <input
+                  type="number"
+                  data-testid="piano-vibrato-depth"
+                  min="0"
+                  max="200"
+                  step="1"
+                  value={perfGestures().vibrato?.depth_cents ?? 0}
+                  disabled={readOnly()}
+                  title="Vibrato depth in cents (0–200) for the selected note; 0 turns vibrato off."
+                  onChange={(e) => updateVibrato("depth_cents", e.currentTarget.value)}
+                />
+              </label>
+              <label class="piano-field">
+                delay
+                <input
+                  type="number"
+                  data-testid="piano-vibrato-delay"
+                  min="0"
+                  max="12000"
+                  step="10"
+                  value={perfGestures().vibrato?.delay_ms ?? 0}
+                  disabled={readOnly() || perfGestures().vibrato == null}
+                  title="Vibrato delay in milliseconds after the note starts (0–12000)."
+                  onChange={(e) => updateVibrato("delay_ms", e.currentTarget.value)}
+                />
+              </label>
+              <button
+                type="button"
+                data-testid="piano-performance-clear"
+                disabled={readOnly() || !perfEntryExists()}
+                title="Clear every performance gesture on the selected note (one undo step)."
+                onClick={clearSelectedPerformance}
+              >
+                Clear
+              </button>
+            </span>
+          </Show>
           <label class="piano-field">
             Snap
             <select
@@ -2029,6 +2749,9 @@ export default function PianoRoll(props: {
               if (velWrapEl !== undefined) {
                 velWrapEl.scrollLeft = scrollEl.scrollLeft;
               }
+              if (perfWrapEl !== undefined) {
+                perfWrapEl.scrollLeft = scrollEl.scrollLeft;
+              }
               if (rulerWrapEl !== undefined) {
                 rulerWrapEl.scrollLeft = scrollEl.scrollLeft;
               }
@@ -2180,6 +2903,32 @@ export default function PianoRoll(props: {
             </Show>
           </div>
           <div
+            class="piano-perf-label"
+            title="Performance — the selected note's pitch bend and expression curves."
+          >
+            Performance
+          </div>
+          <div
+            ref={perfWrapEl}
+            class="piano-perf-lane"
+            title="Performance lane — select one note, drag a bend or expression point, double-click empty lane space to add one, right-click a point to remove it. Times are milliseconds from the performed onset."
+          >
+            <canvas
+              ref={perfCanvasEl}
+              data-testid="piano-performance-canvas"
+              width={gridW()}
+              height={PERF_H}
+              data-bend-h={PERF_BEND_H}
+              data-expr-top={PERF_EXPR_TOP}
+              data-expr-h={PERF_EXPR_H}
+              data-bend-range={bendRange()}
+              data-note-id={perfNote()?.id ?? ""}
+              onPointerDown={onPerfPointerDown}
+              onDblClick={onPerfDblClick}
+              onContextMenu={(e) => e.preventDefault()}
+            />
+          </div>
+          <div
             class="piano-vel-label"
             title="Velocity — how hard each note plays."
           >
@@ -2224,6 +2973,21 @@ export default function PianoRoll(props: {
                 data-len={n.len}
                 data-vel={n.vel}
                 data-performed={performedIds().has(n.id) ? "" : undefined}
+              />
+            )}
+          </For>
+        </ul>
+        <ul data-testid="piano-perf-points" hidden>
+          <For each={perfPointMarks()}>
+            {(p) => (
+              <li
+                data-note-id={p.noteId}
+                data-curve={p.curve}
+                data-index={p.index}
+                data-ms={p.ms}
+                data-value={p.value}
+                data-x={p.x}
+                data-y={p.y}
               />
             )}
           </For>

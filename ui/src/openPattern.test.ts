@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  parsePattern,
   patternEditorChoice,
   patternPlayPos,
   patternSongTick,
@@ -91,6 +92,109 @@ const kitInstrument = {
   mode: { type: "kit", pads: [{ id: "pad", key: 36 }] },
 };
 const synthInstrument = { type: "synth", params: {} };
+
+describe("parsePattern performance", () => {
+  const reply = (performance: unknown) => ({
+    pattern: {
+      id: "p",
+      name: "Pattern",
+      length_ticks: 3840,
+      swing: 0,
+      row_lengths: {},
+      notes: [],
+      performance,
+    },
+  });
+
+  it("keeps good per-note gestures", () => {
+    const parsed = parsePattern(
+      reply({
+        on: false,
+        notes: {
+          n1: {
+            shift_ms: 12,
+            gate: 1.5,
+            bend: [
+              [90, 0],
+              [0, -80],
+            ],
+            vibrato: {
+              delay_ms: 40,
+              ramp_ms: 80,
+              rate_hz: 5.5,
+              depth_cents: 20,
+              rate_end_hz: 7,
+            },
+            expr: [
+              [0, 0.4],
+              [100, 1],
+            ],
+          },
+        },
+      }),
+    );
+    expect(parsed?.perf_on).toBe(false);
+    expect(parsed?.performed).toEqual(["n1"]);
+    expect(parsed?.performance.n1).toEqual({
+      shift_ms: 12,
+      gate: 1.5,
+      bend: [
+        [0, -80],
+        [90, 0],
+      ],
+      vibrato: {
+        delay_ms: 40,
+        ramp_ms: 80,
+        rate_hz: 5.5,
+        depth_cents: 20,
+        rate_end_hz: 7,
+      },
+      expr: [
+        [0, 0.4],
+        [100, 1],
+      ],
+    });
+  });
+
+  it("reads a missing performance as no performed notes", () => {
+    const parsed = parsePattern(reply(undefined));
+    expect(parsed?.perf_on).toBe(true);
+    expect(parsed?.performed).toEqual([]);
+    expect(parsed?.performance).toEqual({});
+  });
+
+  it("skips malformed entries and bad fields without throwing", () => {
+    const parsed = parsePattern(
+      reply({
+        on: false,
+        notes: {
+          nullEntry: null,
+          arrayEntry: [],
+          badPrimitive: 4,
+          n1: {
+            shift_ms: 99999,
+            gate: 0,
+            bend: [
+              [0, -80],
+              ["bad", 20],
+              [20, 99999],
+              null,
+            ],
+            vibrato: { rate_hz: 99, depth_cents: 20 },
+            expr: [[0, 2]],
+          },
+        },
+      }),
+    );
+    expect(parsed?.performed).toEqual(["n1"]);
+    expect(parsed?.performance.n1).toEqual({
+      bend: [
+        [0, -80],
+      ],
+      expr: [],
+    });
+  });
+});
 
 describe("patternEditorChoice", () => {
   it("sends a rowless instrument to Piano even when its pattern is empty", () => {

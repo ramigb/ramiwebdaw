@@ -39,6 +39,17 @@ const ghostLis = (root: HTMLElement) =>
     len: Number(li.getAttribute("data-len")),
   }));
 
+const perfLis = (root: HTMLElement) =>
+  [...root.querySelectorAll('[data-testid="piano-perf-points"] li')].map((li) => ({
+    noteId: li.getAttribute("data-note-id"),
+    curve: li.getAttribute("data-curve"),
+    index: Number(li.getAttribute("data-index")),
+    ms: Number(li.getAttribute("data-ms")),
+    value: Number(li.getAttribute("data-value")),
+    x: Number(li.getAttribute("data-x")),
+    y: Number(li.getAttribute("data-y")),
+  }));
+
 const calls = (
   spy: { mock: { calls: unknown[][] } },
   cmd: string,
@@ -684,6 +695,181 @@ describe("Piano view", () => {
         { id: ids.note_ids[1], vel: 0.7 },
       ],
     });
+  });
+
+  it("dragging a bend point previews it and commits one set_performance on release", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240 }],
+      },
+    });
+    const noteId = ((ar.ok ? ar.value : {}) as { note_ids: string[] }).note_ids[0];
+    await transport.dispatch({
+      cmd: "set_performance",
+      args: {
+        pattern: patternId,
+        notes: [
+          {
+            id: noteId,
+            gestures: {
+              bend: [
+                [0, -80],
+                [90, 0],
+              ],
+            },
+          },
+        ],
+      },
+    });
+    const root = getByTestId("piano-roll");
+    await waitFor(() => expect(noteLis(root)).toHaveLength(1));
+    const grid = getByTestId("piano-canvas");
+    pointer(grid, "pointerdown", { clientX: 10, clientY: yForKey(60) });
+    pointer(grid, "pointerup", { clientX: 10, clientY: yForKey(60) });
+    await waitFor(() => expect(perfLis(root)).toHaveLength(2));
+
+    const first = perfLis(root).find((p) => p.curve === "bend" && p.index === 0);
+    expect(first).toBeDefined();
+    const lane = getByTestId("piano-performance-canvas");
+    const spy = vi.spyOn(transport, "dispatch");
+    pointer(lane, "pointerdown", { clientX: first!.x, clientY: first!.y });
+    pointer(lane, "pointermove", { clientX: first!.x + 12, clientY: first!.y - 8 });
+    await waitFor(() => {
+      const moving = perfLis(root).find((p) => p.curve === "bend" && p.index === 0);
+      expect(moving?.ms).toBeGreaterThan(0);
+    });
+    expect(calls(spy, "set_performance")).toHaveLength(0);
+    pointer(lane, "pointerup", { clientX: first!.x + 12, clientY: first!.y - 8 });
+
+    await waitFor(() => expect(calls(spy, "set_performance")).toHaveLength(1));
+    const sent = calls(spy, "set_performance")[0].args.notes as {
+      id: string;
+      gestures: { bend: [number, number][] };
+    }[];
+    expect(sent).toHaveLength(1);
+    expect(sent[0].id).toBe(noteId);
+    expect(sent[0].gestures.bend).toHaveLength(2);
+    expect(sent[0].gestures.bend[0][0]).toBeGreaterThan(0);
+    expect(sent[0].gestures.bend[0][1]).toBeGreaterThan(-80);
+  });
+
+  it("double-click adds a performance point and right-click removes one", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240 }],
+      },
+    });
+    const noteId = ((ar.ok ? ar.value : {}) as { note_ids: string[] }).note_ids[0];
+    await transport.dispatch({
+      cmd: "set_performance",
+      args: {
+        pattern: patternId,
+        notes: [{ id: noteId, gestures: { bend: [[0, -80]] } }],
+      },
+    });
+    const root = getByTestId("piano-roll");
+    await waitFor(() => expect(noteLis(root)).toHaveLength(1));
+    const grid = getByTestId("piano-canvas");
+    pointer(grid, "pointerdown", { clientX: 10, clientY: yForKey(60) });
+    pointer(grid, "pointerup", { clientX: 10, clientY: yForKey(60) });
+    await waitFor(() => expect(perfLis(root)).toHaveLength(1));
+
+    const lane = getByTestId("piano-performance-canvas");
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.dblClick(lane, { clientX: 70, clientY: 20 });
+    await waitFor(() => expect(calls(spy, "set_performance")).toHaveLength(1));
+    let sent = calls(spy, "set_performance")[0].args.notes as {
+      gestures: { bend: [number, number][] };
+    }[];
+    expect(sent[0].gestures.bend).toHaveLength(2);
+    await waitFor(() => expect(perfLis(root)).toHaveLength(2));
+
+    const first = perfLis(root).find((p) => p.curve === "bend" && p.index === 0);
+    expect(first).toBeDefined();
+    pointer(lane, "pointerdown", {
+      button: 2,
+      clientX: first!.x,
+      clientY: first!.y,
+    });
+    await waitFor(() => expect(calls(spy, "set_performance")).toHaveLength(2));
+    sent = calls(spy, "set_performance")[1].args.notes as {
+      gestures: { bend: [number, number][] };
+    }[];
+    expect(sent[0].gestures.bend).toHaveLength(1);
+  });
+
+  it("the vibrato depth field commits one set_performance for the selected note", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240 }],
+      },
+    });
+    const noteId = ((ar.ok ? ar.value : {}) as { note_ids: string[] }).note_ids[0];
+    const root = getByTestId("piano-roll");
+    await waitFor(() => expect(noteLis(root)).toHaveLength(1));
+    const grid = getByTestId("piano-canvas");
+    pointer(grid, "pointerdown", { clientX: 10, clientY: yForKey(60) });
+    pointer(grid, "pointerup", { clientX: 10, clientY: yForKey(60) });
+    await waitFor(() => getByTestId("piano-vibrato-fields"));
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.change(getByTestId("piano-vibrato-depth"), {
+      target: { value: "30" },
+    });
+    await waitFor(() => expect(calls(spy, "set_performance")).toHaveLength(1));
+    const sent = calls(spy, "set_performance")[0].args.notes as {
+      id: string;
+      gestures: { vibrato?: { rate_hz: number; depth_cents: number; delay_ms: number } };
+    }[];
+    expect(sent[0].id).toBe(noteId);
+    expect(sent[0].gestures.vibrato).toMatchObject({
+      rate_hz: 5.5,
+      depth_cents: 30,
+      delay_ms: 0,
+    });
+  });
+
+  it("Clear removes the selected note's performance entry with gestures null", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240 }],
+      },
+    });
+    const noteId = ((ar.ok ? ar.value : {}) as { note_ids: string[] }).note_ids[0];
+    await transport.dispatch({
+      cmd: "set_performance",
+      args: {
+        pattern: patternId,
+        notes: [{ id: noteId, gestures: { bend: [[0, -80]] } }],
+      },
+    });
+    const root = getByTestId("piano-roll");
+    await waitFor(() => expect(noteLis(root)).toHaveLength(1));
+    const grid = getByTestId("piano-canvas");
+    pointer(grid, "pointerdown", { clientX: 10, clientY: yForKey(60) });
+    pointer(grid, "pointerup", { clientX: 10, clientY: yForKey(60) });
+    await waitFor(() => expect(perfLis(root)).toHaveLength(1));
+
+    const spy = vi.spyOn(transport, "dispatch");
+    fireEvent.click(getByTestId("piano-performance-clear"));
+    await waitFor(() => expect(calls(spy, "set_performance")).toHaveLength(1));
+    const sent = calls(spy, "set_performance")[0].args.notes as {
+      id: string;
+      gestures: unknown;
+    }[];
+    expect(sent).toEqual([{ id: noteId, gestures: null }]);
   });
 
   it("shows ghost notes from another pattern on the same track and ignores clicks on them", async () => {

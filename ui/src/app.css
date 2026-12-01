@@ -1650,6 +1650,24 @@ input[type="range"] {
   font-size: var(--text-sm);
 }
 
+.piano-perf-fields {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-1);
+}
+
+.piano-perf-fields input[type="number"] {
+  width: 52px;
+  height: 24px;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  background: var(--bg-0);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
 .piano-value {
   color: var(--text-muted);
   font-size: var(--text-xs);
@@ -1662,7 +1680,7 @@ input[type="range"] {
   min-height: 0;
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr);
-  grid-template-rows: 20px minmax(0, 1fr) 72px;
+  grid-template-rows: 20px minmax(0, 1fr) 108px 72px;
   overflow: hidden;
   background: var(--bg-0);
   border: 1px solid var(--border);
@@ -1742,7 +1760,8 @@ input[type="range"] {
   cursor: ew-resize;
 }
 
-.piano-vel-label {
+.piano-vel-label,
+.piano-perf-label {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1752,10 +1771,22 @@ input[type="range"] {
   font-size: var(--text-xs);
   border-top: 1px solid var(--border);
   border-right: 1px solid var(--border);
-  /* "Velocity" can't fit the 48 px key column horizontally at ≥12 px —
-   * it runs down the lane's edge instead, clear of both borders. */
+  /* Lane names can't fit the 48 px key column horizontally at ≥12 px —
+   * they run down the lane's edge instead, clear of both borders. */
   writing-mode: vertical-rl;
   padding: var(--space-1) 0;
+}
+
+/* Performance lane: a docked strip under the grid, horizontally
+ * scroll-synced to it (its own overflow stays hidden). */
+.piano-perf-lane {
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+}
+
+.piano-perf-lane canvas {
+  display: block;
+  cursor: crosshair;
 }
 
 /* Velocity lane: a docked strip under the grid, horizontally
