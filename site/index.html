@@ -27,6 +27,7 @@
     <a href="#explore">Explore</a>
     <a href="#pandora">Pandora</a>
     <a href="#agents">Agents</a>
+    <a href="#hearing">Hearing</a>
     <a href="#videos">Videos</a>
     <a href="#sculpt">Sculpt</a>
     <a href="#tour">Tour</a>
@@ -120,22 +121,6 @@
       <p>Try a wild idea on its own branch. Switch back any time, or merge the good parts in. The energy curve can even sketch an arrangement for you.</p>
     </article>
   </div>
-  <div class="wide reveal">
-    <div class="wide-copy">
-      <p class="kicker">Dice</p>
-      <h3>A button that has ideas.</h3>
-      <p>Named musical moves: <b>Fill</b>, <b>Busier</b>, <b>Sparser</b>, <b>Groove</b>, <b>Half-time</b>, <b>Remix</b>, <b>Answer</b>, <b>Octave</b>, <b>Rhythm</b>, <b>Arp</b>. Each roll goes on the stack, so you can always go back. It runs offline, costs nothing, and learns from what you keep.</p>
-    </div>
-    <figure class="shot"><img src="img/dice.webp" alt="The step sequencer with drum rows, swing and the Dice moves" loading="lazy" width="952" height="370"></figure>
-  </div>
-</section>
-
-<!-- SHOWCASE -->
-<section class="showcase reveal" aria-label="The app">
-  <figure class="shot big">
-    <img src="img/arrangement.webp" alt="The playlist: drums, keys, bass and pad clips under a section and an energy curve" loading="lazy" width="1920" height="1032">
-  </figure>
-  <p class="caption">Dark, calm and compact. Built to keep you in the music.</p>
 </section>
 
 <!-- PANDORA -->
@@ -171,6 +156,26 @@
   </div>
 </section>
 
+<!-- SHOWCASE -->
+<section class="showcase reveal" aria-label="The app">
+  <figure class="shot big">
+    <img src="img/arrangement.webp" alt="The playlist: drums, keys, bass and pad clips under a section and an energy curve" loading="lazy" width="1920" height="1032">
+  </figure>
+  <p class="caption">Dark, calm and compact. Built to keep you in the music.</p>
+</section>
+
+<!-- DICE -->
+<section class="section" id="dice">
+  <div class="wide reveal" style="margin-top:0">
+    <div class="wide-copy">
+      <p class="kicker">Dice</p>
+      <h3>A button that has ideas.</h3>
+      <p>Named musical moves: <b>Fill</b>, <b>Busier</b>, <b>Sparser</b>, <b>Groove</b>, <b>Half-time</b>, <b>Remix</b>, <b>Answer</b>, <b>Octave</b>, <b>Rhythm</b>, <b>Arp</b>. Each roll goes on the stack, so you can always go back. It runs offline, costs nothing, and learns from what you keep.</p>
+    </div>
+    <figure class="shot"><img src="img/dice.webp" alt="The step sequencer with drum rows, swing and the Dice moves" loading="lazy" width="952" height="370"></figure>
+  </div>
+</section>
+
 <!-- AGENTS -->
 <section class="section" id="agents">
   <div class="split">
@@ -182,11 +187,10 @@
         <li><b>178 tools</b>, each with a doc written so a model understands it.</li>
         <li><b>One reply, one undo.</b> Didn't like it? <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes it all back.</li>
         <li><b>Errors that teach.</b> A wrong call tells the model the valid IDs and ranges.</li>
-        <li><b>Agents can hear.</b> Before an agent says "done", it checks the sound: a late snare, a buried lead, muddy low end, clipping. Each finding is scored against what people can actually hear, so it fixes what matters and leaves the rest alone. Works with every model; audio models can also <code>listen</code>.</li>
+        <li><b>Agents can hear.</b> They listen back before they say "done". <a href="#hearing">How it works</a>.</li>
         <li><b>Bring your own brain.</b> Anthropic, OpenAI, Google, OpenRouter or a local model. Or drive it over MCP from Claude Code, Codex or any MCP client.</li>
         <li><b>Optional, always.</b> The app is fully usable with no API key at all.</li>
       </ul>
-      <a class="link cyan" href="https://github.com/ramigb/ramiwebdaw/blob/main/docs/hearing.md">Read how agents hear <svg class="i i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
     </div>
     <div class="chat reveal" id="chat" aria-label="An example agent session">
       <div class="chat-head"><span class="bot" aria-hidden="true"></span><div><b>Agent</b><small>Ready</small></div><span class="example">Example session</span></div>
@@ -209,6 +213,38 @@
     <div><p class="kicker">Or from the outside</p><h3>Make beats by just talking.</h3><p>Point Claude, or any MCP client, at the headless app and talk. A friend of the project, who is neither a programmer nor a musician, makes beats this way.</p></div>
     <pre class="term"><span class="c"># any MCP client, stdio</span>
 <span class="p">$</span> rdaw-headless --mcp-stdio</pre>
+  </div>
+</section>
+
+<!-- HEARING -->
+<section class="section" id="hearing">
+  <div class="split rev">
+    <div class="report reveal" aria-label="An example hear report">
+      <div class="code-head"><span>hear · bars 1–8, every track</span><span>Example report</span></div>
+      <div class="findings">
+        <div class="finding"><p><b>Master</b> clips on the drop</p><span class="tier obvious">obvious</span><div class="meter"><i style="--r:1.000"></i></div></div>
+        <div class="finding"><p><b>Snare</b> lands 14 ms behind the beat<small>A lazy pocket, or a mistake? Your call.</small></p><span class="tier clear">clear</span><div class="meter"><i style="--r:0.575"></i></div></div>
+        <div class="finding"><p><b>Chords</b> bury the <b>Lead</b> at 250–800 Hz</p><span class="tier clear">clear</span><div class="meter"><i style="--r:0.350"></i></div></div>
+        <div class="finding"><p><b>Bass</b> is 7 cents flat</p><span class="tier borderline">borderline</span><div class="meter"><i style="--r:0.175"></i></div></div>
+        <div class="finding"><p><b>Hats</b> 0.3 dB louder than before the edit<small>Nobody hears this. Leave it.</small></p><span class="tier imperceptible">imperceptible</span><div class="meter"><i style="--r:0.075"></i></div></div>
+        <div class="scale" aria-hidden="true"><span>inaudible</span><span>you'd notice</span><span>anyone hears it</span></div>
+      </div>
+    </div>
+    <div class="reveal">
+      <p class="kicker ai">Machine hearing</p>
+      <h2>Agents that hear<br>what they made.</h2>
+      <p class="sub">Most AI music tools change notes and knobs blind. Here the agent renders the song and listens back, the way you would, before it says "done".</p>
+      <ul class="ticks-list">
+        <li><b>It checks what matters.</b> Timing and flams, a track buried under another, tuning, stereo and phase, clipping, clicks and DC offset.</li>
+        <li><b>Scored against human ears.</b> Every finding is compared to the smallest change people can notice, from published listening studies: <i>imperceptible</i>, <i>borderline</i>, <i>clear</i> or <i>obvious</i>. So the agent fixes what you'd hear and leaves the rest alone.</li>
+        <li><b>It knows which track did it.</b> One render hears every track on its own, so "the lead is buried" comes with the track that buries it.</li>
+        <li><b>Before and after.</b> After an edit, the agent compares with how it sounded before, at the same loudness, so "louder" never fools it. It also says what the fix broke.</li>
+        <li><b>Hearing, not taste.</b> A snare behind the beat might be the groove you want. The agent reports it; you decide.</li>
+        <li><b>Every model can hear.</b> Text-only models read the report. Models that take audio can also <code>listen</code> to a short clip.</li>
+      </ul>
+      <p class="fine">The thresholds come from studies and are not yet checked with listening tests on our own sounds. The timing one is marked provisional until then.</p>
+      <a class="link cyan" href="https://github.com/ramigb/ramiwebdaw/blob/main/docs/hearing.md">Read how agents hear <svg class="i i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+    </div>
   </div>
 </section>
 
