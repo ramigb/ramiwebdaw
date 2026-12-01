@@ -291,6 +291,7 @@ mod tests {
                 "beatbox_to_pattern",
                 "preview_sample",
                 "audition_note",
+                "preview_param",
                 "add_chat_message",
                 "show",
                 "select",
