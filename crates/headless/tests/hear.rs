@@ -1343,4 +1343,13 @@ fn hear_r1_builtin_synths_on_grid_read_on_time() {
         !summary.contains("mud"),
         "pink-noise mud is context, not a finding: {summary}"
     );
+    assert!(
+        !heard["unison_beating"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["a"] == "Pad" || b["b"] == "Pad"),
+        "osmium_pad detunes osc2 by design; its beating is the chorus: {}",
+        heard["unison_beating"]
+    );
 }

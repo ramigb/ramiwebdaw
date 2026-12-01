@@ -2472,8 +2472,10 @@ pub struct OfflineStems {
 }
 
 /// Offline single-pass stem render: plays `project` from `start_tick` for
-/// `frames` output frames and returns the stereo master alongside every track
-/// bus, every return bus, and the pre-master-FX sum.
+/// `frames` output frames and returns the stereo master alongside the track
+/// and return buses `tap_bus(bus)` selects, and the pre-master-FX sum when
+/// `tap_pre_master`. Untapped buses come back empty (each tap costs
+/// `frames * 8` bytes).
 ///
 /// Sidechain compressors and return sends see the true full-mix signals, so
 /// each stem matches its exact contribution to the mix without $N+1$ solo passes.
@@ -2483,6 +2485,8 @@ pub fn render_offline_stems(
     start_tick: u64,
     frames: usize,
     block_frames: usize,
+    tap_bus: &dyn Fn(usize) -> bool,
+    tap_pre_master: bool,
 ) -> OfflineStems {
     let mut engine = Engine::new(sample_rate);
     engine.set_project(Arc::new(project.clone()));
@@ -2491,8 +2495,22 @@ pub fn render_offline_stems(
 
     let master_idx = project.mixer.master_index();
     let n_tracks = (project.mixer.tracks as usize).min(master_idx);
-    let mut buses = vec![vec![0.0f32; frames * 2]; master_idx];
-    let mut pre_master_fx = vec![0.0f32; frames * 2];
+    // run_bus/run_mixer skip a tap slot that is too short, so an empty Vec
+    // means "not tapped".
+    let mut buses: Vec<Vec<f32>> = (0..master_idx)
+        .map(|b| {
+            if tap_bus(b) {
+                vec![0.0f32; frames * 2]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let mut pre_master_fx = if tap_pre_master {
+        vec![0.0f32; frames * 2]
+    } else {
+        Vec::new()
+    };
     let mut master = vec![0.0f32; frames * 2];
 
     let block = block_frames.max(1);

@@ -1,6 +1,6 @@
 # Machine Hearing: Calibrated Ears for Every Agent
 
-**Machine Hearing** (`hear` and `listen`) gives every AI agent in RamiWebDAW — Claude, Codex, OpenAI, Gemini, local models, and external MCP clients — perceptually calibrated ears. Instead of guessing from raw MIDI numbers or calling generic audio meters in chunks, an agent renders the project offline in a single stem-tapped pass and receives exact physical measurements paired with **human just-noticeable difference (JND)** verdicts.
+**Machine Hearing** (`hear` and `listen`) gives every AI agent in RamiWebDAW — Claude, Codex, OpenAI, Gemini, local models, and external MCP clients — ears scaled to published human thresholds. Instead of guessing from raw MIDI numbers or calling generic audio meters in chunks, an agent renders the project offline in a single stem-tapped pass and receives exact physical measurements paired with **human just-noticeable difference (JND)** verdicts.
 
 > **Dual-audience document:** Sections 1–2 and 5 are written for humans using, testing, or extending RamiWebDAW. Sections 3–4 and 6–7 provide the exact psychoacoustic specification, JND calibration table, tool schemas, and agent/MCP playbook designed to be ingested directly by LLMs.
 
@@ -21,12 +21,12 @@
 Most AI music tools are either **deaf** (editing MIDI and mixer knobs blind) or rely on **raw audio-input LLMs** (vendor-locked, uncalibrated, and unable to separate which track caused a problem in a dense mix). RamiWebDAW splits machine hearing into two clean layers:
 
 1. **Measure (exact, ground-truth):** Because the DAW owns the engine, MIDI notes, swing, stems, return buses, and master chain, it measures exact physical values — e.g. *"snare is 14.2 ms behind its intended groove point"* or *"Lead loses 58% of its loudness to Chords in 250–800 Hz"*.
-2. **Judge (calibrated to human ears):** Every measurement is divided by the published human threshold (JND) for that phenomenon in context:
+2. **Judge (scaled to human thresholds):** Every measurement is divided by a published human threshold (JND) for that phenomenon. These come from studies, not yet from listening tests on our own sounds; the timing threshold is marked `provisional` until the kit in `tools/abx-timing/` has been run.
    $$\text{audibility\_ratio} = \frac{|\text{deviation}|}{\text{JND}}$$
    Each finding is tagged with `audibility_ratio`, signal-detection $d'$, and one of four plain tiers:
    - **`imperceptible`** (`ratio < 0.5`): nobody hears this — leave it alone.
    - **`borderline`** (`0.5 ≤ ratio < 1.0`): subtle; careful listeners may notice on A/B.
-   - **`clear`** (`1.0 ≤ ratio < 2.5`): clearly audible (≥ 75% in 2AFC listening).
+   - **`clear`** (`1.0 ≤ ratio < 2.5`): at or above the published threshold: a careful listener should notice.
    - **`obvious`** (`ratio ≥ 2.5`): unmistakable to any listener.
 
 ### Hearing is not taste
@@ -39,7 +39,7 @@ Most AI music tools are either **deaf** (editing MIDI and mixer knobs blind) or 
 - **Intent vs. accident:** Known MIDI note times + `swing_warp` + sample/plugin zero-calibration separate intentional swing and slow acoustic attacks from accidental latency or mistimed hits.
 - **Exact partial-loudness masking:** Comparing each stem's 38-ERB excitation against the exact *mix-minus-stem* masker reveals precisely how much of a track survives in the mix and which track or reverb return buries it.
 - **Loudness-matched before/after diff:** Comparing against any history `moment` or `branch` neutralizes the "louder wins" bias and flags collateral regressions (e.g., turning up a pad accidentally buried the lead or pushed the master into clipping).
-- **Universal + optional raw audio:** Every text-only or multimodal model gets the full calibrated `hear` report. Audio-capable models (such as Gemini) can additionally call `listen` for a short raw stereo WAV snippet.
+- **Universal + optional raw audio:** Every text-only or multimodal model gets the full `hear` report. Audio-capable models (such as Gemini) can additionally call `listen` for a short raw stereo WAV snippet.
 
 ---
 
@@ -82,7 +82,7 @@ All DSP lives in pure, deterministic Rust (`crates/analysis`, zero ML dependenci
 |---|---|---|---|
 | `imperceptible` | `< 0.5` | `< 0.48` | Below human notice — do not chase |
 | `borderline` | `0.5 – 1.0` | `0.48 – 0.95` | Subtle; careful listeners may notice on A/B |
-| `clear` | `1.0 – 2.5` | `0.95 – 2.38` | Clearly audible (≥ 75% in 2AFC) |
+| `clear` | `1.0 – 2.5` | `0.95 – 2.38` | At or above the published threshold |
 | `obvious` | `≥ 2.5` | `≥ 2.38` | Unmistakable to any listener |
 
 #### Complete JND Table (verified against `crates/analysis/src/*.rs`)
@@ -91,8 +91,9 @@ All DSP lives in pure, deterministic Rust (`crates/analysis`, zero ML dependenci
 |---|---|---|---|
 | Microtiming (provisional) | `PROVISIONAL_TIMING_JND_FLOOR_MS` | `max(6.0 ms, 2.5% × IOI)` | Friberg & Sundberg (1995), *JASA* 98(5) |
 | Cross-voice flam | `FLAM_JND_MS` / `FLAM_FUSION_MS` | `15.0 ms` (suppress `< 5.0 ms`) | Hirsh (1959); Rasch (1979) |
-| Partial-loudness masking | `MASKING_JND_DB` | `2.0 dB` | Moore, Glasberg & Baer (1997), *JAES* 45(4) |
-| Tonal balance (mud / harshness) | `TONAL_EXCESS_JND_DB` | `2.0 dB` | Toole & Olive (1988); Bücklein (1981) |
+| Partial-loudness masking (buried) | `BURIED_DB` | `10.0 dB` (the mix halves the track's loudness) | Moore, Glasberg & Baer (1997), *JAES* 45(4); sone scale |
+| Masking change in a diff | `MASKING_JND_DB` | `2.0 dB` | Level-change JND range |
+| Tonal balance (mud / harshness) | — | not judged (pink-noise reference only; diffs use `SPECTRAL_DIFF_JND_DB`) | Toole & Olive (1988); Bücklein (1981) |
 | Master-limiter pumping | `PUMPING_JND_DB` | `1.5 dB` (1.5–12 Hz) | Viemeister (1979) modulation sensitivity |
 | Melodic tuning | `TUNING_JND_CENTS` | `10.0 cents` | Wier, Jesteadt & Green (1977); Vurma & Ross (2006) |
 | Cross-track unison/octave beating | `UNISON_BEATING_JND_CENTS` | `5.0 cents` | Sustained beating audibility |
@@ -110,7 +111,8 @@ All DSP lives in pure, deterministic Rust (`crates/analysis`, zero ML dependenci
 
 1. **Microtiming, Perceptual Attack Time (P-center) & Flams (`crates/analysis/src/timing.rs`):**
    - 16-channel ERB-spaced 4th-order Gammatone filterbank (`80 Hz – 12 kHz`) with compressive loudness envelopes (`exp = 0.6`).
-   - Measures both physical onset (5% rise) and **Perceptual Attack Time / P-center** (50% loudness rise; Vos & Rasch 1981; Danielsen et al. 2019), calibrated against the filterbank's exact impulse-response group delay.
+   - Measures both physical onset (5% rise) and **Perceptual Attack Time / P-center** (50% loudness rise; Vos & Rasch 1981; Danielsen et al. 2019). Each channel is averaged over one period of its center frequency and read ahead by its own group delay, so low notes (808s, bass) time as accurately as drums.
+   - A note is timed only when its loudness at least doubles and reaches half-loudness within 20 ms. Pads, swells and legato lines usually fail that; a voice with under half its notes timed reports `judged: false` and is never called early or late. Flams are 5–50 ms; wider gaps are separate events.
    - Decomposes every hit into MIDI grid + intentional `swing_warp` + physical lag (sample leading silence / plugin latency) + acoustic attack rise.
    - Pairs simultaneous intended hits across tracks/pads to detect **flams** (`5–85 ms`; sub-5 ms fuses perceptually and is suppressed).
    - Flags `masked_in_mix` when a stem's timing deviation is buried under louder tracks.
@@ -122,11 +124,12 @@ All DSP lives in pure, deterministic Rust (`crates/analysis`, zero ML dependenci
 3. **Partial-Loudness Masking & Tonal Balance (`crates/analysis/src/masking.rs`):**
    - Computes each stem's partial specific loudness $N'_p(z, t)$ in the presence of the exact *mix-minus-stem* masker excitation $E_{\text{mask}}(z, t)$.
    - Reports **`survival_pct`** (% of solo loudness that survives in the mix), `masking_attenuation_db`, worst masked ERB regions, and ranked **`culprits`** (including return buses such as heavy reverb washing out a vocal or snare).
-   - **Tonal balance:** 5 perceptual regions (`sub`, `low_mid` 150–500 Hz, `mid`, `presence` 2–6 kHz, `air`) compared against a pink-noise studio reference curve, reporting **mud** (`excess_db`, `crowding_stems`, `culprits`) and **harshness** (`excess_db`, `culprits`).
+   - **Tonal balance:** 5 perceptual regions (`sub`, `low_mid` 150–500 Hz, `mid`, `presence` 2–6 kHz, `air`) compared against a pink-noise studio reference curve, reporting **mud** (`excess_db`, `crowding_stems`, `culprits`) and **harshness** (`excess_db`, `culprits`). Pink noise is not a genre target (hip-hop sits far above it in the lows), so these carry no tier and stay out of the summary; use a `compare_moment` diff to judge a change.
 
 4. **Pitch, Tuning & Unison Beating (`crates/analysis/src/tuning.rs`):**
    - Per-note median f0 vs. intended MIDI pitch + detune in cents (on pitched synth/sampler tracks) and 12-TET pitch-track tuning on imported audio clips.
-   - Detects sustained cross-track **unison and octave beating** (`5–50 cents` detuning between overlapping notes on different tracks).
+   - Detects sustained cross-track **unison and octave beating** (`5–50 cents` detuning between overlapping notes on different tracks). An Osmium patch that detunes its own oscillators (a chorused pad) only reports beating wider than that detune plus the 5-cent JND.
+   - A note read more than 50 cents from its intended pitch is counted as unpitched (the tracker locked onto another chord tone), never as out of tune.
 
 5. **Stereo Image, Mono Phase & Technical Artifacts (`crates/analysis/src/stereo.rs`):**
    - L/R correlation, stereo width, L/R balance (`dB`), full-band mono-sum loss & phase cancellation, plus dedicated **`< 150 Hz` low-end mono check** (catches out-of-phase sub/bass that disappears on club PA or phone speakers).
@@ -194,13 +197,13 @@ RDAW_EVAL_OK=1 GOOGLE_GENERATIVE_AI_API_KEY=… node evals/hearing-abx.mjs \
 
 | Query | Arguments | Defaults & Limits |
 |---|---|---|
-| `hear` | `range?: {start, end}`, `tracks?: string[]`, `moment?: string`, `branch?: string`, `compare_moment?: string`, `compare_branch?: string`, `include_hits?: bool` | `range`: `0..last clip` (max 10 min); `moment` and `branch` are mutually exclusive; `compare_moment` and `compare_branch` are mutually exclusive; `include_hits`: `false` (cap 200/voice). |
+| `hear` | `range?: {start, end}`, `tracks?: string[]`, `moment?: string`, `branch?: string`, `compare_moment?: string`, `compare_branch?: string`, `include_hits?: bool` | `range`: `0..last clip` (refused above ~1 GB of stem buffers; the error names the longest range that fits); default output is compact (no `worst_hits`/`worst_notes`/`d_prime`, top 5 flams and beating pairs); `moment` and `branch` are mutually exclusive; `compare_moment` and `compare_branch` are mutually exclusive; `include_hits`: `false` (cap 200/voice). |
 | `listen` | `range?: {start, end}`, `tracks?: string[]`, `moment?: string`, `branch?: string`, `sample_rate?: 16000 \| 24000 \| 48000` | `range`: `0..last clip` (**max 30 s** — pass a 2–4 bar range on long songs); `sample_rate`: `24000` Hz; 16-bit stereo PCM WAV. |
 
 ### Recommended Closed-Loop Mixing Workflow
 
 1. **Snapshot before editing:** note the current head moment from `list_history` (or work on a branch).
-2. **Audit first:** call `hear {}` (or `hear {"range":{"start":0,"end":30720}}` for bars 1–8). Focus only on `clear` (`≥ 1.0x`) and `obvious` (`≥ 2.5x`) findings that conflict with the user's musical intent. Ignore `imperceptible` (`< 0.5x`) findings.
+2. **Audit first:** call `hear {"range":{"start":0,"end":30720}}` for the bars you care about (bars 1–8 here; a whole 3-minute song takes ~20 s and ~1 GB). Focus only on `clear` (`≥ 1.0x`) and `obvious` (`≥ 2.5x`) findings that conflict with the user's musical intent. Ignore `imperceptible` (`< 0.5x`) findings.
 3. **Make targeted edits:** e.g. cut a masking culprit's competing frequency band, adjust pad/track level, fix a lagging sample, or narrow sub-150 Hz stereo width.
 4. **Verify with diff:** call `hear {"compare_moment":"<pre_edit_moment>","range":...}`. Check:
    - `diff.verdict.audible` — did the edit actually cross human JND after loudness matching?
@@ -234,7 +237,7 @@ PRIMARY TOOL (every model):
 AUDIBILITY TIERS (deviation / human JND):
   < 0.5  imperceptible  → clean; do not touch
   0.5–1  borderline     → subtle on A/B
-  1–2.5  clear          → clearly audible (≥ 75% 2AFC)
+  1–2.5  clear          → at/above the published threshold
   ≥ 2.5  obvious        → unmistakable
 
 OPTIONAL RAW AUDIO (audio-input models only; skipped on Claude):

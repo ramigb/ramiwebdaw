@@ -4597,12 +4597,13 @@ pub enum Query {
     /// Every metric pairs physical units with `audibility_ratio`, `d_prime`,
     /// and `tier` (`"imperceptible"`, `"borderline"`, `"clear"`, `"obvious"`).
     /// Reports what is audible; never dictates taste. Read-only.
+    /// Pass a `range` of the bars you changed: a whole song takes ~20 s.
     ///
     /// `range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip.
     /// `tracks`: optional track ids; omit for all audible tracks.
     /// `moment` / `branch`: optional target history moment or branch (not both).
     /// `compare_moment` / `compare_branch`: optional baseline to diff against (not both).
-    /// `include_hits`: include per-hit/note records (cap 200); default false.
+    /// `include_hits`: per-hit/note records (cap 200) and worst examples; default false.
     ///
     /// Example: `{"query":"hear","args":{}}`
     Hear {

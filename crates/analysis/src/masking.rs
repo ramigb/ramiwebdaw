@@ -20,6 +20,10 @@ use crate::timing::{ratio_to_d_prime, AudibilityTier};
 /// Effective loudness-attenuation JND for masking burial in a mix (dB).
 /// ~2.0 dB attenuation corresponds to ~13% partial-loudness loss.
 pub const MASKING_JND_DB: f64 = 2.0;
+/// Static burial reference: the mix halves the track's loudness (−10 dB
+/// equivalent, one step of the sone scale). Every part of a mix is partly
+/// masked, so the change JND above would call every track "obvious".
+pub const BURIED_DB: f64 = 10.0;
 
 /// Broadband spectral-tilt excess JND for mud (150–500 Hz) and harshness
 /// (2–6 kHz) relative to a neutral pink-noise reference (Toole & Olive 1988).
@@ -268,12 +272,17 @@ pub fn analyze_masking(model: &AuditoryModel, stems: &[StemAuditory<'_>]) -> Vec
                 } else if es <= e_thrm {
                     0.0
                 } else {
+                    // Moore, Glasberg & Baer 1997 (E_SIG >= E_THRN): loudness of
+                    // signal+masker minus the masker's loudness at threshold,
+                    // scaled by (E_THRN/E_SIG)^0.3. A plain N(s+m) - N(m) keeps
+                    // only ~15% of a sound against an equal-level masker
+                    // (compressive N), where the model gives ~34%.
                     let n_tot = model.channel_specific_loudness(z, es + em);
-                    let n_m = model.channel_specific_loudness(z, em);
-                    let diff = (n_tot - n_m).max(0.0);
-                    // Smooth transition to 0 right at masked threshold.
-                    let ramp = ((es - e_thrm) / es).clamp(0.0, 1.0);
-                    (diff * ramp).min(ns)
+                    let n_thr = model
+                        .channel_specific_loudness(z, em * (1.0 + MASK_THRESHOLD_K) + e_thrq[z])
+                        - model.channel_specific_loudness(z, e_thrq[z]);
+                    let n = n_tot - n_thr * (e_thrm / es).powf(0.3);
+                    n.clamp(0.0, ns)
                 };
 
                 total_unmasked += ns;
@@ -304,7 +313,7 @@ pub fn analyze_masking(model: &AuditoryModel, stems: &[StemAuditory<'_>]) -> Vec
         let survival = (total_partial / total_unmasked).clamp(0.0, 1.0);
         let masked_pct = 100.0 * (1.0 - survival);
         let effective_attenuation_db = -33.21928095 * survival.max(0.01).log10();
-        let audibility_ratio = effective_attenuation_db / MASKING_JND_DB;
+        let audibility_ratio = effective_attenuation_db / BURIED_DB;
         let d_prime = ratio_to_d_prime(audibility_ratio);
         let tier = AudibilityTier::from_ratio(audibility_ratio);
 
@@ -350,7 +359,7 @@ pub fn analyze_masking(model: &AuditoryModel, stems: &[StemAuditory<'_>]) -> Vec
             region_loss_share,
             top_masked_region,
             culprits,
-            jnd_db: MASKING_JND_DB,
+            jnd_db: BURIED_DB,
             audibility_ratio,
             d_prime,
             tier,

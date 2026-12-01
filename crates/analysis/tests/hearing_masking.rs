@@ -321,3 +321,38 @@ fn pumping_detector_distinguishes_clean_headroom_from_4hz_pumping() {
     let lra = lra_stereo(&pre, SR);
     assert!(lra.is_some(), "3.5 s clip should produce an LRA value");
 }
+
+/// Moore, Glasberg & Baer (1997): a broadband sound against an independent
+/// masker of equal level keeps roughly a third of its loudness, and most of
+/// it 10 dB up. The old N(s+m) - N(m) rule kept ~15% and ~40%, which buried
+/// every part of a normal mix.
+#[test]
+fn partial_loudness_of_equal_level_noise_follows_mgb97() {
+    let model = AuditoryModel::new(SR, AuditoryConfig::default());
+    let survival = |target_db: f64| {
+        let target = model.analyze_stereo(&synth_pink_stereo(target_db, 1.0, 7));
+        let masker = model.analyze_stereo(&synth_pink_stereo(70.0, 1.0, 99));
+        let res = analyze_masking(
+            &model,
+            &[
+                StemAuditory {
+                    id: "t".into(),
+                    label: "T".into(),
+                    is_return: false,
+                    rep: &target,
+                },
+                StemAuditory {
+                    id: "m".into(),
+                    label: "M".into(),
+                    is_return: false,
+                    rep: &masker,
+                },
+            ],
+        );
+        res.iter().find(|r| r.id == "t").unwrap().survival
+    };
+    let equal = survival(70.0);
+    let louder = survival(80.0);
+    assert!((0.2..0.5).contains(&equal), "equal level survival {equal}");
+    assert!(louder > 0.6, "+10 dB survival {louder}");
+}

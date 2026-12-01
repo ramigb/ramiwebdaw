@@ -103,7 +103,7 @@ fn offline_stems_match_master_and_sum_to_pre_master() {
     let frames = ep.tick_to_frame(BAR_TICKS) as usize;
 
     let plain = render_offline(&ep, SR, frames, 512);
-    let stems = render_offline_stems(&ep, SR, 0, frames, 512);
+    let stems = render_offline_stems(&ep, SR, 0, frames, 512, &|_| true, true);
 
     assert_eq!(stems.master, plain, "stems master must be bit-identical");
     assert_eq!(stems.tracks.len(), project.tracks.len());
@@ -131,4 +131,11 @@ fn offline_stems_match_master_and_sum_to_pre_master() {
     );
     assert!(drums_energy > 1.0, "drums stem should be audible");
     assert!(bass_energy > 1.0, "bass stem should be audible");
+
+    // Tapping one bus gives that bus bit-identical and leaves the rest empty.
+    let one = render_offline_stems(&ep, SR, 0, frames, 512, &|b| b == 1, false);
+    assert_eq!(one.master, plain);
+    assert_eq!(one.tracks[1], stems.tracks[1]);
+    assert!(one.tracks[0].is_empty() && one.pre_master_fx.is_empty());
+    assert!(one.returns.iter().all(Vec::is_empty));
 }

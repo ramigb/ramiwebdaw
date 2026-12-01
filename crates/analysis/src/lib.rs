@@ -43,8 +43,8 @@ pub use levels::{duration, peak_db, peaks, rms_db};
 pub use lufs::{lra_stereo, lufs_integrated, lufs_integrated_stereo, true_peak_db_stereo};
 pub use masking::{
     analyze_masking, analyze_pumping, analyze_tonal_balance, FreqRegion, MaskingCulprit,
-    PumpingReport, StemAuditory, TonalBalanceReport, TrackMasking, MASKING_JND_DB, N_REGIONS,
-    PUMPING_JND_DB, TONAL_EXCESS_JND_DB,
+    PumpingReport, StemAuditory, TonalBalanceReport, TrackMasking, BURIED_DB, MASKING_JND_DB,
+    N_REGIONS, PUMPING_JND_DB, TONAL_EXCESS_JND_DB,
 };
 pub use onsets::{onset_strength, onsets};
 pub use pitch::{pitch, pitch_track, Pitch};

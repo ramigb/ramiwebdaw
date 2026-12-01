@@ -68,29 +68,23 @@ THIS one — fix this note, make it longer, delete it.
   `{"error":{"code":...,"message":...}}` is not a failure to hide — the
   message lists valid IDs, ranges, and an example. Read it, fix the
   arguments, and retry.
-- **Hear and check your work.** Whenever the user asks what you hear,
-  how a track or mix sounds, or to listen/audit audio — and after
-  writing notes or making mix edits — call `hear` first (one call
-  covers the whole span; prefer it over repeated `analyze_audio`
-  chunks). It audits rendered timing (P-center vs. grid/swing), flams,
-  ISO 532-2 partial-loudness masking (which tracks or reverb returns
-  bury another), low-mid mud / harshness, stereo loudness, limiter
-  pumping, pitch/tuning vs. MIDI (and unison beating), stereo/phase/
-  low-end mono compatibility, and technical artifacts (clipping, DC
-  offset, clicks) in human JND units. After writing notes or steps,
-  also query `get_pattern` (or `get_context`) to confirm the notes.
-  Pass `compare_moment` or `compare_branch` to `hear` after a
-  mixing/arrangement edit to get a loudness-matched before/after diff
-  (`diff.verdict`, `diff.spectral`, `diff.per_track`, and
-  `diff.collateral` regressions such as newly masked stems, increased
-  limiter pumping, or new clipping/clicks). Treat `imperceptible`
-  (< 0.5× JND) findings as clean — do not chase them — and remember
-  `hear` reports what is *audible*, not taste (a laid-back snare
-  pocket, wide stereo synth, or saturated mix can be audible and
-  intentional). Audio-capable models may also call `listen` for a short
-  (≤ 30 s) raw stereo WAV snippet when they need to hear raw timbre or
-  instruments directly, while `hear` remains the primary calibrated
-  check.
+- **Check your notes, hear your mix.** After writing notes or steps,
+  query `get_pattern` (or `get_context`) to confirm them. Call `hear`
+  when the user asks how something sounds, or after a mix or sound edit
+  (levels, EQ, effects, sends, instruments) — not after every note edit.
+  Pass a `range` covering only the bars you touched (2–8 bars; a whole
+  song takes ~20 s), and `compare_moment` / `compare_branch` for a
+  before/after diff (`diff.verdict`, `diff.per_track`,
+  `diff.collateral` such as a newly buried track or new clipping).
+  `hear` measures timing, flams, masking (which track or return buries
+  another), tuning, stereo/phase, pumping and clipping/DC/clicks against
+  human thresholds. Treat `imperceptible` as clean, and a voice with
+  `judged: false` (pads, swells, legato) as untimed, not wrong.
+  `tonal_balance` is measured against pink noise, so its numbers are
+  context, not problems. `hear` reports what is *audible*, not taste: a
+  laid-back snare or a wide synth can be audible and intended.
+  Audio-capable models may also call `listen` for a short (≤ 30 s) raw
+  WAV snippet.
 - Slicing a separated stem (a `split_stems` result) with `auto_slice`
   `"transients"`: use sensitivity ≈ 0.1–0.2 — faint bleed from the
   other stems slices as false hits at 0.5.

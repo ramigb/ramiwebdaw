@@ -23,7 +23,7 @@ use rdaw_analysis::{
     AudibilityTier, AudioDiffReport, AuditoryConfig, AuditoryModel, AuditoryRepresentation,
     ExpectedHit, ExpectedNote, FreqRegion, GammatoneBank, HitTiming, MaskingCulprit, NoteTuning,
     PumpingReport, StemAuditory, StereoReport, TimingReport, TrackMasking, TuningReport,
-    UnisonBeatingEvent, CLICK_JND_AMP, DB_FLOOR, DC_OFFSET_JND, LEVEL_DIFF_JND_DB,
+    UnisonBeatingEvent, BURIED_DB, CLICK_JND_AMP, DB_FLOOR, DC_OFFSET_JND, LEVEL_DIFF_JND_DB,
     LOW_END_MONO_JND_DB, MASKING_JND_DB, NOMINAL_SPL_AT_0DBFS, PHASE_CANCEL_JND_DB, PUMPING_JND_DB,
     SPECTRAL_DIFF_JND_DB, STEREO_BALANCE_JND_DB, TONAL_EXCESS_JND_DB, TUNING_JND_CENTS,
     UNISON_BEATING_JND_CENTS,
@@ -43,6 +43,10 @@ pub const HEAR_RATE: u32 = 48_000;
 /// Render cap (10 min), matching `render_and_analyze`.
 const MAX_SECS: f64 = 600.0;
 const BLOCK_FRAMES: usize = 512;
+/// Budget for the stem buffers one hear render holds (taps × frames × 8 B).
+/// shortcut: whole-span buffers, so long songs with many tracks must be heard
+/// in ranges; stream the analysis if that becomes a real limit.
+const MAX_STEM_BYTES: f64 = 1.0e9;
 const HITS_CAP: usize = 200;
 const WORST_HITS_CAP: usize = 5;
 const FLAMS_CAP: usize = 20;
@@ -239,7 +243,41 @@ where
     let frames = (end_frame - start_frame) as usize;
 
     // 1. Single-pass offline stem render (exact sidechain, sends, master FX).
-    let stems: OfflineStems = render_offline_stems(&ep, HEAR_RATE, start, frames, BLOCK_FRAMES);
+    // Tap only what is analyzed: the selected tracks, every return (masking
+    // culprits), the pre-master sum and the master. Refuse what won't fit.
+    let n_tracks = render.tracks.len();
+    let tapped: Vec<bool> = render
+        .tracks
+        .iter()
+        .map(|t| selected_ids.contains(&t.id))
+        .chain(std::iter::repeat(true))
+        .take(n_tracks + render.returns.len())
+        .collect();
+    let taps = tapped.iter().filter(|&&t| t).count() + 2;
+    let bytes = taps as f64 * frames as f64 * 8.0;
+    if bytes > MAX_STEM_BYTES {
+        let fit_secs = MAX_STEM_BYTES / (taps as f64 * 8.0) / f64::from(HEAR_RATE);
+        let fit_ticks = (fit_secs * tempo_bpm * f64::from(PPQ) / 60.0) as u64 / 3840 * 3840;
+        return Err(CoreError::new(
+            "invalid_args",
+            format!(
+                "hear over {span_secs:.0} s with {} tracks and {} returns needs about {:.1} GB — at most {fit_secs:.0} s fits. Pass a shorter \"range\" (e.g. {{\"start\":{start},\"end\":{}}}) or fewer \"tracks\"",
+                taps - 2 - render.returns.len(),
+                render.returns.len(),
+                bytes / 1e9,
+                start + fit_ticks.max(3840),
+            ),
+        ));
+    }
+    let stems: OfflineStems = render_offline_stems(
+        &ep,
+        HEAR_RATE,
+        start,
+        frames,
+        BLOCK_FRAMES,
+        &|b| tapped.get(b).copied().unwrap_or(false),
+        true,
+    );
 
     // 2. Stereo loudness, LRA, true peak, and master-limiter pumping.
     let mix_lufs = opt_db(lufs_integrated_stereo(&stems.master, HEAR_RATE));
@@ -255,7 +293,6 @@ where
     // 3. Shared ERB / ISO 532-2 auditory representation for mix, every active
     //    track stem, and every active wet return bus.
     let auditory_model = AuditoryModel::new(HEAR_RATE, AuditoryConfig::default());
-    let mix_rep = auditory_model.analyze_stereo(&stems.master);
 
     let selected_set: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
     struct OwnedStemRep {
@@ -264,15 +301,32 @@ where
         is_return: bool,
         rep: AuditoryRepresentation,
     }
+    // The ERB analysis dominates the CPU time and every buffer is independent.
+    let track_bufs: Vec<(usize, &[f32])> = render
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| selected_set.contains(t.id.as_str()))
+        .map(|(idx, _)| (idx, stems.tracks.get(idx).map(Vec::as_slice).unwrap_or(&[])))
+        .collect();
+    let return_bufs: Vec<(usize, &[f32])> = (0..render.returns.len())
+        .map(|r| (r, stems.returns.get(r).map(Vec::as_slice).unwrap_or(&[])))
+        .filter(|(_, b)| !b.is_empty())
+        .collect();
+    let mut reps = analyze_all(
+        &auditory_model,
+        &std::iter::once(stems.master.as_slice())
+            .chain(track_bufs.iter().map(|(_, b)| *b))
+            .chain(return_bufs.iter().map(|(_, b)| *b))
+            .collect::<Vec<_>>(),
+    )
+    .into_iter();
+    let mix_rep = reps.next().expect("mix rep");
+
     let mut stem_reps: Vec<OwnedStemRep> = Vec::new();
     let mut track_sones: HashMap<String, (f64, f64)> = HashMap::new();
-
-    for (idx, track) in render.tracks.iter().enumerate() {
-        if !selected_set.contains(track.id.as_str()) {
-            continue;
-        }
-        let stem_lr = stems.tracks.get(idx).map(Vec::as_slice).unwrap_or(&[]);
-        let rep = auditory_model.analyze_stereo(stem_lr);
+    for ((idx, _), rep) in track_bufs.iter().zip(reps.by_ref()) {
+        let track = &render.tracks[*idx];
         track_sones.insert(
             track.id.clone(),
             (rep.mean_active_sones, rep.mean_active_phons),
@@ -284,12 +338,8 @@ where
             rep,
         });
     }
-    for (r_idx, ret) in render.returns.iter().enumerate() {
-        let ret_lr = stems.returns.get(r_idx).map(Vec::as_slice).unwrap_or(&[]);
-        if ret_lr.is_empty() {
-            continue;
-        }
-        let rep = auditory_model.analyze_stereo(ret_lr);
+    for ((r_idx, _), rep) in return_bufs.iter().zip(reps) {
+        let ret = &render.returns[*r_idx];
         if rep.max_short_term_sones >= 0.05 {
             let label = if ret.name.is_empty() {
                 format!("Return {}", r_idx + 1)
@@ -393,7 +443,6 @@ where
                     render_isolated_pad_mono(
                         &render,
                         &track.id,
-                        idx,
                         pad_key,
                         start,
                         frames,
@@ -526,7 +575,23 @@ where
         .filter(|t| !t.report.notes.is_empty())
         .map(|t| (t.track_name.as_str(), t.report.notes.as_slice()))
         .collect();
-    let beating = detect_unison_beating(&beating_inputs);
+    // An Osmium patch that detunes its own oscillators beats by design: only
+    // report beating wider than that chorus plus the beating JND.
+    let self_detune = |name: &str| {
+        render
+            .tracks
+            .iter()
+            .filter(|t| t.name == name)
+            .map(oscillator_detune_cents)
+            .fold(0.0f64, f64::max)
+    };
+    let beating: Vec<_> = detect_unison_beating(&beating_inputs)
+        .into_iter()
+        .filter(|b| {
+            b.delta_cents.abs()
+                > self_detune(&b.label_a).max(self_detune(&b.label_b)) + UNISON_BEATING_JND_CENTS
+        })
+        .collect();
 
     tuning_results.sort_by(|a, b| {
         b.report
@@ -985,6 +1050,7 @@ where
             "pulse_anchor_ms": round2(pulse_anchor_ms),
             "spl_at_0dbfs": NOMINAL_SPL_AT_0DBFS,
             "masking_jnd_db": MASKING_JND_DB,
+            "buried_db": BURIED_DB,
             "tonal_jnd_db": TONAL_EXCESS_JND_DB,
             "pumping_jnd_db": PUMPING_JND_DB,
             "tuning_jnd_cents": TUNING_JND_CENTS,
@@ -1019,6 +1085,10 @@ where
         "stereo": stereo_json,
         "artifacts": artifacts_json,
     });
+    let mut report = report;
+    if !opts.include_hits {
+        compact_report(&mut report);
+    }
 
     Ok(HearSnapshot {
         report,
@@ -1871,7 +1941,6 @@ fn extract_melodic_hits(
 fn render_isolated_pad_mono<F>(
     project: &Project,
     track_id: &str,
-    track_idx: usize,
     pad_key: u8,
     start: u64,
     frames: usize,
@@ -1881,13 +1950,15 @@ fn render_isolated_pad_mono<F>(
 where
     F: FnMut(&Project, &mut EngineProject),
 {
+    // Only the target track: muted tracks would still be synthesized.
     let mut iso = project.clone();
+    iso.tracks.retain(|t| t.id == track_id);
     for t in &mut iso.tracks {
-        t.mute = t.id != track_id;
+        t.mute = false;
         t.solo = false;
     }
     let mut used_patterns: BTreeSet<String> = BTreeSet::new();
-    if let Some(track) = iso.tracks.get(track_idx) {
+    if let Some(track) = iso.tracks.first() {
         for clip in &track.clips {
             if let Clip::PatternClip { slot, .. } = clip {
                 if let Some(s) = iso.slots.get(slot) {
@@ -1906,12 +1977,16 @@ where
 
     let mut ep = compile_with_audio(&iso, HEAR_RATE, audio);
     attach_plugins(&iso, &mut ep);
-    let stems = render_offline_stems(&ep, HEAR_RATE, start, frames, BLOCK_FRAMES);
-    let stem_lr = stems
-        .tracks
-        .get(track_idx)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    let stems = render_offline_stems(
+        &ep,
+        HEAR_RATE,
+        start,
+        frames,
+        BLOCK_FRAMES,
+        &|b| b == 0,
+        false,
+    );
+    let stem_lr = stems.tracks.first().map(Vec::as_slice).unwrap_or(&[]);
     stereo_to_mono(stem_lr)
 }
 
@@ -2085,6 +2160,45 @@ fn clip_end(c: &Clip) -> u64 {
     }
 }
 
+/// `model.analyze_stereo` over every buffer, spread across the CPU cores.
+fn analyze_all(model: &AuditoryModel, bufs: &[&[f32]]) -> Vec<AuditoryRepresentation> {
+    // At most 4 at once: each analysis holds ~50 MB of scratch for a 3-min song.
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
+    let per = bufs.len().div_ceil(cores).max(1);
+    let mut out: Vec<Option<AuditoryRepresentation>> = bufs.iter().map(|_| None).collect();
+    std::thread::scope(|s| {
+        for (dst, src) in out.chunks_mut(per).zip(bufs.chunks(per)) {
+            s.spawn(move || {
+                for (o, b) in dst.iter_mut().zip(src) {
+                    *o = Some(model.analyze_stereo(b));
+                }
+            });
+        }
+    });
+    out.into_iter().flatten().collect()
+}
+
+/// Default (no `include_hits`) report: every agent call pays for these tokens,
+/// so drop per-hit examples, d' (a monotone copy of audibility_ratio) and all
+/// but the top 5 flams and beating pairs (already sorted, strongest first).
+fn compact_report(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            map.retain(|k, _| {
+                !matches!(k.as_str(), "worst_hits" | "worst_notes") && !k.ends_with("d_prime")
+            });
+            for key in ["flams", "unison_beating"] {
+                if let Some(Value::Array(a)) = map.get_mut(key) {
+                    a.truncate(5);
+                }
+            }
+            map.values_mut().for_each(compact_report);
+        }
+        Value::Array(a) => a.iter_mut().for_each(compact_report),
+        _ => {}
+    }
+}
+
 fn stereo_to_mono(lr: &[f32]) -> Vec<f32> {
     lr.chunks_exact(2).map(|c| 0.5 * (c[0] + c[1])).collect()
 }
@@ -2139,6 +2253,22 @@ fn note_tuning_to_json(n: &NoteTuning) -> Value {
         "midi_detune_cents": round2(n.midi_detune_cents),
         "instrument_cents": round2(n.instrument_cents),
     })
+}
+
+/// Widest oscillator detune (cents) an Osmium patch applies to itself; 0 for
+/// anything else (the os_* params only sound when `synth_model` is Osmium).
+fn oscillator_detune_cents(track: &Track) -> f64 {
+    match &track.kind {
+        TrackKind::Instrument {
+            instrument: Instrument::Synth { params },
+        } if params.get("synth_model").copied().unwrap_or(0.0) >= 0.5 => {
+            ["os_osc1_detune", "os_osc2_detune"]
+                .iter()
+                .map(|p| params.get(*p).copied().unwrap_or(0.0).abs())
+                .fold(0.0, f64::max)
+        }
+        _ => 0.0,
+    }
 }
 
 fn is_mono_synth(track: &Track) -> bool {
