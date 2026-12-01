@@ -75,7 +75,8 @@ Most AI music tools edit MIDI and mixer knobs blind. RamiWebDAW gives **every** 
 - **Seven perceptual domains in one call:** Gammatone P-center microtiming vs. grid & swing (plus cross-track flams), ISO 532-2 / 38-ERB loudness & limiter pumping, exact partial-loudness masking with track/reverb culprits, low-mid mud (150–500 Hz) & harshness (2–6 kHz), per-note tuning & unison beating, stereo & `< 150 Hz` mono phase compatibility, and clipping/DC/click detection.
 - **Closed-loop before/after diffs.** Passing `compare_moment` or `compare_branch` loudness-matches before vs. after (removing the "louder wins" bias), reports exact per-track deltas, and flags collateral regressions (newly buried tracks, added pumping, or clipping).
 - **Hearing, not taste.** `hear` reports what is *audible*, never what is "wrong" — a laid-back snare pocket or warm low-mid weight stays your call.
-- **Thresholds from published studies, not yet checked on our sounds.** The timing threshold is provisional until the blind listening kit (`site/listening-test/`) has been run; a blind LLM eval harness (`evals/hearing-abx.mjs`) is ready too.
+- **Thresholds from published studies, not yet checked on our sounds.** The timing threshold is provisional until enough people have taken the blind listening test; a blind LLM eval harness (`evals/hearing-abx.mjs`) is ready too.
+- **Help us test 🎧** Take the [late-snare listening test](https://ramigb.github.io/ramiwebdaw/listening-test/) in your browser (headphones, ~2 minutes) and send us your results. Every result makes the agents' ears more accurate.
 
 The full psychoacoustic guide, JND tables, and agent playbook are in [docs/hearing.md](docs/hearing.md).
 

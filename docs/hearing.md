@@ -21,7 +21,9 @@
 Most AI music tools are either **deaf** (editing MIDI and mixer knobs blind) or rely on **raw audio-input LLMs** (vendor-locked, uncalibrated, and unable to separate which track caused a problem in a dense mix). RamiWebDAW splits machine hearing into two clean layers:
 
 1. **Measure (exact, ground-truth):** Because the DAW owns the engine, MIDI notes, swing, stems, return buses, and master chain, it measures exact physical values — e.g. *"snare is 14.2 ms behind its intended groove point"* or *"Lead loses 58% of its loudness to Chords in 250–800 Hz"*.
-2. **Judge (scaled to human thresholds):** Every measurement is divided by a published human threshold (JND) for that phenomenon. These come from studies, not yet from listening tests on our own sounds; the timing threshold is marked `provisional` until the kit in `site/listening-test/` has been run.
+2. **Judge (scaled to human thresholds):** Every measurement is divided by a published human threshold (JND) for that phenomenon. These come from studies, not yet from listening tests on our own sounds; the timing threshold is marked `provisional` until enough people have taken the listening test.
+
+   > **Help us test! 🎧** Take the [late-snare listening test](https://ramigb.github.io/ramiwebdaw/listening-test/) in your browser: headphones, about 2 minutes, nothing to install. Then send us your results file (the page shows how). Every result makes the agents' ears more accurate.
    $$\text{audibility\_ratio} = \frac{|\text{deviation}|}{\text{JND}}$$
    Each finding is tagged with `audibility_ratio`, signal-detection $d'$, and one of four plain tiers:
    - **`imperceptible`** (`ratio < 0.5`): nobody hears this — leave it alone.
@@ -167,11 +169,13 @@ Every layer is validated against planted ground-truth edits through real command
 - `crates/headless/tests/listen.rs` — valid 16-bit stereo WAV at 24 kHz & 16 kHz, 30 s cap, sample-rate validation, MCP `ContentBlock::audio`.
 
 ### Human 2AFC Timing Calibration (`site/listening-test/`)
-Measure your own empirical timing JND on headphones and compare it directly against `hear`'s `1.0x JND` line:
+Measure your own empirical timing JND on headphones and compare it directly against `hear`'s `1.0x JND` line.
+
+**Anyone can help:** take it at https://ramigb.github.io/ramiwebdaw/listening-test/ and attach the downloaded JSON to a [GitHub issue](https://github.com/ramigb/ramiwebdaw/issues/new?title=Timing%20test%20results) named "Timing test results" (use a nickname; issues are public). The clips are pre-rendered and committed. To regenerate them locally:
 ```bash
 cargo run -p rdaw-headless --example gen_abx_timing -- site/listening-test/stimuli
 python3 -m http.server 8099 --directory site
-# Open http://127.0.0.1:8099
+# Open http://127.0.0.1:8099/listening-test/
 ```
 Includes **Condition 1** (Hats + Snare at 90 BPM — Friberg & Sundberg anchor) and **Condition 2** (Full Boom-Bap Groove at 90 BPM — Astra's late-snare test) with a 20-trial adaptive staircase mode and JSON export.
 
