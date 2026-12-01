@@ -1507,7 +1507,7 @@
         "type": "object"
       },
       {
-        "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont follow all gestures, other\ninstruments only `shift_ms`/`gate`. Some samples have vibrato\nalready. `hear` reads shifts as early/late. Undoable.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
+        "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont, Synth/Osmium and Resynth\nfollow all gestures; samplers and plugins only `shift_ms`/`gate`. Some samples have vibrato\nalready. `hear` reads shifts as early/late. Undoable.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
         "properties": {
           "args": {
             "properties": {

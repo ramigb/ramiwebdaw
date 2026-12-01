@@ -208,7 +208,7 @@ pub fn audition_instrument(
                 .min((f64::from(sr) * MAX_SECS) as u64)
                 .max(1) as usize;
             let mut pool = SynthPool::new();
-            pool.trigger(patch, 0, 0, gate, key, vel, 0.0, sr, DIRECT_BUS);
+            pool.trigger(patch, 0, 0, gate, key, vel, 0.0, sr, DIRECT_BUS, None);
             let mut stereo = vec![0.0f32; frames * 2];
             pool.render_into(&mut [], 0, frames, &mut stereo);
             let mut samples: Vec<f32> = stereo.chunks_exact(2).map(|c| c[0]).collect();
@@ -301,6 +301,7 @@ pub fn audition_instrument(
                 key,
                 vel,
                 0.0,
+                None,
                 |_| {},
             );
             let patches = [patch];

@@ -1626,6 +1626,7 @@ impl Engine {
                         event.detune,
                         self.sample_rate,
                         event.bus,
+                        event.gestures.as_deref().copied(),
                     );
                 }
             }
@@ -1670,6 +1671,7 @@ impl Engine {
                         event.key,
                         event.vel,
                         event.detune,
+                        event.gestures.as_deref().copied(),
                         &mut retire,
                     );
                 }

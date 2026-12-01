@@ -65,6 +65,44 @@ fn kit_pad_id(project: &Project, track: &str, key: u64) -> String {
 /// Returns the project plus its decoded [`AudioBuffers`] — the map
 /// must stay alive for the whole render (the AudioBuffers invariant
 /// makes a voice's `Arc` drop a refcount decrement, never a free).
+/// Every gesture at once (phase 2: synth-family voices follow them live).
+fn gestures() -> rdaw_core::NotePerformance {
+    rdaw_core::NotePerformance {
+        shift_ms: 3.0,
+        gate: Some(1.5),
+        bend: vec![[0.0, -100.0], [30.0, 0.0], [80.0, 200.0]],
+        vibrato: Some(rdaw_core::Vibrato {
+            delay_ms: 10.0,
+            ramp_ms: 20.0,
+            rate_hz: 6.0,
+            depth_cents: 30.0,
+            rate_end_hz: Some(7.0),
+        }),
+        expr: vec![[0.0, 0.3], [40.0, 1.0]],
+    }
+}
+
+fn perform_all(core: &mut Core, pattern: &str, ids: &serde_json::Value) {
+    let notes = ids
+        .as_array()
+        .expect("note_ids")
+        .iter()
+        .map(|id| rdaw_core::NoteGestures {
+            id: id.as_str().expect("id").into(),
+            gestures: Some(gestures()),
+        })
+        .collect();
+    core.dispatch(
+        Command::SetPerformance {
+            pattern: pattern.into(),
+            notes,
+            on: None,
+        },
+        user(),
+    )
+    .expect("set_performance");
+}
+
 fn busy_project() -> (Project, AudioBuffers) {
     let mut core = Core::new();
     core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
@@ -229,22 +267,26 @@ fn busy_project() -> (Project, AudioBuffers) {
         .expect("pattern_id")
         .to_string();
     let synth_slot = r.value["slot_id"].as_str().expect("slot_id").to_string();
-    core.dispatch(
-        Command::AddNotes {
-            pattern: synth_pattern,
-            notes: (0..40)
-                .map(|i| NewNote {
-                    key: 48 + i % 36,
-                    start: i * 6,
-                    len: 120,
-                    vel: None,
-                    detune: None,
-                })
-                .collect(),
-        },
-        user(),
-    )
-    .expect("add_notes synth");
+    let ids = core
+        .dispatch(
+            Command::AddNotes {
+                pattern: synth_pattern.clone(),
+                notes: (0..40)
+                    .map(|i| NewNote {
+                        key: 48 + i % 36,
+                        start: i * 6,
+                        len: 120,
+                        vel: None,
+                        detune: None,
+                    })
+                    .collect(),
+            },
+            user(),
+        )
+        .expect("add_notes synth")
+        .value["note_ids"]
+        .clone();
+    perform_all(&mut core, &synth_pattern, &ids);
     core.dispatch(
         Command::AddPatternClip {
             track: synth_track,
@@ -289,22 +331,26 @@ fn busy_project() -> (Project, AudioBuffers) {
             .expect("pattern_id")
             .to_string();
         let bass_slot = r.value["slot_id"].as_str().expect("slot_id").to_string();
-        core.dispatch(
-            Command::AddNotes {
-                pattern: bass_pattern,
-                notes: (0..20)
-                    .map(|i| NewNote {
-                        key: 33 + i % 12,
-                        start: i * 12,
-                        len: 240,
-                        vel: None,
-                        detune: None,
-                    })
-                    .collect(),
-            },
-            user(),
-        )
-        .expect("add_notes 808");
+        let ids = core
+            .dispatch(
+                Command::AddNotes {
+                    pattern: bass_pattern.clone(),
+                    notes: (0..20)
+                        .map(|i| NewNote {
+                            key: 33 + i % 12,
+                            start: i * 12,
+                            len: 240,
+                            vel: None,
+                            detune: None,
+                        })
+                        .collect(),
+                },
+                user(),
+            )
+            .expect("add_notes 808")
+            .value["note_ids"]
+            .clone();
+        perform_all(&mut core, &bass_pattern, &ids);
         core.dispatch(
             Command::AddPatternClip {
                 track: bass_track,
@@ -1002,7 +1048,10 @@ fn resynth_process_never_allocates() {
             row_lengths: BTreeMap::new(),
             notes,
             origin: PatternOrigin::Manual,
-            performance: Default::default(),
+            performance: rdaw_core::Performance {
+                on: true,
+                notes: (0..16).map(|i| (format!("n{i}"), gestures())).collect(),
+            },
         },
     );
     let mut slots = BTreeMap::new();

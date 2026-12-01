@@ -180,6 +180,8 @@ pub struct SynthEvent {
     /// The mixer bus the voice renders into — a track-bus index into
     /// [`Mixer::buses`] (the event's `track_index`).
     pub bus: u32,
+    /// Performed pitch/loudness gestures (boxed: most notes have none).
+    pub gestures: Option<Box<crate::perform::Gestures>>,
 }
 
 /// One DVN-1 "Osmium" modulation-matrix slot. Source ids: 0 off,
@@ -2069,13 +2071,10 @@ pub fn compile_with_audio(
                     let off = ((*start as f64 + off_pos - offset as f64) * ep.samples_per_tick)
                         .round()
                         .max(frame as f64) as u64;
-                    // Phase 1: synth-family voices follow only performance timing.
-                    let (frame, off) = crate::perform::frames(
-                        performed(pattern, &note.id),
-                        frame,
-                        off,
-                        sample_rate,
-                    );
+                    let perf = performed(pattern, &note.id);
+                    let (frame, off) = crate::perform::frames(perf, frame, off, sample_rate);
+                    let len_ms = off.saturating_sub(frame) as f64 * 1000.0 / f64::from(sample_rate);
+                    let gestures = crate::perform::Gestures::new(perf, len_ms).map(Box::new);
                     let off_frame = match ep.loop_region {
                         Some(l) if frame < l.end => off.min(l.end),
                         _ => off,
@@ -2096,6 +2095,7 @@ pub fn compile_with_audio(
                         detune: note.detune,
                         patch,
                         bus: track_index as u32,
+                        gestures,
                     });
                 }
             }

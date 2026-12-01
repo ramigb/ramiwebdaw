@@ -15,6 +15,18 @@ fn user() -> Origin {
 
 /// One GM flute A4 (440 Hz) quarter note at 120 bpm, optionally performed.
 fn project(gestures: Option<NotePerformance>, on: bool) -> Project {
+    let q = u64::from(PPQ);
+    build("gm_073", &[], &[(69, 0, q, gestures)], on)
+}
+
+/// One track of `preset` (with instrument `params`) playing `notes`
+/// (key, start, len, gestures) at 120 bpm.
+fn build(
+    preset: &str,
+    params: &[(&str, f64)],
+    notes: &[(u8, u64, u64, Option<NotePerformance>)],
+    on: bool,
+) -> Project {
     let mut core = Core::new_empty();
     core.dispatch(Command::SetTempo { bpm: 120.0 }, user())
         .unwrap();
@@ -22,7 +34,7 @@ fn project(gestures: Option<NotePerformance>, on: bool) -> Project {
         .dispatch(
             Command::AddTrack {
                 kind: "instrument".into(),
-                instrument_preset: Some("gm_073".into()),
+                instrument_preset: Some(preset.into()),
                 name: None,
                 index: None,
             },
@@ -33,6 +45,17 @@ fn project(gestures: Option<NotePerformance>, on: bool) -> Project {
         .as_str()
         .unwrap()
         .to_string();
+    for (param, v) in params {
+        core.dispatch(
+            Command::SetInstrumentParam {
+                track: track.clone(),
+                param: (*param).into(),
+                value: (*v).into(),
+            },
+            user(),
+        )
+        .unwrap();
+    }
     let r = core
         .dispatch(
             Command::CreatePattern {
@@ -45,33 +68,41 @@ fn project(gestures: Option<NotePerformance>, on: bool) -> Project {
         .unwrap();
     let pattern = r.value["pattern_id"].as_str().unwrap().to_string();
     let slot = r.value["slot_id"].as_str().unwrap().to_string();
-    let id = core
+    let ids = core
         .dispatch(
             Command::AddNotes {
                 pattern: pattern.clone(),
-                notes: vec![NewNote {
-                    key: 69,
-                    start: 0,
-                    len: u64::from(PPQ),
-                    vel: None,
-                    detune: None,
-                }],
+                notes: notes
+                    .iter()
+                    .map(|&(key, start, len, _)| NewNote {
+                        key: key.into(),
+                        start,
+                        len,
+                        vel: None,
+                        detune: None,
+                    })
+                    .collect(),
             },
             user(),
         )
         .unwrap()
-        .value["note_ids"][0]
-        .as_str()
-        .unwrap()
-        .to_string();
-    if let Some(g) = gestures {
+        .value["note_ids"]
+        .clone();
+    let performed: Vec<NoteGestures> = notes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| {
+            n.3.clone().map(|g| NoteGestures {
+                id: ids[i].as_str().unwrap().into(),
+                gestures: Some(g),
+            })
+        })
+        .collect();
+    if !performed.is_empty() {
         core.dispatch(
             Command::SetPerformance {
                 pattern,
-                notes: vec![NoteGestures {
-                    id,
-                    gestures: Some(g),
-                }],
+                notes: performed,
                 on: Some(on),
             },
             user(),
@@ -111,9 +142,16 @@ fn pitch_hz(x: &[f32], a: usize, b: usize) -> f64 {
             .map(|i| f64::from(seg[i] * seg[i + lag]))
             .sum::<f64>()
     };
-    let best = (lo..hi)
-        .max_by(|&l, &m| score(l).total_cmp(&score(m)))
-        .unwrap();
+    // The shortest lag close to the strongest: a saw scores as high one
+    // period further, which would read an octave low.
+    let scores: Vec<f64> = (lo..=hi).map(score).collect();
+    let max = scores.iter().copied().fold(f64::MIN, f64::max);
+    let best = (1..scores.len() - 1)
+        .find(|&i| {
+            scores[i] >= 0.9 * max && scores[i] >= scores[i - 1] && scores[i] >= scores[i + 1]
+        })
+        .unwrap_or(0)
+        + lo;
     f64::from(SR) / best as f64
 }
 
@@ -276,4 +314,124 @@ fn shift_moves_the_onset_and_keeps_the_written_note() {
         "plain {plain}, moved {moved}, want +{want}"
     );
     assert_eq!(p.patterns.values().next().unwrap().notes[0].start, 0);
+}
+
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+}
+
+/// Synth, Osmium (phase 2): an octave bend sounds an octave up, flat is
+/// byte-identical to no performance, and expr scales loudness.
+#[test]
+fn synth_and_osmium_follow_bend_and_expr() {
+    let q = u64::from(PPQ);
+    let (a, b) = (SR as usize / 10, SR as usize * 4 / 10);
+    for preset in ["synth_basic", "osmium"] {
+        let one = |g: Option<NotePerformance>, on| build(preset, &[], &[(69, 0, q, g)], on);
+        let plain = left(&render(&one(None, true)));
+        assert_eq!(
+            left(&render(&one(Some(octave_up()), false))),
+            plain,
+            "{preset}: flat = no performance"
+        );
+        let up = left(&render(&one(Some(octave_up()), true)));
+        let ratio = pitch_hz(&up, a, b) / pitch_hz(&plain, a, b);
+        assert!(
+            (ratio - 2.0).abs() < 0.06,
+            "{preset}: octave up, got ×{ratio}"
+        );
+        let half = NotePerformance {
+            expr: vec![[0.0, 0.5]],
+            ..Default::default()
+        };
+        let quiet = left(&render(&one(Some(half), true)));
+        let db = 20.0 * (rms(&quiet[a..b]) / rms(&plain[a..b])).log10();
+        assert!(
+            (db + 6.02).abs() < 0.5,
+            "{preset}: expr 0.5 is −6 dB, got {db}"
+        );
+    }
+}
+
+/// A mono legato handoff plays the new note's gestures, not the old ones.
+#[test]
+fn mono_legato_swaps_to_the_new_notes_gestures() {
+    let q = u64::from(PPQ);
+    let bend = |cents: f32| {
+        Some(NotePerformance {
+            bend: vec![[0.0, cents]],
+            ..Default::default()
+        })
+    };
+    // A4 +700 = E5 (659 Hz); C5 −1200 = C4 (262 Hz), overlapping → legato.
+    let p = build(
+        "synth_basic",
+        &[("mono", 1.0), ("glide_ms", 0.0)],
+        &[(69, 0, q, bend(700.0)), (72, q / 2, q, bend(-1200.0))],
+        true,
+    );
+    let x = left(&render(&p));
+    let ms = |m: usize| SR as usize * m / 1000;
+    let first = pitch_hz(&x, ms(50), ms(200));
+    let second = pitch_hz(&x, ms(300), ms(450));
+    assert!((first - 659.3).abs() < 20.0, "first note E5, got {first}");
+    assert!(
+        (second - 261.6).abs() < 10.0,
+        "second note C4, got {second}"
+    );
+}
+
+/// Resynth (phase 2): partials follow the bend; flat is byte-identical.
+#[test]
+fn resynth_follows_the_bend() {
+    use rdaw_core::{Instrument, Performance, ResynthModel, ResynthPartial, TrackKind};
+    let partials = (1..=6)
+        .map(|k| ResynthPartial {
+            freq_ratio: k as f32,
+            gain: 1.0,
+            env: vec![0.4 / k as f32; 8],
+        })
+        .collect();
+    let model = ResynthModel {
+        source_name: "test".into(),
+        f0_hz: 261.6256,
+        root_key: 60,
+        duration_sec: 1.0,
+        partials,
+        noise_bands: Vec::new(),
+        attack_audio: None,
+        attack_ms: 0.0,
+        brightness: 0.0,
+        decay_stretch: 1.0,
+        freeze_sec: Some(0.2),
+        morph_amount: 0.0,
+        morph_target: None,
+    };
+    let q = u64::from(PPQ);
+    let with = |g: Option<NotePerformance>, on: bool| {
+        let mut p = build("synth_basic", &[], &[(60, 0, 2 * q, None)], true);
+        p.tracks[0].kind = TrackKind::Instrument {
+            instrument: Instrument::Resynth {
+                model: model.clone(),
+            },
+        };
+        let pat = p.patterns.values_mut().next().unwrap();
+        let id = pat.notes[0].id.clone();
+        pat.performance = Performance {
+            on,
+            notes: g.into_iter().map(|g| (id.clone(), g)).collect(),
+        };
+        left(&render(&p))
+    };
+    let plain = with(None, true);
+    assert_eq!(
+        with(Some(octave_up()), false),
+        plain,
+        "flat = no performance"
+    );
+    let (a, b) = (SR as usize / 10, SR as usize * 4 / 10);
+    let flat = pitch_hz(&plain, a, b);
+    let up = pitch_hz(&with(Some(octave_up()), true), a, b);
+    assert!((flat - 261.6).abs() < 8.0, "flat C4, got {flat}");
+    assert!((up - 523.3).abs() < 16.0, "octave up, got {up}");
 }
