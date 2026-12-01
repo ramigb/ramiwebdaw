@@ -263,6 +263,49 @@ export default function PianoRoll(props: {
   let rulerCanvasEl: HTMLCanvasElement | undefined;
   let rulerWrapEl: HTMLDivElement | undefined;
   let scrollEl: HTMLDivElement | undefined;
+  /** Last tick a ruler press/drag sought to, so a drag seeks only when the step changes. */
+  let lastScrubTick: number | null = null;
+  const rulerSeek = (clientX: number) => {
+    const rect = rulerCanvasEl?.getBoundingClientRect();
+    const x = clientX - (rect?.left ?? 0);
+    const step = Math.max(0, Math.floor(x / pxPerStep()));
+    const tick = patternSongTick(props.context(), patternId(), step * STEP_TICKS);
+    if (tick === null) {
+      setError({
+        text: "This pattern isn't playing anywhere in the Playlist yet. Place it there (or unmute its clip, or make it the active alternative), then a ruler click plays from that spot.",
+      });
+      return;
+    }
+    if (tick === lastScrubTick) return;
+    lastScrubTick = tick;
+    setError(null);
+    props.seek?.(tick);
+  };
+  /** Middle-button drag pans the grid both ways (FL Studio style); view-only, no command. */
+  const startMiddlePan = (el: HTMLDivElement, e: PointerEvent) => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const left = el.scrollLeft;
+    const top = el.scrollTop;
+    el.setPointerCapture?.(e.pointerId);
+    el.classList.add("panning");
+    const move = (m: PointerEvent) => {
+      el.scrollLeft = left - (m.clientX - sx);
+      el.scrollTop = top - (m.clientY - sy);
+    };
+    const end = () => {
+      el.classList.remove("panning");
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", end);
+      el.removeEventListener("pointercancel", end);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+  };
   let rootEl: HTMLDivElement | undefined;
   let drag: Drag | null = null;
 
@@ -1880,24 +1923,15 @@ export default function PianoRoll(props: {
             ref={rulerWrapEl}
             class="piano-ruler-wrap"
             data-testid="piano-ruler"
-            title="Bar ruler — click to move the playhead to that step, in the first place this pattern sits in the Playlist."
-            onClick={(e) => {
-              const rect = rulerCanvasEl?.getBoundingClientRect();
-              const x = e.clientX - (rect?.left ?? 0);
-              const step = Math.max(0, Math.floor(x / pxPerStep()));
-              const tick = patternSongTick(
-                props.context(),
-                patternId(),
-                step * STEP_TICKS,
-              );
-              if (tick === null) {
-                setError({
-                  text: "This pattern isn't playing anywhere in the Playlist yet. Place it there (or unmute its clip, or make it the active alternative), then a ruler click plays from that spot.",
-                });
-                return;
-              }
-              setError(null);
-              props.seek?.(tick);
+            title="Bar ruler — click or drag to move the playhead, in the first place this pattern sits in the Playlist."
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+              lastScrubTick = null;
+              rulerSeek(e.clientX);
+            }}
+            onPointerMove={(e) => {
+              if ((e.buttons & 1) !== 0) rulerSeek(e.clientX);
             }}
           >
             <canvas
@@ -1943,10 +1977,17 @@ export default function PianoRoll(props: {
             ref={(el) => {
               scrollEl = el;
               el.addEventListener("wheel", onZoomWheel, { passive: false });
+              el.addEventListener("pointerdown", (e) => startMiddlePan(el, e), {
+                capture: true,
+              });
+              // Stops the browser's middle-click autoscroll/paste.
+              el.addEventListener("mousedown", (e) => {
+                if (e.button === 1) e.preventDefault();
+              });
             }}
             class="piano-scroll"
             data-testid="piano-scroll"
-            title="Use the toolbar tools: Select moves and marquee-selects without drawing, Pencil draws on empty-space clicks, Eraser removes notes. In Select and Pencil, drag a note to move it and its right edge to resize; right-click erases in every tool. Delete removes, Ctrl+D duplicates."
+            title="Use the toolbar tools: Select moves and marquee-selects without drawing, Pencil draws on empty-space clicks, Eraser removes notes. In Select and Pencil, drag a note to move it and its right edge to resize; right-click erases in every tool. Hold the middle mouse button and drag to pan. Delete removes, Ctrl+D duplicates."
             style={{ position: "relative" }}
             onScroll={() => {
               // The ruler and velocity lane track the grid's horizontal

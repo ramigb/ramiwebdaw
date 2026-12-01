@@ -1174,7 +1174,7 @@ describe("piano ruler", () => {
     await waitFor(() => utils.getByTestId("piano-ruler"));
 
     // jsdom's canvas rect is all zeros: clientX is the canvas x.
-    fireEvent.click(utils.getByTestId("piano-ruler"), { clientX: xForTick(960) });
+    fireEvent.pointerDown(utils.getByTestId("piano-ruler"), { clientX: xForTick(960) });
     await waitFor(() =>
       expect(utils.getByTestId("piano-error").textContent).toContain(
         "isn't playing anywhere in the Playlist yet",
@@ -1190,10 +1190,34 @@ describe("piano ruler", () => {
       args: { track: trackId, slot: Object.keys(ctx.project.slots)[0], start: 3840 },
     });
     await waitFor(() => {
-      fireEvent.click(utils.getByTestId("piano-ruler"), {
+      fireEvent.pointerDown(utils.getByTestId("piano-ruler"), {
         clientX: xForTick(960),
       });
       expect(seek).toHaveBeenCalledWith(3840 + 960);
     });
+
+    // Dragging along the ruler scrubs: one seek per new step, none for the same step.
+    seek.mockClear();
+    const ruler = utils.getByTestId("piano-ruler");
+    fireEvent.pointerMove(ruler, { clientX: xForTick(1920), buttons: 1 });
+    fireEvent.pointerMove(ruler, { clientX: xForTick(1920) + 1, buttons: 1 });
+    fireEvent.pointerMove(ruler, { clientX: xForTick(2880), buttons: 0 });
+    expect(seek.mock.calls).toEqual([[3840 + 1920]]);
+  });
+
+  it("middle-button drag pans the grid both ways without dispatching", async () => {
+    const { transport, getByTestId } = await renderRoll();
+    const spy = vi.spyOn(transport, "dispatch");
+    const scroll = getByTestId("piano-scroll");
+    scroll.scrollLeft = 300;
+    scroll.scrollTop = 500;
+    fireEvent.pointerDown(getByTestId("piano-canvas"), { button: 1, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(scroll, { clientX: 60, clientY: 130 });
+    expect(scroll.scrollLeft).toBe(340);
+    expect(scroll.scrollTop).toBe(470);
+    fireEvent.pointerUp(scroll, { button: 1 });
+    fireEvent.pointerMove(scroll, { clientX: 0, clientY: 0 });
+    expect(scroll.scrollLeft).toBe(340);
+    expect(spy).not.toHaveBeenCalled();
   });
 });
