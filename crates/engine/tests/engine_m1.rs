@@ -314,6 +314,7 @@ fn compile_skips_bad_refs_without_panic() {
             swing: 0.0,
             row_lengths: Default::default(),
             origin: PatternOrigin::Manual,
+            performance: Default::default(),
             notes: vec![
                 Note {
                     id: "n1".to_string(),

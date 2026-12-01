@@ -1616,6 +1616,32 @@ input[type="range"] {
   gap: var(--space-1);
 }
 
+/* Performed/Flat A/B switch: violet (AI) while the performance plays. */
+.piano-perf {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.piano-perf svg {
+  width: 14px;
+  height: 14px;
+}
+
+.piano-perf[aria-pressed="true"] {
+  border-color: var(--accent-ai);
+  background: var(--accent-ai-dim);
+  color: var(--accent-ai-bright);
+}
+
 .piano-field {
   display: flex;
   align-items: center;

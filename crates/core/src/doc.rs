@@ -137,7 +137,9 @@
 //! `{"type":"dice","parent":…,"seed":…,"strength":…,"focus":…}`),
 //! `"row_lengths"` `LoroMap` of `"<midi-key>"` →
 //! `i64` row step counts (absent = every row uses the pattern's step
-//! count), `"notes"` `LoroList` of note maps.
+//! count), `"notes"` `LoroList` of note maps, `"perf_on"` bool
+//! (absent = true) and `"perf"` `LoroMap` of note id → [`NotePerformance`]
+//! JSON string (the performance layer, `set_performance`).
 //!
 //! Note map: `"id"` string, `"key"` `i64` (0–127), `"start"` `i64` ticks,
 //! `"len"` `i64` ticks (> 0), `"vel"` `f64` 0–1, `"detune"` `f64` semitones.
@@ -194,20 +196,20 @@ use crate::model::MELODIC_ROOT_DEFAULT;
 use crate::model::{
     slicer_max_markers, AudioDerivation, AudioFile, AutomationLane, AutomationPoint,
     AutomationTarget, ChatMsg, ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument,
-    KeySignature, LoopRegion, Metronome, Note, Pad, PadMode, Pattern, PatternOrigin, PluginRef,
-    Project, ResynthModel, ResynthMorphTarget, ResynthPartial, ReturnBus, SamplerMode, Section,
-    Slot, Strip, Take, Track, TrackKind, TrackRole, AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX,
-    CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS, CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB,
-    DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT, DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN,
-    DEFAULT_TEMPO, DEFAULT_VELOCITY, ENERGY_POINTS_MAX, FADE_CURVES, NAME_MAX_CHARS,
-    PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX, PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB,
-    PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX, PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS,
-    PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN, PATTERN_LEN_STEP, RESYNTH_ATTACK_MAX_MS,
-    RESYNTH_BRIGHTNESS_MAX, RESYNTH_BRIGHTNESS_MIN, RESYNTH_DECAY_MAX, RESYNTH_DECAY_MIN,
-    RESYNTH_MAX_ENV_POINTS, RESYNTH_MAX_PARTIALS, RESYNTH_NOISE_BANDS, RESYNTH_PARTIAL_GAIN_MAX,
-    SCHEMA_VERSION, SEND_MAX_DB, SEND_MIN_DB, SLICER_ROOT_DEFAULT, STEP_TICKS, STRIP_FX_MAX,
-    STRIP_PAN_MAX, STRIP_PAN_MIN, STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN,
-    TRACK_COLOR_COUNT,
+    KeySignature, LoopRegion, Metronome, Note, NotePerformance, Pad, PadMode, Pattern,
+    PatternOrigin, Performance, PluginRef, Project, ResynthModel, ResynthMorphTarget,
+    ResynthPartial, ReturnBus, SamplerMode, Section, Slot, Strip, Take, Track, TrackKind,
+    TrackRole, AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
+    CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_FADE_CURVE, DEFAULT_KEY_ROOT,
+    DEFAULT_KEY_SCALE, DEFAULT_NAME, DEFAULT_PATTERN_LEN, DEFAULT_TEMPO, DEFAULT_VELOCITY,
+    ENERGY_POINTS_MAX, FADE_CURVES, NAME_MAX_CHARS, PAD_ATTACK_MAX_MS, PAD_CHOKE_MAX,
+    PAD_DECAY_MAX_MS, PAD_GAIN_MAX_DB, PAD_GAIN_MIN_DB, PAD_PAN_MAX, PAD_PAN_MIN, PAD_PITCH_MAX,
+    PAD_PITCH_MIN, PAD_RELEASE_DEFAULT_MS, PAD_RELEASE_MAX_MS, PATTERN_LEN_MAX, PATTERN_LEN_MIN,
+    PATTERN_LEN_STEP, RESYNTH_ATTACK_MAX_MS, RESYNTH_BRIGHTNESS_MAX, RESYNTH_BRIGHTNESS_MIN,
+    RESYNTH_DECAY_MAX, RESYNTH_DECAY_MIN, RESYNTH_MAX_ENV_POINTS, RESYNTH_MAX_PARTIALS,
+    RESYNTH_NOISE_BANDS, RESYNTH_PARTIAL_GAIN_MAX, SCHEMA_VERSION, SEND_MAX_DB, SEND_MIN_DB,
+    SLICER_ROOT_DEFAULT, STEP_TICKS, STRIP_FX_MAX, STRIP_PAN_MAX, STRIP_PAN_MIN,
+    STRIP_VOLUME_MAX_DB, STRIP_VOLUME_MIN_DB, TEMPO_MAX, TEMPO_MIN, TRACK_COLOR_COUNT,
 };
 use crate::params::{synth_param, ParamKind, SYNTH_PARAMS};
 use crate::theory;
@@ -4078,6 +4080,7 @@ fn read_pattern(
     let origin = read_pattern_origin(m, &ctx, warnings);
     let row_lengths = read_row_lengths(m, &ctx, length_ticks / STEP_TICKS, warnings);
     let notes = read_notes(m, &ctx, warnings);
+    let performance = read_performance(m, &ctx, &notes, warnings);
     Some(Pattern {
         id: key.to_string(),
         name,
@@ -4086,7 +4089,70 @@ fn read_pattern(
         row_lengths,
         notes,
         origin,
+        performance,
     })
+}
+
+/// Largest stored gesture JSON per note; bigger entries are dropped.
+const PERF_ENTRY_MAX_BYTES: usize = 16 * 1024;
+
+/// The pattern's `perf_on` bool + `perf` map (note id → gesture JSON
+/// string) → [`Performance`]. Untrusted: bad JSON or oversize entries are
+/// dropped with a warning, out-of-range values are clamped, and ids of
+/// notes that no longer exist are dropped silently.
+fn read_performance(
+    m: &LoroMap,
+    ctx: &str,
+    notes: &[Note],
+    warnings: &mut Vec<String>,
+) -> Performance {
+    let on = opt_bool(m, "perf_on", ctx, warnings).unwrap_or(true);
+    let mut out = Performance {
+        on,
+        notes: BTreeMap::new(),
+    };
+    let pm = match m.get("perf") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => return out,
+        Some(ValueOrContainer::Container(Container::Map(pm))) => pm,
+        Some(other) => {
+            warnings.push(format!(
+                "{ctx}.perf is {}, expected a map; ignored",
+                describe(&other)
+            ));
+            return out;
+        }
+    };
+    let ids: std::collections::HashSet<&str> = notes.iter().map(|n| n.id.as_str()).collect();
+    pm.for_each(|id, el| {
+        if !ids.contains(id) {
+            return;
+        }
+        let s = match el {
+            ValueOrContainer::Value(LoroValue::String(s)) => s,
+            _ => {
+                warnings.push(format!("{ctx}.perf[\"{id}\"] is not a string; dropped"));
+                return;
+            }
+        };
+        if s.len() > PERF_ENTRY_MAX_BYTES {
+            warnings.push(format!(
+                "{ctx}.perf[\"{id}\"] is {} bytes; dropped",
+                s.len()
+            ));
+            return;
+        }
+        match serde_json::from_str::<NotePerformance>(&s) {
+            Ok(mut p) => {
+                if !p.problems().is_empty() {
+                    warnings.push(format!("{ctx}.perf[\"{id}\"] out of range; clamped"));
+                }
+                p.clamp();
+                out.notes.insert(id.to_string(), p);
+            }
+            Err(e) => warnings.push(format!("{ctx}.perf[\"{id}\"] is invalid ({e}); dropped")),
+        }
+    });
+    out
 }
 
 /// The pattern's `origin` string → [`PatternOrigin`]: `"manual"` or the

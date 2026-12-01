@@ -92,6 +92,7 @@ pub fn render_osmium_note(
                 detune: detune_semis,
             }],
             origin: PatternOrigin::Manual,
+            performance: Default::default(),
         },
     );
     let mut slots = BTreeMap::new();

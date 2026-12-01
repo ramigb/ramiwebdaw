@@ -800,6 +800,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -1051,6 +1132,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -1302,6 +1424,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -1555,6 +1758,47 @@
               "end"
             ],
             "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
+            ],
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -1579,6 +1823,612 @@
       },
       "kind": "command",
       "name": "update_notes"
+    },
+    {
+      "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont follow all gestures, other\ninstruments only `shift_ms`/`gate`. Some samples have vibrato\nalready. `hear` reads shifts as early/late. Undoable.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
+      "input_schema": {
+        "$defs": {
+          "AutoSliceMethod": {
+            "description": "`auto_slice`'s `method` — where the slice markers come from.\nSerializes as the snake_case strings `\"transients\"`/`\"grid\"`.",
+            "oneOf": [
+              {
+                "const": "transients",
+                "description": "Onset detection (`rdaw_analysis::onsets`) over the sliced\nfile's mono mixdown — one marker per detected transient.",
+                "type": "string"
+              },
+              {
+                "const": "grid",
+                "description": "`count` evenly spaced markers across the file's duration,\nstarting at 0.",
+                "type": "string"
+              }
+            ]
+          },
+          "AutomationPoint": {
+            "description": "One breakpoint of an [`AutomationLane`]: the target's value at a\ntick, linear to the next point.",
+            "properties": {
+              "ticks": {
+                "description": "Position on the track timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "The target's value at `ticks` — in the target's native units\n(dB for volume/send, −1–1 for pan, the param's units otherwise).",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "ticks",
+              "value"
+            ],
+            "type": "object"
+          },
+          "AutomationTarget": {
+            "description": "What an [`AutomationLane`] drives — serde-tagged by `\"kind\"`\n(`\"volume\"`, `\"pan\"`, `\"send\"`, `\"instrument_param\"`,\n`\"effect_param\"`). Every target lives on the lane's own track;\n`send` resolves against `project.returns` by id.",
+            "oneOf": [
+              {
+                "description": "The track's strip volume in dB\n([`STRIP_VOLUME_MIN_DB`]..=[`STRIP_VOLUME_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "volume",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The track's strip pan ([`STRIP_PAN_MIN`]..=[`STRIP_PAN_MAX`]).",
+                "properties": {
+                  "kind": {
+                    "const": "pan",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The send level into one return bus in dB\n([`SEND_MIN_DB`]..=[`SEND_MAX_DB`]).",
+                "properties": {
+                  "kind": {
+                    "const": "send",
+                    "type": "string"
+                  },
+                  "return_id": {
+                    "description": "The return bus the send feeds (a `project.returns[].id`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "return_id"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One numeric param of the track's instrument: a\n[`crate::params::SYNTH_PARAMS`] id on a synth, or `\"root\"`\n(0–127) on a melodic sampler. Kits, slicers and audio tracks\nhave no automatable instrument params.",
+                "properties": {
+                  "kind": {
+                    "const": "instrument_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "The param id — the valid ids depend on the instrument kind\n(`list_param_descriptors` reports them).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One param of an effect on the track's strip.",
+                "properties": {
+                  "effect": {
+                    "description": "The effect id (a `strip.fx[].id` on the same track).",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "effect_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "A param id of that effect's kind (`list_effect_kinds`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "effect",
+                  "param"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "EnergyPoint": {
+            "description": "One breakpoint of the project's energy curve (see\n[`Project::energy`]): the value at `tick`, linear to the next point.\nValidity invariants (kept by `set_energy_points` and materialize):\nsorted by `tick`, unique ticks, `value` in 0..=1, at most\n[`ENERGY_POINTS_MAX`] points.",
+            "properties": {
+              "tick": {
+                "description": "Position on the song timeline in ticks (PPQ 960, 4/4: 1 bar =\n3840, one 16th step = 240).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "description": "Energy at `tick`, 0..=1: 0 = sparse (little playing), 1 = full\n(everything playing).",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "tick",
+              "value"
+            ],
+            "type": "object"
+          },
+          "NewNote": {
+            "description": "One note for [`Command::AddNotes`] — see that command's description for\nranges and the meaning of each field.",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "Pitch offset in semitones; default 0.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "len": {
+                "description": "Note length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Start offset in ticks from the pattern start, < the pattern's\n`length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "vel": {
+                "default": null,
+                "description": "Velocity 0–1; default 0.8.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "start",
+              "len"
+            ],
+            "type": "object"
+          },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
+          "NoteUpdate": {
+            "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
+            "properties": {
+              "detune": {
+                "default": null,
+                "description": "New pitch offset in semitones.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Id of the note to change (from `add_notes` → `note_ids` or\n`get_pattern` → `notes[].id`).",
+                "type": "string"
+              },
+              "key": {
+                "default": null,
+                "description": "New MIDI note number, 0–127.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "len": {
+                "default": null,
+                "description": "New length in ticks, ≥ 1.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start": {
+                "default": null,
+                "description": "New start offset in ticks, < the pattern's `length_ticks`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "vel": {
+                "default": null,
+                "description": "New velocity, 0–1.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "PadMode": {
+            "description": "How a pad plays its sample. Serializes as `\"one_shot\"` or `\"gated\"`.",
+            "oneOf": [
+              {
+                "const": "one_shot",
+                "description": "Play the sample to the end regardless of the note length (default).",
+                "type": "string"
+              },
+              {
+                "const": "gated",
+                "description": "Stop the sample at note-off (the release stage still applies).",
+                "type": "string"
+              }
+            ]
+          },
+          "PartialGainEdit": {
+            "description": "One per-partial gain edit for `sculpt_resynth`.",
+            "properties": {
+              "gain": {
+                "description": "Linear gain multiplier (`0.0..=4.0`; `1.0` = original, `0.0` = muted).",
+                "format": "double",
+                "type": "number"
+              },
+              "index": {
+                "description": "0-based partial index in `model.partials` (`0..partials.len()`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index",
+              "gain"
+            ],
+            "type": "object"
+          },
+          "PreviewParamTarget": {
+            "description": "Which continuous parameter a [`Command::PreviewParam`] moves.\n\nThe variants mirror the committed setters they validate against:\n`set_track_volume`, `set_track_pan`, `set_send`, `set_effect_param`\nand `set_instrument_param`. Values use the same native units and\nranges as those commands.",
+            "oneOf": [
+              {
+                "description": "A strip fader: a track id, a return-bus id, or `\"master\"`.",
+                "properties": {
+                  "kind": {
+                    "const": "track_volume",
+                    "type": "string"
+                  },
+                  "track": {
+                    "description": "Id of the strip to move.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "track"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A strip pan knob: a track id, a return-bus id, or `\"master\"`.",
+                "properties": {
+                  "kind": {
+                    "const": "track_pan",
+                    "type": "string"
+                  },
+                  "track": {
+                    "description": "Id of the strip to move.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "track"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A track send into a return bus.",
+                "properties": {
+                  "kind": {
+                    "const": "send",
+                    "type": "string"
+                  },
+                  "return_id": {
+                    "description": "Id of the return bus the send feeds.",
+                    "type": "string"
+                  },
+                  "track": {
+                    "description": "Id of the sending track.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "track",
+                  "return_id"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One parameter of a built-in or Pandora effect slot.",
+                "properties": {
+                  "effect": {
+                    "description": "Id of the effect slot.",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "effect_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "Effect param id.",
+                    "type": "string"
+                  },
+                  "track": {
+                    "description": "Id of the strip holding the effect: a track, return, or `\"master\"`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "track",
+                  "effect",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "One numeric parameter of a synth instrument.",
+                "properties": {
+                  "kind": {
+                    "const": "instrument_param",
+                    "type": "string"
+                  },
+                  "param": {
+                    "description": "Synth param id.",
+                    "type": "string"
+                  },
+                  "track": {
+                    "description": "Id of the instrument track.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "track",
+                  "param"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "SecRange": {
+            "description": "A range in seconds for `analyze_audio`'s `range` arg:\n`[start_sec, end_sec)` into the analyzed material — the file for an\naudio id, the clip's played region for a clip id. `end_sec` must be\n> `start_sec`, both ≥ 0.",
+            "properties": {
+              "end_sec": {
+                "description": "End in seconds (exclusive), > `start_sec`.",
+                "format": "double",
+                "type": "number"
+              },
+              "start_sec": {
+                "description": "Start in seconds (inclusive), ≥ 0.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "start_sec",
+              "end_sec"
+            ],
+            "type": "object"
+          },
+          "TickRange": {
+            "description": "A tick range for [`Command::Show`]'s `range` arg: `[start, end)` on\nthe timeline (PPQ 960, 4/4: 1 bar = 3840); `end` must be > `start`.",
+            "properties": {
+              "end": {
+                "description": "Tick after the last visible one (exclusive), > `start`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "First visible tick (inclusive), ≥ 0.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "notes": {
+            "default": [],
+            "description": "Notes to set or clear.",
+            "items": {
+              "$ref": "#/$defs/NoteGestures"
+            },
+            "type": "array"
+          },
+          "on": {
+            "default": null,
+            "description": "Omitted = unchanged.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "pattern": {
+            "description": "Id of an existing pattern.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "kind": "command",
+      "name": "set_performance"
     },
     {
       "description": "Set a pattern's swing amount.\n\n`pattern`: id of an existing pattern (a key of\n`get_context` → `project.patterns`; an unknown id errors and lists\nthe valid ones). `amount`: swing 0–1 inclusive — 0 is straight,\n1 is maximum swing. Swing delays every 2nd 16th step at playback;\nit is not baked into the notes. Returns `{\"swing\":<amount>}`.\nUndoable.\n\nExample: `{\"cmd\":\"set_swing\",\"args\":{\"pattern\":\"p3f9k1\",\"amount\":0.5}}`",
@@ -2767,6 +3617,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -3018,6 +3949,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -3267,6 +4239,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -3518,6 +4571,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -3850,6 +4944,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -4101,6 +5276,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -4604,6 +5820,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -4855,6 +6152,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -5662,6 +7000,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -5913,6 +7332,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -6135,6 +7595,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -6386,6 +7927,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -6901,6 +8483,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -7152,6 +8815,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -7634,6 +9338,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -7885,6 +9670,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -8124,6 +9950,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -8375,6 +10282,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -8603,6 +10551,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -8854,6 +10883,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -9096,6 +11166,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -9347,6 +11498,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -9621,6 +11813,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -9872,6 +12145,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -10113,6 +12427,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -10364,6 +12759,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -10677,6 +13113,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -10928,6 +13445,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -11306,6 +13864,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -11557,6 +14196,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }
@@ -11814,6 +14494,87 @@
             ],
             "type": "object"
           },
+          "NoteGestures": {
+            "description": "A note's gestures.",
+            "properties": {
+              "gestures": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NotePerformance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "`null` clears."
+              },
+              "id": {
+                "description": "Note id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "NotePerformance": {
+            "additionalProperties": false,
+            "description": "One note's gestures; all optional.",
+            "properties": {
+              "bend": {
+                "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "expr": {
+                "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+                "items": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "gate": {
+                "description": "Length × written, 0.05–16.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "shift_ms": {
+                "description": "Ms late (+) or early (−), ±2000.",
+                "format": "float",
+                "type": "number"
+              },
+              "vibrato": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Vibrato"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Added to `bend`."
+              }
+            },
+            "type": "object"
+          },
           "NoteUpdate": {
             "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
             "properties": {
@@ -12065,6 +14826,47 @@
             "required": [
               "start",
               "end"
+            ],
+            "type": "object"
+          },
+          "Vibrato": {
+            "additionalProperties": false,
+            "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+            "properties": {
+              "delay_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "depth_cents": {
+                "description": "Peak cents, 0–200.",
+                "format": "float",
+                "type": "number"
+              },
+              "ramp_ms": {
+                "default": 0.0,
+                "description": "0–12000.",
+                "format": "float",
+                "type": "number"
+              },
+              "rate_end_hz": {
+                "description": "Rate at the note end.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "description": "0.5–12.",
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "rate_hz",
+              "depth_cents"
             ],
             "type": "object"
           }

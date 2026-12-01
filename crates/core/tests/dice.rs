@@ -142,6 +142,7 @@ fn drum_pattern() -> Pattern {
         row_lengths: BTreeMap::new(),
         notes,
         origin: PatternOrigin::Manual,
+        performance: Default::default(),
     }
 }
 
@@ -160,6 +161,7 @@ fn melodic_pattern() -> Pattern {
         row_lengths: BTreeMap::new(),
         notes,
         origin: PatternOrigin::Manual,
+        performance: Default::default(),
     }
 }
 

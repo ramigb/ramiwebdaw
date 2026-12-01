@@ -33,6 +33,7 @@ fn project_with_resynth(model: ResynthModel, key: u8, len_ticks: u64) -> Project
                 detune: 0.0,
             }],
             origin: PatternOrigin::Manual,
+            performance: Default::default(),
         },
     );
     let mut slots = BTreeMap::new();

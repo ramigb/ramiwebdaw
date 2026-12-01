@@ -1002,6 +1002,7 @@ fn resynth_process_never_allocates() {
             row_lengths: BTreeMap::new(),
             notes,
             origin: PatternOrigin::Manual,
+            performance: Default::default(),
         },
     );
     let mut slots = BTreeMap::new();

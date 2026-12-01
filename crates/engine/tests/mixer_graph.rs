@@ -45,6 +45,7 @@ fn project_with_strip(strip: Strip) -> Project {
             })
             .collect(),
         origin: PatternOrigin::Manual,
+        performance: Default::default(),
     };
     let mut project = Project {
         tempo_bpm: 120.0,

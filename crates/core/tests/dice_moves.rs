@@ -32,6 +32,7 @@ fn pattern(notes: Vec<Note>, len: u64) -> Pattern {
         row_lengths: BTreeMap::new(),
         notes,
         origin: PatternOrigin::Manual,
+        performance: Default::default(),
     }
 }
 

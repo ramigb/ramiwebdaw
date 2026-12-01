@@ -27,8 +27,8 @@ use serde_json::{json, Value};
 
 use crate::capture::{self, BeatHit, BeatLabel, HumNote};
 use crate::command::{
-    AutoSliceMethod, Command, NewNote, NoteUpdate, PartialGainEdit, PreviewParamTarget, Query,
-    SecRange, TickRange,
+    AutoSliceMethod, Command, NewNote, NoteGestures, NoteUpdate, PartialGainEdit,
+    PreviewParamTarget, Query, SecRange, TickRange,
 };
 use crate::conflict::{self, Conflict};
 use crate::dice;
@@ -49,7 +49,7 @@ use crate::media;
 use crate::model::{
     mean_energy, slicer_max_markers, AudioFile, AutomationLane, AutomationPoint, AutomationTarget,
     ChatRole, Clip, Effect, EffectKind, EnergyPoint, Instrument, Note, Pad, PadMode, Pattern,
-    PatternOrigin, PluginRef, PluginSlot, Project, ResynthModel, ResynthMorphTarget,
+    PatternOrigin, Performance, PluginRef, PluginSlot, Project, ResynthModel, ResynthMorphTarget,
     ResynthPartial, ReturnBus, SamplerMode, Slot, Strip, Take, Track, TrackKind, TrackRole,
     AUTOMATION_LANES_MAX, AUTOMATION_POINTS_MAX, BAR_TICKS, CHAT_CHIP_MAX_CHARS, CHAT_MAX_CHIPS,
     CHAT_TEXT_MAX_CHARS, CLIP_GAIN_MAX_DB, CLIP_GAIN_MIN_DB, DEFAULT_PATTERN_LEN, DEFAULT_VELOCITY,
@@ -1541,6 +1541,9 @@ impl Core {
             }
             Command::UpdateNotes { pattern, updates } => {
                 self.update_notes(&pattern, &updates, &origin)
+            }
+            Command::SetPerformance { pattern, notes, on } => {
+                self.set_performance(&pattern, &notes, on, &origin)
             }
             Command::SetSwing { pattern, amount } => self.set_swing(&pattern, amount, &origin),
             Command::SetPatternLength {
@@ -4984,6 +4987,7 @@ impl Core {
                 new_pat.length_ticks = length;
                 new_pat.notes = notes;
                 new_pat.origin = kind.origin();
+                new_pat.performance = Performance::default();
                 let index = sl.variants.len();
                 let sid = sl.id.clone();
                 let pid_in = pat_id.clone();
@@ -5009,6 +5013,7 @@ impl Core {
                     row_lengths: BTreeMap::new(),
                     notes,
                     origin: kind.origin(),
+                    performance: Performance::default(),
                 };
                 let slot_id = self.next_id();
                 let clip_id = self.next_id();
@@ -7245,6 +7250,92 @@ impl Core {
         )?;
         Ok(DispatchOk {
             value: json!({ "updated": updated }),
+            changed: true,
+        })
+    }
+
+    /// `set_performance`: validates the pattern, note ids and gesture
+    /// ranges, then writes the note gestures and/or `perf_on` in ONE commit.
+    fn set_performance(
+        &mut self,
+        pattern: &str,
+        notes: &[NoteGestures],
+        on: Option<bool>,
+        origin: &Origin,
+    ) -> Result<DispatchOk, CoreError> {
+        if notes.is_empty() && on.is_none() {
+            return Err(invalid_args(
+                "set_performance needs `notes` (at least one {id, gestures}) and/or `on`",
+            ));
+        }
+        let project = self.doc.materialize().project;
+        let pat = project
+            .patterns
+            .get(pattern)
+            .ok_or_else(|| unknown_pattern_err(&project, pattern))?;
+        let existing: HashSet<&str> = pat.notes.iter().map(|n| n.id.as_str()).collect();
+        for (i, n) in notes.iter().enumerate() {
+            if !existing.contains(n.id.as_str()) {
+                return Err(invalid_args(format!(
+                    "notes[{i}].id \"{}\" is not a note in pattern \"{pattern}\". Valid note ids: {}",
+                    n.id,
+                    valid_note_ids(pat)
+                )));
+            }
+            if let Some(g) = &n.gestures {
+                let problems = g.problems();
+                if !problems.is_empty() {
+                    return Err(invalid_args(format!(
+                        "notes[{i}].gestures: {}",
+                        problems.join("; ")
+                    )));
+                }
+            }
+        }
+        // Per-note keys, so peers editing different notes both win.
+        let mut performed: HashSet<&str> =
+            pat.performance.notes.keys().map(String::as_str).collect();
+        let changes: Vec<(String, Option<String>)> = notes
+            .iter()
+            .map(|n| match &n.gestures {
+                Some(g) => {
+                    performed.insert(n.id.as_str());
+                    let mut g = g.clone();
+                    g.clamp();
+                    (
+                        n.id.clone(),
+                        Some(serde_json::to_string(&g).unwrap_or_default()),
+                    )
+                }
+                None => {
+                    performed.remove(n.id.as_str());
+                    (n.id.clone(), None)
+                }
+            })
+            .collect();
+        let on_now = on.unwrap_or(pat.performance.on);
+        let pat_id = pat.id.clone();
+        let label = format!("Set performance of \"{}\"", pat.name);
+        let value = json!({ "performed": performed.len(), "on": on_now });
+        self.commit(origin.clone(), &label, move |root| {
+            let pm = pattern_map(root, &pat_id)?;
+            if let Some(on) = on {
+                pm.insert("perf_on", on)?;
+            }
+            let m = match pm.get("perf") {
+                Some(ValueOrContainer::Container(Container::Map(m))) => m,
+                _ => pm.insert_container("perf", LoroMap::new())?,
+            };
+            for (id, json) in &changes {
+                match json {
+                    Some(s) => m.insert(id, s.clone())?,
+                    None => m.delete(id)?,
+                }
+            }
+            Ok(())
+        })?;
+        Ok(DispatchOk {
+            value,
             changed: true,
         })
     }
@@ -17805,6 +17896,21 @@ pub(crate) fn write_pattern_map(patterns: &LoroMap, pat: &Pattern) -> LoroResult
         nm.insert("len", n.len as i64)?;
         nm.insert("vel", n.vel)?;
         nm.insert("detune", f64::from(n.detune))?;
+    }
+    write_performance(&pm, &pat.performance)?;
+    Ok(())
+}
+
+/// Writes a pattern's performance layer (`perf_on` + `perf` map) into its
+/// pattern map — the layout `doc::read_performance` reads.
+pub(crate) fn write_performance(pm: &LoroMap, perf: &Performance) -> LoroResult<()> {
+    if perf.on && perf.notes.is_empty() {
+        return Ok(());
+    }
+    pm.insert("perf_on", perf.on)?;
+    let m = pm.insert_container("perf", LoroMap::new())?;
+    for (id, p) in &perf.notes {
+        m.insert(id, serde_json::to_string(p).unwrap_or_default())?;
     }
     Ok(())
 }
