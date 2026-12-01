@@ -69,6 +69,8 @@
   .p-obv { background: rgba(52,211,153,0.15); color: var(--ok); }
   .hidden { display: none; }
   .warn { color: var(--warn); font-size: 13px; }
+  .plain { margin: 0 0 14px; padding: 10px 12px; border-radius: 6px; background: rgba(34,211,238,0.08); border: 1px solid rgba(34,211,238,0.25); }
+  .legend { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
   .back a, .steps a { color: var(--accent); }
   .back { margin: 0 0 18px; font-size: 13px; }
   .back a { text-decoration: none; }
@@ -164,7 +166,8 @@
         <button id="againBtn">Run Another Condition</button>
       </div>
     </div>
-    <p id="resSummary" style="margin:0 0 12px;"></p>
+    <p id="resSummary" style="margin:0 0 8px;"></p>
+    <p id="resPlain" class="plain"></p>
     <table>
       <thead>
         <tr>
@@ -179,6 +182,7 @@
       </thead>
       <tbody id="resBody"></tbody>
     </table>
+    <p class="legend">How to read the table: each row is one amount of lateness. <b>Correct</b> is how often you picked the late clip; 50% is what pure guessing gets. <b>Machine tier</b> is what the agents would say about that much lateness.</p>
   </div>
 </main>
 
@@ -477,6 +481,7 @@ function showResults() {
   document.getElementById("resSummary").textContent = thr75 !== null
     ? `Estimated human threshold: ~${thr75.toFixed(1)} ms (machine provisional JND: ${jndMach.toFixed(1)} ms, ratio ${(thr75 / jndMach).toFixed(2)}×).`
     : `Not enough reversals/brackets yet to estimate threshold (machine provisional JND: ${jndMach.toFixed(1)} ms).`;
+  document.getElementById("resPlain").innerHTML = plainWords(thr75, jndMach, doneTrials.length);
 
   state.summary = {
     mode: state.mode,
@@ -485,6 +490,23 @@ function showResults() {
     threshold_ms: thr75,
     rows: summaryRows,
   };
+}
+
+// The result in everyday words, for listeners who aren't researchers.
+function plainWords(thr, jnd, done) {
+  const parts = [];
+  if (thr === null) {
+    parts.push("<b>In plain words:</b> there weren't enough rounds to tell where you start hearing the late snare. Try a full run.");
+  } else {
+    const r = thr / jnd;
+    parts.push(`<b>In plain words:</b> you could hear the snare being late from about <b>${thr.toFixed(0)} ms</b> (1 ms is a thousandth of a second). Our agents currently assume people notice it from about <b>${jnd.toFixed(0)} ms</b>.`);
+    parts.push(r < 0.85 ? "Your ears are sharper than that, so the agents may call a late snare harmless when you would hear it."
+      : r > 1.15 ? "You needed a bit more than that, so the agents may point out lateness you wouldn't notice."
+      : "That's close to what the agents assume.");
+  }
+  if (done < 20) parts.push(`You stopped after ${done} rounds, so this is a rough guess; a full run of 20 gives a better one.`);
+  parts.push("Either way, your result helps. Please send it to us (step 3 above).");
+  return parts.join(" ");
 }
 
 document.getElementById("playRef").onclick = () => {
