@@ -50,7 +50,12 @@ fn oscillator(wave: u8, phase: f64, dt: f64, pw: f32) -> f32 {
         _ => {
             let pw = f64::from(pw.clamp(0.05, 0.95));
             let naive = if phase < pw { 1.0 } else { -1.0 };
-            (naive + poly_blep(phase, dt) - poly_blep((phase - pw).fract(), dt)) as f32
+            // rem_euclid, not fract: fract keeps the sign, so phase < pw fed
+            // poly_blep a negative t and blew the wave up. Subtracting the
+            // pulse's own mean (2pw − 1) keeps narrow widths and PWM free of DC.
+            (naive + poly_blep(phase, dt)
+                - poly_blep((phase - pw).rem_euclid(1.0), dt)
+                - (2.0 * pw - 1.0)) as f32
         }
     }
 }
@@ -193,6 +198,8 @@ pub(crate) struct OsmiumState {
     sub_phase: f64,
     noise_rng: u32,
     noise_lp: f32,
+    dc_x1: f32,
+    dc_y1: f32,
     lfo1: Lfo,
     lfo2: Lfo,
     ladder: Ladder,
@@ -322,6 +329,12 @@ impl OsmiumState {
         if drive > 0.0 {
             mix = (mix * (1.0 + 10.0 * drive)).tanh() / (1.0 + 0.35 * drive);
         }
+        // 5 Hz one-pole DC blocker, like an analog mixer's coupling cap:
+        // tanh on an uneven wave (narrow pulse + drive) makes real DC.
+        let r = 1.0 - std::f32::consts::TAU * 5.0 / sr as f32;
+        self.dc_y1 = flush(mix - self.dc_x1 + r * self.dc_y1);
+        self.dc_x1 = mix;
+        let mix = self.dc_y1;
 
         // Cutoff: panel value, filter ADSR in octaves, key tracking,
         // matrix modulation and tiny deterministic voice drift.
@@ -368,6 +381,28 @@ mod tests {
             }
         }
         peak
+    }
+
+    /// The pulse used to blow up for phase < pw (a negative polyBLEP
+    /// offset) and carried its width's DC. One period must now be
+    /// zero-mean and bounded at any width, low or high pitch.
+    #[test]
+    fn pulse_is_zero_mean_and_bounded() {
+        for dt in [65.4f64 / 48_000.0, 2_000.0 / 48_000.0] {
+            for pw in [0.5f32, 0.2, 0.05] {
+                let n = (1.0 / dt).round() as usize;
+                let (mut sum, mut peak) = (0.0f64, 0.0f32);
+                for i in 0..n {
+                    let s = oscillator(2, (i as f64 * dt).fract(), dt, pw);
+                    sum += f64::from(s);
+                    peak = peak.max(s.abs());
+                }
+                let mean = sum / n as f64;
+                let bound = 1.05 + (2.0 * pw - 1.0).abs() + 0.05;
+                assert!(mean.abs() < 0.02, "dt {dt} pw {pw}: mean {mean}");
+                assert!(peak <= bound, "dt {dt} pw {pw}: peak {peak} > {bound}");
+            }
+        }
     }
 
     #[test]
