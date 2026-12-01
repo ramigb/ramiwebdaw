@@ -111,6 +111,11 @@ test("a performed note's bend can be edited by hand and undone", async ({ page }
     gridBox!.y + geo.canvasY(60),
   );
 
+  // The Velocity lane switches to Performance; the grid keeps its height.
+  const gridH = (await grid.boundingBox())!.height;
+  await page.getByTestId("piano-lane-switch").click();
+  await expect(page.getByTestId("piano-lane-switch")).toHaveText("Performance");
+  expect((await grid.boundingBox())!.height).toBeGreaterThan(gridH * 0.5);
   const lane = page.getByTestId("piano-performance-canvas");
   await expect(lane).toBeVisible();
   await expect(lane).toHaveAttribute("data-note-id", noteId);

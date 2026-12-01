@@ -394,6 +394,8 @@ export default function PianoRoll(props: {
   let velWrapEl: HTMLDivElement | undefined;
   let perfCanvasEl: HTMLCanvasElement | undefined;
   let perfWrapEl: HTMLDivElement | undefined;
+  // One docked lane under the grid (velocity or performance), so the grid keeps its height at 720p.
+  const [lane, setLane] = createSignal<"vel" | "perf">("vel");
   let keysCanvasEl: HTMLCanvasElement | undefined;
   let keysWrapEl: HTMLDivElement | undefined;
   let rulerCanvasEl: HTMLCanvasElement | undefined;
@@ -2299,6 +2301,7 @@ export default function PianoRoll(props: {
     tempo();
     perfPointMarks();
     bendRange();
+    lane();
     draw();
     drawVel();
     drawPerf();
@@ -2499,66 +2502,6 @@ export default function PianoRoll(props: {
               <Sparkles />
               {pattern()?.perf_on ? "Performed" : "Flat"}
             </button>
-          </Show>
-          <Show when={perfNote() !== null}>
-            <span
-              class="piano-perf-fields"
-              data-testid="piano-vibrato-fields"
-              title="Vibrato for the selected note. Depth 0 turns it off; rate and delay become editable once depth is above 0."
-            >
-              <span class="piano-value">Vibrato</span>
-              <label class="piano-field">
-                rate
-                <input
-                  type="number"
-                  data-testid="piano-vibrato-rate"
-                  min="0.5"
-                  max="12"
-                  step="0.1"
-                  value={perfGestures().vibrato?.rate_hz ?? 5.5}
-                  disabled={readOnly() || perfGestures().vibrato == null}
-                  title="Vibrato rate in Hz (0.5–12) for the selected note."
-                  onChange={(e) => updateVibrato("rate_hz", e.currentTarget.value)}
-                />
-              </label>
-              <label class="piano-field">
-                depth
-                <input
-                  type="number"
-                  data-testid="piano-vibrato-depth"
-                  min="0"
-                  max="200"
-                  step="1"
-                  value={perfGestures().vibrato?.depth_cents ?? 0}
-                  disabled={readOnly()}
-                  title="Vibrato depth in cents (0–200) for the selected note; 0 turns vibrato off."
-                  onChange={(e) => updateVibrato("depth_cents", e.currentTarget.value)}
-                />
-              </label>
-              <label class="piano-field">
-                delay
-                <input
-                  type="number"
-                  data-testid="piano-vibrato-delay"
-                  min="0"
-                  max="12000"
-                  step="10"
-                  value={perfGestures().vibrato?.delay_ms ?? 0}
-                  disabled={readOnly() || perfGestures().vibrato == null}
-                  title="Vibrato delay in milliseconds after the note starts (0–12000)."
-                  onChange={(e) => updateVibrato("delay_ms", e.currentTarget.value)}
-                />
-              </label>
-              <button
-                type="button"
-                data-testid="piano-performance-clear"
-                disabled={readOnly() || !perfEntryExists()}
-                title="Clear every performance gesture on the selected note (one undo step)."
-                onClick={clearSelectedPerformance}
-              >
-                Clear
-              </button>
-            </span>
           </Show>
           <label class="piano-field">
             Snap
@@ -2902,54 +2845,128 @@ export default function PianoRoll(props: {
               </div>
             </Show>
           </div>
-          <div
-            class="piano-perf-label"
-            title="Performance — the selected note's pitch bend and expression curves."
+          <button
+            type="button"
+            class="piano-lane-switch"
+            data-testid="piano-lane-switch"
+            aria-pressed={lane() === "perf"}
+            title={
+              lane() === "perf"
+                ? "Performance lane: the selected note's pitch bend, expression and vibrato. Click to show Velocity."
+                : "Velocity: how hard each note plays. Click to show the Performance lane (bends, vibrato, swells)."
+            }
+            onClick={() => setLane(lane() === "perf" ? "vel" : "perf")}
           >
-            Performance
-          </div>
-          <div
-            ref={perfWrapEl}
-            class="piano-perf-lane"
-            title="Performance lane — select one note, drag a bend or expression point, double-click empty lane space to add one, right-click a point to remove it. Times are milliseconds from the performed onset."
+            {lane() === "perf" ? "Performance" : "Velocity"}
+          </button>
+          <Show
+            when={lane() === "perf"}
+            fallback={
+              <div
+                ref={(el) => {
+                  velWrapEl = el;
+                  if (scrollEl !== undefined) el.scrollLeft = scrollEl.scrollLeft;
+                }}
+                class="piano-vel"
+                title="Velocity lane — drag a bar up or down to set its note's velocity; dragging a selected bar moves every selected note by the same amount."
+              >
+                <canvas
+                  ref={velCanvasEl}
+                  data-testid="piano-vel-canvas"
+                  width={gridW()}
+                  height={VEL_H}
+                  onPointerDown={onVelPointerDown}
+                  onPointerMove={onVelPointerMove}
+                  onPointerUp={onVelPointerUp}
+                  onPointerCancel={onVelPointerCancel}
+                />
+              </div>
+            }
           >
-            <canvas
-              ref={perfCanvasEl}
-              data-testid="piano-performance-canvas"
-              width={gridW()}
-              height={PERF_H}
-              data-bend-h={PERF_BEND_H}
-              data-expr-top={PERF_EXPR_TOP}
-              data-expr-h={PERF_EXPR_H}
-              data-bend-range={bendRange()}
-              data-note-id={perfNote()?.id ?? ""}
-              onPointerDown={onPerfPointerDown}
-              onDblClick={onPerfDblClick}
-              onContextMenu={(e) => e.preventDefault()}
-            />
-          </div>
-          <div
-            class="piano-vel-label"
-            title="Velocity — how hard each note plays."
-          >
-            Velocity
-          </div>
-          <div
-            ref={velWrapEl}
-            class="piano-vel"
-            title="Velocity lane — drag a bar up or down to set its note's velocity; dragging a selected bar moves every selected note by the same amount."
-          >
-            <canvas
-              ref={velCanvasEl}
-              data-testid="piano-vel-canvas"
-              width={gridW()}
-              height={VEL_H}
-              onPointerDown={onVelPointerDown}
-              onPointerMove={onVelPointerMove}
-              onPointerUp={onVelPointerUp}
-              onPointerCancel={onVelPointerCancel}
-            />
-          </div>
+            <div class="piano-perf-slot">
+              <span
+                class="piano-perf-fields"
+                data-testid="piano-vibrato-fields"
+                title="Vibrato for the selected note. Depth 0 turns it off; rate and delay become editable once depth is above 0."
+              >
+                <span class="piano-value">Vibrato</span>
+                <label class="piano-field">
+                  rate
+                  <input
+                    type="number"
+                    data-testid="piano-vibrato-rate"
+                    min="0.5"
+                    max="12"
+                    step="0.1"
+                    value={perfGestures().vibrato?.rate_hz ?? 5.5}
+                    disabled={readOnly() || perfGestures().vibrato == null}
+                    title="Vibrato rate in Hz (0.5–12) for the selected note."
+                    onChange={(e) => updateVibrato("rate_hz", e.currentTarget.value)}
+                  />
+                </label>
+                <label class="piano-field">
+                  depth
+                  <input
+                    type="number"
+                    data-testid="piano-vibrato-depth"
+                    min="0"
+                    max="200"
+                    step="1"
+                    value={perfGestures().vibrato?.depth_cents ?? 0}
+                    disabled={readOnly() || perfNote() === null}
+                    title="Vibrato depth in cents (0–200) for the selected note; 0 turns vibrato off."
+                    onChange={(e) => updateVibrato("depth_cents", e.currentTarget.value)}
+                  />
+                </label>
+                <label class="piano-field">
+                  delay
+                  <input
+                    type="number"
+                    data-testid="piano-vibrato-delay"
+                    min="0"
+                    max="12000"
+                    step="10"
+                    value={perfGestures().vibrato?.delay_ms ?? 0}
+                    disabled={readOnly() || perfGestures().vibrato == null}
+                    title="Vibrato delay in milliseconds after the note starts (0–12000)."
+                    onChange={(e) => updateVibrato("delay_ms", e.currentTarget.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  data-testid="piano-performance-clear"
+                  disabled={readOnly() || !perfEntryExists()}
+                  title="Clear every performance gesture on the selected note (one undo step)."
+                  onClick={clearSelectedPerformance}
+                >
+                  Clear
+                </button>
+              </span>
+              <div
+                ref={(el) => {
+                  perfWrapEl = el;
+                  if (scrollEl !== undefined) el.scrollLeft = scrollEl.scrollLeft;
+                }}
+                class="piano-perf-lane"
+                title="Performance lane — select one note, drag a bend or expression point, double-click empty lane space to add one, right-click a point to remove it. Times are milliseconds from the performed onset."
+              >
+                <canvas
+                  ref={perfCanvasEl}
+                  data-testid="piano-performance-canvas"
+                  width={gridW()}
+                  height={PERF_H}
+                  data-bend-h={PERF_BEND_H}
+                  data-expr-top={PERF_EXPR_TOP}
+                  data-expr-h={PERF_EXPR_H}
+                  data-bend-range={bendRange()}
+                  data-note-id={perfNote()?.id ?? ""}
+                  onPointerDown={onPerfPointerDown}
+                  onDblClick={onPerfDblClick}
+                  onContextMenu={(e) => e.preventDefault()}
+                />
+              </div>
+            </div>
+          </Show>
         </div>
         <ul data-testid="piano-key-labels" hidden>
           <For each={C_LABELS}>{(l) => <li data-key={l.key}>{l.name}</li>}</For>

@@ -1654,7 +1654,11 @@ input[type="range"] {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  height: 28px;
+  flex: none;
   padding: 0 var(--space-1);
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .piano-perf-fields input[type="number"] {
@@ -1680,7 +1684,7 @@ input[type="range"] {
   min-height: 0;
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr);
-  grid-template-rows: 20px minmax(0, 1fr) 108px 72px;
+  grid-template-rows: 20px minmax(0, 1fr) auto;
   overflow: hidden;
   background: var(--bg-0);
   border: 1px solid var(--border);
@@ -1760,8 +1764,28 @@ input[type="range"] {
   cursor: ew-resize;
 }
 
-.piano-vel-label,
-.piano-perf-label {
+.piano-lane-switch {
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.piano-lane-switch:hover {
+  color: var(--text-primary);
+}
+
+.piano-lane-switch[aria-pressed="true"] {
+  color: var(--accent-ai-bright);
+}
+
+.piano-perf-slot {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+}
+
+.piano-lane-switch {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1792,6 +1816,7 @@ input[type="range"] {
 /* Velocity lane: a docked strip under the grid, horizontally
  * scroll-synced to it (its own overflow stays hidden). */
 .piano-vel {
+  height: 72px;
   overflow: hidden;
   border-top: 1px solid var(--border);
 }

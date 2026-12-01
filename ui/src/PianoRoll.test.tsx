@@ -733,6 +733,7 @@ describe("Piano view", () => {
 
     const first = perfLis(root).find((p) => p.curve === "bend" && p.index === 0);
     expect(first).toBeDefined();
+    fireEvent.click(getByTestId("piano-lane-switch"));
     const lane = getByTestId("piano-performance-canvas");
     const spy = vi.spyOn(transport, "dispatch");
     pointer(lane, "pointerdown", { clientX: first!.x, clientY: first!.y });
@@ -780,6 +781,7 @@ describe("Piano view", () => {
     pointer(grid, "pointerup", { clientX: 10, clientY: yForKey(60) });
     await waitFor(() => expect(perfLis(root)).toHaveLength(1));
 
+    fireEvent.click(getByTestId("piano-lane-switch"));
     const lane = getByTestId("piano-performance-canvas");
     const spy = vi.spyOn(transport, "dispatch");
     fireEvent.dblClick(lane, { clientX: 70, clientY: 20 });
@@ -819,6 +821,7 @@ describe("Piano view", () => {
     const grid = getByTestId("piano-canvas");
     pointer(grid, "pointerdown", { clientX: 10, clientY: yForKey(60) });
     pointer(grid, "pointerup", { clientX: 10, clientY: yForKey(60) });
+    fireEvent.click(getByTestId("piano-lane-switch"));
     await waitFor(() => getByTestId("piano-vibrato-fields"));
 
     const spy = vi.spyOn(transport, "dispatch");
@@ -862,6 +865,7 @@ describe("Piano view", () => {
     pointer(grid, "pointerup", { clientX: 10, clientY: yForKey(60) });
     await waitFor(() => expect(perfLis(root)).toHaveLength(1));
 
+    fireEvent.click(getByTestId("piano-lane-switch"));
     const spy = vi.spyOn(transport, "dispatch");
     fireEvent.click(getByTestId("piano-performance-clear"));
     await waitFor(() => expect(calls(spy, "set_performance")).toHaveLength(1));

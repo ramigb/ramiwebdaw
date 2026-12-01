@@ -40,3 +40,7 @@ That fast run included all Rust test lanes, schema freshness, UI typecheck, `78 
 - The bend lane chooses its visible cents range from the selected note's curve/vibrato depth (minimum ±120 cents), so very small gestures are easy to grab but the scale changes as larger gestures are created.
 - Real-LLM evals were not run.
 - The brief did not exist in the `claude/player-2` base tree; `docs/tasks/devin-piano-bends.md` was copied from `c2e9ec3` and only its Status line was changed to `review`.
+
+## Review fix (Claude, 2026-12-01)
+
+The 720p blocker is fixed: the Performance lane no longer adds a row. One docked lane sits under the grid; its vertical label is a switch (**Velocity** ⇄ **Performance**). Velocity is the default, so a plain pattern's grid is the same height as on `main`. The vibrato fields moved out of the toolbar into the Performance lane, so selecting a note never wraps the toolbar. Tests click the switch first; `performance.spec.ts` also checks the grid keeps its height. `piano.spec.ts` (incl. :323) and `performance.spec.ts` pass.

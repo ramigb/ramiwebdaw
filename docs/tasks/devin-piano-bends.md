@@ -1,7 +1,7 @@
 # Task: see and edit a note's performance by hand in the piano roll
 
 - **Agent:** Devin · **Branch:** `devin/piano-bends` from `claude/player-2` · **Folder:** `../ramiwebdaw-devin-piano-bends`
-- **Status:** changes requested
+- **Status:** merged (Claude fixed the 720p layout)
 
 ## Why
 The agent can "perform" notes (`set_performance`: bends, vibrato, swells, timing over the unchanged notes). Today the
