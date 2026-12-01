@@ -18,7 +18,7 @@ Targeted tests:
 
 - `cd ui && npm run typecheck` — passed.
 - `cd ui && npx vitest run src/openPattern.test.ts` — 12/12 passed (good, missing and malformed performance replies).
-- `cd ui && npx vitest run src/PianoRoll.test.tsx` — 38/38 passed before the final Clear test was added; the full vitest run below includes that added test.
+- `cd ui && npx vitest run src/PianoRoll.test.tsx` — 39/39 passed, including bend drag preview/commit, double-click add, right-click remove, vibrato depth, and Clear sending `gestures: null`.
 - Isolated Playwright run (custom ports because another agent's run owns the defaults):
   `RDAW_E2E_WS_URL=ws://127.0.0.1:18766 RDAW_E2E_WS_PORT=18766 RDAW_E2E_WS_B_PORT=18767 RDAW_E2E_VITE_PORT=15174 RDAW_E2E_SCRATCH_SUFFIX=-perf RDAW_E2E_HEADLESS_BIN=/home/ramigb/code/ramiwebdaw/target/debug/rdaw-headless npx playwright test e2e/performance.spec.ts`
   — `2 passed (24.8s)`.
