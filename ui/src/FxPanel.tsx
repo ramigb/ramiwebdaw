@@ -22,6 +22,7 @@ import PluginControls from "./PluginControls";
 import { PandoraControls, type PandoraSlotData } from "./PandoraControls";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { createLivePreview } from "./livePreview";
+import { createCommitHold } from "./commitHold";
 
 export interface SelectedFx {
   stripId: string;
@@ -211,14 +212,11 @@ function FxParamKnob(props: {
   onPreview?: (v: number) => void;
   onWillCommit?: () => void;
 }) {
-  const [draft, setDraft] = createSignal<number | null>(null);
-  let committed = Number.NaN;
-  const shown = () => draft() ?? props.value();
+  const hold = createCommitHold(props.value);
+  const shown = () => hold.draft() ?? props.value();
 
   const commit = (v: number) => {
-    setDraft(null);
-    if (!Number.isFinite(v) || v === props.value() || v === committed) return;
-    committed = v;
+    if (!hold.commit(v)) return;
     props.onWillCommit?.();
     props.onCommit(v);
   };
@@ -245,25 +243,23 @@ function FxParamKnob(props: {
       disabled={props.disabled}
       defaultValue={props.desc.default}
       onPreview={(v) => {
-        if (draft() === null) committed = Number.NaN;
-        setDraft(v);
+        hold.preview(v);
         props.onPreview?.(v);
       }}
       onCommit={commit}
       onReset={() => {
-        setDraft(null);
-        committed = Number.NaN;
+        hold.hold(props.desc.default);
+        props.onWillCommit?.();
         props.onReset();
       }}
       onRangeInput={(e) => {
-        if (draft() === null) committed = Number.NaN;
         const v = Number(e.currentTarget.value);
-        setDraft(v);
+        hold.preview(v);
         props.onPreview?.(v);
       }}
       onRangeChange={(e) => commitEl(e.currentTarget)}
       onRangePointerUp={(e) => commitEl(e.currentTarget)}
-      onRangePointerCancel={() => setDraft(null)}
+      onRangePointerCancel={() => hold.cancel()}
     />
   );
 }

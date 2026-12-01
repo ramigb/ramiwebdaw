@@ -132,6 +132,10 @@ describe("instrument panel", () => {
     });
 
     fireEvent.change(slider, { target: { value: "1200" } });
+    // The release value must not flash back to the stale mirrored cutoff
+    // while the commit is in flight.
+    expect((slider as HTMLInputElement).value).toBe("1200");
+    expect(slider.closest(".knob-control")?.textContent).toContain("1200");
     await waitFor(() => expect(paramCalls(spy)).toHaveLength(1));
     expect(paramCalls(spy)[0][0]).toEqual({
       cmd: "set_instrument_param",
@@ -397,6 +401,8 @@ describe("instrument panel", () => {
     expect(updatePadCalls(spy)).toHaveLength(0);
 
     fireEvent.change(slider, { target: { value: "-3" } });
+    expect((slider as HTMLInputElement).value).toBe("-3");
+    expect(slider.closest(".knob-control")?.textContent).toContain("-3");
     await waitFor(() => expect(updatePadCalls(spy)).toHaveLength(1));
     expect(updatePadCalls(spy)[0][0]).toEqual({
       cmd: "update_pad",

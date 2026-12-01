@@ -134,6 +134,10 @@ describe("tabbed detail strip and FX inspector", () => {
     ).toHaveLength(0);
 
     fireEvent.change(knob, { target: { value: "180" } });
+    // Held through the command round-trip instead of bouncing back to the
+    // stale mirrored hpf_hz value first.
+    expect(knob.value).toBe("180");
+    expect(knob.closest(".knob-control")?.textContent).toContain("180 Hz");
     await waitFor(() =>
       expect(
         spy.mock.calls.filter(

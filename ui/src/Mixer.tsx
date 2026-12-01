@@ -40,6 +40,7 @@ import type { PandoraSlotData } from "./PandoraControls";
 import type { SelectedFx } from "./FxPanel";
 import { actionForCmd, uiError, type UiError } from "./uiError";
 import { createLivePreview } from "./livePreview";
+import { createCommitHold } from "./commitHold";
 import {
   flashStatus,
   flashTagAt,
@@ -393,26 +394,27 @@ function CommitSlider(props: {
   disabled?: boolean;
   onCommit: (v: number) => void;
   onReset: () => void;
+  /** Mirrored domain value a double-click reset commits (lets the overlay
+   * survive the same command round-trip as a drag). */
+  resetValue?: number;
   /** Runtime-only engine preview while the slider moves. */
   onPreview?: (v: number) => void;
   /** Called immediately before a real release commit so callers can drop queued previews. */
   onWillCommit?: () => void;
 }) {
-  const [draft, setDraft] = createSignal<number | null>(null);
-  let committed = Number.NaN;
+  const hold = createCommitHold(props.value);
   const toPos = (v: number) => (props.toSlider ? props.toSlider(v) : v);
   const fromPos = (s: number) => (props.fromSlider ? props.fromSlider(s) : s);
-  const shown = () => draft() ?? props.value();
+  const shown = () => hold.draft() ?? props.value();
 
   const commit = (el: HTMLInputElement) => {
     const raw = Number(el.value);
-    setDraft(null);
-    if (!Number.isFinite(raw)) return;
-    const v = fromPos(raw);
-    if (!Number.isFinite(v) || v === props.value() || v === committed) {
+    if (!Number.isFinite(raw)) {
+      hold.cancel();
       return;
     }
-    committed = v;
+    const v = fromPos(raw);
+    if (!hold.commit(v)) return;
     props.onWillCommit?.();
     props.onCommit(v);
   };
@@ -431,17 +433,18 @@ function CommitSlider(props: {
         title={props.title}
         disabled={props.disabled}
         onInput={(e) => {
-          if (draft() === null) committed = Number.NaN;
           const v = fromPos(Number(e.currentTarget.value));
-          setDraft(v);
+          hold.preview(v);
           if (Number.isFinite(v)) props.onPreview?.(v);
         }}
         onChange={(e) => commit(e.currentTarget)}
         onPointerUp={(e) => commit(e.currentTarget)}
-        onPointerCancel={() => setDraft(null)}
+        onPointerCancel={() => hold.cancel()}
         onDblClick={(e) => {
           e.preventDefault();
-          setDraft(null);
+          if (props.resetValue !== undefined) hold.hold(props.resetValue);
+          else hold.cancel();
+          props.onWillCommit?.();
           props.onReset();
         }}
       />
@@ -1102,6 +1105,7 @@ export default function Mixer(props: {
                                   })
                                 }
                                 onWillCommit={() => livePreview.cancel()}
+                                resetValue={DB_MIN}
                                 onCommit={(v) =>
                                   run({
                                     cmd: "set_send",
@@ -1154,6 +1158,7 @@ export default function Mixer(props: {
                     })
                   }
                   onWillCommit={() => livePreview.cancel()}
+                  resetValue={0}
                   onCommit={(v) =>
                     run({
                       cmd: "set_track_pan",
@@ -1228,6 +1233,7 @@ export default function Mixer(props: {
                       })
                     }
                     onWillCommit={() => livePreview.cancel()}
+                    resetValue={0}
                     onCommit={(v) =>
                       run({
                         cmd: "set_track_volume",

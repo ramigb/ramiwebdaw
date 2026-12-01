@@ -16,6 +16,7 @@ import {
 import type { Transport } from "./transport";
 import { uiError, type UiError } from "./uiError";
 import Knob, { knobColor } from "./Knob";
+import { createCommitHold } from "./commitHold";
 import "./pandora.css";
 
 export interface PandoraParamSchema {
@@ -443,13 +444,13 @@ export function PandoraControls(props: {
         <div class="pandora-params">
           <For each={props.pandora.params_schema}>
             {(d) => {
-              const [paramDraft, setParamDraft] = createSignal<number | null>(
-                null,
+              const hold = createCommitHold(
+                () => props.params[d.id] ?? d.default,
               );
-              const val = () => paramDraft() ?? props.params[d.id] ?? d.default;
+              const val = () => hold.draft() ?? props.params[d.id] ?? d.default;
               const commit = (next: number) => {
-                setParamDraft(null);
-                if (Number.isFinite(next)) commitParam(d.id, next);
+                if (props.readOnly || !hold.commit(next)) return;
+                commitParam(d.id, next);
               };
               return (
                 <Knob
@@ -464,17 +465,17 @@ export function PandoraControls(props: {
                   color={knobColor(d.name)}
                   disabled={props.readOnly}
                   defaultValue={d.default}
-                  onPreview={(v) => setParamDraft(v)}
+                  onPreview={(v) => hold.preview(v)}
                   onCommit={commit}
                   onReset={() => commit(d.default)}
                   onRangeInput={(e) =>
-                    setParamDraft(Number(e.currentTarget.value))
+                    hold.preview(Number(e.currentTarget.value))
                   }
                   onRangeChange={(e) => commit(Number(e.currentTarget.value))}
                   onRangePointerUp={(e) =>
                     commit(Number(e.currentTarget.value))
                   }
-                  onRangePointerCancel={() => setParamDraft(null)}
+                  onRangePointerCancel={() => hold.cancel()}
                 />
               );
             }}
