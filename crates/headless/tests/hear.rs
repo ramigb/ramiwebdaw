@@ -1353,3 +1353,20 @@ fn hear_r1_builtin_synths_on_grid_read_on_time() {
         heard["unison_beating"]
     );
 }
+
+/// A span whose stem buffers would pass ~1 GB is refused before rendering,
+/// and the message names a range that fits.
+#[test]
+fn hear_refuses_spans_over_the_memory_budget_with_a_range_that_fits() {
+    let mut d = fresh();
+    call(&mut d, "set_tempo", json!({ "bpm": 120.0 }));
+    // 590 s at 120 BPM: under the 10-min cap, over the stem-buffer budget.
+    let err = d
+        .call(
+            "hear",
+            json!({ "range": { "start": 0, "end": 590 * 2 * 960 } }),
+        )
+        .expect_err("590 s with every track and return tapped must not fit");
+    assert_eq!(err.code, "invalid_args");
+    assert!(err.message.contains("fits"), "{}", err.message);
+}
