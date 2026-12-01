@@ -15,7 +15,7 @@ Hip hop and electronic music. Open source. Made with love (and a lot of agents).
 > [!WARNING]
 > **This is an experimental project.** It has not been tested much on different machines or with different audio setups (sound cards, drivers, plugins, MIDI gear). It may crash, sound wrong, or lose work. A lot of things will change, including the project file format. Keep backups, and keep your volume low when you try something new.
 
-> **Status: early (0.1.1).** It targets Windows first (with a community macOS build). **Download it from [Releases](https://github.com/ramigb/ramiwebdaw/releases)** (Windows installer, Mac for Apple Silicon), or build it yourself (see [Run it](#run-it-from-source)). Expect rough edges. See [Known limits](#known-limits).
+> **Status: early (0.1.2).** It targets Windows first (with a community macOS build). **Download it from [Releases](https://github.com/ramigb/ramiwebdaw/releases)** (Windows installer, Mac for Apple Silicon), or build it yourself (see [Run it](#run-it-from-source)). Expect rough edges. See [Known limits](#known-limits).
 >
 > "RamiWebDAW" is a working name.
 
