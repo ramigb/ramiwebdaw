@@ -24,6 +24,7 @@ import {
   FoldVertical,
   MousePointer2,
   Pencil,
+  Sparkles,
   UnfoldVertical,
   ZoomIn,
   ZoomOut,
@@ -106,6 +107,8 @@ const C_BEAT_LINE = "#2a2e36";
 const C_BAR_LINE = "#4a5160";
 const C_NOTE = "#4f8cff";
 const C_NOTE_SEL = "#8fb6ff";
+/** `--accent-ai-bright`: marks notes the performance layer plays. */
+const C_PERFORMED = "#c084fc";
 const C_NOTE_HOV_EDGE = "rgba(231, 233, 238, 0.45)";
 const C_RESIZE_EDGE = "#e7e9ee";
 const C_HOVER_CELL = "rgba(79, 140, 255, 0.14)";
@@ -513,6 +516,16 @@ export default function PianoRoll(props: {
   const patternLen = () => pattern()?.length_ticks ?? 0;
 
   /** Mirror notes with any in-flight gesture preview applied. */
+  // Notes whose gestures sound now (performance on); drawn with a violet edge.
+  const performedIds = createMemo(() => {
+    const p = pattern();
+    return new Set(p?.perf_on ? p.performed : []);
+  });
+  const togglePerformance = () => {
+    const p = pattern();
+    if (!p) return;
+    run({ cmd: "set_performance", args: { pattern: p.id, on: !p.perf_on } });
+  };
   const notes = createMemo<NoteView[]>(() => {
     const p = pattern();
     if (p === null) return [];
@@ -1474,12 +1487,17 @@ export default function PianoRoll(props: {
     }
     const hovNote = hoverNoteId();
     const hovResize = hoverResizeId();
+    const performed = performedIds();
     for (const n of notes()) {
       const x = n.start * pxPerTick();
       const y = yForKey(n.key);
       const nw = Math.max(2, n.len * pxPerTick());
       g.fillStyle = sel.has(n.id) ? C_NOTE_SEL : C_NOTE;
       g.fillRect(x, y + 1, nw, rowH() - 2);
+      if (performed.has(n.id)) {
+        g.fillStyle = C_PERFORMED;
+        g.fillRect(x, y + rowH() - 3, nw, 2);
+      }
       if (n.id === hovResize) {
         g.strokeStyle = C_RESIZE_EDGE;
         g.strokeRect(x + 0.5, y + 1.5, Math.max(1, nw - 1), rowH() - 3);
@@ -1809,6 +1827,19 @@ export default function PianoRoll(props: {
               <Eraser />
             </button>
           </span>
+          <Show when={(pattern()?.performed.length ?? 0) > 0}>
+            <button
+              type="button"
+              class="piano-perf"
+              data-testid="piano-performance"
+              aria-pressed={pattern()?.perf_on === true}
+              title="An agent performed these notes (bends, vibrato, swells, timing; the notes themselves are unchanged). Click to hear them flat, click again to hear the performance."
+              onClick={togglePerformance}
+            >
+              <Sparkles />
+              {pattern()?.perf_on ? "Performed" : "Flat"}
+            </button>
+          </Show>
           <label class="piano-field">
             Snap
             <select
@@ -2192,6 +2223,7 @@ export default function PianoRoll(props: {
                 data-start={n.start}
                 data-len={n.len}
                 data-vel={n.vel}
+                data-performed={performedIds().has(n.id) ? "" : undefined}
               />
             )}
           </For>

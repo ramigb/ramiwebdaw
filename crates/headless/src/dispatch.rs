@@ -5450,6 +5450,7 @@ mod tests {
                 "add_notes",
                 "remove_notes",
                 "update_notes",
+                "set_performance",
                 "set_swing",
                 "set_pattern_length",
                 "set_row_length",

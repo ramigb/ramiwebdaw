@@ -20,6 +20,8 @@
 use std::io::Cursor;
 
 use rdaw_analysis::lufs_integrated_stereo;
+use rdaw_core::NotePerformance;
+use rdaw_engine::perform;
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use serde_json::Value;
 
@@ -34,9 +36,8 @@ struct Note {
     off: usize,
     key: i32,
     vel: i32,
-    bend: Vec<(f64, f64)>,
-    vib: Option<(f64, f64, f64, f64, f64)>,
-    expr: Vec<(f64, f64)>,
+    /// Gestures in the app's own format (`rdaw_core::NotePerformance`).
+    perf: NotePerformance,
     ch: i32,
     slur: bool,
     orn: bool,
@@ -48,51 +49,6 @@ struct Note {
     base: f64,
     /// False when the next note slurs on: the voice keeps sounding.
     release: bool,
-}
-
-fn curve(pts: &[(f64, f64)], ms: f64, default: f64) -> f64 {
-    match pts {
-        [] => default,
-        [first, ..] if ms <= first.0 => first.1,
-        _ => {
-            for w in pts.windows(2) {
-                let ((t0, v0), (t1, v1)) = (w[0], w[1]);
-                if ms <= t1 {
-                    let k = if t1 > t0 { (ms - t0) / (t1 - t0) } else { 1.0 };
-                    return v0 + (v1 - v0) * k;
-                }
-            }
-            pts[pts.len() - 1].1
-        }
-    }
-}
-
-fn pairs(v: &Value) -> Vec<(f64, f64)> {
-    v.as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Vibrato in cents at `ms` from onset; phase integrates a linearly gliding rate.
-fn vibrato(v: (f64, f64, f64, f64, f64), ms: f64, len_ms: f64) -> f64 {
-    let (delay, ramp, rate, depth, rate_end) = v;
-    if ms <= delay {
-        return 0.0;
-    }
-    let t = (ms - delay) / 1000.0;
-    let span = ((len_ms - delay) / 1000.0).max(1e-3);
-    let slope = (rate_end - rate) / span;
-    let phase = 2.0 * std::f64::consts::PI * (rate * t + 0.5 * slope * t * t);
-    let amp = if ramp > 0.0 {
-        ((ms - delay) / ramp).min(1.0)
-    } else {
-        1.0
-    };
-    depth * amp * phase.sin()
 }
 
 fn main() {
@@ -121,17 +77,17 @@ fn main() {
             let g = |k: &str, d: f64| if flat { d } else { n[k].as_f64().unwrap_or(d) };
             let start = (t * frames_per_beat + g("shift_ms", 0.0) * ms_to_frames).max(0.0);
             let off = start + len * g("gate", 1.0) * frames_per_beat;
-            let vib = (!flat && n["vib"].is_object()).then(|| {
-                let v = &n["vib"];
-                let rate = v["rate_hz"].as_f64().unwrap_or(5.5);
-                (
-                    v["delay_ms"].as_f64().unwrap_or(0.0),
-                    v["ramp_ms"].as_f64().unwrap_or(0.0),
-                    rate,
-                    v["depth_cents"].as_f64().unwrap_or(0.0),
-                    v["rate_end_hz"].as_f64().unwrap_or(rate),
-                )
-            });
+            // The score's "vib" is the app's `vibrato`; same [ms, value] curves.
+            let perf: NotePerformance = if flat {
+                NotePerformance::default()
+            } else {
+                serde_json::from_value(serde_json::json!({
+                    "bend": n["bend"].as_array().cloned().unwrap_or_default(),
+                    "vibrato": n["vib"].is_object().then(|| n["vib"].clone()),
+                    "expr": n["expr"].as_array().cloned().unwrap_or_default(),
+                }))
+                .expect("bend/vib/expr in range")
+            };
             Note {
                 start: start.round() as usize,
                 off: off.round() as usize,
@@ -141,9 +97,7 @@ fn main() {
                 } else {
                     n["vel"].as_i64().unwrap_or(100) as i32
                 },
-                bend: if flat { vec![] } else { pairs(&n["bend"]) },
-                vib,
-                expr: if flat { vec![] } else { pairs(&n["expr"]) },
+                perf,
                 ch: 0,
                 slur: !flat && n["slur"].as_bool().unwrap_or(false),
                 orn: n["orn"].as_bool().unwrap_or(false),
@@ -236,8 +190,7 @@ fn main() {
             let n = &notes[i];
             let ms = (f as f64 - n.start as f64) / ms_to_frames;
             let len_ms = (n.off - n.start) as f64 / ms_to_frames;
-            let cents =
-                n.base + curve(&n.bend, ms, 0.0) + n.vib.map_or(0.0, |v| vibrato(v, ms, len_ms));
+            let cents = n.base + perform::pitch_cents(&n.perf, ms, len_ms);
             let b = (8192.0 + cents / (range * 100.0) * 8192.0)
                 .round()
                 .clamp(0.0, 16383.0) as i32;
@@ -245,7 +198,7 @@ fn main() {
                 synth.process_midi_message(ch as i32, 0xE0, b & 0x7F, b >> 7);
                 last_bend[ch] = b;
             }
-            let e = (curve(&n.expr, ms, 1.0).clamp(0.0, 1.0) * 127.0).round() as i32;
+            let e = (perform::expr_level(&n.perf, ms) * 127.0).round() as i32;
             if e != last_expr[ch] {
                 synth.process_midi_message(ch as i32, 0xB0, 0x0B, e);
                 last_expr[ch] = e;

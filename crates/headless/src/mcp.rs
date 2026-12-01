@@ -295,8 +295,9 @@ mod tests {
         let tools = crate::dispatch::tool_list();
         let mcp: Vec<Tool> = tools.iter().map(mcp_tool).collect();
         let bytes = serde_json::to_string(&mcp).unwrap().len();
-        // 117 KiB since preview_param (2026-12-01); 114 KiB after listen, 112 after hear.
-        assert!(bytes < 117 * 1024, "MCP tools/list grew to {bytes} bytes");
+        // 119 KiB since set_performance (Rami, 2026-12-01; a dynamic tool list
+        // is the later fix); 117 after preview_param, 114 after listen.
+        assert!(bytes < 119 * 1024, "MCP tools/list grew to {bytes} bytes");
         for t in &mcp {
             let schema = Value::Object((*t.input_schema).clone());
             refs(&schema, &mut |name| {

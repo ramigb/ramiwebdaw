@@ -230,8 +230,8 @@ pub fn audition_instrument(
             // note's velocity is part of the SoundFont render, so the preview
             // itself plays at unity gain.
             let gate = gm::gate_frames(voice.percussion, u64::from(gate), sr);
-            let parts = gm::key_for(voice, key, velocity, gate, sr);
-            let buffer = gm::render_note(parts)?;
+            let parts = gm::key_for(voice, key, velocity, gate, sr, None);
+            let buffer = gm::render_note(parts, None)?;
             Some(Preview {
                 cuts: false,
                 ..Preview::flat(buffer, 0.0, 1.0)

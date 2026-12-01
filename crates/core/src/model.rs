@@ -1053,6 +1053,171 @@ pub struct Pattern {
     pub notes: Vec<Note>,
     /// How the pattern was created.
     pub origin: PatternOrigin,
+    /// How the notes are played: per-note gestures over the written notes
+    /// (`set_performance`). Empty = played as written.
+    #[serde(default)]
+    pub performance: Performance,
+}
+
+/// A pattern's performance layer (docs/ideas/player-plan.md): gestures by
+/// note id that every instrument follows as far as it can. The written notes
+/// never change; `on: false` plays them flat for A/B.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Performance {
+    /// false = play the written notes flat (the A/B bypass).
+    pub on: bool,
+    /// Gestures by note id. Ids of deleted notes are dropped at materialize.
+    pub notes: BTreeMap<String, NotePerformance>,
+}
+
+impl Default for Performance {
+    fn default() -> Self {
+        Self {
+            on: true,
+            notes: BTreeMap::new(),
+        }
+    }
+}
+
+/// Max points in a [`NotePerformance`] curve.
+pub const PERF_CURVE_MAX_POINTS: usize = 32;
+/// `shift_ms` range.
+pub const PERF_SHIFT_MS_MAX: f32 = 250.0;
+/// `gate` range.
+pub const PERF_GATE_MIN: f32 = 0.05;
+pub const PERF_GATE_MAX: f32 = 4.0;
+/// Curve time range in ms from the note's (shifted) onset.
+pub const PERF_CURVE_MS_MAX: f32 = 12_000.0;
+/// `bend` range in cents.
+pub const PERF_BEND_CENTS_MAX: f32 = 2400.0;
+
+/// One note's gestures; all optional.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotePerformance {
+    /// Ms late (+) or early (−), ±250.
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub shift_ms: f32,
+    /// Length × written, 0.05–4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate: Option<f32>,
+    /// Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bend: Vec<[f32; 2]>,
+    /// Added to `bend`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vibrato: Option<Vibrato>,
+    /// Loudness: ≤32 `[ms, 0–1]` points, linear.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expr: Vec<[f32; 2]>,
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Vibrato {
+    /// 0–12000.
+    #[serde(default)]
+    pub delay_ms: f32,
+    /// 0–12000.
+    #[serde(default)]
+    pub ramp_ms: f32,
+    /// 0.5–12.
+    pub rate_hz: f32,
+    /// Peak cents, 0–200.
+    pub depth_cents: f32,
+    /// Rate at the note end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_end_hz: Option<f32>,
+}
+
+impl NotePerformance {
+    /// Out-of-range or non-finite fields, as messages naming the valid
+    /// range. Empty = valid. Commands reject on any; materialize clamps.
+    pub fn problems(&self) -> Vec<String> {
+        let mut p = Vec::new();
+        let bad = |v: f32, lo: f32, hi: f32| !v.is_finite() || v < lo || v > hi;
+        if bad(self.shift_ms, -PERF_SHIFT_MS_MAX, PERF_SHIFT_MS_MAX) {
+            p.push(format!("shift_ms {} must be −250–250", self.shift_ms));
+        }
+        if let Some(g) = self.gate {
+            if bad(g, PERF_GATE_MIN, PERF_GATE_MAX) {
+                p.push(format!("gate {g} must be 0.05–4"));
+            }
+        }
+        for (name, pts, lo, hi) in [
+            (
+                "bend",
+                &self.bend,
+                -PERF_BEND_CENTS_MAX,
+                PERF_BEND_CENTS_MAX,
+            ),
+            ("expr", &self.expr, 0.0, 1.0),
+        ] {
+            if pts.len() > PERF_CURVE_MAX_POINTS {
+                p.push(format!("{name} has {} points, max 32", pts.len()));
+            }
+            for (i, [ms, v]) in pts.iter().enumerate() {
+                if bad(*ms, 0.0, PERF_CURVE_MS_MAX) || bad(*v, lo, hi) {
+                    p.push(format!(
+                        "{name}[{i}] [{ms}, {v}] must be [0–12000 ms, {lo}–{hi}]"
+                    ));
+                }
+            }
+        }
+        if let Some(v) = &self.vibrato {
+            if bad(v.delay_ms, 0.0, PERF_CURVE_MS_MAX) || bad(v.ramp_ms, 0.0, PERF_CURVE_MS_MAX) {
+                p.push("vibrato delay_ms/ramp_ms must be 0–12000".into());
+            }
+            if bad(v.rate_hz, 0.5, 12.0) || v.rate_end_hz.is_some_and(|r| bad(r, 0.5, 12.0)) {
+                p.push("vibrato rate_hz/rate_end_hz must be 0.5–12".into());
+            }
+            if bad(v.depth_cents, 0.0, 200.0) {
+                p.push(format!(
+                    "vibrato depth_cents {} must be 0–200",
+                    v.depth_cents
+                ));
+            }
+        }
+        p
+    }
+
+    /// Clamp every field into range (non-finite → neutral) and sort curve
+    /// points by time. Used on untrusted doc data.
+    pub fn clamp(&mut self) {
+        let c = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.shift_ms = c(self.shift_ms, -PERF_SHIFT_MS_MAX, PERF_SHIFT_MS_MAX, 0.0);
+        self.gate = self.gate.map(|g| c(g, PERF_GATE_MIN, PERF_GATE_MAX, 1.0));
+        for (pts, lo, hi) in [
+            (&mut self.bend, -PERF_BEND_CENTS_MAX, PERF_BEND_CENTS_MAX),
+            (&mut self.expr, 0.0, 1.0),
+        ] {
+            pts.truncate(PERF_CURVE_MAX_POINTS);
+            pts.retain(|[ms, v]| ms.is_finite() && v.is_finite());
+            for [ms, v] in pts.iter_mut() {
+                *ms = ms.clamp(0.0, PERF_CURVE_MS_MAX);
+                *v = v.clamp(lo, hi);
+            }
+            pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        }
+        if let Some(v) = &mut self.vibrato {
+            v.delay_ms = c(v.delay_ms, 0.0, PERF_CURVE_MS_MAX, 0.0);
+            v.ramp_ms = c(v.ramp_ms, 0.0, PERF_CURVE_MS_MAX, 0.0);
+            v.rate_hz = c(v.rate_hz, 0.5, 12.0, 5.5);
+            v.rate_end_hz = v.rate_end_hz.map(|r| c(r, 0.5, 12.0, 5.5));
+            v.depth_cents = c(v.depth_cents, 0.0, 200.0, 0.0);
+        }
+    }
+
+    /// True when the note's sound changes inside the note (bend, vibrato
+    /// or expression), not just its timing.
+    pub fn shapes_sound(&self) -> bool {
+        !self.bend.is_empty() || self.vibrato.is_some() || !self.expr.is_empty()
+    }
 }
 
 /// How a pattern was created. Serde-tagged by `"type"`; the agent

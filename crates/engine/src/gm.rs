@@ -15,7 +15,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rdaw_core::Instrument;
+use rdaw_core::{Instrument, NotePerformance};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 
 /// JNS-GM 2.0 by Jordi Navarro Subirana, marked public domain/CC0 by the
@@ -71,8 +71,18 @@ pub(crate) fn voice_of(instrument: &Instrument) -> Option<Voice<'_>> {
 }
 
 /// Cache key of one rendered note: (font, bank, program, percussion, key,
-/// velocity 0–127, gate frames, sample rate).
-pub(crate) type CacheKey = (Option<String>, u16, u8, bool, u8, u8, u32, u32);
+/// velocity 0–127, gate frames, sample rate, performance sound key).
+pub(crate) type CacheKey = (
+    Option<String>,
+    u16,
+    u8,
+    bool,
+    u8,
+    u8,
+    u32,
+    u32,
+    Option<String>,
+);
 
 fn bundled_font() -> Option<Arc<SoundFont>> {
     static SF: OnceLock<Option<Arc<SoundFont>>> = OnceLock::new();
@@ -142,6 +152,7 @@ pub(crate) fn key_for(
     velocity: f64,
     gate_frames: u32,
     sample_rate: u32,
+    perf: Option<&NotePerformance>,
 ) -> CacheKey {
     let vel7 = (velocity.clamp(0.0, 1.0) * 127.0).round() as u8;
     (
@@ -153,6 +164,7 @@ pub(crate) fn key_for(
         vel7,
         gate_frames,
         sample_rate,
+        crate::perform::sound_key(perf),
     )
 }
 
@@ -170,13 +182,14 @@ pub(crate) fn gate_frames(percussion: bool, note_frames: u64, sample_rate: u32) 
 /// Returns `None` when the font is not loaded (a user font not yet synced or
 /// unreadable) or cannot render — callers silently skip the note, honoring
 /// the engine's never-panic compile contract.
-pub(crate) fn render_note(parts: CacheKey) -> Option<Arc<[f32]>> {
+/// `perf` must be the gestures `parts` was keyed with (`key_for`).
+pub(crate) fn render_note(parts: CacheKey, perf: Option<&NotePerformance>) -> Option<Arc<[f32]>> {
     if let Some(buf) = cache().lock().ok()?.get(&parts).cloned() {
         return Some(buf);
     }
     // Fonts are untrusted (synced blobs): a parser-accepted font with bad
     // indices must not take the host down mid-compile.
-    let mono = catch_unwind(AssertUnwindSafe(|| render_mono(&parts))).ok()??;
+    let mono = catch_unwind(AssertUnwindSafe(|| render_mono(&parts, perf))).ok()??;
     let buf: Arc<[f32]> = mono.into();
     if let Ok(mut cache) = cache().lock() {
         if cache.len() >= CACHE_CAP {
@@ -189,8 +202,10 @@ pub(crate) fn render_note(parts: CacheKey) -> Option<Arc<[f32]>> {
     Some(buf)
 }
 
-fn render_mono(parts: &CacheKey) -> Option<Vec<f32>> {
-    let (ref font, bank, program, percussion, key, vel7, gate_frames, sample_rate) = *parts;
+fn render_mono(parts: &CacheKey, perf: Option<&NotePerformance>) -> Option<Vec<f32>> {
+    let (ref font, bank, program, percussion, key, vel7, gate_frames, sample_rate, ref sound) =
+        *parts;
+    let perf = perf.filter(|_| sound.is_some() && !percussion);
     let sf = font_for(font.as_deref())?;
     let mut settings = SynthesizerSettings::new(sample_rate as i32);
     settings.block_size = 64;
@@ -219,17 +234,100 @@ fn render_mono(parts: &CacheKey) -> Option<Vec<f32>> {
     let total = gate.saturating_add(release).max(1);
     let mut left = vec![0.0f32; total];
     let mut right = vec![0.0f32; total];
-    synth.note_on(channel, i32::from(key), i32::from(vel7.max(1)));
     let gate = gate.min(total);
-    synth.render(&mut left[..gate], &mut right[..gate]);
-    synth.note_off(channel, i32::from(key));
-    synth.render(&mut left[gate..], &mut right[gate..]);
+    if let Some(p) = perf {
+        render_performed(
+            &mut synth,
+            channel,
+            key,
+            vel7,
+            p,
+            gate,
+            sample_rate,
+            &mut left,
+            &mut right,
+        );
+    } else {
+        synth.note_on(channel, i32::from(key), i32::from(vel7.max(1)));
+        synth.render(&mut left[..gate], &mut right[..gate]);
+        synth.note_off(channel, i32::from(key));
+        synth.render(&mut left[gate..], &mut right[gate..]);
+    }
     let mono: Vec<f32> = left
         .iter()
         .zip(right.iter())
         .map(|(l, r)| (l + r) * 0.5)
         .collect();
     Some(mono)
+}
+
+/// Pitch-bend range set for performed notes: ±24 semitones covers every
+/// `bend` (±2400 cents) at ~0.3 cent steps.
+const PERF_BEND_SEMITONES: i32 = 24;
+
+/// Render one note while driving its gestures: pitch bend (bend curve +
+/// vibrato) and CC11 expression, updated every 64-frame block. The note
+/// renders alone on its own synth, so gestures never touch other notes.
+#[allow(clippy::too_many_arguments)]
+fn render_performed(
+    synth: &mut Synthesizer,
+    channel: i32,
+    key: u8,
+    vel7: u8,
+    p: &NotePerformance,
+    gate: usize,
+    sample_rate: u32,
+    left: &mut [f32],
+    right: &mut [f32],
+) {
+    const BLOCK: usize = 64;
+    // RPN 0 (bend range), then the null RPN so later data entry is ignored.
+    for (cc, v) in [
+        (0x65, 0),
+        (0x64, 0),
+        (0x06, PERF_BEND_SEMITONES),
+        (0x26, 0),
+        (0x65, 127),
+        (0x64, 127),
+    ] {
+        synth.process_midi_message(channel, 0xB0, cc, v);
+    }
+    let ms_per_frame = 1000.0 / f64::from(sample_rate);
+    let len_ms = gate as f64 * ms_per_frame;
+    let range_cents = f64::from(PERF_BEND_SEMITONES) * 100.0;
+    let (mut last_bend, mut last_expr) = (-1, -1);
+    let mut f = 0;
+    while f < left.len() {
+        let end = (f + BLOCK).min(left.len());
+        let ms = f as f64 * ms_per_frame;
+        let cents = crate::perform::pitch_cents(p, ms, len_ms);
+        let b = (8192.0 + cents / range_cents * 8192.0)
+            .round()
+            .clamp(0.0, 16383.0) as i32;
+        if b != last_bend {
+            synth.process_midi_message(channel, 0xE0, b & 0x7F, b >> 7);
+            last_bend = b;
+        }
+        let e = (crate::perform::expr_level(p, ms) * 127.0).round() as i32;
+        if e != last_expr {
+            synth.process_midi_message(channel, 0xB0, 0x0B, e);
+            last_expr = e;
+        }
+        if f == 0 {
+            synth.note_on(channel, i32::from(key), i32::from(vel7.max(1)));
+        }
+        // Note-off lands on the block that contains the gate.
+        let split = if (f..end).contains(&gate) { gate } else { end };
+        synth.render(&mut left[f..split], &mut right[f..split]);
+        if split < end {
+            synth.note_off(channel, i32::from(key));
+            synth.render(&mut left[split..end], &mut right[split..end]);
+        }
+        f = end;
+    }
+    if gate >= left.len() {
+        synth.note_off(channel, i32::from(key));
+    }
 }
 
 #[cfg(test)]
@@ -245,10 +343,12 @@ mod tests {
             program,
             percussion,
         };
-        let piano = render_note(key_for(gm(0, false), 60, 0.9, sr / 2, sr)).expect("piano renders");
+        let piano = render_note(key_for(gm(0, false), 60, 0.9, sr / 2, sr, None), None)
+            .expect("piano renders");
         assert!(piano.len() > (sr / 2) as usize);
         assert!(piano.iter().any(|s| s.abs() > 0.001));
-        let drum = render_note(key_for(gm(0, true), 36, 0.9, 0, sr)).expect("drum renders");
+        let drum =
+            render_note(key_for(gm(0, true), 36, 0.9, 0, sr, None), None).expect("drum renders");
         assert!(drum.iter().any(|s| s.abs() > 0.001));
     }
 
@@ -311,15 +411,16 @@ mod tests {
             percussion: false,
         };
         assert_ne!(
-            key_for(user, 60, 0.9, sr / 4, sr),
-            key_for(gm, 60, 0.9, sr / 4, sr)
+            key_for(user, 60, 0.9, sr / 4, sr, None),
+            key_for(gm, 60, 0.9, sr / 4, sr, None)
         );
         let banked = Voice { bank: 1, ..user };
         assert_ne!(
-            key_for(user, 60, 0.9, sr / 4, sr),
-            key_for(banked, 60, 0.9, sr / 4, sr)
+            key_for(user, 60, 0.9, sr / 4, sr, None),
+            key_for(banked, 60, 0.9, sr / 4, sr, None)
         );
-        let a = render_note(key_for(user, 60, 0.9, sr / 4, sr)).expect("user font renders");
+        let a =
+            render_note(key_for(user, 60, 0.9, sr / 4, sr, None), None).expect("user font renders");
         assert!(a.iter().any(|s| s.abs() > 0.001));
         let kit = Voice {
             bank: 128,
@@ -327,14 +428,15 @@ mod tests {
             percussion: true,
             ..user
         };
-        let d = render_note(key_for(kit, 38, 0.9, 0, sr)).expect("user drum kit renders");
+        let d =
+            render_note(key_for(kit, 38, 0.9, 0, sr, None), None).expect("user drum kit renders");
         assert!(d.iter().any(|s| s.abs() > 0.001));
         // A font that never loaded renders nothing, it does not panic.
         let missing = Voice {
             font: Some("nope"),
             ..user
         };
-        assert!(render_note(key_for(missing, 60, 0.9, 10, sr)).is_none());
+        assert!(render_note(key_for(missing, 60, 0.9, 10, sr, None), None).is_none());
     }
 
     #[test]

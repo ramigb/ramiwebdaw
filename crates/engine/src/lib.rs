@@ -18,6 +18,7 @@ mod host;
 mod kit;
 mod meters;
 mod osmium;
+pub mod perform;
 mod plugin;
 mod preview;
 mod resynth;

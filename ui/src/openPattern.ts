@@ -339,6 +339,10 @@ export interface PatternView {
   swing: number;
   row_lengths: Record<string, number>;
   notes: NoteView[];
+  /** The performance layer (`set_performance`): on = gestures play. */
+  perf_on: boolean;
+  /** Ids of notes that carry gestures. */
+  performed: string[];
 }
 
 /** `get_pattern` reply → the mirrored pattern, or null when malformed. */
@@ -394,7 +398,16 @@ export function parsePattern(reply: unknown): PatternView | null {
       typeof p.swing === "number" && Number.isFinite(p.swing) ? p.swing : 0,
     row_lengths,
     notes,
+    ...parsePerformance(p.performance),
   };
+}
+
+/** `get_pattern`'s `performance` → `{perf_on, performed}`; anything
+ * malformed reads as "no performance". */
+function parsePerformance(perf: unknown): { perf_on: boolean; performed: string[] } {
+  const p = perf as { on?: unknown; notes?: unknown } | null;
+  const notes = p !== null && typeof p?.notes === "object" ? (p.notes as object) : {};
+  return { perf_on: p?.on !== false, performed: Object.keys(notes ?? {}) };
 }
 
 /**

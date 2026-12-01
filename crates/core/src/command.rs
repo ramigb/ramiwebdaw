@@ -687,6 +687,24 @@ pub enum Command {
         updates: Vec<NoteUpdate>,
     },
 
+    /// Play notes like a musician: per-note gestures over the unchanged
+    /// written notes. `notes`: `[{id, gestures|null}]` (null clears).
+    /// `on`: false = flat (A/B). GM/SoundFont follow all gestures, other
+    /// instruments only `shift_ms`/`gate`. Some samples have vibrato
+    /// already. `hear` reads shifts as early/late. Undoable.
+    ///
+    /// Example: `{"cmd":"set_performance","args":{"pattern":"p3f9k1","notes":[{"id":"t1-3","gestures":{"bend":[[0,-80],[90,0]]}}]}}`
+    SetPerformance {
+        /// Id of an existing pattern.
+        pattern: String,
+        /// Notes to set or clear.
+        #[serde(default)]
+        notes: Vec<NoteGestures>,
+        /// Omitted = unchanged.
+        #[serde(default)]
+        on: Option<bool>,
+    },
+
     /// Set a pattern's swing amount.
     ///
     /// `pattern`: id of an existing pattern (a key of
@@ -3607,6 +3625,7 @@ impl Command {
             Command::AddNotes { .. } => "add_notes",
             Command::RemoveNotes { .. } => "remove_notes",
             Command::UpdateNotes { .. } => "update_notes",
+            Command::SetPerformance { .. } => "set_performance",
             Command::SetSwing { .. } => "set_swing",
             Command::SetPatternLength { .. } => "set_pattern_length",
             Command::SetRowLength { .. } => "set_row_length",
@@ -3749,6 +3768,7 @@ impl Command {
                 | Command::AddNotes { .. }
                 | Command::RemoveNotes { .. }
                 | Command::UpdateNotes { .. }
+                | Command::SetPerformance { .. }
                 | Command::SetSwing { .. }
                 | Command::SetPatternLength { .. }
                 | Command::SetRowLength { .. }
@@ -3848,6 +3868,15 @@ pub struct NewNote {
     /// Pitch offset in semitones; default 0.
     #[serde(default)]
     pub detune: Option<f32>,
+}
+
+/// A note's gestures.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteGestures {
+    /// Note id.
+    pub id: String,
+    /// `null` clears.
+    pub gestures: Option<crate::model::NotePerformance>,
 }
 
 /// One per-note update for [`Command::UpdateNotes`]: the `id` of an
@@ -5168,6 +5197,14 @@ mod tests {
                 "update_notes",
             ),
             (
+                Command::SetPerformance {
+                    pattern: String::new(),
+                    notes: vec![],
+                    on: None,
+                },
+                "set_performance",
+            ),
+            (
                 Command::AddPatternClip {
                     track: String::new(),
                     slot: None,
@@ -5725,6 +5762,11 @@ mod tests {
             Command::UpdateNotes {
                 pattern: String::new(),
                 updates: vec![],
+            },
+            Command::SetPerformance {
+                pattern: String::new(),
+                notes: vec![],
+                on: None,
             },
             Command::AddPatternClip {
                 track: String::new(),

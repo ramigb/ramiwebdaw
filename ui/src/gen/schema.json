@@ -195,6 +195,87 @@
         ],
         "type": "object"
       },
+      "NoteGestures": {
+        "description": "A note's gestures.",
+        "properties": {
+          "gestures": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/NotePerformance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`null` clears."
+          },
+          "id": {
+            "description": "Note id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "NotePerformance": {
+        "additionalProperties": false,
+        "description": "One note's gestures; all optional.",
+        "properties": {
+          "bend": {
+            "description": "Pitch: ≤32 `[ms 0–12000, cents ±2400]` points, linear.",
+            "items": {
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "expr": {
+            "description": "Loudness: ≤32 `[ms, 0–1]` points, linear.",
+            "items": {
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "gate": {
+            "description": "Length × written, 0.05–4.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "shift_ms": {
+            "description": "Ms late (+) or early (−), ±250.",
+            "format": "float",
+            "type": "number"
+          },
+          "vibrato": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Vibrato"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Added to `bend`."
+          }
+        },
+        "type": "object"
+      },
       "NoteUpdate": {
         "description": "One per-note update for [`Command::UpdateNotes`]: the `id` of an\nexisting note plus only the fields to change (same ranges as\n`add_notes`).",
         "properties": {
@@ -446,6 +527,47 @@
         "required": [
           "start",
           "end"
+        ],
+        "type": "object"
+      },
+      "Vibrato": {
+        "additionalProperties": false,
+        "description": "Vibrato: starts after `delay_ms`, fades in over `ramp_ms`.",
+        "properties": {
+          "delay_ms": {
+            "default": 0.0,
+            "description": "0–12000.",
+            "format": "float",
+            "type": "number"
+          },
+          "depth_cents": {
+            "description": "Peak cents, 0–200.",
+            "format": "float",
+            "type": "number"
+          },
+          "ramp_ms": {
+            "default": 0.0,
+            "description": "0–12000.",
+            "format": "float",
+            "type": "number"
+          },
+          "rate_end_hz": {
+            "description": "Rate at the note end.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rate_hz": {
+            "description": "0.5–12.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "rate_hz",
+          "depth_cents"
         ],
         "type": "object"
       }
@@ -1375,6 +1497,48 @@
           },
           "cmd": {
             "const": "update_notes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cmd",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Play notes like a musician: per-note gestures over the unchanged\nwritten notes. `notes`: `[{id, gestures|null}]` (null clears).\n`on`: false = flat (A/B). GM/SoundFont follow all gestures, other\ninstruments only `shift_ms`/`gate`. Some samples have vibrato\nalready. `hear` reads shifts as early/late. Undoable.\n\nExample: `{\"cmd\":\"set_performance\",\"args\":{\"pattern\":\"p3f9k1\",\"notes\":[{\"id\":\"t1-3\",\"gestures\":{\"bend\":[[0,-80],[90,0]]}}]}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "notes": {
+                "default": [],
+                "description": "Notes to set or clear.",
+                "items": {
+                  "$ref": "#/$defs/NoteGestures"
+                },
+                "type": "array"
+              },
+              "on": {
+                "default": null,
+                "description": "Omitted = unchanged.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "pattern": {
+                "description": "Id of an existing pattern.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "type": "object"
+          },
+          "cmd": {
+            "const": "set_performance",
             "type": "string"
           }
         },

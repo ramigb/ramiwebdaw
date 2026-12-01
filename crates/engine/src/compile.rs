@@ -1830,6 +1830,8 @@ pub fn compile_with_audio(
                     let off = ((*start as f64 + off_pos - offset as f64) * ep.samples_per_tick)
                         .round()
                         .max(frame as f64) as u64;
+                    let perf = performed(pattern, &note.id);
+                    let (frame, off) = crate::perform::frames(perf, frame, off, sample_rate);
                     let off_frame = match ep.loop_region {
                         Some(l) if frame < l.end => off.min(l.end),
                         _ => off,
@@ -1883,11 +1885,12 @@ pub fn compile_with_audio(
                                 program: *program,
                                 percussion: *percussion,
                             };
-                            let parts = gm::key_for(voice, note.key, note.vel, gate, sample_rate);
+                            let parts =
+                                gm::key_for(voice, note.key, note.vel, gate, sample_rate, perf);
                             let index = match gm_indices.entry(parts.clone()) {
                                 std::collections::hash_map::Entry::Occupied(e) => *e.get(),
                                 std::collections::hash_map::Entry::Vacant(e) => {
-                                    let Some(buf) = gm::render_note(parts) else {
+                                    let Some(buf) = gm::render_note(parts, perf) else {
                                         continue;
                                     };
                                     ep.samples.push(buf);
@@ -2066,6 +2069,13 @@ pub fn compile_with_audio(
                     let off = ((*start as f64 + off_pos - offset as f64) * ep.samples_per_tick)
                         .round()
                         .max(frame as f64) as u64;
+                    // Phase 1: synth-family voices follow only performance timing.
+                    let (frame, off) = crate::perform::frames(
+                        performed(pattern, &note.id),
+                        frame,
+                        off,
+                        sample_rate,
+                    );
                     let off_frame = match ep.loop_region {
                         Some(l) if frame < l.end => off.min(l.end),
                         _ => off,
@@ -2308,6 +2318,19 @@ pub fn compile_with_audio(
     ep
 }
 
+/// The note's gestures when its pattern's performance is on.
+fn performed<'a>(
+    pattern: &'a rdaw_core::Pattern,
+    note_id: &str,
+) -> Option<&'a rdaw_core::NotePerformance> {
+    let perf = &pattern.performance;
+    if perf.on {
+        perf.notes.get(note_id)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -2399,6 +2422,7 @@ mod tests {
                 note("n3", 36, BAR_TICKS + STEP_TICKS),
             ],
             origin: PatternOrigin::Manual,
+            performance: Default::default(),
         };
         // Clip is two pattern lengths: even unrolled, the out-of-range
         // notes must not appear (the repetition base is a multiple of
@@ -2424,6 +2448,7 @@ mod tests {
             row_lengths: BTreeMap::new(),
             notes: vec![note("n0", 36, 0), note("n1", 36, STEP_TICKS)],
             origin: PatternOrigin::Manual,
+            performance: Default::default(),
         };
         // Non-finite and negative swing behave as straight.
         for swing in [f64::NAN, f64::INFINITY, -1.0] {
