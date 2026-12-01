@@ -5,6 +5,8 @@
 //!   cargo run -p rdaw-engine --example perform -- <score.json> <out.wav> [--flat] [--app]
 //!
 //! `--app` renders through the app path (commands + set_performance) instead.
+//! `--body=<model.json>` (with `--app`) swaps the GM instrument for a Resynth body the agent wrote
+//! (a `rdaw_core::ResynthModel`, e.g. docs/ideas/thin-air/body_clarinet.json); same score, same gestures.
 //!
 //! Score: { "bpm", "program", "bend_range" (semitones, default 12), "flat_vel" (default 100),
 //!   "notes": [{ "t", "len" (beats), "key", "vel",
@@ -56,7 +58,7 @@ struct Note {
 /// `--app`: the same score through the app's own path (Core commands ->
 /// `set_performance` -> compile -> offline render), proving the in-app player
 /// can express it. Slurs are ignored (phase 1 has none).
-fn render_app(score: &Value, out_path: &str, flat: bool) {
+fn render_app(score: &Value, out_path: &str, flat: bool, body: Option<rdaw_core::ResynthModel>) {
     use rdaw_core::{Command, Core, NewNote, NoteGestures, Origin, BAR_TICKS, PPQ};
     let user = || Origin::User("perform".into());
     let call = |core: &mut Core, c: Command| {
@@ -80,6 +82,7 @@ fn render_app(score: &Value, out_path: &str, flat: bool) {
         .as_str()
         .unwrap()
         .to_string();
+    let track_id = track.clone();
     let notes: Vec<&Value> = score["notes"].as_array().expect("notes").iter().collect();
     let tick = |b: f64| (b * f64::from(PPQ)).round() as u64;
     let end = notes
@@ -150,14 +153,25 @@ fn render_app(score: &Value, out_path: &str, flat: bool) {
     call(
         &mut core,
         Command::AddPatternClip {
-            track,
+            track: track_id.clone(),
             slot: Some(slot),
             pattern: None,
             start: 0,
             len: Some(len),
         },
     );
-    let ep = rdaw_engine::compile(&core.project(), SR);
+    let mut project = core.project();
+    if let Some(model) = body {
+        let t = project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .expect("track");
+        t.kind = rdaw_core::TrackKind::Instrument {
+            instrument: rdaw_core::Instrument::Resynth { model },
+        };
+    }
+    let ep = rdaw_engine::compile(&project, SR);
     let secs = len as f64 / f64::from(PPQ) * 60.0 / bpm + TAIL_S + 1.0;
     write_wav(
         rdaw_engine::render_offline(&ep, SR, (secs * f64::from(SR)) as usize, 256),
@@ -198,7 +212,14 @@ fn main() {
     };
     let score: Value = serde_json::from_str(&std::fs::read_to_string(score_path).unwrap()).unwrap();
     if args.iter().any(|a| a == "--app") {
-        return render_app(&score, out_path, flat);
+        let body = args
+            .iter()
+            .find_map(|a| a.strip_prefix("--body="))
+            .map(|p| {
+                serde_json::from_str(&std::fs::read_to_string(p).unwrap())
+                    .expect("body: a ResynthModel JSON")
+            });
+        return render_app(&score, out_path, flat, body);
     }
     let bpm = score["bpm"].as_f64().expect("bpm");
     let program = score["program"].as_i64().expect("program") as i32;

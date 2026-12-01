@@ -69,6 +69,25 @@ Lessons:
 - Pitch-track the flat sample first: GM violin has baked vibrato (~6 Hz, 15–20 cents), so adding more stacks.
 - Slurring bends one sample to the next pitch, inheriting its tuning error (violin samples are off by up to ±15 cents).
 
+## Body, round 1 (Claude, 2026-12-01, waiting for Rami's blind pick)
+First "clip C": a clarinet body Claude wrote from knowledge, no samples. `docs/ideas/thin-air/body_clarinet.py`
+writes a `ResynthModel` (24 partials, octave-band breath noise) for the app's own Resynth engine, so it is a spec
+compiled by a vetted engine, never agent DSP:
+- odd harmonics strong, even ones weak below ~1.5 kHz (closed cylindrical bore), in each partial's `gain`, so the
+  pattern moves with the played note;
+- a smooth body curve (flat to ~1.2 kHz, then about −12 dB/octave) in the envelope peaks, so formant preservation
+  keeps it fixed across pitches;
+- upper partials enter later than the fundamental, a small breath burst on the onset, then a soft breath floor.
+
+Render: `cargo run -p rdaw-engine --example perform -- docs/ideas/thin-air/balkan_clarinet.json body.wav --app --body=docs/ideas/thin-air/body_clarinet.json`
+(without `--body`: the same score through GM clarinet). One change only: same score, same gestures, same loudness.
+Checks: two renders byte-identical; sustained notes within 3.7 cents (GM: 7.1). Mean harmonic profile (dB re f0, h1–h10):
+body `0 −26 −9 −35 −17 −28 −24 −29 −30 −34`, GM `0 −26 −7 −21 −13 −37 −23 −30 −27 −31`, so the knowledge-written
+spectrum lands close to a real sampled clarinet.
+Known limits: partials are perfectly steady (no breath turbulence inside a note), and louder does not get brighter
+(`expr` is plain gain in Resynth). Those are the next levers if it loses.
+Result: _pending Rami's blind pick (round_body)._
+
 ## Before it becomes a product feature
 - Parity: the score/gestures become `Command`s in `crates/core` (per-note gesture fields, a track "player" setting),
   so UI, agent and MCP get them together.
