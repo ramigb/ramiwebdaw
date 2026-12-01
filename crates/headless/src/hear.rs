@@ -22,8 +22,8 @@ use rdaw_analysis::{
     midi_note_name, onsets, ratio_to_d_prime, timing_jnd_ms, true_peak_db_stereo, ArtifactReport,
     AudibilityTier, AudioDiffReport, AuditoryConfig, AuditoryModel, AuditoryRepresentation,
     ExpectedHit, ExpectedNote, FreqRegion, GammatoneBank, HitTiming, MaskingCulprit, NoteTuning,
-    PumpingReport, StemAuditory, StereoReport, TimingReport, TonalBalanceReport, TrackMasking,
-    TuningReport, UnisonBeatingEvent, CLICK_JND_AMP, DB_FLOOR, DC_OFFSET_JND, LEVEL_DIFF_JND_DB,
+    PumpingReport, StemAuditory, StereoReport, TimingReport, TrackMasking, TuningReport,
+    UnisonBeatingEvent, CLICK_JND_AMP, DB_FLOOR, DC_OFFSET_JND, LEVEL_DIFF_JND_DB,
     LOW_END_MONO_JND_DB, MASKING_JND_DB, NOMINAL_SPL_AT_0DBFS, PHASE_CANCEL_JND_DB, PUMPING_JND_DB,
     SPECTRAL_DIFF_JND_DB, STEREO_BALANCE_JND_DB, TONAL_EXCESS_JND_DB, TUNING_JND_CENTS,
     UNISON_BEATING_JND_CENTS,
@@ -456,7 +456,7 @@ where
 
     let mut active_means: Vec<f64> = voice_results
         .iter()
-        .filter(|v| !v.report.hits.is_empty())
+        .filter(|v| v.report.judged)
         .map(|v| v.report.mean_offset_ms)
         .collect();
     active_means.sort_by(f64::total_cmp);
@@ -469,7 +469,7 @@ where
     // 6. Cross-voice flam detection.
     let flam_inputs: Vec<(&str, &[HitTiming])> = voice_results
         .iter()
-        .filter(|v| !v.report.hits.is_empty())
+        .filter(|v| v.report.judged)
         .map(|v| (v.label.as_str(), v.report.hits.as_slice()))
         .collect();
     let flams = detect_flams(&flam_inputs);
@@ -591,7 +591,6 @@ where
         &voice_results,
         &flams,
         &masking_reports,
-        &tonal_report,
         &pumping,
         &tuning_results,
         &beating,
@@ -649,8 +648,12 @@ where
                 "mix_audibility_ratio": round2(mix_ratio),
                 "mix_tier": mix_tier.as_str(),
                 "pattern": r.pattern.as_str(),
+                "judged": r.judged,
                 "worst_hits": worst_json,
             });
+            if !r.judged {
+                entry["note"] = json!("not judged: under half the notes have a clear onset (slow attack, legato or silent), so there is no beat point to time");
+            }
             if let Some(k) = v.pad_key {
                 entry["pad_key"] = json!(k);
             }
@@ -716,23 +719,16 @@ where
             "presence": round2(tonal_report.region_offset_db[3]),
             "air": round2(tonal_report.region_offset_db[4]),
         },
+        "reference": "pink noise, not a genre target: hip-hop and electronic mixes sit well above it in sub and low-mid by design. Read these as context; judge a change with compare_moment/compare_branch.",
         "mud": {
             "band_hz": "150-500",
             "excess_db": round2(tonal_report.mud_excess_db),
             "crowding_stems": tonal_report.low_mid_crowding,
-            "jnd_db": round2(tonal_report.jnd_db),
-            "audibility_ratio": round2(tonal_report.mud_audibility_ratio),
-            "d_prime": round2(tonal_report.mud_d_prime),
-            "tier": tonal_report.mud_tier.as_str(),
             "culprits": culprits_to_json(&tonal_report.mud_culprits),
         },
         "harshness": {
             "band_hz": "2000-6000",
             "excess_db": round2(tonal_report.harshness_excess_db),
-            "jnd_db": round2(tonal_report.jnd_db),
-            "audibility_ratio": round2(tonal_report.harshness_audibility_ratio),
-            "d_prime": round2(tonal_report.harshness_d_prime),
-            "tier": tonal_report.harshness_tier.as_str(),
             "culprits": culprits_to_json(&tonal_report.harshness_culprits),
         },
     });
@@ -1452,7 +1448,6 @@ fn build_summary(
     voices: &[VoiceTimingEntry],
     flams: &[rdaw_analysis::FlamEvent],
     masking: &[TrackMasking],
-    tonal: &TonalBalanceReport,
     pumping: &PumpingReport,
     tuning: &[TrackTuningEntry],
     beating: &[UnisonBeatingEvent],
@@ -1523,36 +1518,8 @@ fn build_summary(
             ));
         }
     }
-    if matches!(
-        tonal.mud_tier,
-        AudibilityTier::Clear | AudibilityTier::Obvious
-    ) {
-        let culprit = tonal
-            .mud_culprits
-            .first()
-            .map(|c| format!(" (led by {})", c.label))
-            .unwrap_or_default();
-        notes.push(format!(
-            "low-mid mud {:+.1} dB in 150-500 Hz ({}){culprit}",
-            tonal.mud_excess_db,
-            tonal.mud_tier.as_str(),
-        ));
-    }
-    if matches!(
-        tonal.harshness_tier,
-        AudibilityTier::Clear | AudibilityTier::Obvious
-    ) {
-        let culprit = tonal
-            .harshness_culprits
-            .first()
-            .map(|c| format!(" (led by {})", c.label))
-            .unwrap_or_default();
-        notes.push(format!(
-            "presence harshness {:+.1} dB in 2-6 kHz ({}){culprit}",
-            tonal.harshness_excess_db,
-            tonal.harshness_tier.as_str(),
-        ));
-    }
+    // Mud/harshness stay out of the summary: they are measured against pink
+    // noise, not a genre target, and hip-hop sits far above pink in the lows.
     if matches!(
         pumping.tier,
         AudibilityTier::Clear | AudibilityTier::Obvious
@@ -2025,6 +1992,7 @@ fn analyze_audio_clip_timing(
         d_prime,
         tier,
         pattern,
+        judged: true,
     }
 }
 

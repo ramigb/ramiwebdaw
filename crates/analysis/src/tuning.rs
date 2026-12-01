@@ -22,6 +22,8 @@ use crate::timing::{ratio_to_d_prime, AudibilityTier};
 /// Musical tuning JND in cents vs. 12-TET A4=440 Hz (Vurma & Ross 2006).
 /// Below 5 cents (`ratio < 0.5`): imperceptible; 10+ cents: clearly out of tune.
 pub const TUNING_JND_CENTS: f64 = 10.0;
+/// A note read further than this from its intended pitch is a misdetection.
+const MISDETECT_CENTS: f64 = 50.0;
 
 /// Sustained cross-track unison/octave beating JND in cents
 /// (Wier, Jesteadt & Green 1977: beating audible from ~3–5 cents).
@@ -528,6 +530,14 @@ fn empty_tuning_report() -> TuningReport {
 }
 
 fn summarize_tuning(notes: Vec<NoteTuning>, unpitched_notes: usize) -> TuningReport {
+    // Over half a semitone from the intended pitch means the tracker locked
+    // onto another chord tone or partial, not that the note is that far off.
+    let before = notes.len();
+    let notes: Vec<NoteTuning> = notes
+        .into_iter()
+        .filter(|x| x.instrument_cents.abs() <= MISDETECT_CENTS)
+        .collect();
+    let unpitched_notes = unpitched_notes + (before - notes.len());
     if notes.is_empty() {
         return TuningReport {
             unpitched_notes,

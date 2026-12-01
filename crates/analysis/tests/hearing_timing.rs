@@ -175,8 +175,9 @@ fn acoustic_only_lag_detected_even_when_midi_is_on_grid() {
         "soft attack physical onset stays early, got {:.2} ms",
         rep2.mean_physical_lag_ms
     );
+    // Half loudness of this decaying 30 ms ramp is reached ~5 ms in.
     assert!(
-        rep2.mean_acoustic_ms > 8.0 && rep2.mean_acoustic_ms < 22.0,
+        rep2.mean_acoustic_ms > rep2.mean_physical_lag_ms + 2.0 && rep2.mean_acoustic_ms < 22.0,
         "soft attack PAT should lag noticeably behind physical onset, got {:.2} ms",
         rep2.mean_acoustic_ms
     );

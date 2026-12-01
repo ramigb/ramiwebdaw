@@ -1260,3 +1260,87 @@ fn hear_e1_compare_branch_and_validation_errors() {
     assert_eq!(err.code, "invalid_args");
     assert!(err.message.contains("not both"), "{}", err.message);
 }
+
+/// R1 (2026-12-01 review): built-in synths played exactly on the grid must
+/// read on time. Low notes used to read 17–25 ms "late" (carrier ripple +
+/// uncompensated low-channel delay), a legato pad got a fake -34 ms and
+/// 100+ ms "flams", and the pad's chord tones read as 300 cents off.
+#[test]
+fn hear_r1_builtin_synths_on_grid_read_on_time() {
+    let (mut d, _drums, _pat, _snare) = setup_beat(90.0, 0, 0.0, None);
+    let quarters = |base: u64| {
+        json!([0u64, 3, 5, 7]
+            .iter()
+            .enumerate()
+            .map(
+                |(i, k)| json!({ "key": base + k, "start": i as u64 * 960, "len": 720, "vel": 0.8 })
+            )
+            .collect::<Vec<_>>())
+    };
+    let bass = add_synth_track(&mut d, "808", "Bass", quarters(36), 2);
+    let lead = add_synth_track(&mut d, "osmium", "Lead", quarters(72), 2);
+    let pad = add_synth_track(
+        &mut d,
+        "osmium_pad",
+        "Pad",
+        json!([60, 63, 67]
+            .iter()
+            .map(|k| json!({ "key": k, "start": 0, "len": 3840, "vel": 0.6 }))
+            .collect::<Vec<_>>()),
+        2,
+    );
+    let ctx = call(&mut d, "get_context", json!({}));
+    let returns: Vec<String> = ctx["project"]["returns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect();
+    for t in [&bass, &lead, &pad] {
+        for r in &returns {
+            call(
+                &mut d,
+                "set_send",
+                json!({ "track": t, "return_id": r, "level_db": -12.0 }),
+            );
+        }
+    }
+
+    let heard = call(&mut d, "hear", json!({}));
+    let timing = heard["timing"].as_array().unwrap();
+    let voice = |name: &str| timing.iter().find(|v| v["label"] == name);
+    for name in ["Bass", "Lead"] {
+        let v = voice(name).unwrap_or_else(|| panic!("{name} missing: {heard}"));
+        let mean = v["mean_offset_ms"].as_f64().unwrap();
+        assert!(mean.abs() < 3.0, "{name} on grid reads {mean} ms: {v}");
+        assert_eq!(v["tier"], "imperceptible", "{name}: {v}");
+    }
+    if let Some(p) = voice("Pad") {
+        assert_eq!(
+            p["tier"], "imperceptible",
+            "legato pad must not be judged: {p}"
+        );
+    }
+    assert!(
+        heard["flams"].as_array().unwrap().is_empty(),
+        "no flams: {}",
+        heard["flams"]
+    );
+    let pad_tuning = heard["tuning"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Pad");
+    if let Some(t) = pad_tuning {
+        assert!(
+            t["mean_cents"].as_f64().unwrap().abs() < 10.0,
+            "pad tuning: {t}"
+        );
+    }
+    assert!(heard["tonal_balance"]["mud"].get("tier").is_none());
+    let summary = heard["summary"].as_str().unwrap();
+    assert!(
+        !summary.contains("mud"),
+        "pink-noise mud is context, not a finding: {summary}"
+    );
+}

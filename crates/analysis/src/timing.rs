@@ -19,6 +19,9 @@ pub const PROVISIONAL_TIMING_JND_FLOOR_MS: f64 = 6.0;
 /// Asynchronies under `FLAM_FUSION_MS` fuse perceptually and are suppressed.
 pub const FLAM_JND_MS: f64 = 15.0;
 pub const FLAM_FUSION_MS: f64 = 5.0;
+/// Beyond this two hits are separate events, not a flam (Rasch 1979: 30–50 ms
+/// ensemble spread is normal); the timing report covers them instead.
+pub const FLAM_MAX_MS: f64 = 50.0;
 
 /// Number of ERB-spaced Gammatone channels.
 const N_BANDS: usize = 16;
@@ -38,6 +41,10 @@ const MIN_SEARCH_SEC: f64 = 0.025;
 const MAX_SEARCH_SEC: f64 = 0.085;
 /// Pre-roll before the search window so Gammatone filters settle cleanly.
 const PRE_ROLL_SEC: f64 = 0.030;
+/// A hit counts only when the baseline is at most this fraction of its peak.
+const ONSET_MIN_JUMP: f64 = 0.5;
+/// Physical onset to P-center longer than this = slow swell, not timed.
+const MAX_ATTACK_SEC: f64 = 0.020;
 
 /// Four-tier perceptual audibility classification calibrated to human JND.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +174,9 @@ pub struct TimingReport {
     pub d_prime: f64,
     pub tier: AudibilityTier,
     pub pattern: TimingPattern,
+    /// False when under half the expected hits had a clear onset (slow
+    /// attacks, legato, silence): the voice's timing is then not judged.
+    pub judged: bool,
 }
 
 /// One detected simultaneous onset asynchrony (flam) across two stems/pads.
@@ -187,6 +197,12 @@ pub struct FlamEvent {
 /// sections (Slaney 1993), normalized to exact 0 dB gain at its center frequency.
 #[derive(Debug, Clone)]
 struct GammatoneChannel {
+    /// Envelope group delay of this channel in samples (4th-order peak at
+    /// t = 3/b): low channels ring later, so each is read this far ahead.
+    delay: usize,
+    /// Envelope averaging window in samples (one period of fc, at least a
+    /// hop): a shorter window leaves carrier ripple that reads as onsets.
+    win: usize,
     a1: f64,
     a2: f64,
     b0: [f64; 4],
@@ -239,7 +255,16 @@ impl GammatoneChannel {
         b0[0] *= inv;
         b1[0] *= inv;
 
-        Self { a1, a2, b0, b1 }
+        let delay = (3.0 / b * rate).round() as usize;
+        let win = (rate / fc).round().max(1.0) as usize;
+        Self {
+            delay,
+            win,
+            a1,
+            a2,
+            b0,
+            b1,
+        }
     }
 
     /// Filter `x` into `out` (same length), starting from zero state.
@@ -299,13 +324,15 @@ impl GammatoneBank {
     }
 
     fn calibrate_impulse(&mut self) {
-        let pre = (self.rate as usize / 50).max(256); // 20 ms
+        // 100 ms lead-in, searched from 50 ms before the impulse like a real
+        // hit window, so the baseline sees the same pre-smear as measure_hit.
+        let pre = (self.rate as usize / 10).max(256);
         let total = pre + (self.rate as usize / 20).max(512); // +50 ms
         let mut imp = vec![0.0f32; total];
         imp[pre] = 1.0;
         let env = self.loudness_envelope(&imp);
         let expected_sec = pre as f64 / f64::from(self.rate);
-        let lo_hop = (pre.saturating_sub(self.hop * 4)) / self.hop;
+        let lo_hop = (pre.saturating_sub(self.rate as usize / 20)) / self.hop;
         let hi_hop = ((pre + self.rate as usize / 25) / self.hop).min(env.len().saturating_sub(1));
         if let Some((phys, pat)) = pick_rise_times(&env, lo_hop, hi_hop, self.hop, self.rate) {
             self.impulse_phys_sec = phys - expected_sec;
@@ -324,18 +351,22 @@ impl GammatoneBank {
         }
         let mut env = vec![0.0f64; n_hops];
         let mut band_buf = vec![0.0f64; mono.len()];
-        let inv_hop = 1.0 / self.hop as f64;
+        // Prefix sums of the half-wave-rectified band output.
+        let mut prefix = vec![0.0f64; mono.len() + 1];
         for ch in &self.channels {
             ch.filter(mono, &mut band_buf);
+            for (i, &v) in band_buf.iter().enumerate() {
+                prefix[i + 1] = prefix[i] + v.max(0.0);
+            }
+            let win = ch.win.max(self.hop);
+            let inv_win = 1.0 / win as f64;
             for (h, dst) in env.iter_mut().enumerate() {
-                let s0 = h * self.hop;
-                let mut sum = 0.0f64;
-                for &v in &band_buf[s0..s0 + self.hop] {
-                    if v > 0.0 {
-                        sum += v;
-                    }
-                }
-                let mean_rect = sum * inv_hop;
+                // Centered on this hop, shifted by the channel's group delay
+                // so every channel's attack lines up in time.
+                let center = h * self.hop + self.hop / 2 + ch.delay;
+                let a = center.saturating_sub(win / 2).min(mono.len());
+                let b = (center + win - win / 2).min(mono.len());
+                let mean_rect = (prefix[b] - prefix[a]) * inv_win;
                 if mean_rect > 0.0 {
                     *dst += mean_rect.powf(LOUDNESS_EXP);
                 }
@@ -502,7 +533,7 @@ pub fn detect_flams(stems: &[(&str, &[HitTiming])]) -> Vec<FlamEvent> {
                     });
                 if let Some(hb) = matched {
                     let delta_ms = (hb.pat_sec - ha.pat_sec) * 1000.0;
-                    if delta_ms.abs() >= FLAM_FUSION_MS {
+                    if (FLAM_FUSION_MS..=FLAM_MAX_MS).contains(&delta_ms.abs()) {
                         let ratio = delta_ms.abs() / FLAM_JND_MS;
                         flams.push(FlamEvent {
                             grid_sec: ha.grid_sec,
@@ -524,8 +555,10 @@ pub fn detect_flams(stems: &[(&str, &[HitTiming])]) -> Vec<FlamEvent> {
 }
 
 fn summarize_hits(hits: Vec<HitTiming>, missed_hits: usize, jnd_ms: f64) -> TimingReport {
-    if hits.is_empty() {
-        return empty_report(jnd_ms, missed_hits);
+    if hits.is_empty() || hits.len() < missed_hits {
+        let mut r = empty_report(jnd_ms, missed_hits);
+        r.hits = hits;
+        return r;
     }
     let n = hits.len() as f64;
     let mean_offset_ms = hits.iter().map(|h| h.total_offset_ms).sum::<f64>() / n;
@@ -574,6 +607,7 @@ fn summarize_hits(hits: Vec<HitTiming>, missed_hits: usize, jnd_ms: f64) -> Timi
         d_prime,
         tier,
         pattern,
+        judged: true,
     }
 }
 
@@ -593,6 +627,7 @@ fn empty_report(jnd_ms: f64, missed_hits: usize) -> TimingReport {
         d_prime: 0.0,
         tier: AudibilityTier::Imperceptible,
         pattern: TimingPattern::Tight,
+        judged: false,
     }
 }
 
@@ -623,9 +658,10 @@ fn pick_rise_times(
         return None;
     }
 
-    // Baseline = minimum envelope ahead of the peak within up to 50 ms left.
-    let lookback = (rate as usize / (20 * hop)).max(4);
-    let base_lo = peak_idx.saturating_sub(lookback);
+    // Baseline = minimum envelope anywhere in the window before the peak. A
+    // short lookback lands in a dip after the real attack when a sustained
+    // note swells later (synth leads, 808s) and reads the note as late.
+    let base_lo = lo_hop;
     let mut base_idx = base_lo;
     let mut base_val = env[base_lo];
     for (idx, &v) in env.iter().enumerate().take(peak_idx + 1).skip(base_lo) {
@@ -638,25 +674,35 @@ fn pick_rise_times(
     if rise < SILENCE_ENV_FLOOR {
         return None;
     }
+    // No clear new attack (legato pad over its own sustain): less than a
+    // doubling of loudness is a wobble, not an onset anyone could time.
+    if base_val > ONSET_MIN_JUMP * peak_val {
+        return None;
+    }
 
     // Walk backward from peak to the last point below the 5% threshold to anchor
     // the start of this hit's attack (ignoring faint pre-echo earlier in the window).
     let phys_thr = base_val + PHYS_FRAC * rise;
     let pat_thr = base_val + PAT_FRAC * rise;
 
-    let mut q_phys = peak_idx;
-    while q_phys > base_idx && env[q_phys] > phys_thr {
-        q_phys -= 1;
-    }
-    // Walk forward from q_phys to find the first crossing of PAT threshold.
-    let mut q_pat = q_phys;
+    // PAT = first crossing of the 50% threshold after the baseline (the
+    // attack), not the one just before a later, louder swell.
+    let mut q_pat = base_idx;
     while q_pat < peak_idx && env[q_pat] < pat_thr {
         q_pat += 1;
+    }
+    let mut q_phys = q_pat;
+    while q_phys > base_idx && env[q_phys] > phys_thr {
+        q_phys -= 1;
     }
 
     let hop_sec = hop as f64 / f64::from(rate);
     let phys_sec = interp_crossing(env, q_phys, phys_thr) * hop_sec;
     let pat_sec = interp_crossing_back(env, q_pat, pat_thr) * hop_sec;
+    // A slow swell has no sharp beat point (Danielsen et al. 2019): don't time it.
+    if pat_sec - phys_sec > MAX_ATTACK_SEC {
+        return None;
+    }
     Some((phys_sec, pat_sec))
 }
 
