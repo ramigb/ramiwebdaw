@@ -137,6 +137,10 @@ export interface ContextTrack {
       program?: number;
       percussion?: boolean;
       params?: Record<string, number>;
+      /** Slicer instruments only: slice positions and the first slice's
+       * MIDI key (slice i plays at root_key + i). */
+      markers_sec?: unknown[];
+      root_key?: unknown;
       mode?: {
         type?: string;
         pads?: unknown[];

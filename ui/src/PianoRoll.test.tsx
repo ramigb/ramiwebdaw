@@ -147,6 +147,104 @@ describe("Piano view", () => {
     });
   });
 
+  it("the toolbar exposes Select, Pencil and Eraser; Select never draws and marquee-selects", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240 }],
+      },
+    });
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(1),
+    );
+    const canvas = getByTestId("piano-canvas");
+    const selectBtn = getByTestId("piano-tool-select") as HTMLButtonElement;
+    const pencilBtn = getByTestId("piano-tool-pencil") as HTMLButtonElement;
+    const eraseBtn = getByTestId("piano-tool-erase") as HTMLButtonElement;
+    expect(pencilBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(selectBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(eraseBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(canvas.getAttribute("data-tool")).toBe("pencil");
+
+    fireEvent.click(selectBtn);
+    expect(selectBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(canvas.getAttribute("data-tool")).toBe("select");
+    const spy = vi.spyOn(transport, "dispatch");
+
+    // A plain empty-space click in Select is only a selection gesture:
+    // crucially, it must not draw a note.
+    pointer(canvas, "pointerdown", { clientX: 120, clientY: 1200 });
+    pointer(canvas, "pointerup", { clientX: 120, clientY: 1200 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls(spy, "add_notes")).toHaveLength(0);
+
+    // Dragging empty space still marquee-selects: the note under the
+    // rectangle arms the selection-aware Delete button.
+    const deleteBtn = getByTestId("piano-delete") as HTMLButtonElement;
+    expect(deleteBtn.disabled).toBe(true);
+    pointer(canvas, "pointerdown", { clientX: 120, clientY: 1200 });
+    pointer(canvas, "pointermove", { clientX: 10, clientY: yForKey(60) });
+    pointer(canvas, "pointerup", { clientX: 10, clientY: yForKey(60) });
+    await waitFor(() => expect(deleteBtn.disabled).toBe(false));
+    expect(calls(spy, "add_notes")).toHaveLength(0);
+  });
+
+  it("V, P and E switch the piano tools without touching project state", async () => {
+    const { transport, getByTestId } = await renderRoll();
+    const spy = vi.spyOn(transport, "dispatch");
+    const root = getByTestId("piano-roll");
+
+    fireEvent.keyDown(root, { key: "v" });
+    expect(getByTestId("piano-tool-select").getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(root, { key: "e" });
+    expect(getByTestId("piano-tool-erase").getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(root, { key: "p" });
+    expect(getByTestId("piano-tool-pencil").getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    for (const cmd of ["add_notes", "update_notes", "remove_notes"]) {
+      expect(calls(spy, cmd)).toHaveLength(0);
+    }
+  });
+
+  it("the eraser tool removes a note with a left click in one remove_notes", async () => {
+    const { transport, patternId, getByTestId } = await renderRoll();
+    const ar = await transport.dispatch({
+      cmd: "add_notes",
+      args: {
+        pattern: patternId,
+        notes: [{ key: 60, start: 0, len: 240 }],
+      },
+    });
+    const noteId = (ar.ok ? ar.value : {}) as { note_ids: string[] };
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(1),
+    );
+    fireEvent.click(getByTestId("piano-tool-erase"));
+    const spy = vi.spyOn(transport, "dispatch");
+    const canvas = getByTestId("piano-canvas");
+    expect(canvas.getAttribute("data-tool")).toBe("erase");
+
+    pointer(canvas, "pointerdown", { clientX: 10, clientY: yForKey(60) });
+    pointer(canvas, "pointerup", { clientX: 10, clientY: yForKey(60) });
+
+    await waitFor(() => expect(calls(spy, "remove_notes")).toHaveLength(1));
+    expect(calls(spy, "remove_notes")[0].args).toEqual({
+      pattern: patternId,
+      note_ids: [noteId.note_ids[0]],
+    });
+    await waitFor(() =>
+      expect(noteLis(getByTestId("piano-roll"))).toHaveLength(0),
+    );
+  });
+
   it("right-clicking a note removes it via remove_notes", async () => {
     const { transport, patternId, getByTestId } = await renderRoll();
     const ar = await transport.dispatch({
