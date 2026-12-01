@@ -85,7 +85,7 @@ Checks: two renders byte-identical; sustained notes within 3.7 cents (GM: 7.1). 
 body `0 −26 −9 −35 −17 −28 −24 −29 −30 −34`, GM `0 −26 −7 −21 −13 −37 −23 −30 −27 −31`, so the knowledge-written
 spectrum lands close to a real sampled clarinet.
 Known limits: partials are perfectly steady (no breath turbulence inside a note), and louder does not get brighter
-(`expr` is plain gain in Resynth). Those are the next levers if it loses.
+(`expr` is plain gain in Resynth). Those are the next levers if it loses. Onsets: no high-frequency click beyond GM (first 5 ms vs 20–60 ms later: +2.1 dB median, GM +1.0), but slower (10–90 % rise 88 ms median, GM 40 ms): 16 evenly spaced envelope points over 1.6 s cannot draw a 20–40 ms attack; that needs an engine change (attack time in the model).
 Result: _pending Rami's blind pick (round_body)._
 
 ## Before it becomes a product feature
