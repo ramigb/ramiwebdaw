@@ -1118,6 +1118,18 @@ impl Engine {
     /// and buffers are read through the project's table — nothing
     /// allocates, locks, or logs.
     pub fn process(&mut self, out: &mut [f32]) {
+        self.process_inner(out, None);
+    }
+
+    /// Offline-only variant of [`Self::process`] that also records each
+    /// bus's post-fader stereo output and the pre-master-FX stereo sum
+    /// into `tap` in the same single render pass. Never used on the live
+    /// audio thread.
+    pub fn process_with_tap(&mut self, out: &mut [f32], tap: &mut StemTap<'_>) {
+        self.process_inner(out, Some(tap));
+    }
+
+    fn process_inner(&mut self, out: &mut [f32], mut tap: Option<&mut StemTap<'_>>) {
         out.fill(0.0);
         let frames = out.len() / 2;
         if frames == 0 {
@@ -1224,7 +1236,14 @@ impl Engine {
             let n = (frames - done).min(MIX_CHUNK_FRAMES);
             let tl0 = self.segs.timeline(done as u64);
             let tl1 = self.segs.timeline((done + n) as u64);
-            self.mix_chunk(&mut out[done * 2..(done + n) * 2], n, done, tl0, tl1);
+            self.mix_chunk(
+                &mut out[done * 2..(done + n) * 2],
+                n,
+                done,
+                tl0,
+                tl1,
+                tap.as_deref_mut(),
+            );
             done += n;
         }
     }
@@ -1308,7 +1327,15 @@ impl Engine {
     /// into a smaller graph) renders into silence, never panics and
     /// never leaks into master. `tl0`/`tl1` are this sub-chunk's
     /// timeline bounds for [`Self::apply_lanes`].
-    fn mix_chunk(&mut self, out: &mut [f32], frames: usize, done: usize, tl0: u64, tl1: u64) {
+    fn mix_chunk(
+        &mut self,
+        out: &mut [f32],
+        frames: usize,
+        done: usize,
+        tl0: u64,
+        tl1: u64,
+        tap: Option<&mut StemTap<'_>>,
+    ) {
         if self.playing {
             self.apply_lanes(tl0, tl1);
         }
@@ -1434,6 +1461,8 @@ impl Engine {
                     playing: self.playing,
                 },
                 &self.meters,
+                tap,
+                done,
             );
         }
     }
@@ -1989,6 +2018,8 @@ fn run_mixer(
     sample_rate: u32,
     clock: PluginClock,
     meters: &SharedMeters,
+    mut tap: Option<&mut StemTap<'_>>,
+    chunk_frame_offset: usize,
 ) {
     let n_buses = mixer.buses.len().min(scratch.len() / stride.max(1));
     let master = mixer.master_index();
@@ -2024,6 +2055,8 @@ fn run_mixer(
                 sample_rate,
                 clock,
                 meters,
+                tap.as_deref_mut(),
+                chunk_frame_offset,
             );
         }
     } else {
@@ -2040,6 +2073,8 @@ fn run_mixer(
                 sample_rate,
                 clock,
                 meters,
+                tap.as_deref_mut(),
+                chunk_frame_offset,
             );
         }
     }
@@ -2057,6 +2092,8 @@ fn run_mixer(
             sample_rate,
             clock,
             meters,
+            tap.as_deref_mut(),
+            chunk_frame_offset,
         );
     }
     // Master fader/pan on the summed signal, then master inserts
@@ -2071,6 +2108,13 @@ fn run_mixer(
         let (gl, gr) = fader_at(strip, i, inv_n);
         s[0] *= gl;
         s[1] *= gr;
+    }
+    if let Some(tap) = tap {
+        let base = (tap.frame_offset + chunk_frame_offset) * 2;
+        if base + stride <= tap.pre_master_fx.len() {
+            tap.pre_master_fx[base..base + stride]
+                .copy_from_slice(&scratch[master * stride..master * stride + stride]);
+        }
     }
     run_fx_slots(
         strip,
@@ -2140,6 +2184,8 @@ fn run_bus(
     sample_rate: u32,
     clock: PluginClock,
     meters: &SharedMeters,
+    tap: Option<&mut StemTap<'_>>,
+    chunk_frame_offset: usize,
 ) {
     let strip = &mixer.buses[bus];
     // Inserts run on this bus's accumulated signal — for a return
@@ -2204,17 +2250,44 @@ fn run_bus(
     // post-fader signal (its absolute peak over the sub-chunk).
     let (buses, master_buf) = scratch.split_at_mut(master * stride);
     let mut peak = (0.0f32, 0.0f32);
-    for (i, (d, s)) in master_buf[..stride]
-        .chunks_exact_mut(2)
-        .zip(buses[bus * stride..bus * stride + stride].chunks_exact(2))
-        .enumerate()
-    {
-        let (gl, gr) = fader_at(strip, i, inv_n);
-        let (l, r) = (s[0] * gl, s[1] * gr);
-        peak.0 = peak.0.max(l.abs());
-        peak.1 = peak.1.max(r.abs());
-        d[0] += l;
-        d[1] += r;
+    let tap_slice = tap.and_then(|t| {
+        let base = (t.frame_offset + chunk_frame_offset) * 2;
+        t.buses
+            .get_mut(bus)
+            .and_then(|b| b.get_mut(base..base + stride))
+    });
+    match tap_slice {
+        Some(dst_tap) => {
+            for (i, ((d, s), t)) in master_buf[..stride]
+                .chunks_exact_mut(2)
+                .zip(buses[bus * stride..bus * stride + stride].chunks_exact(2))
+                .zip(dst_tap.chunks_exact_mut(2))
+                .enumerate()
+            {
+                let (gl, gr) = fader_at(strip, i, inv_n);
+                let (l, r) = (s[0] * gl, s[1] * gr);
+                peak.0 = peak.0.max(l.abs());
+                peak.1 = peak.1.max(r.abs());
+                d[0] += l;
+                d[1] += r;
+                t[0] = l;
+                t[1] = r;
+            }
+        }
+        None => {
+            for (i, (d, s)) in master_buf[..stride]
+                .chunks_exact_mut(2)
+                .zip(buses[bus * stride..bus * stride + stride].chunks_exact(2))
+                .enumerate()
+            {
+                let (gl, gr) = fader_at(strip, i, inv_n);
+                let (l, r) = (s[0] * gl, s[1] * gr);
+                peak.0 = peak.0.max(l.abs());
+                peak.1 = peak.1.max(r.abs());
+                d[0] += l;
+                d[1] += r;
+            }
+        }
     }
     meters.report(bus, peak.0, peak.1);
 }
@@ -2369,4 +2442,95 @@ pub fn render_offline_with_switch(
         done += n;
     }
     out
+}
+
+/// Borrowed offline tap passed to [`Engine::process_with_tap`].
+/// `buses` has one pre-allocated stereo buffer (`frames * 2`) per non-master
+/// bus (`0..master`: tracks first, then returns); `pre_master_fx` holds the
+/// post-fader, pre-master-inserts stereo master sum.
+pub struct StemTap<'a> {
+    pub buses: &'a mut [Vec<f32>],
+    pub pre_master_fx: &'a mut [f32],
+    pub frame_offset: usize,
+}
+
+/// Single-pass offline render capturing per-track, per-return, pre-master-FX,
+/// and final stereo master buffers with exact sidechain and automation state.
+#[derive(Debug, Clone)]
+pub struct OfflineStems {
+    /// Final stereo master output (interleaved f32, `frames * 2`), bit-identical
+    /// to [`render_offline`].
+    pub master: Vec<f32>,
+    /// Stereo master signal after the master fader/pan and immediately before
+    /// master inserts (e.g. master limiter).
+    pub pre_master_fx: Vec<f32>,
+    /// Post-fader stereo contribution of each track bus entering the master sum,
+    /// in compiled track order (`0..mixer.tracks`).
+    pub tracks: Vec<Vec<f32>>,
+    /// Post-fader stereo contribution of each return bus entering the master sum.
+    pub returns: Vec<Vec<f32>>,
+}
+
+/// Offline single-pass stem render: plays `project` from `start_tick` for
+/// `frames` output frames and returns the stereo master alongside the track
+/// and return buses `tap_bus(bus)` selects, and the pre-master-FX sum when
+/// `tap_pre_master`. Untapped buses come back empty (each tap costs
+/// `frames * 8` bytes).
+///
+/// Sidechain compressors and return sends see the true full-mix signals, so
+/// each stem matches its exact contribution to the mix without $N+1$ solo passes.
+pub fn render_offline_stems(
+    project: &EngineProject,
+    sample_rate: u32,
+    start_tick: u64,
+    frames: usize,
+    block_frames: usize,
+    tap_bus: &dyn Fn(usize) -> bool,
+    tap_pre_master: bool,
+) -> OfflineStems {
+    let mut engine = Engine::new(sample_rate);
+    engine.set_project(Arc::new(project.clone()));
+    engine.set_playhead(start_tick);
+    engine.play();
+
+    let master_idx = project.mixer.master_index();
+    let n_tracks = (project.mixer.tracks as usize).min(master_idx);
+    // run_bus/run_mixer skip a tap slot that is too short, so an empty Vec
+    // means "not tapped".
+    let mut buses: Vec<Vec<f32>> = (0..master_idx)
+        .map(|b| {
+            if tap_bus(b) {
+                vec![0.0f32; frames * 2]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let mut pre_master_fx = if tap_pre_master {
+        vec![0.0f32; frames * 2]
+    } else {
+        Vec::new()
+    };
+    let mut master = vec![0.0f32; frames * 2];
+
+    let block = block_frames.max(1);
+    let mut done = 0usize;
+    while done < frames {
+        let n = (frames - done).min(block);
+        let mut tap = StemTap {
+            buses: &mut buses,
+            pre_master_fx: &mut pre_master_fx,
+            frame_offset: done,
+        };
+        engine.process_with_tap(&mut master[done * 2..(done + n) * 2], &mut tap);
+        done += n;
+    }
+
+    let returns = buses.split_off(n_tracks);
+    OfflineStems {
+        master,
+        pre_master_fx,
+        tracks: buses,
+        returns,
+    }
 }

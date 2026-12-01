@@ -63,6 +63,169 @@ pub fn lufs_integrated(x: &[f32], rate: u32) -> f32 {
     block_loudness(sum / n as f64) as f32
 }
 
+/// Stereo ITU-R BS.1770-4 integrated loudness of interleaved stereo `lr`
+/// (`[L0, R0, L1, R1, ...]`) at `rate` Hz, in LUFS (LKFS). Both channels carry
+/// weight 1.0 and their K-weighted mean squares sum per block (`z = z_L + z_R`),
+/// matching EBU R128 / ITU-R BS.1770-4 §2. Returns [`DB_FLOOR`] for silence or
+/// input shorter than 400 ms.
+pub fn lufs_integrated_stereo(lr: &[f32], rate: u32) -> f32 {
+    let frames = lr.len() / 2;
+    let block = rate as usize * 400 / 1000;
+    if rate == 0 || block == 0 || frames < block {
+        return DB_FLOOR;
+    }
+    let hop = (block / 4).max(1);
+
+    let (mut shelf_l, mut rlb_l) = k_weighting(rate);
+    let (mut shelf_r, mut rlb_r) = k_weighting(rate);
+    let mut prefix = Vec::with_capacity(frames + 1);
+    prefix.push(0.0f64);
+    for ch in lr.chunks_exact(2) {
+        let l = if ch[0].is_finite() {
+            f64::from(ch[0])
+        } else {
+            0.0
+        };
+        let r = if ch[1].is_finite() {
+            f64::from(ch[1])
+        } else {
+            0.0
+        };
+        let yl = rlb_l.process(shelf_l.process(l));
+        let yr = rlb_r.process(shelf_r.process(r));
+        prefix.push(prefix.last().copied().unwrap_or(0.0) + yl * yl + yr * yr);
+    }
+
+    let mut gated = Vec::new();
+    let mut start = 0usize;
+    while start + block <= frames {
+        let z = (prefix[start + block] - prefix[start]) / block as f64;
+        if z > 0.0 && block_loudness(z) > ABS_GATE {
+            gated.push(z);
+        }
+        start += hop;
+    }
+    if gated.is_empty() {
+        return DB_FLOOR;
+    }
+
+    let ungated = block_loudness(gated.iter().sum::<f64>() / gated.len() as f64);
+    let (sum, n) = gated
+        .iter()
+        .filter(|&&z| block_loudness(z) > ungated + REL_GATE)
+        .fold((0.0f64, 0usize), |(s, n), &z| (s + z, n + 1));
+    if n == 0 {
+        return DB_FLOOR;
+    }
+    block_loudness(sum / n as f64) as f32
+}
+
+/// 4× Catmull-Rom oversampled inter-sample true peak of interleaved stereo `lr`,
+/// in dBTP. Returns [`DB_FLOOR`] for silence or empty input.
+pub fn true_peak_db_stereo(lr: &[f32]) -> f32 {
+    let frames = lr.len() / 2;
+    if frames == 0 {
+        return DB_FLOOR;
+    }
+    let mut peak = 0.0f64;
+    for ch in 0..2 {
+        for i in 0..frames {
+            let s = |idx: isize| -> f64 {
+                if idx < 0 || idx >= frames as isize {
+                    0.0
+                } else {
+                    let v = lr[idx as usize * 2 + ch];
+                    if v.is_finite() {
+                        f64::from(v)
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            let p0 = s(i as isize - 1);
+            let p1 = s(i as isize);
+            let p2 = s(i as isize + 1);
+            let p3 = s(i as isize + 2);
+            peak = peak.max(p1.abs());
+            for k in 1..4 {
+                let t = k as f64 * 0.25;
+                let t2 = t * t;
+                let t3 = t2 * t;
+                let v = 0.5
+                    * ((2.0 * p1)
+                        + (-p0 + p2) * t
+                        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+                peak = peak.max(v.abs());
+            }
+        }
+    }
+    if peak > 0.0 {
+        (20.0 * peak.log10()) as f32
+    } else {
+        DB_FLOOR
+    }
+}
+
+/// EBU Tech 3342 Loudness Range (LRA) in LU for interleaved stereo `lr` at
+/// `rate` Hz: 3 s K-weighted sliding blocks hopped every 100 ms, absolute gate
+/// at −70 LUFS, relative gate −20 LU below ungated mean, then 95th − 10th
+/// percentile. Returns `None` if input is shorter than 3 s or silent.
+pub fn lra_stereo(lr: &[f32], rate: u32) -> Option<f32> {
+    let frames = lr.len() / 2;
+    let block = rate as usize * 3;
+    if rate == 0 || block == 0 || frames < block {
+        return None;
+    }
+    let hop = (rate as usize / 10).max(1); // 100 ms
+
+    let (mut shelf_l, mut rlb_l) = k_weighting(rate);
+    let (mut shelf_r, mut rlb_r) = k_weighting(rate);
+    let mut prefix = Vec::with_capacity(frames + 1);
+    prefix.push(0.0f64);
+    for ch in lr.chunks_exact(2) {
+        let l = if ch[0].is_finite() {
+            f64::from(ch[0])
+        } else {
+            0.0
+        };
+        let r = if ch[1].is_finite() {
+            f64::from(ch[1])
+        } else {
+            0.0
+        };
+        let yl = rlb_l.process(shelf_l.process(l));
+        let yr = rlb_r.process(shelf_r.process(r));
+        prefix.push(prefix.last().copied().unwrap_or(0.0) + yl * yl + yr * yr);
+    }
+
+    let mut gated_z = Vec::new();
+    let mut start = 0usize;
+    while start + block <= frames {
+        let z = (prefix[start + block] - prefix[start]) / block as f64;
+        if z > 0.0 && block_loudness(z) > ABS_GATE {
+            gated_z.push(z);
+        }
+        start += hop;
+    }
+    if gated_z.len() < 2 {
+        return None;
+    }
+    let ungated = block_loudness(gated_z.iter().sum::<f64>() / gated_z.len() as f64);
+    let mut l_vals: Vec<f64> = gated_z
+        .into_iter()
+        .map(block_loudness)
+        .filter(|&l| l >= ungated - 20.0)
+        .collect();
+    if l_vals.len() < 2 {
+        return None;
+    }
+    l_vals.sort_by(f64::total_cmp);
+    let p10 = l_vals[((l_vals.len() - 1) as f64 * 0.10).round() as usize];
+    let p95 = l_vals[((l_vals.len() - 1) as f64 * 0.95).round() as usize];
+    Some((p95 - p10).max(0.0) as f32)
+}
+
 /// BS.1770 block loudness from a mean square: `−0.691 + 10·log10(z)`
 /// (mono channel weight 1.0).
 fn block_loudness(z: f64) -> f64 {

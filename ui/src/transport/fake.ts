@@ -357,7 +357,7 @@ const FAKE_PEER_ID = "fakehost";
 const COMMANDS =
   "set_tempo, set_key, rename_project, undo, redo, begin_tx, end_tx, new_project, save_project, open_project, list_history, preview_moment, restore_moment, create_branch, switch_branch, list_branches, merge_branch, resolve_conflict, add_track, remove_track, rename_track, set_track_color, set_track_role, move_track, set_track_mute, set_track_solo, set_track_arm, set_track_monitor, create_pattern, add_notes, remove_notes, update_notes, set_swing, set_pattern_length, set_row_length, toggle_step, add_pattern_clip, add_audio_clip, move_clips, trim_clip, split_clip, duplicate_clips, duplicate_range, delete_clips, set_clip_muted, set_clip_gain, set_clip_fades, normalize_clips, strip_silence, make_slot_unique, add_alternative, set_active_alternative, dice, set_keeper, clean_stack, remove_alternative, set_active_take, add_section, update_section, remove_section, set_energy_points, fill_from_curve, add_pad, update_pad, remove_pad, set_instrument, set_instrument_param, set_slice_markers, auto_slice, slicer_to_kit, set_track_volume, set_track_pan, set_send, add_return, remove_return, add_effect, remove_effect, move_effect, set_effect_bypass, set_effect_param, set_compressor_sidechain, add_automation_lane, set_automation_points, remove_automation_lane, play, stop, start_recording, stop_recording, set_playhead, set_loop, set_metronome, set_audio_device, set_input_device, set_audio_config, set_latency_offset, run_latency_calibration, set_display_name, set_mcp_server, export_mix, import_audio, replace_audio, add_library_folder, remove_library_folder, download_model, split_stems, resynthesize_note, resynth_instrument, sculpt_resynth, set_resynth_morph_target, match_synth, cancel_job, hum_to_notes, transcribe_audio, beatbox_to_pattern, preview_sample, audition_note, add_chat_message, add_taste_note, edit_taste_note, remove_taste_note, set_active_taste, export_taste, import_taste, show, select, create_invite, revoke_invites, join, leave, follow_peer";
 const QUERIES =
-  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, list_library_dir, read_midi_file, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, ml_status, job_status, get_taste, list_peers, get_mcp_server, describe_tool";
+  "get_context, get_track, get_pattern, get_slot, get_transport, get_meters, list_audio_devices, list_library_folders, list_library_dir, read_midi_file, search_samples, scale_notes, undo_history, get_chat, list_instruments_and_presets, list_param_descriptors, list_effect_kinds, audio_peaks, hear, ml_status, job_status, get_taste, list_peers, get_mcp_server, describe_tool";
 
 const DEFAULT_KEY_ROOT = "C";
 const DEFAULT_KEY_SCALE = "minor";
@@ -3203,6 +3203,215 @@ export class FakeTransport implements Transport {
     }
     if (name === "get_taste") {
       return Promise.resolve().then(() => this.tasteReply());
+    }
+    if (name === "hear") {
+      const compareMoment =
+        typeof args.compare_moment === "string" ? args.compare_moment : null;
+      const compareBranch =
+        typeof args.compare_branch === "string" ? args.compare_branch : null;
+      if (compareMoment !== null && compareBranch !== null) {
+        return Promise.reject(
+          new Error("pass either compare_moment or compare_branch, not both"),
+        );
+      }
+      const baseReport: Record<string, unknown> = {
+        summary:
+          "No timing, masking, tonal, pumping, tuning, stereo, or artifact issues above human threshold. Mix -16.0 LUFS.",
+        range: { start: 0, end: 3840 },
+        tempo_bpm: this.project.tempo_bpm,
+        sample_rate: 48000,
+        calibration: {
+          timing_jnd_ms: 6.0,
+          ref_ioi_ms: 166.67,
+          pulse_anchor_ms: 0.0,
+          spl_at_0dbfs: 94.0,
+          masking_jnd_db: 2.0,
+          tonal_jnd_db: 2.0,
+          pumping_jnd_db: 1.5,
+          tuning_jnd_cents: 10.0,
+          unison_beating_jnd_cents: 5.0,
+          phase_cancel_jnd_db: 2.0,
+          low_end_mono_jnd_db: 2.0,
+          stereo_balance_jnd_db: 1.5,
+          dc_offset_jnd: 0.01,
+          click_jnd_amp: 0.05,
+          level_diff_jnd_db: 1.0,
+          spectral_diff_jnd_db: 1.5,
+          basis:
+            "Friberg & Sundberg (1995) timing; Moore-Glasberg / ISO 532-2 loudness & masking; Toole & Olive (1988) EQ; Viemeister (1979) pumping; Wier/Vurma tuning & unison beating; mono/phase & artifact JNDs; Jesteadt (1977) level diff",
+          provisional: true,
+        },
+        loudness: {
+          mix_lufs: -16.0,
+          mix_lra_lu: null,
+          mix_true_peak_db: -1.0,
+          pre_master_peak_db: -1.0,
+          master_limiter_reduction_db: 0.0,
+          mix_sones: 12.0,
+          mix_phons: 76.0,
+          pumping: {
+            max_gr_db: 0.0,
+            mean_gr_db: 0.0,
+            pumping_depth_db: 0.0,
+            dominant_rate_hz: null,
+            jnd_db: 1.5,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+          },
+          per_track: [],
+        },
+        masking: [],
+        tonal_balance: {
+          regions_vs_pink_db: {
+            sub: 0.0,
+            low_mid: 0.0,
+            mid: 0.0,
+            presence: 0.0,
+            air: 0.0,
+          },
+          mud: {
+            band_hz: "150-500",
+            excess_db: 0.0,
+            crowding_stems: 0,
+            jnd_db: 2.0,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+            culprits: [],
+          },
+          harshness: {
+            band_hz: "2000-6000",
+            excess_db: 0.0,
+            jnd_db: 2.0,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+            culprits: [],
+          },
+        },
+        timing: [],
+        flams: [],
+        tuning: [],
+        unison_beating: [],
+        stereo: {
+          correlation: 1.0,
+          width: 0.0,
+          lr_balance_db: 0.0,
+          mono_loss_db: 0.0,
+          phase_cancel_db: 0.0,
+          phase_audibility_ratio: 0.0,
+          phase_d_prime: 0.0,
+          phase_tier: "imperceptible",
+          balance_audibility_ratio: 0.0,
+          balance_d_prime: 0.0,
+          balance_tier: "imperceptible",
+          low_end: {
+            cutoff_hz: 150.0,
+            active: false,
+            correlation: 1.0,
+            width: 0.0,
+            mono_loss_db: 0.0,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+          },
+          per_track: [],
+        },
+        artifacts: {
+          clipping: {
+            clipped_samples: 0,
+            clip_events: 0,
+            max_clip_run: 0,
+            true_peak_overshoot_db: 0.0,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+            culprits: [],
+          },
+          dc_offset: {
+            linear: 0.0,
+            db: null,
+            jnd_linear: 0.01,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+            culprits: [],
+          },
+          clicks: {
+            count: 0,
+            max_amp: 0.0,
+            jnd_amp: 0.05,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+            events: [],
+            culprits: [],
+          },
+        },
+      };
+      if (compareMoment !== null || compareBranch !== null) {
+        const label =
+          compareMoment !== null
+            ? `moment ${compareMoment}`
+            : `branch ${compareBranch}`;
+        const diffSummary = `Diff vs ${label}: imperceptible change (ratio 0.00, d'=0.00).`;
+        baseReport.summary = `${diffSummary} | Current mix: ${baseReport.summary}`;
+        baseReport.diff = {
+          summary: diffSummary,
+          baseline: {
+            moment: compareMoment,
+            branch: compareBranch,
+            range: { start: 0, end: 3840 },
+            tempo_bpm: this.project.tempo_bpm,
+            tempo_delta_bpm: 0.0,
+          },
+          verdict: {
+            audible: false,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+          },
+          loudness: {
+            before_lufs: -16.0,
+            after_lufs: -16.0,
+            level_delta_db: 0.0,
+            level_audibility_ratio: 0.0,
+            level_d_prime: 0.0,
+            level_tier: "imperceptible",
+            mix_sones_delta: 0.0,
+            mix_lra_delta_lu: null,
+            pumping_delta_db: 0.0,
+          },
+          spectral: {
+            loudness_match_gain_db: 0.0,
+            erb_rms_diff_db: 0.0,
+            max_region_delta_db: 0.0,
+            top_changed_region: null,
+            regions_delta_db: {
+              sub: 0.0,
+              low_mid: 0.0,
+              mid: 0.0,
+              presence: 0.0,
+              air: 0.0,
+            },
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+          },
+          residual: {
+            mean_sones: 0.0,
+            mean_pct: 0.0,
+            p95_pct: 0.0,
+            audibility_ratio: 0.0,
+            d_prime: 0.0,
+            tier: "imperceptible",
+          },
+          per_track: [],
+          collateral: [],
+        };
+      }
+      return Promise.resolve(baseReport);
     }
     return Promise.reject(
       new Error(

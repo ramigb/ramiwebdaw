@@ -327,6 +327,8 @@ mod tests {
                 "audio_peaks",
                 "analyze_audio",
                 "render_and_analyze",
+                "hear",
+                "listen",
                 "view_spectrogram",
                 "ml_status",
                 "job_status",

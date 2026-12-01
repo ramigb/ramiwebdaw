@@ -14,6 +14,7 @@
  */
 import type { LanguageModel } from "ai";
 import {
+  AUDIO_INPUT_MODEL_HINT,
   createRealModel,
   REAL_PROVIDERS,
   VISION_MODEL_HINT,
@@ -37,6 +38,7 @@ export const PROVIDERS: ProviderInfo[] = [
     defaultModel: "demo",
     // Scripted plans are text-only unless the plan name says otherwise.
     vision: (model) => VISION_MODEL_HINT.test(model),
+    audioInput: (model) => AUDIO_INPUT_MODEL_HINT.test(model),
   },
 ];
 

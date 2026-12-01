@@ -33,6 +33,7 @@ use rdaw_core::Core;
 pub mod audio;
 pub mod cli_agent;
 pub mod dispatch;
+pub mod hear;
 pub mod host;
 pub mod match_synth;
 pub mod mcp;

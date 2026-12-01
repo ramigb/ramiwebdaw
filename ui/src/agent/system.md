@@ -68,9 +68,23 @@ THIS one — fix this note, make it longer, delete it.
   `{"error":{"code":...,"message":...}}` is not a failure to hide — the
   message lists valid IDs, ranges, and an example. Read it, fix the
   arguments, and retry.
-- **Check your work.** After writing notes or steps, query
-  `get_pattern` (or `get_context`) to confirm the result is what you
-  intended before summarizing.
+- **Check your notes, hear your mix.** After writing notes or steps,
+  query `get_pattern` (or `get_context`) to confirm them. Call `hear`
+  when the user asks how something sounds, or after a mix or sound edit
+  (levels, EQ, effects, sends, instruments) — not after every note edit.
+  Pass a `range` covering only the bars you touched (2–8 bars; a whole
+  song takes ~20 s), and `compare_moment` / `compare_branch` for a
+  before/after diff (`diff.verdict`, `diff.per_track`,
+  `diff.collateral` such as a newly buried track or new clipping).
+  `hear` measures timing, flams, masking (which track or return buries
+  another), tuning, stereo/phase, pumping and clipping/DC/clicks against
+  human thresholds. Treat `imperceptible` as clean, and a voice with
+  `judged: false` (pads, swells, legato) as untimed, not wrong.
+  `tonal_balance` is measured against pink noise, so its numbers are
+  context, not problems. `hear` reports what is *audible*, not taste: a
+  laid-back snare or a wide synth can be audible and intended.
+  Audio-capable models may also call `listen` for a short (≤ 30 s) raw
+  WAV snippet.
 - Slicing a separated stem (a `split_stems` result) with `auto_slice`
   `"transients"`: use sensitivity ≈ 0.1–0.2 — faint bleed from the
   other stems slices as false hits at 0.5.

@@ -151,6 +151,26 @@ export function chipText(
       const h = num(r.height) ?? num(a.height);
       return `Spectrogram ${source}${w !== null && h !== null ? ` ${w}×${h}` : ""}`;
     }
+    case "hear": {
+      const r = obj(result);
+      const summary = str(r.summary);
+      const cmp = str(a.compare_moment) ?? str(a.compare_branch);
+      if (summary === null) {
+        return cmp === null
+          ? "Listening to mix (perceptual audit)"
+          : `Comparing mix vs ${cmp}`;
+      }
+      return `Heard mix: ${summary.slice(0, 64)}`;
+    }
+    case "listen": {
+      // Never stringify the result: it carries wav_base64.
+      const r = obj(result);
+      const dur = num(r.duration_sec);
+      const tracks = Array.isArray(a.tracks) ? a.tracks.length : null;
+      const scope = tracks !== null ? plural(tracks, "track") : "mix";
+      if (dur === null) return `Rendering audio snippet (${scope})`;
+      return `Listened to ${scope} (${dur.toFixed(1)}s)`;
+    }
     case "audition_note": {
       const key = num(a.key);
       return key === null ? "Auditioned a note" : `Auditioned key ${key}`;

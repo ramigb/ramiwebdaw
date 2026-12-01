@@ -6508,6 +6508,144 @@
         "type": "object"
       },
       {
+        "description": "Perceptually calibrated hearing audit of the rendered mix and stems\n(recommended for every model).\n\nRenders `range` offline in one stem-tapped pass, then evaluates:\n- **Microtiming & flams:** Gammatone P-center vs. grid + swing, flams, `masked_in_mix`.\n- **Loudness & pumping:** stereo LUFS, LRA, true peak, ISO 532-2 sones/phons, 1.5–12 Hz pumping.\n- **Masking & tonal balance:** partial-loudness masking vs. stems/returns (`culprits`), mud (150–500 Hz), harshness (2–6 kHz).\n- **Tuning & beating:** per-note cents vs. 12-TET + cross-track unison/octave beating.\n- **Stereo & artifacts:** L/R correlation, width, balance, low-end (<150 Hz) mono loss, clipping, DC, clicks.\n- **Edit diff (`compare_moment` / `compare_branch`):** loudness-matched ERB & residual diff, per-track deltas, and collateral regressions.\n\nEvery metric pairs physical units with `audibility_ratio`, `d_prime`,\nand `tier` (`\"imperceptible\"`, `\"borderline\"`, `\"clear\"`, `\"obvious\"`).\nReports what is audible; never dictates taste. Read-only.\nPass a `range` of the bars you changed: a whole song takes ~20 s.\n\n`range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip.\n`tracks`: optional track ids; omit for all audible tracks.\n`moment` / `branch`: optional target history moment or branch (not both).\n`compare_moment` / `compare_branch`: optional baseline to diff against (not both).\n`include_hits`: per-hit/note records (cap 200) and worst examples; default false.\n\nExample: `{\"query\":\"hear\",\"args\":{}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "branch": {
+                "description": "Branch id or name (mutually exclusive with `moment`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "compare_branch": {
+                "description": "Baseline branch id or name to diff against (mutually exclusive with `compare_moment`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "compare_moment": {
+                "description": "Baseline moment id to diff against (mutually exclusive with `compare_branch`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "include_hits": {
+                "description": "Include per-hit records (up to 200 per voice).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "moment": {
+                "description": "History moment id (mutually exclusive with `branch`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TickRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Tick range; default whole song."
+              },
+              "tracks": {
+                "description": "Track ids; default all audible.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "query": {
+            "const": "hear",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Render a short stereo WAV snippet for audio-capable models (optional;\nprefer `hear` for calibrated JND measurements on every model).\n\nOffline read-only render (max 30 s, 16-bit PCM WAV, default 24 kHz).\nReturns `{\"mime\":\"audio/wav\",\"wav_base64\",\"sample_rate\",\"channels\",\n\"bits_per_sample\",\"duration_sec\",\"bytes\",\"range\",\"tempo_bpm\",\"tracks\",\n\"caption\"}` — over MCP the WAV arrives as audio content.\n\n`range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip (max 30 s).\n`tracks`: optional track ids; omit for the whole mix.\n`moment` / `branch`: optional history moment or branch (not both).\n`sample_rate`: optional `16000`, `24000` (default), or `48000` Hz.\n\nExample: `{\"query\":\"listen\",\"args\":{\"range\":{\"start\":0,\"end\":7680}}}`",
+        "properties": {
+          "args": {
+            "properties": {
+              "branch": {
+                "description": "Branch id or name (mutually exclusive with `moment`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "moment": {
+                "description": "History moment id (mutually exclusive with `branch`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "range": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TickRange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Tick range; default whole song (max 30 s)."
+              },
+              "sample_rate": {
+                "description": "WAV sample rate: `16000`, `24000` (default), or `48000` Hz.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "tracks": {
+                "description": "Track ids; default whole mix.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "query": {
+            "const": "listen",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "args"
+        ],
+        "type": "object"
+      },
+      {
         "description": "Render a labeled mel spectrogram to PNG — this is how you SEE\nwhat audio or the project sounds like: brightness = loudness,\nthe y axis is frequency in Hz (log/mel, labeled at\n50/100/200/500/1k/2k/5k/10k) and the x axis is bar numbers for\nclip/track/mix sources or seconds for a raw audio id.\n\n`source`: omit or pass `\"mix\"` to render the whole mix; a track\nid renders just that track (its doc mute/solo overridden for\nthis render only — never written); an audio id (a key of\n`get_context` → `project.audio`) decodes the file itself; an\naudio clip id decodes its played region of the active take\nwith `gain_db` applied, like `analyze_audio`. An unknown id\nerrors listing the valid audio ids, audio clip ids and track\nids; a pattern clip id errors saying so (it holds no audio —\npass its track id or `\"mix\"`).\n\n`range`: optional `{start, end}` in ticks (PPQ 960, 4/4: 1 bar\n= 3840), `end` > `start` — the timeline span for clip, track\nand mix sources; a clip's default is its own span. `sec_range`:\noptional `{start_sec, end_sec}` seconds into a raw audio id's\nmaterial — the only source it applies to; `end_sec` past the\nfile's end clamps, a `start_sec` at or past it errors naming\nthe duration. `range` with an audio id, or `sec_range` with a\nclip/track/mix, errors naming the right arg.\n\n`width`/`height`: image size in pixels, default 1024×512,\nclamped to 64–1024 / 64–512.\n\nTrack and mix sources are offline renders: they need a host\nwith the engine (the app or `rdaw-headless`) and answer\n`engine_required` on a document-only core. Returns\n`{\"mime\":\"image/png\",\"png_base64\",\"width\",\"height\",\"x_axis\":\n\"seconds\"|\"bars\",\"source\",\"y_ticks_hz\":[...],\"caption\"}` — over\nMCP the PNG arrives as image content.\n\nExample: `{\"query\":\"view_spectrogram\",\"args\":{\"source\":\"mix\",\"range\":{\"start\":0,\"end\":7680}}}`",
         "properties": {
           "args": {

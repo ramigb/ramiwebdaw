@@ -4583,6 +4583,85 @@ pub enum Query {
         compare_to: Option<String>,
     },
 
+    /// Perceptually calibrated hearing audit of the rendered mix and stems
+    /// (recommended for every model).
+    ///
+    /// Renders `range` offline in one stem-tapped pass, then evaluates:
+    /// - **Microtiming & flams:** Gammatone P-center vs. grid + swing, flams, `masked_in_mix`.
+    /// - **Loudness & pumping:** stereo LUFS, LRA, true peak, ISO 532-2 sones/phons, 1.5–12 Hz pumping.
+    /// - **Masking & tonal balance:** partial-loudness masking vs. stems/returns (`culprits`), mud (150–500 Hz), harshness (2–6 kHz).
+    /// - **Tuning & beating:** per-note cents vs. 12-TET + cross-track unison/octave beating.
+    /// - **Stereo & artifacts:** L/R correlation, width, balance, low-end (<150 Hz) mono loss, clipping, DC, clicks.
+    /// - **Edit diff (`compare_moment` / `compare_branch`):** loudness-matched ERB & residual diff, per-track deltas, and collateral regressions.
+    ///
+    /// Every metric pairs physical units with `audibility_ratio`, `d_prime`,
+    /// and `tier` (`"imperceptible"`, `"borderline"`, `"clear"`, `"obvious"`).
+    /// Reports what is audible; never dictates taste. Read-only.
+    /// Pass a `range` of the bars you changed: a whole song takes ~20 s.
+    ///
+    /// `range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip.
+    /// `tracks`: optional track ids; omit for all audible tracks.
+    /// `moment` / `branch`: optional target history moment or branch (not both).
+    /// `compare_moment` / `compare_branch`: optional baseline to diff against (not both).
+    /// `include_hits`: per-hit/note records (cap 200) and worst examples; default false.
+    ///
+    /// Example: `{"query":"hear","args":{}}`
+    Hear {
+        /// Tick range; default whole song.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<TickRange>,
+        /// Track ids; default all audible.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracks: Option<Vec<String>>,
+        /// History moment id (mutually exclusive with `branch`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moment: Option<String>,
+        /// Branch id or name (mutually exclusive with `moment`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// Baseline moment id to diff against (mutually exclusive with `compare_branch`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare_moment: Option<String>,
+        /// Baseline branch id or name to diff against (mutually exclusive with `compare_moment`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compare_branch: Option<String>,
+        /// Include per-hit records (up to 200 per voice).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        include_hits: Option<bool>,
+    },
+
+    /// Render a short stereo WAV snippet for audio-capable models (optional;
+    /// prefer `hear` for calibrated JND measurements on every model).
+    ///
+    /// Offline read-only render (max 30 s, 16-bit PCM WAV, default 24 kHz).
+    /// Returns `{"mime":"audio/wav","wav_base64","sample_rate","channels",
+    /// "bits_per_sample","duration_sec","bytes","range","tempo_bpm","tracks",
+    /// "caption"}` — over MCP the WAV arrives as audio content.
+    ///
+    /// `range`: optional `{start, end}` ticks (PPQ 960); default 0..last clip (max 30 s).
+    /// `tracks`: optional track ids; omit for the whole mix.
+    /// `moment` / `branch`: optional history moment or branch (not both).
+    /// `sample_rate`: optional `16000`, `24000` (default), or `48000` Hz.
+    ///
+    /// Example: `{"query":"listen","args":{"range":{"start":0,"end":7680}}}`
+    Listen {
+        /// Tick range; default whole song (max 30 s).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<TickRange>,
+        /// Track ids; default whole mix.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracks: Option<Vec<String>>,
+        /// History moment id (mutually exclusive with `branch`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moment: Option<String>,
+        /// Branch id or name (mutually exclusive with `moment`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// WAV sample rate: `16000`, `24000` (default), or `48000` Hz.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sample_rate: Option<u32>,
+    },
+
     /// Render a labeled mel spectrogram to PNG — this is how you SEE
     /// what audio or the project sounds like: brightness = loudness,
     /// the y axis is frequency in Hz (log/mel, labeled at
@@ -4806,6 +4885,8 @@ impl Query {
             Query::AudioPeaks { .. } => "audio_peaks",
             Query::AnalyzeAudio { .. } => "analyze_audio",
             Query::RenderAndAnalyze { .. } => "render_and_analyze",
+            Query::Hear { .. } => "hear",
+            Query::Listen { .. } => "listen",
             Query::ViewSpectrogram { .. } => "view_spectrogram",
             Query::MlStatus {} => "ml_status",
             Query::JobStatus { .. } => "job_status",

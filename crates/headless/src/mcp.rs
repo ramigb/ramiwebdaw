@@ -163,6 +163,27 @@ pub fn image_tool_result(name: &str, value: &Value) -> Option<CallToolResult> {
     ]))
 }
 
+/// `listen` answers `{mime, wav_base64, ...}` — for MCP the WAV becomes
+/// real audio content (an audio-capable client hears the snippet itself)
+/// with the rest of the JSON metadata as a text block. `None` for any
+/// other tool or a result without `wav_base64`.
+pub fn audio_tool_result(name: &str, value: &Value) -> Option<CallToolResult> {
+    if name != "listen" {
+        return None;
+    }
+    let wav = value.get("wav_base64")?.as_str()?;
+    let mime = value
+        .get("mime")
+        .and_then(Value::as_str)
+        .unwrap_or("audio/wav");
+    let mut rest = value.clone();
+    rest.as_object_mut()?.remove("wav_base64");
+    Some(CallToolResult::success(vec![
+        ContentBlock::audio(wav.to_owned(), mime.to_owned()),
+        ContentBlock::text(rest.to_string()),
+    ]))
+}
+
 /// The `ServerHandler` — stateless except for the dispatch handle and
 /// the cached tool list, and identical across transports: stdio serves
 /// it over stdin/stdout, `set_mcp_server`'s streamable-HTTP server
@@ -215,9 +236,11 @@ impl ServerHandler for RdawMcp {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let result = (self.backend)(request.name.to_string(), args).await;
         let result = match result {
-            Ok(value) => image_tool_result(&request.name, &value).unwrap_or_else(|| {
-                CallToolResult::success(vec![ContentBlock::text(value.to_string())])
-            }),
+            Ok(value) => image_tool_result(&request.name, &value)
+                .or_else(|| audio_tool_result(&request.name, &value))
+                .unwrap_or_else(|| {
+                    CallToolResult::success(vec![ContentBlock::text(value.to_string())])
+                }),
             // A rejected call is a tool result, not a protocol error: the
             // message tells the caller how to fix the arguments.
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.message)]),
@@ -272,8 +295,8 @@ mod tests {
         let tools = crate::dispatch::tool_list();
         let mcp: Vec<Tool> = tools.iter().map(mcp_tool).collect();
         let bytes = serde_json::to_string(&mcp).unwrap().len();
-        // 111 KiB since set_soundfont + list_soundfont_presets (2026-11-30).
-        assert!(bytes < 111 * 1024, "MCP tools/list grew to {bytes} bytes");
+        // 114 KiB since listen (2026-12-01); was 112 KiB after hear.
+        assert!(bytes < 114 * 1024, "MCP tools/list grew to {bytes} bytes");
         for t in &mcp {
             let schema = Value::Object((*t.input_schema).clone());
             refs(&schema, &mut |name| {

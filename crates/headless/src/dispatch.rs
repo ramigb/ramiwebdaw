@@ -796,6 +796,163 @@ impl Dispatcher {
         Ok(out)
     }
 
+    /// `hear`: perceptually calibrated hearing audit on the rendered mix and
+    /// isolated stems (`crate::hear::hear_project`). Never touches the live
+    /// engine, transport, or document.
+    #[allow(clippy::too_many_arguments)]
+    fn hear(
+        &mut self,
+        range: Option<TickRange>,
+        tracks: Option<Vec<String>>,
+        moment: Option<String>,
+        branch: Option<String>,
+        compare_moment: Option<String>,
+        compare_branch: Option<String>,
+        include_hits: Option<bool>,
+    ) -> Result<Value, CoreError> {
+        if compare_moment.is_some() && compare_branch.is_some() {
+            return Err(CoreError::new(
+                "invalid_args",
+                "pass either compare_moment or compare_branch, not both",
+            ));
+        }
+        let project = match self.core.project_at(moment.as_deref(), branch.as_deref())? {
+            Some(project) => project,
+            None => self.project_for_engine(),
+        };
+        let audio = self.engine_audio(&project, crate::hear::HEAR_RATE);
+        let opts = crate::hear::HearOpts {
+            range,
+            tracks,
+            include_hits: include_hits == Some(true),
+            audio: &audio,
+        };
+        if compare_moment.is_some() || compare_branch.is_some() {
+            let baseline_project = self
+                .core
+                .project_at(compare_moment.as_deref(), compare_branch.as_deref())?
+                .ok_or_else(|| {
+                    CoreError::new(
+                        "invalid_args",
+                        "compare_moment or compare_branch did not resolve to a project snapshot",
+                    )
+                })?;
+            let baseline_audio = self.engine_audio(&baseline_project, crate::hear::HEAR_RATE);
+            let rack = &self.rack;
+            crate::hear::hear_project_diff(
+                &project,
+                opts,
+                crate::hear::CompareTarget {
+                    project: &baseline_project,
+                    audio: &baseline_audio,
+                    moment: compare_moment.as_deref(),
+                    branch: compare_branch.as_deref(),
+                },
+                |p, ep| {
+                    ep.attach_plugins(p, &rack.offline(p, crate::hear::HEAR_RATE));
+                },
+            )
+        } else {
+            let rack = &self.rack;
+            crate::hear::hear_project(&project, opts, |p, ep| {
+                ep.attach_plugins(p, &rack.offline(p, crate::hear::HEAR_RATE));
+            })
+        }
+    }
+
+    /// `listen`: offline stereo 16-bit PCM WAV snippet (max 30 s, default
+    /// 24 kHz) for audio-capable models. Read-only: never touches the live
+    /// engine, transport, or document.
+    fn listen(
+        &mut self,
+        range: Option<TickRange>,
+        tracks: Option<Vec<String>>,
+        moment: Option<String>,
+        branch: Option<String>,
+        sample_rate: Option<u32>,
+    ) -> Result<Value, CoreError> {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine as _;
+
+        const LISTEN_MAX_SECS: f64 = 30.0;
+        const LISTEN_DEFAULT_RATE: u32 = 24_000;
+
+        let rate = match sample_rate.unwrap_or(LISTEN_DEFAULT_RATE) {
+            r @ (16_000 | 24_000 | 48_000) => r,
+            other => {
+                return Err(CoreError::new(
+                    "invalid_args",
+                    format!(
+                        "unsupported sample_rate {other} — valid rates for listen are 16000, 24000 (default), or 48000 Hz"
+                    ),
+                ));
+            }
+        };
+        let project = match self.core.project_at(moment.as_deref(), branch.as_deref())? {
+            Some(project) => project,
+            None => self.project_for_engine(),
+        };
+        // Enforce the 30 s cap before rendering so a long song fails fast
+        // without wasting CPU.
+        let preview_span = match range {
+            Some(TickRange { start, end }) if end > start => Some((start, end)),
+            Some(_) => None, // render_range will return the standard range error
+            None => project
+                .tracks
+                .iter()
+                .flat_map(|t| t.clips.iter())
+                .map(clip_end)
+                .max()
+                .map(|end| (0, end)),
+        };
+        if let Some((start, end)) = preview_span {
+            let span_secs =
+                (end - start) as f64 * 60.0 / (project.tempo_bpm.max(1.0) * f64::from(PPQ));
+            if span_secs > LISTEN_MAX_SECS {
+                return Err(CoreError::new(
+                    "invalid_args",
+                    format!(
+                        "listen is capped at {LISTEN_MAX_SECS:.0} s (requested {span_secs:.1} s) — pass a shorter \"range\" in ticks (e.g. 2–4 bars: {{\"start\":0,\"end\":15360}})"
+                    ),
+                ));
+            }
+        }
+        let scope_label = match &tracks {
+            None => "mix".to_string(),
+            Some(ids) if ids.len() == 1 => project
+                .tracks
+                .iter()
+                .find(|t| t.id == ids[0])
+                .map(|t| t.name.clone())
+                .unwrap_or_else(|| ids[0].clone()),
+            Some(ids) => format!("{} tracks", ids.len()),
+        };
+        let r = self.render_range(&project, range, tracks, rate, "listen")?;
+        let wav = encode_wav16(&r.stereo, rate)?;
+        let frames = r.stereo.len() / 2;
+        let duration_sec = (frames as f64 / f64::from(rate) * 1000.0).round() / 1000.0;
+        let start_bar = r.start as f64 / 3840.0 + 1.0;
+        let end_bar = r.end as f64 / 3840.0 + 1.0;
+        let caption = format!(
+            "Stereo WAV ({duration_sec:.2} s, {rate} Hz, 16-bit, bars {start_bar:.1}–{end_bar:.1}, {scope_label})"
+        );
+        let bytes = wav.len();
+        let wav_base64 = STANDARD.encode(&wav);
+        Ok(json!({
+            "mime": "audio/wav",
+            "wav_base64": wav_base64,
+            "sample_rate": rate,
+            "channels": 2,
+            "bits_per_sample": 16,
+            "duration_sec": duration_sec,
+            "bytes": bytes,
+            "range": { "start": r.start, "end": r.end },
+            "tempo_bpm": r.tempo_bpm,
+            "tracks": r.tracks,
+            "caption": caption,
+        }))
+    }
+
     /// `render_and_analyze`'s `per_track` pass: each track in the
     /// render set is rendered alone over the mix's resolved span
     /// (same clone-and-override path — the doc, the transport and the
@@ -2635,6 +2792,30 @@ impl Dispatcher {
                         branch,
                         compare_to,
                     )?,
+                    Query::Hear {
+                        range,
+                        tracks,
+                        moment,
+                        branch,
+                        compare_moment,
+                        compare_branch,
+                        include_hits,
+                    } => self.hear(
+                        range,
+                        tracks,
+                        moment,
+                        branch,
+                        compare_moment,
+                        compare_branch,
+                        include_hits,
+                    )?,
+                    Query::Listen {
+                        range,
+                        tracks,
+                        moment,
+                        branch,
+                        sample_rate,
+                    } => self.listen(range, tracks, moment, branch, sample_rate)?,
                     // `view_spectrogram` on a track or the mix is an
                     // offline render — served here like
                     // `render_and_analyze`, never touching the live
@@ -4822,6 +5003,26 @@ fn write_wav(path: &Path, samples: &[f32], rate: u32, bit_depth: u16) -> Result<
     w.finalize().map_err(io)
 }
 
+/// Encode interleaved stereo f32 `samples` as a 16-bit PCM WAV in memory.
+fn encode_wav16(samples: &[f32], rate: u32) -> Result<Vec<u8>, CoreError> {
+    let io = |e: hound::Error| CoreError::new("io", format!("cannot encode WAV: {e}"));
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut cursor = std::io::Cursor::new(Vec::with_capacity(samples.len() * 2 + 44));
+    {
+        let mut w = hound::WavWriter::new(&mut cursor, spec).map_err(io)?;
+        for s in quantize_pcm(samples, 16) {
+            w.write_sample(s as i16).map_err(io)?;
+        }
+        w.finalize().map_err(io)?;
+    }
+    Ok(cursor.into_inner())
+}
+
 /// Write interleaved stereo f32 `samples` to `path` as a CBR MP3 at
 /// `rate`/`bitrate_kbps` through LAME (joint stereo, quality ~2 — the
 /// frontend's "standard" setting). `bWriteVbrTag` stays on so LAME
@@ -5293,6 +5494,8 @@ mod tests {
                 "audio_peaks",
                 "analyze_audio",
                 "render_and_analyze",
+                "hear",
+                "listen",
                 "view_spectrogram",
                 "ml_status",
                 "job_status",

@@ -32,6 +32,7 @@ import {
 } from "./agent/cli";
 import { pickCliRunner } from "./cliRunner";
 import {
+  AUDIO_INPUT_MODEL_HINT,
   createRealModel,
   REAL_PROVIDERS,
   VISION_MODEL_HINT,
@@ -204,8 +205,9 @@ export default function AgentPanel(props: {
           needsBaseUrl: false,
           suggestedModels: Object.keys(m.SCRIPTED_PLANS),
           defaultModel: "demo",
-          // Plans are text-only unless the plan name carries a vision hint.
+          // Plans are text-only unless the plan name carries a vision/audio hint.
           vision: (modelId) => VISION_MODEL_HINT.test(modelId),
+          audioInput: (modelId) => AUDIO_INPUT_MODEL_HINT.test(modelId),
         },
         make: (modelId) => {
           const plan = m.SCRIPTED_PLANS[modelId];
@@ -404,6 +406,7 @@ export default function AgentPanel(props: {
           signal: ac.signal,
           onEvent,
           vision: i?.vision?.(visionModelId) ?? false,
+          audioInput: i?.audioInput?.(visionModelId) ?? false,
         });
       } finally {
         abort = undefined;

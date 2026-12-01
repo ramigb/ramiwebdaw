@@ -6,6 +6,16 @@ describe("chipText", () => {
     expect(chipText("set_tempo", { bpm: 90 })).toBe("Set tempo to 90 BPM");
   });
 
+  it("describes hear queries in flight and completed", () => {
+    expect(chipText("hear", {})).toBe("Listening to mix (perceptual audit)");
+    expect(chipText("hear", { compare_moment: "m1" })).toBe(
+      "Comparing mix vs m1",
+    );
+    expect(
+      chipText("hear", {}, { summary: "Drums:Snare is +18.0 ms late (obvious)" }),
+    ).toBe("Heard mix: Drums:Snare is +18.0 ms late (obvious)");
+  });
+
   it("describes a step toggle with a 1-based step number", () => {
     expect(chipText("toggle_step", { pattern: "p1", key: 36, step: 4 })).toBe(
       "Step 5 on key 36 toggled",
@@ -32,6 +42,12 @@ describe("chipText", () => {
   it("falls back to a humanized name plus compact args", () => {
     expect(chipText("set_audio_device", { id: "usb-dac" })).toBe(
       'Set audio device {"id":"usb-dac"}',
+    );
+    expect(chipText("listen", { tracks: ["t1", "t2"] })).toBe(
+      "Rendering audio snippet (2 tracks)",
+    );
+    expect(chipText("listen", {}, { duration_sec: 4.0, wav_base64: "AAA" })).toBe(
+      "Listened to mix (4.0s)",
     );
     expect(chipText("some_future_tool", {})).toBe("Some future tool");
   });
