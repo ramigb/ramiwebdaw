@@ -695,3 +695,32 @@ fn osmium_automation_moves_a_sounding_voice() {
         "automation rise only {late:.1} - {early:.1} dB"
     );
 }
+
+/// Osmium presets must sit on zero: the pulse/sub oscillator once
+/// carried a large DC offset that `hear` flagged and agents hid with EQ.
+/// A narrow pulse through drive (tanh of an uneven wave) is the hard case.
+#[test]
+fn osmium_presets_have_no_dc_offset() {
+    let narrow_driven: &[(&str, f64)] = &[
+        ("wave", 2.0),
+        ("os_osc1_pw", 0.1),
+        ("drive", 1.0),
+        ("os_osc2_level", 0.0),
+        ("os_sub_level", 0.0),
+    ];
+    for (preset, extra) in [
+        ("osmium", &[][..]),
+        ("osmium_bass", &[]),
+        ("osmium_pad", &[]),
+        ("osmium", narrow_driven),
+    ] {
+        for key in [36u8, 48, 69] {
+            let project = synth_project(preset, extra, &[(key, 0, BAR_TICKS * 2)], BAR_TICKS * 2);
+            let ep = compile(&project, SR);
+            let x = mono(&render_offline(&ep, SR, SR as usize * 2, 333));
+            let w = &x[(SR as usize / 2)..(SR as usize * 3 / 2)];
+            let mean = w.iter().map(|&s| f64::from(s)).sum::<f64>() / w.len() as f64;
+            assert!(mean.abs() < 0.005, "{preset} key {key}: DC {mean}");
+        }
+    }
+}
