@@ -1,0 +1,414 @@
+{
+  "artifacts": {
+    "clicks": {
+      "audibility_ratio": 0.0,
+      "count": 0,
+      "culprits": [],
+      "events": [],
+      "jnd_amp": 0.05,
+      "max_amp": 0.0,
+      "tier": "imperceptible"
+    },
+    "clipping": {
+      "audibility_ratio": 0.0,
+      "clip_events": 0,
+      "clipped_samples": 0,
+      "culprits": [],
+      "max_clip_run": 0,
+      "tier": "imperceptible",
+      "true_peak_overshoot_db": 0.0
+    },
+    "dc_offset": {
+      "audibility_ratio": 0.01,
+      "culprits": [],
+      "db": -85.88,
+      "jnd_linear": 0.01,
+      "linear": 0.0001,
+      "tier": "imperceptible"
+    }
+  },
+  "calibration": {
+    "basis": "Friberg & Sundberg (1995) timing; Moore-Glasberg / ISO 532-2 loudness & masking; Toole & Olive (1988) EQ; Viemeister (1979) pumping; Wier/Vurma tuning & unison beating; mono/phase & artifact JNDs; Jesteadt (1977) level diff",
+    "buried_db": 10.0,
+    "click_jnd_amp": 0.05,
+    "dc_offset_jnd": 0.01,
+    "level_diff_jnd_db": 1.0,
+    "low_end_mono_jnd_db": 2.0,
+    "masking_jnd_db": 2.0,
+    "phase_cancel_jnd_db": 2.0,
+    "provisional": true,
+    "pulse_anchor_ms": 0.53,
+    "pumping_jnd_db": 1.5,
+    "ref_ioi_ms": 166.67,
+    "spectral_diff_jnd_db": 1.5,
+    "spl_at_0dbfs": 94.0,
+    "stereo_balance_jnd_db": 1.5,
+    "timing_jnd_ms": 6.0,
+    "tonal_jnd_db": 2.0,
+    "tuning_jnd_cents": 10.0,
+    "unison_beating_jnd_cents": 5.0
+  },
+  "flams": [
+    {
+      "a": "Drums:Snare",
+      "audibility_ratio": 0.62,
+      "b": "Bass",
+      "bar_beat": "2.4.1",
+      "delta_ms": -9.26,
+      "tick": 6734,
+      "tier": "borderline"
+    },
+    {
+      "a": "Drums:Snare",
+      "audibility_ratio": 0.62,
+      "b": "Bass",
+      "bar_beat": "1.4.1",
+      "delta_ms": -9.25,
+      "tick": 2894,
+      "tier": "borderline"
+    },
+    {
+      "a": "Drums:Snare",
+      "audibility_ratio": 0.57,
+      "b": "Drums:Closed Hat",
+      "bar_beat": "2.4.1",
+      "delta_ms": -8.52,
+      "tick": 6734,
+      "tier": "borderline"
+    },
+    {
+      "a": "Drums:Snare",
+      "audibility_ratio": 0.57,
+      "b": "Drums:Closed Hat",
+      "bar_beat": "2.2.1",
+      "delta_ms": -8.52,
+      "tick": 4814,
+      "tier": "borderline"
+    },
+    {
+      "a": "Drums:Snare",
+      "audibility_ratio": 0.57,
+      "b": "Drums:Closed Hat",
+      "bar_beat": "1.2.1",
+      "delta_ms": -8.51,
+      "tick": 974,
+      "tier": "borderline"
+    }
+  ],
+  "loudness": {
+    "master_limiter_reduction_db": 0.0,
+    "mix_lra_lu": 0.95,
+    "mix_lufs": -25.14,
+    "mix_phons": 74.01,
+    "mix_sones": 10.57,
+    "mix_true_peak_db": -11.0,
+    "per_track": [
+      {
+        "loudness_share_pct": 75.49,
+        "lufs": -25.21,
+        "name": "Drums",
+        "phons": 71.61,
+        "role": "drums",
+        "sones": 8.94,
+        "track": "2n80h2c9cc9sm-1",
+        "true_peak_db": -11.35
+      },
+      {
+        "loudness_share_pct": 24.51,
+        "lufs": -38.57,
+        "name": "Bass",
+        "phons": 55.38,
+        "role": "bass",
+        "sones": 2.9,
+        "track": "2n80h2c9cc9sm-14",
+        "true_peak_db": -36.85
+      }
+    ],
+    "pre_master_peak_db": -11.0,
+    "pumping": {
+      "audibility_ratio": 0.0,
+      "dominant_rate_hz": null,
+      "jnd_db": 1.5,
+      "max_gr_db": 0.0,
+      "mean_gr_db": 0.0,
+      "pumping_depth_db": 0.0,
+      "tier": "imperceptible"
+    }
+  },
+  "masking": [
+    {
+      "audibility_ratio": 1.57,
+      "culprits": [
+        {
+          "id": "return:2n80h2c9cc9sm-a",
+          "label": "Return:Reverb",
+          "share_pct": 51.45
+        },
+        {
+          "id": "2n80h2c9cc9sm-1",
+          "label": "Drums",
+          "share_pct": 48.55
+        }
+      ],
+      "effective_attenuation_db": 15.66,
+      "jnd_db": 10.0,
+      "masked_pct": 66.22,
+      "name": "Bass",
+      "partial_sones": 0.95,
+      "survival_pct": 33.78,
+      "tier": "clear",
+      "top_masked_region": "low_mid (120-500 Hz)",
+      "track": "2n80h2c9cc9sm-14",
+      "unmasked_sones": 2.81
+    },
+    {
+      "audibility_ratio": 0.19,
+      "culprits": [
+        {
+          "id": "return:2n80h2c9cc9sm-a",
+          "label": "Return:Reverb",
+          "share_pct": 55.6
+        },
+        {
+          "id": "2n80h2c9cc9sm-14",
+          "label": "Bass",
+          "share_pct": 44.4
+        }
+      ],
+      "effective_attenuation_db": 1.85,
+      "jnd_db": 10.0,
+      "masked_pct": 12.04,
+      "name": "Drums",
+      "partial_sones": 6.43,
+      "survival_pct": 87.96,
+      "tier": "imperceptible",
+      "top_masked_region": "low_mid (120-500 Hz)",
+      "track": "2n80h2c9cc9sm-1",
+      "unmasked_sones": 7.31
+    }
+  ],
+  "range": {
+    "end": 7680,
+    "start": 0
+  },
+  "sample_rate": 48000,
+  "stereo": {
+    "balance_audibility_ratio": 0.03,
+    "balance_tier": "imperceptible",
+    "correlation": 0.99,
+    "low_end": {
+      "active": true,
+      "audibility_ratio": 0.01,
+      "correlation": 0.99,
+      "cutoff_hz": 150.0,
+      "mono_loss_db": 0.02,
+      "tier": "imperceptible",
+      "width": 0.06
+    },
+    "lr_balance_db": -0.05,
+    "mono_loss_db": 0.02,
+    "per_track": [
+      {
+        "audibility_ratio": 0.0,
+        "correlation": 1.0,
+        "lr_balance_db": 0.0,
+        "mono_loss_db": 0.0,
+        "name": "Drums",
+        "phase_cancel_db": 0.0,
+        "tier": "imperceptible",
+        "track": "2n80h2c9cc9sm-1",
+        "width": 0.0
+      },
+      {
+        "audibility_ratio": 0.0,
+        "correlation": 1.0,
+        "lr_balance_db": 0.0,
+        "mono_loss_db": 0.0,
+        "name": "Bass",
+        "phase_cancel_db": 0.0,
+        "tier": "imperceptible",
+        "track": "2n80h2c9cc9sm-14",
+        "width": 0.0
+      }
+    ],
+    "phase_audibility_ratio": 0.0,
+    "phase_cancel_db": 0.0,
+    "phase_tier": "imperceptible",
+    "width": 0.06
+  },
+  "summary": "Drums:Snare is +9.0 ms late (clear, 1.5× JND, consistent_offset, via MIDI placement); flam between Drums:Snare and Bass at 2.4.1 (-9.3 ms, borderline); Bass is 66% masked (15.7 dB, clear) in low_mid (120-500 Hz) by Return:Reverb (51%). Mix -25.1 LUFS.",
+  "tempo_bpm": 90.0,
+  "timing": [
+    {
+      "audibility_ratio": 1.51,
+      "decomposition": {
+        "acoustic_ms": -0.68,
+        "midi_ms": 9.73,
+        "physical_lag_ms": -1.76,
+        "swing_ms": 0.0
+      },
+      "ground_truth": "midi_grid",
+      "hits_measured": 4,
+      "hits_missed": 0,
+      "jnd_ms": 6.0,
+      "judged": true,
+      "label": "Drums:Snare",
+      "masked_in_mix": false,
+      "max_abs_offset_ms": 9.05,
+      "mean_offset_ms": 9.05,
+      "mix_audibility_ratio": 1.33,
+      "mix_survival_pct": 87.96,
+      "mix_tier": "clear",
+      "name": "Drums",
+      "pad_key": 38,
+      "pad_name": "Snare",
+      "pattern": "consistent_offset",
+      "relative_to_pulse_ms": 8.52,
+      "std_ms": 0.01,
+      "tier": "clear",
+      "track": "2n80h2c9cc9sm-1"
+    },
+    {
+      "audibility_ratio": 0.16,
+      "decomposition": {
+        "acoustic_ms": -0.93,
+        "midi_ms": 0.0,
+        "physical_lag_ms": -3.27,
+        "swing_ms": 0.0
+      },
+      "ground_truth": "midi_grid",
+      "hits_measured": 7,
+      "hits_missed": 1,
+      "jnd_ms": 6.0,
+      "judged": true,
+      "label": "Drums:Kick",
+      "masked_in_mix": false,
+      "max_abs_offset_ms": 0.94,
+      "mean_offset_ms": -0.93,
+      "mix_audibility_ratio": 0.14,
+      "mix_survival_pct": 87.96,
+      "mix_tier": "imperceptible",
+      "name": "Drums",
+      "pad_key": 36,
+      "pad_name": "Kick",
+      "pattern": "tight",
+      "relative_to_pulse_ms": -1.46,
+      "std_ms": 0.02,
+      "tier": "imperceptible",
+      "track": "2n80h2c9cc9sm-1"
+    },
+    {
+      "audibility_ratio": 0.09,
+      "decomposition": {
+        "acoustic_ms": 0.53,
+        "midi_ms": 0.0,
+        "physical_lag_ms": 3.59,
+        "swing_ms": 0.0
+      },
+      "ground_truth": "midi_grid",
+      "hits_measured": 31,
+      "hits_missed": 1,
+      "jnd_ms": 6.0,
+      "judged": true,
+      "label": "Drums:Closed Hat",
+      "masked_in_mix": false,
+      "max_abs_offset_ms": 0.53,
+      "mean_offset_ms": 0.53,
+      "mix_audibility_ratio": 0.08,
+      "mix_survival_pct": 87.96,
+      "mix_tier": "imperceptible",
+      "name": "Drums",
+      "pad_key": 42,
+      "pad_name": "Closed Hat",
+      "pattern": "tight",
+      "relative_to_pulse_ms": 0.0,
+      "std_ms": 0.0,
+      "tier": "imperceptible",
+      "track": "2n80h2c9cc9sm-1"
+    },
+    {
+      "audibility_ratio": 0.05,
+      "decomposition": {
+        "acoustic_ms": -0.29,
+        "midi_ms": 0.0,
+        "physical_lag_ms": -1.65,
+        "swing_ms": 0.0
+      },
+      "ground_truth": "midi_grid",
+      "hits_measured": 5,
+      "hits_missed": 1,
+      "jnd_ms": 6.0,
+      "judged": true,
+      "label": "Bass",
+      "masked_in_mix": true,
+      "max_abs_offset_ms": 0.42,
+      "mean_offset_ms": -0.29,
+      "mix_audibility_ratio": 0.02,
+      "mix_survival_pct": 33.78,
+      "mix_tier": "imperceptible",
+      "name": "Bass",
+      "pattern": "tight",
+      "relative_to_pulse_ms": -0.82,
+      "std_ms": 0.1,
+      "tier": "imperceptible",
+      "track": "2n80h2c9cc9sm-14"
+    }
+  ],
+  "tonal_balance": {
+    "harshness": {
+      "band_hz": "2000-6000",
+      "culprits": [
+        {
+          "id": "2n80h2c9cc9sm-1",
+          "label": "Drums",
+          "share_pct": 99.4
+        }
+      ],
+      "excess_db": -1.99
+    },
+    "mud": {
+      "band_hz": "150-500",
+      "crowding_stems": 1,
+      "culprits": [
+        {
+          "id": "2n80h2c9cc9sm-1",
+          "label": "Drums",
+          "share_pct": 93.21
+        }
+      ],
+      "excess_db": 5.91
+    },
+    "reference": "pink noise, not a genre target: hip-hop and electronic mixes sit well above it in sub and low-mid by design. Read these as context; judge a change with compare_moment/compare_branch.",
+    "regions_vs_pink_db": {
+      "air": 3.65,
+      "low_mid": 5.91,
+      "mid": -3.86,
+      "presence": -1.99,
+      "sub": 18.98
+    }
+  },
+  "tuning": [
+    {
+      "audibility_ratio": 0.08,
+      "decomposition": {
+        "instrument_cents": 0.57,
+        "midi_detune_cents": 0.0
+      },
+      "ground_truth": "midi_notes",
+      "jnd_cents": 10.0,
+      "masked_in_mix": true,
+      "max_abs_cents": 1.4,
+      "mean_cents": 0.57,
+      "mix_audibility_ratio": 0.03,
+      "mix_survival_pct": 33.78,
+      "mix_tier": "imperceptible",
+      "name": "Bass",
+      "notes_measured": 6,
+      "notes_unpitched": 0,
+      "std_cents": 0.59,
+      "tier": "imperceptible",
+      "track": "2n80h2c9cc9sm-14"
+    }
+  ],
+  "unison_beating": []
+}

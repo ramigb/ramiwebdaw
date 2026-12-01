@@ -55,7 +55,7 @@ function parseArgs(argv) {
     baseUrl: null,
     condition: "groove_90",
     trials: 10,
-    stimuli: path.join(root, "tools/abx-timing/stimuli"),
+    stimuli: path.join(root, "site/listening-test/stimuli"),
     seed: 20261201,
     maxUsd: 1,
     maxUsdSet: false,
@@ -209,7 +209,7 @@ async function main() {
   } catch (e) {
     die(
       `cannot read ${manifestPath} (${e.message}). Generate stimuli first:\n` +
-        `  cargo run -p rdaw-headless --example gen_abx_timing -- tools/abx-timing/stimuli`,
+        `  cargo run -p rdaw-headless --example gen_abx_timing -- site/listening-test/stimuli`,
     );
   }
 

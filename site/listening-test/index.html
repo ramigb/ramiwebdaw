@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>RamiWebDAW — Blind Late-Snare Timing Test (2AFC)</title>
 <style>
+  @font-face { font-family: "Inter"; src: url(../fonts/inter-latin.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
   :root {
     --bg: #0c0d10;
     --panel: #15171d;
@@ -68,21 +69,34 @@
   .p-obv { background: rgba(52,211,153,0.15); color: var(--ok); }
   .hidden { display: none; }
   .warn { color: var(--warn); font-size: 13px; }
+  .back a, .steps a { color: var(--accent); }
+  .back { margin: 0 0 18px; font-size: 13px; }
+  .back a { text-decoration: none; }
+  .steps { color: var(--muted); margin: 0 0 12px; padding-left: 20px; }
+  .steps li { margin-bottom: 6px; }
+  .steps strong { color: var(--text); }
 </style>
 </head>
 <body>
 <main>
-  <h1>Blind Late-Snare Timing Calibration (2AFC)</h1>
+  <p class="back"><a href="../#hearing">← RamiWebDAW</a></p>
+  <h1>Can you hear a late snare?</h1>
   <p class="sub">
-    Loudness-matched 2-bar clips rendered by RamiWebDAW. Use headphones at a comfortable level.
-    <strong>Ref</strong> is on-grid. Listen to <strong>A</strong> and <strong>B</strong>, then pick which clip has the <strong>late snare</strong>.
+    RamiWebDAW's agents judge whether a late snare is audible, using a threshold from published studies.
+    This short blind test checks that threshold on real people. Thank you for helping!
   </p>
+  <ol class="steps">
+    <li>Put on <strong>headphones</strong> in a quiet room, at a comfortable level.</li>
+    <li>Each round you hear <strong>Ref</strong> (snare on time), then <strong>A</strong> and <strong>B</strong>. One of them has a slightly <strong>late snare</strong>. Pick it. Guess when you're not sure.</li>
+    <li>When you finish, click <strong>Download results</strong>, then <a href="https://github.com/ramigb/ramiwebdaw/issues/new?title=Timing%20test%20results" target="_blank" rel="noopener">open a GitHub issue</a> named "Timing test results" and attach the file. The issue is public, so use a nickname below.</li>
+  </ol>
+  <p class="sub">About 2 minutes per test. Doing both conditions helps most.</p>
 
   <div id="setup" class="card">
     <div class="row" style="margin-bottom:12px;">
       <div>
-        <label>Listener name / ID</label>
-        <input id="listener" value="rami" />
+        <label>Nickname</label>
+        <input id="listener" placeholder="e.g. beatfan" />
       </div>
       <div>
         <label>Background</label>
@@ -146,7 +160,7 @@
     <div class="row" style="justify-content:space-between; margin-bottom:12px;">
       <strong id="resTitle">Results</strong>
       <div class="row">
-        <button id="downloadBtn" class="primary">Download Results JSON</button>
+        <button id="downloadBtn" class="primary">Download results</button>
         <button id="againBtn">Run Another Condition</button>
       </div>
     </div>
@@ -252,7 +266,7 @@ async function init() {
     }
   } catch (err) {
     document.getElementById("loadErr").textContent =
-      "Could not load stimuli/manifest.json. Generate stimuli first with: cargo run -p rdaw-headless --example gen_abx_timing -- tools/abx-timing/stimuli, then serve tools/abx-timing over localhost (e.g. python3 -m http.server 8099).";
+      "Could not load the test sounds. Please try again later. (Developers: cargo run -p rdaw-headless --example gen_abx_timing -- site/listening-test/stimuli, then serve site/ over localhost.)";
     document.getElementById("startBtn").disabled = true;
   }
 }
@@ -438,7 +452,7 @@ function showResults() {
       <td>${pc !== null ? `${(pc * 100).toFixed(0)}%` : "—"}</td>
       <td>${pval !== null ? (pval < 0.001 ? "<0.001" : pval.toFixed(3)) : "—"}</td>
       <td>${humanDp !== null ? humanDp.toFixed(2) : "—"}</td>
-      <td>${lv.machine.d_prime.toFixed(2)}</td>
+      <td>${lv.machine.d_prime == null ? "—" : lv.machine.d_prime.toFixed(2)}</td>
       <td><span class="pill ${tierCls}">${lv.machine.tier}</span></td>
     `;
     tbody.appendChild(tr);

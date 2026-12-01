@@ -15,7 +15,7 @@ Run it: `cd ui && node ../evals/turns.mjs` — no LLM, free; also runs inside `s
 ## Blind Hearing Eval (`hearing-abx.mjs`)
 Compares **text ears** (anonymized `hear` JSON reports only) vs. **raw ears** (loudness-matched stereo WAVs only) on Astra's blind late-snare 2AFC stimulus pairs (`docs/ideas/machine-hearing.md` §4c):
 1. Generate stimuli + `hear` reports (offline, free):
-   `cargo run -p rdaw-headless --example gen_abx_timing -- tools/abx-timing/stimuli`
+   `cargo run -p rdaw-headless --example gen_abx_timing -- site/listening-test/stimuli`
 2. Verify the harness offline with the scripted baseline (no LLM, free):
    `node evals/hearing-abx.mjs --mode text-ears --provider scripted --condition all --trials 10`
 3. Real-LLM runs (refused unless `RDAW_EVAL_OK=1`; use `--dry-run` first to inspect call count):

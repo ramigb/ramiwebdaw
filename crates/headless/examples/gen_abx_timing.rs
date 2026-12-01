@@ -1,8 +1,8 @@
 //! Generates loudness-matched (±0.1 LUFS) 2-bar stereo WAV stimuli and an
-//! opaque manifest for the local blind 2AFC listening test (`tools/abx-timing/`).
+//! opaque manifest for the local blind 2AFC listening test (`site/listening-test/`).
 //!
 //! Run from the repo root:
-//!   cargo run -p rdaw-headless --example gen_abx_timing -- tools/abx-timing/stimuli
+//!   cargo run -p rdaw-headless --example gen_abx_timing -- site/listening-test/stimuli
 
 use std::fs;
 use std::path::PathBuf;
@@ -204,7 +204,7 @@ fn main() {
     let out_dir = std::env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("tools/abx-timing/stimuli"));
+        .unwrap_or_else(|| PathBuf::from("site/listening-test/stimuli"));
     fs::create_dir_all(&out_dir).expect("create stimuli dir");
     let out_dir = fs::canonicalize(&out_dir).expect("canonicalize stimuli dir");
 

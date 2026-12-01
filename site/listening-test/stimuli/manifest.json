@@ -1,0 +1,177 @@
+{
+  "conditions": [
+    {
+      "bpm": 90.0,
+      "id": "hats_snare_90",
+      "levels": [
+        {
+          "actual_ms": 4.17,
+          "file": "stimuli/c02.wav",
+          "hear_file": "stimuli/c02.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 0.42,
+            "d_prime": null,
+            "jnd_ms": 8.33,
+            "mean_offset_ms": 3.51,
+            "tier": "imperceptible"
+          },
+          "nominal_ms": 4.0
+        },
+        {
+          "actual_ms": 8.33,
+          "file": "stimuli/c03.wav",
+          "hear_file": "stimuli/c03.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 0.92,
+            "d_prime": null,
+            "jnd_ms": 8.33,
+            "mean_offset_ms": 7.65,
+            "tier": "borderline"
+          },
+          "nominal_ms": 8.0
+        },
+        {
+          "actual_ms": 11.81,
+          "file": "stimuli/c04.wav",
+          "hear_file": "stimuli/c04.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 1.33,
+            "d_prime": null,
+            "jnd_ms": 8.33,
+            "mean_offset_ms": 11.11,
+            "tier": "clear"
+          },
+          "nominal_ms": 12.0
+        },
+        {
+          "actual_ms": 18.06,
+          "file": "stimuli/c05.wav",
+          "hear_file": "stimuli/c05.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 2.09,
+            "d_prime": null,
+            "jnd_ms": 8.33,
+            "mean_offset_ms": 17.45,
+            "tier": "clear"
+          },
+          "nominal_ms": 18.0
+        },
+        {
+          "actual_ms": 27.78,
+          "file": "stimuli/c06.wav",
+          "hear_file": "stimuli/c06.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 3.25,
+            "d_prime": null,
+            "jnd_ms": 8.33,
+            "mean_offset_ms": 27.08,
+            "tier": "obvious"
+          },
+          "nominal_ms": 28.0
+        }
+      ],
+      "ref_file": "stimuli/c01.wav",
+      "ref_hear_file": "stimuli/c01.hear.json",
+      "ref_lufs": -22.0,
+      "ref_machine": {
+        "audibility_ratio": 0.07,
+        "mean_offset_ms": -0.59,
+        "tier": "imperceptible"
+      },
+      "title": "Condition 1: Hats + Snare (90 BPM, Friberg-Sundberg anchor)"
+    },
+    {
+      "bpm": 90.0,
+      "id": "groove_90",
+      "levels": [
+        {
+          "actual_ms": 4.17,
+          "file": "stimuli/c08.wav",
+          "hear_file": "stimuli/c08.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 0.59,
+            "d_prime": null,
+            "jnd_ms": 6.0,
+            "mean_offset_ms": 3.51,
+            "tier": "borderline"
+          },
+          "nominal_ms": 4.0
+        },
+        {
+          "actual_ms": 9.72,
+          "file": "stimuli/c09.wav",
+          "hear_file": "stimuli/c09.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 1.51,
+            "d_prime": null,
+            "jnd_ms": 6.0,
+            "mean_offset_ms": 9.05,
+            "tier": "clear"
+          },
+          "nominal_ms": 10.0
+        },
+        {
+          "actual_ms": 18.06,
+          "file": "stimuli/c10.wav",
+          "hear_file": "stimuli/c10.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 2.91,
+            "d_prime": null,
+            "jnd_ms": 6.0,
+            "mean_offset_ms": 17.45,
+            "tier": "obvious"
+          },
+          "nominal_ms": 18.0
+        },
+        {
+          "actual_ms": 27.78,
+          "file": "stimuli/c11.wav",
+          "hear_file": "stimuli/c11.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 4.51,
+            "d_prime": null,
+            "jnd_ms": 6.0,
+            "mean_offset_ms": 27.08,
+            "tier": "obvious"
+          },
+          "nominal_ms": 28.0
+        },
+        {
+          "actual_ms": 40.28,
+          "file": "stimuli/c12.wav",
+          "hear_file": "stimuli/c12.hear.json",
+          "lufs": -22.0,
+          "machine": {
+            "audibility_ratio": 6.6,
+            "d_prime": null,
+            "jnd_ms": 6.0,
+            "mean_offset_ms": 39.58,
+            "tier": "obvious"
+          },
+          "nominal_ms": 40.0
+        }
+      ],
+      "ref_file": "stimuli/c07.wav",
+      "ref_hear_file": "stimuli/c07.hear.json",
+      "ref_lufs": -22.0,
+      "ref_machine": {
+        "audibility_ratio": 0.1,
+        "mean_offset_ms": -0.59,
+        "tier": "imperceptible"
+      },
+      "title": "Condition 2: Full Boom-Bap Groove (90 BPM, Astra's late-snare test)"
+    }
+  ],
+  "sample_rate": 48000,
+  "target_lufs": -22.0,
+  "version": 1
+}
