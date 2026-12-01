@@ -7,6 +7,7 @@
  * `parsePattern`, the `get_pattern` reply → mirror-view parser shared by
  * both editors.
  */
+import type { NotePerformance, Vibrato } from "./gen/types";
 import type { ProjectContext } from "./store";
 
 /**
@@ -343,6 +344,8 @@ export interface PatternView {
   perf_on: boolean;
   /** Ids of notes that carry gestures. */
   performed: string[];
+  /** Full gestures by note id, validated defensively from the reply. */
+  performance: Record<string, NotePerformance>;
 }
 
 /** `get_pattern` reply → the mirrored pattern, or null when malformed. */
@@ -402,12 +405,81 @@ export function parsePattern(reply: unknown): PatternView | null {
   };
 }
 
-/** `get_pattern`'s `performance` → `{perf_on, performed}`; anything
- * malformed reads as "no performance". */
-function parsePerformance(perf: unknown): { perf_on: boolean; performed: string[] } {
+const finiteIn = (v: unknown, lo: number, hi: number): v is number =>
+  typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
+
+const parseCurve = (
+  raw: unknown,
+  lo: number,
+  hi: number,
+): [number, number][] | undefined => {
+  if (!Array.isArray(raw)) return undefined;
+  const pts: [number, number][] = [];
+  for (const point of raw) {
+    if (pts.length >= 32) break;
+    if (!Array.isArray(point)) continue;
+    const [ms, value] = point;
+    if (finiteIn(ms, 0, 12_000) && finiteIn(value, lo, hi)) {
+      pts.push([ms, value]);
+    }
+  }
+  pts.sort((a, b) => a[0] - b[0]);
+  return pts;
+};
+
+const parseVibrato = (raw: unknown): Vibrato | undefined => {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const v = raw as Record<string, unknown>;
+  if (!finiteIn(v.rate_hz, 0.5, 12) || !finiteIn(v.depth_cents, 0, 200)) {
+    return undefined;
+  }
+  const out: Vibrato = {
+    rate_hz: v.rate_hz,
+    depth_cents: v.depth_cents,
+  };
+  if (finiteIn(v.delay_ms, 0, 12_000)) out.delay_ms = v.delay_ms;
+  if (finiteIn(v.ramp_ms, 0, 12_000)) out.ramp_ms = v.ramp_ms;
+  if (finiteIn(v.rate_end_hz, 0.5, 12)) out.rate_end_hz = v.rate_end_hz;
+  return out;
+};
+
+export function parseNotePerformance(raw: unknown): NotePerformance | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const p = raw as Record<string, unknown>;
+  const out: NotePerformance = {};
+  if (finiteIn(p.shift_ms, -2000, 2000)) out.shift_ms = p.shift_ms;
+  if (finiteIn(p.gate, 0.05, 16)) out.gate = p.gate;
+  const bend = parseCurve(p.bend, -2400, 2400);
+  if (bend !== undefined) out.bend = bend;
+  const expr = parseCurve(p.expr, 0, 1);
+  if (expr !== undefined) out.expr = expr;
+  const vibrato = parseVibrato(p.vibrato);
+  if (vibrato !== undefined) out.vibrato = vibrato;
+  return out;
+}
+
+function parsePerformance(perf: unknown): {
+  perf_on: boolean;
+  performed: string[];
+  performance: Record<string, NotePerformance>;
+} {
   const p = perf as { on?: unknown; notes?: unknown } | null;
-  const notes = p !== null && typeof p?.notes === "object" ? (p.notes as object) : {};
-  return { perf_on: p?.on !== false, performed: Object.keys(notes ?? {}) };
+  const performance: Record<string, NotePerformance> = {};
+  if (p !== null && typeof p?.notes === "object" && !Array.isArray(p.notes)) {
+    for (const [id, raw] of Object.entries(p.notes as Record<string, unknown>)) {
+      const parsed = parseNotePerformance(raw);
+      if (parsed !== null) performance[id] = parsed;
+    }
+  }
+  return {
+    perf_on: p?.on !== false,
+    performed: Object.keys(performance),
+    performance,
+  };
 }
 
 /**
