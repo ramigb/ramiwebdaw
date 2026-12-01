@@ -21,6 +21,9 @@ export const HEAVY_COMMANDS: Readonly<Record<string, string>> = {
   sculpt_resynth: "Sculpting the sound",
   match_synth: "Matching the sound on Osmium",
   export_mix: "Exporting the mix",
+  // Renders the whole range offline; a 3-minute song takes ~20 s.
+  hear: "Listening to the mix",
+  listen: "Rendering an audio clip",
   hum_to_notes: "Turning the hum into notes",
   beatbox_to_pattern: "Turning the beatbox into a pattern",
   // A heavy plugin (Kontakt) blocks the host while it loads.
