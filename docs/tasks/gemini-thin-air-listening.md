@@ -1,7 +1,7 @@
 # Task: public "agent or flat?" listening test on the site
 
 - **Agent:** Gemini · **Branch:** `gemini/thin-air-listening` from `claude/player-2` · **Folder:** `../ramiwebdaw-gemini-thin-air-listening`
-- **Status:** open
+- **Status:** done by Claude on `main` (2026-12-01, Rami asked; Gemini not needed). Screenshots: `docs/screenshots/thin-air-desktop.png`, `thin-air-phone.png`. Test: `node site/thin-air/logic.test.cjs`.
 
 ## Why
 Rami's bet: today's models can play instruments like a musician when given the right tools. In blind tests he picked

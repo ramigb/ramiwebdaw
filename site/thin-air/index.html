@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RamiWebDAW: agent or flat? A blind listening test</title>
+<meta name="description" content="Three short clips, two versions each. One was played by an AI agent, one is the same notes played flat. Can you tell which one sounds played by a musician?" />
+<link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+<style>
+  @font-face { font-family: "Inter"; src: url(../fonts/inter-latin.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+  :root {
+    --bg: #0c0d10; --panel: #15171d; --border: #252833; --text: #e6e8ef; --muted: #8b92a5;
+    --accent: #22d3ee; --ai: #a78bfa; --ok: #34d399; --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: Inter, system-ui, -apple-system, sans-serif; font-size: 15px; line-height: 1.5; }
+  main { max-width: 680px; margin: 28px auto; padding: 0 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  p.sub { color: var(--muted); margin: 0 0 20px; }
+  .back { margin: 0 0 18px; font-size: 13px; }
+  .back a, a { color: var(--accent); text-decoration: none; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  button {
+    background: #1d212b; color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+    padding: 10px 14px; font-size: 14px; cursor: pointer; font-weight: 500; font-family: inherit;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.play { min-width: 110px; }
+  button.playing { border-color: var(--ai); box-shadow: 0 0 10px rgba(167,139,250,0.35); color: var(--ai); }
+  button.choice { flex: 1; min-width: 140px; background: rgba(34,211,238,0.1); border-color: var(--accent); color: var(--accent); }
+  button.picked, button.picked:disabled { background: rgba(34,211,238,0.25); opacity: 1; }
+  .q { margin: 14px 0 10px; color: var(--muted); }
+  .reveal { margin: 12px 0 0; padding: 10px 12px; border-radius: 6px; background: rgba(167,139,250,0.08); border: 1px solid rgba(167,139,250,0.3); }
+  .reveal b.ai { color: var(--ai); }
+  .ok { color: var(--ok); }
+  .no { color: var(--warn); }
+  .hidden { display: none; }
+  .score { font-size: 28px; font-weight: 600; margin: 0 0 8px; }
+  .steps { color: var(--muted); margin: 0 0 20px; padding-left: 20px; }
+  .steps strong { color: var(--text); }
+</style>
+</head>
+<body>
+<main>
+  <p class="back"><a href="../#agents">← RamiWebDAW</a></p>
+  <h1>Agent or flat?</h1>
+  <p class="sub">Three short tunes, two versions each. One version was played by an AI agent. The other is the same notes, played exactly as written. Which one sounds like a musician?</p>
+  <ol class="steps">
+    <li>Use <strong>headphones</strong> if you can.</li>
+    <li>Play <strong>A</strong> and <strong>B</strong> as often as you like, then pick one. The order is random for every visitor.</li>
+    <li>After you pick, we tell you which one the agent played.</li>
+  </ol>
+
+  <div id="rounds"></div>
+
+  <div id="done" class="card hidden" data-testid="done">
+    <h2>Your result</h2>
+    <p class="score" id="score"></p>
+    <p id="scoreText"></p>
+    <p class="sub" style="margin:0;">Both versions use the same notes and the same instrument sound. In the agent version, an AI model (Claude) wrote how each note is played: slides into notes, vibrato, swells and small timing pushes, the way a player would.</p>
+  </div>
+  <p class="sub" style="font-size:13px;">How the clips were made: <a href="https://github.com/ramigb/ramiwebdaw/blob/main/docs/ideas/instrument-from-thin-air.md">instrument from thin air</a>.</p>
+</main>
+
+<script src="logic.js"></script>
+<script>
+const { INSTRUMENTS, makeOrder, clipFor, score } = ThinAir;
+const order = makeOrder(Math.random);
+const picks = {};
+const audio = new Audio();
+let playingBtn = null;
+
+function stop() {
+  audio.pause();
+  if (playingBtn) { playingBtn.classList.remove("playing"); playingBtn.textContent = playingBtn.dataset.label; }
+  playingBtn = null;
+}
+audio.addEventListener("ended", stop);
+
+function play(btn, src) {
+  const same = playingBtn === btn;
+  stop();
+  if (same) return;
+  audio.src = src;
+  audio.currentTime = 0;
+  audio.play();
+  playingBtn = btn;
+  btn.classList.add("playing");
+  btn.textContent = "Stop";
+}
+
+const rounds = document.getElementById("rounds");
+INSTRUMENTS.forEach((inst, i) => {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.testid = "round";
+  card.innerHTML =
+    '<h2>' + (i + 1) + '. ' + inst.name + '</h2>' +
+    '<div class="row">' +
+      '<button class="play" data-slot="A" data-label="Play A">Play A</button>' +
+      '<button class="play" data-slot="B" data-label="Play B">Play B</button>' +
+    '</div>' +
+    '<p class="q">Which one sounds played by a musician?</p>' +
+    '<div class="row">' +
+      '<button class="choice" data-pick="A">A</button>' +
+      '<button class="choice" data-pick="B">B</button>' +
+    '</div>' +
+    '<p class="reveal hidden"></p>';
+  card.querySelectorAll("button.play").forEach((b) =>
+    b.addEventListener("click", () => play(b, clipFor(inst, order, b.dataset.slot))));
+  card.querySelectorAll("button.choice").forEach((b) =>
+    b.addEventListener("click", () => {
+      picks[inst.id] = b.dataset.pick;
+      b.classList.add("picked");
+      card.querySelectorAll("button.choice").forEach((c) => (c.disabled = true));
+      const agent = order[inst.id], flat = agent === "A" ? "B" : "A";
+      const right = b.dataset.pick === agent;
+      const r = card.querySelector(".reveal");
+      r.innerHTML = '<span class="' + (right ? 'ok">You picked the agent.' : 'no">You picked the flat one.') + '</span> ' +
+        '<b class="ai">' + agent + '</b> was played by the agent; <b>' + flat + '</b> is the same notes, flat.';
+      r.classList.remove("hidden");
+      if (Object.keys(picks).length === INSTRUMENTS.length) finish();
+    }));
+  rounds.appendChild(card);
+});
+
+function finish() {
+  const n = score(order, picks);
+  document.getElementById("score").textContent = n + " / " + INSTRUMENTS.length;
+  document.getElementById("scoreText").textContent =
+    n === INSTRUMENTS.length ? "You picked the agent every time." :
+    n === 0 ? "You preferred the flat version every time. Interesting! Tell us why." :
+    "You picked the agent " + n + " time" + (n === 1 ? "" : "s") + " out of " + INSTRUMENTS.length + ".";
+  document.getElementById("done").classList.remove("hidden");
+  document.body.dataset.order = JSON.stringify(order);
+}
+document.body.dataset.order = JSON.stringify(order);
+</script>
+</body>
+</html>
